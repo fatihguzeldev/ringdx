@@ -1,1 +1,5 @@
 specs/
+/target/
+/sdk/node_modules/
+/sdk/pkg/
+/sdk/*.tgz

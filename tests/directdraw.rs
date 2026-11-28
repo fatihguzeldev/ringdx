@@ -45,6 +45,28 @@ fn surface_view(handle: Handle, version: Version) -> View {
 }
 
 #[test]
+fn depth_surfaces_refuse_cpu_leases_without_recording_an_upload() {
+    let (mut direct_draw, mut graphics, factory) = setup();
+    let depth = direct_draw
+        .create_surface(
+            &mut graphics,
+            factory,
+            SurfaceDesc::simple(8, 8, PixelFormat::Depth16, caps::DEPTH),
+        )
+        .unwrap();
+    assert!(matches!(
+        direct_draw.lock(
+            &mut graphics,
+            surface_view(depth, Version::V7),
+            None,
+            lock_flags::WRITE_ONLY
+        ),
+        Err(CallError::DirectDraw(Error::CantLockSurface))
+    ));
+    assert!(graphics.take_commands().is_empty());
+}
+
+#[test]
 fn versioned_views_keep_one_surface_identity_and_backing() {
     let (mut direct_draw, mut graphics, factory) = setup();
     let surface = direct_draw

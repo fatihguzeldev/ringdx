@@ -219,6 +219,9 @@ impl Graphics {
         pixels: PixelData,
     ) -> Result<(), GraphicsError> {
         let desc = texture.desc();
+        if desc.format.is_depth() {
+            return Err(GraphicsError::InvalidDescriptor);
+        }
         if !desc.rect().contains(rect) {
             return Err(GraphicsError::InvalidRectangle);
         }

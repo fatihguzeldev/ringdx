@@ -85,6 +85,9 @@ impl DirectDraw {
         if surface.desc.caps2 & caps2::NOT_USER_LOCKABLE != 0 {
             return Err(Error::CantLockSurface.into());
         }
+        if surface.desc.format.is_depth() {
+            return Err(Error::CantLockSurface.into());
+        }
         let whole = rect.is_none();
         let full = texture.desc().rect();
         let rect = rect.unwrap_or(full);

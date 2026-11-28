@@ -2,7 +2,7 @@
 name = "ringdx"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 description = "DirectDraw and Direct3D compatibility on WebGPU"
 
 [lib]

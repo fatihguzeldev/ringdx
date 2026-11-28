@@ -206,6 +206,8 @@ fn flip_rotates_the_rendered_backing_without_readback() {
         depth_value: None,
         stencil_value: None,
     }));
+    direct_draw.mark_primary_texture(&old_back);
+    assert!(!direct_draw.has_pending_presentation());
     assert_eq!(
         direct_draw.flip(
             &mut graphics,
@@ -459,4 +461,71 @@ fn managed_texture_mips_are_exposed_in_attachment_order() {
             .collect::<Vec<_>>(),
         vec![(8, 4), (4, 2), (2, 1), (1, 1)]
     );
+}
+
+#[test]
+fn windowed_primary_updates_coalesce_into_one_native_frame() {
+    let (mut direct_draw, mut graphics, factory) = setup();
+    direct_draw
+        .set_cooperative_level(factory, Some(1), cooperative::NORMAL)
+        .unwrap();
+    let front = direct_draw
+        .create_surface(
+            &mut graphics,
+            factory,
+            SurfaceDesc::simple(0, 0, PixelFormat::Xrgb8888, caps::PRIMARY),
+        )
+        .unwrap();
+    let view = surface_view(front, Version::V7);
+    assert!(!direct_draw.has_pending_presentation());
+
+    let lock = direct_draw
+        .lock(&mut graphics, view, None, lock_flags::WRITE_ONLY)
+        .unwrap();
+    direct_draw
+        .unlock(
+            &mut graphics,
+            view,
+            UnlockSelector::Rect(None),
+            Some(PixelData {
+                bytes: lock.bytes,
+                pitch: lock.pitch,
+            }),
+        )
+        .unwrap();
+    assert!(direct_draw.has_pending_presentation());
+
+    for value in [0x0011_2233, 0x0044_5566] {
+        direct_draw
+            .blit(
+                &mut graphics,
+                front,
+                None,
+                None,
+                None,
+                BlitEffects {
+                    operation: BlitOp::Fill(value),
+                    ..BlitEffects::default()
+                },
+            )
+            .unwrap();
+    }
+    let backing = direct_draw.surface_for_draw(front).unwrap().texture;
+    direct_draw.mark_primary_texture(&backing);
+    assert!(direct_draw.present_pending(&mut graphics).unwrap());
+    assert!(!direct_draw.has_pending_presentation());
+    assert!(!direct_draw.present_pending(&mut graphics).unwrap());
+    assert!(matches!(
+        graphics.take_commands().as_slice(),
+        [Command::Upload { texture, .. }, Command::Blit(first), Command::Blit(second), Command::Present(frame)]
+            if *texture == backing && first.target == backing && second.target == backing && frame.texture == backing
+    ));
+
+    direct_draw.mark_primary_texture(&backing);
+    direct_draw.present(&mut graphics, front).unwrap();
+    assert!(!direct_draw.present_pending(&mut graphics).unwrap());
+    assert!(matches!(
+        graphics.take_commands().as_slice(),
+        [Command::Present(_)]
+    ));
 }

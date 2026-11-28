@@ -187,6 +187,7 @@ impl DirectDraw {
                 return Err(Error::InvalidParams);
             }
             graphics.upload(&texture, lease.rect, data)?;
+            self.mark_surface_write(handle);
         }
         self.leases.remove(&texture.id());
         Ok(())
@@ -257,7 +258,7 @@ impl DirectDraw {
     }
 
     pub fn blit(
-        &self,
+        &mut self,
         graphics: &mut Graphics,
         target: Handle,
         target_rect: Option<Rect>,
@@ -374,6 +375,7 @@ impl DirectDraw {
             mirror_x: fx.mirror_x,
             mirror_y: fx.mirror_y,
         }));
+        self.mark_surface_write(target);
         Ok(())
     }
 
@@ -400,8 +402,12 @@ impl DirectDraw {
         Ok(key.map(key_range))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "this boundary mirrors the normalized DirectDraw call"
+    )]
     pub fn blit_fast(
-        &self,
+        &mut self,
         graphics: &mut Graphics,
         target: Handle,
         x: i32,
@@ -481,7 +487,108 @@ impl DirectDraw {
         Ok(())
     }
 
-    pub fn present(&self, graphics: &mut Graphics, handle: Handle) -> Result<()> {
+    /// Notify the display scheduler when another api has written a visible backing.
+    pub fn mark_primary_texture(&mut self, texture: &Texture) {
+        for &primary in &self.primaries {
+            if self
+                .surface(primary)
+                .is_ok_and(|surface| surface.texture.as_ref() == Some(texture))
+            {
+                self.pending_presentations.insert(primary);
+            }
+        }
+        for overlay in &self.overlays {
+            if self
+                .surface(overlay.source)
+                .is_ok_and(|surface| surface.texture.as_ref() == Some(texture))
+            {
+                self.pending_presentations.insert(overlay.target);
+            }
+        }
+    }
+
+    pub(super) fn mark_surface_write(&mut self, handle: Handle) {
+        if self
+            .surface(handle)
+            .is_ok_and(|surface| surface.desc.caps & caps::PRIMARY != 0)
+        {
+            self.pending_presentations.insert(handle);
+        }
+        self.pending_presentations.extend(
+            self.overlays
+                .iter()
+                .filter(|overlay| overlay.source == handle)
+                .map(|overlay| overlay.target),
+        );
+    }
+
+    pub(super) fn mark_palette_change(&mut self, palette: Handle) {
+        for &primary in &self.primaries {
+            if self
+                .surface(primary)
+                .is_ok_and(|surface| surface.palette == Some(palette))
+            {
+                self.pending_presentations.insert(primary);
+            }
+        }
+        for overlay in &self.overlays {
+            if self
+                .surface(overlay.source)
+                .is_ok_and(|surface| surface.palette == Some(palette))
+            {
+                self.pending_presentations.insert(overlay.target);
+            }
+        }
+    }
+
+    fn can_present_pending(&self, handle: Handle) -> bool {
+        let Ok(surface) = self.surface(handle) else {
+            return false;
+        };
+        let Ok(texture) = self.unlocked_texture(handle) else {
+            return false;
+        };
+        if !self
+            .factory(surface.owner)
+            .is_ok_and(|factory| factory.active)
+            || self.test_cooperative_level(surface.owner).is_err()
+        {
+            return false;
+        }
+        let bounds = texture.desc().rect();
+        self.overlays
+            .iter()
+            .filter(|overlay| overlay.target == handle)
+            .all(|overlay| {
+                bounds.intersect(overlay.target_rect).is_none()
+                    || !matches!(
+                        self.unlocked_texture(overlay.source),
+                        Err(Error::SurfaceBusy)
+                    )
+            })
+    }
+
+    pub fn has_pending_presentation(&self) -> bool {
+        self.pending_presentations
+            .iter()
+            .any(|&handle| self.can_present_pending(handle))
+    }
+
+    /// Encode one pending frame so the host can pace presentation to the browser clock.
+    pub fn present_pending(&mut self, graphics: &mut Graphics) -> Result<bool> {
+        let next = self
+            .pending_presentations
+            .iter()
+            .find(|&&handle| self.can_present_pending(handle))
+            .copied();
+        if let Some(handle) = next {
+            self.present(graphics, handle)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn present(&mut self, graphics: &mut Graphics, handle: Handle) -> Result<()> {
         let surface = self.surface(handle)?;
         if surface.desc.caps & caps::PRIMARY == 0 {
             return Err(Error::InvalidSurfaceType);
@@ -489,6 +596,7 @@ impl DirectDraw {
         let texture = self.unlocked_texture(handle)?.clone();
         let value = self.presentation(handle, texture)?;
         graphics.record(Command::Present(value));
+        self.pending_presentations.remove(&handle);
         Ok(())
     }
 
@@ -552,6 +660,7 @@ impl DirectDraw {
             surface.changed();
         }
         graphics.record(Command::Present(present));
+        self.pending_presentations.remove(&handle);
         Ok(())
     }
 
@@ -562,9 +671,13 @@ impl DirectDraw {
             .iter()
             .filter(|overlay| overlay.target == handle)
         {
-            let source = self.unlocked_texture(overlay.source)?.clone();
             let Some(clip) = texture.desc().rect().intersect(overlay.target_rect) else {
                 continue;
+            };
+            let source = match self.unlocked_texture(overlay.source) {
+                Ok(source) => source.clone(),
+                Err(Error::SurfaceLost) => continue,
+                Err(error) => return Err(error),
             };
             let source_palette = self.surface_palette(overlay.source)?;
             overlays.push(Blit {
@@ -644,6 +757,10 @@ impl DirectDraw {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the existing overlay and its destination must be validated together"
+    )]
     pub fn update_overlay(
         &mut self,
         source: Handle,
@@ -665,7 +782,8 @@ impl DirectDraw {
             .position(|entry| entry.source == source);
         if !visible {
             if let Some(previous) = previous {
-                self.overlays.remove(previous);
+                let target = self.overlays.remove(previous).target;
+                self.pending_presentations.insert(target);
             }
             return Ok(());
         }
@@ -702,10 +820,13 @@ impl DirectDraw {
             target_key,
         };
         if let Some(previous) = previous {
+            self.pending_presentations
+                .insert(self.overlays[previous].target);
             self.overlays[previous] = overlay;
         } else {
             self.overlays.push(overlay);
         }
+        self.pending_presentations.insert(target);
         Ok(())
     }
 
@@ -735,7 +856,11 @@ impl DirectDraw {
             i32::try_from(overlay.target_rect.height()).map_err(|_| Error::InvalidPosition)?;
         let right = x.checked_add(width).ok_or(Error::InvalidPosition)?;
         let bottom = y.checked_add(height).ok_or(Error::InvalidPosition)?;
-        overlay.target_rect = Rect::new(x, y, right, bottom);
+        let rect = Rect::new(x, y, right, bottom);
+        if rect != overlay.target_rect {
+            overlay.target_rect = rect;
+            self.pending_presentations.insert(overlay.target);
+        }
         Ok(())
     }
 
@@ -771,8 +896,12 @@ impl DirectDraw {
                 index + usize::from(matches!(order, OverlayOrder::After(_)))
             }
         };
-        let overlay = self.overlays.remove(old);
-        self.overlays.insert(new - usize::from(old < new), overlay);
+        let new = new - usize::from(old < new);
+        if new != old {
+            let overlay = self.overlays.remove(old);
+            self.overlays.insert(new, overlay);
+            self.pending_presentations.insert(target);
+        }
         Ok(())
     }
 
@@ -802,9 +931,12 @@ impl DirectDraw {
         self.require_primary(surface)?;
         let values: [[u16; 3]; 256] = entries.try_into().map_err(|_| Error::InvalidParams)?;
         if values == identity_gamma() {
-            self.gamma.remove(&surface);
-        } else {
+            if self.gamma.remove(&surface).is_some() {
+                self.pending_presentations.insert(surface);
+            }
+        } else if !self.gamma.get(&surface).is_some_and(|old| **old == values) {
             self.gamma.insert(surface, Arc::new(values));
+            self.pending_presentations.insert(surface);
         }
         Ok(())
     }
@@ -833,9 +965,12 @@ impl DirectDraw {
             return Err(Error::Unsupported);
         }
         if controls == defaults {
-            self.controls.remove(&surface);
-        } else {
+            if self.controls.remove(&surface).is_some() {
+                self.pending_presentations.insert(surface);
+            }
+        } else if self.controls.get(&surface) != Some(&controls) {
             self.controls.insert(surface, controls);
+            self.pending_presentations.insert(surface);
         }
         Ok(())
     }

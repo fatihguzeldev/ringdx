@@ -11,7 +11,7 @@ pub use types::*;
 use crate::graphics::{Arena, Graphics, GraphicsError, Palette, PixelFormat, Texture, TextureDesc};
 use mode::{ModeTest, blank_deadline, default_modes, normalize_modes, scanline};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub use operations::{LockData, OverlayOrder, UnlockSelector, WorkStatus};
 pub use types::Handle as SurfaceHandle;
@@ -153,6 +153,10 @@ struct Entry {
     object: Object,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "surfaces are the common case and stay inline in the object arena"
+)]
 enum Object {
     Factory(Factory),
     Surface(Surface),
@@ -314,6 +318,8 @@ pub struct DirectDraw {
     leases: HashMap<u64, Lease>,
     next_lease: u64,
     overlays: Vec<Overlay>,
+    primaries: Vec<Handle>,
+    pending_presentations: BTreeSet<Handle>,
     gamma: HashMap<Handle, crate::graphics::GammaRamp>,
     controls: HashMap<Handle, ColorControls>,
 }
@@ -350,6 +356,8 @@ impl DirectDraw {
             leases: HashMap::new(),
             next_lease: 1,
             overlays: Vec::new(),
+            primaries: Vec::new(),
+            pending_presentations: BTreeSet::new(),
             gamma: HashMap::new(),
             controls: HashMap::new(),
         }
@@ -497,18 +505,25 @@ impl DirectDraw {
                     }
                 }
                 Object::Surface(surface) => {
+                    self.pending_presentations.extend(
+                        self.overlays
+                            .iter()
+                            .filter(|o| o.source == dead)
+                            .map(|o| o.target),
+                    );
                     self.overlays
                         .retain(|o| o.source != dead && o.target != dead);
+                    self.primaries.retain(|&handle| handle != dead);
+                    self.pending_presentations.remove(&dead);
                     self.gamma.remove(&dead);
                     self.controls.remove(&dead);
-                    if let Some(texture) = &surface.texture {
-                        if self
-                            .leases
+                    let leased = surface.texture.as_ref().filter(|texture| {
+                        self.leases
                             .get(&texture.id())
                             .is_some_and(|lease| lease.surface == dead)
-                        {
-                            self.leases.remove(&texture.id());
-                        }
+                    });
+                    if let Some(texture) = leased {
+                        self.leases.remove(&texture.id());
                     }
                     references.push(surface.owner);
                     references.extend(surface.palette);
@@ -1013,6 +1028,9 @@ impl DirectDraw {
             root.chain = chain;
             root.chain_root = Some(handle);
         }
+        if desc.caps & caps::PRIMARY != 0 {
+            self.primaries.push(handle);
+        }
         Ok(handle)
     }
 
@@ -1066,8 +1084,7 @@ impl DirectDraw {
             }
             retained.push(handle);
         }
-        for index in 0..retained.len() {
-            let handle = retained[index];
+        for &handle in &retained {
             let desc = self.describe_surface(handle)?;
             let view = self.query_interface(handle, Interface::Surface(version))?;
             if !visit(self, view, desc) {
@@ -1159,10 +1176,11 @@ impl DirectDraw {
             if handle == which {
                 return true;
             }
-            if visited.insert(handle) {
-                if let Ok(surface) = self.surface(handle) {
-                    pending.extend_from_slice(&surface.attachments);
-                }
+            if !visited.insert(handle) {
+                continue;
+            }
+            if let Ok(surface) = self.surface(handle) {
+                pending.extend_from_slice(&surface.attachments);
             }
         }
         false
@@ -1260,6 +1278,7 @@ impl DirectDraw {
             surface.gdi_texture = Some(texture.id());
         }
         surface.changed();
+        self.mark_surface_write(handle);
         Ok(())
     }
 
@@ -1306,6 +1325,7 @@ impl DirectDraw {
         surface.backing_key = replacement.id();
         surface.texture = Some(replacement);
         surface.changed();
+        self.mark_surface_write(handle);
         Ok(())
     }
 
@@ -1485,6 +1505,7 @@ impl DirectDraw {
         if range != entries {
             range.copy_from_slice(entries);
             palette.colors = Self::palette_colors(&palette.entries, palette.alpha);
+            self.mark_palette_change(handle);
         }
         Ok(())
     }
@@ -1508,6 +1529,9 @@ impl DirectDraw {
         let old = std::mem::replace(&mut self.surface_mut(handle)?.palette, palette);
         if let Some(old) = old {
             self.release(old)?;
+        }
+        if old != palette {
+            self.mark_surface_write(handle);
         }
         Ok(())
     }

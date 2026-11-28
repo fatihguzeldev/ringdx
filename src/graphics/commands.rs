@@ -17,6 +17,8 @@ pub enum Command {
     Blit(Blit),
     Clear(Clear),
     Draw(Draw),
+    Preload(Texture),
+    EvictManaged,
     Present(Present),
 }
 
@@ -92,6 +94,7 @@ pub enum Topology {
 #[derive(Clone, Debug)]
 pub struct TextureStage {
     pub texture: Option<Texture>,
+    pub mipmaps: Vec<Texture>,
     pub palette: Option<Palette>,
     pub coordinate: u8,
     pub projected: bool,
@@ -116,6 +119,7 @@ impl Default for TextureStage {
     fn default() -> Self {
         Self {
             texture: None,
+            mipmaps: Vec::new(),
             palette: None,
             coordinate: 0,
             projected: false,

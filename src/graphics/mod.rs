@@ -161,7 +161,7 @@ impl Graphics {
             .checked_mul(u64::from(desc.format.bytes_per_pixel().max(4)))
             .ok_or(GraphicsError::OutOfMemory)?;
         if size > self.budget_bytes.saturating_sub(self.reserved_bytes) {
-            self.collect();
+            self.collect_garbage();
             if size > self.budget_bytes.saturating_sub(self.reserved_bytes) {
                 return Err(GraphicsError::OutOfMemory);
             }
@@ -274,8 +274,13 @@ impl Graphics {
                     if let Some(texture) = &stage.texture {
                         self.use_image(texture, false, false);
                     }
+                    for mip in &stage.mipmaps {
+                        self.use_image(mip, false, false);
+                    }
                 }
             }
+            Command::Preload(texture) => self.use_image(texture, false, false),
+            Command::EvictManaged => {}
             Command::Present(present) => {
                 self.pending_present = true;
                 self.use_image(&present.texture, false, false);
@@ -339,7 +344,7 @@ impl Graphics {
         }
     }
 
-    fn collect(&mut self) {
+    pub(crate) fn collect_garbage(&mut self) {
         self.images.retain(|_, image| {
             let active = image.texture.0.strong_count() != 0 || image.last_use > self.completed;
             if !active {

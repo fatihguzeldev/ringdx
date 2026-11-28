@@ -106,9 +106,8 @@ impl Direct3d {
                         target,
                     } => {
                         let matches = run.status.status & mask == value;
-                        if matches != negate
-                            && let Some(target) = target
-                        {
+                        if matches != negate {
+                            let Some(target) = target else { break 'program };
                             next = target;
                             break;
                         }

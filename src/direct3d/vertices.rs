@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use serde::{Deserialize, Serialize};
 
 use crate::graphics::Vertex;
@@ -552,6 +554,16 @@ pub(super) struct Transform<'a> {
     pub fog_density: f32,
     pub range_fog: bool,
     pub blend_weights: usize,
+    pub cache: TransformCache,
+}
+
+type NormalMatrix = [[f32; 3]; 3];
+
+#[derive(Default)]
+pub(super) struct TransformCache {
+    world_normals: [OnceCell<Option<NormalMatrix>>; 6],
+    view_normal: OnceCell<Option<NormalMatrix>>,
+    eye: OnceCell<Option<[f32; 3]>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -604,7 +616,9 @@ impl Transform<'_> {
                     world[axis] += weight * position[axis];
                 }
                 if let Some(normal) = input.normal {
-                    let normal = transform_normal(normal, self.world[index])?;
+                    let basis = self.cache.world_normals[index]
+                        .get_or_init(|| inverse_normal(self.world[index]));
+                    let normal = transform_normal(normal, *basis)?;
                     for axis in 0..3 {
                         world_normal[axis] += weight * normal[axis];
                     }
@@ -614,7 +628,11 @@ impl Transform<'_> {
             world_position = world;
             view_position = [camera[0], camera[1], camera[2]];
             if input.normal.is_some() {
-                view_normal = transform_normal(world_normal, self.view)?;
+                let basis = self
+                    .cache
+                    .view_normal
+                    .get_or_init(|| inverse_normal(self.view));
+                view_normal = transform_normal(world_normal, *basis)?;
                 if self.normalize_normals {
                     view_normal = normalize(view_normal);
                 }
@@ -626,7 +644,7 @@ impl Transform<'_> {
                     };
                     let position = [world[0], world[1], world[2]];
                     let camera_position = if self.local_viewer {
-                        eye(self.view)
+                        *self.cache.eye.get_or_init(|| eye(self.view))
                     } else {
                         None
                     };
@@ -822,7 +840,7 @@ pub(super) fn transform(vertex: [f32; 4], matrix: Matrix) -> [f32; 4] {
     })
 }
 
-fn inverse_normal(matrix: Matrix) -> Option<[[f32; 3]; 3]> {
+fn inverse_normal(matrix: Matrix) -> Option<NormalMatrix> {
     let [a, b, c, _] = matrix;
     let cofactor = [
         [
@@ -848,8 +866,8 @@ fn inverse_normal(matrix: Matrix) -> Option<[[f32; 3]; 3]> {
     Some(cofactor.map(|row| row.map(|c| c / determinant)))
 }
 
-fn transform_normal(normal: [f32; 3], matrix: Matrix) -> Result<[f32; 3]> {
-    let matrix = inverse_normal(matrix).ok_or(Direct3dError::INVALID_MATRIX)?;
+fn transform_normal(normal: [f32; 3], matrix: Option<NormalMatrix>) -> Result<[f32; 3]> {
+    let matrix = matrix.ok_or(Direct3dError::INVALID_MATRIX)?;
     Ok(std::array::from_fn(|axis| {
         normal[0] * matrix[0][axis] + normal[1] * matrix[1][axis] + normal[2] * matrix[2][axis]
     }))

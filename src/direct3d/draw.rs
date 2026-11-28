@@ -84,6 +84,7 @@ pub(super) fn transform_for<'a>(
         fog_density: f32::from_bits(state.get(38)),
         range_fog: state.get(48) != 0,
         blend_weights: state.get(151) as usize,
+        cache: Default::default(),
     }
 }
 

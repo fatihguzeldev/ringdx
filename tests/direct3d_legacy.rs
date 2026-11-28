@@ -182,6 +182,39 @@ fn legacy_execute_uses_the_directdraw_backing_and_rejects_partial_execution() {
 }
 
 #[test]
+fn zero_offset_execute_branch_exits_before_later_draws() {
+    let mut fixture = Fixture::new(Version::V1);
+    let device = fixture.device;
+    let mut bytes = vertices(true);
+    bytes.extend([12, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.extend([3, 8, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 11, 0, 0, 0]);
+    let buffer = fixture.handle(Q::CreateExecuteBuffer {
+        byte_length: bytes.len(),
+    });
+    fixture.call(Q::LockExecuteBuffer { buffer });
+    fixture.call(Q::UnlockExecuteBuffer { buffer, bytes });
+    fixture.call(Q::SetExecuteData {
+        buffer,
+        data: ExecuteData {
+            vertex_count: 3,
+            instruction_offset: 96,
+            instruction_length: 36,
+            ..ExecuteData::default()
+        },
+    });
+    fixture.call(Q::Execute {
+        device,
+        buffer,
+        viewport: None,
+    });
+    assert!(fixture.graphics.take_commands().is_empty());
+    let A::Statistics(stats) = fixture.call(Q::GetStats { device }) else {
+        panic!("stats");
+    };
+    assert_eq!(stats.triangles_drawn, 0);
+}
+
+#[test]
 fn v2_indexed_immediate_sequences_are_atomic_and_preserve_order() {
     let mut fixture = Fixture::new(Version::V2);
     let device = fixture.device;

@@ -354,7 +354,10 @@ fn caps(graphics: &Graphics, class: DeviceClass) -> DeviceCaps {
 
 fn check_target(draw: &DirectDraw, target: SurfaceHandle) -> Result<SurfaceForDraw> {
     let surface = draw.surface_for_draw(target)?;
-    if !surface.render_target_eligible || surface.texture.desc().format.is_depth() {
+    if !surface.render_target_eligible
+        || surface.texture.desc().format.is_depth()
+        || surface.texture.desc().format == PixelFormat::Indexed8
+    {
         return Err(Direct3dError::INVALID_DEVICE);
     }
     Ok(surface)

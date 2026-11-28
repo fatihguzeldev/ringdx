@@ -1146,7 +1146,9 @@ impl Direct3d {
                     stencil,
                     viewport_rect(state),
                 )?;
-                graphics.record(Command::Clear(command));
+                if !command.rects.is_empty() {
+                    graphics.record(Command::Clear(command));
+                }
                 A::None
             }
             Q::ClearViewport {
@@ -1167,7 +1169,9 @@ impl Direct3d {
                     stencil,
                     viewport_rect(&state),
                 )?;
-                graphics.record(Command::Clear(command));
+                if !command.rects.is_empty() {
+                    graphics.record(Command::Clear(command));
+                }
                 A::None
             }
             Q::Load {

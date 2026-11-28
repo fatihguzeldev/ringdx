@@ -319,6 +319,15 @@ impl Graphics {
         self.sequence
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn commands_since(&self, sequence: u64) -> &[Command] {
+        let added = self
+            .sequence
+            .saturating_sub(sequence)
+            .min(self.commands.len() as u64) as usize;
+        &self.commands[self.commands.len() - added..]
+    }
+
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.pending_present = false;
         std::mem::take(&mut self.commands)

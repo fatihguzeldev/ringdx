@@ -75,6 +75,8 @@ pub struct Draw {
     pub state: RasterState,
 }
 
+#[repr(C)]
+#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 4],

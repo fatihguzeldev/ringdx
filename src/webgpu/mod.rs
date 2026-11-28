@@ -1,0 +1,652 @@
+mod encode;
+mod pipeline;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
+
+use wasm_bindgen::{JsCast, JsValue};
+
+use crate::graphics::{Command, PixelData, PixelFormat, Rect, Texture, WeakTexture};
+
+use self::pipeline::Pipelines;
+
+type BrowserResult<T> = Result<T, JsValue>;
+pub type Readback = Pin<Box<dyn Future<Output = BrowserResult<PixelData>>>>;
+
+struct CanvasTarget {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    canvas: Canvas,
+}
+
+enum Canvas {
+    Html(web_sys::HtmlCanvasElement),
+    Offscreen(web_sys::OffscreenCanvas),
+}
+
+impl Canvas {
+    fn size(&self) -> [u32; 2] {
+        match self {
+            Self::Html(canvas) => [canvas.width(), canvas.height()],
+            Self::Offscreen(canvas) => [canvas.width(), canvas.height()],
+        }
+    }
+
+    fn create_surface(&self, instance: &wgpu::Instance) -> BrowserResult<wgpu::Surface<'static>> {
+        let target = match self {
+            Self::Html(canvas) => wgpu::SurfaceTarget::Canvas(canvas.clone()),
+            Self::Offscreen(canvas) => wgpu::SurfaceTarget::OffscreenCanvas(canvas.clone()),
+        };
+        instance.create_surface(target).map_err(gpu_error)
+    }
+}
+
+struct MipBacking {
+    levels: Vec<(u64, u64)>,
+    image: GpuImage,
+}
+
+struct GpuBacking {
+    identity: WeakTexture,
+    image: GpuImage,
+    revision: u64,
+}
+
+#[derive(Clone)]
+struct GpuImage {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    format: wgpu::TextureFormat,
+}
+
+impl GpuImage {
+    fn new(
+        device: &wgpu::Device,
+        extent: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+        label: &'static str,
+    ) -> Self {
+        Self::with_mips(device, extent, format, usage, 1, label)
+    }
+
+    fn with_mips(
+        device: &wgpu::Device,
+        extent: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+        mip_level_count: u32,
+        label: &'static str,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: extent,
+            mip_level_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            texture,
+            view,
+            format,
+        }
+    }
+}
+
+pub struct WebGpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    canvas: Option<CanvasTarget>,
+    backings: HashMap<u64, GpuBacking>,
+    mip_backings: HashMap<u64, MipBacking>,
+    pipelines: Pipelines,
+    scratch: HashMap<ScratchKey, GpuImage>,
+    default_texture: GpuImage,
+    default_palette: GpuImage,
+    lost: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum ScratchPurpose {
+    BlitSource,
+    BlitDestination,
+    Overlay,
+    DrawFeedback,
+    PackedBlend,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct ScratchKey {
+    extent: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+    purpose: ScratchPurpose,
+}
+
+impl WebGpu {
+    pub async fn new(canvas: JsValue) -> BrowserResult<Self> {
+        let canvas = if canvas.is_null() || canvas.is_undefined() {
+            None
+        } else if let Some(canvas) = canvas.dyn_ref::<web_sys::HtmlCanvasElement>() {
+            Some(Canvas::Html(canvas.clone()))
+        } else if let Some(canvas) = canvas.dyn_ref::<web_sys::OffscreenCanvas>() {
+            Some(Canvas::Offscreen(canvas.clone()))
+        } else {
+            return Err(gpu_error("expected an html canvas or an offscreen canvas"));
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = canvas
+            .as_ref()
+            .map(|canvas| canvas.create_surface(&instance))
+            .transpose()?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: surface.as_ref(),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(gpu_error)?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("ringdx"),
+                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                ..Default::default()
+            })
+            .await
+            .map_err(gpu_error)?;
+        let canvas = match (canvas, surface) {
+            (Some(canvas), Some(surface)) => {
+                let [width, height] = canvas.size();
+                let max = device.limits().max_texture_dimension_2d;
+                if width > max || height > max {
+                    return Err(gpu_error("canvas exceeds the device extent limit"));
+                }
+                let mut config = surface
+                    .get_default_config(&adapter, width.max(1), height.max(1))
+                    .ok_or_else(|| {
+                        gpu_error("the selected device cannot present to this canvas")
+                    })?;
+                let caps = surface.get_capabilities(&adapter);
+                if caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+                    config.usage |= wgpu::TextureUsages::COPY_DST;
+                }
+                if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+                    config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+                }
+                surface.configure(&device, &config);
+                Some(CanvasTarget {
+                    surface,
+                    config,
+                    canvas,
+                })
+            }
+            _ => None,
+        };
+        let lost = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, _| signal.store(true, Ordering::Release));
+        let error = Arc::new(Mutex::new(None));
+        let uncaptured = Arc::clone(&error);
+        let signal = Arc::clone(&lost);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let mut captured = uncaptured.lock().unwrap_or_else(|error| error.into_inner());
+            captured.get_or_insert_with(|| error.to_string());
+            signal.store(true, Ordering::Release);
+        }));
+
+        let default_texture = rgba_lookup(&device, 1, 1);
+        write_rgba(&queue, &default_texture, &[255; 4], 1, 1);
+        let default_palette = rgba_lookup(&device, 256, 1);
+        let grayscale = default_colors();
+        write_rgba(
+            &queue,
+            &default_palette,
+            bytemuck::cast_slice(&grayscale),
+            256,
+            1,
+        );
+        let pipelines = Pipelines::new(&device);
+        Ok(Self {
+            device,
+            queue,
+            canvas,
+            backings: HashMap::new(),
+            mip_backings: HashMap::new(),
+            pipelines,
+            scratch: HashMap::new(),
+            default_texture,
+            default_palette,
+            lost,
+            error,
+        })
+    }
+
+    pub fn max_extent(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn can_present(&self) -> bool {
+        let max = self.max_extent();
+        self.canvas.as_ref().is_none_or(|target| {
+            let [width, height] = target.canvas.size();
+            width == 0 || height == 0 || (width <= max && height <= max)
+        })
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    pub fn on_completed(&self, callback: impl FnOnce() + Send + 'static) {
+        self.queue.on_submitted_work_done(callback);
+    }
+
+    pub fn submit(&mut self, commands: Vec<Command>) -> BrowserResult<()> {
+        if self.is_lost() {
+            return Err(self.device_error());
+        }
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.backings
+            .retain(|_, backing| backing.identity.upgrade().is_some());
+        self.mip_backings
+            .retain(|id, _| self.backings.contains_key(id));
+        let mut encoder: Option<wgpu::CommandEncoder> = None;
+        let mut wrote = false;
+        for command in commands {
+            match command {
+                Command::Upload {
+                    texture,
+                    rect,
+                    pixels,
+                } => {
+                    self.finish(&mut encoder);
+                    self.upload(&texture, rect, &pixels)?;
+                    self.mark_written(&texture);
+                    wrote = true;
+                }
+                Command::Blit(blit) => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    self.blit(encoder, &blit, None)?;
+                    self.mark_written(&blit.target);
+                }
+                Command::Clear(clear) => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    self.clear(encoder, &clear)?;
+                    if let Some(texture) = &clear.target {
+                        self.mark_written(texture);
+                    }
+                }
+                Command::Draw(draw) => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    self.draw(encoder, &draw)?;
+                    self.mark_written(&draw.target);
+                }
+                Command::Present(present) => {
+                    let frame = self
+                        .encode_present(encoder.get_or_insert_with(|| self.encoder()), &present)?;
+                    if let Some(frame) = frame {
+                        self.finish(&mut encoder);
+                        self.queue.present(frame);
+                        wrote = false;
+                    }
+                }
+                Command::Preload(texture) => {
+                    self.image(&texture);
+                }
+                Command::EvictManaged => {
+                    self.scratch.clear();
+                    self.mip_backings.clear();
+                }
+            }
+        }
+        if encoder.is_some() {
+            self.finish(&mut encoder);
+        } else if wrote {
+            self.queue.submit([]);
+        }
+        Ok(())
+    }
+
+    pub fn begin_readback(&mut self, texture: &Texture) -> BrowserResult<Readback> {
+        if self.is_lost() {
+            return Err(self.device_error());
+        }
+        let desc = texture.desc();
+        if desc.format.is_depth() {
+            return Err(gpu_error(
+                "depth backing is not readable as packed guest pixels",
+            ));
+        }
+        let image = self.image(texture);
+        let rgba_pitch = (desc.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ringdx explicit readback"),
+            size: u64::from(rgba_pitch) * u64::from(desc.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.encoder();
+        encoder.copy_texture_to_buffer(
+            image.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(rgba_pitch),
+                    rows_per_image: Some(desc.height),
+                },
+            },
+            extent(desc.width, desc.height),
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let mapping = Arc::new(Mutex::new(Mapping::default()));
+        let completion = Arc::clone(&mapping);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let mut completion = completion.lock().unwrap_or_else(|error| error.into_inner());
+                completion.result = Some(result);
+                if let Some(waker) = completion.waker.take() {
+                    waker.wake();
+                }
+            });
+        let lost = Arc::clone(&self.lost);
+        Ok(Box::pin(async move {
+            std::future::poll_fn(move |cx| {
+                let mut mapping = mapping.lock().unwrap_or_else(|error| error.into_inner());
+                match mapping.result.take() {
+                    Some(result) => Poll::Ready(result),
+                    None => {
+                        mapping.waker = Some(cx.waker().clone());
+                        Poll::Pending
+                    }
+                }
+            })
+            .await
+            .map_err(gpu_error)?;
+            if lost.load(Ordering::Acquire) {
+                return Err(gpu_error("the WebGPU device was lost"));
+            }
+            let view = buffer.slice(..).get_mapped_range().map_err(gpu_error)?;
+            let data = encode::pack_pixels(desc, image.format, &view, rgba_pitch);
+            drop(view);
+            buffer.unmap();
+            data
+        }))
+    }
+
+    fn device_error(&self) -> JsValue {
+        let error = self.error.lock().unwrap_or_else(|error| error.into_inner());
+        gpu_error(error.as_deref().unwrap_or("the WebGPU device was lost"))
+    }
+
+    fn encoder(&self) -> wgpu::CommandEncoder {
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ringdx ordered graphics commands"),
+            })
+    }
+
+    fn finish(&self, encoder: &mut Option<wgpu::CommandEncoder>) {
+        if let Some(encoder) = encoder.take() {
+            self.queue.submit([encoder.finish()]);
+        }
+    }
+
+    fn image(&mut self, texture: &Texture) -> GpuImage {
+        self.backings
+            .entry(texture.id())
+            .or_insert_with(|| {
+                let desc = texture.desc();
+                let usage = if desc.format.is_depth() {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                } else {
+                    color_usage()
+                };
+                GpuBacking {
+                    identity: texture.weak(),
+                    revision: 0,
+                    image: GpuImage::new(
+                        &self.device,
+                        extent(desc.width, desc.height),
+                        native_format(desc.format),
+                        usage,
+                        "ringdx shared backing",
+                    ),
+                }
+            })
+            .image
+            .clone()
+    }
+
+    fn mark_written(&mut self, texture: &Texture) {
+        if let Some(backing) = self.backings.get_mut(&texture.id()) {
+            backing.revision = backing.revision.wrapping_add(1);
+        }
+    }
+
+    fn sampled_image(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        base: &Texture,
+        mipmaps: &[Texture],
+    ) -> BrowserResult<GpuImage> {
+        if mipmaps.is_empty() {
+            return Ok(self.image(base));
+        }
+        let desc = base.desc();
+        let level_count = u32::try_from(mipmaps.len())
+            .map_err(gpu_error)?
+            .saturating_add(1);
+        if desc.format.is_depth()
+            || level_count > u32::BITS - desc.width.max(desc.height).leading_zeros()
+        {
+            return Err(gpu_error("invalid fixed-function mip chain"));
+        }
+        let levels = std::iter::once(base).chain(mipmaps);
+        for (level, image) in levels.clone().enumerate() {
+            let current = image.desc();
+            if current.width != (desc.width >> level).max(1)
+                || current.height != (desc.height >> level).max(1)
+                || current.format != desc.format
+            {
+                return Err(gpu_error(
+                    "fixed-function mip chain dimensions or format differ",
+                ));
+            }
+            self.image(image);
+        }
+        let backing = self
+            .mip_backings
+            .entry(base.id())
+            .or_insert_with(|| MipBacking {
+                levels: Vec::new(),
+                image: GpuImage::with_mips(
+                    &self.device,
+                    extent(desc.width, desc.height),
+                    native_format(desc.format),
+                    color_usage(),
+                    level_count,
+                    "ringdx cached mip chain",
+                ),
+            });
+        if backing.image.texture.mip_level_count() != level_count {
+            backing.image = GpuImage::with_mips(
+                &self.device,
+                extent(desc.width, desc.height),
+                native_format(desc.format),
+                color_usage(),
+                level_count,
+                "ringdx cached mip chain",
+            );
+            backing.levels.clear();
+        }
+
+        for (level, texture) in levels.enumerate() {
+            let source = &self.backings[&texture.id()];
+            let identity = (texture.id(), source.revision);
+            if backing.levels.get(level) == Some(&identity) {
+                continue;
+            }
+            encoder.copy_texture_to_texture(
+                source.image.texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: level as u32,
+                    ..backing.image.texture.as_image_copy()
+                },
+                source.image.texture.size(),
+            );
+            if let Some(old) = backing.levels.get_mut(level) {
+                *old = identity;
+            } else {
+                backing.levels.push(identity);
+            }
+        }
+        Ok(backing.image.clone())
+    }
+
+    fn snapshot(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &GpuImage,
+        purpose: ScratchPurpose,
+    ) -> GpuImage {
+        let copy = self.scratch_image(source, purpose);
+        encoder.copy_texture_to_texture(
+            source.texture.as_image_copy(),
+            copy.texture.as_image_copy(),
+            source.texture.size(),
+        );
+        copy
+    }
+
+    fn scratch_image(&mut self, source: &GpuImage, purpose: ScratchPurpose) -> GpuImage {
+        let extent = source.texture.size();
+        let key = ScratchKey {
+            extent,
+            format: source.format,
+            purpose,
+        };
+        if !self.scratch.contains_key(&key) {
+            self.scratch
+                .retain(|previous, _| previous.purpose != purpose);
+        }
+        self.scratch
+            .entry(key)
+            .or_insert_with(|| {
+                GpuImage::new(
+                    &self.device,
+                    extent,
+                    source.format,
+                    color_usage(),
+                    "ringdx backing snapshot",
+                )
+            })
+            .clone()
+    }
+}
+
+#[derive(Default)]
+struct Mapping {
+    result: Option<Result<(), wgpu::BufferAsyncError>>,
+    waker: Option<Waker>,
+}
+
+fn gpu_error(message: impl std::fmt::Display) -> JsValue {
+    js_sys::Error::new(&message.to_string()).into()
+}
+
+fn extent(width: u32, height: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
+fn native_format(format: PixelFormat) -> wgpu::TextureFormat {
+    match format {
+        PixelFormat::Xrgb8888 | PixelFormat::Argb8888 => wgpu::TextureFormat::Bgra8Unorm,
+        PixelFormat::Depth16 => wgpu::TextureFormat::Depth16Unorm,
+        PixelFormat::Depth24Stencil8 => wgpu::TextureFormat::Depth24PlusStencil8,
+        PixelFormat::Depth32 => wgpu::TextureFormat::Depth32Float,
+        _ => wgpu::TextureFormat::Rgba8Unorm,
+    }
+}
+
+fn color_usage() -> wgpu::TextureUsages {
+    wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING
+}
+
+fn rgba_lookup(device: &wgpu::Device, width: u32, height: u32) -> GpuImage {
+    GpuImage::new(
+        device,
+        extent(width, height),
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        "ringdx lookup",
+    )
+}
+
+fn write_rgba(queue: &wgpu::Queue, image: &GpuImage, bytes: &[u8], width: u32, height: u32) {
+    queue.write_texture(
+        image.texture.as_image_copy(),
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        extent(width, height),
+    );
+}
+
+fn default_colors() -> [[u8; 4]; 256] {
+    std::array::from_fn(|index| [index as u8, index as u8, index as u8, 255])
+}
+
+fn format_code(format: PixelFormat) -> u32 {
+    match format {
+        PixelFormat::Indexed8 => 0,
+        PixelFormat::Rgb555 => 1,
+        PixelFormat::Rgb565 => 2,
+        PixelFormat::Bgr24 => 3,
+        PixelFormat::Xrgb8888 => 4,
+        PixelFormat::Argb8888 => 5,
+        PixelFormat::Rgba8888 => 6,
+        PixelFormat::Argb1555 => 7,
+        PixelFormat::Argb4444 => 8,
+        PixelFormat::Depth16 | PixelFormat::Depth24Stencil8 | PixelFormat::Depth32 => 0,
+    }
+}
+
+fn argb(color: u32) -> [f32; 4] {
+    [16, 8, 0, 24].map(|shift| ((color >> shift) & 255) as f32 / 255.0)
+}
+
+fn rect_origin(rect: Rect) -> wgpu::Origin3d {
+    wgpu::Origin3d {
+        x: rect.left as u32,
+        y: rect.top as u32,
+        z: 0,
+    }
+}

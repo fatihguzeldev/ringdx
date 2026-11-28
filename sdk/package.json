@@ -1,0 +1,29 @@
+{
+  "name": "ringdx",
+  "version": "0.1.0",
+  "description": "DirectDraw and legacy Direct3D rendering on WebGPU",
+  "type": "module",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "pkg/ringdx.js",
+    "pkg/ringdx.d.ts",
+    "pkg/ringdx_bg.wasm",
+    "pkg/ringdx_bg.wasm.d.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "scripts": {
+    "build": "wasm-pack build .. --release --target web --out-dir sdk/pkg --out-name ringdx --no-opt --no-pack --no-gitignore -- --locked",
+    "test": "node --test test/package.test.mjs",
+    "test:browser": "node test/browser.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "wasm-pack": "0.15.1"
+  }
+}

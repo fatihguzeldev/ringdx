@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ringdx browser compatibility test</title>
+<canvas width="32" height="32"></canvas>
+<script type="module">
+  import { verifyInterop, verifyShaders } from "./browser-fixture.mjs";
+
+  window.result = (async () => {
+    try {
+      if (new URLSearchParams(location.search).has("shaders")) {
+        return { ok: true, details: await verifyShaders() };
+      }
+      return { ok: true, details: await verifyInterop(document.querySelector("canvas")) };
+    } catch (error) {
+      return {
+        ok: false,
+        details: String(error.stack ?? error),
+        hresult: error.hresult ?? null,
+      };
+    }
+  })();
+</script>

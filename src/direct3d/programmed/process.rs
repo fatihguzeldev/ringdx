@@ -9,6 +9,7 @@ use crate::direct3d::{
 use crate::graphics::Graphics;
 use crate::shaders::{SemanticUsage, VertexResult};
 mod attribute;
+mod sampling;
 use attribute::{attribute, component_mask, write_attribute};
 
 type Vector = [f32; 4];
@@ -144,6 +145,26 @@ impl Session {
                 .and_then(|shader| (0..16).find(|&i| shader.vertex_input(layout, i) == Some(elem)));
             streams.push((elem, stream.stride as usize, data, register));
         }
+        let mut samplers: [Option<sampling::Sampler>; 4] = Default::default();
+        if let Some(shader) = shader {
+            for (slot, entry) in samplers.iter_mut().enumerate() {
+                if let Some(dimension) = shader.vertex_sample_dimension(slot as u32) {
+                    let handle = bindings.textures[16 + slot].ok_or(Error::INVALID_CALL)?;
+                    let resource = self.resource(handle, owner)?;
+                    if !resource.pool.gpu_visible() {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    *entry = Some(sampling::Sampler::read(
+                        graphics,
+                        self.image(handle, owner)?,
+                        dimension,
+                        bindings.samplers[16 + slot],
+                        device.palettes.get(bindings.current_palette),
+                    )?);
+                }
+            }
+        }
+        let program = shader.map(|s| s.software_vertices());
         let lights = bindings.lighting.enabled_lights().collect::<Vec<_>>();
         let mut world = [IDENTITY; 6];
         world[0] = bindings.transforms.get(256)?;
@@ -215,9 +236,14 @@ impl Session {
                 }
             }
             let position;
-            let result = if let Some(shader) = shader {
-                let result = shader
-                    .process_vertex_1(&regs, &bindings.vertex_constants.floats)
+            let result = if let Some(program) = &program {
+                let result = program
+                    .run(&regs, &bindings.vertex_constants, |slot, uv| {
+                        samplers[slot as usize]
+                            .as_ref()
+                            .expect("validated sampler")
+                            .sample(uv)
+                    })
                     .map_err(super::draw::shader_error)?;
                 position = project(result.position, view, bindings.clipping);
                 result
@@ -227,6 +253,7 @@ impl Session {
                 let processed = fixed.process(input).map_err(|_| Error::INVALID_CALL)?;
                 position = project(processed.clip, view, bindings.clipping);
                 VertexResult {
+                    declared: vec![],
                     position: processed.clip,
                     colors: [processed.vertex.diffuse, processed.vertex.specular],
                     color_masks: src_color
@@ -240,6 +267,24 @@ impl Session {
             for elem in output.elements() {
                 let dst = &mut record[elem.offset as usize..][..elem.format.size() as usize];
                 let slot = elem.semantic.index as usize;
+                if flags == 0
+                    && let Some((input, step, bytes, _)) = streams
+                        .iter()
+                        .find(|(input, _, _, _)| input.semantic == elem.semantic)
+                {
+                    write_attribute(
+                        elem.format,
+                        dst,
+                        attribute(input.format, &bytes[vertex_index * step..]),
+                        component_mask(input.format),
+                    );
+                }
+                if let Some((_, value, mask)) =
+                    result.declared.iter().find(|o| o.0 == elem.semantic)
+                {
+                    write_attribute(elem.format, dst, *value, *mask);
+                    continue;
+                }
                 let (value, mask) = match elem.semantic.usage {
                     SemanticUsage::Position | SemanticUsage::PositionT if slot == 0 => {
                         (position, 15)

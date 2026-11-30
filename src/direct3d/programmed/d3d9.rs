@@ -164,7 +164,8 @@ impl D3d9Request {
     pub(super) fn can_suspend(&self) -> bool {
         matches!(
             self,
-            Self::GetRenderTargetData { .. }
+            Self::ProcessVertices { .. }
+                | Self::GetRenderTargetData { .. }
                 | Self::GetFrontBufferData { .. }
                 | Self::UpdateSurface { .. }
         )

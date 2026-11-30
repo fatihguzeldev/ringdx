@@ -158,7 +158,10 @@ impl ImageResource {
         Ok((base, images.collect::<Result<Vec<_>>>()?, base_count as u32))
     }
 
-    pub(super) fn level_planes(&self, level: u32) -> Result<&[Rc<RefCell<ImageLevel>>]> {
+    pub(in crate::direct3d::programmed) fn level_planes(
+        &self,
+        level: u32,
+    ) -> Result<&[Rc<RefCell<ImageLevel>>]> {
         if level >= u32::BITS {
             return Err(Error::INVALID_CALL);
         }
@@ -170,7 +173,7 @@ impl ImageResource {
             .ok_or(Error::INVALID_CALL)
     }
 
-    pub(super) fn level_count(&self) -> u32 {
+    pub(in crate::direct3d::programmed) fn level_count(&self) -> u32 {
         let mut planes = self.levels.len();
         let mut count = 0;
         while planes > 0 {

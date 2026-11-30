@@ -7,14 +7,14 @@ mod decode;
 mod legacy;
 mod lower;
 mod subroutines;
-mod vertex_1;
+mod vertex;
 
 use std::fmt;
 
 pub use declaration::{Semantic, SemanticUsage, VertexDeclaration, VertexElement, VertexFormat};
 pub use decode::Shader;
 pub use lower::{Attribute, LinkedProgram, OCCLUSION_TARGET, Sampler};
-pub(crate) use vertex_1::VertexResult;
+pub(crate) use vertex::VertexResult;
 
 /// Uniform byte layout used by each translated stage, independent of device state.
 pub const FLOAT_CONSTANTS: usize = 256;

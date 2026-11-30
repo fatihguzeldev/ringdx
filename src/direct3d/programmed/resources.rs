@@ -303,6 +303,24 @@ impl ImageLevel {
         self.cpu.as_deref().ok_or(Error::INVALID_CALL)
     }
 
+    pub(super) fn pixels_for_processing(&self, graphics: &mut Graphics) -> Result<Arc<PixelData>> {
+        if self.locked() {
+            return Err(Error::INVALID_CALL);
+        }
+        if let Some(texture) = &self.gpu {
+            graphics.pixels(texture).ok_or_else(|| Error::Readback {
+                texture: texture.clone(),
+            })?;
+            graphics
+                .retained_pixels(texture)
+                .ok_or(Error::OUT_OF_VIDEO_MEMORY)
+        } else if let Some(pixels) = &self.cpu {
+            Ok(pixels.clone())
+        } else {
+            Ok(Arc::new(PixelData::zeroed(self.desc)?))
+        }
+    }
+
     pub(super) fn cpu_storage(&mut self) -> Result<&mut PixelData> {
         if self.cpu.is_none() {
             self.cpu = Some(Arc::new(PixelData::zeroed(self.desc)?));

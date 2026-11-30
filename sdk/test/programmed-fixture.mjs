@@ -738,6 +738,37 @@ async function verifySharedBacking() {
   }
 }
 
+async function verifyTimestamps(d3d9, dev) {
+  if (!d3d9("check_query_support", {kind: "timestamp"}).value) return;
+  const query = (kind) => d3d9("create_query", {kind}).value;
+  const start = query("timestamp");
+  const end = query("timestamp");
+  const frequency = query("timestamp_freq");
+  const joint = query("timestamp_disjoint");
+  const issue = (query, flags = 1) => d3d9("issue_query", {query, flags});
+  const read = async (query, size) => {
+    check(d3d9("get_query_data_size", {query}).value === size, "wrong GPU timer width");
+    for (let attempt = 0; attempt < 300; attempt++) {
+      const value = d3d9("get_query_data", {query, size, flags: 1}).value;
+      if (value.hresult === 0) return value.data;
+      await new Promise(resolve => setTimeout(resolve, 4));
+    }
+    throw new Error("GPU timer did not finish");
+  };
+  issue(joint, 2);
+  issue(start);
+  draw(dev);
+  issue(end);
+  issue(joint);
+  issue(frequency);
+  const [first, last, rate, disjoint] = await Promise.all([
+    read(start, 8), read(end, 8), read(frequency, 8), read(joint, 4),
+  ]);
+  check(typeof first === "bigint" && typeof last === "bigint" && last > 0n && last >= first,
+    "timestamp queries did not preserve 64-bit GPU tick order");
+  check(rate === 1_000_000_000n && disjoint === 0, "unexpected GPU timestamp frequency or discontinuity");
+}
+
 export async function verifyProgrammed() {
   {
     const session=await createSession();
@@ -768,6 +799,7 @@ export async function verifyProgrammed() {
       dev("set_fvf",{fvf:0x42});
       dev("set_render_state",{state:22,value:1});
       await verifyMultisampling({session,device,dev,d3d9,draw,check,pixel,countSamples});
+      await verifyTimestamps(d3d9, dev);
     } finally { session.free(); }
   }
   await verifyEx();

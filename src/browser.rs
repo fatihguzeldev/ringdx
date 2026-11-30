@@ -87,8 +87,9 @@ impl BrowserSession {
             inner: Rc::new(RefCell::new(BrowserState {
                 direct_draw: DirectDraw::new(max_extent),
                 direct3d: Direct3d::default(),
-                programmed: DeviceSession::with_occlusion_color_targets(
+                programmed: DeviceSession::with_query_capabilities(
                     backend.occlusion_color_targets(),
+                    backend.timestamp_frequency(),
                 ),
                 graphics,
                 backend,
@@ -431,7 +432,7 @@ impl BrowserState {
                     self.statistics.uploads += 1;
                     self.statistics.upload_bytes += values.len() as u64 * 4;
                 }
-                Command::Fence => {}
+                Command::Fence | Command::Timestamp(_) => {}
                 Command::Blit(_) | Command::Scale(_) => self.statistics.blits += 1,
                 Command::Draw(_) | Command::ProgramDraw(_) => self.statistics.draws += 1,
                 Command::Clear(_) => self.statistics.clears += 1,

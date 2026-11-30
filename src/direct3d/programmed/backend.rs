@@ -4,7 +4,12 @@ use super::{D3d9ExRequest, D3d9Request, Error, Pool, Request, Response, Result, 
 
 impl Session {
     pub fn with_occlusion_color_targets(limit: u32) -> Self {
+        Self::with_query_capabilities(limit, None)
+    }
+
+    pub fn with_query_capabilities(limit: u32, timestamp_frequency: Option<u64>) -> Self {
         Self {
+            queries: super::query::QueryStore::with_timestamps(timestamp_frequency),
             occlusion_color_targets: Some(limit.min(super::device::TARGETS as u32)),
             ..Self::default()
         }
@@ -207,10 +212,10 @@ impl Session {
             | Q::RasterStatus { device, .. } => *device,
             Q::AddRef { .. }
             | Q::Release { .. }
+            | Q::Adapter { .. }
             | Q::AdapterCount { .. }
             | Q::AdapterMode { .. }
             | Q::Caps { .. }
-            | Q::Adapter { .. }
             | Q::CheckDeviceMultisampleType { .. }
             | Q::CheckFormat { .. }
             | Q::D3d8 { .. } => return Ok(false),

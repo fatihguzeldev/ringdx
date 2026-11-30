@@ -4,6 +4,7 @@ mod occlusion;
 mod pipeline;
 mod program;
 mod sampled;
+mod timestamp;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -173,6 +174,7 @@ pub struct WebGpu {
     pipelines: Pipelines,
     programs: Programs,
     occlusion: OcclusionRenderer,
+    timestamp_marker: Option<wgpu::ComputePipeline>,
     scratch: HashMap<ScratchKey, GpuImage>,
     default_texture: GpuImage,
     default_palette: GpuImage,
@@ -251,6 +253,7 @@ impl WebGpu {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
                 required_limits,
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 ..Default::default()
             })
             .await
@@ -318,6 +321,7 @@ impl WebGpu {
             programs: Programs::default(),
             plane_pipelines: depth::Planes::default(),
             occlusion: OcclusionRenderer::default(),
+            timestamp_marker: None,
             scratch: HashMap::new(),
             default_texture,
             default_palette,
@@ -328,6 +332,15 @@ impl WebGpu {
 
     pub fn max_extent(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn timestamp_frequency(&self) -> Option<u64> {
+        self.device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+            .then(|| {
+                (1_000_000_000.0 / f64::from(self.queue.get_timestamp_period())).round() as u64
+            })
     }
 
     pub fn occlusion_color_targets(&self) -> u32 {
@@ -372,6 +385,8 @@ impl WebGpu {
         let mut encoder: Option<wgpu::CommandEncoder> = None;
         let mut occlusion: Option<OcclusionBatch> = None;
         let mut query_readbacks = Vec::new();
+        let mut timestamps: Option<timestamp::TimestampBatch> = None;
+        let mut timestamp_readbacks = Vec::new();
         let mut wrote = false;
         let mut commands = commands.into_iter().peekable();
         while let Some(command) = commands.next() {
@@ -396,7 +411,6 @@ impl WebGpu {
                     self.queue.write_buffer(&backing, u64::from(offset), &bytes);
                     wrote = true;
                 }
-                Command::Fence => {}
                 Command::DepthUpload {
                     target,
                     rect,
@@ -406,6 +420,23 @@ impl WebGpu {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());
                     self.write_plane(encoder, &target, rect, stencil, &values);
                     self.mark_written(&target);
+                }
+                Command::Fence => {}
+                Command::Timestamp(token) => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    if timestamps
+                        .as_ref()
+                        .is_some_and(timestamp::TimestampBatch::full)
+                    {
+                        timestamp_readbacks
+                            .push(timestamps.take().unwrap().resolve(&self.device, encoder));
+                    }
+                    let pipeline = self
+                        .timestamp_marker
+                        .get_or_insert_with(|| timestamp::marker_pipeline(&self.device));
+                    timestamps
+                        .get_or_insert_with(|| timestamp::TimestampBatch::new(&self.device))
+                        .record(encoder, pipeline, token);
                 }
                 Command::Blit(blit) => {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());
@@ -498,6 +529,10 @@ impl WebGpu {
                 }
             }
         }
+        if let Some(batch) = timestamps {
+            timestamp_readbacks
+                .push(batch.resolve(&self.device, encoder.get_or_insert_with(|| self.encoder())));
+        }
         if let Some(batch) = occlusion {
             query_readbacks
                 .push(batch.encode(&self.device, encoder.get_or_insert_with(|| self.encoder())));
@@ -506,6 +541,9 @@ impl WebGpu {
             self.finish(&mut encoder);
         } else if wrote {
             self.queue.submit([]);
+        }
+        for readback in timestamp_readbacks {
+            readback.publish();
         }
         for readback in query_readbacks {
             readback.publish();

@@ -3,6 +3,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn timed_issues_keep_their_own_64_bit_result() {
+        let mut store = QueryStore::with_timestamps(Some(1_000_000_000));
+        let mut gpu = Graphics::new();
+        let query = store.create(Handle(7), 1, QueryKind::Timestamp).unwrap();
+        for _ in 0..2 {
+            store.issue(query, 1, ISSUE_END, &mut gpu).unwrap();
+        }
+        let issued = gpu.take_commands();
+        let [Command::Timestamp(first), Command::Timestamp(second)] = &issued[..] else {
+            panic!()
+        };
+        gpu.complete_through(gpu.sequence());
+        first.complete(Some(17));
+        assert_eq!(
+            store
+                .poll_value(query, 1, DeviceStatus::Operational, 8, 1, &mut gpu)
+                .unwrap()
+                .hresult,
+            1
+        );
+        assert!(gpu.take_flush_requested());
+        second.complete(Some(u64::MAX - 4));
+        assert_eq!(
+            store
+                .poll_value(query, 1, DeviceStatus::Operational, 8, 0, &mut gpu)
+                .unwrap()
+                .data,
+            Some(u64::MAX - 4)
+        );
+        assert_eq!(
+            store
+                .poll_value(query, 1, DeviceStatus::Operational, 4, 0, &mut gpu)
+                .unwrap_err(),
+            Error::INVALID_CALL
+        );
+        assert!(!QueryStore::default().supports(QueryKind::Timestamp));
+    }
+
+    #[test]
     fn event_finishes_at_its_own_latest_fence() {
         let mut queries = QueryStore::default();
         let mut graphics = Graphics::new();
@@ -159,7 +198,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::graphics::{Arena, Command, Graphics, Occlusion};
+use crate::graphics::{Arena, Command, Graphics, Occlusion, Timestamp};
 
 use super::{DeviceStatus, Error, Handle};
 
@@ -189,6 +228,14 @@ pub enum QueryKind {
 }
 
 impl QueryKind {
+    pub(super) fn size(self) -> u32 {
+        if matches!(self, Self::Timestamp | Self::TimestampFreq) {
+            8
+        } else {
+            4
+        }
+    }
+
     pub fn supported(self) -> bool {
         matches!(self, Self::Event | Self::Occlusion)
     }
@@ -199,6 +246,13 @@ pub struct QueryData {
     pub hresult: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct WideQueryData {
+    pub hresult: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<u64>,
 }
 
 pub(super) struct Query {
@@ -212,6 +266,11 @@ pub(super) struct Query {
 enum QueryState {
     Idle,
     Building(Occlusion),
+    Timing,
+    Timestamp {
+        fence: u64,
+        token: Timestamp,
+    },
     Issued {
         fence: u64,
         occlusion: Option<Occlusion>,
@@ -220,18 +279,34 @@ enum QueryState {
 
 #[derive(Default)]
 pub(super) struct QueryStore {
+    timestamp_frequency: Option<u64>,
     arena: Arena<Query>,
     active: HashMap<Handle, Vec<(Handle, Occlusion)>>,
 }
 
 impl QueryStore {
+    pub(super) fn with_timestamps(frequency: Option<u64>) -> Self {
+        Self {
+            timestamp_frequency: frequency.filter(|f| *f != 0),
+            ..Self::default()
+        }
+    }
+    pub(super) fn supports(&self, kind: QueryKind) -> bool {
+        kind.supported()
+            || self.timestamp_frequency.is_some()
+                && matches!(
+                    kind,
+                    QueryKind::Timestamp | QueryKind::TimestampFreq | QueryKind::TimestampDisjoint
+                )
+    }
+
     pub fn create(
         &mut self,
         owner: Handle,
         generation: u64,
         kind: QueryKind,
     ) -> Result<Handle, Error> {
-        if !kind.supported() {
+        if !self.supports(kind) {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(Handle(self.arena.insert(Query {
@@ -331,7 +406,24 @@ impl QueryStore {
                 self.remove_active(owner, handle);
                 self.active.entry(owner).or_default().push((handle, token));
             }
-            (QueryKind::Event | QueryKind::Occlusion, ISSUE_END) => {
+            (QueryKind::TimestampDisjoint, ISSUE_BEGIN) => {
+                query.state = QueryState::Timing;
+            }
+            (QueryKind::Timestamp, ISSUE_END) => {
+                let token = Timestamp::default();
+                graphics.record(Command::Timestamp(token.clone()));
+                query.state = QueryState::Timestamp {
+                    fence: graphics.sequence(),
+                    token,
+                };
+            }
+            (
+                QueryKind::Event
+                | QueryKind::Occlusion
+                | QueryKind::TimestampFreq
+                | QueryKind::TimestampDisjoint,
+                ISSUE_END,
+            ) => {
                 let occlusion = if query.kind == QueryKind::Occlusion {
                     Some(match &query.state {
                         QueryState::Building(token) => token.clone(),
@@ -361,14 +453,30 @@ impl QueryStore {
         flags: u32,
         graphics: &mut Graphics,
     ) -> Result<QueryData, Error> {
-        if flags & !GET_DATA_FLUSH != 0 || matches!(size, 1..=3) {
+        let value = self.poll_value(handle, generation, device, size, flags, graphics)?;
+        Ok(QueryData {
+            hresult: value.hresult,
+            data: value.data.map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
+        })
+    }
+
+    pub fn poll_value(
+        &self,
+        handle: Handle,
+        generation: u64,
+        device: DeviceStatus,
+        size: u32,
+        flags: u32,
+        graphics: &mut Graphics,
+    ) -> Result<WideQueryData, Error> {
+        if flags & !GET_DATA_FLUSH != 0 {
             return Err(Error::INVALID_CALL);
         }
         let query = self.query(handle)?;
-        if query.generation != generation {
+        if query.generation != generation || size != 0 && size < query.kind.size() {
             return Err(Error::INVALID_CALL);
         }
-        let pending = QueryData {
+        let pending = WideQueryData {
             hresult: 1,
             data: None,
         };
@@ -381,7 +489,23 @@ impl QueryStore {
         let data = match &query.state {
             // A newly created query is signaled with an undefined payload.
             QueryState::Idle => None,
-            QueryState::Building(_) => return Err(Error::INVALID_CALL),
+            QueryState::Building(_) | QueryState::Timing => return Err(Error::INVALID_CALL),
+            QueryState::Timestamp { fence, token } => {
+                if token.result() == Some(None) {
+                    return Err(Error::DRIVER_INTERNAL_ERROR);
+                }
+                let Some(value) = token
+                    .result()
+                    .flatten()
+                    .filter(|_| *fence <= graphics.completed_sequence())
+                else {
+                    if flags == GET_DATA_FLUSH {
+                        graphics.request_flush();
+                    }
+                    return Ok(pending);
+                };
+                (size != 0).then_some(value)
+            }
             QueryState::Issued { fence, occlusion } => {
                 if occlusion.as_ref().is_some_and(Occlusion::failed) {
                     return Err(Error::DRIVER_INTERNAL_ERROR);
@@ -394,9 +518,15 @@ impl QueryStore {
                     }
                     return Ok(pending);
                 };
-                (size != 0).then_some(u32::try_from(samples).unwrap_or(u32::MAX))
+                (size != 0).then_some(match query.kind {
+                    QueryKind::TimestampFreq => {
+                        self.timestamp_frequency.ok_or(Error::NOT_AVAILABLE)?
+                    }
+                    QueryKind::TimestampDisjoint => 0, // One WebGPU device uses a constant timestamp period.
+                    _ => samples,
+                })
             }
         };
-        Ok(QueryData { hresult: 0, data })
+        Ok(WideQueryData { hresult: 0, data })
     }
 }

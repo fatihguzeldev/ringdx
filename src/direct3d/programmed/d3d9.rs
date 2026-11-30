@@ -165,6 +165,8 @@ pub enum D3d9Response {
     Handle(Handle),
     QueryKind(QueryKind),
     QueryData(QueryData),
+    #[serde(rename = "query_data")]
+    WideQueryData(super::query::WideQueryData),
     Unit,
 }
 
@@ -418,7 +420,7 @@ impl Session {
             }
             D3d9Request::CheckQuerySupport { device, kind } => {
                 self.check_d3d9(device)?;
-                D3d9Response::Bool(kind.supported())
+                D3d9Response::Bool(self.queries.supports(kind))
             }
             D3d9Request::CreateQuery { device, kind } => {
                 self.check_d3d9_operational(device)?;
@@ -434,8 +436,7 @@ impl Session {
                 D3d9Response::Handle(owner)
             }
             D3d9Request::GetQueryDataSize { query } => {
-                self.queries.query(query)?;
-                D3d9Response::Number(4)
+                D3d9Response::Number(self.queries.query(query)?.kind.size())
             }
             D3d9Request::IssueQuery { query, flags } => {
                 let owner = self.queries.query(query)?.owner;
@@ -448,6 +449,18 @@ impl Session {
             D3d9Request::GetQueryData { query, size, flags } => {
                 let owner = self.queries.query(query)?.owner;
                 let device = self.device(owner)?;
+                if self.queries.query(query)?.kind.size() == 8 {
+                    return Ok(Response::D3d9(D3d9Response::WideQueryData(
+                        self.queries.poll_value(
+                            query,
+                            device.generation,
+                            device.state,
+                            size,
+                            flags,
+                            graphics,
+                        )?,
+                    )));
+                }
                 let data = self.queries.poll(
                     query,
                     device.generation,

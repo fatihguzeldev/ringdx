@@ -6,6 +6,7 @@ mod commands;
 mod occlusion;
 mod pixels;
 mod program;
+mod timestamp;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -24,6 +25,7 @@ pub use program::{
     ConstantBank, DrawFog, FogParameters, IndexFormat, PointParameters, ProgramDraw,
     ProgramIndices, ProgramStream, ProgramTexture, ProgramTopology,
 };
+pub use timestamp::Timestamp;
 
 const DEFAULT_MAX_EXTENT: u32 = 8192;
 const DEFAULT_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
@@ -383,7 +385,7 @@ impl Graphics {
             Command::Upload { texture, .. } => self.use_image(texture, true, false),
             Command::UploadBuffer { buffer, .. } => self.use_buffer(buffer),
             Command::DepthUpload { target, .. } => self.use_image(target, true, true),
-            Command::Fence => {}
+            Command::Fence | Command::Timestamp(_) => {}
             Command::Blit(blit) => self.use_blit(blit, true),
             Command::Scale(scale) => {
                 self.use_image(&scale.source, false, false);

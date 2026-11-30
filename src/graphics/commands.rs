@@ -26,6 +26,7 @@ pub enum Command {
         values: Vec<u32>,
     },
     Fence,
+    Timestamp(super::Timestamp),
     Blit(Blit),
     Scale(Scale),
     Clear(Clear),

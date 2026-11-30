@@ -32,7 +32,6 @@ const REFRESH_HZ: u32 = 60;
 const MODE_SIZE: u32 = 24;
 const FILTER_SIZE: u32 = 12;
 const DEFAULT_FRAME_LATENCY: usize = 3;
-const ADAPTER_LUID: u64 = 1;
 
 pub(super) fn supports_a1(graphics: &Graphics, version: Version) -> bool {
     version.is_ex() && graphics.max_extent() >= 8192 && graphics.budget_bytes() >= 2048 * 8192 * 4
@@ -485,7 +484,7 @@ impl Session {
                 if size != MODE_SIZE || index != 0 || !adapter_filter(filter)? {
                     return Err(Error::INVALID_CALL);
                 }
-                adapter_mode(graphics)
+                mode_response(super::adapter_mode(graphics))
             }
             GetAdapterDisplayModeEx {
                 factory,
@@ -496,11 +495,11 @@ impl Session {
                 if size != MODE_SIZE {
                     return Err(Error::INVALID_CALL);
                 }
-                adapter_mode(graphics)
+                mode_response(self.display_mode(graphics))
             }
             GetAdapterLuid { factory, adapter } => {
                 self.ex_factory(factory, adapter)?;
-                D3d9ExResponse::Luid(ADAPTER_LUID)
+                D3d9ExResponse::Luid(crate::graphics::ADAPTER_LUID)
             }
             GetDisplayModeEx {
                 device,
@@ -511,13 +510,17 @@ impl Session {
                     return Err(Error::INVALID_CALL);
                 }
                 let presentation = self.ex_chain(device, swap_chain)?.presentation;
-                D3d9ExResponse::Mode {
-                    mode: DisplayModeEx::new(
-                        presentation.width,
-                        presentation.height,
-                        presentation.format,
-                    ),
-                    rotation: 1,
+                if presentation.windowed {
+                    mode_response(self.display_mode(graphics))
+                } else {
+                    D3d9ExResponse::Mode {
+                        mode: DisplayModeEx::new(
+                            presentation.width,
+                            presentation.height,
+                            presentation.format,
+                        ),
+                        rotation: 1,
+                    }
                 }
             }
             PresentEx {
@@ -669,6 +672,9 @@ impl Session {
                 pixels,
             } => {
                 self.require_ex(device)?.state.check()?;
+                if desc.format == PixelFormat::A1 && !supports_a1(graphics, Version::D3d9Ex) {
+                    return Err(Error::NOT_AVAILABLE);
+                }
                 if desc.width == 0
                     || desc.height == 0
                     || desc.width > graphics.max_extent()
@@ -712,15 +718,16 @@ impl Session {
                 let mut status = 0;
                 for handle in resources {
                     let resource = self.resource(handle, device)?;
-                    if !matches!(
-                        resource.kind,
-                        ResourceKind::Image(_)
-                            | ResourceKind::Buffer(_)
-                            | ResourceKind::SharedBuffer(_)
-                    ) {
-                        return Err(Error::INVALID_CALL);
-                    }
-                    if !resource.pool.gpu_visible() {
+                    let resident = match &resource.kind {
+                        ResourceKind::Image(image) => image
+                            .levels
+                            .iter()
+                            .all(|level| level.borrow().gpu.is_some()),
+                        ResourceKind::Buffer(buffer) => buffer.gpu.is_some(),
+                        ResourceKind::SharedBuffer(_) => self.buffer(handle, device)?.gpu.is_some(),
+                        _ => return Err(Error::INVALID_CALL),
+                    };
+                    if !resident {
                         status = S_RESIDENT_IN_SHARED_MEMORY;
                     }
                 }
@@ -920,6 +927,12 @@ impl Session {
         shared: Option<Handle>,
     ) -> Result<D3d9ExResponse> {
         let mut spec = family.normalize(image)?;
+        if spec.desc.format == PixelFormat::A1 && !supports_a1(graphics, Version::D3d9Ex) {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        if spec.sample_count == 0 {
+            spec.sample_count = 1;
+        }
         if let Some(lease) = shared.filter(|_| spec.pool == Pool::SystemMem) {
             if family != ExImageFamily::Texture
                 || spec.levels != 1
@@ -1038,8 +1051,7 @@ fn adapter_filter(filter: DisplayModeFilter) -> Result<bool> {
         && filter.scanline_ordering != ScanlineOrdering::Interlaced)
 }
 
-fn adapter_mode(graphics: &Graphics) -> D3d9ExResponse {
-    let mode = super::adapter_mode(graphics);
+fn mode_response(mode: super::AdapterMode) -> D3d9ExResponse {
     D3d9ExResponse::Mode {
         mode: DisplayModeEx::new(mode.width, mode.height, mode.format),
         rotation: 1,

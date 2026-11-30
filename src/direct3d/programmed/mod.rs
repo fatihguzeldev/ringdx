@@ -46,6 +46,7 @@ use resources::{Resource, ResourceKind};
 
 #[derive(Default)]
 pub struct Session {
+    fullscreen: Option<Handle>,
     domain: Option<u64>,
     occlusion_color_targets: Option<u32>,
     factories: Arena<Factory>,
@@ -798,7 +799,7 @@ impl Session {
             Q::AdapterMode { factory, adapter } => {
                 self.factory_version(factory)?;
                 valid_adapter(adapter)?;
-                A::Mode(adapter_mode(graphics))
+                A::Mode(self.display_mode(graphics))
             }
             Q::Caps { factory, adapter } => {
                 let version = self.factory_version(factory)?;

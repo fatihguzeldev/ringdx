@@ -33,6 +33,9 @@ const MAX_BUFFER_SIZE: u32 = 256 * 1024 * 1024;
 static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(1);
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
+/// Identifier of the single browser adapter shared by Direct3D and display queries.
+pub const ADAPTER_LUID: u64 = 1;
+
 #[derive(Debug)]
 struct TextureIdentity {
     sample_count: u32,

@@ -247,7 +247,9 @@ const fn windowed() -> bool {
 
 pub(super) fn supports_samples(format: PixelFormat, count: u32) -> bool {
     count == 1 && format != PixelFormat::A1
-        || count == 4 && (super::draw::program_color(format) || format.is_depth())
+        || count == 4
+            && (super::draw::program_color(format)
+                || format.is_depth() && !format.is_lockable_plane())
 }
 
 impl Presentation {

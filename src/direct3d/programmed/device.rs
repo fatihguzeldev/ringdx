@@ -459,6 +459,7 @@ impl Session {
         );
         device.chain = chain;
         self.retain_bindings(owner)?;
+        self.update_display_owner(owner, presentation.windowed);
         Ok(owner)
     }
 
@@ -600,6 +601,7 @@ impl Session {
         }
         self.queries.remove_device(owner);
         self.ex.remove_device(owner);
+        self.update_display_owner(owner, true);
     }
 
     fn retain_bindings(&mut self, owner: Handle) -> Result<()> {
@@ -1098,6 +1100,7 @@ impl Session {
         if hung {
             self.discard_hung_device_storage(graphics, owner);
         }
+        self.update_display_owner(owner, presentation.windowed);
         Ok(())
     }
 

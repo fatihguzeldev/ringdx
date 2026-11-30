@@ -107,6 +107,24 @@ pub struct AdapterIdentifier {
 }
 
 impl Session {
+    pub(super) fn display_mode(&self, graphics: &Graphics) -> super::AdapterMode {
+        let mut mode = adapter_mode(graphics);
+        if let Some(current) = self.fullscreen.and_then(|id| self.devices.get(id.0)) {
+            mode.width = current.presentation.width;
+            mode.height = current.presentation.height;
+            mode.format = current.presentation.format;
+        }
+        mode
+    }
+
+    pub(super) fn update_display_owner(&mut self, device: Handle, windowed: bool) {
+        if !windowed {
+            self.fullscreen = Some(device);
+        } else if self.fullscreen == Some(device) {
+            self.fullscreen = None;
+        }
+    }
+
     pub(super) fn adapter_request(
         &self,
         graphics: &Graphics,
@@ -130,7 +148,7 @@ impl Session {
                 device_name: r"\\.\DISPLAY1",
                 vendor_id: 0,
                 device_id: 0,
-                luid: 1,
+                luid: crate::graphics::ADAPTER_LUID,
             })),
             ModeCount { format } => Ok(Response::Number(u32::from(matches_mode(format)?))),
             EnumMode { format, mode } => {
@@ -173,6 +191,7 @@ impl Session {
                 if display_format != display.format
                     || !program_color(target_format)
                     || !depth_format.is_depth()
+                    || depth_format.is_lockable_plane()
                 {
                     return Err(Error::NOT_AVAILABLE);
                 }

@@ -1479,3 +1479,69 @@ fn process_vertices_projects_to_the_destination_layout_and_preserves_guard_bytes
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn ex_windowed_modes_follow_the_display_and_residency_follows_physical_allocations() {
+    let mut graphics = Graphics::new();
+    let mut session = Session::new();
+    let pp = presentation(PixelFormat::Xrgb8888, SwapEffect::Discard);
+    let device = create_device(&mut session, &mut graphics, Extended, pp);
+    let query_mode = |session: &mut Session, graphics: &mut Graphics| {
+        let D3d9ExResponse::Mode { mode, rotation } = ex(
+            session,
+            graphics,
+            Ex::GetDisplayModeEx {
+                device,
+                swap_chain: None,
+                size: 24,
+            },
+        )
+        .unwrap() else {
+            panic!("display mode");
+        };
+        assert_eq!(rotation, 1);
+        (mode.width, mode.height)
+    };
+    assert_eq!(query_mode(&mut session, &mut graphics), (640, 480));
+    let fullscreen = create_device(
+        &mut session,
+        &mut graphics,
+        Extended,
+        Presentation {
+            width: 320,
+            height: 200,
+            windowed: false,
+            ..pp
+        },
+    );
+    assert_eq!(query_mode(&mut session, &mut graphics), (320, 200));
+    session
+        .call(&mut graphics, Request::Release { handle: fullscreen })
+        .unwrap();
+    assert_eq!(query_mode(&mut session, &mut graphics), (640, 480));
+
+    let cpu = surface(
+        &mut session,
+        &mut graphics,
+        device,
+        spec(PixelFormat::Depth16Lockable, 4, 4, Pool::Default, 0),
+    );
+    let gpu = surface(
+        &mut session,
+        &mut graphics,
+        device,
+        spec(PixelFormat::Argb8888, 4, 4, Pool::Default, 0),
+    );
+    let sequence = graphics.sequence();
+    for (resources, status) in [(vec![gpu], 0), (vec![gpu, cpu], 0x08760876)] {
+        assert_eq!(
+            ex(
+                &mut session,
+                &mut graphics,
+                Ex::CheckResourceResidency { device, resources }
+            ),
+            Ok(D3d9ExResponse::Hresult(status))
+        );
+    }
+    assert_eq!(graphics.sequence(), sequence);
+}

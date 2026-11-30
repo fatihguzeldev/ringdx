@@ -61,6 +61,12 @@ pub struct Session {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    Direct3dCreate9 {
+        sdk_version: u32,
+    },
+    Direct3dCreate9Ex {
+        sdk_version: u32,
+    },
     Direct3dCreate8 {
         sdk_version: u32,
     },
@@ -782,6 +788,15 @@ impl Session {
                 A::GammaRamp(self.swap_chain(device, chain)?.gamma.entries())
             }
             Q::CreateFactory { version } => A::Handle(self.create_factory(version, 4)),
+            Q::Direct3dCreate9 { sdk_version } => A::OptionalHandle(
+                (sdk_version == 32).then(|| self.create_factory(Version::D3d9, 4)),
+            ),
+            Q::Direct3dCreate9Ex { sdk_version } => {
+                if sdk_version != 32 {
+                    return Err(Error::NOT_AVAILABLE);
+                }
+                A::Handle(self.create_factory(Version::D3d9Ex, 4))
+            }
             Q::Direct3dCreate8 { sdk_version } => {
                 let minor = match sdk_version {
                     120 => 1,

@@ -74,3 +74,9 @@ export function createSession(
   canvas?: HTMLCanvasElement | OffscreenCanvas | null,
   options?: SessionOptions,
 ): Promise<BrowserSession>;
+
+/** Selects the Direct3D 8 (120) or 8.1 (220) SDK profile. */
+export function Direct3DCreate8(session: BrowserSession, sdkVersion?: number): Handle | null;
+export function Direct3DCreate9(session: BrowserSession, sdkVersion?: number): Handle | null;
+/** Throws an error with the native HRESULT when Ex factory creation fails. */
+export function Direct3DCreate9Ex(session: BrowserSession, sdkVersion?: number): Handle;

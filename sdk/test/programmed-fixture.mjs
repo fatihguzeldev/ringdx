@@ -1,6 +1,6 @@
 import { verifyLegacyShaderPixels } from "./shader-fixture.mjs";
 import { verifyDepthPlanes, verifyMonochrome } from "./ex-fixture.mjs";
-import { createSession } from "../index.js";
+import { createSession, Direct3DCreate8, Direct3DCreate9, Direct3DCreate9Ex } from "../index.js";
 import { verifyMultisampling, verifySampledTextures } from "./texture-fixture.mjs";
 
 function check(condition, message) {
@@ -856,6 +856,13 @@ async function verifyTimestamps(d3d9, dev) {
 }
 
 export async function verifyProgrammed() {
+  const factories = await createSession();
+  try {
+    check(typeof Direct3DCreate8(factories, 120) === "bigint" && typeof Direct3DCreate8(factories, 220) === "bigint", "D3D8 SDK profiles");
+    check(Direct3DCreate8(factories, 0) === null && Direct3DCreate9(factories, 0) === null, "failed base factory returns NULL");
+    check(typeof Direct3DCreate9(factories) === "bigint" && typeof Direct3DCreate9Ex(factories) === "bigint", "base and Ex factories");
+    check(resultCode(() => Direct3DCreate9Ex(factories, 0)) === 0x8876086a, "invalid Ex SDK HRESULT");
+  } finally { factories.free(); }
   {
     const session=await createSession();
     try { await verifyLegacyShaderPixels(session,calls(session,"d3d8"),words); } finally {session.free();}

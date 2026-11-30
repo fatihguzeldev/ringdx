@@ -384,6 +384,22 @@ fn legacy_dependent_matrix_texture_rows_and_depth() {
         assert!(program.wgsl().contains("dot(original_t1.xyz, (t0).xyz)"));
     }
 
+    let pixel = Shader::decode(
+        Api::D3d8,
+        &bytes(&[0xffff_0101, 66, t(0), 1, 0x800f_0000, s(0), 0xffff]),
+    )
+    .unwrap();
+    for dimension in [
+        TextureDimension::D2,
+        TextureDimension::D3,
+        TextureDimension::Cube,
+    ] {
+        let bound = pixel.with_legacy_sampler_dimensions(&[dimension]).unwrap();
+        let program = LinkedProgram::link_optional(None, Some(&bound), &decl).unwrap();
+        assert_eq!(program.samplers()[0].dimension, dimension);
+        assert_eq!(bound.sampler_slots().collect::<Vec<_>>(), [0]);
+    }
+
     for sequence in [
         vec![72, t(2), s(0)],
         vec![71, t(1), s(0)],

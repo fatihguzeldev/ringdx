@@ -392,6 +392,41 @@ impl Shader {
         self.profile.minor
     }
 
+    pub fn sampler_slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.used_samplers.iter().copied()
+    }
+
+    pub fn with_legacy_sampler_dimensions(
+        &self,
+        dimensions: &[TextureDimension],
+    ) -> Result<Self, ShaderError> {
+        if self.stage() != Stage::Pixel || self.major() != 1 {
+            return Err(ShaderError::link(
+                "sampler dimensions are implicit only in pixel shader model 1",
+            ));
+        }
+        for ins in &self.instructions {
+            if matches!(
+                ins.opcode,
+                op::TEXM3X3TEX | op::TEXM3X3SPEC | op::TEXM3X3VSPEC
+            ) && dimensions.get(ins.destination.unwrap().register.index as usize)
+                == Some(&TextureDimension::D2)
+            {
+                return Err(ShaderError::link(
+                    "three-row texture matrix requires a cube or volume texture",
+                ));
+            }
+        }
+        let mut shader = self.clone();
+        for (slot, dimension) in &mut shader.samplers {
+            let bound = dimensions
+                .get(*slot as usize)
+                .ok_or_else(|| ShaderError::link("missing bound sampler dimension"))?;
+            *dimension = *bound;
+        }
+        Ok(shader)
+    }
+
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }

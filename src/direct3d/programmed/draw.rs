@@ -483,6 +483,21 @@ impl Session {
             137 | 139 | 141..=143 | 145..=148 => {
                 device.bindings.lighting.set_render(state, value)?
             }
+            154 | 155 | 158..=160 | 166 => {
+                let f = f32::from_bits(value);
+                if !f.is_finite() || f < 0. {
+                    return Err(Error::INVALID_CALL);
+                }
+                let p = &mut device.bindings.points;
+                match state {
+                    154 => p.size = f,
+                    155 => p.min = f,
+                    166 => p.max = f,
+                    _ => p.attenuation[(state - 158) as usize] = f,
+                }
+            }
+            156 => device.bindings.points.sprite = value != 0,
+            157 => device.bindings.points.scale = value != 0,
             168 if value <= 15 => raster.color_write_mask = value,
             171 if (1..=5).contains(&value) => device.bindings.blend_operation = value,
             174 if device.version != Version::D3d8 => device.bindings.scissor_enabled = value != 0,
@@ -526,6 +541,12 @@ impl Session {
             59 => bindings.stencil.write_mask,
             60 => raster.texture_factor,
             137 | 139 | 141..=143 | 145..=148 => bindings.lighting.render(state),
+            154 => bindings.points.size.to_bits(),
+            155 => bindings.points.min.to_bits(),
+            156 => u32::from(bindings.points.sprite),
+            157 => u32::from(bindings.points.scale),
+            158..=160 => bindings.points.attenuation[(state - 158) as usize].to_bits(),
+            166 => bindings.points.max.to_bits(),
             168 => raster.color_write_mask,
             171 => bindings.blend_operation,
             174 => u32::from(bindings.scissor_enabled),
@@ -563,7 +584,7 @@ impl Session {
         Ok(())
     }
 
-    fn program(&mut self, owner: Handle) -> Result<Arc<LinkedProgram>> {
+    fn program(&mut self, owner: Handle, points: bool) -> Result<Arc<LinkedProgram>> {
         let device = self.device(owner)?;
         let bindings = &device.bindings;
         let pixel = bindings
@@ -597,6 +618,7 @@ impl Session {
             }
         }
         let key = ProgramKey {
+            points: points.then_some(bindings.points.sprite),
             legacy_samplers,
             vertex: bindings.vertex_shader,
             pixel: bindings.pixel_shader,
@@ -630,7 +652,7 @@ impl Session {
             .map_err(shader_error)?;
         let pixel = specialized.as_ref().or(pixel);
         let linked = Arc::new(
-            LinkedProgram::link_with_stages(vertex, pixel, &declaration, &key.stages)
+            LinkedProgram::link_with_stages(vertex, pixel, &declaration, &key.stages, key.points)
                 .map_err(shader_error)?,
         );
         let cache = &mut self.device_mut(owner)?.linked;
@@ -645,6 +667,7 @@ impl Session {
         &mut self,
         graphics: &mut Graphics,
         owner: Handle,
+        primitive: Primitive,
     ) -> Result<Option<ProgramDraw>> {
         let device = self.device(owner)?;
         if !device.scene {
@@ -656,7 +679,8 @@ impl Session {
             return Ok(None);
         }
         device.state.check()?;
-        let program = self.program(owner)?;
+        let points = primitive == Primitive::PointList;
+        let program = self.program(owner, points)?;
         let device = self.device(owner)?;
         let bindings = &device.bindings;
         let primary = self.target_extent(owner)?;
@@ -814,6 +838,7 @@ impl Session {
             .uses_lighting()
             .then(|| Arc::clone(&bindings.lighting.uniform));
         Ok(Some(ProgramDraw {
+            points: points.then_some((bindings.points, bindings.transforms.world_view)),
             lighting,
             fog: raster.fog_enabled.then_some(crate::graphics::DrawFog {
                 parameters: bindings.fog,
@@ -852,7 +877,10 @@ impl Session {
         primitive_count: u32,
         indexed: Option<IndexedDraw>,
     ) -> Result<()> {
-        let Some(mut draw) = self.draw_context(graphics, owner)? else {
+        if primitive == Primitive::PointList && indexed.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        let Some(mut draw) = self.draw_context(graphics, owner, primitive)? else {
             return Ok(());
         };
         let count = primitive.element_count(primitive_count)?;
@@ -1024,7 +1052,10 @@ impl Session {
             vertices,
             indices,
         } = request;
-        let Some(mut draw) = self.draw_context(graphics, owner)? else {
+        if primitive == Primitive::PointList && indices.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        let Some(mut draw) = self.draw_context(graphics, owner, primitive)? else {
             return Ok(());
         };
         let count = primitive.element_count(primitive_count)?;
@@ -1144,9 +1175,23 @@ impl Session {
         &mut self,
         graphics: &mut Graphics,
         owner: Handle,
-        draw: ProgramDraw,
+        mut draw: ProgramDraw,
         uses: Vec<(Handle, Range<u32>)>,
     ) -> Result<()> {
+        if draw.points.is_some() {
+            for stream in &mut draw.streams {
+                stream.offset = stream
+                    .stride
+                    .checked_mul(draw.range.start)
+                    .and_then(|o| o.checked_add(stream.offset))
+                    .ok_or(Error::INVALID_CALL)?;
+                stream.per_instance = true;
+            }
+            draw.instances = draw.range.end - draw.range.start;
+            draw.range = 0..6;
+            draw.topology = ProgramTopology::TriangleList;
+            draw.state.cull_mode = 1;
+        }
         graphics.record(Command::ProgramDraw(Box::new(draw)));
         let sequence = graphics.sequence();
         let completed = graphics.completed_sequence();
@@ -1347,7 +1392,7 @@ fn upload_expansion(
 pub(super) fn fvf_declaration(fvf: u32) -> Result<VertexDeclaration> {
     use SemanticUsage::*;
     use VertexFormat::*;
-    if fvf & 0xf021 != 0 {
+    if fvf & 0xf001 != 0 {
         return Err(Error::INVALID_CALL);
     }
     let (position, format) = match fvf & 0x00e {
@@ -1373,6 +1418,9 @@ pub(super) fn fvf_declaration(fvf: u32) -> Result<VertexDeclaration> {
             return Err(Error::INVALID_CALL);
         }
         add(Normal, 0, Float3);
+    }
+    if fvf & 0x020 != 0 {
+        add(PointSize, 0, Float1);
     }
     if fvf & 0x040 != 0 {
         add(SemanticUsage::Color, 0, VertexFormat::Color);

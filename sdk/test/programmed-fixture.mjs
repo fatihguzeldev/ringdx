@@ -1,3 +1,4 @@
+import { verifyLegacyShaderPixels } from "./shader-fixture.mjs";
 import { verifyMonochrome } from "./ex-fixture.mjs";
 import { createSession } from "../index.js";
 import { verifyMultisampling, verifySampledTextures } from "./texture-fixture.mjs";
@@ -628,6 +629,10 @@ async function verifySharedBacking() {
 }
 
 export async function verifyProgrammed() {
+  {
+    const session=await createSession();
+    try { await verifyLegacyShaderPixels(session,calls(session,"d3d8"),words); } finally {session.free();}
+  }
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
   await verifyTextureStages();

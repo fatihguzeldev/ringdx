@@ -178,6 +178,7 @@ pub(super) struct Bindings {
     pub(super) transforms: FixedTransforms,
     pub(super) stages: super::stages::Stages,
     pub(super) fog: crate::graphics::FogParameters,
+    pub(super) points: crate::graphics::PointParameters,
     pub(super) lighting: super::lighting::Lighting,
     pub(super) alpha_test: crate::graphics::AlphaTest,
     pub(super) stencil: StencilState,
@@ -222,6 +223,7 @@ impl Bindings {
             transforms: FixedTransforms::default(),
             stages: Default::default(),
             fog: Default::default(),
+            points: Default::default(),
             lighting: Default::default(),
             alpha_test: crate::graphics::AlphaTest {
                 function: 8,
@@ -312,6 +314,7 @@ pub(super) struct Device {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ProgramKey {
+    pub(super) points: Option<bool>,
     pub(super) vertex: Option<Handle>,
     pub(super) pixel: Option<Handle>,
     pub(super) declaration: Option<Handle>,

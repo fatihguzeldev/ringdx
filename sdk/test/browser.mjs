@@ -38,7 +38,7 @@ const contentTypes = {
 const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, "http://localhost").pathname;
-    const fixturePath = /^\/sdk\/(?:index\.js|pkg\/ringdx(?:\.js|_bg\.wasm)|test\/(?:browser\.html|ex-present-benchmark\.mjs|(?:browser|programmed|texture|ex)-fixture\.mjs))$/;
+    const fixturePath = /^\/sdk\/(?:index\.js|pkg\/ringdx(?:\.js|_bg\.wasm)|test\/(?:browser\.html|ex-present-benchmark\.mjs|(?:browser|programmed|shader|texture|ex)-fixture\.mjs))$/;
     const shaderPath = /^\/src\/webgpu\/(?:pixel|clear|blit|draw|combine|present|scale|occlusion)\.wgsl$/;
     const path = resolve(root, "." + pathname);
     if ((!fixturePath.test(pathname) && !shaderPath.test(pathname)) || !path.startsWith(root + sep)) {

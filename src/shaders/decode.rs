@@ -890,10 +890,13 @@ impl Decoder {
                 ));
             }
         };
-        if semantic.usage == PointSize && register.file == File::Varying {
-            return Err(ShaderError::unsupported(
+        if semantic.usage == PointSize
+            && register.file == File::Varying
+            && (semantic.index != 0 || mask != 1)
+        {
+            return Err(ShaderError::invalid(
                 register_offset,
-                "programmable point size",
+                "point size requires a scalar output",
             ));
         }
         if register.file == File::Varying && semantic == Semantic::new(Position, 0) && mask != 15 {
@@ -967,9 +970,6 @@ impl Decoder {
             self.validate_legacy_texture(ins)?;
         }
         if let Some(dest) = ins.destination {
-            if dest.register == Register::new(File::Raster, 2) {
-                return Err(ShaderError::unsupported(offset, "programmable point size"));
-            }
             if profile.major == 3
                 && dest.register.file == File::Varying
                 && dest.mask & !self.program.declaration_mask(dest.register) != 0
@@ -988,7 +988,7 @@ impl Decoder {
                     | File::Varying
                     | File::Color
                     | File::Depth => true,
-                    File::Raster => dest.register.index <= 1,
+                    File::Raster => true,
                     File::Address => opcode == MOVA || opcode == MOV && profile.major == 1,
                     File::Texture => profile.stage == Stage::Pixel && profile.major == 1,
                     File::Predicate => opcode == SETP,

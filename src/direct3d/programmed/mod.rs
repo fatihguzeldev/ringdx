@@ -474,6 +474,7 @@ pub struct Caps {
     pub max_streams: u32,
     pub max_render_targets: u32,
     pub max_occlusion_render_targets: u32,
+    pub max_point_size: f32,
     pub max_vertex_constants: u32,
     pub vertex_shader_version: u32,
     pub pixel_shader_version: u32,
@@ -635,6 +636,7 @@ impl Session {
                     } else {
                         self.occlusion_color_targets()
                     },
+                    max_point_size: crate::graphics::PointParameters::MAX_SIZE,
                     max_vertex_constants: if version == Version::D3d8 { 96 } else { 256 },
                     vertex_shader_version: 0,
                     pixel_shader_version: 0,

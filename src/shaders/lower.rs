@@ -59,7 +59,13 @@ impl LinkedProgram {
         pixel: Option<&Shader>,
         declaration: &VertexDeclaration,
     ) -> Result<Self, ShaderError> {
-        Self::link_with_stages(vertex, pixel, declaration, &[CombinerStage::default(); 8])
+        Self::link_with_stages(
+            vertex,
+            pixel,
+            declaration,
+            &[CombinerStage::default(); 8],
+            None,
+        )
     }
 
     pub(crate) fn link_with_stages(
@@ -67,6 +73,7 @@ impl LinkedProgram {
         pixel: Option<&Shader>,
         declaration: &VertexDeclaration,
         stages: &[CombinerStage; 8],
+        points: Option<bool>,
     ) -> Result<Self, ShaderError> {
         if vertex.is_some_and(|shader| shader.stage() != Stage::Vertex)
             || pixel.is_some_and(|shader| shader.stage() != Stage::Pixel)
@@ -90,6 +97,7 @@ impl LinkedProgram {
             &vertex_registers,
             &pixel_registers,
             stages,
+            points,
         )?;
 
         let mut samplers = Vec::new();
@@ -130,7 +138,7 @@ impl LinkedProgram {
             "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, bump: array<array<vec4f, 2>, 8>, }\n\
              @group(0) @binding(0) var<uniform> vertex_constants: D3dConstants;\n\
              @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
-             struct DrawParameters { viewport: vec4f, alpha: vec4u, fog_modes: vec4u, fog_params: vec4f, world_view: mat4x4f, }\n\
+             struct DrawParameters { viewport: vec4f, alpha: vec4u, fog_modes: vec4u, fog_params: vec4f, world_view: mat4x4f, point_size:vec4f, point_scale:vec4f, }\n\
              override alpha_comparison: u32 = 8u;\n\
              @group(0) @binding(64) var<uniform> draw_parameters: DrawParameters;\n",
         );
@@ -272,6 +280,7 @@ enum VaryingValue {
     White,
     LitDiffuse,
     LitSpecular,
+    PointUv,
     Default,
 }
 
@@ -287,6 +296,8 @@ struct Interface {
     varyings: Vec<Varying>,
     position: VaryingValue,
     position_transformed: bool,
+    points: Option<bool>,
+    point_size: Option<VaryingValue>,
     normal: Option<u32>,
     colors: [Option<u32>; 2],
     fixed_specular: Option<usize>,
@@ -303,6 +314,7 @@ impl Interface {
         vertex_registers: &BTreeSet<Register>,
         pixel_registers: &BTreeSet<Register>,
         stages: &[CombinerStage; 8],
+        points: Option<bool>,
     ) -> Result<Self, ShaderError> {
         let mut interface = Self {
             attributes: Vec::new(),
@@ -311,6 +323,8 @@ impl Interface {
             varyings: Vec::new(),
             position: VaryingValue::Default,
             position_transformed: false,
+            points,
+            point_size: None,
             normal: None,
             colors: [None; 2],
             fixed_specular: None,
@@ -379,6 +393,16 @@ impl Interface {
             }
         }
 
+        if points.is_some() {
+            let size = Semantic::new(SemanticUsage::PointSize, 0);
+            if let Some(&(register, _)) = vertex_outputs.get(&size) {
+                interface.point_size = Some(VaryingValue::Register(register));
+            } else if vertex.is_none()
+                && let Some(element) = find_element(declaration, size)
+            {
+                interface.point_size = Some(VaryingValue::Attribute(interface.attribute(element)));
+            }
+        }
         if let Some(shader) = pixel {
             for &register in pixel_registers {
                 if register.file == File::Misc {
@@ -463,7 +487,9 @@ impl Interface {
                     continue;
                 }
                 let semantic = Semantic::new(SemanticUsage::TexCoord, stage.coord);
-                let uv = if vertex.is_some() && !vertex_outputs.contains_key(&semantic) {
+                let uv = if points == Some(true) {
+                    VaryingValue::PointUv
+                } else if vertex.is_some() && !vertex_outputs.contains_key(&semantic) {
                     VaryingValue::Default
                 } else {
                     interface.varying_source(semantic, vertex, declaration, &vertex_outputs)?
@@ -531,6 +557,9 @@ impl Interface {
         declaration: &VertexDeclaration,
         outputs: &BTreeMap<Semantic, (Register, u8)>,
     ) -> Result<VaryingValue, ShaderError> {
+        if self.points == Some(true) && semantic.usage == SemanticUsage::TexCoord {
+            return Ok(VaryingValue::PointUv);
+        }
         if vertex.is_some() {
             return outputs
                 .get(&semantic)
@@ -612,7 +641,16 @@ impl Interface {
         } else {
             "input: D3dVertexInput"
         };
-        writeln!(wgsl, "@vertex fn translated_vs({input}) -> D3dVaryings {{").unwrap();
+        let vertex_index = match (self.points.is_some(), input.is_empty()) {
+            (true, true) => "@builtin(vertex_index) point_vertex: u32",
+            (true, false) => ", @builtin(vertex_index) point_vertex: u32",
+            _ => "",
+        };
+        writeln!(
+            wgsl,
+            "@vertex fn translated_vs({input}{vertex_index}) -> D3dVaryings {{"
+        )
+        .unwrap();
         for attr in &self.attributes {
             let field = format!("input.a{}", attr.location);
             let expression = attribute_value(attr.format, &field);
@@ -650,10 +688,26 @@ impl Interface {
         } else {
             wgsl.push_str("    let fog_value = 1.0;\n");
         }
-        wgsl.push_str(
-            "    let corrected_position = vec4f(clip_position.xy + vec2f(1.0, -1.0) * clip_position.w / draw_viewport.xy, clip_position.zw);\n\
+        if self.points.is_some() {
+            let size = self.point_size.map_or_else(
+                || "draw_parameters.point_size.x".into(),
+                |source| format!("({}).x", varying_value(source)),
+            );
+            writeln!(wgsl, "    var point_extent = {size};").unwrap();
+            if !self.position_transformed && shader.is_none() {
+                wgsl.push_str("    if (draw_parameters.point_size.w != 0.0) { let distance = length((draw_parameters.world_view * native_position).xyz); point_extent *= draw_viewport.y * inverseSqrt(dot(draw_parameters.point_scale.xyz, vec3f(1.0, distance, distance*distance))); }\n");
+            }
+            wgsl.push_str("    point_extent = min(max(point_extent, draw_parameters.point_size.y), draw_parameters.point_size.z);\n    let corners = array<vec2f,6>(vec2f(0,0),vec2f(0,1),vec2f(1,0),vec2f(1,0),vec2f(0,1),vec2f(1,1));\n    let point_uv = vec4f(corners[point_vertex],0,1);\n    let point_offset = (point_uv.xy * 2.0 - 1.0) * vec2f(1,-1) * point_extent;\n");
+        }
+        let offset = if self.points.is_some() {
+            "(vec2f(1.0, -1.0) + point_offset)"
+        } else {
+            "vec2f(1.0, -1.0)"
+        };
+        write!(wgsl,
+            "    let corrected_position = vec4f(clip_position.xy + {offset} * clip_position.w / draw_viewport.xy, clip_position.zw);\n\
              \x20   return D3dVaryings(corrected_position",
-        );
+        ).unwrap();
         if self.supports_fog {
             wgsl.push_str(", fog_value");
         }
@@ -834,6 +888,7 @@ fn vertex_output_semantic(register: Register) -> Option<Semantic> {
     match register.file {
         File::Raster if index == 0 => Some(POSITION),
         File::Raster if index == 1 => Some(Semantic::new(Fog, 0)),
+        File::Raster if index == 2 => Some(Semantic::new(PointSize, 0)),
         File::Attr => Some(Semantic::new(Color, index)),
         File::Varying => Some(Semantic::new(TexCoord, index)),
         _ => None,
@@ -898,6 +953,7 @@ fn varying_value(value: VaryingValue) -> String {
         VaryingValue::LitDiffuse => "lit.diffuse".into(),
         VaryingValue::LitSpecular => "lit.specular".into(),
         VaryingValue::White => "vec4f(1.0)".into(),
+        VaryingValue::PointUv => "point_uv".into(),
         VaryingValue::Default => "vec4f(0.0, 0.0, 0.0, 1.0)".into(),
     }
 }

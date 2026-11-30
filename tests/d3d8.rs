@@ -1449,3 +1449,57 @@ fn process_vertices_writes_viewport_position_and_programmed_color_without_touchi
     assert_eq!(&read.bytes[20..36], expected);
     assert_eq!(&read.bytes[36..40], &0xffff0000u32.to_le_bytes());
 }
+
+#[test]
+fn point_vertices_reuse_streams_to_draw_sized_quads() {
+    let mut s = Session::new();
+    let mut g = Graphics::new();
+    let device = new_device(&mut s, &mut g, Version::D3d8);
+    let mut call = |req| s.call(&mut g, req);
+    call(R::SetFvf { device, fvf: 0x62 }).unwrap();
+    call(R::SetRenderState {
+        device,
+        state: 156,
+        value: 1,
+    })
+    .unwrap();
+    call(R::SetRenderState {
+        device,
+        state: 154,
+        value: 6f32.to_bits(),
+    })
+    .unwrap();
+    call(R::BeginScene { device }).unwrap();
+    call(R::DrawUp {
+        device,
+        primitive: Primitive::PointList,
+        primitive_count: 2,
+        stride: 20,
+        bytes: vec![0; 40],
+    })
+    .unwrap();
+    call(R::EndScene { device }).unwrap();
+    let records = g.take_commands();
+    let cmd = records
+        .iter()
+        .find_map(|c| {
+            if let Command::ProgramDraw(d) = c {
+                Some(d)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        cmd.topology,
+        ringdx::graphics::ProgramTopology::TriangleList
+    );
+    assert_eq!(cmd.range, 0..6);
+    assert_eq!(cmd.instances, 2);
+    assert!(cmd.streams[0].per_instance);
+    assert!(
+        cmd.program
+            .wgsl()
+            .contains("@builtin(vertex_index) point_vertex")
+    );
+}

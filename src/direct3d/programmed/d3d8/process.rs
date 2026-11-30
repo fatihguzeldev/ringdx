@@ -123,6 +123,7 @@ impl Session {
             let mut regs = [[0., 0., 0., 1.]; 16];
             let mut input = InputVertex::new(false, 3);
             let mut texture_masks = [0u8; 8];
+            let mut point_size = None;
             for &(elem, step, data) in &streams {
                 let value = attribute(elem.format, &data[vertex_index * step..])?;
                 if let Some(register) = elem.register {
@@ -139,6 +140,7 @@ impl Session {
                     SemanticUsage::Color if elem.semantic.index == 1 => {
                         input.specular = Some(value)
                     }
+                    SemanticUsage::PointSize => point_size = Some(value[0]),
                     SemanticUsage::Normal => input.normal = Some([value[0], value[1], value[2]]),
                     SemanticUsage::TexCoord if elem.semantic.index < 8 => {
                         input.texcoords[elem.semantic.index as usize] = value;
@@ -167,7 +169,7 @@ impl Session {
                     textures: processed.vertex.texcoords,
                     texture_masks: if flags == 0 { texture_masks } else { [0; 8] },
                     fog: (fixed.fog_mode != 0).then_some(processed.vertex.fog),
-                    point_size: None,
+                    point_size: point_size.filter(|_| flags == 0),
                 }
             };
             for elem in output.elements() {
@@ -175,6 +177,11 @@ impl Session {
                 match elem.semantic.usage {
                     SemanticUsage::Position | SemanticUsage::PositionT => {
                         write_floats(dst, position, 15)
+                    }
+                    SemanticUsage::PointSize => {
+                        if let Some(size) = result.point_size {
+                            dst.copy_from_slice(&size.to_le_bytes());
+                        }
                     }
                     SemanticUsage::Color => {
                         let slot = elem.semantic.index as usize;

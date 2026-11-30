@@ -29,7 +29,7 @@ pub(super) struct Programs {
     uniforms: UniformCache<ConstantBank>,
     transforms: UniformCache<Matrix>,
     lights: UniformCache<crate::graphics::VertexLighting>,
-    parameters: HashMap<[[u32; 4]; 8], wgpu::Buffer>,
+    parameters: HashMap<[[u32; 4]; 10], wgpu::Buffer>,
     pipeline_builds: u64,
     bind_group_builds: u64,
     render_passes: u64,
@@ -183,6 +183,22 @@ impl Programs {
                     fog.world_view.map(|row| row.map(f32::to_bits)),
                 )
             });
+        let mut world_view = world_view;
+        let (point_size, point_scale) = draw.points.map_or(([0; 4], [0; 4]), |(p, world)| {
+            if p.scale {
+                world_view = world.map(|row| row.map(f32::to_bits));
+            }
+            (
+                [
+                    p.size,
+                    p.min.min(p.max),
+                    p.max.min(crate::graphics::PointParameters::MAX_SIZE),
+                    f32::from(p.scale),
+                ]
+                .map(f32::to_bits),
+                [p.attenuation[0], p.attenuation[1], p.attenuation[2], 0.].map(f32::to_bits),
+            )
+        });
         let parameters = [
             viewport.map(f32::to_bits),
             [
@@ -203,6 +219,8 @@ impl Programs {
             world_view[1],
             world_view[2],
             world_view[3],
+            point_size,
+            point_scale,
         ];
         if self.parameters.len() >= MAX_DRAW_PARAMETER_BUFFERS
             && !self.parameters.contains_key(&parameters)
@@ -350,7 +368,7 @@ impl Realization {
         let mut entries = vec![
             constant(0, wgpu::ShaderStages::VERTEX, bank_size),
             constant(1, wgpu::ShaderStages::FRAGMENT, bank_size),
-            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 128),
+            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 160),
         ];
         if program.uses_lighting() {
             entries.push(constant(

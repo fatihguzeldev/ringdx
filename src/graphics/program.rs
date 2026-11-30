@@ -113,6 +113,33 @@ pub struct DrawFog {
     pub w_based: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PointParameters {
+    pub size: f32,
+    pub min: f32,
+    pub max: f32,
+    pub sprite: bool,
+    pub scale: bool,
+    pub attenuation: [f32; 3],
+}
+
+impl PointParameters {
+    pub const MAX_SIZE: f32 = 64.0;
+}
+
+impl Default for PointParameters {
+    fn default() -> Self {
+        Self {
+            size: 1.,
+            min: 1.,
+            max: Self::MAX_SIZE,
+            sprite: false,
+            scale: false,
+            attenuation: [1., 0., 0.],
+        }
+    }
+}
+
 /// Fully resolved GPU operation. The API owner checks bounds and publishes it atomically.
 #[derive(Clone, Debug)]
 pub struct ProgramDraw {
@@ -131,6 +158,7 @@ pub struct ProgramDraw {
     pub vertex_constants: Arc<ConstantBank>,
     pub pixel_constants: Arc<ConstantBank>,
     pub fog: Option<DrawFog>,
+    pub points: Option<(PointParameters, [[f32; 4]; 4])>,
     pub lighting: Option<Arc<super::VertexLighting>>,
     pub fixed_transform: Option<Arc<[[f32; 4]; 4]>>,
     pub occlusion: Vec<Occlusion>,

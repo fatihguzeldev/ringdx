@@ -1334,3 +1334,49 @@ fn recorded_state_blocks_apply_only_written_values_and_recapture_in_place() {
     .unwrap();
     assert!(matches!(call(get(22)).unwrap(), Response::Number(1)));
 }
+
+#[test]
+fn validation_checks_the_current_depth_attachment_without_submitting_a_draw() {
+    let mut graphics = Graphics::new();
+    let mut session = Session::new();
+    let device = create_device(
+        &mut session,
+        &mut graphics,
+        Base,
+        presentation(PixelFormat::Argb8888, SwapEffect::Discard),
+    );
+    assert!(matches!(
+        session.call(&mut graphics, Request::ValidateDevice { device }),
+        Ok(Response::Number(1))
+    ));
+    let depth = surface(
+        &mut session,
+        &mut graphics,
+        device,
+        ImageSpec {
+            lockable: false,
+            ..spec(
+                PixelFormat::Depth16,
+                4,
+                8,
+                Pool::Default,
+                Usage::DEPTH_STENCIL,
+            )
+        },
+    );
+    session
+        .call(
+            &mut graphics,
+            Request::SetDepthStencil {
+                device,
+                surface: Some(depth),
+            },
+        )
+        .unwrap();
+    let serial = graphics.sequence();
+    assert!(matches!(
+        session.call(&mut graphics, Request::ValidateDevice { device }),
+        Err(Error::Hresult(0x8876_0821))
+    ));
+    assert_eq!(graphics.sequence(), serial);
+}

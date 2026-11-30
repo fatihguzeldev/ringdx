@@ -418,6 +418,37 @@ impl Session {
         Ok(self.image(handle, owner)?.levels[0].borrow().desc)
     }
 
+    pub(super) fn validate_device(&self, owner: Handle) -> Result<u32> {
+        let device = self.device(owner)?;
+        device.state.check()?;
+        let bindings = &device.bindings;
+        for (slot, handle) in bindings.textures.iter().enumerate() {
+            if let Some(handle) = handle {
+                let image = self.image(*handle, owner)?;
+                let format = image.levels[0].borrow().desc.format;
+                bindings.samplers[slot].validate_texture(format, slot >= 16)?;
+            }
+        }
+        if let Some(depth) = bindings.depth.filter(|_| {
+            bindings.raster.depth_test || bindings.raster.depth_write || bindings.stencil_enabled
+        }) {
+            let target = self.target_extent(owner)?;
+            let depth = self.image(depth, owner)?.texture(0)?;
+            let desc = depth.desc();
+            let color = self
+                .image(bindings.targets[0].ok_or(Error::INVALID_CALL)?, owner)?
+                .texture(0)?;
+            if desc.width != target.width
+                || desc.height != target.height
+                || depth.sample_count() != color.sample_count()
+            {
+                return Err(Error::CONFLICTING_RENDER_STATE);
+            }
+        }
+        // Every admitted stage operation is lowered into one shader invocation.
+        Ok(1)
+    }
+
     fn program(&mut self, owner: Handle, points: bool) -> Result<Arc<LinkedProgram>> {
         let device = self.device(owner)?;
         let bindings = &device.bindings;
@@ -642,16 +673,9 @@ impl Session {
             {
                 return Err(Error::NOT_AVAILABLE);
             }
-            if state.srgb_texture && !program_color(base.desc().format) {
-                return Err(Error::INVALID_CALL);
-            }
-            if state.convolution() && base.desc().format != PixelFormat::A1
-                || base.desc().format == PixelFormat::A1
-                    && !state.convolution()
-                    && (state.min_filter != 1 || state.mag_filter != 1 || state.mip_filter != 0)
-            {
-                return Err(Error::INVALID_CALL);
-            }
+            state
+                .validate_texture(base.desc().format, sampler.stage == Stage::Vertex)
+                .map_err(|_| Error::INVALID_CALL)?;
             if std::iter::once(&base).chain(&mipmaps).any(|texture| {
                 targets.iter().flatten().any(|target| target == texture)
                     || depth.as_ref() == Some(texture)

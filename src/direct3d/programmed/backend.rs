@@ -171,6 +171,7 @@ impl Session {
             | Q::GetDepthStencil { device }
             | Q::SetViewport { device, .. }
             | Q::GetViewport { device }
+            | Q::ValidateDevice { device }
             | Q::SetClipPlane { device, .. }
             | Q::GetClipPlane { device, .. }
             | Q::SetMaterial { device, .. }

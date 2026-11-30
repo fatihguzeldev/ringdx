@@ -141,6 +141,22 @@ impl SamplerState {
         self.min_filter == 8 || self.mag_filter == 8
     }
 
+    pub(super) fn validate_texture(self, format: PixelFormat, vertex: bool) -> Result<()> {
+        if self.srgb_texture && !super::draw::program_color(format)
+            || format == PixelFormat::A1 && vertex
+        {
+            return Err(Error::WRONG_TEXTURE_FORMAT);
+        }
+        if self.convolution() && format != PixelFormat::A1
+            || format == PixelFormat::A1
+                && !self.convolution()
+                && (self.min_filter != 1 || self.mag_filter != 1 || self.mip_filter != 0)
+        {
+            return Err(Error::UNSUPPORTED_TEXTURE_FILTER);
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(self) -> Result<Self> {
         let max_address = if self.convolution() { 4 } else { 3 };
         if !(1..=max_address).contains(&self.address_u)

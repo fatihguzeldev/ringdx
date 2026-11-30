@@ -33,6 +33,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub const INVALID_CALL: Self = Self::Hresult(0x8876_086c);
+    pub const WRONG_TEXTURE_FORMAT: Self = Self::Hresult(0x8876_0818);
+    pub const CONFLICTING_RENDER_STATE: Self = Self::Hresult(0x8876_0821);
+    pub const UNSUPPORTED_TEXTURE_FILTER: Self = Self::Hresult(0x8876_0822);
     pub const NOT_AVAILABLE: Self = Self::Hresult(0x8876_086a);
     pub const DEVICE_LOST: Self = Self::Hresult(0x8876_0868);
     pub const DEVICE_NOT_RESET: Self = Self::Hresult(0x8876_0869);

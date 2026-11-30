@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::direct3d::{Light, Material, Matrix};
 use crate::graphics::{Arena, Graphics, PixelData, PixelFormat, Rect, Texture, TextureDesc};
 
-pub use common::*;
 pub use adapter::{AdapterIdentifier, AdapterRequest, CreationParameters};
+pub use common::*;
 pub use d3d8::{CopyRect, D3d8Request};
 pub use d3d9::{
     D3d9Request, D3d9Response, STREAM_INDEXED_DATA, STREAM_INSTANCE_DATA, SurfacePoint,
@@ -342,6 +342,9 @@ pub enum Request {
         device: Handle,
         index: u32,
         equation: [f32; 4],
+    },
+    ValidateDevice {
+        device: Handle,
     },
     GetClipPlane {
         device: Handle,
@@ -1138,6 +1141,7 @@ impl Session {
                     .ok_or(Error::INVALID_CALL)? = equation;
                 A::Unit
             }
+            Q::ValidateDevice { device } => A::Number(self.validate_device(device)?),
             Q::GetClipPlane { device, index } => A::Plane(
                 *self
                     .device(device)?

@@ -84,7 +84,7 @@ impl Registers<'_> {
     }
 
     fn write(&mut self, dst: Destination, value: Vector) {
-        let index = dst.register.index as usize;
+        let index = (dst.register.index as i32 + self.offset(dst.relative)) as usize;
         let result = &mut self.result;
         let output = match dst.register.file {
             File::Raster => match index {

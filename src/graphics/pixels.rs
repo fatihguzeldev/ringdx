@@ -5,6 +5,7 @@ use super::GraphicsError;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PixelFormat {
+    A1,
     Indexed8,
     Rgb555,
     Rgb565,
@@ -20,9 +21,10 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
+    /// Bytes occupied by one standalone pixel. Use row_bytes for packed rows.
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Indexed8 => 1,
+            Self::A1 | Self::Indexed8 => 1,
             Self::Rgb555 | Self::Rgb565 | Self::Argb1555 | Self::Argb4444 | Self::Depth16 => 2,
             Self::Bgr24 => 3,
             Self::Xrgb8888
@@ -30,6 +32,14 @@ impl PixelFormat {
             | Self::Rgba8888
             | Self::Depth24Stencil8
             | Self::Depth32 => 4,
+        }
+    }
+
+    pub const fn row_bytes(self, width: u32) -> Option<u32> {
+        if matches!(self, Self::A1) {
+            Some(width.div_ceil(8))
+        } else {
+            width.checked_mul(self.bytes_per_pixel())
         }
     }
 
@@ -108,8 +118,8 @@ impl TextureDesc {
     }
 
     pub fn pitch(self) -> Result<u32, GraphicsError> {
-        self.width
-            .checked_mul(self.format.bytes_per_pixel())
+        self.format
+            .row_bytes(self.width)
             .and_then(|row| row.checked_next_multiple_of(4))
             .ok_or(GraphicsError::InvalidPitch)
     }
@@ -147,9 +157,7 @@ impl PixelData {
         height: u32,
         format: PixelFormat,
     ) -> Result<(), GraphicsError> {
-        let row = width
-            .checked_mul(format.bytes_per_pixel())
-            .ok_or(GraphicsError::InvalidPitch)?;
+        let row = format.row_bytes(width).ok_or(GraphicsError::InvalidPitch)?;
         if self.pitch < row {
             return Err(GraphicsError::InvalidPitch);
         }
@@ -161,14 +169,51 @@ impl PixelData {
     }
 
     pub(super) fn write_rect(&mut self, rect: Rect, format: PixelFormat, source: &Self) {
-        let bytes_per_pixel = format.bytes_per_pixel() as usize;
-        let row_bytes = rect.width() as usize * bytes_per_pixel;
-        let x = rect.left as usize * bytes_per_pixel;
-        for row in 0..rect.height() as usize {
-            let destination = (rect.top as usize + row) * self.pitch as usize + x;
-            let source_offset = row * source.pitch as usize;
-            self.bytes[destination..destination + row_bytes]
-                .copy_from_slice(&source.bytes[source_offset..source_offset + row_bytes]);
+        self.copy_rect(
+            source,
+            format,
+            Rect::new(0, 0, rect.width() as i32, rect.height() as i32),
+            (rect.left as u32, rect.top as u32),
+        );
+    }
+
+    pub(crate) fn copy_rect(
+        &mut self,
+        source: &Self,
+        format: PixelFormat,
+        rect: Rect,
+        target: (u32, u32),
+    ) {
+        if format == PixelFormat::A1 {
+            for y in 0..rect.height() {
+                for x in 0..rect.width() {
+                    self.set_bit(
+                        target.0 + x,
+                        target.1 + y,
+                        source.bit(rect.left as u32 + x, rect.top as u32 + y),
+                    );
+                }
+            }
+            return;
         }
+        let unit = format.bytes_per_pixel() as usize;
+        let row_bytes = rect.width() as usize * unit;
+        for y in 0..rect.height() as usize {
+            let read = (rect.top as usize + y) * source.pitch as usize + rect.left as usize * unit;
+            let write = (target.1 as usize + y) * self.pitch as usize + target.0 as usize * unit;
+            self.bytes[write..write + row_bytes]
+                .copy_from_slice(&source.bytes[read..read + row_bytes]);
+        }
+    }
+
+    pub(crate) fn bit(&self, x: u32, y: u32) -> bool {
+        let byte = y as usize * self.pitch as usize + (x / 8) as usize;
+        self.bytes[byte] & (0x80 >> (x % 8)) != 0
+    }
+
+    pub(crate) fn set_bit(&mut self, x: u32, y: u32, value: bool) {
+        let byte = y as usize * self.pitch as usize + (x / 8) as usize;
+        let mask = 0x80 >> (x % 8);
+        self.bytes[byte] = (self.bytes[byte] & !mask) | if value { mask } else { 0 };
     }
 }

@@ -92,8 +92,8 @@ pub(super) struct ImageResource {
 impl ImageResource {
     pub(super) fn caller_memory(desc: TextureDesc, pixels: PixelData) -> Result<Self> {
         let pitch = desc
-            .width
-            .checked_mul(desc.format.bytes_per_pixel())
+            .format
+            .row_bytes(desc.width)
             .ok_or(Error::INVALID_CALL)?;
         let size = usize::try_from(u64::from(pitch) * u64::from(desc.height))
             .map_err(|_| Error::INVALID_CALL)?;
@@ -685,8 +685,12 @@ impl Session {
         };
         let mut pixels = if image.caller_backed {
             let pitch = image.caller_pixels()?.pitch;
-            let row =
-                u64::from(output_desc.width) * u64::from(output_desc.format.bytes_per_pixel());
+            let row = u64::from(
+                output_desc
+                    .format
+                    .row_bytes(output_desc.width)
+                    .ok_or(Error::INVALID_CALL)?,
+            );
             let length = u64::from(rect.height() - 1) * u64::from(pitch) + row;
             let length = usize::try_from(length).map_err(|_| Error::OUT_OF_VIDEO_MEMORY)?;
             let mut bytes = Vec::new();
@@ -982,16 +986,7 @@ fn copy_rows(
     rect: Rect,
     dst: (u32, u32),
 ) {
-    let unit = desc.format.bytes_per_pixel() as usize;
-    let row_bytes = rect.width() as usize * unit;
-    let left = rect.left as usize * unit;
-    let (dst_x, dst_y) = (dst.0 as usize * unit, dst.1 as usize);
-    for row in 0..rect.height() as usize {
-        let read = (rect.top as usize + row) * source.pitch as usize + left;
-        let write = (dst_y + row) * target.pitch as usize + dst_x;
-        target.bytes[write..write + row_bytes]
-            .copy_from_slice(&source.bytes[read..read + row_bytes]);
-    }
+    target.copy_rect(source, desc.format, rect, dst);
 }
 
 fn zero_bytes(size: usize) -> Result<Vec<u8>> {

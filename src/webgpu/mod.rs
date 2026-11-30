@@ -774,6 +774,7 @@ fn format_code(format: PixelFormat) -> u32 {
         PixelFormat::Rgba8888 => 6,
         PixelFormat::Argb1555 => 7,
         PixelFormat::Argb4444 => 8,
+        PixelFormat::A1 => 9,
         PixelFormat::Depth16 | PixelFormat::Depth24Stencil8 | PixelFormat::Depth32 => 0,
     }
 }

@@ -153,3 +153,39 @@ fn buffers_cannot_be_uploaded_in_a_foreign_renderer() {
     assert!(foreign.upload_buffer(&buffer, 0, vec![9; 4]).is_err());
     assert_eq!(foreign.sequence(), 0);
 }
+
+#[test]
+fn packed_monochrome_subrect_preserves_neighbor_bits_and_pitch() {
+    let mut graphics = Graphics::new();
+    let desc = TextureDesc {
+        width: 13,
+        height: 2,
+        format: PixelFormat::A1,
+    };
+    assert_eq!(desc.pitch().unwrap(), 4);
+    let image = graphics.create_texture(desc).unwrap();
+    graphics
+        .upload(
+            &image,
+            desc.rect(),
+            PixelData {
+                pitch: 4,
+                bytes: vec![0xf0, 0x78, 0, 0, 0xaa, 0xa8, 0, 0],
+            },
+        )
+        .unwrap();
+    graphics
+        .upload(
+            &image,
+            Rect::new(5, 0, 11, 2),
+            PixelData {
+                pitch: 1,
+                bytes: vec![0xb4, 0x0c],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        graphics.pixels(&image).unwrap().bytes,
+        [0xf5, 0xb8, 0, 0, 0xa8, 0x68, 0, 0]
+    );
+}

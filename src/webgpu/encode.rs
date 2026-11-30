@@ -1052,6 +1052,9 @@ fn masks(format: PixelFormat) -> ([u32; 4], [u32; 4]) {
 }
 
 fn quantized_color(mut color: [f32; 4], format: PixelFormat) -> [f32; 4] {
+    if format == PixelFormat::A1 {
+        return [color[3].round(); 4];
+    }
     if format == PixelFormat::Indexed8 {
         return [color[2], 0.0, 0.0, 1.0];
     }
@@ -1077,6 +1080,18 @@ fn unpack_pixels(format: PixelFormat, width: u32, height: u32, pixels: &PixelDat
     let mut expanded = Vec::with_capacity(width * height as usize * 4);
     let (shifts, mask) = masks(format);
     for row in 0..height as usize {
+        if format == PixelFormat::A1 {
+            for x in 0..width {
+                expanded.extend(
+                    [if pixels.bit(x as u32, row as u32) {
+                        255
+                    } else {
+                        0
+                    }; 4],
+                );
+            }
+            continue;
+        }
         let offset = row * pixels.pitch as usize;
         for pixel in pixels.bytes[offset..offset + width * bpp].chunks_exact(bpp) {
             match format {
@@ -1111,6 +1126,12 @@ pub(super) fn pack_pixels(
         let source = y * rgba_pitch as usize;
         let target = y * pixels.pitch as usize;
         let rgba = &mapped[source..source + width * 4];
+        if desc.format == PixelFormat::A1 {
+            for (x, pixel) in rgba.chunks_exact(4).enumerate() {
+                pixels.set_bit(x as u32, y as u32, pixel[3] >= 128);
+            }
+            continue;
+        }
         let packed = &mut pixels.bytes[target..target + width * bpp];
         if storage == wgpu::TextureFormat::Bgra8Unorm || desc.format == PixelFormat::Rgba8888 {
             packed.copy_from_slice(rgba);

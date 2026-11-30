@@ -1,3 +1,4 @@
+const a1: u32 = 9u;
 const indexed8: u32 = 0u;
 const rgb555: u32 = 1u;
 const rgb565: u32 = 2u;
@@ -19,6 +20,7 @@ fn pack(color: vec4f, shifts: vec4u, masks: vec4u) -> u32 {
 
 fn raw_to_color(value: u32, format: u32) -> vec4f {
     switch format {
+        case a1: { return vec4f(f32(value & 1u)); }
         case indexed8: { return vec4f(f32(value & 255u) / 255, 0, 0, 1); }
         case rgb555, argb1555: { return fields(value, vec4u(10, 5, 0, 15), vec4u(31, 31, 31, 1)); }
         case rgb565: { return vec4f(fields(value, vec4u(11, 5, 0, 0), vec4u(31, 63, 31, 1)).rgb, 1); }
@@ -31,6 +33,7 @@ fn raw_to_color(value: u32, format: u32) -> vec4f {
 
 fn color_to_raw(color: vec4f, format: u32) -> u32 {
     switch format {
+        case a1: { return u32(color.a >= 0.5); }
         case indexed8: { return u32(round(clamp(color.x, 0, 1) * 255)); }
         case rgb555, argb1555: { return pack(color, vec4u(10, 5, 0, 15), vec4u(31, 31, 31, 1)); }
         case rgb565: { return pack(color, vec4u(11, 5, 0, 0), vec4u(31, 63, 31, 0)); }

@@ -60,6 +60,9 @@ impl SurfaceDesc {
     }
 
     fn checked_pitch(self) -> Result<u32> {
+        if self.format == PixelFormat::A1 {
+            return Err(Error::InvalidParams);
+        }
         let row = self
             .width
             .checked_mul(self.format.bytes_per_pixel())

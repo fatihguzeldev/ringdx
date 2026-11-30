@@ -21,6 +21,7 @@ pub(super) enum StreamFrequency {
     PerVertex,
     IndexedInstances(u32),
     PerInstance(u32),
+    RepeatedVertices(u32),
 }
 
 impl StreamFrequency {
@@ -36,8 +37,7 @@ impl StreamFrequency {
             0 if count == 1 => Ok(Self::PerVertex),
             STREAM_INDEXED_DATA if stream == 0 => Ok(Self::IndexedInstances(count)),
             STREAM_INSTANCE_DATA if stream != 0 => Ok(Self::PerInstance(count)),
-            // Legacy non-indexed stream repetition is a software vertex-processing mode.
-            0 => Err(Error::NOT_AVAILABLE),
+            0 if stream != 0 => Ok(Self::RepeatedVertices(count)),
             _ => Err(Error::INVALID_CALL),
         }
     }
@@ -47,6 +47,7 @@ impl StreamFrequency {
             Self::PerVertex => 1,
             Self::IndexedInstances(count) => STREAM_INDEXED_DATA | count,
             Self::PerInstance(divisor) => STREAM_INSTANCE_DATA | divisor,
+            Self::RepeatedVertices(divisor) => divisor,
         }
     }
 }
@@ -462,6 +463,11 @@ impl Session {
                 let frequency = StreamFrequency::decode(stream, setting)?;
                 let object = self.device_mut(device)?;
                 object.state.check()?;
+                if matches!(frequency, StreamFrequency::RepeatedVertices(_))
+                    && !object.software_processing
+                {
+                    return Err(Error::NOT_AVAILABLE);
+                }
                 object.bindings.stream_frequency[stream as usize] = frequency;
                 D3d9Response::Unit
             }

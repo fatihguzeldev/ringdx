@@ -353,6 +353,7 @@ pub(super) struct BufferResource {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct InstanceLayout {
+    pub first: u32,
     pub offset: u32,
     pub stride: u32,
     pub width: u32,
@@ -407,8 +408,9 @@ impl BufferResource {
             .ok_or(Error::OUT_OF_VIDEO_MEMORY)?;
         let mut repeated = zero_bytes(size as usize)?;
         for (index, destination) in repeated.chunks_exact_mut(stride as usize).enumerate() {
-            let source =
-                layout.offset as usize + (index / layout.divisor as usize) * layout.stride as usize;
+            let source = layout.offset as usize
+                + ((layout.first as usize + index) / layout.divisor as usize)
+                    * layout.stride as usize;
             let end = source + layout.width as usize;
             destination[..layout.width as usize]
                 .copy_from_slice(self.bytes.get(source..end).ok_or(Error::INVALID_CALL)?);

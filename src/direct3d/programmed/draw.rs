@@ -845,25 +845,38 @@ impl Session {
         let device = self.device(owner)?;
         let frequencies = device.bindings.stream_frequency;
         let streams = device.bindings.streams;
-        if indexed.is_none()
-            && frequencies
-                .iter()
-                .any(|frequency| *frequency != StreamFrequency::PerVertex)
+        let repeated = frequencies
+            .iter()
+            .any(|f| matches!(f, StreamFrequency::RepeatedVertices(_)));
+        if repeated
+            && (!device.software_processing
+                || indexed.is_some()
+                || device
+                    .bindings
+                    .vertex_shader
+                    .map(|handle| self.shader(owner, handle))
+                    .transpose()?
+                    .is_none_or(|s| s.major() != 3))
         {
             return Err(Error::INVALID_CALL);
         }
         let instances = match frequencies[0] {
-            StreamFrequency::IndexedInstances(count)
-                if frequencies[1..]
-                    .iter()
-                    .any(|value| matches!(value, StreamFrequency::PerInstance(_))) =>
+            StreamFrequency::IndexedInstances(n)
+                if indexed.is_some()
+                    && !repeated
+                    && frequencies[1..]
+                        .iter()
+                        .any(|v| matches!(v, StreamFrequency::PerInstance(_))) =>
             {
-                count
+                n
             }
             StreamFrequency::PerVertex
-                if frequencies
-                    .iter()
-                    .all(|value| *value == StreamFrequency::PerVertex) =>
+                if frequencies.iter().all(|f| {
+                    matches!(
+                        f,
+                        StreamFrequency::PerVertex | StreamFrequency::RepeatedVertices(_)
+                    )
+                }) =>
             {
                 1
             }
@@ -881,14 +894,14 @@ impl Session {
             if buffer.locked() {
                 return Err(Error::INVALID_CALL);
             }
-            let divisor = match frequencies[slot] {
-                StreamFrequency::PerInstance(divisor) => Some(divisor),
-                _ => None,
+            let frequency = frequencies[slot];
+            let range = match frequency {
+                StreamFrequency::PerInstance(n) => 0..instances.div_ceil(n),
+                StreamFrequency::RepeatedVertices(n) => {
+                    vertex_range.start / n..vertex_range.end.div_ceil(n)
+                }
+                _ => vertex_range.clone(),
             };
-            let range = divisor.map_or_else(
-                || vertex_range.clone(),
-                |divisor| 0..instances.div_ceil(divisor),
-            );
             let byte_range = checked_stream_range(source, buffer.size, required, range)?;
             if self
                 .resource(source.buffer, owner)?
@@ -897,15 +910,22 @@ impl Session {
             {
                 uses.push((source.buffer, byte_range));
             }
-            selected[slot] = Some((slot, source, required, divisor));
+            selected[slot] = Some((slot, source, required, frequency));
         }
-        for (slot, source, width, divisor) in selected.into_iter().flatten() {
+        for (slot, source, width, frequency) in selected.into_iter().flatten() {
             let buffer = self.buffer_mut(source.buffer, owner)?;
-            let (buffer, offset, stride) = if let Some(divisor) = divisor.filter(|value| *value > 1)
-            {
+            let expansion = match frequency {
+                StreamFrequency::RepeatedVertices(divisor) => Some((start, count, divisor)),
+                StreamFrequency::PerInstance(divisor) if divisor > 1 => {
+                    Some((0, instances, divisor))
+                }
+                _ => None,
+            };
+            let (buffer, offset, stride) = if let Some((first, instances, divisor)) = expansion {
                 let (gpu, stride) = buffer.repeat_instances(
                     graphics,
                     InstanceLayout {
+                        first,
                         offset: source.offset,
                         stride: source.stride,
                         width,
@@ -915,19 +935,22 @@ impl Session {
                 )?;
                 (gpu, 0, stride)
             } else {
-                (buffer.resident(graphics)?, source.offset, source.stride)
+                // A software divider is expanded for this draw only. Rebase the ordinary
+                // streams to the same draw origin after their byte footprints were checked.
+                let offset = source.offset + if repeated { start * source.stride } else { 0 };
+                (buffer.resident(graphics)?, offset, source.stride)
             };
             draw.streams.push(ProgramStream {
                 slot: slot as u32,
                 buffer,
                 offset,
                 stride,
-                per_instance: divisor.is_some(),
+                per_instance: matches!(frequency, StreamFrequency::PerInstance(_)),
             });
         }
 
         draw.topology = topology(primitive);
-        draw.range = start..end;
+        draw.range = if repeated { 0..count } else { start..end };
         if expand {
             let expanded = if let Some(handle) = index_handle {
                 expand_indices(
@@ -936,7 +959,7 @@ impl Session {
                     count,
                 )?
             } else {
-                expand_indices(primitive, start..end, count)?
+                expand_indices(primitive, draw.range.clone(), count)?
             };
             let (indices, range, topology) = upload_expansion(graphics, expanded, primitive)?;
             draw.indices = Some(indices);

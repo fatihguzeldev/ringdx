@@ -19,6 +19,12 @@ fn handle(response: Response) -> Handle {
 
 impl Fixture {
     fn new(version: Version) -> Self {
+        Self::with_creation(version, Default::default())
+    }
+    fn with_creation(
+        version: Version,
+        creation: ringdx::direct3d::programmed::CreationParameters,
+    ) -> Self {
         let mut api = Session::new();
         let mut gpu = Graphics::new();
         let factory = handle(
@@ -41,7 +47,7 @@ impl Fixture {
             api.call(
                 &mut gpu,
                 Request::CreateDevice {
-                    creation: Default::default(),
+                    creation,
                     factory,
                     presentation,
                 },
@@ -805,5 +811,122 @@ fn mixed_device_admission_uses_the_virtual_adapter_and_vertex_mode() {
         })
         .unwrap_err(),
         Error::INVALID_CALL
+    );
+}
+
+#[test]
+fn nonindexed_software_vertex_dividers_rebase_at_unaligned_vertex_start() {
+    use ringdx::direct3d::programmed::{
+        BufferType, CreationParameters, D3d9Request, Primitive, ShaderBinding, StreamSource,
+    };
+    use ringdx::graphics::Command;
+    let mut f = Fixture::with_creation(
+        Version::D3d9,
+        CreationParameters {
+            behavior_flags: 0x20,
+            ..Default::default()
+        },
+    );
+    let device = f.device;
+    let mut call = |op| f.api.call(&mut f.gpu, op).unwrap();
+    let decl = handle(call(Request::CreateDeclaration {
+        device,
+        bytes: vec![
+            0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 4, 0, 10, 0, 255, 0, 0, 0, 17, 0, 0, 0,
+        ],
+    }));
+    call(Request::SetDeclaration {
+        device,
+        declaration: decl,
+    });
+    let tokens: &[u32] = &[
+        0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x8000000a, 0x900f0001,
+        0x0200001f, 0x80000000, 0xe00f0000, 0x0200001f, 0x8000000a, 0xe00f0001, 0x02000001,
+        0xe00f0000, 0x90e40000, 0x02000001, 0xe00f0001, 0x90e40001, 0xffff,
+    ];
+    let shader = handle(call(Request::CreateShader {
+        device,
+        bytes: tokens.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    }));
+    call(Request::SetShader {
+        device,
+        stage: ShaderBinding {
+            vertex: true,
+            shader: Some(shader),
+        },
+    });
+    for (slot, size, stride) in [(0, 84, 12), (1, 12, 4)] {
+        let buffer = handle(call(Request::CreateBuffer {
+            device,
+            size,
+            buffer_type: BufferType::Vertex,
+            pool: Pool::SystemMem,
+            usage: Usage(0),
+        }));
+        let Response::BufferLease(lease) = call(Request::LockBuffer {
+            device,
+            buffer,
+            offset: 0,
+            size: 0,
+            flags: LockFlags(0),
+        }) else {
+            panic!()
+        };
+        call(Request::UnlockBuffer {
+            device,
+            buffer,
+            token: lease.token,
+            bytes: (0..size as u8).collect(),
+        });
+        call(Request::SetStreamSource {
+            device,
+            slot,
+            source: Some(StreamSource {
+                buffer,
+                offset: 0,
+                stride,
+            }),
+        });
+    }
+    call(Request::D3d9 {
+        request: D3d9Request::SetStreamSourceFreq {
+            device,
+            stream: 1,
+            setting: 3,
+        },
+    });
+    call(Request::BeginScene { device });
+    call(Request::Draw {
+        device,
+        primitive: Primitive::TriangleList,
+        start_vertex: 1,
+        primitive_count: 2,
+    });
+    let commands = f.gpu.take_commands();
+    let draw = commands
+        .iter()
+        .find_map(|c| {
+            if let Command::ProgramDraw(d) = c {
+                Some(d)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(draw.range, 0..6);
+    assert!(!draw.streams[1].per_instance);
+    assert_eq!(draw.streams[0].offset, 12);
+    let repeated = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::UploadBuffer { buffer, bytes, .. } if buffer == &draw.streams[1].buffer => {
+                Some(bytes)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        repeated.iter().step_by(4).copied().collect::<Vec<_>>(),
+        [0, 0, 4, 4, 4, 8]
     );
 }

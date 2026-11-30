@@ -28,7 +28,7 @@ try {
   if (suite) url.search = suite;
   await command("POST", session + "/url", { url: url.href });
   const result = await command("POST", session + "/execute/async", {
-    script: "const done=arguments[arguments.length-1]; globalThis.result.then(done, e => done({ok:false, details:String(e)}))",
+    script: "const done=arguments[arguments.length-1]; function poll(){ if (globalThis.result) globalThis.result.then(done, e => done({ok:false, details:String(e)})); else setTimeout(poll, 10); } poll();",
     args: [],
   });
   assert(result.ok, result.details);

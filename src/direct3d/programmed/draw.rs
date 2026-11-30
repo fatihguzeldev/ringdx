@@ -274,9 +274,9 @@ impl Session {
             let buffer = self.buffer(source.buffer, owner)?;
             if buffer.buffer_type != BufferType::Vertex
                 || !(self.resource(source.buffer, owner)?.pool.gpu_visible()
-                    || device.version == Version::D3d8
+                    || (device.version == Version::D3d8 || device.software_processing)
                         && self.resource(source.buffer, owner)?.pool == Pool::SystemMem)
-                || source.stride == 0
+                || source.stride == 0 && device.version == Version::D3d8
                 || !source.stride.is_multiple_of(4)
                 || source.stride > 2048
                 || !source.offset.is_multiple_of(4)
@@ -309,7 +309,9 @@ impl Session {
         if let Some(handle) = buffer {
             let buffer = self.buffer(handle, owner)?;
             if buffer.buffer_type == BufferType::Vertex
-                || !self.resource(handle, owner)?.pool.gpu_visible()
+                || !(self.resource(handle, owner)?.pool.gpu_visible()
+                    || device.software_processing
+                        && self.resource(handle, owner)?.pool == Pool::SystemMem)
             {
                 return Err(Error::INVALID_CALL);
             }
@@ -1087,7 +1089,7 @@ fn checked_stream_range(
     element_end: u32,
     vertex_range: Range<u32>,
 ) -> Result<Range<u32>> {
-    if source.stride < element_end || vertex_range.is_empty() {
+    if source.stride != 0 && source.stride < element_end || vertex_range.is_empty() {
         return Err(Error::INVALID_CALL);
     }
     let first = source

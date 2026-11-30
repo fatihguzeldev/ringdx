@@ -293,6 +293,8 @@ impl SwapChain {
 
 pub(super) struct Device {
     pub(super) creation_thread: u32,
+    pub(super) creation: super::CreationParameters,
+    pub(super) software_processing: bool,
     pub(super) version: Version,
     pub(super) generation: u64,
     pub(super) state: DeviceStatus,
@@ -358,9 +360,11 @@ impl Session {
         factory: Handle,
         presentation: Presentation,
         creation_thread: u32,
+        creation: super::CreationParameters,
     ) -> Result<Handle> {
         let version = self.factory_version(factory)?;
         let presentation = presentation.validate(version, graphics.max_extent())?;
+        creation.validate()?;
         let prepared = prepare_chain(graphics, presentation)?;
         let depth = prepare_depth(graphics, presentation)?;
         // Backings are prepared above. Publishing handles below does not submit graphics work.
@@ -368,6 +372,8 @@ impl Session {
         let owner = Handle(self.devices.insert(Device {
             creation_thread,
             version,
+            creation,
+            software_processing: creation.software(),
             generation: 1,
             state: DeviceStatus::Operational,
             presentation,

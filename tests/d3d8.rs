@@ -44,6 +44,7 @@ fn new_device(session: &mut Session, gfx: &mut Graphics, version: Version) -> Ha
             .call(
                 gfx,
                 R::CreateDevice {
+                    creation: Default::default(),
                     factory,
                     presentation: presentation(),
                 },

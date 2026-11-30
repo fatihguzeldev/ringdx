@@ -66,6 +66,7 @@ fn create_device(
             .call(
                 graphics,
                 Request::CreateDevice {
+                    creation: Default::default(),
                     factory,
                     presentation: parameters,
                 },
@@ -1139,6 +1140,7 @@ fn base_and_extended_interfaces_share_the_identity_and_reference_count_of_their_
                 .call(
                     &mut graphics,
                     Request::CreateDevice {
+                        creation: Default::default(),
                         factory,
                         presentation: presentation(PixelFormat::Xrgb8888, SwapEffect::Discard),
                     },

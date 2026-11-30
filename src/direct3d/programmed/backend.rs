@@ -51,6 +51,8 @@ impl Session {
             }
             Request::AddRef { .. }
             | Request::Release { .. }
+            | Request::Adapter { .. }
+            | Request::GetCreationParameters { .. }
             | Request::AdapterCount { .. }
             | Request::AdapterMode { .. }
             | Request::Caps { .. }
@@ -119,7 +121,10 @@ impl Session {
                     | Nine::ReleaseQuery { query } => self.queries.query(*query)?.owner,
                 }
             }
-            Q::DeviceStatus { device }
+            Q::GetSoftwareVertexProcessing { device }
+            | Q::SetSoftwareVertexProcessing { device, .. }
+            | Q::GetCreationParameters { device }
+            | Q::DeviceStatus { device }
             | Q::SetDeviceStatus { device, .. }
             | Q::Texture { device, .. }
             | Q::CreateImage { device, .. }
@@ -199,6 +204,7 @@ impl Session {
             | Q::AdapterCount { .. }
             | Q::AdapterMode { .. }
             | Q::Caps { .. }
+            | Q::Adapter { .. }
             | Q::CheckDeviceMultisampleType { .. }
             | Q::CheckFormat { .. }
             | Q::D3d8 { .. } => return Ok(false),

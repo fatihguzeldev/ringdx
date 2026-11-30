@@ -198,6 +198,8 @@ pub enum D3d9ExRequest {
     },
     CreateDeviceEx {
         factory: Handle,
+        #[serde(flatten)]
+        creation: super::CreationParameters,
         presentation: Presentation,
         #[serde(default)]
         fullscreen_mode: Option<DisplayModeEx>,
@@ -440,13 +442,14 @@ impl Session {
             }
             CreateDeviceEx {
                 factory,
+                creation,
                 presentation,
                 fullscreen_mode,
             } => {
                 self.ex_factory(factory, 0)?;
                 validate_fullscreen(presentation, fullscreen_mode)?;
                 return self
-                    .create_device(graphics, factory, presentation, caller_thread)
+                    .create_device(graphics, factory, presentation, creation, caller_thread)
                     .map(Response::Handle);
             }
             ResetEx {

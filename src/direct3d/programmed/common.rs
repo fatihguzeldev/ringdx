@@ -144,9 +144,6 @@ impl Usage {
         if self.has(Self::DYNAMIC) && pool != Pool::Default || pool == Pool::Scratch {
             return Err(Error::INVALID_CALL);
         }
-        if self.has(Self::SOFTWARE_PROCESSING) {
-            return Err(Error::NOT_AVAILABLE);
-        }
         Ok(())
     }
 }

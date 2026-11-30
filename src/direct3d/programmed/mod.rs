@@ -1,3 +1,4 @@
+mod adapter;
 mod backend;
 mod common;
 mod d3d8;
@@ -18,6 +19,7 @@ use crate::direct3d::{Light, Material, Matrix};
 use crate::graphics::{Arena, Graphics, PixelData, PixelFormat, Rect, Texture, TextureDesc};
 
 pub use common::*;
+pub use adapter::{AdapterIdentifier, AdapterRequest, CreationParameters};
 pub use d3d8::{CopyRect, D3d8Request};
 pub use d3d9::{
     D3d9Request, D3d9Response, STREAM_INDEXED_DATA, STREAM_INSTANCE_DATA, SurfacePoint,
@@ -92,8 +94,26 @@ pub enum Request {
     },
     CreateDevice {
         factory: Handle,
+    Adapter {
+        factory: Handle,
+        #[serde(default)]
+        adapter: u32,
+        request: AdapterRequest,
+    },
+    GetCreationParameters {
+        device: Handle,
+    },
+    GetSoftwareVertexProcessing {
+        device: Handle,
+    },
+    SetSoftwareVertexProcessing {
+        device: Handle,
+        enabled: bool,
+    },
         presentation: Presentation,
     },
+        #[serde(flatten)]
+        creation: CreationParameters,
     DeviceStatus {
         device: Handle,
     },
@@ -541,6 +561,8 @@ pub enum Response {
     Raster(RasterStatus),
     D3d9(D3d9Response),
     D3d9Ex(D3d9ExResponse),
+    AdapterIdentifier(AdapterIdentifier),
+    CreationParameters(CreationParameters),
 }
 
 impl Request {
@@ -725,7 +747,13 @@ impl Session {
             Q::CreateDevice {
                 factory,
                 presentation,
-            } => A::Handle(self.create_device(graphics, factory, presentation, caller_thread)?),
+            } => A::Handle(self.create_device(
+                graphics,
+                factory,
+                presentation,
+                creation,
+                caller_thread,
+            )?),
             Q::DeviceStatus { device } => A::Status(self.device(device)?.state),
             Q::SetDeviceStatus { device, status } => {
                 let target = self.device_mut(device)?;
@@ -740,8 +768,23 @@ impl Session {
                 target.state = status;
                 A::Unit
             }
+            Q::Adapter {
+                factory,
+                adapter,
+                request,
+            } => self.adapter_request(graphics, factory, adapter, request)?,
+            Q::GetCreationParameters { device } => {
+                A::CreationParameters(self.device(device)?.creation)
+            }
+            Q::GetSoftwareVertexProcessing { device } => {
+                A::Bool(self.device(device)?.software_processing)
+            }
+            Q::SetSoftwareVertexProcessing { device, enabled } => {
+                done!(self.set_software_processing(device, enabled))
+            }
             Q::Texture { device, request } => self.texture_request(graphics, device, request)?,
             Q::CreateImage { device, spec } => {
+                creation,
                 A::Handle(self.create_image(graphics, device, spec)?)
             }
             Q::SurfaceLevel {
@@ -1082,11 +1125,20 @@ impl Session {
                 state,
                 value,
             } => {
-                let d = self.device_mut(device)?;
-                done!(d.bindings.set_render_state(d.version, state, value))
+                if state == 153 && self.device(device)?.version == Version::D3d8 {
+                    done!(self.set_software_processing(device, value != 0))
+                } else {
+                    let d = self.device_mut(device)?;
+                    done!(d.bindings.set_render_state(d.version, state, value))
+                }
             }
             Q::GetRenderState { device, state } => {
-                A::Number(self.device(device)?.bindings.render_state(state)?)
+                let d = self.device(device)?;
+                A::Number(if state == 153 && d.version == Version::D3d8 {
+                    u32::from(d.software_processing)
+                } else {
+                    d.bindings.render_state(state)?
+                })
             }
             Q::CreateDeclaration { device, bytes } => {
                 A::Handle(self.create_declaration(device, bytes)?)

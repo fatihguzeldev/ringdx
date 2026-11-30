@@ -827,6 +827,12 @@ impl Session {
             return Err(Error::INVALID_CALL);
         }
         usage.validate_buffer(pool)?;
+        if usage.has(Usage::SOFTWARE_PROCESSING)
+            && !device.creation.mixed()
+            && !device.creation.software()
+        {
+            return Err(Error::INVALID_CALL);
+        }
         if usage.has(Usage::TEXT_API)
             && (!device.version.is_ex()
                 || buffer_type != BufferType::Vertex

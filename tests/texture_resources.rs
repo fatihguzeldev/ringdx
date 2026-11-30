@@ -41,6 +41,7 @@ impl Fixture {
             api.call(
                 &mut gpu,
                 Request::CreateDevice {
+                    creation: Default::default(),
                     factory,
                     presentation,
                 },
@@ -682,6 +683,7 @@ fn creating_thread_owns_reset_and_cooperative_level() {
                 &mut f.gpu,
                 42,
                 Request::CreateDevice {
+                    creation: Default::default(),
                     factory,
                     presentation,
                 },
@@ -709,4 +711,99 @@ fn creating_thread_owns_reset_and_cooperative_level() {
         Error::INVALID_CALL
     );
     f.api.call_on_thread(&mut f.gpu, 42, reset).unwrap();
+}
+
+#[test]
+fn mixed_device_admission_uses_the_virtual_adapter_and_vertex_mode() {
+    use ringdx::direct3d::programmed::{AdapterRequest as A, CreationParameters};
+    let mut f = Fixture::new(Version::D3d9);
+    let factory = handle(
+        f.api
+            .call(
+                &mut f.gpu,
+                Request::CreateFactory {
+                    version: Version::D3d9,
+                },
+            )
+            .unwrap(),
+    );
+    let mut call = |req| f.api.call(&mut f.gpu, req);
+    let modes = |adapter, format| Request::Adapter {
+        factory,
+        adapter,
+        request: A::ModeCount {
+            format: Some(format),
+        },
+    };
+    assert!(matches!(
+        call(modes(0, PixelFormat::Xrgb8888)),
+        Ok(Response::Number(1))
+    ));
+    assert!(matches!(
+        call(modes(0, PixelFormat::Argb8888)),
+        Ok(Response::Number(0))
+    ));
+    assert_eq!(
+        call(modes(1, PixelFormat::Xrgb8888)).unwrap_err(),
+        Error::INVALID_CALL
+    );
+    assert_eq!(
+        call(Request::Adapter {
+            factory,
+            adapter: 0,
+            request: A::EnumMode {
+                mode: 1,
+                format: Some(PixelFormat::Xrgb8888)
+            }
+        })
+        .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    let presentation = Presentation {
+        width: 8,
+        height: 8,
+        format: PixelFormat::Xrgb8888,
+        sample_count: 1,
+        sample_quality: 0,
+        back_buffer_count: 1,
+        windowed: true,
+        interval: 0,
+        swap_effect: SwapEffect::Discard,
+        depth: None,
+    };
+    let create = |flags| Request::CreateDevice {
+        factory,
+        presentation,
+        creation: CreationParameters {
+            behavior_flags: flags,
+            ..Default::default()
+        },
+    };
+    assert_eq!(call(create(0x60)).unwrap_err(), Error::INVALID_CALL);
+    let mixed = handle(call(create(0x80)).unwrap());
+    assert!(matches!(
+        call(Request::GetSoftwareVertexProcessing { device: mixed }),
+        Ok(Response::Bool(false))
+    ));
+    call(Request::SetSoftwareVertexProcessing {
+        device: mixed,
+        enabled: true,
+    })
+    .unwrap();
+    assert!(matches!(
+        call(Request::GetSoftwareVertexProcessing { device: mixed }),
+        Ok(Response::Bool(true))
+    ));
+    assert!(
+        matches!(call(Request::GetCreationParameters{device:mixed}),Ok(Response::CreationParameters(p)) if p.behavior_flags==0x80)
+    );
+    let hardware = handle(call(create(0x40)).unwrap());
+    assert_eq!(
+        call(Request::SetSoftwareVertexProcessing {
+            device: hardware,
+            enabled: true
+        })
+        .unwrap_err(),
+        Error::INVALID_CALL
+    );
 }

@@ -146,6 +146,77 @@ static int check_patch(IDirect3DDevice8 *device) {
     return 0;
 }
 
+static int check_copy_and_state(IDirect3DDevice8 *device) {
+    IDirect3DSurface8 *source, *target;
+    OK(IDirect3DDevice8_CreateImageSurface(device, 4, 4, D3DFMT_A8R8G8B8, &source));
+    OK(IDirect3DDevice8_CreateRenderTarget(device, 8, 8, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, TRUE, &target));
+    OK(IDirect3DDevice8_SetRenderTarget(device, target, NULL));
+    OK(IDirect3DDevice8_Clear(device, 0, NULL, D3DCLEAR_TARGET, 0xff010203, 1, 0));
+    const RECT sub = {1, 1, 3, 3};
+    const POINT destination = {3, 2};
+    D3DLOCKED_RECT lock;
+    OK(IDirect3DSurface8_LockRect(source, &lock, &sub, 0));
+    for (unsigned y = 0; y < 2; ++y) {
+        const DWORD row[] = {0xff000010 + 2*y, 0xff000011 + 2*y};
+        memcpy((BYTE *)lock.pBits + y*lock.Pitch, row, sizeof(row));
+    }
+    OK(IDirect3DSurface8_UnlockRect(source));
+    OK(IDirect3DDevice8_CopyRects(device, source, &sub, 1, target, &destination));
+    OK(IDirect3DSurface8_LockRect(target, &lock, NULL, D3DLOCK_READONLY));
+    for (unsigned y = 0; y < 8; ++y) for (unsigned x = 0; x < 8; ++x) {
+        DWORD actual;
+        memcpy(&actual, (BYTE *)lock.pBits + y*lock.Pitch + 4*x, sizeof(actual));
+        const DWORD expected = x >= 3 && x < 5 && y >= 2 && y < 4
+            ? 0xff000010 + (y-2)*2 + x-3 : 0xff010203;
+        CHECK(actual == expected);
+    }
+    OK(IDirect3DSurface8_UnlockRect(target));
+    IDirect3DSurface8_Release(source);
+    IDirect3DSurface8_Release(target);
+
+    DWORD token, cull;
+    OK(IDirect3DDevice8_SetRenderState(device, D3DRS_CULLMODE, D3DCULL_NONE));
+    OK(IDirect3DDevice8_BeginStateBlock(device));
+    OK(IDirect3DDevice8_SetRenderState(device, D3DRS_CULLMODE, D3DCULL_CW));
+    OK(IDirect3DDevice8_EndStateBlock(device, &token));
+    OK(IDirect3DDevice8_GetRenderState(device, D3DRS_CULLMODE, &cull));
+    CHECK(cull == D3DCULL_NONE);
+    OK(IDirect3DDevice8_ApplyStateBlock(device, token));
+    OK(IDirect3DDevice8_GetRenderState(device, D3DRS_CULLMODE, &cull));
+    CHECK(cull == D3DCULL_CW);
+    OK(IDirect3DDevice8_DeleteStateBlock(device, token));
+
+    IDirect3DIndexBuffer8 *indices, *returned;
+    OK(IDirect3DDevice8_CreateIndexBuffer(device, 6, D3DUSAGE_SOFTWAREPROCESSING, D3DFMT_INDEX16, D3DPOOL_MANAGED, &indices));
+    OK(IDirect3DDevice8_SetIndices(device, indices, 3));
+    UINT base = ~0u;
+    OK(IDirect3DDevice8_GetIndices(device, &returned, &base));
+    CHECK(returned == indices && base == 3);
+    IDirect3DIndexBuffer8_Release(returned);
+    OK(IDirect3DDevice8_SetIndices(device, NULL, 0));
+    IDirect3DIndexBuffer8_Release(indices);
+    puts("D3D8 CopyRects guarded region, partial lock pitch, recorded state and base index passed");
+    return 0;
+}
+
+static int check_reset(IDirect3DDevice8 *device, D3DPRESENT_PARAMETERS params) {
+    IDirect3DSurface8 *implicit, *held;
+    OK(IDirect3DDevice8_GetBackBuffer(device, 0, D3DBACKBUFFER_TYPE_MONO, &implicit));
+    OK(IDirect3DDevice8_SetRenderTarget(device, implicit, NULL));
+    IDirect3DSurface8_Release(implicit);
+    OK(IDirect3DDevice8_SetStreamSource(device, 0, NULL, 0));
+    OK(IDirect3DDevice8_CreateRenderTarget(device, 8, 8, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, FALSE, &held));
+    HRESULT blocked = IDirect3DDevice8_Reset(device, &params);
+    CHECK(blocked == D3DERR_INVALIDCALL);
+    HRESULT before = IDirect3DDevice8_TestCooperativeLevel(device);
+    IDirect3DSurface8_Release(held);
+    OK(IDirect3DDevice8_Reset(device, &params));
+    OK(IDirect3DDevice8_TestCooperativeLevel(device));
+    printf("D3D8 Reset with explicit target %08lx, cooperative status %08lx, reset after release OK\n",
+           (unsigned long)blocked, (unsigned long)before);
+    return 0;
+}
+
 int main(void) {
     HMODULE dll = LoadLibraryW(L"d3d8.dll");
     CHECK(dll);
@@ -168,7 +239,8 @@ int main(void) {
     IDirect3DDevice8 *device;
     OK(IDirect3D8_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
                               D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &device));
-    int failed = check_shaders(device) || check_processed_vertex(device) || check_patch(device);
+    int failed = check_shaders(device) || check_processed_vertex(device) || check_patch(device) ||
+                 check_copy_and_state(device) || check_reset(device, params);
     IDirect3DDevice8_Release(device);
     IDirect3D8_Release(d3d);
     DestroyWindow(window);

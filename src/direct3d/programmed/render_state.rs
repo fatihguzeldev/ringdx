@@ -87,6 +87,10 @@ impl Bindings {
                     _ => p.attenuation[(state - 158) as usize] = f,
                 }
             }
+            163 if value <= 1 => self.patch_continuous = value != 0,
+            164 if version == Version::D3d8 && (1.0..=64.0).contains(&f32::from_bits(value)) => {
+                self.patch_segments = f32::from_bits(value)
+            }
             156 => self.points.sprite = value != 0,
             157 => self.points.scale = value != 0,
             168 if value <= 15 => raster.color_write_mask = value,
@@ -136,6 +140,8 @@ impl Bindings {
             137 | 139 | 141..=143 | 145..=148 => self.lighting.render(state),
             154 => self.points.size.to_bits(),
             155 => self.points.min.to_bits(),
+            163 => u32::from(self.patch_continuous),
+            164 => self.patch_segments.to_bits(),
             156 => u32::from(self.points.sprite),
             157 => u32::from(self.points.scale),
             158..=160 => self.points.attenuation[(state - 158) as usize].to_bits(),

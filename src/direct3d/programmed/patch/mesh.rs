@@ -6,13 +6,28 @@ pub(super) struct Topology {
 }
 
 impl Topology {
-    pub fn new(info: PatchInfo, edges: [u32; 4]) -> Self {
+    pub fn new(info: PatchInfo, factors: [f32; 4], continuous: bool) -> Self {
         let mut uv = Vec::new();
         let mut indices = Vec::new();
         // Match each boundary to its own subdivision grid, including edges adjacent
         // to patches with a different interior density.
-        let snap =
-            |x: f32, subdivisions: u32| (x * subdivisions as f32).round() / subdivisions as f32;
+        let edges = factors.map(|factor| {
+            if continuous {
+                (factor.ceil() as u32) | 1
+            } else {
+                factor as u32
+            }
+        });
+        let coord = |n: u32, fraction: f32, edge: usize| {
+            let index = (fraction * n as f32).round() as u32;
+            if !continuous || index == 0 || index == n {
+                return index as f32 / n as f32;
+            }
+            // Keep the inner segments equal and let the two end segments grow
+            // symmetrically as the factor changes between adjacent odd counts.
+            (0.5 + (index as f32 - 0.5 * n as f32) / factors[edge]).clamp(0., 1.)
+        };
+        let snap = |x, edge: usize| coord(edges[edge], x, edge);
         match info {
             PatchInfo::Rect(_) => {
                 let nx = edges[0].max(edges[2]);
@@ -22,14 +37,21 @@ impl Topology {
                         let mut u = x as f32 / nx as f32;
                         let mut v = y as f32 / ny as f32;
                         if y == 0 {
-                            u = snap(u, edges[0])
+                            u = snap(u, 0)
                         } else if y == ny {
-                            u = snap(u, edges[2])
+                            u = snap(u, 2)
                         }
                         if x == 0 {
-                            v = snap(v, edges[3])
+                            v = snap(v, 3)
                         } else if x == nx {
-                            v = snap(v, edges[1])
+                            v = snap(v, 1)
+                        }
+                        if continuous && x > 0 && x < nx && y > 0 && y < ny {
+                            let lower = snap(u, 0);
+                            let upper = snap(u, 2);
+                            let left = snap(v, 3);
+                            let right = snap(v, 1);
+                            (u, v) = (lower + (upper - lower) * v, left + (right - left) * u);
                         }
                         uv.push([u, v]);
                         if x < nx && y < ny {
@@ -48,11 +70,11 @@ impl Topology {
                         let mut u = x as f32 / n as f32;
                         let mut v = y as f32 / n as f32;
                         if x == 0 {
-                            v = snap(v, edges[0])
+                            v = snap(v, 0)
                         } else if y == 0 {
-                            u = snap(u, edges[2])
+                            u = snap(u, 2)
                         } else if x + y == n {
-                            u = snap(u, edges[1]);
+                            u = snap(u, 1);
                             v = 1. - u;
                         }
                         uv.push([u, v]);
@@ -196,7 +218,15 @@ mod tests {
             basis: 0,
         });
         assert_eq!(&rect.control_indices().unwrap()[..5], &[11, 12, 13, 14, 16]);
-        let mesh = Topology::new(rect, [2, 3, 4, 2]);
+        let mesh = Topology::new(rect, [2., 3., 4., 2.], false);
+        let fractional = Topology::new(rect, [2.; 4], true);
+        assert_eq!(
+            &fractional.uv[..4],
+            &[[0., 0.], [0.25, 0.], [0.75, 0.], [1., 0.]]
+        );
+        let near = Topology::new(rect, [3.001; 4], true);
+        assert!(near.uv[1][0] < 0.001);
+        assert!((near.uv[2][0] - 1. / 3.).abs() < 0.001);
         assert_eq!(mesh.indices.len(), 4 * 3 * 6);
         assert_eq!(
             &mesh.uv[..5],

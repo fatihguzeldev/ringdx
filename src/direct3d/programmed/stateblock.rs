@@ -197,9 +197,12 @@ impl StateBlock {
             .collect();
         keys.extend([Shader(vertex), Constants(vertex)]);
         if vertex {
-            keys.extend((154..=160).chain([136, 152, 166]).map(Render));
+            keys.extend((154..=160).chain([136, 152, 163, 166]).map(Render));
         }
         if vertex {
+            if version == Version::D3d8 {
+                keys.insert(Render(164));
+            }
             keys.insert(Layout);
             keys.extend((0..values.streams.len()).map(Frequency));
             for index in values.lighting.indices() {

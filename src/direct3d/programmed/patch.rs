@@ -46,7 +46,8 @@ pub(super) struct Patch {
     info: PatchInfo,
     vertex: (Option<Handle>, Option<Handle>, Option<u32>),
     controls: Arc<[ControlElement]>,
-    segments: [u32; 4],
+    segments: [f32; 4],
+    continuous: bool,
     streams: Vec<ProgramStream>,
     indices: ProgramIndices,
     count: u32,
@@ -122,23 +123,18 @@ impl Session {
             .patches
             .get(&handle)
             .filter(|p| matches!(p.info, PatchInfo::Tri(_)) == triangle && p.vertex == vertex);
-        let edges = if let Some(values) = segments {
-            let mut result = [1; 4];
-            for (dst, n) in result
-                .iter_mut()
-                .zip(values)
-                .take(if triangle { 3 } else { 4 })
-            {
-                if !(1.0..=64.0).contains(&n) {
-                    return Err(Error::INVALID_CALL);
-                }
-                *dst = n as u32;
-            }
-            result
-        } else {
-            cached.map_or([1; 4], |p| p.segments)
-        };
-        let patch = if info.is_none() && cached.is_some_and(|p| p.segments == edges) {
+        let continuous = bindings.patch_continuous;
+        let mut edges =
+            segments.unwrap_or_else(|| cached.map_or([bindings.patch_segments; 4], |p| p.segments));
+        if triangle {
+            edges[3] = 1.;
+        }
+        if !edges.iter().all(|e| (1.0..=64.0).contains(e)) {
+            return Err(Error::INVALID_CALL);
+        }
+        let patch = if info.is_none()
+            && cached.is_some_and(|p| p.segments == edges && p.continuous == continuous)
+        {
             cached.unwrap().clone()
         } else {
             let (info, controls) = if let Some(info) = info {
@@ -187,7 +183,7 @@ impl Session {
                 let patch = cached.ok_or(Error::INVALID_CALL)?;
                 (patch.info, Arc::clone(&patch.controls))
             };
-            let topo = Topology::new(info, edges);
+            let topo = Topology::new(info, edges, continuous);
             let mut strides = [0u32; STREAMS];
             for control in controls.iter() {
                 let e = control.element;
@@ -246,6 +242,7 @@ impl Session {
                 vertex,
                 controls,
                 segments: edges,
+                continuous,
                 streams,
                 indices: ProgramIndices {
                     buffer: indices,

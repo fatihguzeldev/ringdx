@@ -202,6 +202,8 @@ pub(super) struct Bindings {
     pub(super) clip_mask: u32,
     pub(super) clipping: bool,
     pub(super) fog: crate::graphics::FogParameters,
+    pub(super) patch_continuous: bool,
+    pub(super) patch_segments: f32,
     pub(super) points: crate::graphics::PointParameters,
     pub(super) lighting: super::lighting::Lighting,
     pub(super) alpha_test: crate::graphics::AlphaTest,
@@ -252,6 +254,8 @@ impl Bindings {
             clip_mask: 0,
             clipping: true,
             fog: Default::default(),
+            patch_continuous: false,
+            patch_segments: 1.0,
             points: Default::default(),
             lighting: Default::default(),
             alpha_test: crate::graphics::AlphaTest {

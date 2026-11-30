@@ -29,7 +29,7 @@
     } catch (error) {
       return {
         ok: false,
-        details: String(error.stack ?? error),
+        details: error.stack?.includes(String(error)) ? error.stack : String(error) + "\n" + (error.stack ?? ""),
         hresult: error.hresult ?? null,
       };
     }

@@ -601,11 +601,54 @@ async function verifyMonoSampling(session, { dev, ex, device }) {
   }
 }
 
+async function verifySharedGeometry(session, writer, reader) {
+  const shareBuffer = (buffer_type, bytes) => {
+    const fields = { size: bytes.length, buffer_type, pool: "default" };
+    const original = writer.ex("create_buffer_ex", { ...fields, shared: 0n }).value;
+    const alias = reader.ex("create_buffer_ex", { ...fields, shared: original.shared }).value;
+    check(resultCode(() => reader.dev("lock_buffer", { buffer: alias.resource })) === 0x8876086c,
+      "an importing client cannot lock a shared buffer");
+    const lock = writer.dev("lock_buffer", { buffer: original.resource }).value;
+    writer.dev("unlock_buffer", { buffer: original.resource, token: lock.token, bytes });
+    writer.call("release", { handle: original.resource });
+    writer.ex("close_shared_handle", { shared: original.shared });
+    check(resultCode(() => reader.ex("create_buffer_ex", { ...fields, shared: original.shared })) === 0x8876086c,
+      "closing the shared token must prohibit further opens");
+    return alias.resource;
+  };
+  const vb = shareBuffer("vertex", vertices());
+  const ib = shareBuffer("index16", new Uint8Array([0,0,1,0,2,0]));
+  reader.dev("set_stream_source", { slot: 0, source: { buffer: vb, stride: 16, offset: 0 } });
+  reader.dev("set_indices", { buffer: ib });
+  reader.dev("set_fvf", { fvf: 0x42 });
+  reader.dev("set_render_state", { state: 22, value: 1 });
+  draw(reader.dev);
+  const pixels = await session.readbackDeviceSurface(reader.device, reader.dev("back_buffer").value, 0);
+  check(pixel(pixels, 8, 8).join() === "0,255,0", "opened vertex and index bytes must survive releasing the writer");
+
+  const image = { desc: { width: 2, height: 2, format: "argb8888" }, pool: "default", levels: 1 };
+  for (const family of ["cube_texture", { volume_texture: { depth: 2 } }]) {
+    const created = writer.ex("create_image_ex", { family, image, shared: 0n }).value;
+    const imported = reader.ex("create_image_ex", { family, image, shared: created.shared }).value;
+    check(resultCode(() => reader.ex("create_image_ex", { family: "texture", image, shared: created.shared })) === 0x8876086c,
+      "a flat texture cannot open shared cube or volume storage");
+    if (family === "cube_texture") {
+      const face = (client, texture) => client.dev("texture", { request: { op: "cube_surface", texture, level: 0, face: 5 } }).value;
+      writer.d3d9("color_fill", { target: face(writer, created.resource), color: 0xff557799 });
+      const read = await session.readbackDeviceSurface(reader.device, face(reader, imported.resource), 0);
+      check(pixel(read, 0, 0).join() === "153,119,85", "shared cube face contents");
+    }
+    writer.call("release", { handle: created.resource });
+    writer.ex("close_shared_handle", { shared: created.shared });
+  }
+}
+
 async function verifySharedBacking() {
   const session = await createSession();
   try {
     const writer = calls(session, "d3d9_ex");
     const reader = calls(session, "d3d9_ex");
+    await verifySharedGeometry(session, writer, reader);
     await verifyMonochrome(session, writer);
     await verifyMonoSampling(session, writer);
     const image = { desc: presentation, pool: "default" };

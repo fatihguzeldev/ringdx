@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::graphics::{Arena, GammaRamp, Graphics, PixelData, PixelFormat, Rect, TextureDesc};
 
 use super::device::PresentOptions;
-use super::resources::{ImageResource, ResourceKind};
+use super::resources::{BufferResource, ImageResource, ResourceKind};
+use super::{BufferType, TextureRequest};
 use super::{
     Error, Handle, ImageSpec, Pool, Presentation, Response, Result, Session, SwapEffect, Usage,
     Version,
@@ -79,6 +80,8 @@ pub struct DisplayModeFilter {
 #[serde(rename_all = "snake_case")]
 pub enum ExImageFamily {
     Texture,
+    CubeTexture,
+    VolumeTexture { depth: u32 },
     RenderTarget,
     RenderTargetEx,
     DepthStencil,
@@ -90,7 +93,7 @@ pub enum ExImageFamily {
 impl ExImageFamily {
     fn normalize(self, mut spec: ImageSpec) -> Result<ImageSpec> {
         match self {
-            Self::Texture => spec.surface = false,
+            Self::Texture | Self::CubeTexture | Self::VolumeTexture { .. } => spec.surface = false,
             Self::RenderTarget | Self::RenderTargetEx => {
                 spec.surface = true;
                 spec.usage.0 |= Usage::RENDER_TARGET;
@@ -125,9 +128,18 @@ impl ExImageFamily {
 }
 
 struct SharedImage {
+    creator: Handle,
     family: ExImageFamily,
     spec: ImageSpec,
     image: ImageResource,
+}
+
+pub(super) struct SharedBuffer {
+    pub(super) data: BufferResource,
+    pub(super) creator: Handle,
+    usage: Usage,
+    views: u32,
+    open: bool,
 }
 
 #[derive(Default)]
@@ -141,10 +153,20 @@ struct DeviceExtension {
 pub(super) struct ExtensionState {
     devices: HashMap<Handle, DeviceExtension>,
     shares: Arena<SharedImage>,
+    pub(super) buffers: Arena<SharedBuffer>,
     system_memory: Arena<ImageResource>,
 }
 
 impl ExtensionState {
+    pub(super) fn release_buffer_view(&mut self, token: Handle) {
+        if let Some(buffer) = self.buffers.get_mut(token.0) {
+            buffer.views -= 1;
+            if !buffer.open && buffer.views == 0 {
+                self.buffers.remove(token.0);
+            }
+        }
+    }
+
     pub(super) fn remove_device(&mut self, owner: Handle) {
         self.devices.remove(&owner);
     }
@@ -271,6 +293,16 @@ pub enum D3d9ExRequest {
         #[serde(default)]
         shared: Option<Handle>,
     },
+    CreateBufferEx {
+        device: Handle,
+        size: u32,
+        buffer_type: BufferType,
+        pool: Pool,
+        #[serde(default)]
+        usage: Usage,
+        #[serde(default)]
+        shared: Option<Handle>,
+    },
     CloseSharedHandle {
         shared: Handle,
     },
@@ -345,6 +377,10 @@ pub enum D3d9ExResponse {
         count: u64,
     },
     Image {
+        resource: Handle,
+        shared: Option<Handle>,
+    },
+    Buffer {
         resource: Handle,
         shared: Option<Handle>,
     },
@@ -598,8 +634,29 @@ impl Session {
                 self.require_ex(device)?.state.check()?;
                 self.create_image_ex(graphics, device, family, image, shared)?
             }
+            CreateBufferEx {
+                device,
+                size,
+                buffer_type,
+                pool,
+                usage,
+                shared,
+            } => {
+                self.require_ex(device)?.state.check()?;
+                self.create_buffer_ex(graphics, device, size, buffer_type, pool, usage, shared)?
+            }
             CloseSharedHandle { shared } => {
-                self.ex.shares.remove(shared.0).ok_or(Error::INVALID_CALL)?;
+                if let Some(buffer) = self.ex.buffers.get_mut(shared.0) {
+                    if !buffer.open {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    buffer.open = false;
+                    if buffer.views == 0 {
+                        self.ex.buffers.remove(shared.0);
+                    }
+                } else {
+                    self.ex.shares.remove(shared.0).ok_or(Error::INVALID_CALL)?;
+                }
                 D3d9ExResponse::Hresult(0)
             }
             CreateSystemMemoryLease {
@@ -653,7 +710,9 @@ impl Session {
                     let resource = self.resource(handle, device)?;
                     if !matches!(
                         resource.kind,
-                        ResourceKind::Image(_) | ResourceKind::Buffer(_)
+                        ResourceKind::Image(_)
+                            | ResourceKind::Buffer(_)
+                            | ResourceKind::SharedBuffer(_)
                     ) {
                         return Err(Error::INVALID_CALL);
                     }
@@ -738,6 +797,68 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn create_buffer_ex(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        size: u32,
+        kind: BufferType,
+        pool: Pool,
+        usage: Usage,
+        shared: Option<Handle>,
+    ) -> Result<D3d9ExResponse> {
+        let Some(token) = shared else {
+            let resource = self.create_buffer(graphics, owner, size, kind, pool, usage)?;
+            return Ok(D3d9ExResponse::Buffer {
+                resource,
+                shared: None,
+            });
+        };
+        if pool != Pool::Default {
+            return Err(Error::INVALID_CALL);
+        }
+        let shared = if token == Handle(0) {
+            let data = self.allocate_buffer(graphics, owner, size, kind, pool, usage)?;
+            Handle(self.ex.buffers.insert(SharedBuffer {
+                data,
+                creator: owner,
+                usage,
+                views: 1,
+                open: true,
+            }))
+        } else {
+            let entry = self
+                .ex
+                .buffers
+                .get_mut(token.0)
+                .ok_or(Error::INVALID_CALL)?;
+            if !entry.open
+                || entry.data.size != size
+                || entry.data.buffer_type != kind
+                || entry.usage != usage
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            entry.views = entry
+                .views
+                .checked_add(1)
+                .ok_or(Error::OUT_OF_VIDEO_MEMORY)?;
+            token
+        };
+        let resource = self.add_resource(
+            owner,
+            pool,
+            usage,
+            ResourceKind::SharedBuffer(shared),
+            false,
+        )?;
+        Ok(D3d9ExResponse::Buffer {
+            resource,
+            shared: Some(shared),
+        })
+    }
+
     fn create_image_ex(
         &mut self,
         graphics: &mut Graphics,
@@ -765,14 +886,44 @@ impl Session {
             let resource = self.share_image(owner, stored.clone(), spec.pool, spec.usage)?;
             return Ok(D3d9ExResponse::Image { resource, shared });
         }
-        if shared.is_some() && spec.pool != Pool::Default {
+        if shared.is_some()
+            && (spec.pool != Pool::Default || spec.sample_count > 1 || spec.sample_quality != 0)
+        {
             return Err(Error::INVALID_CALL);
         }
         if spec.levels == 0 {
-            spec.levels = u32::BITS - spec.desc.width.max(spec.desc.height).leading_zeros();
+            let depth = match family {
+                ExImageFamily::VolumeTexture { depth } => depth,
+                _ => 1,
+            };
+            spec.levels = u32::BITS
+                - spec
+                    .desc
+                    .width
+                    .max(spec.desc.height)
+                    .max(depth)
+                    .leading_zeros();
         }
         let resource = match shared {
-            None | Some(Handle(0)) => self.create_image(graphics, owner, spec)?,
+            None | Some(Handle(0)) => {
+                let shaped = match family {
+                    ExImageFamily::CubeTexture => Some(TextureRequest::CreateCube { spec }),
+                    ExImageFamily::VolumeTexture { depth } => {
+                        Some(TextureRequest::CreateVolume { spec, depth })
+                    }
+                    _ => None,
+                };
+                if let Some(request) = shaped {
+                    let Response::Handle(handle) =
+                        self.texture_request(graphics, owner, request)?
+                    else {
+                        unreachable!()
+                    };
+                    handle
+                } else {
+                    self.create_image(graphics, owner, spec)?
+                }
+            }
             Some(token) => {
                 let stored = self.ex.shares.get(token.0).ok_or(Error::INVALID_CALL)?;
                 if stored.family != family
@@ -784,13 +935,14 @@ impl Session {
                     return Err(Error::INVALID_CALL);
                 }
                 let mut view = stored.image.clone();
-                view.lockable = false;
+                view.lockable &= owner == stored.creator;
                 self.share_image(owner, view, spec.pool, spec.usage)?
             }
         };
         let shared = if shared == Some(Handle(0)) {
             let image = self.image(resource, owner)?.clone();
             Some(Handle(self.ex.shares.insert(SharedImage {
+                creator: owner,
                 family,
                 spec,
                 image,

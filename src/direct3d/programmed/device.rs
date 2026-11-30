@@ -431,6 +431,12 @@ impl Session {
             {
                 image.cancel_lease(handle);
             }
+            if count == 0
+                && let ResourceKind::SharedBuffer(token) = resource.kind
+                && let Some(entry) = self.ex.buffers.get_mut(token.0)
+            {
+                entry.data.cancel_lease(handle);
+            }
             self.collect_resource(handle);
             self.collect_device(owner);
             return Ok(count);
@@ -491,6 +497,7 @@ impl Session {
         }
         if let Some(resource) = self.resources.remove(handle.0) {
             match resource.kind {
+                ResourceKind::SharedBuffer(token) => self.ex.release_buffer_view(token),
                 ResourceKind::StateBlock(bindings) => {
                     for child in bindings.references() {
                         self.release_internal(child);
@@ -526,7 +533,11 @@ impl Session {
             .filter_map(|(id, resource)| (resource.owner == owner).then_some(id))
             .collect();
         for handle in handles {
-            self.resources.remove(handle);
+            if let Some(resource) = self.resources.remove(handle)
+                && let ResourceKind::SharedBuffer(token) = resource.kind
+            {
+                self.ex.release_buffer_view(token);
+            }
         }
         self.queries.remove_device(owner);
         self.ex.remove_device(owner);
@@ -924,6 +935,11 @@ impl Session {
                 && ((!preserve_state && resource.pool == Pool::Default && resource.external != 0)
                     || match &resource.kind {
                         ResourceKind::Buffer(buffer) => buffer.locked(),
+                        ResourceKind::SharedBuffer(token) => self
+                            .ex
+                            .buffers
+                            .get(token.0)
+                            .is_some_and(|entry| entry.data.locked()),
                         ResourceKind::Image(image) => image.locked(),
                         _ => false,
                     })

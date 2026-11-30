@@ -83,6 +83,7 @@ pub(super) struct Resource {
 
 pub(super) enum ResourceKind {
     Buffer(BufferResource),
+    SharedBuffer(Handle),
     Image(ImageResource),
     Shader(Arc<Shader>),
     Declaration(Arc<VertexDeclaration>),
@@ -297,12 +298,23 @@ pub(super) struct InstanceLayout {
 }
 
 struct LockedBuffer {
+    holder: Handle,
     token: u64,
     range: Range<u32>,
     flags: LockFlags,
 }
 
 impl BufferResource {
+    pub(super) fn cancel_lease(&mut self, holder: Handle) {
+        if self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.holder == holder)
+        {
+            self.lease = None;
+        }
+    }
+
     pub(super) fn repeat_instances(
         &mut self,
         graphics: &mut Graphics,
@@ -627,13 +639,6 @@ impl Session {
         Ok(resource)
     }
 
-    fn resource_mut(&mut self, resource: Handle, owner: Handle) -> Result<&mut Resource> {
-        self.resource(resource, owner)?;
-        self.resources
-            .get_mut(resource.0)
-            .ok_or(Error::INVALID_CALL)
-    }
-
     pub(super) fn image(&self, image: Handle, owner: Handle) -> Result<&ImageResource> {
         match &self.resource(image, owner)?.kind {
             ResourceKind::Image(image) => Ok(image),
@@ -644,6 +649,12 @@ impl Session {
     pub(super) fn buffer(&self, buffer: Handle, owner: Handle) -> Result<&BufferResource> {
         match &self.resource(buffer, owner)?.kind {
             ResourceKind::Buffer(buffer) => Ok(buffer),
+            ResourceKind::SharedBuffer(token) => Ok(&self
+                .ex
+                .buffers
+                .get(token.0)
+                .ok_or(Error::INVALID_CALL)?
+                .data),
             _ => Err(Error::INVALID_CALL),
         }
     }
@@ -653,7 +664,19 @@ impl Session {
         buffer: Handle,
         owner: Handle,
     ) -> Result<&mut BufferResource> {
-        match &mut self.resource_mut(buffer, owner)?.kind {
+        self.resource(buffer, owner)?;
+        match &mut self
+            .resources
+            .get_mut(buffer.0)
+            .ok_or(Error::INVALID_CALL)?
+            .kind
+        {
+            ResourceKind::SharedBuffer(token) => Ok(&mut self
+                .ex
+                .buffers
+                .get_mut(token.0)
+                .ok_or(Error::INVALID_CALL)?
+                .data),
             ResourceKind::Buffer(buffer) => Ok(buffer),
             _ => Err(Error::INVALID_CALL),
         }
@@ -777,6 +800,19 @@ impl Session {
         pool: Pool,
         usage: Usage,
     ) -> Result<Handle> {
+        let buffer = self.allocate_buffer(graphics, owner, size, buffer_type, pool, usage)?;
+        self.add_resource(owner, pool, usage, ResourceKind::Buffer(buffer), false)
+    }
+
+    pub(super) fn allocate_buffer(
+        &self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        size: u32,
+        buffer_type: BufferType,
+        pool: Pool,
+        usage: Usage,
+    ) -> Result<BufferResource> {
         let device = self.device(owner)?;
         let gpu_available = self.resource_gpu_available(owner)?;
         if device.version.is_ex() && pool == Pool::Managed {
@@ -804,7 +840,7 @@ impl Session {
             None
         };
         let bytes = zero_bytes(size as usize)?;
-        let buffer = BufferResource {
+        Ok(BufferResource {
             d3d8_fvf: 0,
             buffer_type,
             size,
@@ -814,8 +850,7 @@ impl Session {
             uses: VecDeque::new(),
             index_cache: None,
             repeated_stream: None,
-        };
-        self.add_resource(owner, pool, usage, ResourceKind::Buffer(buffer), false)
+        })
     }
 
     pub(super) fn lock_buffer(
@@ -829,6 +864,15 @@ impl Session {
     ) -> Result<BufferLease> {
         let gpu_available = self.resource_gpu_available(owner)?;
         let resource = self.resource(handle, owner)?;
+        if let ResourceKind::SharedBuffer(token) = resource.kind
+            && self
+                .ex
+                .buffers
+                .get(token.0)
+                .is_none_or(|entry| entry.creator != owner)
+        {
+            return Err(Error::INVALID_CALL);
+        }
         flags.validate(LockKind::Buffer, resource.pool, resource.usage)?;
         let buffer = self.buffer_mut(handle, owner)?;
         if !gpu_available {
@@ -875,6 +919,7 @@ impl Session {
         };
         let token = self.next_lease()?;
         self.buffer_mut(handle, owner)?.lease = Some(LockedBuffer {
+            holder: handle,
             token,
             range,
             flags,
@@ -900,7 +945,7 @@ impl Session {
             buffer.gpu = None;
         }
         let lease = buffer.lease.as_ref().ok_or(Error::INVALID_CALL)?;
-        if lease.token != token {
+        if lease.token != token || lease.holder != handle {
             return Err(Error::INVALID_CALL);
         }
         if lease.flags.has(LockFlags::READ_ONLY) {

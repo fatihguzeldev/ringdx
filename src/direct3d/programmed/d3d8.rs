@@ -91,6 +91,12 @@ pub enum D3d8Request {
         #[serde(default)]
         rectangles: Vec<CopyRect>,
     },
+    GetInfo {
+        device: Handle,
+        info_id: u32,
+        /// None represents a null output pointer.
+        size: Option<u32>,
+    },
     GetFrontBuffer {
         device: Handle,
         target: Handle,
@@ -340,6 +346,23 @@ impl Session {
                 };
                 self.copy_batch(graphics, device, copies)?;
                 Response::Unit
+            }
+            Q::GetInfo {
+                device,
+                info_id,
+                size,
+            } => {
+                self.require_d3d8(device)?;
+                let size = size.filter(|n| *n != 0).ok_or(Error::INVALID_CALL)?;
+                match info_id {
+                    // No physical post-transform cache can be queried through WebGPU.
+                    4 if size >= 16 => Response::DeviceInfo {
+                        hresult: 1,
+                        bytes: vec![0; 16],
+                    },
+                    4 => return Err(Error::INVALID_CALL),
+                    _ => return Err(Error::Hresult(0x8000_4005)),
+                }
             }
             Q::GetFrontBuffer { device, target } => {
                 self.require_d3d8(device)?;

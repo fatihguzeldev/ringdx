@@ -1647,3 +1647,29 @@ fn direct3dcreate8_sdk_selects_pixel_shader_versions_and_caps() {
         }
     }
 }
+
+#[test]
+fn driver_info_reports_unavailable_cache_and_preserves_private_outputs() {
+    let mut s = Session::new();
+    let mut g = Graphics::new();
+    let device = new_device(&mut s, &mut g, Version::D3d8);
+    let mut get = |info_id, size| {
+        s.call(
+            &mut g,
+            R::D3d8 {
+                request: D3d8Request::GetInfo {
+                    device,
+                    info_id,
+                    size,
+                },
+            },
+        )
+    };
+    assert_eq!(get(4, None).unwrap_err(), Error::INVALID_CALL);
+    assert_eq!(get(4, Some(8)).unwrap_err(), Error::INVALID_CALL);
+    assert_eq!(
+        get(0xffff, Some(16)).unwrap_err(),
+        Error::Hresult(0x80004005)
+    );
+    assert!(matches!(get(4,Some(32)), Ok(Response::DeviceInfo{hresult:1,bytes}) if bytes==[0;16]));
+}

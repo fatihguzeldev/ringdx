@@ -603,6 +603,11 @@ pub struct RasterStatus {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Response {
     Unit,
+    DeviceInfo {
+        hresult: u32,
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+    },
     Handle(Handle),
     OptionalHandle(Option<Handle>),
     Number(u32),

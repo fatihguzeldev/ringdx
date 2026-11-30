@@ -94,8 +94,6 @@ pub enum Request {
         usage: Usage,
         pool: Pool,
     },
-    CreateDevice {
-        factory: Handle,
     Adapter {
         factory: Handle,
         #[serde(default)]
@@ -112,10 +110,12 @@ pub enum Request {
         device: Handle,
         enabled: bool,
     },
-        presentation: Presentation,
-    },
+    CreateDevice {
+        factory: Handle,
         #[serde(flatten)]
         creation: CreationParameters,
+        presentation: Presentation,
+    },
     DeviceStatus {
         device: Handle,
     },
@@ -782,6 +782,7 @@ impl Session {
             }
             Q::CreateDevice {
                 factory,
+                creation,
                 presentation,
             } => A::Handle(self.create_device(
                 graphics,
@@ -820,7 +821,6 @@ impl Session {
             }
             Q::Texture { device, request } => self.texture_request(graphics, device, request)?,
             Q::CreateImage { device, spec } => {
-                creation,
                 A::Handle(self.create_image(graphics, device, spec)?)
             }
             Q::SurfaceLevel {

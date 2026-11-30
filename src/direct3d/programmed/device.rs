@@ -372,8 +372,8 @@ impl Session {
         graphics: &mut Graphics,
         factory: Handle,
         presentation: Presentation,
-        creation_thread: u32,
         creation: super::CreationParameters,
+        creation_thread: u32,
     ) -> Result<Handle> {
         let version = self.factory_version(factory)?;
         let presentation = presentation.validate(version, graphics.max_extent())?;

@@ -440,7 +440,30 @@ impl Session {
             }
             26 if value == 0 => raster.dither = false,
             27 => device.bindings.blend_enabled = value != 0,
-            28 if value == 0 => raster.fog_enabled = false,
+            28 => raster.fog_enabled = value != 0,
+            34 => raster.fog_color = value,
+            35 | 140 => {
+                if value > 3 {
+                    return Err(Error::INVALID_CALL);
+                }
+                if state == 35 {
+                    device.bindings.fog.table = value;
+                } else {
+                    device.bindings.fog.vertex = value;
+                }
+            }
+            36..=38 => {
+                let number = f32::from_bits(value);
+                if !number.is_finite() {
+                    return Err(Error::INVALID_CALL);
+                }
+                match state {
+                    36 => device.bindings.fog.start = number,
+                    37 => device.bindings.fog.end = number,
+                    _ => device.bindings.fog.density = number,
+                }
+            }
+            48 => device.bindings.fog.range = value != 0,
             29 => raster.specular_enabled = value != 0,
             52 => device.bindings.stencil_enabled = value != 0,
             53 if (1..=8).contains(&value) => device.bindings.stencil.fail = value,
@@ -480,6 +503,13 @@ impl Session {
             27 => u32::from(bindings.blend_enabled),
             28 => u32::from(raster.fog_enabled),
             29 => u32::from(raster.specular_enabled),
+            34 => raster.fog_color,
+            35 => bindings.fog.table,
+            36 => bindings.fog.start.to_bits(),
+            37 => bindings.fog.end.to_bits(),
+            38 => bindings.fog.density.to_bits(),
+            48 => u32::from(bindings.fog.range),
+            140 => bindings.fog.vertex,
             52 => u32::from(bindings.stencil_enabled),
             53 => bindings.stencil.fail,
             54 => bindings.stencil.depth_fail,
@@ -753,6 +783,11 @@ impl Session {
             .then(|| Arc::clone(&bindings.lighting.uniform));
         Ok(Some(ProgramDraw {
             lighting,
+            fog: raster.fog_enabled.then_some(crate::graphics::DrawFog {
+                parameters: bindings.fog,
+                world_view: bindings.transforms.world_view,
+                w_based: bindings.transforms.w_fog,
+            }),
             targets,
             depth,
             program,

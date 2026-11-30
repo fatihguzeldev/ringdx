@@ -83,6 +83,36 @@ pub struct ProgramTexture {
     pub mip_filter: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FogParameters {
+    pub table: u32,
+    pub vertex: u32,
+    pub range: bool,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+}
+
+impl Default for FogParameters {
+    fn default() -> Self {
+        Self {
+            table: 0,
+            vertex: 0,
+            range: false,
+            start: 0.,
+            end: 1.,
+            density: 1.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DrawFog {
+    pub parameters: FogParameters,
+    pub world_view: [[f32; 4]; 4],
+    pub w_based: bool,
+}
+
 /// Fully resolved GPU operation. The API owner checks bounds and publishes it atomically.
 #[derive(Clone, Debug)]
 pub struct ProgramDraw {
@@ -100,6 +130,7 @@ pub struct ProgramDraw {
     pub textures: Vec<ProgramTexture>,
     pub vertex_constants: Arc<ConstantBank>,
     pub pixel_constants: Arc<ConstantBank>,
+    pub fog: Option<DrawFog>,
     pub lighting: Option<Arc<super::VertexLighting>>,
     pub fixed_transform: Option<Arc<[[f32; 4]; 4]>>,
     pub occlusion: Vec<Occlusion>,

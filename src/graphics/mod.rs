@@ -21,8 +21,8 @@ pub use commands::{
 pub use occlusion::Occlusion;
 pub use pixels::{PixelData, PixelFormat, Rect, TextureDesc};
 pub use program::{
-    ConstantBank, IndexFormat, ProgramDraw, ProgramIndices, ProgramStream, ProgramTexture,
-    ProgramTopology,
+    ConstantBank, DrawFog, FogParameters, IndexFormat, ProgramDraw, ProgramIndices, ProgramStream,
+    ProgramTexture, ProgramTopology,
 };
 
 const DEFAULT_MAX_EXTENT: u32 = 8192;

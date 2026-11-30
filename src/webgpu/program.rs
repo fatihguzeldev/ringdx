@@ -29,7 +29,7 @@ pub(super) struct Programs {
     uniforms: UniformCache<ConstantBank>,
     transforms: UniformCache<Matrix>,
     lights: UniformCache<crate::graphics::VertexLighting>,
-    parameters: HashMap<[[u32; 4]; 2], wgpu::Buffer>,
+    parameters: HashMap<[[u32; 4]; 8], wgpu::Buffer>,
     pipeline_builds: u64,
     bind_group_builds: u64,
     render_passes: u64,
@@ -61,6 +61,7 @@ struct PipelineKey {
     blend: Option<BlendState>,
     cull: u32,
     color_mask: u32,
+    fog: bool,
     alpha_comparison: u32,
     specular: bool,
     depth_bias: i32,
@@ -167,16 +168,40 @@ impl Programs {
                 matrix,
             )
         });
+        let (modes, fog_params, world_view) =
+            draw.fog.map_or(([0; 4], [0; 4], [[0; 4]; 4]), |fog| {
+                let p = fog.parameters;
+                (
+                    [
+                        p.table,
+                        p.vertex,
+                        u32::from(p.range),
+                        u32::from(fog.w_based),
+                    ],
+                    [p.start.to_bits(), p.end.to_bits(), p.density.to_bits(), 0],
+                    fog.world_view.map(|row| row.map(f32::to_bits)),
+                )
+            });
         let parameters = [
             viewport.map(f32::to_bits),
             [
                 draw.state
                     .alpha_test
                     .map_or(0, |test| u32::from(test.reference)),
-                0,
+                if draw.fog.is_some() {
+                    draw.state.fog_color
+                } else {
+                    0
+                },
                 0,
                 0,
             ],
+            modes,
+            fog_params,
+            world_view[0],
+            world_view[1],
+            world_view[2],
+            world_view[3],
         ];
         if self.parameters.len() >= MAX_DRAW_PARAMETER_BUFFERS
             && !self.parameters.contains_key(&parameters)
@@ -324,7 +349,7 @@ impl Realization {
         let mut entries = vec![
             constant(0, wgpu::ShaderStages::VERTEX, bank_size),
             constant(1, wgpu::ShaderStages::FRAGMENT, bank_size),
-            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 32),
+            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 128),
         ];
         if program.uses_lighting() {
             entries.push(constant(
@@ -742,6 +767,7 @@ impl WebGpu {
             blend: draw.state.blend,
             cull: draw.state.cull_mode,
             color_mask: draw.state.color_write_mask,
+            fog: draw.fog.is_some(),
             specular: draw.state.specular_enabled,
             alpha_comparison: draw.state.alpha_test.map_or(8, |test| test.function),
             depth_bias: draw.state.depth_bias,
@@ -1006,11 +1032,15 @@ fn pipeline(
         }
     });
     let [vertex_opaque, pixel_opaque] = key.opaque_samplers;
-    let vertex_overrides = [(
-        Stage::Vertex.opaque_mask_override(),
-        f64::from(vertex_opaque),
-    )];
+    let vertex_overrides = [
+        ("apply_fog", f64::from(key.fog)),
+        (
+            Stage::Vertex.opaque_mask_override(),
+            f64::from(vertex_opaque),
+        ),
+    ];
     let pixel_overrides = [
+        ("apply_fog", f64::from(key.fog)),
         ("add_specular", f64::from(key.specular)),
         ("alpha_comparison", f64::from(key.alpha_comparison)),
         ("mono_mask", f64::from(key.mono_mask)),
@@ -1024,7 +1054,7 @@ fn pipeline(
             module,
             entry_point: Some("translated_vs"),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &vertex_overrides[..usize::from(vertex_opaque != 0)],
+                constants: &vertex_overrides[..1 + usize::from(vertex_opaque != 0)],
                 ..Default::default()
             },
             buffers: &buffers,
@@ -1056,7 +1086,7 @@ fn pipeline(
                 "translated_ps"
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pixel_overrides[..4 + usize::from(pixel_opaque != 0)],
+                constants: &pixel_overrides[..pixel_overrides.len() - usize::from(pixel_opaque == 0)],
                 ..Default::default()
             },
             targets: &targets,

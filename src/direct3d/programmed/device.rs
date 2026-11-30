@@ -31,6 +31,8 @@ const DEFAULT_FRAME_LATENCY: usize = 3;
 #[derive(Clone)]
 pub(super) struct FixedTransforms {
     native: [Matrix; 3],
+    pub(super) world_view: Matrix,
+    pub(super) w_fog: bool,
     pub(super) combined: Arc<Matrix>,
 }
 
@@ -38,6 +40,8 @@ impl Default for FixedTransforms {
     fn default() -> Self {
         Self {
             native: [IDENTITY; 3],
+            world_view: IDENTITY,
+            w_fog: false,
             combined: Arc::new(IDENTITY),
         }
     }
@@ -68,7 +72,8 @@ impl FixedTransforms {
         let mut native = self.native;
         native[slot] = matrix;
         let [world, view, projection] = native;
-        let combined = multiply(multiply(world, view), projection);
+        let world_view = multiply(world, view);
+        let combined = multiply(world_view, projection);
         if !matrix
             .iter()
             .flatten()
@@ -78,6 +83,8 @@ impl FixedTransforms {
             return Err(Error::INVALID_CALL);
         }
         self.native = native;
+        self.world_view = world_view;
+        self.w_fog = projection.map(|row| row[3]) != [0.0, 0.0, 0.0, 1.0];
         if self
             .combined
             .iter()
@@ -169,6 +176,7 @@ pub(super) struct Bindings {
     pub(super) vertex_constants: Arc<ConstantBank>,
     pub(super) pixel_constants: Arc<ConstantBank>,
     pub(super) transforms: FixedTransforms,
+    pub(super) fog: crate::graphics::FogParameters,
     pub(super) lighting: super::lighting::Lighting,
     pub(super) alpha_test: crate::graphics::AlphaTest,
     pub(super) stencil: StencilState,
@@ -211,6 +219,7 @@ impl Bindings {
             vertex_constants: Arc::new(ConstantBank::default()),
             pixel_constants: Arc::new(ConstantBank::default()),
             transforms: FixedTransforms::default(),
+            fog: Default::default(),
             lighting: Default::default(),
             alpha_test: crate::graphics::AlphaTest {
                 function: 8,

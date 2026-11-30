@@ -209,6 +209,30 @@ async function verifyLights(version) {
   }
 }
 
+async function verifyFog(version) {
+  const session = await createSession();
+  try {
+    const {device,dev} = calls(session, version);
+    const surface = dev("back_buffer").value;
+    dev("set_fvf", { fvf: 0x42 });
+    const state = (state, value) => dev("set_render_state", {state,value});
+    state(22,1);
+    state(28,1);
+    state(34,0xff0000ff);
+    for (const [table, vertex] of [[3,0],[0,3],[3,2]]) {
+      state(35,table);
+      state(140,vertex);
+      dev("clear", {color:0xff000000});
+      dev("begin_scene");
+      dev("draw_up", {primitive:"triangle_list",primitive_count:1,stride:16,bytes:vertices()});
+      dev("end_scene");
+      const image=await session.readbackDeviceSurface(device,surface,0);
+      const [b,g,r]=pixel(image,8,8);
+      check(Math.abs(b-64)<=1 && Math.abs(g-191)<=1 && r===0, version+" fog "+[b,g,r]);
+    }
+  } finally {session.free();}
+}
+
 async function verifyAlphaTest(version) {
   const session = await createSession();
   try {
@@ -563,6 +587,8 @@ async function verifySharedBacking() {
 export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
+  await verifyFog("d3d8");
+  await verifyFog("d3d9");
   await verifyLights("d3d8");
   await verifyLights("d3d9");
   await verifyAlphaTest("d3d8");

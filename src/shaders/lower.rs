@@ -124,7 +124,7 @@ impl LinkedProgram {
             "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, bump: array<array<vec4f, 2>, 8>, }\n\
              @group(0) @binding(0) var<uniform> vertex_constants: D3dConstants;\n\
              @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
-             struct DrawParameters { viewport: vec4f, alpha: vec4u, }\n\
+             struct DrawParameters { viewport: vec4f, alpha: vec4u, fog_modes: vec4u, fog_params: vec4f, world_view: mat4x4f, }\n\
              override alpha_comparison: u32 = 8u;\n\
              @group(0) @binding(64) var<uniform> draw_parameters: DrawParameters;\n",
         );
@@ -167,6 +167,7 @@ impl LinkedProgram {
             wgsl.push_str(include_str!("lighting.wgsl"));
         }
         wgsl.push_str("override add_specular: bool = false;\n");
+        wgsl.push_str(include_str!("fog.wgsl"));
         interface.emit_declarations(&mut wgsl);
         outputs.emit_declaration(&mut wgsl);
         interface.emit_vertex(&mut wgsl, vertex, &vertex_registers);
@@ -280,6 +281,8 @@ struct Interface {
     normal: Option<u32>,
     colors: [Option<u32>; 2],
     fixed_specular: Option<usize>,
+    supports_fog: bool,
+    fog_source: Option<String>,
 }
 
 impl Interface {
@@ -301,6 +304,8 @@ impl Interface {
             normal: None,
             colors: [None; 2],
             fixed_specular: None,
+            fog_source: None,
+            supports_fog: pixel.is_none_or(|s| s.major() < 3),
         };
         let mut vertex_outputs = BTreeMap::new();
         if let Some(shader) = vertex {
@@ -465,6 +470,19 @@ impl Interface {
                 });
             }
         }
+        if vertex.is_some() {
+            let fog = Semantic::new(SemanticUsage::Fog, 0);
+            if let Some((register, mask)) = vertex_outputs.get(&fog) {
+                let component = ["x", "y", "z", "w"][mask.trailing_zeros() as usize];
+                interface.fog_source = Some(format!("{}.{}", name(*register), component));
+            }
+        } else if interface.position_transformed {
+            let specular = Semantic::new(SemanticUsage::Color, 1);
+            if let Some(element) = find_element(declaration, specular) {
+                let location = interface.attribute(element);
+                interface.fog_source = Some(format!("attribute{location}.w"));
+            }
+        }
         Ok(interface)
     }
 
@@ -537,6 +555,14 @@ impl Interface {
             wgsl.push_str("}\n");
         }
         wgsl.push_str("struct D3dVaryings {\n    @builtin(position) position: vec4f,\n");
+        if self.supports_fog {
+            writeln!(
+                wgsl,
+                "    @location({}) @interpolate(linear) fog: f32,",
+                self.varyings.len()
+            )
+            .unwrap();
+        }
         for (index, varying) in self.varyings.iter().enumerate() {
             let interpolation = if varying.centroid {
                 " @interpolate(perspective, centroid)"
@@ -597,10 +623,20 @@ impl Interface {
         } else {
             wgsl.push_str("    let clip_position = native_position;\n");
         }
+        if let Some(source) = &self.fog_source {
+            writeln!(wgsl, "    let fog_value = clamp({source}, 0.0, 1.0);").unwrap();
+        } else if shader.is_none() && !self.position_transformed {
+            wgsl.push_str("    var fog_value = 1.0;\n    if (apply_fog && draw_parameters.fog_modes.x == 0u && draw_parameters.fog_modes.y != 0u) {\n        let eye = (draw_parameters.world_view * native_position).xyz;\n        fog_value = fog_factor(draw_parameters.fog_modes.y, select(abs(eye.z), length(eye),draw_parameters.fog_modes.z != 0u));\n    }\n");
+        } else {
+            wgsl.push_str("    let fog_value = 1.0;\n");
+        }
         wgsl.push_str(
             "    let corrected_position = vec4f(clip_position.xy + vec2f(1.0, -1.0) * clip_position.w / draw_viewport.xy, clip_position.zw);\n\
              \x20   return D3dVaryings(corrected_position",
         );
+        if self.supports_fog {
+            wgsl.push_str(", fog_value");
+        }
         for varying in &self.varyings {
             if varying.value.iter().all(|&item| item == varying.value[0]) {
                 write!(wgsl, ", {}", varying_value(varying.value[0])).unwrap();
@@ -675,6 +711,9 @@ impl Interface {
         }
         if outputs.colors != 0 {
             wgsl.push_str("    if (alpha_comparison != 8u) {\n        let alpha = u32(round(clamp(output.color0.a, 0.0, 1.0) * 255.0));\n        let reference = draw_parameters.alpha.x;\n        let relation = select(select(4u, 1u, alpha < reference), 2u, alpha == reference);\n        if (((alpha_comparison - 1u) & relation) == 0u) { discard; }\n    }\n");
+        }
+        if outputs.colors != 0 && shader.is_none_or(|s| s.major() < 3) {
+            wgsl.push_str("    if (apply_fog) {\n        var factor = input.fog;\n        if (draw_parameters.fog_modes.x != 0u) { factor = fog_factor(draw_parameters.fog_modes.x, select(input.position.z, 1.0/input.position.w, draw_parameters.fog_modes.w != 0u)); }\n        let color = unpack4x8unorm(draw_parameters.alpha.y).bgr;\n        output.color0 = vec4f(mix(color, output.color0.rgb, factor),output.color0.a);\n    }\n");
         }
         wgsl.push_str("    return output;\n}\n");
         let (face, argument) = fragment_face(reads_face);

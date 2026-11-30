@@ -14,8 +14,16 @@ impl Bindings {
             8 if value == 3 => raster.fill_mode = value,
             14 => raster.depth_write = value != 0,
             15 => raster.alpha_test = (value != 0).then_some(self.alpha_test),
-            19 if (1..=11).contains(&value) => self.blend_source = value,
-            20 if (1..=11).contains(&value) => self.blend_destination = value,
+            19 if (1..=13).contains(&value)
+                || version != Version::D3d8 && matches!(value, 14 | 15) =>
+            {
+                self.blend_source = value
+            }
+            20 if (1..=11).contains(&value)
+                || version != Version::D3d8 && matches!(value, 14 | 15) =>
+            {
+                self.blend_destination = value
+            }
             22 if (1..=3).contains(&value) => raster.cull_mode = value,
             23 if (1..=8).contains(&value) => raster.depth_func = value,
             24 | 25 => {
@@ -30,7 +38,7 @@ impl Bindings {
                     raster.alpha_test = Some(self.alpha_test);
                 }
             }
-            26 if value == 0 => raster.dither = false,
+            26 => raster.dither = value != 0,
             27 => self.blend_enabled = value != 0,
             28 => raster.fog_enabled = value != 0,
             34 => raster.fog_color = value,
@@ -95,6 +103,21 @@ impl Bindings {
             157 => self.points.scale = value != 0,
             168 if value <= 15 => raster.color_write_mask = value,
             171 if (1..=5).contains(&value) => self.blend_operation = value,
+            190..=192 if version != Version::D3d8 && value <= 15 => {
+                self.extra_write_masks[(state - 190) as usize] = value
+            }
+            193 if version != Version::D3d8 => self.blend_factor = value,
+            206 if version != Version::D3d8 => self.separate_alpha = value != 0,
+            207 | 208 if version != Version::D3d8 && matches!(value, 1..=11 | 14 | 15) => {
+                if state == 207 {
+                    self.alpha_blend.source = value
+                } else {
+                    self.alpha_blend.destination = value
+                }
+            }
+            209 if version != Version::D3d8 && (1..=5).contains(&value) => {
+                self.alpha_blend.operation = value
+            }
             194 if version != Version::D3d8 => self.srgb_write = value != 0,
             174 if version != Version::D3d8 => self.scissor_enabled = value != 0,
             _ => return Err(Error::NOT_AVAILABLE),
@@ -149,6 +172,12 @@ impl Bindings {
             168 => raster.color_write_mask,
             171 => self.blend_operation,
             174 => u32::from(self.scissor_enabled),
+            190..=192 => self.extra_write_masks[(state - 190) as usize],
+            193 => self.blend_factor,
+            206 => u32::from(self.separate_alpha),
+            207 => self.alpha_blend.source,
+            208 => self.alpha_blend.destination,
+            209 => self.alpha_blend.operation,
             194 => u32::from(self.srgb_write),
             _ => return Err(Error::NOT_AVAILABLE),
         })

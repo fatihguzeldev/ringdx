@@ -212,6 +212,10 @@ pub(super) struct Bindings {
     pub(super) blend_source: u32,
     pub(super) blend_destination: u32,
     pub(super) blend_operation: u32,
+    pub(super) extra_write_masks: [u32; 3],
+    pub(super) separate_alpha: bool,
+    pub(super) alpha_blend: crate::graphics::BlendState,
+    pub(super) blend_factor: u32,
     pub(super) blend_enabled: bool,
     pub(super) scissor_enabled: bool,
 }
@@ -275,6 +279,14 @@ impl Bindings {
             blend_source: 2,
             blend_destination: 1,
             blend_operation: 1,
+            extra_write_masks: [15; 3],
+            separate_alpha: false,
+            alpha_blend: crate::graphics::BlendState {
+                source: 2,
+                destination: 1,
+                operation: 1,
+            },
+            blend_factor: u32::MAX,
             blend_enabled: false,
             scissor_enabled: false,
         }

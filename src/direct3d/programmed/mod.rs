@@ -1324,6 +1324,11 @@ impl Session {
             }
             Q::GetRenderState { device, state } => {
                 let d = self.device(device)?;
+                if d.version == Version::D3d8 && matches!(state, 174 | 190..=194 | 206..=209)
+                    || d.version != Version::D3d8 && state == 164
+                {
+                    return Err(Error::NOT_AVAILABLE);
+                }
                 A::Number(if state == 153 && d.version == Version::D3d8 {
                     u32::from(d.software_processing)
                 } else {

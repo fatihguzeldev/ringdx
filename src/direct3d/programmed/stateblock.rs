@@ -196,6 +196,9 @@ impl StateBlock {
             .map(Render)
             .collect();
         keys.extend([Shader(vertex), Constants(vertex)]);
+        if !vertex && version != Version::D3d8 {
+            keys.extend((190..=193).chain(206..=209).map(Render));
+        }
         if vertex {
             keys.extend((154..=160).chain([136, 152, 163, 166]).map(Render));
         }

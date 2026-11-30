@@ -490,6 +490,8 @@ fn blend_factor(value: u32) -> wgpu::BlendFactor {
         9 => wgpu::BlendFactor::Dst,
         10 => wgpu::BlendFactor::OneMinusDst,
         11 => wgpu::BlendFactor::SrcAlphaSaturated,
+        14 => wgpu::BlendFactor::Constant,
+        15 => wgpu::BlendFactor::OneMinusConstant,
         _ => wgpu::BlendFactor::One,
     }
 }

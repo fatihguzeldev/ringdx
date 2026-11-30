@@ -63,7 +63,8 @@ struct PipelineKey {
     stencil: Option<StencilState>,
     blend: Option<BlendState>,
     cull: u32,
-    color_mask: u32,
+    color_mask: [u32; TARGETS],
+    alpha_blend: Option<BlendState>,
     fog: bool,
     alpha_comparison: u32,
     specular: bool,
@@ -628,6 +629,7 @@ struct ActiveDraw<'a> {
     viewport: Option<Viewport>,
     scissor: Option<Rect>,
     stencil: Option<u32>,
+    blend_factor: Option<u32>,
     vertex_buffers: [Option<(u32, &'a wgpu::Buffer)>; STREAMS],
     index: Option<(u32, wgpu::IndexFormat, &'a wgpu::Buffer)>,
 }
@@ -647,6 +649,15 @@ impl PreparedDraw<'_> {
         if active.bindings != Some(&self.bindings) {
             pass.set_bind_group(0, &self.bindings, &[]);
             active.bindings = Some(&self.bindings);
+        }
+        if self.draw.state.blend.is_some() && active.blend_factor != Some(self.draw.blend_factor) {
+            let [a, r, g, b] = self
+                .draw
+                .blend_factor
+                .to_be_bytes()
+                .map(|c| f64::from(c) / 255.);
+            pass.set_blend_constant(wgpu::Color { r, g, b, a });
+            active.blend_factor = Some(self.draw.blend_factor);
         }
         if active.viewport != Some(self.viewport) {
             let viewport = self.viewport;
@@ -806,7 +817,13 @@ impl WebGpu {
             }),
             blend: draw.state.blend,
             cull: draw.state.cull_mode,
-            color_mask: draw.state.color_write_mask,
+            color_mask: [
+                draw.state.color_write_mask,
+                draw.extra_write_masks[0],
+                draw.extra_write_masks[1],
+                draw.extra_write_masks[2],
+            ],
+            alpha_blend: draw.alpha_blend,
             fog: draw.fog.is_some(),
             specular: draw.state.specular_enabled,
             alpha_comparison: draw.state.alpha_test.map_or(8, |test| test.function),
@@ -1016,12 +1033,18 @@ fn pipeline(
         .map(|(index, target)| {
             target.map(|target| wgpu::ColorTargetState {
                 format: target.format,
-                blend: key.blend.map(|state| blend(state, target.alpha)),
+                blend: key.blend.map(|state| {
+                    let mut configured = blend(state, target.alpha);
+                    if let Some(alpha) = key.alpha_blend {
+                        configured.alpha = blend(alpha, target.alpha).alpha;
+                    }
+                    configured
+                }),
                 write_mask: wgpu::ColorWrites::from_bits_truncate(
                     if !program.writes_color(index as u32) {
                         0
                     } else {
-                        key.color_mask & if target.alpha { 15 } else { 7 }
+                        key.color_mask[index] & if target.alpha { 15 } else { 7 }
                     },
                 ),
             })

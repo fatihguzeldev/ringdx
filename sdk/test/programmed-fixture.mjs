@@ -240,6 +240,40 @@ async function verifyTextureStages() {
   } finally {session.free();}
 }
 
+async function verifyIndependentBlending() {
+  const session = await createSession();
+  try {
+    const { device, dev, d3d9 } = calls(session, "d3d9");
+    const targets = [0, 1].map(slot => {
+      const target = dev("create_image", { spec: {
+        desc: { width: 32, height: 32, format: "argb8888" }, pool: "default", usage: 1, surface: true,
+      } }).value;
+      d3d9("color_fill", { target, color: 0x80000000 });
+      dev("set_render_target", { slot, target });
+      return target;
+    });
+    const white = 0x3f800000;
+    const both = words([0xffff0200, 0x05000051, 0xa00f0000, white, white, white, white,
+      0x02000001, 0x800f0800, 0xa0e40000, 0x02000001, 0x800f0801, 0xa0e40000, 0xffff]);
+    dev("set_shader", { vertex: false, shader: dev("create_shader", { bytes: both }).value });
+    dev("set_fvf", { fvf: 0x42 });
+    for (const [state, value] of [[22, 1], [26, 1], [27, 1], [19, 14], [193, 0x204080c0],
+      [206, 1], [207, 1], [208, 2], [190, 1]]) {
+      dev("set_render_state", { state, value });
+    }
+    dev("begin_scene");
+    dev("draw_up", { primitive: "triangle_list", primitive_count: 1, stride: 16, bytes: vertices() });
+    dev("end_scene");
+    for (const [slot, target] of targets.entries()) {
+      const data = await session.readbackDeviceSurface(device, target, 0);
+      const offset = data.pitch * 8 + 32;
+      const bgra = [...data.bytes.subarray(offset, offset + 4)];
+      const expected = slot === 0 ? "192,128,64,128" : "0,0,64,128";
+      check(bgra.join() === expected, "MRT blend/write mask slot " + slot + ": " + bgra);
+    }
+  } finally { session.free(); }
+}
+
 async function verifySrgb(sampleCount) {
   const session = await createSession();
   try {
@@ -829,6 +863,7 @@ export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
   await verifyTextureStages();
+  await verifyIndependentBlending();
   await verifySrgb(1);
   await verifySrgb(4);
   await verifyClipPlanes("d3d8");

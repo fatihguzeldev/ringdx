@@ -635,9 +635,14 @@ impl Session {
         }
         if bindings.blend_enabled {
             let operation = bindings.blend_operation;
+            let (source, destination) = match bindings.blend_source {
+                12 => (5, 6), // BOTHSRCALPHA
+                13 => (6, 5), // BOTHINVSRCALPHA
+                source => (source, bindings.blend_destination),
+            };
             raster.blend = Some(BlendState {
-                source: bindings.blend_source,
-                destination: bindings.blend_destination,
+                source,
+                destination,
                 operation,
             });
         }
@@ -734,6 +739,10 @@ impl Session {
             }
         }
         Ok(Some(ProgramDraw {
+            extra_write_masks: bindings.extra_write_masks,
+            alpha_blend: (bindings.blend_enabled && bindings.separate_alpha)
+                .then_some(bindings.alpha_blend),
+            blend_factor: bindings.blend_factor,
             srgb_write: bindings.srgb_write,
             clip_planes,
             points: points.then_some((bindings.points, bindings.transforms.world_view)),

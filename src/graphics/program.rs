@@ -145,6 +145,9 @@ impl Default for PointParameters {
 #[derive(Clone, Debug)]
 pub struct ProgramDraw {
     pub srgb_write: bool,
+    pub extra_write_masks: [u32; 3],
+    pub alpha_blend: Option<super::BlendState>,
+    pub blend_factor: u32,
     pub clip_planes: [[f32; 4]; 6],
     pub targets: Vec<Option<Texture>>,
     pub depth: Option<Texture>,

@@ -47,6 +47,7 @@ struct Statistics {
     draws: u64,
     clears: u64,
     presents: u64,
+    queued_presents: u64,
     readbacks: u64,
 }
 
@@ -237,6 +238,9 @@ impl BrowserSession {
             statistics.program_bind_group_builds,
         ) = state.backend.program_builds();
         statistics.program_render_passes = state.backend.program_render_passes();
+        statistics.queued_presents = state
+            .programmed
+            .queued_presents(state.completed.load(Ordering::Acquire));
         serialize(&statistics)
     }
 

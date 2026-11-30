@@ -9,7 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const deadline = Date.now() + 45_000;
+const presentBenchmark = process.argv.includes("--present-benchmark");
+const deadline = Date.now() + (presentBenchmark ? 900_000 : 45_000);
 const candidates = process.env.CHROME_PATH ? [process.env.CHROME_PATH] : [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/google-chrome",
@@ -37,7 +38,7 @@ const contentTypes = {
 const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, "http://localhost").pathname;
-    const fixturePath = /^\/sdk\/(?:index\.js|pkg\/ringdx(?:\.js|_bg\.wasm)|test\/(?:browser\.html|(?:browser|programmed|texture|ex)-fixture\.mjs))$/;
+    const fixturePath = /^\/sdk\/(?:index\.js|pkg\/ringdx(?:\.js|_bg\.wasm)|test\/(?:browser\.html|ex-present-benchmark\.mjs|(?:browser|programmed|texture|ex)-fixture\.mjs))$/;
     const shaderPath = /^\/src\/webgpu\/(?:pixel|clear|blit|draw|present|scale|occlusion)\.wgsl$/;
     const path = resolve(root, "." + pathname);
     if ((!fixturePath.test(pathname) && !shaderPath.test(pathname)) || !path.startsWith(root + sep)) {
@@ -123,7 +124,7 @@ try {
   }
   await call("Page.enable");
   const loadEvent = new Promise((resolve) => { loaded = resolve; });
-  const suffix = process.argv.includes("--shaders") ? "?shaders" : "";
+  const suffix = presentBenchmark ? "?present-benchmark" : process.argv.includes("--shaders") ? "?shaders" : "";
   const location = `http://127.0.0.1:${server.address().port}/sdk/test/browser.html${suffix}`;
   await call("Page.navigate", { url: location });
   let timer;

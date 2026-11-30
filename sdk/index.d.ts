@@ -39,6 +39,7 @@ export interface SessionStatistics {
   draws: bigint;
   clears: bigint;
   presents: bigint;
+  queuedPresents: bigint;
   readbacks: bigint;
 }
 

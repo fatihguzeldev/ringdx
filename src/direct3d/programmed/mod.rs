@@ -538,6 +538,19 @@ impl Session {
         Self::default()
     }
 
+    pub fn queued_presents(&self, completed: u64) -> u64 {
+        self.devices
+            .iter()
+            .map(|(_, device)| {
+                device
+                    .present_serials
+                    .iter()
+                    .filter(|serial| **serial > completed)
+                    .count() as u64
+            })
+            .sum()
+    }
+
     pub fn surface_texture(&self, owner: Handle, surface: Handle, level: u32) -> Result<Texture> {
         self.image(surface, owner)?.texture(level)
     }

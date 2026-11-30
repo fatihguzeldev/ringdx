@@ -376,6 +376,7 @@ impl WebGpu {
         if regions.is_empty() {
             return Ok(());
         }
+        self.resolve_bytes += color.as_ref().map_or(0, |(_, image)| image.resolve_bytes());
         let entire_surface = regions.contains(&bounds);
         let colors = [color.as_ref().map(|(value, image)| {
             image.color_attachment(if entire_surface {

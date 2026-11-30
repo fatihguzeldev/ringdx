@@ -41,6 +41,9 @@ export interface SessionStatistics {
   presents: bigint;
   queuedPresents: bigint;
   readbacks: bigint;
+  readbackBytes: bigint;
+  resolveBytes: bigint;
+  liveResourceBytes: bigint;
 }
 
 export interface BrowserSession {

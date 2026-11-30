@@ -147,6 +147,17 @@ impl GpuImage {
         self
     }
 
+    fn resolve_bytes(&self) -> u64 {
+        if self.multisampled_color.is_none() {
+            return 0;
+        }
+        let bytes = self
+            .format
+            .block_copy_size(None)
+            .expect("color attachment block size");
+        u64::from(self.texture.width()) * u64::from(self.texture.height()) * u64::from(bytes)
+    }
+
     fn color_attachment(
         &self,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -171,6 +182,7 @@ pub struct WebGpu {
     buffers: HashMap<u64, (WeakBuffer, wgpu::Buffer)>,
     mip_backings: HashMap<u64, MipBacking>,
     plane_pipelines: depth::Planes,
+    pub(crate) resolve_bytes: u64,
     pipelines: Pipelines,
     programs: Programs,
     occlusion: OcclusionRenderer,
@@ -321,6 +333,7 @@ impl WebGpu {
             pipelines,
             programs: Programs::default(),
             plane_pipelines: depth::Planes::default(),
+            resolve_bytes: 0,
             occlusion: OcclusionRenderer::default(),
             timestamp_marker: None,
             scratch: HashMap::new(),

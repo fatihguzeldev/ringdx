@@ -733,6 +733,12 @@ impl WebGpu {
         }
         if !prepared.is_empty() {
             self.programs.render_passes += 1;
+            self.resolve_bytes += attachments
+                .color
+                .iter()
+                .flatten()
+                .map(GpuImage::resolve_bytes)
+                .sum::<u64>();
             let mut pass = attachments.begin(encoder, None);
             let mut active = ActiveDraw::default();
             for draw in &prepared {
@@ -760,6 +766,12 @@ impl WebGpu {
         };
         let mut render = |range, instances| {
             self.programs.render_passes += 1;
+            self.resolve_bytes += attachments
+                .color
+                .iter()
+                .flatten()
+                .map(GpuImage::resolve_bytes)
+                .sum::<u64>();
             let mut pass = attachments.begin(encoder, query);
             prepared.render(&mut pass, &mut ActiveDraw::default(), range, instances);
             drop(pass);

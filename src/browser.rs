@@ -49,6 +49,9 @@ struct Statistics {
     presents: u64,
     queued_presents: u64,
     readbacks: u64,
+    readback_bytes: u64,
+    resolve_bytes: u64,
+    live_resource_bytes: u64,
 }
 
 struct BrowserState {
@@ -260,6 +263,8 @@ impl BrowserSession {
             statistics.program_pipeline_builds,
             statistics.program_bind_group_builds,
         ) = state.backend.program_builds();
+        statistics.resolve_bytes = state.backend.resolve_bytes;
+        statistics.live_resource_bytes = state.graphics.allocated_bytes();
         statistics.program_render_passes = state.backend.program_render_passes();
         statistics.queued_presents = state
             .programmed
@@ -560,7 +565,9 @@ async fn read_pixels(
         state.statistics.readbacks += 1;
         (readback, revision)
     };
-    Ok((readback.await?, revision))
+    let pixels = readback.await?;
+    inner.borrow_mut().statistics.readback_bytes += pixels.bytes.len() as u64;
+    Ok((pixels, revision))
 }
 
 fn parse<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {

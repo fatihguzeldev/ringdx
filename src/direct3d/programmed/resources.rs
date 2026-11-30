@@ -276,7 +276,7 @@ struct LockedImage {
 }
 
 pub(super) struct BufferResource {
-    pub(super) d3d8_fvf: u32,
+    pub(super) vertex_fvf: u32,
     pub(super) buffer_type: BufferType,
     pub(super) size: u32,
     pub(super) gpu: Option<Buffer>,
@@ -381,26 +381,6 @@ impl BufferResource {
             return Err(Error::INVALID_CALL);
         }
         Ok(&self.bytes)
-    }
-
-    pub(super) fn write_processed(
-        &mut self,
-        graphics: &mut Graphics,
-        offset: u32,
-        bytes: &[u8],
-    ) -> Result<()> {
-        let start = offset as usize;
-        let end = start.checked_add(bytes.len()).ok_or(Error::INVALID_CALL)?;
-        if self.vertex_bytes()?.get(start..end).is_none() {
-            return Err(Error::INVALID_CALL);
-        }
-        if let Some(gpu) = &self.gpu {
-            let aligned = aligned_upload(start, end, bytes, Some(&self.bytes))?;
-            graphics.upload_buffer(gpu, (start & !3) as u32, aligned)?;
-        }
-        self.bytes[start..end].copy_from_slice(bytes);
-        self.repeated_stream = None;
-        Ok(())
     }
 
     pub(super) fn mark_used(&mut self, byte_range: Range<u32>, sequence: u64, completed: u64) {
@@ -864,7 +844,7 @@ impl Session {
         };
         let bytes = zero_bytes(size as usize)?;
         Ok(BufferResource {
-            d3d8_fvf: 0,
+            vertex_fvf: 0,
             buffer_type,
             size,
             gpu,

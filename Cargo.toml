@@ -9,6 +9,7 @@ description = "DirectDraw and Direct3D compatibility on WebGPU"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+half = {version = "2", default-features = false}
 serde = { version = "1", features = ["derive", "rc"] }
 serde_bytes = "0.11"
 

@@ -9,6 +9,7 @@ mod device;
 mod draw;
 mod lighting;
 mod patch;
+mod process;
 mod query;
 mod render_state;
 mod resources;
@@ -592,6 +593,8 @@ pub enum Response {
     Bool(bool),
     Caps(Caps),
     Mode(AdapterMode),
+    AdapterIdentifier(AdapterIdentifier),
+    CreationParameters(CreationParameters),
     Status(DeviceStatus),
     Image(TextureDesc),
     BufferLease(BufferLease),
@@ -612,8 +615,6 @@ pub enum Response {
     Raster(RasterStatus),
     D3d9(D3d9Response),
     D3d9Ex(D3d9ExResponse),
-    AdapterIdentifier(AdapterIdentifier),
-    CreationParameters(CreationParameters),
 }
 
 impl Request {
@@ -825,6 +826,20 @@ impl Session {
                     && (!usage.has(Usage::RENDER_TARGET) || draw::program_color(format));
                 A::Bool(available)
             }
+            Q::Adapter {
+                factory,
+                adapter,
+                request,
+            } => self.adapter_request(graphics, factory, adapter, request)?,
+            Q::GetCreationParameters { device } => {
+                A::CreationParameters(self.device(device)?.creation)
+            }
+            Q::GetSoftwareVertexProcessing { device } => {
+                A::Bool(self.device(device)?.software_processing)
+            }
+            Q::SetSoftwareVertexProcessing { device, enabled } => {
+                done!(self.set_software_processing(device, enabled))
+            }
             Q::CreateDevice {
                 factory,
                 creation,
@@ -849,20 +864,6 @@ impl Session {
                 }
                 target.state = status;
                 A::Unit
-            }
-            Q::Adapter {
-                factory,
-                adapter,
-                request,
-            } => self.adapter_request(graphics, factory, adapter, request)?,
-            Q::GetCreationParameters { device } => {
-                A::CreationParameters(self.device(device)?.creation)
-            }
-            Q::GetSoftwareVertexProcessing { device } => {
-                A::Bool(self.device(device)?.software_processing)
-            }
-            Q::SetSoftwareVertexProcessing { device, enabled } => {
-                done!(self.set_software_processing(device, enabled))
             }
             Q::Texture { device, request } => self.texture_request(graphics, device, request)?,
             Q::CreateImage { device, spec } => {

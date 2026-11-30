@@ -1380,3 +1380,102 @@ fn validation_checks_the_current_depth_attachment_without_submitting_a_draw() {
     ));
     assert_eq!(graphics.sequence(), serial);
 }
+
+#[test]
+fn process_vertices_projects_to_the_destination_layout_and_preserves_guard_bytes() {
+    use ringdx::direct3d::programmed::StreamSource;
+    let mut s = Session::new();
+    let mut g = Graphics::new();
+    let device = create_device(
+        &mut s,
+        &mut g,
+        Base,
+        presentation(PixelFormat::Xrgb8888, SwapEffect::Discard),
+    );
+    let mut new_buffer = |size, fvf| {
+        let D3d9Response::Handle(handle) = d3d9(
+            &mut s,
+            &mut g,
+            D3d9::CreateVertexBuffer {
+                device,
+                size,
+                fvf,
+                pool: Pool::Managed,
+                usage: Usage::default(),
+            },
+        )
+        .unwrap() else {
+            panic!()
+        };
+        handle
+    };
+    let input = new_buffer(12, 2);
+    let dest = new_buffer(32, 4);
+    let lock = |buffer| Request::LockBuffer {
+        device,
+        buffer,
+        offset: 0,
+        size: 0,
+        flags: LockFlags::default(),
+    };
+    let mut call = |r| s.call(&mut g, r);
+    for (buffer, bytes) in [
+        (
+            input,
+            [-0.5f32, 0.5, 0.25]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        ),
+        (dest, vec![0xbc; 32]),
+    ] {
+        let Response::BufferLease(lease) = call(lock(buffer)).unwrap() else {
+            panic!()
+        };
+        call(Request::UnlockBuffer {
+            device,
+            buffer,
+            token: lease.token,
+            bytes,
+        })
+        .unwrap();
+    }
+    call(Request::SetFvf { device, fvf: 2 }).unwrap();
+    call(Request::SetStreamSource {
+        device,
+        slot: 0,
+        source: Some(StreamSource {
+            buffer: input,
+            offset: 0,
+            stride: 0,
+        }),
+    })
+    .unwrap();
+    let process = |flags| Request::D3d9 {
+        request: D3d9::ProcessVertices {
+            device,
+            source_start: u32::MAX,
+            destination_index: 1,
+            count: 1,
+            destination: dest,
+            output_declaration: None,
+            flags,
+        },
+    };
+    assert_eq!(
+        call(process(LockFlags::DISCARD)).unwrap_err(),
+        Error::INVALID_CALL
+    );
+    call(process(LockFlags::NO_SYSTEM_LOCK | 1)).unwrap();
+    let Response::BufferLease(lease) = call(lock(dest)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(&lease.bytes[..16], &[0xbc; 16]);
+    assert_eq!(
+        &lease.bytes[16..],
+        &[2.0f32, 2., 0.25, 1.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+    );
+}

@@ -367,6 +367,7 @@ name = "ringdx"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "half",
  "js-sys",
  "serde",
  "serde-wasm-bindgen",

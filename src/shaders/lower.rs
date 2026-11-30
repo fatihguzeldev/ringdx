@@ -880,6 +880,16 @@ fn find_element(declaration: &VertexDeclaration, semantic: Semantic) -> Option<&
         .find(|element| element.semantic == semantic)
 }
 
+impl Shader {
+    pub(crate) fn vertex_input<'a>(
+        &self,
+        layout: &'a VertexDeclaration,
+        index: u32,
+    ) -> Option<&'a VertexElement> {
+        vertex_element(self, layout, Register::new(File::Input, index))
+    }
+}
+
 fn vertex_element<'a>(
     shader: &Shader,
     declaration: &'a VertexDeclaration,

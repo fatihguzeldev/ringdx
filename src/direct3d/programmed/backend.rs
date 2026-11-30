@@ -108,7 +108,9 @@ impl Session {
             Q::D3d9 { request } => {
                 use D3d9Request as Nine;
                 match request {
-                    Nine::TestCooperativeLevel { device }
+                    Nine::ProcessVertices { device, .. }
+                    | Nine::CreateVertexBuffer { device, .. }
+                    | Nine::TestCooperativeLevel { device }
                     | Nine::UpdateSurface { device, .. }
                     | Nine::StretchRect { device, .. }
                     | Nine::ColorFill { device, .. }

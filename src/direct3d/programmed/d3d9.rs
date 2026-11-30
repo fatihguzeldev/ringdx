@@ -54,6 +54,26 @@ impl StreamFrequency {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum D3d9Request {
+    CreateVertexBuffer {
+        device: Handle,
+        size: u32,
+        #[serde(default)]
+        fvf: u32,
+        pool: Pool,
+        #[serde(default)]
+        usage: Usage,
+    },
+    ProcessVertices {
+        device: Handle,
+        source_start: u32,
+        destination_index: u32,
+        count: u32,
+        destination: Handle,
+        #[serde(default)]
+        output_declaration: Option<Handle>,
+        #[serde(default)]
+        flags: u32,
+    },
     TestCooperativeLevel {
         device: Handle,
     },
@@ -177,6 +197,42 @@ impl Session {
         request: D3d9Request,
     ) -> Result<Response> {
         let response = match request {
+            D3d9Request::CreateVertexBuffer {
+                device,
+                size,
+                fvf,
+                pool,
+                usage,
+            } => {
+                self.check_d3d9(device)?;
+                D3d9Response::Handle(
+                    self.create_vertex_buffer(graphics, device, size, fvf, pool, usage)?,
+                )
+            }
+            D3d9Request::ProcessVertices {
+                device,
+                source_start,
+                destination_index,
+                count,
+                destination,
+                output_declaration,
+                flags,
+            } => {
+                self.check_d3d9(device)?;
+                self.process_vertices(
+                    graphics,
+                    device,
+                    super::process::ProcessVertices {
+                        source_start,
+                        destination_index,
+                        count,
+                        destination,
+                        output_declaration,
+                        flags,
+                    },
+                )?;
+                D3d9Response::Unit
+            }
             D3d9Request::TestCooperativeLevel { device } => {
                 self.check_d3d9(device)?;
                 let device = self.device(device)?;

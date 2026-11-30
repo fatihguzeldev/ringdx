@@ -1,5 +1,3 @@
-mod process;
-
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -141,18 +139,7 @@ impl Session {
                 usage,
             } => {
                 self.require_d3d8(device)?;
-                if fvf != 0 {
-                    super::draw::fvf_declaration(fvf)?;
-                }
-                let handle = self.create_buffer(
-                    graphics,
-                    device,
-                    size,
-                    super::BufferType::Vertex,
-                    pool,
-                    usage,
-                )?;
-                self.buffer_mut(handle, device)?.d3d8_fvf = fvf;
+                let handle = self.create_vertex_buffer(graphics, device, size, fvf, pool, usage)?;
                 Response::Handle(handle)
             }
             Q::ProcessVertices {
@@ -164,16 +151,17 @@ impl Session {
                 flags,
             } => {
                 self.require_d3d8(device)?;
-                self.process_vertices8(
+                self.process_vertices(
                     graphics,
                     device,
-                    source_start,
-                    destination_index
-                        ..destination_index
-                            .checked_add(count)
-                            .ok_or(Error::INVALID_CALL)?,
-                    destination,
-                    flags,
+                    super::process::ProcessVertices {
+                        source_start,
+                        destination_index,
+                        count,
+                        destination,
+                        flags,
+                        output_declaration: None,
+                    },
                 )?;
                 Response::Unit
             }

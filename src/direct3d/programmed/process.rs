@@ -1,44 +1,106 @@
-use super::super::{DeviceViewport, Error, Handle, Result, Session, draw::fvf_declaration};
+use super::{
+    BufferType, DeviceViewport, Error, Handle, LockFlags, LockKind, Pool, Result, Session, Usage,
+    draw::fvf_declaration,
+};
 use crate::direct3d::{
     Viewport, ViewportProjection,
-    vertices::{IDENTITY, InputVertex, Transform, TransformCache, argb},
+    vertices::{IDENTITY, InputVertex, Transform, TransformCache},
 };
 use crate::graphics::Graphics;
-use crate::shaders::{SemanticUsage, VertexFormat, VertexResult};
+use crate::shaders::{SemanticUsage, VertexResult};
+mod attribute;
+use attribute::{attribute, component_mask, write_attribute};
 
 type Vector = [f32; 4];
 
+pub(super) struct ProcessVertices {
+    pub source_start: u32,
+    pub destination_index: u32,
+    pub count: u32,
+    pub destination: Handle,
+    pub output_declaration: Option<Handle>,
+    pub flags: u32,
+}
+
 impl Session {
-    pub(super) fn process_vertices8(
+    pub(super) fn create_vertex_buffer(
+        &mut self,
+        graphics: &mut Graphics,
+        device: Handle,
+        size: u32,
+        fvf: u32,
+        pool: Pool,
+        usage: Usage,
+    ) -> Result<Handle> {
+        if fvf != 0 {
+            fvf_declaration(fvf)?;
+        }
+        let handle = self.create_buffer(graphics, device, size, BufferType::Vertex, pool, usage)?;
+        self.buffer_mut(handle, device)?.vertex_fvf = fvf;
+        Ok(handle)
+    }
+
+    pub(super) fn process_vertices(
         &mut self,
         graphics: &mut Graphics,
         owner: Handle,
-        source_start: u32,
-        dst: std::ops::Range<u32>,
-        destination: Handle,
-        flags: u32,
+        request: ProcessVertices,
     ) -> Result<()> {
+        let ProcessVertices {
+            source_start,
+            destination_index,
+            count,
+            destination,
+            output_declaration,
+            flags,
+        } = request;
         let device = self.device(owner)?;
         device.state.check()?;
-        if flags & !1 != 0 {
+        let resource = self.resource(destination, owner)?;
+        let lock = LockFlags(flags & !1);
+        if lock.has(LockFlags::READ_ONLY) {
             return Err(Error::INVALID_CALL);
         }
+        lock.validate(LockKind::Buffer, resource.pool, resource.usage)?;
+        let flags = flags & 1;
         let bindings = &device.bindings;
         let buffer = self.buffer(destination, owner)?;
-        let output = fvf_declaration(buffer.d3d8_fvf).map_err(|_| Error::INVALID_CALL)?;
+        let buffer_layout = fvf_declaration(buffer.vertex_fvf).map_err(|_| Error::INVALID_CALL)?;
+        let shader = bindings
+            .vertex_shader
+            .map(|handle| self.shader(owner, handle))
+            .transpose()?;
+        let output = if let Some(declaration) = output_declaration {
+            self.declaration(owner, declaration)?.as_ref()
+        } else {
+            if shader.is_some_and(|s| s.major() >= 3) {
+                return Err(Error::INVALID_CALL);
+            }
+            &buffer_layout
+        };
+        if output.elements().iter().any(|e| e.stream != 0) {
+            return Err(Error::INVALID_CALL);
+        }
         let stride = output
             .elements()
             .last()
             .map(|e| e.offset + e.format.size())
             .ok_or(Error::INVALID_CALL)?;
-        let count = dst.end - dst.start;
-        let start = dst.start.checked_mul(stride).ok_or(Error::INVALID_CALL)?;
-        let end = dst.end.checked_mul(stride).ok_or(Error::INVALID_CALL)?;
+        let last = destination_index
+            .checked_add(count)
+            .ok_or(Error::INVALID_CALL)?;
+        let start = destination_index
+            .checked_mul(stride)
+            .ok_or(Error::INVALID_CALL)?;
+        let end = last.checked_mul(stride).ok_or(Error::INVALID_CALL)?;
         let mut bytes = buffer
             .vertex_bytes()?
             .get(start as usize..end as usize)
             .ok_or(Error::INVALID_CALL)?
             .to_vec();
+        if lock.has(LockFlags::DISCARD) {
+            bytes.fill(0);
+        }
         let input_fvf;
         let layout = if let Some(handle) = bindings.declaration {
             self.declaration(owner, handle)?.as_ref()
@@ -56,7 +118,7 @@ impl Session {
                 .flatten()
                 .ok_or(Error::INVALID_CALL)?;
             let size = elem.format.size();
-            if elem.offset + size > stream.stride {
+            if stream.stride != 0 && elem.offset + size > stream.stride {
                 return Err(Error::INVALID_CALL);
             }
             let first = source_start
@@ -78,12 +140,10 @@ impl Session {
                 .vertex_bytes()?
                 .get(first as usize..last as usize)
                 .ok_or(Error::INVALID_CALL)?;
-            streams.push((elem, stream.stride as usize, data));
+            let register = shader
+                .and_then(|shader| (0..16).find(|&i| shader.vertex_input(layout, i) == Some(elem)));
+            streams.push((elem, stream.stride as usize, data, register));
         }
-        let shader = bindings
-            .vertex_shader
-            .map(|handle| self.shader(owner, handle))
-            .transpose()?;
         let lights = bindings.lighting.enabled_lights().collect::<Vec<_>>();
         let mut world = [IDENTITY; 6];
         world[0] = bindings.transforms.get(256)?;
@@ -129,10 +189,10 @@ impl Session {
             let mut input = InputVertex::new(false, 3);
             let mut texture_masks = [0u8; 8];
             let mut point_size = None;
-            for &(elem, step, data) in &streams {
-                let value = attribute(elem.format, &data[vertex_index * step..])?;
-                if let Some(register) = elem.register {
-                    regs[register as usize] = value;
+            for &(elem, step, data, register) in &streams {
+                let value = attribute(elem.format, &data[vertex_index * step..]);
+                if let Some(i) = register {
+                    regs[i as usize] = value;
                 }
                 match elem.semantic.usage {
                     SemanticUsage::Position | SemanticUsage::PositionT
@@ -158,14 +218,14 @@ impl Session {
             let result = if let Some(shader) = shader {
                 let result = shader
                     .process_vertex_1(&regs, &bindings.vertex_constants.floats)
-                    .map_err(super::shader_error)?;
-                position = project(result.position, view);
+                    .map_err(super::draw::shader_error)?;
+                position = project(result.position, view, bindings.clipping);
                 result
             } else {
                 let lit = fixed.lighting && input.normal.is_some() && !input.transformed;
                 let src_color = [input.diffuse.is_some(), input.specular.is_some()];
                 let processed = fixed.process(input).map_err(|_| Error::INVALID_CALL)?;
-                position = project(processed.clip, view);
+                position = project(processed.clip, view, bindings.clipping);
                 VertexResult {
                     position: processed.clip,
                     colors: [processed.vertex.diffuse, processed.vertex.specular],
@@ -179,17 +239,20 @@ impl Session {
             };
             for elem in output.elements() {
                 let dst = &mut record[elem.offset as usize..][..elem.format.size() as usize];
-                match elem.semantic.usage {
-                    SemanticUsage::Position | SemanticUsage::PositionT => {
-                        write_floats(dst, position, 15)
+                let slot = elem.semantic.index as usize;
+                let (value, mask) = match elem.semantic.usage {
+                    SemanticUsage::Position | SemanticUsage::PositionT if slot == 0 => {
+                        (position, 15)
                     }
-                    SemanticUsage::PointSize => {
-                        if let Some(size) = result.point_size {
-                            dst.copy_from_slice(&size.to_le_bytes());
-                        }
-                    }
-                    SemanticUsage::Color => {
-                        let slot = elem.semantic.index as usize;
+                    SemanticUsage::PointSize if slot == 0 => (
+                        result.point_size.map_or([0.; 4], |v| [v; 4]),
+                        u8::from(result.point_size.is_some()),
+                    ),
+                    SemanticUsage::Fog if slot == 0 => (
+                        result.fog.map_or([0.; 4], |v| [v; 4]),
+                        u8::from(result.fog.is_some()),
+                    ),
+                    SemanticUsage::Color if slot < 2 => {
                         let mut mask = result.color_masks[slot];
                         let mut color = result.colors[slot];
                         if slot == 1
@@ -198,30 +261,31 @@ impl Session {
                             mask |= 8;
                             color[3] = fog;
                         }
-                        for (channel, lane) in [2, 1, 0, 3].into_iter().enumerate() {
-                            if mask & (1 << lane) != 0 {
-                                dst[channel] = (color[lane].clamp(0., 1.) * 255.).round() as u8;
-                            }
-                        }
+                        (color, mask)
                     }
-                    SemanticUsage::TexCoord => {
-                        let i = elem.semantic.index as usize;
-                        write_floats(dst, result.textures[i], result.texture_masks[i]);
+                    SemanticUsage::TexCoord if slot < 8 => {
+                        (result.textures[slot], result.texture_masks[slot])
                     }
-                    _ => return Err(Error::INVALID_CALL),
-                }
+                    _ => ([0.; 4], 0),
+                };
+                write_attribute(elem.format, dst, value, mask);
             }
         }
         if count != 0 {
-            self.buffer_mut(destination, owner)?
-                .write_processed(graphics, start, &bytes)?;
+            let lease = self.lock_buffer(graphics, owner, destination, start, end - start, lock)?;
+            if let Err(error) = self.unlock_buffer(graphics, owner, destination, lease.token, bytes)
+            {
+                self.buffer_mut(destination, owner)?
+                    .cancel_lease(destination);
+                return Err(error);
+            }
         }
         Ok(())
     }
 }
 
-fn project([x, y, z, w]: Vector, view: DeviceViewport) -> Vector {
-    if w == 0. || x.abs() > w || y.abs() > w || !(0.0..=w).contains(&z) {
+fn project([x, y, z, w]: Vector, view: DeviceViewport, clipping: bool) -> Vector {
+    if w == 0. || clipping && (x.abs() > w || y.abs() > w || !(0.0..=w).contains(&z)) {
         return [x, y, z, w];
     }
     [
@@ -230,49 +294,4 @@ fn project([x, y, z, w]: Vector, view: DeviceViewport) -> Vector {
         view.min_depth + z / w * (view.max_depth - view.min_depth),
         w.recip(),
     ]
-}
-
-fn component_mask(format: VertexFormat) -> u8 {
-    match format {
-        VertexFormat::Float1 => 1,
-        VertexFormat::Float2 | VertexFormat::Short2 => 3,
-        VertexFormat::Float3 => 7,
-        _ => 15,
-    }
-}
-
-fn attribute(format: VertexFormat, data: &[u8]) -> Result<Vector> {
-    let mut value = [0., 0., 0., 1.];
-    match format {
-        VertexFormat::Float1
-        | VertexFormat::Float2
-        | VertexFormat::Float3
-        | VertexFormat::Float4 => {
-            for (dst, bytes) in value
-                .iter_mut()
-                .zip(data[..format.size() as usize].chunks_exact(4))
-            {
-                *dst = f32::from_le_bytes(bytes.try_into().unwrap());
-            }
-        }
-        VertexFormat::Color => value = argb(u32::from_le_bytes(data[..4].try_into().unwrap())),
-        VertexFormat::UByte4 => value = std::array::from_fn(|i| data[i] as f32),
-        VertexFormat::Short2 | VertexFormat::Short4 => {
-            for (dst, bytes) in value
-                .iter_mut()
-                .zip(data[..format.size() as usize].chunks_exact(2))
-            {
-                *dst = i16::from_le_bytes(bytes.try_into().unwrap()) as f32;
-            }
-        }
-        _ => return Err(Error::INVALID_CALL),
-    }
-    Ok(value)
-}
-fn write_floats(output: &mut [u8], value: Vector, mask: u8) {
-    for (i, bytes) in output.chunks_exact_mut(4).enumerate() {
-        if mask & (1 << i) != 0 {
-            bytes.copy_from_slice(&value[i].to_le_bytes());
-        }
-    }
 }

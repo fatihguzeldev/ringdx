@@ -194,6 +194,22 @@ struct ScratchKey {
     purpose: ScratchPurpose,
 }
 
+impl Drop for WebGpu {
+    fn drop(&mut self) {
+        // A readback or guest wait holds the session until its promise finishes.
+        // Release the browser device as soon as previously submitted draws have drained.
+        if let Some(raw) = self.device.as_webgpu() {
+            let device = raw.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ =
+                    wasm_bindgen_futures::JsFuture::from(device.queue().on_submitted_work_done())
+                        .await;
+                device.destroy();
+            });
+        }
+    }
+}
+
 impl WebGpu {
     pub async fn new(canvas: JsValue) -> BrowserResult<Self> {
         let canvas = if canvas.is_null() || canvas.is_undefined() {

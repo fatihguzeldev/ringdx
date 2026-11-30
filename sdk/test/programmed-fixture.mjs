@@ -544,6 +544,10 @@ async function verifyPhysicalLoss() {
   };
   let session;
   try {
+    const retired = await createSession();
+    const released = raw.lost;
+    retired.free();
+    check((await released).reason === "destroyed", "free must release the underlying GPUDevice");
     session = await createSession();
   } finally {
     prototype.requestDevice = original;

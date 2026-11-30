@@ -438,7 +438,9 @@ impl BrowserState {
                     self.statistics.upload_bytes += values.len() as u64 * 4;
                 }
                 Command::Fence | Command::Timestamp(_) => {}
-                Command::Blit(_) | Command::Scale(_) => self.statistics.blits += 1,
+                Command::CopyDepthStencil { .. } | Command::Blit(_) | Command::Scale(_) => {
+                    self.statistics.blits += 1
+                }
                 Command::Draw(_) | Command::ProgramDraw(_) => self.statistics.draws += 1,
                 Command::Clear(_) => self.statistics.clears += 1,
                 Command::Preload(_) | Command::EvictManaged => {}

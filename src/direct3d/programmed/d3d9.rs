@@ -55,6 +55,12 @@ impl StreamFrequency {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum D3d9Request {
+    CreateDepthStencilSurface {
+        device: Handle,
+        spec: super::ImageSpec,
+        #[serde(default)]
+        discard: bool,
+    },
     CreateVertexBuffer {
         device: Handle,
         size: u32,
@@ -199,6 +205,23 @@ impl Session {
         request: D3d9Request,
     ) -> Result<Response> {
         let response = match request {
+            D3d9Request::CreateDepthStencilSurface {
+                device,
+                spec,
+                discard,
+            } => {
+                self.check_d3d9(device)?;
+                if !spec.surface
+                    || spec.pool != Pool::Default
+                    || spec.usage.0 != Usage::DEPTH_STENCIL
+                    || !spec.desc.format.is_depth()
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                let handle = self.create_image(graphics, device, spec)?;
+                self.resources.get_mut(handle.0).unwrap().discard_depth = discard;
+                D3d9Response::Handle(handle)
+            }
             D3d9Request::CreateVertexBuffer {
                 device,
                 size,
@@ -315,8 +338,8 @@ impl Session {
                 }
                 if source_desc.format.is_depth() || target_desc.format.is_depth() {
                     if self.device(device)?.scene
-                        || source_rect.is_some()
-                        || target_rect.is_some()
+                        || source_rect.is_some_and(|r| r != source_desc.rect())
+                        || target_rect.is_some_and(|r| r != target_desc.rect())
                         || source_desc != target_desc
                         || filter != 0
                         || !source_usage.has(Usage::DEPTH_STENCIL)
@@ -324,7 +347,22 @@ impl Session {
                     {
                         return Err(Error::INVALID_CALL);
                     }
-                    return Err(Error::NOT_AVAILABLE);
+                    let source_resource = self.resource(source, device)?;
+                    let target_resource = self.resource(target, device)?;
+                    if source_resource.container.is_some()
+                        || target_resource.container.is_some()
+                        || source_resource.discard_depth
+                        || target_resource.discard_depth
+                    {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    let source = source_image.texture(0)?;
+                    let target = target_image.texture(0)?;
+                    if source.sample_count() != target.sample_count() {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    graphics.record(Command::CopyDepthStencil { source, target });
+                    return Ok(Response::D3d9(D3d9Response::Unit));
                 }
                 let source_rect = source_rect.unwrap_or(source_desc.rect());
                 let target_rect = target_rect.unwrap_or(target_desc.rect());

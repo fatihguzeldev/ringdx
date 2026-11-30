@@ -428,6 +428,17 @@ impl WebGpu {
                     self.queue.write_buffer(&backing, u64::from(offset), &bytes);
                     wrote = true;
                 }
+                Command::CopyDepthStencil { source, target } => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    let src = self.image(&source);
+                    let dst = self.image(&target);
+                    encoder.copy_texture_to_texture(
+                        src.texture.as_image_copy(),
+                        dst.texture.as_image_copy(),
+                        src.texture.size(),
+                    );
+                    self.mark_written(&target);
+                }
                 Command::DepthUpload {
                     target,
                     rect,
@@ -643,11 +654,7 @@ impl WebGpu {
             .entry(texture.id())
             .or_insert_with(|| {
                 let desc = texture.desc();
-                let usage = if desc.format.is_depth() {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
-                } else {
-                    color_usage()
-                };
+                let usage = color_usage();
                 GpuBacking {
                     identity: texture.weak(),
                     revision: 0,

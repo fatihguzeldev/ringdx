@@ -71,6 +71,7 @@ const fn one_level() -> u32 {
 }
 
 pub(super) struct Resource {
+    pub(super) discard_depth: bool,
     // A texture/volume view keeps its container alive while retained by any caller or binding.
     pub(super) container: Option<Handle>,
     pub(super) owner: Handle,
@@ -681,6 +682,7 @@ impl Session {
     ) -> Result<Handle> {
         let generation = self.device(owner)?.generation;
         Ok(Handle(self.resources.insert(Resource {
+            discard_depth: false,
             container: None,
             owner,
             generation,

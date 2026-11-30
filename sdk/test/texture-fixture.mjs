@@ -70,5 +70,17 @@ export async function verifyMultisampling({session, device, dev, d3d9, draw, che
   d3d9("stretch_rect", {source:back,target,filter:0});
   const copied = await session.readbackDeviceSurface(device,target,0);
   check(copied.bytes.every((v,i) => v === resolved.bytes[i]), "explicit multisample resolve changed pixels");
+  const depth = dev("get_depth_stencil").value;
+  const copyDepth = d3d9("create_depth_stencil_surface", {spec:{desc:{width:32,height:32,format:"depth24_stencil8"},pool:"default",usage:2,surface:true,sample_count:4}}).value;
+  dev("clear", {depth:0.125,stencil:7});
+  d3d9("stretch_rect",{source:depth,target:copyDepth});
+  dev("clear", {depth:1,stencil:0});
+  dev("set_depth_stencil",{surface:copyDepth});
+  check(await countSamples(d3d9,()=>draw(dev))===0,"StretchRect lost multisample depth");
+  dev("set_render_state",{state:23,value:8}); // ALWAYS depth
+  dev("set_render_state",{state:52,value:1});
+  dev("set_render_state",{state:56,value:3}); // EQUAL stencil
+  dev("set_render_state",{state:57,value:7});
+  check(await countSamples(d3d9,()=>draw(dev))===passed,"StretchRect lost packed stencil");
   await dev("present");
 }

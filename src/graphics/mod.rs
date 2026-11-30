@@ -389,6 +389,10 @@ impl Graphics {
         match &command {
             Command::Upload { texture, .. } => self.use_image(texture, true, false),
             Command::UploadBuffer { buffer, .. } => self.use_buffer(buffer),
+            Command::CopyDepthStencil { source, target } => {
+                self.use_image(source, false, false);
+                self.use_image(target, true, true);
+            }
             Command::DepthUpload { target, .. } => self.use_image(target, true, true),
             Command::Fence | Command::Timestamp(_) => {}
             Command::Blit(blit) => self.use_blit(blit, true),

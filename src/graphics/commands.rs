@@ -19,6 +19,10 @@ pub enum Command {
         offset: u32,
         bytes: Vec<u8>,
     },
+    CopyDepthStencil {
+        source: Texture,
+        target: Texture,
+    },
     DepthUpload {
         target: Texture,
         rect: Rect,

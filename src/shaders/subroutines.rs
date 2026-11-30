@@ -84,3 +84,64 @@ pub(super) fn expand(
     }
     Ok(expanded)
 }
+
+/// A loop with a divergent exit needs uniformity checks across the entire loop,
+/// including gradient instructions before the exit on the next iteration.
+pub(super) fn validate_pixel_flow(code: &[Instruction]) -> Result<(), ShaderError> {
+    use super::decode::{File, op::*};
+    let mut loops = Vec::new();
+    let mut branches = Vec::new();
+    let mut divergent_loops = std::collections::BTreeSet::new();
+    for (index, instruction) in code.iter().enumerate() {
+        match instruction.opcode {
+            LOOP | REP => loops.push(index),
+            ENDLOOP | ENDREP => {
+                loops.pop();
+            }
+            IF | IFC => branches.push(
+                instruction.opcode == IFC
+                    || instruction.sources[0].register.file == File::Predicate,
+            ),
+            ENDIF => {
+                branches.pop();
+            }
+            BREAK | BREAKC | BREAKP if instruction.opcode != BREAK || branches.contains(&true) => {
+                if let Some(&start) = loops.last() {
+                    divergent_loops.insert(start);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut flow = Vec::new();
+    for (index, instruction) in code.iter().enumerate() {
+        match instruction.opcode {
+            IF | IFC => flow.push(
+                instruction.opcode == IFC
+                    || instruction.sources[0].register.file == File::Predicate,
+            ),
+            LOOP | REP => flow.push(divergent_loops.contains(&index)),
+            ENDIF | ENDLOOP | ENDREP => {
+                flow.pop();
+            }
+            _ if flow.contains(&true) && matches!(instruction.opcode, TEX | DSX | DSY) => {
+                return Err(ShaderError::invalid(
+                    instruction.offset,
+                    "gradient operation in divergent pixel flow",
+                ));
+            }
+            _ if instruction
+                .destination
+                .is_some_and(|dst| dst.register.file == File::Color)
+                && (flow.contains(&true) || instruction.predicate.is_some()) =>
+            {
+                return Err(ShaderError::invalid(
+                    instruction.offset,
+                    "color output in divergent or predicated pixel flow",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

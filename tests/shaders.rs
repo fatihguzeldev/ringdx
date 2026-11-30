@@ -575,3 +575,17 @@ fn shader_three_sparse_outputs_mask_unwritten_render_targets() {
         assert_eq!(program.writes_depth(), expected == 0);
     }
 }
+
+#[test]
+fn gradients_in_uniform_pixel_flow_are_accepted() {
+    let code = [
+        0xffff0300, 0x0200001f, 0x8000000a, 0x900f0000, 0x02000001, 0x800f0000, 0x90e40000,
+        0x01000028, 0xe0e40800, // if b0
+        0x0200005b, 0x800f0000, 0x90e40000, // dsx r0,v0
+        43, 0x02000001, 0x800f0800, 0x80e40000, 0xffff,
+    ];
+    assert!(Shader::decode(Api::D3d9, &bytes(&code)).is_ok());
+    let mut divergent = code;
+    divergent[8] = 0xb0e41000; // if p0
+    assert!(Shader::decode(Api::D3d9, &bytes(&divergent)).is_err());
+}

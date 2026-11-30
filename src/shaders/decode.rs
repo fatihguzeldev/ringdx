@@ -361,6 +361,9 @@ impl Shader {
                             "shader does not write its required stage output",
                         ));
                     }
+                    if profile.stage == Stage::Pixel && profile.major >= 2 {
+                        super::subroutines::validate_pixel_flow(&decoder.program.instructions)?;
+                    }
                     if profile.major == 1 {
                         super::legacy::validate(&decoder.program)?;
                     }
@@ -1204,23 +1207,11 @@ impl Decoder {
                     }
                     sampler.index
                 };
-                if opcode == TEX && !self.flow.is_empty() {
-                    return Err(ShaderError::unsupported(
-                        offset,
-                        "implicit gradients inside shader control flow",
-                    ));
-                }
                 let dimension = self.program.samplers[&slot];
                 if opcode == TEX && ins.flags == 1 && dimension == TextureDimension::Cube {
                     return Err(ShaderError::unsupported(offset, "projected cube sampling"));
                 }
                 self.program.used_samplers.insert(slot);
-            }
-            DSX | DSY if !self.flow.is_empty() => {
-                return Err(ShaderError::unsupported(
-                    offset,
-                    "derivative inside shader control flow",
-                ));
             }
             TEXCOORD | TEXDP3 => {
                 let dest = ins.destination.unwrap().register;

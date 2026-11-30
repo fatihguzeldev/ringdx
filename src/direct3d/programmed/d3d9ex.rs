@@ -276,7 +276,9 @@ pub enum D3d9ExRequest {
         device: Handle,
         width: u32,
         height: u32,
+        #[serde(default, deserialize_with = "null_weights")]
         rows: Vec<f32>,
+        #[serde(default, deserialize_with = "null_weights")]
         columns: Vec<f32>,
     },
     ComposeRects {
@@ -290,6 +292,12 @@ pub enum D3d9ExRequest {
         x_offset: i32,
         y_offset: i32,
     },
+}
+
+fn null_weights<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Vec<f32>, D::Error> {
+    Ok(Option::<Vec<f32>>::deserialize(input)?.unwrap_or_default())
 }
 
 impl D3d9ExRequest {
@@ -599,18 +607,15 @@ impl Session {
                 columns,
             } => {
                 self.require_ex(device)?.state.check()?;
-                if width == 0
-                    || height == 0
-                    || rows.len() != width as usize
-                    || columns.len() != height as usize
-                    || rows
-                        .iter()
-                        .chain(&columns)
-                        .any(|coefficient| !coefficient.is_finite())
+                if !(1..=7).contains(&width)
+                    || !(1..=7).contains(&height)
+                    || !rows.is_empty()
+                    || !columns.is_empty()
                 {
                     return Err(Error::INVALID_CALL);
                 }
-                return Err(Error::NOT_AVAILABLE);
+                self.device_mut(device)?.bindings.mono_kernel = [width as u8, height as u8];
+                D3d9ExResponse::Hresult(0)
             }
             ComposeRects {
                 device,

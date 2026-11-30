@@ -66,6 +66,7 @@ pub enum ProgramTopology {
 
 #[derive(Clone, Debug)]
 pub struct ProgramTexture {
+    pub mono_kernel: Option<[u8; 2]>,
     pub stage: Stage,
     pub slot: u32,
     pub texture: Texture,

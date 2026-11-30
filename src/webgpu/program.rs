@@ -67,6 +67,8 @@ struct PipelineKey {
     topology: ProgramTopology,
     strip_index: Option<IndexFormat>,
     opaque_samplers: [u16; 2],
+    mono_mask: u16,
+    mono_kernel: u8,
     counted: bool,
 }
 
@@ -751,6 +753,8 @@ impl WebGpu {
             .then_some(draw.indices.as_ref().map(|indices| indices.format))
             .flatten(),
             opaque_samplers: [0; 2],
+            mono_mask: 0,
+            mono_kernel: 0x11,
             counted,
         };
         let mut vertex_buffers = Vec::new();
@@ -803,6 +807,10 @@ impl WebGpu {
                 return Err(gpu_error(
                     "programmable textures do not follow sampler order",
                 ));
+            }
+            if let Some([width, height]) = binding.mono_kernel {
+                key.mono_mask |= 1 << binding.slot;
+                key.mono_kernel = width | (height << 4);
             }
             if matches!(
                 binding.texture.desc().format,
@@ -1005,6 +1013,8 @@ fn pipeline(
     let pixel_overrides = [
         ("add_specular", f64::from(key.specular)),
         ("alpha_comparison", f64::from(key.alpha_comparison)),
+        ("mono_mask", f64::from(key.mono_mask)),
+        ("mono_kernel", f64::from(key.mono_kernel)),
         (Stage::Pixel.opaque_mask_override(), f64::from(pixel_opaque)),
     ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1046,7 +1056,7 @@ fn pipeline(
                 "translated_ps"
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pixel_overrides[..2 + usize::from(pixel_opaque != 0)],
+                constants: &pixel_overrides[..4 + usize::from(pixel_opaque != 0)],
                 ..Default::default()
             },
             targets: &targets,

@@ -704,8 +704,10 @@ impl Session {
             {
                 return Err(Error::NOT_AVAILABLE);
             }
-            if base.desc().format == PixelFormat::A1
-                && (state.min_filter != 1 || state.mag_filter != 1 || state.mip_filter != 0)
+            if state.convolution() && base.desc().format != PixelFormat::A1
+                || base.desc().format == PixelFormat::A1
+                    && !state.convolution()
+                    && (state.min_filter != 1 || state.mag_filter != 1 || state.mip_filter != 0)
             {
                 return Err(Error::INVALID_CALL);
             }
@@ -718,6 +720,7 @@ impl Session {
             textures.push(ProgramTexture {
                 stage: sampler.stage,
                 slot: sampler.slot,
+                mono_kernel: state.convolution().then_some(bindings.mono_kernel),
                 texture: base,
                 layers,
                 mipmaps,

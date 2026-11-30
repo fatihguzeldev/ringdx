@@ -127,12 +127,17 @@ impl Default for SamplerState {
 }
 
 impl SamplerState {
+    pub(super) fn convolution(self) -> bool {
+        self.min_filter == 8 || self.mag_filter == 8
+    }
+
     pub(super) fn validate(self) -> Result<Self> {
-        if !matches!(self.address_u, 1..=3)
-            || !matches!(self.address_v, 1..=3)
+        let max_address = if self.convolution() { 4 } else { 3 };
+        if !(1..=max_address).contains(&self.address_u)
+            || !(1..=max_address).contains(&self.address_v)
             || !matches!(self.address_w, 1..=3)
-            || !matches!(self.mag_filter, 1 | 2)
-            || !matches!(self.min_filter, 1 | 2)
+            || !matches!(self.mag_filter, 1 | 2 | 8)
+            || !matches!(self.min_filter, 1 | 2 | 8)
             || self.mip_filter > 2
         {
             return Err(Error::NOT_AVAILABLE);
@@ -154,6 +159,7 @@ pub(super) struct Bindings {
     pub(super) indices: Option<Handle>,
     pub(super) d3d8_base_vertex: i32,
     pub(super) textures: [Option<Handle>; SAMPLERS],
+    pub(super) mono_kernel: [u8; 2],
     pub(super) samplers: [SamplerState; SAMPLERS],
     pub(super) targets: [Option<Handle>; TARGETS],
     pub(super) depth: Option<Handle>,
@@ -190,6 +196,7 @@ impl Bindings {
             indices: None,
             d3d8_base_vertex: 0,
             textures: [None; SAMPLERS],
+            mono_kernel: [1; 2],
             samplers: [SamplerState::default(); SAMPLERS],
             targets,
             depth,

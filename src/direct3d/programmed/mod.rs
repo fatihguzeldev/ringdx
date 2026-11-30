@@ -844,6 +844,9 @@ impl Session {
                 sampler,
             } => {
                 let slot = self.texture_slot(device, slot)?;
+                if sampler.convolution() && (!self.device(device)?.version.is_ex() || slot >= 16) {
+                    return Err(Error::INVALID_CALL);
+                }
                 self.device_mut(device)?.bindings.samplers[slot] = sampler.validate()?;
                 A::Unit
             }

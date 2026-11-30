@@ -498,12 +498,48 @@ async function verifyEx() {
   }
 }
 
+async function verifyMonoSampling(session, { dev, ex, device }) {
+  const bytes = vertices(true);
+  const data = new DataView(bytes.buffer);
+  for (let vertex = 0; vertex < 3; vertex++) {
+    data.setFloat32(vertex * 24 + 16, 0.5, true);
+    data.setFloat32(vertex * 24 + 20, 0.5, true);
+  }
+  const buffer = upload(dev, "vertex", bytes);
+  const indices = upload(dev, "index16", new Uint8Array([0, 0, 1, 0, 2, 0]));
+  dev("set_stream_source", { slot: 0, source: { buffer, offset: 0, stride: 24 } });
+  dev("set_indices", { buffer: indices });
+  dev("set_fvf", { fvf: 0x142 });
+  dev("set_render_state", { state: 22, value: 1 });
+  const shader = dev("create_shader", { bytes: sampleShader }).value;
+  dev("set_shader", { shader, vertex: false });
+  const texture = dev("create_image", { spec: {
+    desc: { width: 1, height: 1, format: "a1" }, pool: "default", lockable: true,
+  } }).value;
+  const lock = dev("lock_image", { image: texture }).value;
+  lock.pixels.bytes[0] = 0x80;
+  dev("unlock_image", { image: texture, token: lock.token, pixels: lock.pixels });
+  dev("set_texture", { slot: 0, texture });
+  dev("set_sampler_state", { slot: 0, sampler: {
+    address_u: 4, address_v: 4, min_filter: 8, mag_filter: 8, mip_filter: 0,
+  } });
+  const back = dev("back_buffer").value;
+  for (const width of [1, 3]) {
+    ex("set_convolution_mono_kernel", { width, height: 1, rows: null, columns: null });
+    draw(dev);
+    const output = await session.readbackDeviceSurface(device, back, 0);
+    check(pixel(output, 8, 8).every(value => value === 255 / width),
+      `monochrome convolution ${width}x1 did not include the zero border`);
+  }
+}
+
 async function verifySharedBacking() {
   const session = await createSession();
   try {
     const writer = calls(session, "d3d9_ex");
     const reader = calls(session, "d3d9_ex");
     await verifyMonochrome(session, writer);
+    await verifyMonoSampling(session, writer);
     const image = { desc: presentation, pool: "default" };
     const opened = writer.ex("create_image_ex", { family: "render_target", image, shared: 0n }).value;
     const alias = reader.ex("create_image_ex", { family: "render_target", image, shared: opened.shared }).value;

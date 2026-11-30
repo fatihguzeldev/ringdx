@@ -128,6 +128,7 @@ impl LinkedProgram {
              override alpha_comparison: u32 = 8u;\n\
              @group(0) @binding(64) var<uniform> draw_parameters: DrawParameters;\n",
         );
+        wgsl.push_str(include_str!("mono.wgsl"));
         if !samplers.is_empty() {
             wgsl.push_str(
                 "fn sampled_color(value: vec4f, opaque_format: bool) -> vec4f {\n    return vec4f(value.rgb, select(value.a, 1.0, opaque_format));\n}\n",
@@ -639,7 +640,7 @@ impl Interface {
             emit_body(wgsl, shader);
         } else if fixed_stage0 {
             let opaque = Stage::Pixel.opaque_mask_override();
-            writeln!(wgsl, "    let stage0 = sampled_color(textureSample(ps_texture0, ps_sampler0, input.varying1.xy), ({opaque} & 1u) != 0u);").unwrap();
+            writeln!(wgsl, "    let stage0 = sampled_color(sample_mono(ps_texture0, input.varying1.xy, textureSample(ps_texture0, ps_sampler0, input.varying1.xy), 0u), ({opaque} & 1u) != 0u);").unwrap();
         }
         wgsl.push_str("    var output = D3dPixelOutput(");
         for slot in 0..outputs.colors {
@@ -1429,6 +1430,16 @@ fn sample(shader: &Shader, instruction: &Instruction) -> String {
             format!("textureSampleBias({sampler}, ({coord}).{lanes}, ({coord}).w)")
         }
         _ => format!("textureSample({sampler}, ({coord}).{lanes})"),
+    };
+    let sample = if stage == Stage::Pixel && shader.samplers[&slot] == TextureDimension::D2 {
+        let projected = if instruction.flags == 1 {
+            format!("({coord}).xy / ({coord}).w")
+        } else {
+            format!("({coord}).xy")
+        };
+        format!("sample_mono({prefix}_texture{slot}, {projected}, {sample}, {slot}u)")
+    } else {
+        sample
     };
     let opaque = stage.opaque_mask_override();
     format!(

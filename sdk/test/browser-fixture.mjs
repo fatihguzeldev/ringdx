@@ -14,11 +14,12 @@ export async function verifyShaders() {
     check(response.ok, `failed to fetch ${name}`);
     return response.text();
   }));
+  const combiner = await (await fetch("../../src/webgpu/combine.wgsl")).text();
   const errors = [];
   for (let index = 0; index < modules.length; index += 1) {
     const shader = device.createShaderModule({
       label: modules[index],
-      code: index === 0 || modules[index] === "occlusion" ? sources[index] : sources[0] + "\n" + sources[index],
+      code: index === 0 || modules[index] === "occlusion" ? sources[index] : sources[0] + "\n" + (modules[index] === "draw" ? combiner : "") + "\n" + sources[index],
     });
     const messages = (await shader.getCompilationInfo()).messages;
     errors.push(...messages.filter((item) => item.type === "error").map((item) =>

@@ -66,7 +66,11 @@ impl Pipelines {
             draw_module: shader(
                 device,
                 "ringdx fixed function",
-                source(include_str!("draw.wgsl")),
+                format!(
+                    "{pixels}\n{}\n{}",
+                    include_str!("combine.wgsl"),
+                    include_str!("draw.wgsl")
+                ),
             ),
             fullscreen_module: shader(device, "ringdx fullscreen", pixels),
             present_module: shader(

@@ -8,6 +8,7 @@ mod draw;
 mod lighting;
 mod query;
 mod resources;
+mod stages;
 
 use serde::{Deserialize, Serialize};
 
@@ -239,6 +240,17 @@ pub enum Request {
     GetTexture {
         device: Handle,
         slot: u32,
+    },
+    SetTextureStageState {
+        device: Handle,
+        stage: u32,
+        state: u32,
+        value: u32,
+    },
+    GetTextureStageState {
+        device: Handle,
+        stage: u32,
+        state: u32,
     },
     SetSamplerState {
         device: Handle,
@@ -843,6 +855,23 @@ impl Session {
                 let slot = self.texture_slot(device, slot)?;
                 self.return_handle(self.device(device)?.bindings.textures[slot])?
             }
+            Q::SetTextureStageState {
+                device,
+                stage,
+                state,
+                value,
+            } => {
+                let dev = self.device_mut(device)?;
+                done!(dev.bindings.set_stage(stage, state, value, dev.version))
+            }
+            Q::GetTextureStageState {
+                device,
+                stage,
+                state,
+            } => {
+                let dev = self.device(device)?;
+                A::Number(dev.bindings.stage_state(stage, state, dev.version)?)
+            }
             Q::SetSamplerState {
                 device,
                 slot,
@@ -924,12 +953,23 @@ impl Session {
                 matrix,
             } => {
                 let bindings = &mut self.device_mut(device)?.bindings;
+                if (16..=23).contains(&state) {
+                    return bindings
+                        .stages
+                        .set_matrix(state, matrix, false)
+                        .map(|_| A::Unit);
+                }
                 bindings.transforms.set(state, matrix, false)?;
                 bindings.lighting.transform(state, matrix);
                 A::Unit
             }
             Q::GetTransform { device, state } => {
-                A::Transform(self.device(device)?.bindings.transforms.get(state)?)
+                let bindings = &self.device(device)?.bindings;
+                A::Transform(if (16..=23).contains(&state) {
+                    bindings.stages.get_matrix(state)
+                } else {
+                    bindings.transforms.get(state)?
+                })
             }
             Q::MultiplyTransform {
                 device,
@@ -937,6 +977,12 @@ impl Session {
                 matrix,
             } => {
                 let bindings = &mut self.device_mut(device)?.bindings;
+                if (16..=23).contains(&state) {
+                    return bindings
+                        .stages
+                        .set_matrix(state, matrix, true)
+                        .map(|_| A::Unit);
+                }
                 bindings.transforms.set(state, matrix, true)?;
                 bindings
                     .lighting

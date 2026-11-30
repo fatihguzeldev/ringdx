@@ -209,6 +209,36 @@ async function verifyLights(version) {
   }
 }
 
+async function verifyTextureStages() {
+  const session = await createSession();
+  try {
+    const {device,dev} = calls(session,"d3d9");
+    const surface = dev("back_buffer").value;
+    dev("set_fvf",{fvf:0x42});
+    dev("set_render_state",{state:22,value:1});
+    const stage = (stage,state,value) => dev("set_texture_stage_state",{stage,state,value});
+    stage(0, 1, 2);   // SELECTARG1
+    stage(0, 2, 0);   // DIFFUSE, green
+    stage(0, 28, 5);  // TEMP
+    stage(1, 1, 7);   // ADD
+    stage(1, 2, 5);   // TEMP
+    stage(1, 3, 6);   // CONSTANT
+    stage(1, 32, 0xffff0000);
+    const block = dev("capture_state").value;
+    stage(1, 32, 0xff0000ff);
+    for (const expected of ["255,255,0","0,255,255"]) {
+      dev("clear", {color:0xff000000});
+      dev("begin_scene");
+      dev("draw_up", {primitive:"triangle_list",primitive_count:1,stride:16,bytes:vertices()});
+      dev("end_scene");
+      const pixels=await session.readbackDeviceSurface(device,surface,0);
+      check(pixel(pixels,8,8).join()===expected,"fixed texture cascade: "+pixel(pixels,8,8));
+      dev("apply_state", {block});
+    }
+    check(dev("get_texture_stage_state", {stage:1,state:32}).value===0xffff0000, "stage constant getter");
+  } finally {session.free();}
+}
+
 async function verifyFog(version) {
   const session = await createSession();
   try {
@@ -587,6 +617,7 @@ async function verifySharedBacking() {
 export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
+  await verifyTextureStages();
   await verifyFog("d3d8");
   await verifyFog("d3d9");
   await verifyLights("d3d8");

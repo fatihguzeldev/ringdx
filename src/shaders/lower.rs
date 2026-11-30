@@ -12,7 +12,7 @@ use super::{
 const POSITION: Semantic = Semantic::new(SemanticUsage::Position, 0);
 const POSITION_T: Semantic = Semantic::new(SemanticUsage::PositionT, 0);
 const DIFFUSE: Semantic = Semantic::new(SemanticUsage::Color, 0);
-const TEXCOORD0: Semantic = Semantic::new(SemanticUsage::TexCoord, 0);
+use super::CombinerStage;
 pub const OCCLUSION_TARGET: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -59,14 +59,14 @@ impl LinkedProgram {
         pixel: Option<&Shader>,
         declaration: &VertexDeclaration,
     ) -> Result<Self, ShaderError> {
-        Self::link_with_fixed_stage0(vertex, pixel, declaration, false)
+        Self::link_with_stages(vertex, pixel, declaration, &[CombinerStage::default(); 8])
     }
 
-    pub(crate) fn link_with_fixed_stage0(
+    pub(crate) fn link_with_stages(
         vertex: Option<&Shader>,
         pixel: Option<&Shader>,
         declaration: &VertexDeclaration,
-        fixed_stage0: bool,
+        stages: &[CombinerStage; 8],
     ) -> Result<Self, ShaderError> {
         if vertex.is_some_and(|shader| shader.stage() != Stage::Vertex)
             || pixel.is_some_and(|shader| shader.stage() != Stage::Pixel)
@@ -75,7 +75,7 @@ impl LinkedProgram {
                 "a shader was supplied for the wrong stage",
             ));
         }
-        if fixed_stage0 && pixel.is_some() {
+        if stages[0].color_op > 1 && pixel.is_some() {
             return Err(ShaderError::link(
                 "fixed stage zero requires fixed pixel processing",
             ));
@@ -89,7 +89,7 @@ impl LinkedProgram {
             declaration,
             &vertex_registers,
             &pixel_registers,
-            fixed_stage0,
+            stages,
         )?;
 
         let mut samplers = Vec::new();
@@ -103,13 +103,19 @@ impl LinkedProgram {
                 });
             }
         }
-        if fixed_stage0 {
-            samplers.push(Sampler {
-                binding: 2 + 2 * samplers.len() as u32,
-                stage: Stage::Pixel,
-                slot: 0,
-                dimension: TextureDimension::D2,
-            });
+        for (slot, stage) in stages
+            .iter()
+            .enumerate()
+            .take_while(|(_, s)| s.color_op > 1)
+        {
+            if let Some(dimension) = stage.texture {
+                samplers.push(Sampler {
+                    binding: 2 + 2 * samplers.len() as u32,
+                    stage: Stage::Pixel,
+                    slot: slot as u32,
+                    dimension,
+                });
+            }
         }
         if samplers.len() > 16 {
             return Err(ShaderError::link(
@@ -168,6 +174,9 @@ impl LinkedProgram {
         }
         wgsl.push_str("override add_specular: bool = false;\n");
         wgsl.push_str(include_str!("fog.wgsl"));
+        if stages[0].color_op > 1 {
+            wgsl.push_str(include_str!("../webgpu/combine.wgsl"));
+        }
         interface.emit_declarations(&mut wgsl);
         outputs.emit_declaration(&mut wgsl);
         interface.emit_vertex(&mut wgsl, vertex, &vertex_registers);
@@ -181,7 +190,7 @@ impl LinkedProgram {
             &pixel_registers,
             &outputs,
             reads_face,
-            fixed_stage0,
+            stages,
         );
         Ok(Self {
             wgsl,
@@ -281,6 +290,7 @@ struct Interface {
     normal: Option<u32>,
     colors: [Option<u32>; 2],
     fixed_specular: Option<usize>,
+    uvs: [Option<usize>; 8],
     supports_fog: bool,
     fog_source: Option<String>,
 }
@@ -292,7 +302,7 @@ impl Interface {
         declaration: &VertexDeclaration,
         vertex_registers: &BTreeSet<Register>,
         pixel_registers: &BTreeSet<Register>,
-        fixed_stage0: bool,
+        stages: &[CombinerStage; 8],
     ) -> Result<Self, ShaderError> {
         let mut interface = Self {
             attributes: Vec::new(),
@@ -304,6 +314,7 @@ impl Interface {
             normal: None,
             colors: [None; 2],
             fixed_specular: None,
+            uvs: [None; 8],
             fog_source: None,
             supports_fog: pixel.is_none_or(|s| s.major() < 3),
         };
@@ -443,12 +454,21 @@ impl Interface {
                 value: [value; 4],
                 centroid: false,
             });
-            if fixed_stage0 {
-                let uv = if vertex.is_some() && !vertex_outputs.contains_key(&TEXCOORD0) {
+            for (slot, stage) in stages
+                .iter()
+                .enumerate()
+                .take_while(|(_, s)| s.color_op > 1)
+            {
+                if stage.texture.is_none() {
+                    continue;
+                }
+                let semantic = Semantic::new(SemanticUsage::TexCoord, stage.coord);
+                let uv = if vertex.is_some() && !vertex_outputs.contains_key(&semantic) {
                     VaryingValue::Default
                 } else {
-                    interface.varying_source(TEXCOORD0, vertex, declaration, &vertex_outputs)?
+                    interface.varying_source(semantic, vertex, declaration, &vertex_outputs)?
                 };
+                interface.uvs[slot] = Some(interface.varyings.len());
                 interface.varyings.push(Varying {
                     value: [uv; 4],
                     centroid: false,
@@ -660,7 +680,7 @@ impl Interface {
         registers: &BTreeSet<Register>,
         outputs: &Outputs,
         reads_face: bool,
-        fixed_stage0: bool,
+        stages: &[CombinerStage; 8],
     ) {
         if let Some(shader) = shader {
             emit_constants(wgsl, shader);
@@ -674,9 +694,8 @@ impl Interface {
         if let Some(shader) = shader {
             emit_registers(wgsl, shader, registers, &self.pixel_inputs);
             emit_body(wgsl, shader);
-        } else if fixed_stage0 {
-            let opaque = Stage::Pixel.opaque_mask_override();
-            writeln!(wgsl, "    let stage0 = sampled_color(sample_mono(ps_texture0, input.varying1.xy, textureSample(ps_texture0, ps_sampler0, input.varying1.xy), 0u), ({opaque} & 1u) != 0u);").unwrap();
+        } else if stages[0].color_op > 1 {
+            super::combiner::emit(stages, &self.uvs, self.fixed_specular, wgsl);
         }
         wgsl.push_str("    var output = D3dPixelOutput(");
         for slot in 0..outputs.colors {
@@ -689,8 +708,8 @@ impl Interface {
                 } else {
                     write!(wgsl, "color{slot}").unwrap();
                 }
-            } else if fixed_stage0 {
-                wgsl.push_str("vec4f(stage0.rgb * input.varying0.rgb, stage0.a)");
+            } else if stages[0].color_op > 1 {
+                wgsl.push_str("current");
             } else {
                 wgsl.push_str("input.varying0");
             }

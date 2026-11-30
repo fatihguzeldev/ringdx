@@ -475,7 +475,11 @@ impl Session {
             57 => device.bindings.stencil.reference = value,
             58 => device.bindings.stencil.read_mask = value,
             59 => device.bindings.stencil.write_mask = value,
-            60 => raster.texture_factor = value,
+            60 => {
+                raster.texture_factor = value;
+                Arc::make_mut(&mut device.bindings.stages.constants).floats[0] =
+                    crate::direct3d::vertices::argb(value);
+            }
             137 | 139 | 141..=143 | 145..=148 => {
                 device.bindings.lighting.set_render(state, value)?
             }
@@ -577,13 +581,28 @@ impl Session {
                 }
             }
         }
+        let mut stages = [crate::shaders::CombinerStage::default(); 8];
+        if pixel.is_none() {
+            for (slot, rule) in bindings.stages.rules.iter().enumerate() {
+                let texture = bindings.textures[slot];
+                if rule.color_op == 1
+                    || texture.is_none() && rule.color_args[1] & 15 == 2 && rule.color_op != 3
+                {
+                    break;
+                }
+                stages[slot] = *rule;
+                stages[slot].texture = texture
+                    .map(|h| self.image(h, owner).map(|i| i.dimension()))
+                    .transpose()?;
+            }
+        }
         let key = ProgramKey {
             legacy_samplers,
             vertex: bindings.vertex_shader,
             pixel: bindings.pixel_shader,
             declaration: bindings.declaration,
             fvf: bindings.fvf,
-            fixed_stage0: bindings.pixel_shader.is_none() && bindings.textures[0].is_some(),
+            stages,
         };
         if let Some(program) = device.linked.get(&key) {
             return Ok(Arc::clone(program));
@@ -611,7 +630,7 @@ impl Session {
             .map_err(shader_error)?;
         let pixel = specialized.as_ref().or(pixel);
         let linked = Arc::new(
-            LinkedProgram::link_with_fixed_stage0(vertex, pixel, &declaration, key.fixed_stage0)
+            LinkedProgram::link_with_stages(vertex, pixel, &declaration, &key.stages)
                 .map_err(shader_error)?,
         );
         let cache = &mut self.device_mut(owner)?.linked;
@@ -803,7 +822,11 @@ impl Session {
             scissor,
             textures,
             vertex_constants: Arc::clone(&bindings.vertex_constants),
-            pixel_constants: Arc::clone(&bindings.pixel_constants),
+            pixel_constants: Arc::clone(if bindings.pixel_shader.is_some() {
+                &bindings.pixel_constants
+            } else {
+                &bindings.stages.constants
+            }),
             fixed_transform,
             occlusion,
         }))

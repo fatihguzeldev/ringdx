@@ -1,5 +1,7 @@
 //! Validation and lowering for the Direct3D 8 and 9 shader token formats.
 
+mod combiner;
+pub(crate) use combiner::CombinerStage;
 mod declaration;
 mod decode;
 mod lower;

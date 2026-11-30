@@ -176,6 +176,7 @@ pub(super) struct Bindings {
     pub(super) vertex_constants: Arc<ConstantBank>,
     pub(super) pixel_constants: Arc<ConstantBank>,
     pub(super) transforms: FixedTransforms,
+    pub(super) stages: super::stages::Stages,
     pub(super) fog: crate::graphics::FogParameters,
     pub(super) lighting: super::lighting::Lighting,
     pub(super) alpha_test: crate::graphics::AlphaTest,
@@ -219,6 +220,7 @@ impl Bindings {
             vertex_constants: Arc::new(ConstantBank::default()),
             pixel_constants: Arc::new(ConstantBank::default()),
             transforms: FixedTransforms::default(),
+            stages: Default::default(),
             fog: Default::default(),
             lighting: Default::default(),
             alpha_test: crate::graphics::AlphaTest {
@@ -312,7 +314,7 @@ pub(super) struct ProgramKey {
     pub(super) pixel: Option<Handle>,
     pub(super) declaration: Option<Handle>,
     pub(super) fvf: Option<u32>,
-    pub(super) fixed_stage0: bool,
+    pub(super) stages: [crate::shaders::CombinerStage; 8],
     pub(super) legacy_samplers: [crate::shaders::TextureDimension; 8],
 }
 

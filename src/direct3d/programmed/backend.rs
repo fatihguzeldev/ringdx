@@ -121,6 +121,8 @@ impl Session {
             | Q::GetIndices { device }
             | Q::SetTexture { device, .. }
             | Q::GetTexture { device, .. }
+            | Q::SetTextureStageState { device, .. }
+            | Q::GetTextureStageState { device, .. }
             | Q::SetSamplerState { device, .. }
             | Q::GetSamplerState { device, .. }
             | Q::SetRenderTarget { device, .. }

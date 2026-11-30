@@ -1112,21 +1112,35 @@ fn pipeline(
         }
     });
     let [vertex_opaque, pixel_opaque] = key.opaque_samplers;
-    let vertex_overrides = [
-        ("apply_fog", f64::from(key.fog)),
-        (
+    // Metal may reject an explicit override that an entry point does not use.
+    // Leave default behavior in the shader and specialize only active features.
+    let mut vertex_overrides = Vec::new();
+    if key.fog && program.uses_fixed_transform() {
+        vertex_overrides.push(("apply_fog", 1.0));
+    }
+    if vertex_opaque != 0 {
+        vertex_overrides.push((
             Stage::Vertex.opaque_mask_override(),
             f64::from(vertex_opaque),
+        ));
+    }
+    let mut pixel_overrides = Vec::new();
+    for (name, value, default) in [
+        ("apply_fog", u32::from(key.fog), 0),
+        ("add_specular", u32::from(key.specular), 0),
+        ("alpha_comparison", key.alpha_comparison, 8),
+        ("mono_mask", u32::from(key.mono_mask), 0),
+        ("mono_kernel", u32::from(key.mono_kernel), 0x11),
+        (
+            Stage::Pixel.opaque_mask_override(),
+            u32::from(pixel_opaque),
+            0,
         ),
-    ];
-    let pixel_overrides = [
-        ("apply_fog", f64::from(key.fog)),
-        ("add_specular", f64::from(key.specular)),
-        ("alpha_comparison", f64::from(key.alpha_comparison)),
-        ("mono_mask", f64::from(key.mono_mask)),
-        ("mono_kernel", f64::from(key.mono_kernel)),
-        (Stage::Pixel.opaque_mask_override(), f64::from(pixel_opaque)),
-    ];
+    ] {
+        if value != default {
+            pixel_overrides.push((name, f64::from(value)));
+        }
+    }
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ringdx programmable pipeline"),
         layout: Some(layout),
@@ -1134,7 +1148,7 @@ fn pipeline(
             module,
             entry_point: Some("translated_vs"),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &vertex_overrides[..1 + usize::from(vertex_opaque != 0)],
+                constants: &vertex_overrides,
                 ..Default::default()
             },
             buffers: &buffers,
@@ -1172,8 +1186,7 @@ fn pipeline(
                 },
             ),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pixel_overrides
-                    [..pixel_overrides.len() - usize::from(pixel_opaque == 0)],
+                constants: &pixel_overrides,
                 ..Default::default()
             },
             targets: &targets,

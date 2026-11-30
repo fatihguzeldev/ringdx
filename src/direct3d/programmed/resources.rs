@@ -1,0 +1,1018 @@
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+
+use crate::graphics::{Blit, Buffer, Command, Graphics, PixelData, Rect, Texture, TextureDesc};
+use crate::shaders::{Shader, VertexDeclaration};
+
+use super::{
+    Error, Handle, IndexType, LockFlags, LockKind, Pool, Result, Session, Usage,
+    device::{Bindings, SwapChain},
+};
+
+pub(crate) const MAX_BUFFER_BYTES: u32 = 256 * 1024 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BufferLease {
+    pub token: u64,
+    pub offset: u32,
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageLease {
+    pub token: u64,
+    pub rect: Rect,
+    pub pixels: PixelData,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BufferType {
+    Vertex,
+    Index16,
+    Index32,
+}
+
+impl BufferType {
+    pub(crate) fn index_type(self) -> Option<IndexType> {
+        match self {
+            Self::Vertex => None,
+            Self::Index16 => Some(IndexType::Uint16),
+            Self::Index32 => Some(IndexType::Uint32),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ImageSpec {
+    pub desc: TextureDesc,
+    #[serde(default = "one_level")]
+    pub levels: u32,
+    pub pool: Pool,
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default)]
+    pub lockable: bool,
+    #[serde(default)]
+    pub surface: bool,
+}
+
+const fn one_level() -> u32 {
+    1
+}
+
+pub(super) struct Resource {
+    pub(super) owner: Handle,
+    pub(super) generation: u64,
+    pub(super) pool: Pool,
+    pub(super) usage: Usage,
+    pub(super) kind: ResourceKind,
+    pub(super) external: u32,
+    pub(super) internal: u32,
+}
+
+pub(super) enum ResourceKind {
+    Buffer(BufferResource),
+    Image(ImageResource),
+    Shader(Arc<Shader>),
+    Declaration(Arc<VertexDeclaration>),
+    StateBlock(Box<Bindings>),
+    SwapChain(SwapChain),
+}
+
+#[derive(Clone)]
+pub(super) struct ImageResource {
+    pub(super) levels: Vec<Rc<RefCell<ImageLevel>>>,
+    pub(super) lockable: bool,
+    pub(super) surface: bool,
+}
+
+impl ImageResource {
+    pub(super) fn caller_memory(desc: TextureDesc, pixels: PixelData) -> Result<Self> {
+        let pitch = desc
+            .width
+            .checked_mul(desc.format.bytes_per_pixel())
+            .ok_or(Error::INVALID_CALL)?;
+        let size = usize::try_from(u64::from(pitch) * u64::from(desc.height))
+            .map_err(|_| Error::INVALID_CALL)?;
+        if pixels.pitch != pitch || pixels.bytes.len() != size {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(Self {
+            levels: vec![Rc::new(RefCell::new(ImageLevel {
+                desc,
+                gpu: None,
+                cpu: Some(pixels),
+                lease: None,
+                caller_backed: true,
+            }))],
+            lockable: true,
+            surface: false,
+        })
+    }
+
+    pub(super) fn level(&self, index: u32) -> Result<&Rc<RefCell<ImageLevel>>> {
+        self.levels.get(index as usize).ok_or(Error::INVALID_CALL)
+    }
+
+    pub(super) fn locked(&self) -> bool {
+        self.levels
+            .iter()
+            .any(|level| level.borrow().lease.is_some())
+    }
+
+    pub(super) fn texture(&self, level: u32) -> Result<Texture> {
+        let image = self.level(level)?.borrow();
+        if image.lease.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        image.gpu.clone().ok_or(Error::INVALID_CALL)
+    }
+
+    pub(super) fn cancel_lease(&self, holder: Handle) {
+        for level in &self.levels {
+            let mut level = level.borrow_mut();
+            if level
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.holder == holder)
+            {
+                level.lease = None;
+            }
+        }
+    }
+}
+
+pub(super) struct ImageLevel {
+    pub(super) desc: TextureDesc,
+    pub(super) gpu: Option<Texture>,
+    cpu: Option<PixelData>,
+    lease: Option<LockedImage>,
+    caller_backed: bool,
+}
+
+impl ImageLevel {
+    pub(super) fn locked(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    pub(super) fn replace_system_pixels(&mut self, pixels: PixelData) -> Result<()> {
+        if self.caller_backed {
+            return self.write_caller_pixels(pixels);
+        }
+        if self.locked() || self.gpu.is_some() || pixels.pitch != self.desc.pitch()? {
+            return Err(Error::INVALID_CALL);
+        }
+        pixels.validate(self.desc.width, self.desc.height, self.desc.format)?;
+        self.cpu = Some(pixels);
+        Ok(())
+    }
+
+    pub(super) fn read_caller_pixels(&self) -> Result<PixelData> {
+        let input = self.caller_pixels()?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(input.bytes.len())
+            .map_err(|_| Error::OUT_OF_VIDEO_MEMORY)?;
+        bytes.extend_from_slice(&input.bytes);
+        Ok(PixelData {
+            bytes,
+            pitch: input.pitch,
+        })
+    }
+
+    pub(super) fn write_caller_pixels(&mut self, pixels: PixelData) -> Result<()> {
+        let current = self.caller_pixels()?;
+        if pixels.pitch != current.pitch || pixels.bytes.len() != current.bytes.len() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.cpu_storage()?.bytes.copy_from_slice(&pixels.bytes);
+        Ok(())
+    }
+
+    fn caller_pixels(&self) -> Result<&PixelData> {
+        if !self.caller_backed || self.locked() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.cpu.as_ref().ok_or(Error::INVALID_CALL)
+    }
+
+    fn cpu_storage(&mut self) -> Result<&mut PixelData> {
+        if self.cpu.is_none() {
+            self.cpu = Some(PixelData::zeroed(self.desc)?);
+        }
+        Ok(self.cpu.as_mut().expect("initialized CPU image"))
+    }
+}
+
+struct LockedImage {
+    token: u64,
+    holder: Handle,
+    rect: Rect,
+    pitch: u32,
+    flags: LockFlags,
+}
+
+pub(super) struct BufferResource {
+    pub(super) buffer_type: BufferType,
+    pub(super) size: u32,
+    pub(super) gpu: Option<Buffer>,
+    bytes: Vec<u8>,
+    lease: Option<LockedBuffer>,
+    uses: VecDeque<(Range<u32>, u64)>,
+    index_cache: Option<(Range<u32>, (u32, u32))>,
+}
+
+struct LockedBuffer {
+    token: u64,
+    range: Range<u32>,
+    flags: LockFlags,
+}
+
+impl BufferResource {
+    pub(super) fn available(&self) -> Result<Buffer> {
+        if self.lease.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.gpu.clone().ok_or(Error::INVALID_CALL)
+    }
+
+    pub(super) fn locked(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    pub(super) fn mark_used(&mut self, byte_range: Range<u32>, sequence: u64, completed: u64) {
+        self.trim_uses(completed);
+        if let Some(previous) = self.uses.back_mut()
+            && previous.0 == byte_range
+        {
+            previous.1 = sequence;
+            return;
+        }
+        self.uses.push_back((byte_range, sequence));
+    }
+
+    fn trim_uses(&mut self, completed: u64) {
+        while self
+            .uses
+            .front()
+            .is_some_and(|(_, sequence)| *sequence <= completed)
+        {
+            self.uses.pop_front();
+        }
+    }
+
+    pub(super) fn index_range(&mut self, elements: Range<u32>) -> Result<(u32, u32)> {
+        if let Some((previous, result)) = &self.index_cache
+            && previous == &elements
+        {
+            return Ok(*result);
+        }
+        let values = self.indices(elements.clone())?;
+        let result = values.fold((u32::MAX, 0), |(min, max), value| {
+            (min.min(value), max.max(value))
+        });
+        self.index_cache = Some((elements, result));
+        Ok(result)
+    }
+
+    pub(super) fn indices(&self, elements: Range<u32>) -> Result<impl Iterator<Item = u32> + '_> {
+        let index_type = self.buffer_type.index_type().ok_or(Error::INVALID_CALL)?;
+        let width = index_type.size();
+        let start = elements
+            .start
+            .checked_mul(width)
+            .ok_or(Error::INVALID_CALL)?;
+        let end = elements.end.checked_mul(width).ok_or(Error::INVALID_CALL)?;
+        let data = self
+            .bytes
+            .get(start as usize..end as usize)
+            .ok_or(Error::INVALID_CALL)?;
+        Ok(data
+            .chunks_exact(width as usize)
+            .map(move |value| match index_type {
+                IndexType::Uint16 => u32::from(u16::from_le_bytes([value[0], value[1]])),
+                IndexType::Uint32 => u32::from_le_bytes([value[0], value[1], value[2], value[3]]),
+            }))
+    }
+}
+
+pub(super) fn image_resource(graphics: &mut Graphics, spec: ImageSpec) -> Result<ImageResource> {
+    let ImageSpec {
+        desc,
+        levels,
+        pool,
+        usage,
+        lockable,
+        surface,
+    } = spec;
+    usage.validate_image(pool, desc.format)?;
+    if desc.width == 0
+        || desc.height == 0
+        || desc.width > graphics.max_extent()
+        || desc.height > graphics.max_extent()
+    {
+        return Err(Error::INVALID_CALL);
+    }
+    let max_levels = u32::BITS - desc.width.max(desc.height).leading_zeros();
+    let levels = if levels == 0 { max_levels } else { levels };
+    if levels > max_levels || surface && levels != 1 || desc.format.is_depth() && levels != 1 {
+        return Err(Error::INVALID_CALL);
+    }
+    if lockable && desc.format.is_depth() {
+        return Err(Error::NOT_AVAILABLE);
+    }
+
+    let mut storage = Vec::with_capacity(levels as usize);
+    for level in 0..levels {
+        let desc = TextureDesc {
+            width: (desc.width >> level).max(1),
+            height: (desc.height >> level).max(1),
+            ..desc
+        };
+        let gpu = if pool.gpu_visible() {
+            Some(graphics.create_texture(desc)?)
+        } else {
+            None
+        };
+        storage.push(Rc::new(RefCell::new(ImageLevel {
+            desc,
+            gpu,
+            cpu: None,
+            lease: None,
+            caller_backed: false,
+        })));
+    }
+    let lockable = lockable || !matches!(pool, Pool::Default) || usage.has(Usage::DYNAMIC);
+    Ok(ImageResource {
+        levels: storage,
+        lockable,
+        surface,
+    })
+}
+
+impl Session {
+    pub(super) fn add_resource(
+        &mut self,
+        owner: Handle,
+        pool: Pool,
+        usage: Usage,
+        kind: ResourceKind,
+        implicit: bool,
+    ) -> Result<Handle> {
+        let generation = self.device(owner)?.generation;
+        Ok(Handle(self.resources.insert(Resource {
+            owner,
+            generation,
+            pool,
+            usage,
+            kind,
+            external: u32::from(!implicit),
+            internal: u32::from(implicit),
+        })))
+    }
+
+    pub(super) fn resource(&self, resource: Handle, owner: Handle) -> Result<&Resource> {
+        let resource = self.resources.get(resource.0).ok_or(Error::INVALID_CALL)?;
+        if resource.owner != owner {
+            return Err(Error::INVALID_CALL);
+        }
+        if resource.pool == Pool::Default && resource.generation != self.device(owner)?.generation {
+            return Err(Error::DEVICE_LOST);
+        }
+        Ok(resource)
+    }
+
+    fn resource_mut(&mut self, resource: Handle, owner: Handle) -> Result<&mut Resource> {
+        self.resource(resource, owner)?;
+        self.resources
+            .get_mut(resource.0)
+            .ok_or(Error::INVALID_CALL)
+    }
+
+    pub(super) fn image(&self, image: Handle, owner: Handle) -> Result<&ImageResource> {
+        match &self.resource(image, owner)?.kind {
+            ResourceKind::Image(image) => Ok(image),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+
+    pub(super) fn buffer(&self, buffer: Handle, owner: Handle) -> Result<&BufferResource> {
+        match &self.resource(buffer, owner)?.kind {
+            ResourceKind::Buffer(buffer) => Ok(buffer),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+
+    pub(super) fn buffer_mut(
+        &mut self,
+        buffer: Handle,
+        owner: Handle,
+    ) -> Result<&mut BufferResource> {
+        match &mut self.resource_mut(buffer, owner)?.kind {
+            ResourceKind::Buffer(buffer) => Ok(buffer),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+
+    pub(super) fn create_image(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        spec: ImageSpec,
+    ) -> Result<Handle> {
+        let device = self.device(owner)?;
+        device.state.check()?;
+        if device.version.is_ex() && spec.pool == Pool::Managed {
+            return Err(Error::INVALID_CALL);
+        }
+        let image = image_resource(graphics, spec)?;
+        self.add_resource(
+            owner,
+            spec.pool,
+            spec.usage,
+            ResourceKind::Image(image),
+            false,
+        )
+    }
+
+    pub(super) fn share_image(
+        &mut self,
+        owner: Handle,
+        image: ImageResource,
+        pool: Pool,
+        usage: Usage,
+    ) -> Result<Handle> {
+        self.device(owner)?.state.check()?;
+        self.add_resource(owner, pool, usage, ResourceKind::Image(image), false)
+    }
+
+    pub(super) fn surface_level(
+        &mut self,
+        owner: Handle,
+        handle: Handle,
+        level: u32,
+    ) -> Result<Handle> {
+        let resource = self.resource(handle, owner)?;
+        let ResourceKind::Image(image) = &resource.kind else {
+            return Err(Error::INVALID_CALL);
+        };
+        if image.surface {
+            return Err(Error::INVALID_CALL);
+        }
+        let view = Rc::clone(image.level(level)?);
+        let pool = resource.pool;
+        let usage = resource.usage;
+        let lockable = image.lockable;
+        let existing = self.resources.iter().find_map(|(id, resource)| {
+            if resource.owner != owner {
+                return None;
+            }
+            if let ResourceKind::Image(image) = &resource.kind
+                && image.surface
+                && Rc::ptr_eq(&image.levels[0], &view)
+            {
+                return Some(Handle(id));
+            }
+            None
+        });
+        if let Some(handle) = existing {
+            self.add_ref(handle)?;
+            return Ok(handle);
+        }
+        self.add_resource(
+            owner,
+            pool,
+            usage,
+            ResourceKind::Image(ImageResource {
+                levels: vec![view],
+                lockable,
+                surface: true,
+            }),
+            false,
+        )
+    }
+
+    pub(super) fn create_buffer(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        size: u32,
+        buffer_type: BufferType,
+        pool: Pool,
+        usage: Usage,
+    ) -> Result<Handle> {
+        let device = self.device(owner)?;
+        device.state.check()?;
+        if device.version.is_ex() && pool == Pool::Managed {
+            return Err(Error::INVALID_CALL);
+        }
+        usage.validate_buffer(pool)?;
+        if size == 0
+            || size > MAX_BUFFER_BYTES
+            || buffer_type
+                .index_type()
+                .is_some_and(|index| !size.is_multiple_of(index.size()))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let gpu = if pool.gpu_visible() {
+            Some(graphics.create_buffer(size)?)
+        } else {
+            None
+        };
+        let bytes = zero_bytes(size as usize)?;
+        let buffer = BufferResource {
+            buffer_type,
+            size,
+            gpu,
+            bytes,
+            lease: None,
+            uses: VecDeque::new(),
+            index_cache: None,
+        };
+        self.add_resource(owner, pool, usage, ResourceKind::Buffer(buffer), false)
+    }
+
+    pub(super) fn lock_buffer(
+        &mut self,
+        graphics: &Graphics,
+        owner: Handle,
+        handle: Handle,
+        offset: u32,
+        size: u32,
+        flags: LockFlags,
+    ) -> Result<BufferLease> {
+        self.device(owner)?.state.check()?;
+        let resource = self.resource(handle, owner)?;
+        flags.validate(LockKind::Buffer, resource.pool, resource.usage)?;
+        let buffer = self.buffer_mut(handle, owner)?;
+        let end = if size == 0 {
+            buffer.size
+        } else {
+            offset.checked_add(size).ok_or(Error::INVALID_CALL)?
+        };
+        if buffer.lease.is_some()
+            || end > buffer.size
+            || offset >= end
+            || buffer.buffer_type.index_type().is_some_and(|index| {
+                !(offset.is_multiple_of(index.size()) && end.is_multiple_of(index.size()))
+            })
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        if flags.has(LockFlags::DO_NOT_WAIT)
+            && !flags.has(LockFlags::DISCARD | LockFlags::NO_OVERWRITE)
+            && buffer
+                .gpu
+                .as_ref()
+                .is_some_and(|buffer| graphics.buffer_busy(buffer))
+        {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        let range = offset..end;
+        if flags.has(LockFlags::NO_OVERWRITE) {
+            buffer.trim_uses(graphics.completed_sequence());
+            if buffer
+                .uses
+                .iter()
+                .any(|(used, _)| range.start < used.end && used.start < range.end)
+            {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        let bytes = if flags.has(LockFlags::DISCARD) {
+            zero_bytes((end - offset) as usize)?
+        } else {
+            buffer.bytes[offset as usize..end as usize].to_vec()
+        };
+        let token = self.next_lease()?;
+        self.buffer_mut(handle, owner)?.lease = Some(LockedBuffer {
+            token,
+            range,
+            flags,
+        });
+        Ok(BufferLease {
+            token,
+            offset,
+            bytes,
+        })
+    }
+
+    pub(super) fn unlock_buffer(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        handle: Handle,
+        token: u64,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let buffer = self.buffer_mut(handle, owner)?;
+        let lease = buffer.lease.as_ref().ok_or(Error::INVALID_CALL)?;
+        if lease.token != token {
+            return Err(Error::INVALID_CALL);
+        }
+        if lease.flags.has(LockFlags::READ_ONLY) {
+            if !bytes.is_empty() {
+                return Err(Error::INVALID_CALL);
+            }
+            buffer.lease = None;
+            return Ok(());
+        }
+        let start = lease.range.start as usize;
+        let end = lease.range.end as usize;
+        if bytes.len() != end - start {
+            return Err(Error::INVALID_CALL);
+        }
+        if lease.flags.has(LockFlags::DISCARD) {
+            let fresh = graphics.create_buffer(buffer.size)?;
+            let aligned = aligned_upload(start, end, &bytes, None)?;
+            graphics.upload_buffer(&fresh, (start & !3) as u32, aligned)?;
+            buffer.gpu = Some(fresh);
+            buffer.bytes.fill(0);
+            buffer.uses.clear();
+        } else if let Some(gpu) = &buffer.gpu {
+            let aligned = aligned_upload(start, end, &bytes, Some(&buffer.bytes))?;
+            graphics.upload_buffer(gpu, (start & !3) as u32, aligned)?;
+        }
+        buffer.bytes[start..end].copy_from_slice(&bytes);
+        buffer.lease = None;
+        buffer.index_cache = None;
+        Ok(())
+    }
+
+    pub(super) fn lock_image(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        handle: Handle,
+        level: u32,
+        rect: Option<Rect>,
+        flags: LockFlags,
+    ) -> Result<ImageLease> {
+        self.device(owner)?.state.check()?;
+        let resource = self.resource(handle, owner)?;
+        flags.validate(LockKind::Image, resource.pool, resource.usage)?;
+        let image = self.image(handle, owner)?;
+        if !image.lockable {
+            return Err(Error::INVALID_CALL);
+        }
+        let image = Rc::clone(image.level(level)?);
+        let mut image = image.borrow_mut();
+        let full = image.desc.rect();
+        let rect = rect.unwrap_or(full);
+        if image.lease.is_some()
+            || !full.contains(rect)
+            || flags.has(LockFlags::DISCARD) && rect != full
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        if flags.has(LockFlags::DO_NOT_WAIT)
+            && !flags.has(LockFlags::DISCARD)
+            && image
+                .gpu
+                .as_ref()
+                .is_some_and(|texture| graphics.texture_busy(texture))
+        {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        let output_desc = TextureDesc {
+            width: rect.width(),
+            height: rect.height(),
+            format: image.desc.format,
+        };
+        let mut pixels = if image.caller_backed {
+            let pitch = image.caller_pixels()?.pitch;
+            let row =
+                u64::from(output_desc.width) * u64::from(output_desc.format.bytes_per_pixel());
+            let length = u64::from(rect.height() - 1) * u64::from(pitch) + row;
+            let length = usize::try_from(length).map_err(|_| Error::OUT_OF_VIDEO_MEMORY)?;
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(length)
+                .map_err(|_| Error::OUT_OF_VIDEO_MEMORY)?;
+            bytes.resize(length, 0);
+            PixelData { bytes, pitch }
+        } else {
+            PixelData::zeroed(output_desc)?
+        };
+        if !flags.has(LockFlags::DISCARD) {
+            if let Some(texture) = &image.gpu {
+                let current = graphics.pixels(texture).ok_or_else(|| Error::Readback {
+                    texture: texture.clone(),
+                })?;
+                copy_rows(current, &mut pixels, image.desc, rect, (0, 0));
+            } else if let Some(cpu) = &image.cpu {
+                copy_rows(cpu, &mut pixels, image.desc, rect, (0, 0));
+            }
+        }
+        let token = self.next_lease()?;
+        image.lease = Some(LockedImage {
+            token,
+            holder: handle,
+            rect,
+            pitch: pixels.pitch,
+            flags,
+        });
+        Ok(ImageLease {
+            token,
+            rect,
+            pixels,
+        })
+    }
+
+    pub(super) fn unlock_image(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        handle: Handle,
+        level: u32,
+        token: u64,
+        pixels: Option<PixelData>,
+    ) -> Result<()> {
+        let image = self.image(handle, owner)?;
+        if !image.lockable {
+            return Err(Error::INVALID_CALL);
+        }
+        let mut image = image.level(level)?.borrow_mut();
+        let lease = image.lease.as_ref().ok_or(Error::INVALID_CALL)?;
+        if lease.token != token || lease.holder != handle {
+            return Err(Error::INVALID_CALL);
+        }
+        if lease.flags.has(LockFlags::READ_ONLY) {
+            if pixels.is_some() {
+                return Err(Error::INVALID_CALL);
+            }
+        } else {
+            let pixels = pixels.ok_or(Error::INVALID_CALL)?;
+            let rect = lease.rect;
+            if pixels.pitch != lease.pitch {
+                return Err(Error::INVALID_CALL);
+            }
+            if lease.flags.has(LockFlags::DISCARD) {
+                let fresh = graphics.create_texture(image.desc)?;
+                graphics.upload(&fresh, rect, pixels)?;
+                image.gpu = Some(fresh);
+            } else if let Some(texture) = &image.gpu {
+                graphics.upload(texture, rect, pixels)?;
+            } else {
+                let desc = image.desc;
+                pixels.validate(rect.width(), rect.height(), desc.format)?;
+                let cpu = image.cpu_storage()?;
+                copy_rows(
+                    &pixels,
+                    cpu,
+                    desc,
+                    Rect::new(0, 0, rect.width() as i32, rect.height() as i32),
+                    (rect.left as u32, rect.top as u32),
+                );
+            }
+        }
+        image.lease = None;
+        Ok(())
+    }
+
+    pub(super) fn copy_image(
+        &self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        copy: CopyImage,
+    ) -> Result<()> {
+        self.device(owner)?.state.check()?;
+        let target = self.image(copy.target, owner)?;
+        let source = self.image(copy.source, owner)?;
+        let target = target.level(copy.target_level)?.borrow();
+        let source = source.level(copy.source_level)?.borrow();
+        if target.lease.is_some()
+            || source.lease.is_some()
+            || target.desc.format != source.desc.format
+            || target.desc.format.is_depth()
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let source_rect = copy.source_rect.unwrap_or(source.desc.rect());
+        let target_rect = copy.target_rect.unwrap_or(target.desc.rect());
+        if !source.desc.rect().contains(source_rect) || !target.desc.rect().contains(target_rect) {
+            return Err(Error::INVALID_CALL);
+        }
+        let gpu_target = target.gpu.clone();
+        let gpu_source = source.gpu.clone();
+        if let (Some(target), Some(source)) = (gpu_target, gpu_source) {
+            graphics.record(Command::Blit(exact_copy(
+                source,
+                target,
+                source_rect,
+                target_rect,
+            )));
+            return Ok(());
+        }
+        if source_rect.width() != target_rect.width()
+            || source_rect.height() != target_rect.height()
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let packed_desc = TextureDesc {
+            width: source_rect.width(),
+            height: source_rect.height(),
+            format: source.desc.format,
+        };
+        let mut packed = PixelData::zeroed(packed_desc)?;
+        if let Some(texture) = &source.gpu {
+            let pixels = graphics.pixels(texture).ok_or_else(|| Error::Readback {
+                texture: texture.clone(),
+            })?;
+            copy_rows(pixels, &mut packed, source.desc, source_rect, (0, 0));
+        } else if let Some(pixels) = &source.cpu {
+            copy_rows(pixels, &mut packed, source.desc, source_rect, (0, 0));
+        }
+        if let Some(texture) = &target.gpu {
+            graphics.upload(texture, target_rect, packed)?;
+            return Ok(());
+        }
+        drop(target);
+        drop(source);
+        let mut target = self
+            .image(copy.target, owner)?
+            .level(copy.target_level)?
+            .borrow_mut();
+        let cpu = target.cpu_storage()?;
+        copy_rows(
+            &packed,
+            cpu,
+            packed_desc,
+            packed_desc.rect(),
+            (target_rect.left as u32, target_rect.top as u32),
+        );
+        Ok(())
+    }
+
+    pub(super) fn copy_batch(
+        &self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        copies: Vec<CopyImage>,
+    ) -> Result<()> {
+        self.device(owner)?.state.check()?;
+        for copy in &copies {
+            let source = self
+                .image(copy.source, owner)?
+                .level(copy.source_level)?
+                .borrow();
+            let target = self
+                .image(copy.target, owner)?
+                .level(copy.target_level)?
+                .borrow();
+            let original = copy.source_rect.unwrap_or(source.desc.rect());
+            let destination = copy.target_rect.unwrap_or(target.desc.rect());
+            if source.locked()
+                || target.locked()
+                || source.desc.format != target.desc.format
+                || source.desc.format.is_depth()
+                || !source.desc.rect().contains(original)
+                || !target.desc.rect().contains(destination)
+                || (source.gpu.is_none() || target.gpu.is_none())
+                    && (original.width() != destination.width()
+                        || original.height() != destination.height())
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            if target.gpu.is_none()
+                && let Some(texture) = &source.gpu
+            {
+                graphics.pixels(texture).ok_or_else(|| Error::Readback {
+                    texture: texture.clone(),
+                })?;
+            }
+        }
+        for copy in copies {
+            self.copy_image(graphics, owner, copy)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn update_texture(
+        &self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        source: Handle,
+        target: Handle,
+    ) -> Result<()> {
+        self.device(owner)?.state.check()?;
+        let source_pool = self.resource(source, owner)?.pool;
+        let target_pool = self.resource(target, owner)?.pool;
+        let source = self.image(source, owner)?;
+        let target = self.image(target, owner)?;
+        if source_pool != Pool::SystemMem
+            || target_pool != Pool::Default
+            || source.surface
+            || target.surface
+            || source.levels.len() < target.levels.len()
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        // D3D pairs mip levels starting at the smallest level when the mip counts differ.
+        let start = source.levels.len() - target.levels.len();
+        let mut writes = Vec::with_capacity(target.levels.len());
+        for (source, target) in source.levels[start..].iter().zip(&target.levels) {
+            let source = source.borrow();
+            let target = target.borrow();
+            if source.desc != target.desc
+                || source.desc.format.is_depth()
+                || source.locked()
+                || target.locked()
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            let texture = target.gpu.clone().ok_or(Error::INVALID_CALL)?;
+            let pixels = if let Some(pixels) = &source.cpu {
+                pixels.clone()
+            } else {
+                PixelData::zeroed(source.desc)?
+            };
+            writes.push((texture, pixels));
+        }
+        for (texture, pixels) in writes {
+            graphics.upload(&texture, texture.desc().rect(), pixels)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct CopyImage {
+    pub source: Handle,
+    pub target: Handle,
+    #[serde(default)]
+    pub source_level: u32,
+    #[serde(default)]
+    pub target_level: u32,
+    pub source_rect: Option<Rect>,
+    pub target_rect: Option<Rect>,
+}
+
+pub(super) fn exact_copy(
+    source: Texture,
+    target: Texture,
+    source_rect: Rect,
+    target_rect: Rect,
+) -> Blit {
+    Blit {
+        source: Some(source),
+        target,
+        source_rect,
+        target_rect,
+        clips: Vec::new(),
+        source_palette: None,
+        target_palette: None,
+        source_key: None,
+        target_key: None,
+        fill: None,
+        rop: 0xcc,
+        mirror_x: false,
+        mirror_y: false,
+    }
+}
+
+fn copy_rows(
+    source: &PixelData,
+    target: &mut PixelData,
+    desc: TextureDesc,
+    rect: Rect,
+    dst: (u32, u32),
+) {
+    let unit = desc.format.bytes_per_pixel() as usize;
+    let row_bytes = rect.width() as usize * unit;
+    let left = rect.left as usize * unit;
+    let (dst_x, dst_y) = (dst.0 as usize * unit, dst.1 as usize);
+    for row in 0..rect.height() as usize {
+        let read = (rect.top as usize + row) * source.pitch as usize + left;
+        let write = (dst_y + row) * target.pitch as usize + dst_x;
+        target.bytes[write..write + row_bytes]
+            .copy_from_slice(&source.bytes[read..read + row_bytes]);
+    }
+}
+
+fn zero_bytes(size: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| Error::OUT_OF_VIDEO_MEMORY)?;
+    bytes.resize(size, 0);
+    Ok(bytes)
+}
+
+fn aligned_upload(start: usize, end: usize, write: &[u8], old: Option<&[u8]>) -> Result<Vec<u8>> {
+    let first = start & !3;
+    let last = end.checked_next_multiple_of(4).ok_or(Error::INVALID_CALL)?;
+    let mut upload = zero_bytes(last - first)?;
+    if let Some(old) = old {
+        let prefix = start - first;
+        let padded_end = last.min(old.len());
+        upload[..prefix].copy_from_slice(&old[first..start]);
+        upload[end - first..padded_end - first].copy_from_slice(&old[end..padded_end]);
+    }
+    upload[start - first..end - first].copy_from_slice(write);
+    Ok(upload)
+}

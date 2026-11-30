@@ -259,6 +259,12 @@ impl WebGpu {
         self.device.limits().max_texture_dimension_2d
     }
 
+    pub fn occlusion_color_targets(&self) -> u32 {
+        // RGBA8 targets use 8 bytes/sample of the WebGPU attachment budget. The
+        // R16Float counting target adds 2 bytes/sample, independently of the MRT count.
+        (self.device.limits().max_color_attachment_bytes_per_sample - 2) / 8
+    }
+
     pub fn program_builds(&self) -> (u64, u64) {
         self.programs.builds()
     }

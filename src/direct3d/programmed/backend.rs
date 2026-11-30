@@ -1,0 +1,168 @@
+use crate::graphics::Graphics;
+
+use super::{D3d9ExRequest, D3d9Request, Error, Pool, Request, Response, Result, Session};
+
+impl Session {
+    pub fn with_occlusion_color_targets(limit: u32) -> Self {
+        Self {
+            occlusion_color_targets: Some(limit.min(super::device::TARGETS as u32)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn occlusion_color_targets(&self) -> u32 {
+        self.occlusion_color_targets
+            .unwrap_or(super::device::TARGETS as u32)
+    }
+
+    /// Keep the API's metadata and reference operations usable after physical device removal.
+    pub fn call_after_backend_loss(
+        &mut self,
+        graphics: &mut Graphics,
+        request: Request,
+    ) -> Result<Response> {
+        if self.domain.is_some_and(|owner| owner != graphics.domain()) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.backend_lost();
+        match &request {
+            Request::AddRef { .. }
+            | Request::Release { .. }
+            | Request::AdapterCount { .. }
+            | Request::AdapterMode { .. }
+            | Request::Caps { .. }
+            | Request::CheckFormat { .. }
+            | Request::DeviceStatus { .. }
+            | Request::D3d9 {
+                request:
+                    D3d9Request::TestCooperativeLevel { .. }
+                    | D3d9Request::GetQueryDevice { .. }
+                    | D3d9Request::GetQueryKind { .. }
+                    | D3d9Request::GetQueryDataSize { .. }
+                    | D3d9Request::RetainQuery { .. }
+                    | D3d9Request::ReleaseQuery { .. },
+            }
+            | Request::D3d9Ex {
+                request:
+                    D3d9ExRequest::CheckDeviceState { .. }
+                    | D3d9ExRequest::GetLastPresentCount { .. }
+                    | D3d9ExRequest::GetPresentStats { .. }
+                    | D3d9ExRequest::CloseSharedHandle { .. }
+                    | D3d9ExRequest::ReadSystemMemoryLease { .. }
+                    | D3d9ExRequest::WriteSystemMemoryLease { .. }
+                    | D3d9ExRequest::CloseSystemMemoryLease { .. },
+            } => self.call(graphics, request),
+            Request::UnlockImage { device, image, .. }
+                if self.resource(*image, *device)?.pool == Pool::SystemMem =>
+            {
+                self.call(graphics, request)
+            }
+            _ => Err(if self.targets_extended_device(&request)? {
+                Error::DEVICE_REMOVED
+            } else {
+                Error::DEVICE_LOST
+            }),
+        }
+    }
+
+    fn targets_extended_device(&self, request: &Request) -> Result<bool> {
+        use Request as Q;
+        let device = match request {
+            Q::D3d9Ex { .. } => return Ok(true),
+            Q::CreateFactory { version } => return Ok(version.is_ex()),
+            Q::CreateDevice { factory, .. } => return Ok(self.factory_version(*factory)?.is_ex()),
+            Q::D3d9 { request } => {
+                use D3d9Request as Nine;
+                match request {
+                    Nine::TestCooperativeLevel { device }
+                    | Nine::UpdateSurface { device, .. }
+                    | Nine::StretchRect { device, .. }
+                    | Nine::ColorFill { device, .. }
+                    | Nine::GetRenderTargetData { device, .. }
+                    | Nine::GetFrontBufferData { device, .. }
+                    | Nine::SetStreamSourceFreq { device, .. }
+                    | Nine::GetStreamSourceFreq { device, .. }
+                    | Nine::CheckQuerySupport { device, .. }
+                    | Nine::CreateQuery { device, .. } => *device,
+                    Nine::GetQueryKind { query }
+                    | Nine::GetQueryDevice { query }
+                    | Nine::GetQueryDataSize { query }
+                    | Nine::IssueQuery { query, .. }
+                    | Nine::GetQueryData { query, .. }
+                    | Nine::RetainQuery { query }
+                    | Nine::ReleaseQuery { query } => self.queries.query(*query)?.owner,
+                }
+            }
+            Q::DeviceStatus { device }
+            | Q::SetDeviceStatus { device, .. }
+            | Q::CreateImage { device, .. }
+            | Q::SurfaceLevel { device, .. }
+            | Q::DescribeImage { device, .. }
+            | Q::CreateBuffer { device, .. }
+            | Q::LockBuffer { device, .. }
+            | Q::UnlockBuffer { device, .. }
+            | Q::LockImage { device, .. }
+            | Q::UnlockImage { device, .. }
+            | Q::CopyImage { device, .. }
+            | Q::UpdateTexture { device, .. }
+            | Q::AvailableTextureMemory { device }
+            | Q::EvictManaged { device }
+            | Q::BeginScene { device }
+            | Q::EndScene { device }
+            | Q::Clear { device, .. }
+            | Q::Draw { device, .. }
+            | Q::DrawIndexed { device, .. }
+            | Q::DrawUp { device, .. }
+            | Q::DrawIndexedUp { device, .. }
+            | Q::SetStreamSource { device, .. }
+            | Q::GetStreamSource { device, .. }
+            | Q::SetIndices { device, .. }
+            | Q::GetIndices { device }
+            | Q::SetTexture { device, .. }
+            | Q::GetTexture { device, .. }
+            | Q::SetSamplerState { device, .. }
+            | Q::GetSamplerState { device, .. }
+            | Q::SetRenderTarget { device, .. }
+            | Q::GetRenderTarget { device, .. }
+            | Q::SetDepthStencil { device, .. }
+            | Q::GetDepthStencil { device }
+            | Q::SetViewport { device, .. }
+            | Q::GetViewport { device }
+            | Q::SetTransform { device, .. }
+            | Q::GetTransform { device, .. }
+            | Q::MultiplyTransform { device, .. }
+            | Q::SetScissor { device, .. }
+            | Q::GetScissor { device }
+            | Q::SetRenderState { device, .. }
+            | Q::GetRenderState { device, .. }
+            | Q::CreateDeclaration { device, .. }
+            | Q::SetDeclaration { device, .. }
+            | Q::GetDeclaration { device }
+            | Q::SetFvf { device, .. }
+            | Q::GetFvf { device }
+            | Q::CreateShader { device, .. }
+            | Q::SetShader { device, .. }
+            | Q::GetShader { device, .. }
+            | Q::GetShaderBytes { device, .. }
+            | Q::GetDeclarationBytes { device, .. }
+            | Q::SetConstants { device, .. }
+            | Q::GetConstants { device, .. }
+            | Q::CaptureState { device }
+            | Q::ApplyState { device, .. }
+            | Q::BackBuffer { device, .. }
+            | Q::CreateAdditionalSwapChain { device, .. }
+            | Q::Present { device, .. }
+            | Q::PresentCount { device }
+            | Q::Reset { device, .. }
+            | Q::RasterStatus { device, .. } => *device,
+            Q::AddRef { .. }
+            | Q::Release { .. }
+            | Q::AdapterCount { .. }
+            | Q::AdapterMode { .. }
+            | Q::Caps { .. }
+            | Q::CheckFormat { .. }
+            | Q::D3d8 { .. } => return Ok(false),
+        };
+        Ok(self.device(device)?.version.is_ex())
+    }
+}

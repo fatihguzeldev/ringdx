@@ -1,16 +1,21 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
-use js_sys::{Error, Function, Reflect};
+use js_sys::{Error, Function, Promise, Reflect};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::future_to_promise;
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
+use crate::direct3d::programmed::{
+    D3d9ExRequest, D3d9ExResponse, Error as DeviceError, Handle as DeviceHandle,
+    Request as DeviceRequest, Response as DeviceResponse, Session as DeviceSession,
+};
 use crate::direct3d::{Direct3d, Direct3dRequest};
 use crate::directdraw::{CallError, DirectDraw, DirectDrawRequest};
 use crate::graphics::{Command, Graphics, PixelData, Texture};
@@ -48,12 +53,25 @@ struct Statistics {
 struct BrowserState {
     direct_draw: DirectDraw,
     direct3d: Direct3d,
+    programmed: DeviceSession,
     graphics: Graphics,
     backend: WebGpu,
     completed: Arc<AtomicU64>,
     statistics: Statistics,
     faulted: bool,
     frame_scheduled: bool,
+}
+
+enum DevicePause {
+    Readback(Texture),
+    Complete(u64),
+    VBlank { milliseconds: u32, result: JsValue },
+}
+
+#[derive(Default)]
+struct Completion {
+    ready: bool,
+    waker: Option<Waker>,
 }
 
 #[wasm_bindgen]
@@ -67,6 +85,9 @@ impl BrowserSession {
             inner: Rc::new(RefCell::new(BrowserState {
                 direct_draw: DirectDraw::new(max_extent),
                 direct3d: Direct3d::default(),
+                programmed: DeviceSession::with_occlusion_color_targets(
+                    backend.occlusion_color_targets(),
+                ),
                 graphics,
                 backend,
                 completed: Arc::new(AtomicU64::new(0)),
@@ -152,6 +173,57 @@ impl BrowserSession {
         serialize(&result)
     }
 
+    /// Dispatch the standalone Direct3D 8, 9 and 9Ex device protocol.
+    #[wasm_bindgen(js_name = dispatchDirect3dDevice)]
+    pub fn dispatch_direct3d_device(&self, input: JsValue) -> Result<JsValue, JsValue> {
+        let request = parse::<DeviceRequest>(input)?;
+        let retry = request.can_suspend().then(|| request.clone());
+        let result = self.inner.borrow_mut().dispatch_device(request)?;
+        match result {
+            Ok(value) => Ok(value),
+            Err(DevicePause::VBlank {
+                milliseconds,
+                result,
+            }) => Ok(future_to_promise(async move {
+                JsFuture::from(timer(milliseconds)?).await?;
+                Ok(result)
+            })
+            .into()),
+            Err(mut pause) => {
+                let request =
+                    retry.ok_or_else(|| failure(GENERIC_FAILURE, "missing suspended request"))?;
+                let inner = Rc::clone(&self.inner);
+                Ok(future_to_promise(async move {
+                    loop {
+                        match &pause {
+                            DevicePause::Readback(texture) => {
+                                let (pixels, revision) = read_pixels(&inner, texture).await?;
+                                inner
+                                    .borrow_mut()
+                                    .graphics
+                                    .install_readback(texture, revision, pixels)
+                                    .map_err(|error| {
+                                        failure(GENERIC_FAILURE, &error.to_string())
+                                    })?;
+                            }
+                            DevicePause::Complete(sequence) => {
+                                wait_through(&inner, *sequence).await?
+                            }
+                            DevicePause::VBlank { .. } => {
+                                unreachable!("vblank completes without re-dispatch")
+                            }
+                        }
+                        match inner.borrow_mut().dispatch_device(request.clone())? {
+                            Ok(value) => return Ok(value),
+                            Err(next_pause) => pause = next_pause,
+                        }
+                    }
+                })
+                .into())
+            }
+        }
+    }
+
     /// Submit accumulated rendering work without waiting for the GPU.
     pub fn flush(&self) -> Result<(), JsValue> {
         self.inner.borrow_mut().flush()
@@ -181,9 +253,78 @@ impl BrowserSession {
         let (pixels, _) = read_pixels(&self.inner, &texture).await?;
         serialize(&pixels)
     }
+
+    /// Explicit readback from a Direct3D 8/9 surface or texture level.
+    #[wasm_bindgen(js_name = readbackDeviceSurface)]
+    pub async fn readback_device_surface(
+        &self,
+        device: u64,
+        surface: u64,
+        level: u32,
+    ) -> Result<JsValue, JsValue> {
+        let texture = self
+            .inner
+            .borrow()
+            .programmed
+            .surface_texture(DeviceHandle(device), DeviceHandle(surface), level)
+            .map_err(|error| failure(error.hresult(), &error.to_string()))?;
+        let (pixels, _) = read_pixels(&self.inner, &texture).await?;
+        serialize(&pixels)
+    }
 }
 
 impl BrowserState {
+    fn dispatch_device(
+        &mut self,
+        request: DeviceRequest,
+    ) -> Result<Result<JsValue, DevicePause>, JsValue> {
+        if self.ready().is_err() {
+            let output = self
+                .programmed
+                .call_after_backend_loss(&mut self.graphics, request)
+                .map_err(|error| failure(error.hresult(), &error.to_string()))?;
+            return Ok(Ok(serialize(&output)?));
+        }
+        if request.is_present() && !self.backend.can_present() {
+            return Err(failure(
+                DeviceError::INVALID_CALL.hresult(),
+                "canvas exceeds graphics device limits",
+            ));
+        }
+        let vblank_start = match &request {
+            DeviceRequest::D3d9Ex {
+                request: D3d9ExRequest::WaitForVBlank { now_ns, .. },
+            } => Some(*now_ns),
+            _ => None,
+        };
+        let response = self.programmed.call(&mut self.graphics, request);
+        let flush_requested = self.graphics.take_flush_requested();
+        if self.graphics.pending_present()
+            || flush_requested
+            || matches!(&response, Err(error) if *error == DeviceError::WAS_STILL_DRAWING)
+        {
+            self.flush()?;
+        }
+        match response {
+            Ok(output) => {
+                let result = serialize(&output)?;
+                if let Some(start) = vblank_start
+                    && let DeviceResponse::D3d9Ex(D3d9ExResponse::WaitDeadlineNs(deadline)) = output
+                {
+                    let milliseconds = deadline.saturating_sub(start).div_ceil(1_000_000) as u32;
+                    return Ok(Err(DevicePause::VBlank {
+                        milliseconds,
+                        result,
+                    }));
+                }
+                Ok(Ok(result))
+            }
+            Err(DeviceError::Readback { texture }) => Ok(Err(DevicePause::Readback(texture))),
+            Err(DeviceError::WaitForGpu { through }) => Ok(Err(DevicePause::Complete(through))),
+            Err(error) => Err(failure(error.hresult(), &error.to_string())),
+        }
+    }
+
     fn ready(&mut self) -> Result<(), JsValue> {
         self.graphics
             .complete_through(self.completed.load(Ordering::Acquire));
@@ -265,6 +406,58 @@ impl BrowserState {
         });
         Ok(())
     }
+}
+
+fn timer(milliseconds: u32) -> Result<Promise, JsValue> {
+    let global = js_sys::global();
+    let schedule =
+        Reflect::get(&global, &JsValue::from_str("setTimeout"))?.dyn_into::<Function>()?;
+    let interval = JsValue::from(milliseconds);
+    Ok(Promise::new(&mut |resolve, reject| {
+        if let Err(error) = schedule.call2(&global, &resolve, &interval) {
+            let _ = reject.call1(&JsValue::UNDEFINED, &error);
+        }
+    }))
+}
+
+async fn wait_through(inner: &Rc<RefCell<BrowserState>>, sequence: u64) -> Result<(), JsValue> {
+    let completion = Arc::new(Mutex::new(Completion::default()));
+    {
+        let mut state = inner.borrow_mut();
+        state.flush()?;
+        if state.graphics.completed_sequence() >= sequence {
+            return Ok(());
+        }
+        if sequence > state.graphics.sequence() {
+            return Err(failure(GENERIC_FAILURE, "unrecorded graphics completion"));
+        }
+        let completion = Arc::clone(&completion);
+        state.backend.on_completed(move || {
+            let waker = {
+                let mut state = completion.lock().unwrap_or_else(|error| error.into_inner());
+                state.ready = true;
+                state.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+    std::future::poll_fn(|ctx| {
+        let mut state = completion.lock().unwrap_or_else(|error| error.into_inner());
+        if state.ready {
+            Poll::Ready(())
+        } else {
+            state.waker = Some(ctx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await;
+    let mut state = inner.borrow_mut();
+    if state.ready().is_ok() {
+        state.graphics.complete_through(sequence);
+    }
+    Ok(())
 }
 
 fn schedule_presentation(inner: &Rc<RefCell<BrowserState>>) {

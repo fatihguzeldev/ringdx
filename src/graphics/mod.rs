@@ -27,6 +27,7 @@ const DEFAULT_MAX_EXTENT: u32 = 8192;
 const DEFAULT_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BUFFER_SIZE: u32 = 256 * 1024 * 1024;
 static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(1);
+static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 struct TextureIdentity {
@@ -115,6 +116,7 @@ struct BufferState {
 
 /// Owns the shared backing identities and ordered operations for one graphics session.
 pub struct Graphics {
+    domain: u64,
     max_extent: u32,
     budget_bytes: u64,
     reserved_bytes: u64,
@@ -140,6 +142,7 @@ impl Graphics {
 
     pub fn with_limits(max_extent: u32, budget_bytes: u64) -> Self {
         Self {
+            domain: NEXT_DOMAIN.fetch_add(1, Ordering::Relaxed),
             max_extent: max_extent.min(i32::MAX as u32),
             budget_bytes,
             reserved_bytes: 0,
@@ -155,6 +158,10 @@ impl Graphics {
 
     pub fn max_extent(&self) -> u32 {
         self.max_extent
+    }
+
+    pub(crate) fn domain(&self) -> u64 {
+        self.domain
     }
 
     pub fn budget_bytes(&self) -> u64 {

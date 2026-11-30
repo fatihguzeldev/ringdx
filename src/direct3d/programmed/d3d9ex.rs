@@ -1,0 +1,821 @@
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::graphics::{Arena, GammaRamp, Graphics, PixelData, PixelFormat, Rect, TextureDesc};
+
+use super::device::PresentOptions;
+use super::resources::{ImageResource, ResourceKind};
+use super::{
+    Error, Handle, ImageSpec, Pool, Presentation, Response, Result, Session, SwapEffect, Usage,
+    Version,
+};
+
+pub const PRESENT_DO_NOT_WAIT: u32 = 0x01;
+const PRESENT_LINEAR_CONTENT: u32 = 0x02;
+const PRESENT_DO_NOT_FLIP: u32 = 0x04;
+const PRESENT_FLIP_RESTART: u32 = 0x08;
+const PRESENT_FORCE_IMMEDIATE: u32 = 0x100;
+const PRESENT_FLAGS: u32 = 0x1ff;
+
+pub const S_RESIDENT_IN_SHARED_MEMORY: u32 = 0x0876_0876;
+pub const S_PRESENT_MODE_CHANGED: u32 = 0x0876_0877;
+pub const S_PRESENT_OCCLUDED: u32 = 0x0876_0878;
+
+const PRESENT_STATISTICS_DISJOINT: Error = Error::Hresult(0x8876_0884);
+const REFRESH_HZ: u32 = 60;
+const MODE_SIZE: u32 = 24;
+const FILTER_SIZE: u32 = 12;
+const DEFAULT_FRAME_LATENCY: usize = 3;
+const ADAPTER_LUID: u64 = 1;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanlineOrdering {
+    #[default]
+    Unknown,
+    Progressive,
+    Interlaced,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct DisplayModeEx {
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub format: PixelFormat,
+    pub scanline_ordering: ScanlineOrdering,
+}
+
+impl DisplayModeEx {
+    fn new(width: u32, height: u32, format: PixelFormat) -> Self {
+        Self {
+            size: MODE_SIZE,
+            width,
+            height,
+            refresh_hz: REFRESH_HZ,
+            format,
+            scanline_ordering: ScanlineOrdering::Progressive,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct DisplayModeFilter {
+    pub size: u32,
+    pub format: PixelFormat,
+    pub scanline_ordering: ScanlineOrdering,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExImageFamily {
+    Texture,
+    RenderTarget,
+    RenderTargetEx,
+    DepthStencil,
+    DepthStencilEx,
+    OffscreenPlain,
+    OffscreenPlainEx,
+}
+
+impl ExImageFamily {
+    fn normalize(self, mut spec: ImageSpec) -> Result<ImageSpec> {
+        match self {
+            Self::Texture => spec.surface = false,
+            Self::RenderTarget | Self::RenderTargetEx => {
+                spec.surface = true;
+                spec.usage.0 |= Usage::RENDER_TARGET;
+                if spec.pool != Pool::Default {
+                    return Err(Error::INVALID_CALL);
+                }
+            }
+            Self::DepthStencil | Self::DepthStencilEx => {
+                spec.surface = true;
+                spec.usage.0 |= Usage::DEPTH_STENCIL;
+                if spec.pool != Pool::Default {
+                    return Err(Error::INVALID_CALL);
+                }
+            }
+            Self::OffscreenPlain | Self::OffscreenPlainEx => {
+                spec.surface = true;
+                spec.lockable = true;
+                if spec
+                    .usage
+                    .has(Usage::RENDER_TARGET | Usage::DEPTH_STENCIL | Usage::DYNAMIC)
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+            }
+        }
+        if spec.pool == Pool::Managed || spec.surface && spec.levels != 1 {
+            return Err(Error::INVALID_CALL);
+        }
+        spec.usage.validate_image(spec.pool, spec.desc.format)?;
+        Ok(spec)
+    }
+}
+
+struct SharedImage {
+    family: ExImageFamily,
+    spec: ImageSpec,
+    image: ImageResource,
+}
+
+#[derive(Default)]
+struct DeviceExtension {
+    priority: i32,
+    occluded: bool,
+    mode_changed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ExtensionState {
+    devices: HashMap<Handle, DeviceExtension>,
+    shares: Arena<SharedImage>,
+    system_memory: Arena<ImageResource>,
+}
+
+impl ExtensionState {
+    pub(super) fn remove_device(&mut self, owner: Handle) {
+        self.devices.remove(&owner);
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum D3d9ExRequest {
+    CreateDeviceEx {
+        factory: Handle,
+        presentation: Presentation,
+        #[serde(default)]
+        fullscreen_mode: Option<DisplayModeEx>,
+    },
+    ResetEx {
+        device: Handle,
+        presentation: Presentation,
+        #[serde(default)]
+        fullscreen_mode: Option<DisplayModeEx>,
+    },
+    GetAdapterModeCountEx {
+        factory: Handle,
+        adapter: u32,
+        filter: DisplayModeFilter,
+    },
+    EnumAdapterModesEx {
+        factory: Handle,
+        adapter: u32,
+        filter: DisplayModeFilter,
+        index: u32,
+        size: u32,
+    },
+    GetAdapterDisplayModeEx {
+        factory: Handle,
+        adapter: u32,
+        size: u32,
+    },
+    GetAdapterLuid {
+        factory: Handle,
+        adapter: u32,
+    },
+    GetDisplayModeEx {
+        device: Handle,
+        #[serde(default)]
+        swap_chain: Option<Handle>,
+        size: u32,
+    },
+    PresentEx {
+        device: Handle,
+        #[serde(default)]
+        source: Option<Rect>,
+        #[serde(default)]
+        destination: Option<Rect>,
+        #[serde(default)]
+        dirty_rects: Option<Vec<Rect>>,
+        #[serde(default)]
+        window_override: Option<Handle>,
+        #[serde(default)]
+        flags: u32,
+    },
+    GetLastPresentCount {
+        device: Handle,
+        #[serde(default)]
+        swap_chain: Option<Handle>,
+    },
+    GetPresentStats {
+        device: Handle,
+        #[serde(default)]
+        swap_chain: Option<Handle>,
+    },
+    CheckDeviceState {
+        device: Handle,
+    },
+    SetWindowState {
+        device: Handle,
+        occluded: bool,
+        mode_changed: bool,
+    },
+    SetMaximumFrameLatency {
+        device: Handle,
+        frames: u32,
+    },
+    GetMaximumFrameLatency {
+        device: Handle,
+    },
+    WaitForVBlank {
+        device: Handle,
+        #[serde(default)]
+        swap_chain: Option<Handle>,
+        now_ns: u64,
+    },
+    SetGpuThreadPriority {
+        device: Handle,
+        priority: i32,
+    },
+    GetGpuThreadPriority {
+        device: Handle,
+    },
+    CreateImageEx {
+        device: Handle,
+        family: ExImageFamily,
+        image: ImageSpec,
+        #[serde(default)]
+        shared: Option<Handle>,
+    },
+    CloseSharedHandle {
+        shared: Handle,
+    },
+    CreateSystemMemoryLease {
+        device: Handle,
+        desc: TextureDesc,
+        pixels: PixelData,
+    },
+    ReadSystemMemoryLease {
+        lease: Handle,
+    },
+    WriteSystemMemoryLease {
+        lease: Handle,
+        pixels: PixelData,
+    },
+    CloseSystemMemoryLease {
+        lease: Handle,
+    },
+    CheckResourceResidency {
+        device: Handle,
+        resources: Vec<Handle>,
+    },
+    SetConvolutionMonoKernel {
+        device: Handle,
+        width: u32,
+        height: u32,
+        rows: Vec<f32>,
+        columns: Vec<f32>,
+    },
+    ComposeRects {
+        device: Handle,
+        source: Handle,
+        target: Handle,
+        source_rects: Handle,
+        destination_rects: Handle,
+        count: u32,
+        operation: u32,
+        x_offset: i32,
+        y_offset: i32,
+    },
+}
+
+impl D3d9ExRequest {
+    pub(super) fn is_present(&self) -> bool {
+        matches!(self, Self::PresentEx { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum D3d9ExResponse {
+    Hresult(u32),
+    Count(u64),
+    Priority(i32),
+    Luid(u64),
+    MemoryLease(Handle),
+    Pixels(PixelData),
+    Mode {
+        mode: DisplayModeEx,
+        rotation: u32,
+    },
+    Present {
+        hresult: u32,
+        count: u64,
+    },
+    Image {
+        resource: Handle,
+        shared: Option<Handle>,
+    },
+    WaitDeadlineNs(u64),
+}
+
+impl Session {
+    pub(super) fn call_d3d9ex(
+        &mut self,
+        graphics: &mut Graphics,
+        request: D3d9ExRequest,
+    ) -> Result<Response> {
+        use D3d9ExRequest::*;
+        let result = match request {
+            CreateDeviceEx {
+                factory,
+                presentation,
+                fullscreen_mode,
+            } => {
+                self.ex_factory(factory, 0)?;
+                validate_fullscreen(presentation, fullscreen_mode)?;
+                return self
+                    .create_device(graphics, factory, presentation)
+                    .map(Response::Handle);
+            }
+            ResetEx {
+                device,
+                presentation,
+                fullscreen_mode,
+            } => {
+                self.require_ex(device)?;
+                validate_fullscreen(presentation, fullscreen_mode)?;
+                self.reset(graphics, device, presentation, true)?;
+                if let Some(state) = self.ex.devices.get_mut(&device) {
+                    state.mode_changed = false;
+                }
+                D3d9ExResponse::Hresult(0)
+            }
+            GetAdapterModeCountEx {
+                factory,
+                adapter,
+                filter,
+            } => {
+                self.ex_factory(factory, adapter)?;
+                D3d9ExResponse::Count(u64::from(adapter_filter(filter)?))
+            }
+            EnumAdapterModesEx {
+                factory,
+                adapter,
+                filter,
+                index,
+                size,
+            } => {
+                self.ex_factory(factory, adapter)?;
+                if size != MODE_SIZE || index != 0 || !adapter_filter(filter)? {
+                    return Err(Error::INVALID_CALL);
+                }
+                adapter_mode(graphics)
+            }
+            GetAdapterDisplayModeEx {
+                factory,
+                adapter,
+                size,
+            } => {
+                self.ex_factory(factory, adapter)?;
+                if size != MODE_SIZE {
+                    return Err(Error::INVALID_CALL);
+                }
+                adapter_mode(graphics)
+            }
+            GetAdapterLuid { factory, adapter } => {
+                self.ex_factory(factory, adapter)?;
+                D3d9ExResponse::Luid(ADAPTER_LUID)
+            }
+            GetDisplayModeEx {
+                device,
+                swap_chain,
+                size,
+            } => {
+                if size != MODE_SIZE {
+                    return Err(Error::INVALID_CALL);
+                }
+                let presentation = self.ex_chain(device, swap_chain)?.presentation;
+                D3d9ExResponse::Mode {
+                    mode: DisplayModeEx::new(
+                        presentation.width,
+                        presentation.height,
+                        presentation.format,
+                    ),
+                    rotation: 1,
+                }
+            }
+            PresentEx {
+                device,
+                source,
+                destination,
+                dirty_rects,
+                window_override,
+                flags,
+            } => {
+                let current = self.require_ex(device)?;
+                current.state.check()?;
+                if current.scene {
+                    return Err(Error::INVALID_CALL);
+                }
+                let presentation = current.presentation;
+                let rotate = validate_present(
+                    presentation,
+                    source,
+                    destination,
+                    dirty_rects.as_deref(),
+                    window_override,
+                    flags,
+                )?;
+                let hresult = self.ex_status(device);
+                let count = if hresult == 0 {
+                    let gamma = (presentation.windowed
+                        && presentation.format == PixelFormat::Xrgb8888
+                        && flags & PRESENT_LINEAR_CONTENT != 0)
+                        .then(linear_content_ramp);
+                    self.present_chain(
+                        graphics,
+                        device,
+                        None,
+                        PresentOptions {
+                            source,
+                            destination,
+                            nonblocking: flags & PRESENT_DO_NOT_WAIT != 0,
+                            rotate,
+                            gamma,
+                        },
+                    )?
+                } else {
+                    current.chain.present_count
+                };
+                D3d9ExResponse::Present { hresult, count }
+            }
+            GetLastPresentCount { device, swap_chain } => {
+                let chain = self.ex_chain(device, swap_chain)?;
+                D3d9ExResponse::Count(chain.present_count)
+            }
+            GetPresentStats { device, swap_chain } => {
+                self.ex_chain(device, swap_chain)?;
+                return Err(PRESENT_STATISTICS_DISJOINT);
+            }
+            CheckDeviceState { device } => {
+                self.require_ex(device)?.state.check()?;
+                D3d9ExResponse::Hresult(self.ex_status(device))
+            }
+            SetWindowState {
+                device,
+                occluded,
+                mode_changed,
+            } => {
+                self.require_ex(device)?;
+                let state = self.ex.devices.entry(device).or_default();
+                state.occluded = occluded;
+                state.mode_changed = mode_changed;
+                D3d9ExResponse::Hresult(0)
+            }
+            SetMaximumFrameLatency { device, frames } => {
+                self.require_ex(device)?.state.check()?;
+                let latency = match frames {
+                    0 => DEFAULT_FRAME_LATENCY,
+                    1..=20 => frames as usize,
+                    _ => return Err(Error::INVALID_CALL),
+                };
+                self.device_mut(device)?.maximum_frame_latency = latency;
+                D3d9ExResponse::Hresult(0)
+            }
+            GetMaximumFrameLatency { device } => {
+                let current = self.require_ex(device)?;
+                current.state.check()?;
+                D3d9ExResponse::Count(current.maximum_frame_latency as u64)
+            }
+            WaitForVBlank {
+                device,
+                swap_chain,
+                now_ns,
+            } => {
+                self.ex_chain(device, swap_chain)?;
+                self.require_ex(device)?.state.check()?;
+                D3d9ExResponse::WaitDeadlineNs(super::vblank_deadline(now_ns))
+            }
+            SetGpuThreadPriority { device, priority } => {
+                self.require_ex(device)?.state.check()?;
+                if !(-7..=7).contains(&priority) {
+                    return Err(Error::INVALID_CALL);
+                }
+                self.ex.devices.entry(device).or_default().priority = priority;
+                D3d9ExResponse::Hresult(0)
+            }
+            GetGpuThreadPriority { device } => {
+                self.require_ex(device)?.state.check()?;
+                D3d9ExResponse::Priority(
+                    self.ex
+                        .devices
+                        .get(&device)
+                        .map_or(0, |state| state.priority),
+                )
+            }
+            CreateImageEx {
+                device,
+                family,
+                image,
+                shared,
+            } => {
+                self.require_ex(device)?.state.check()?;
+                self.create_image_ex(graphics, device, family, image, shared)?
+            }
+            CloseSharedHandle { shared } => {
+                self.ex.shares.remove(shared.0).ok_or(Error::INVALID_CALL)?;
+                D3d9ExResponse::Hresult(0)
+            }
+            CreateSystemMemoryLease {
+                device,
+                desc,
+                pixels,
+            } => {
+                self.require_ex(device)?.state.check()?;
+                if desc.width == 0
+                    || desc.height == 0
+                    || desc.width > graphics.max_extent()
+                    || desc.height > graphics.max_extent()
+                    || desc.format.is_depth()
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                let memory = ImageResource::caller_memory(desc, pixels)?;
+                D3d9ExResponse::MemoryLease(Handle(self.ex.system_memory.insert(memory)))
+            }
+            ReadSystemMemoryLease { lease } => {
+                let span = self
+                    .ex
+                    .system_memory
+                    .get(lease.0)
+                    .ok_or(Error::INVALID_CALL)?;
+                D3d9ExResponse::Pixels(span.level(0)?.borrow().read_caller_pixels()?)
+            }
+            WriteSystemMemoryLease { lease, pixels } => {
+                let span = self
+                    .ex
+                    .system_memory
+                    .get(lease.0)
+                    .ok_or(Error::INVALID_CALL)?;
+                span.level(0)?.borrow_mut().write_caller_pixels(pixels)?;
+                D3d9ExResponse::Hresult(0)
+            }
+            CloseSystemMemoryLease { lease } => {
+                self.ex
+                    .system_memory
+                    .remove(lease.0)
+                    .ok_or(Error::INVALID_CALL)?;
+                D3d9ExResponse::Hresult(0)
+            }
+            CheckResourceResidency { device, resources } => {
+                self.require_ex(device)?.state.check()?;
+                if resources.len() > u16::MAX as usize {
+                    return Err(Error::INVALID_CALL);
+                }
+                let mut status = 0;
+                for handle in resources {
+                    let resource = self.resource(handle, device)?;
+                    if !matches!(
+                        resource.kind,
+                        ResourceKind::Image(_) | ResourceKind::Buffer(_)
+                    ) {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    if !resource.pool.gpu_visible() {
+                        status = S_RESIDENT_IN_SHARED_MEMORY;
+                    }
+                }
+                D3d9ExResponse::Hresult(status)
+            }
+            SetConvolutionMonoKernel {
+                device,
+                width,
+                height,
+                rows,
+                columns,
+            } => {
+                self.require_ex(device)?.state.check()?;
+                if width == 0
+                    || height == 0
+                    || rows.len() != width as usize
+                    || columns.len() != height as usize
+                    || rows
+                        .iter()
+                        .chain(&columns)
+                        .any(|coefficient| !coefficient.is_finite())
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                return Err(Error::NOT_AVAILABLE);
+            }
+            ComposeRects {
+                device,
+                source,
+                target,
+                source_rects,
+                destination_rects,
+                count,
+                operation,
+                ..
+            } => {
+                self.require_ex(device)?.state.check()?;
+                self.image(source, device)?;
+                self.image(target, device)?;
+                for handle in [source_rects, destination_rects] {
+                    if !matches!(
+                        &self.resource(handle, device)?.kind,
+                        ResourceKind::Buffer(_)
+                    ) {
+                        return Err(Error::INVALID_CALL);
+                    }
+                }
+                if !(1..=4).contains(&operation) || count > u16::MAX as u32 {
+                    return Err(Error::INVALID_CALL);
+                }
+                return Err(Error::NOT_AVAILABLE);
+            }
+        };
+        Ok(Response::D3d9Ex(result))
+    }
+
+    fn require_ex(&self, owner: Handle) -> Result<&super::device::Device> {
+        let device = self.device(owner)?;
+        if device.version != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(device)
+    }
+
+    fn ex_factory(&self, factory: Handle, adapter: u32) -> Result<()> {
+        if adapter != 0 || self.factory_version(factory)? != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    fn ex_chain(&self, owner: Handle, chain: Option<Handle>) -> Result<&super::device::SwapChain> {
+        let device = self.require_ex(owner)?;
+        match chain {
+            None => Ok(&device.chain),
+            Some(handle) => match &self.resource(handle, owner)?.kind {
+                ResourceKind::SwapChain(chain) => Ok(chain),
+                _ => Err(Error::INVALID_CALL),
+            },
+        }
+    }
+
+    fn ex_status(&self, device: Handle) -> u32 {
+        match self.ex.devices.get(&device) {
+            Some(state) if state.mode_changed => S_PRESENT_MODE_CHANGED,
+            Some(state) if state.occluded => S_PRESENT_OCCLUDED,
+            _ => 0,
+        }
+    }
+
+    fn create_image_ex(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        family: ExImageFamily,
+        image: ImageSpec,
+        shared: Option<Handle>,
+    ) -> Result<D3d9ExResponse> {
+        let mut spec = family.normalize(image)?;
+        if let Some(lease) = shared.filter(|_| spec.pool == Pool::SystemMem) {
+            if family != ExImageFamily::Texture
+                || spec.levels != 1
+                || spec.usage != Usage::default()
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            let stored = self
+                .ex
+                .system_memory
+                .get(lease.0)
+                .ok_or(Error::INVALID_CALL)?;
+            if stored.level(0)?.borrow().desc != spec.desc {
+                return Err(Error::INVALID_CALL);
+            }
+            let resource = self.share_image(owner, stored.clone(), spec.pool, spec.usage)?;
+            return Ok(D3d9ExResponse::Image { resource, shared });
+        }
+        if shared.is_some() && spec.pool != Pool::Default {
+            return Err(Error::INVALID_CALL);
+        }
+        if spec.levels == 0 {
+            spec.levels = u32::BITS - spec.desc.width.max(spec.desc.height).leading_zeros();
+        }
+        let resource = match shared {
+            None | Some(Handle(0)) => self.create_image(graphics, owner, spec)?,
+            Some(token) => {
+                let stored = self.ex.shares.get(token.0).ok_or(Error::INVALID_CALL)?;
+                if stored.family != family
+                    || stored.spec.desc != spec.desc
+                    || stored.spec.levels != spec.levels
+                    || stored.spec.usage != spec.usage
+                    || stored.spec.lockable != spec.lockable
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                let mut view = stored.image.clone();
+                view.lockable = false;
+                self.share_image(owner, view, spec.pool, spec.usage)?
+            }
+        };
+        let shared = if shared == Some(Handle(0)) {
+            let image = self.image(resource, owner)?.clone();
+            Some(Handle(self.ex.shares.insert(SharedImage {
+                family,
+                spec,
+                image,
+            })))
+        } else {
+            shared
+        };
+        Ok(D3d9ExResponse::Image { resource, shared })
+    }
+}
+
+fn validate_fullscreen(presentation: Presentation, mode: Option<DisplayModeEx>) -> Result<()> {
+    match (presentation.windowed, mode) {
+        (true, None) => Ok(()),
+        (false, Some(mode)) => {
+            if mode.size != MODE_SIZE
+                || (mode.width, mode.height, mode.format)
+                    != (presentation.width, presentation.height, presentation.format)
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            if !matches!(mode.refresh_hz, 0 | REFRESH_HZ)
+                || mode.scanline_ordering == ScanlineOrdering::Interlaced
+            {
+                return Err(Error::NOT_AVAILABLE);
+            }
+            Ok(())
+        }
+        _ => Err(Error::INVALID_CALL),
+    }
+}
+
+fn adapter_filter(filter: DisplayModeFilter) -> Result<bool> {
+    if filter.size != FILTER_SIZE {
+        return Err(Error::INVALID_CALL);
+    }
+    Ok(filter.format == PixelFormat::Xrgb8888
+        && filter.scanline_ordering != ScanlineOrdering::Interlaced)
+}
+
+fn adapter_mode(graphics: &Graphics) -> D3d9ExResponse {
+    let mode = super::adapter_mode(graphics);
+    D3d9ExResponse::Mode {
+        mode: DisplayModeEx::new(mode.width, mode.height, mode.format),
+        rotation: 1,
+    }
+}
+
+fn validate_present(
+    presentation: Presentation,
+    source: Option<Rect>,
+    destination: Option<Rect>,
+    dirty_rects: Option<&[Rect]>,
+    window_override: Option<Handle>,
+    flags: u32,
+) -> Result<bool> {
+    let flip = presentation.swap_effect == SwapEffect::FlipEx;
+    if flags & !PRESENT_FLAGS != 0
+        || presentation.swap_effect != SwapEffect::Copy
+            && (source.is_some() || destination.is_some() || dirty_rects.is_some())
+        || flip && window_override.is_some()
+        || !flip && flags & PRESENT_FORCE_IMMEDIATE != 0
+        || flags & PRESENT_FLIP_RESTART != 0
+        || presentation.windowed && !flip && flags & PRESENT_DO_NOT_FLIP != 0
+    {
+        return Err(Error::INVALID_CALL);
+    }
+    let viewport = Rect::new(0, 0, presentation.width as i32, presentation.height as i32);
+    if source.is_some_and(|rect| !viewport.contains(rect))
+        || destination.is_some_and(|rect| !viewport.contains(rect))
+        || dirty_rects.is_some_and(|rects| rects.iter().any(|&rect| !viewport.contains(rect)))
+    {
+        return Err(Error::INVALID_CALL);
+    }
+    if window_override.is_some()
+        || flags & !(PRESENT_DO_NOT_FLIP | PRESENT_DO_NOT_WAIT | PRESENT_LINEAR_CONTENT) != 0
+    {
+        return Err(Error::NOT_AVAILABLE);
+    }
+    Ok(flags & PRESENT_DO_NOT_FLIP == 0)
+}
+
+fn linear_content_ramp() -> GammaRamp {
+    static RAMP: OnceLock<GammaRamp> = OnceLock::new();
+    Arc::clone(RAMP.get_or_init(|| {
+        Arc::new(std::array::from_fn(|index| {
+            let linear = index as f64 / 255.0;
+            let value = if linear <= 0.0031308 {
+                12.92 * linear
+            } else {
+                1.055 * linear.powf(1.0 / 2.4) - 0.055
+            };
+            [(value * f64::from(u16::MAX)).round() as u16; 3]
+        }))
+    }))
+}

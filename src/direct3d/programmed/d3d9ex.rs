@@ -392,6 +392,7 @@ impl Session {
         &mut self,
         graphics: &mut Graphics,
         request: D3d9ExRequest,
+        caller_thread: u32,
     ) -> Result<Response> {
         use D3d9ExRequest::*;
         let result = match request {
@@ -445,7 +446,7 @@ impl Session {
                 self.ex_factory(factory, 0)?;
                 validate_fullscreen(presentation, fullscreen_mode)?;
                 return self
-                    .create_device(graphics, factory, presentation)
+                    .create_device(graphics, factory, presentation, caller_thread)
                     .map(Response::Handle);
             }
             ResetEx {

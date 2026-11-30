@@ -292,6 +292,7 @@ impl SwapChain {
 }
 
 pub(super) struct Device {
+    pub(super) creation_thread: u32,
     pub(super) version: Version,
     pub(super) generation: u64,
     pub(super) state: DeviceStatus,
@@ -356,6 +357,7 @@ impl Session {
         graphics: &mut Graphics,
         factory: Handle,
         presentation: Presentation,
+        creation_thread: u32,
     ) -> Result<Handle> {
         let version = self.factory_version(factory)?;
         let presentation = presentation.validate(version, graphics.max_extent())?;
@@ -364,6 +366,7 @@ impl Session {
         // Backings are prepared above. Publishing handles below does not submit graphics work.
         let placeholder = Handle(0);
         let owner = Handle(self.devices.insert(Device {
+            creation_thread,
             version,
             generation: 1,
             state: DeviceStatus::Operational,

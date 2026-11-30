@@ -21,6 +21,15 @@ impl Session {
         graphics: &mut Graphics,
         request: Request,
     ) -> Result<Response> {
+        self.call_after_backend_loss_on_thread(graphics, 0, request)
+    }
+
+    pub fn call_after_backend_loss_on_thread(
+        &mut self,
+        graphics: &mut Graphics,
+        caller_thread: u32,
+        request: Request,
+    ) -> Result<Response> {
         if self.domain.is_some_and(|owner| owner != graphics.domain()) {
             return Err(Error::INVALID_CALL);
         }
@@ -38,7 +47,7 @@ impl Session {
             | Request::UnlockImage { device, .. }
                 if self.device(*device)?.version == super::Version::D3d9 =>
             {
-                self.call(graphics, request)
+                self.call_on_thread(graphics, caller_thread, request)
             }
             Request::AddRef { .. }
             | Request::Release { .. }
@@ -68,11 +77,11 @@ impl Session {
                     | D3d9ExRequest::ReadSystemMemoryLease { .. }
                     | D3d9ExRequest::WriteSystemMemoryLease { .. }
                     | D3d9ExRequest::CloseSystemMemoryLease { .. },
-            } => self.call(graphics, request),
+            } => self.call_on_thread(graphics, caller_thread, request),
             Request::UnlockImage { device, image, .. }
                 if self.resource(*image, *device)?.pool == Pool::SystemMem =>
             {
-                self.call(graphics, request)
+                self.call_on_thread(graphics, caller_thread, request)
             }
             _ => Err(if self.targets_extended_device(&request)? {
                 Error::DEVICE_REMOVED

@@ -612,12 +612,33 @@ impl Session {
     }
 
     pub fn call(&mut self, graphics: &mut Graphics, request: Request) -> Result<Response> {
+        self.call_on_thread(graphics, 0, request)
+    }
+
+    pub fn call_on_thread(
+        &mut self,
+        graphics: &mut Graphics,
+        caller_thread: u32,
+        request: Request,
+    ) -> Result<Response> {
         let domain = graphics.domain();
         if self.domain.is_some_and(|owner| owner != domain) {
             return Err(Error::INVALID_CALL);
         }
         use Request as Q;
         use Response as A;
+        match &request {
+            Q::Reset { device, .. }
+            | Q::D3d9 {
+                request: D3d9Request::TestCooperativeLevel { device },
+            }
+            | Q::D3d9Ex {
+                request: D3d9ExRequest::ResetEx { device, .. },
+            } if self.device(*device)?.creation_thread != caller_thread => {
+                return Err(Error::INVALID_CALL);
+            }
+            _ => {}
+        }
         macro_rules! done {
             ($call:expr) => {{
                 $call?;
@@ -704,7 +725,7 @@ impl Session {
             Q::CreateDevice {
                 factory,
                 presentation,
-            } => A::Handle(self.create_device(graphics, factory, presentation)?),
+            } => A::Handle(self.create_device(graphics, factory, presentation, caller_thread)?),
             Q::DeviceStatus { device } => A::Status(self.device(device)?.state),
             Q::SetDeviceStatus { device, status } => {
                 let target = self.device_mut(device)?;
@@ -1166,7 +1187,7 @@ impl Session {
             )),
             Q::D3d8 { request } => self.call_d3d8(graphics, request)?,
             Q::D3d9 { request } => self.call_d3d9(graphics, request)?,
-            Q::D3d9Ex { request } => self.call_d3d9ex(graphics, request)?,
+            Q::D3d9Ex { request } => self.call_d3d9ex(graphics, request, caller_thread)?,
         };
         self.domain = Some(domain);
         Ok(response)

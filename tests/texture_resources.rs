@@ -649,3 +649,64 @@ fn lost_device_creates_lockable_dummy_backings_and_retains_managed_bytes_after_r
         .unwrap();
     assert_eq!(f.gpu.pixels(&storage).unwrap().bytes, [21; 64]);
 }
+
+#[test]
+fn creating_thread_owns_reset_and_cooperative_level() {
+    use ringdx::direct3d::programmed::D3d9Request;
+    let mut f = Fixture::new(Version::D3d9);
+    let factory = handle(
+        f.api
+            .call(
+                &mut f.gpu,
+                Request::CreateFactory {
+                    version: Version::D3d9,
+                },
+            )
+            .unwrap(),
+    );
+    let presentation = Presentation {
+        width: 4,
+        height: 4,
+        format: PixelFormat::Xrgb8888,
+        sample_count: 1,
+        sample_quality: 0,
+        back_buffer_count: 1,
+        windowed: true,
+        interval: 0,
+        swap_effect: SwapEffect::Discard,
+        depth: None,
+    };
+    let device = handle(
+        f.api
+            .call_on_thread(
+                &mut f.gpu,
+                42,
+                Request::CreateDevice {
+                    factory,
+                    presentation,
+                },
+            )
+            .unwrap(),
+    );
+    let status = Request::D3d9 {
+        request: D3d9Request::TestCooperativeLevel { device },
+    };
+    assert_eq!(
+        f.api
+            .call_on_thread(&mut f.gpu, 43, status.clone())
+            .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    f.api.call_on_thread(&mut f.gpu, 42, status).unwrap();
+    let reset = Request::Reset {
+        device,
+        presentation,
+    };
+    assert_eq!(
+        f.api
+            .call_on_thread(&mut f.gpu, 43, reset.clone())
+            .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    f.api.call_on_thread(&mut f.gpu, 42, reset).unwrap();
+}

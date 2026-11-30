@@ -178,11 +178,19 @@ impl BrowserSession {
 
     /// Dispatch the standalone Direct3D 8, 9 and 9Ex device protocol.
     #[wasm_bindgen(js_name = dispatchDirect3dDevice)]
-    pub fn dispatch_direct3d_device(&self, input: JsValue) -> Result<JsValue, JsValue> {
+    pub fn dispatch_direct3d_device(
+        &self,
+        input: JsValue,
+        caller_thread: Option<u32>,
+    ) -> Result<JsValue, JsValue> {
         let request = parse::<DeviceRequest>(input)?;
+        let caller_thread = caller_thread.unwrap_or_default();
         let immediate = request.forces_immediate_present();
         let retry = request.can_suspend().then(|| request.clone());
-        let result = self.inner.borrow_mut().dispatch_device(request)?;
+        let result = self
+            .inner
+            .borrow_mut()
+            .dispatch_device(request, caller_thread)?;
         if immediate {
             schedule_presentation(&self.inner);
         }
@@ -220,7 +228,9 @@ impl BrowserSession {
                                 unreachable!("vblank completes without re-dispatch")
                             }
                         }
-                        let result = inner.borrow_mut().dispatch_device(request.clone())?;
+                        let result = inner
+                            .borrow_mut()
+                            .dispatch_device(request.clone(), caller_thread)?;
                         match result {
                             Ok(value) => {
                                 if immediate {
@@ -298,11 +308,12 @@ impl BrowserState {
     fn dispatch_device(
         &mut self,
         request: DeviceRequest,
+        caller_thread: u32,
     ) -> Result<Result<JsValue, DevicePause>, JsValue> {
         if self.ready().is_err() {
             let output = self
                 .programmed
-                .call_after_backend_loss(&mut self.graphics, request)
+                .call_after_backend_loss_on_thread(&mut self.graphics, caller_thread, request)
                 .map_err(|error| failure(error.hresult(), &error.to_string()))?;
             return Ok(Ok(serialize(&output)?));
         }
@@ -320,7 +331,9 @@ impl BrowserState {
         };
         let is_present = request.is_present();
         let immediate = request.forces_immediate_present();
-        let response = self.programmed.call(&mut self.graphics, request);
+        let response = self
+            .programmed
+            .call_on_thread(&mut self.graphics, caller_thread, request);
         if is_present && response.is_ok() {
             self.defer_present = immediate && self.graphics.pending_present();
         }

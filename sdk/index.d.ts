@@ -50,8 +50,8 @@ export interface BrowserSession {
    */
   dispatchDirectDraw(request: DirectDrawRequest): GraphicsResponse | Promise<GraphicsResponse>;
   dispatchDirect3d(request: Direct3dRequest): GraphicsResponse;
-  /** Dispatches a Direct3D 8, 9 or 9Ex device operation. */
-  dispatchDirect3dDevice(request: Direct3dDeviceRequest): GraphicsResponse | Promise<GraphicsResponse>;
+  /** Dispatches a Direct3D 8, 9 or 9Ex operation from the specified caller thread (default 0). */
+  dispatchDirect3dDevice(request: Direct3dDeviceRequest, callerThread?: number): GraphicsResponse | Promise<GraphicsResponse>;
   flush(): void;
   stats(): SessionStatistics;
   readbackSurface(handle: Handle): Promise<PixelData>;

@@ -823,7 +823,7 @@ fn name(register: Register) -> String {
         File::HalfTemp => "half_r",
         File::Misc => "misc",
         File::Predicate => "p",
-        File::Float | File::Integer | File::Sampler | File::Bool => unreachable!(),
+        File::Float | File::Integer | File::Sampler | File::Bool | File::Label => unreachable!(),
     };
     format!("{prefix}{}", register.index)
 }

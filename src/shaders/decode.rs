@@ -36,6 +36,10 @@ pub(super) mod op {
     pub const M3X4: u16 = 22;
     pub const M3X3: u16 = 23;
     pub const M3X2: u16 = 24;
+    pub const CALL: u16 = 25;
+    pub const CALLNZ: u16 = 26;
+    pub const RET: u16 = 28;
+    pub const LABEL: u16 = 30;
     pub const LOOP: u16 = 27;
     pub const ENDLOOP: u16 = 29;
     pub const DCL: u16 = 31;
@@ -109,6 +113,7 @@ pub(super) enum File {
     HalfTemp,
     Misc,
     Predicate,
+    Label,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -229,6 +234,7 @@ impl Profile {
             15 if self.major >= 2 => File::Loop,
             16 if !vertex && self.major >= 2 => File::HalfTemp,
             17 if !vertex && self.major >= 3 => File::Misc,
+            18 if self.major >= 2 => File::Label,
             19 if self.major >= 3 || self.major == 2 && self.minor != 0 => File::Predicate,
             _ => return Err(ShaderError::unsupported(offset, "shader register file")),
         };
@@ -240,6 +246,8 @@ impl Profile {
                 _ => 32,
             },
             File::HalfTemp => 32,
+            File::Label if self.major == 2 => 16,
+            File::Label => 2048,
             File::Input if vertex => 16,
             File::Input if self.major < 3 => 2,
             File::Input => 10,
@@ -303,6 +311,7 @@ impl Shader {
             execution_cost: 0,
             matrix_row: None,
             depth_register: None,
+            in_subroutine: false,
             phase: false,
             output_writes: 0,
             color_writes: 0,
@@ -323,6 +332,11 @@ impl Shader {
                             offset,
                             "unterminated shader control flow",
                         ));
+                    }
+                    if decoder.program.instructions.iter().any(|ins| {
+                        matches!(ins.opcode, op::RET | op::LABEL | op::CALL | op::CALLNZ)
+                    }) {
+                        decoder.finish_subroutines(offset)?;
                     }
                     if decoder.output_writes == 0
                         || profile.stage == Stage::Vertex && decoder.output_writes != 15
@@ -463,6 +477,7 @@ struct Decoder {
     execution_cost: usize,
     matrix_row: Option<MatrixRow>,
     depth_register: Option<Register>,
+    in_subroutine: bool,
     phase: bool,
     output_writes: u8,
     color_writes: u8,
@@ -628,21 +643,7 @@ impl Decoder {
                 "shader exceeds the instruction budget",
             ));
         }
-        let nested_loops = self
-            .flow
-            .iter()
-            .filter(|block| matches!(block, Block::Loop | Block::Rep))
-            .count();
-        let multiplier = 256usize
-            .checked_pow(nested_loops as u32)
-            .unwrap_or(usize::MAX);
-        self.execution_cost = self.execution_cost.saturating_add(multiplier);
-        if self.execution_cost > MAX_EXECUTION_COST {
-            return Err(ShaderError::unsupported(
-                offset,
-                "shader exceeds the bounded loop budget",
-            ));
-        }
+        self.charge_execution(offset)?;
         if !match opcode {
             IFC | BREAKC | SETP => (1..=6).contains(&flags),
             TEX if profile.major >= 2 => flags <= 2,
@@ -690,6 +691,56 @@ impl Decoder {
         self.validate_instruction(&instruction)?;
         self.program.instructions.push(instruction);
         Ok(operands.cursor)
+    }
+
+    fn charge_execution(&mut self, offset: usize) -> Result<(), ShaderError> {
+        let nested_loops = self
+            .flow
+            .iter()
+            .filter(|block| matches!(block, Block::Loop | Block::Rep))
+            .count();
+        let multiplier = 256usize
+            .checked_pow(nested_loops as u32)
+            .unwrap_or(usize::MAX);
+        self.execution_cost = self.execution_cost.saturating_add(multiplier);
+        if self.execution_cost > MAX_EXECUTION_COST {
+            return Err(ShaderError::unsupported(
+                offset,
+                "shader exceeds the bounded loop budget",
+            ));
+        }
+        Ok(())
+    }
+
+    fn finish_subroutines(&mut self, offset: usize) -> Result<(), ShaderError> {
+        if self.in_subroutine
+            && self
+                .program
+                .instructions
+                .last()
+                .is_none_or(|ins| ins.opcode != op::RET)
+        {
+            return Err(ShaderError::invalid(
+                offset,
+                "shader subroutine requires a trailing return",
+            ));
+        }
+        let expanded = super::subroutines::expand(
+            &self.program.instructions,
+            self.program.profile,
+            MAX_INSTRUCTIONS,
+        )?;
+        self.program.instructions.clear();
+        self.output_writes = 0;
+        self.color_writes = 0;
+        self.execution_cost = 0;
+        self.in_subroutine = false;
+        for ins in expanded {
+            self.charge_execution(ins.offset)?;
+            self.validate_instruction(&ins)?;
+            self.program.instructions.push(ins);
+        }
+        Ok(())
     }
 
     fn definition(&mut self, opcode: u16, operands: &mut Operands<'_>) -> Result<(), ShaderError> {
@@ -888,6 +939,25 @@ impl Decoder {
         let opcode = ins.opcode;
         let offset = ins.offset;
         let reject = |reason| ShaderError::invalid(offset, reason);
+        let after_return = self
+            .program
+            .instructions
+            .last()
+            .is_some_and(|ins| ins.opcode == RET);
+        if after_return != (opcode == LABEL) {
+            return Err(reject("a shader label must immediately follow a return"));
+        }
+        if opcode == RET && !self.flow.is_empty() {
+            return Err(reject("return inside an open control-flow block"));
+        }
+        if opcode == LABEL {
+            self.in_subroutine = true;
+            self.color_writes = 0;
+        }
+        if opcode == CALLNZ && !matches!(ins.sources[1].register.file, File::Bool | File::Predicate)
+        {
+            return Err(reject("conditional call requires a boolean or predicate"));
+        }
         if profile.stage == Stage::Pixel && profile.major == 1 {
             self.validate_legacy_texture(ins)?;
         }
@@ -980,17 +1050,29 @@ impl Decoder {
         }
         for (index, source) in ins.sources.iter().enumerate() {
             let file = source.register.file;
+            let label = index == 0 && matches!(opcode, CALL | CALLNZ | LABEL);
+            if (file == File::Label) != label
+                || label
+                    && (source.modifier != 0
+                        || source.relative.is_some()
+                        || !matches!(source.swizzle, [0, 1, 2, 3] | [0, 0, 0, 0]))
+            {
+                return Err(reject("invalid shader label operand"));
+            }
             if file == File::Sampler && !(index == 1 && matches!(opcode, TEX | TEXLDD | TEXLDL)) {
                 return Err(reject("sampler register used as arithmetic input"));
             }
             if file == File::Loop
-                && !(opcode == LOOP && index == 0 || self.flow.contains(&Block::Loop))
+                && !(opcode == LOOP && index == 0
+                    || self.in_subroutine
+                    || self.flow.contains(&Block::Loop))
             {
                 return Err(reject("loop register used outside a loop"));
             }
             if source
                 .relative
                 .is_some_and(|address| address.register.file == File::Loop)
+                && !self.in_subroutine
                 && !self.flow.contains(&Block::Loop)
             {
                 return Err(reject("relative loop address used outside a loop"));
@@ -1346,6 +1428,9 @@ fn operand_shape(
         PHASE if pixel && major == 1 && minor == 4 => (false, 0),
         LOOP if major >= 2 && (!pixel || major >= 3) => (false, 2),
         ENDLOOP if major >= 2 && (!pixel || major >= 3) => (false, 0),
+        CALL | LABEL if major >= 2 && (!pixel || extended) => (false, 1),
+        CALLNZ if major >= 2 && (!pixel || extended) => (false, 2),
+        RET if major >= 2 && (!pixel || extended) => (false, 0),
         IF | REP if major >= 2 && (!pixel || extended) => (false, 1),
         ELSE | ENDIF | ENDREP if major >= 2 && (!pixel || extended) => (false, 0),
         IFC | BREAKC if extended => (false, 2),

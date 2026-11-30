@@ -413,3 +413,52 @@ fn legacy_dependent_matrix_texture_rows_and_depth() {
         assert!(Shader::decode(Api::D3d8, &bytes(&words)).is_err());
     }
 }
+
+#[test]
+fn shader_model_three_calls_expand_forward_with_a_bounded_call_stack() {
+    const L0: u32 = 0xa0e4_1000;
+    const L1: u32 = L0 + 1;
+    let main = [
+        0xffff_0300,
+        0x0200_001a,
+        L0,
+        0xe0e4_0800,
+        0x0200_0001,
+        0x800f_0800,
+        0x80e4_0000,
+        28,
+    ];
+    let subprogram = [
+        0x0100_001e,
+        L0,
+        0x0100_0019,
+        L1,
+        28,
+        0x0100_001e,
+        L1,
+        0x0200_0001,
+        0x800f_0000,
+        0xa0e4_0000,
+        28,
+        0xffff,
+    ];
+    let valid = [main.as_slice(), subprogram.as_slice()].concat();
+    let shader = Shader::decode(Api::D3d9, &bytes(&valid)).unwrap();
+    let decl = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    let program = LinkedProgram::link_optional(None, Some(&shader), &decl).unwrap();
+    let branch = program
+        .wgsl()
+        .find("if ((vec4f(select(0.0, 1.0, ps_const_b(0)")
+        .unwrap();
+    assert!(program.wgsl()[branch..].contains("ps_const_f(0)"));
+    assert_eq!(shader.bytes(), bytes(&valid));
+
+    for (index, replacement) in [(2, L1 + 1), (11, L0), (14, L0), (7, 0), (15, 0x0000_001c)] {
+        let mut invalid = valid.clone();
+        invalid[index] = replacement;
+        assert!(
+            Shader::decode(Api::D3d9, &bytes(&invalid)).is_err(),
+            "{index}"
+        );
+    }
+}

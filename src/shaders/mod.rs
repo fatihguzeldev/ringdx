@@ -3,6 +3,7 @@
 mod declaration;
 mod decode;
 mod lower;
+mod subroutines;
 
 use std::fmt;
 

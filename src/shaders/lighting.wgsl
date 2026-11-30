@@ -3,7 +3,7 @@ struct VertexLight {
     position_range: vec4f, direction_type: vec4f, attenuation: vec4f, cone: vec4f,
 }
 struct VertexLighting {
-    world: mat4x4f, normal_world: mat3x3f, eye: vec4f,
+    world: mat4x4f, view:mat4x4f,normal_view:mat3x3f, normal_world: mat3x3f, eye: vec4f,
     diffuse: vec4f, ambient: vec4f, specular: vec4f, emissive: vec4f, scene_ambient: vec4f,
     power: vec4f, sources: vec4u, flags: vec4u, lights: array<VertexLight, 8>,
 }

@@ -1,7 +1,7 @@
 import { verifyLegacyShaderPixels, verifyModernShaderPixels } from "./shader-fixture.mjs";
 import { verifyDepthPlanes, verifyMonochrome } from "./ex-fixture.mjs";
 import { createSession, Direct3DCreate8, Direct3DCreate9, Direct3DCreate9Ex } from "../index.js";
-import { verifyMultisampling, verifySampledTextures } from "./texture-fixture.mjs";
+import { verifyMultisampling, verifySampledTextures, verifyGeneratedCoordinates } from "./texture-fixture.mjs";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -205,6 +205,7 @@ async function verifyLights(version) {
       const image = await session.readbackDeviceSurface(device, surface, 0);
       check(pixel(image, 8, 8).join() === expected, version + ": directional light " + pixel(image, 8, 8));
     }
+    await verifyGeneratedCoordinates({session,device,dev,pixel,check,version,textureShader:sampleShader});
   } finally {
     session.free();
   }

@@ -2,12 +2,7 @@ use crate::shaders::VertexFormat::{self, *};
 use half::f16;
 
 pub(super) fn component_mask(format: VertexFormat) -> u8 {
-    match format {
-        Float1 => 1,
-        Float2 | Short2 | Short2N | UShort2N | Float16x2 => 3,
-        Float3 | UDec3 | Dec3N => 7,
-        _ => 15,
-    }
+    (1 << format.components()) - 1
 }
 
 pub(super) fn attribute(format: VertexFormat, bytes: &[u8]) -> [f32; 4] {

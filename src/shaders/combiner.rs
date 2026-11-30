@@ -10,6 +10,7 @@ pub(crate) struct CombinerStage {
     pub alpha_args: [u8; 3],
     pub temp: bool,
     pub coord: u8,
+    pub generation: u8,
     pub transform: u16,
     pub texture: Option<TextureDimension>,
 }
@@ -44,13 +45,9 @@ pub(super) fn emit(
         if let Some(dimension) = stage.texture {
             let uv = uvs[slot].expect("fixed sampler has a coordinate");
             writeln!(wgsl, "        var coords = input.varying{uv};").unwrap();
-            if stage.transform != 0 {
-                let start = 16 + 4 * slot;
-                writeln!(wgsl,"        coords = mat4x4f(pixel_constants.f[{start}],pixel_constants.f[{}],pixel_constants.f[{}],pixel_constants.f[{}]) * coords;",start+1,start+2,start+3).unwrap();
-                if stage.transform & 256 != 0 {
-                    let q = ["x", "y", "z", "w"][usize::from(stage.transform & 7) - 1];
-                    writeln!(wgsl, "        coords = coords / coords.{q};").unwrap();
-                }
+            if stage.transform & 256 != 0 && stage.transform & 7 > 1 {
+                let q = ["x", "y", "z", "w"][usize::from(stage.transform & 7) - 1];
+                writeln!(wgsl, "        coords = coords / coords.{q};").unwrap();
             }
             let sample = match dimension {
                 TextureDimension::D2 => format!(

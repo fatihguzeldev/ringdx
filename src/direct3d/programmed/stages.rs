@@ -62,7 +62,7 @@ impl Bindings {
             4 => u32::from(s.alpha_op),
             5 | 6 => u32::from(s.alpha_args[state as usize - 4]),
             7..=10 => self.pixel_constants.bump_stage[index][0][state as usize - 7].to_bits(),
-            11 => u32::from(s.coord),
+            11 => u32::from(s.coord) | (u32::from(s.generation) << 16),
             22 | 23 => self.pixel_constants.bump_stage[index][1][state as usize - 22].to_bits(),
             24 => u32::from(s.transform),
             26 => u32::from(s.color_args[0]),
@@ -128,7 +128,12 @@ impl Bindings {
                 Arc::make_mut(&mut self.pixel_constants).bump_stage[index][row][col] = float;
                 Arc::make_mut(&mut self.stages.constants).bump_stage[index][row][col] = float;
             }
-            11 if value < 8 => s.coord = value as u8,
+            11 if value & 0xffff < 8
+                && value >> 16 <= if version == Version::D3d8 { 3 } else { 4 } =>
+            {
+                s.coord = value as u8;
+                s.generation = (value >> 16) as u8;
+            }
             24 if value == 0 || value & !0x107 == 0 && (1..=4).contains(&(value & 7)) => {
                 s.transform = value as u16
             }

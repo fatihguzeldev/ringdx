@@ -27,6 +27,8 @@ impl Default for Lighting {
             ambient: 0,
             uniform: Arc::new(VertexLighting {
                 world: IDENTITY,
+                view: IDENTITY,
+                normal_view: [IDENTITY[0], IDENTITY[1], IDENTITY[2]],
                 normal_world: [IDENTITY[0], IDENTITY[1], IDENTITY[2]],
                 eye: [0.; 4],
                 diffuse: material.diffuse,
@@ -56,7 +58,12 @@ impl Lighting {
             }
             2 => {
                 let [x, y, z] = eye(matrix).unwrap_or_default();
-                Arc::make_mut(&mut self.uniform).eye = [x, y, z, 0.];
+                let u = Arc::make_mut(&mut self.uniform);
+                u.view = matrix;
+                u.normal_view = inverse_normal(matrix)
+                    .unwrap_or_default()
+                    .map(|[x, y, z]| [x, y, z, 0.]);
+                u.eye = [x, y, z, 0.];
             }
             _ => {}
         }

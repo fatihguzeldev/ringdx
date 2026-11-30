@@ -496,6 +496,13 @@ impl Session {
                     .transpose()?;
             }
         }
+        if pixel.is_some() && bindings.vertex_shader.is_none() {
+            for (slot, rule) in bindings.stages.rules.iter().enumerate() {
+                stages[slot].coord = rule.coord;
+                stages[slot].generation = rule.generation;
+                stages[slot].transform = rule.transform;
+            }
+        }
         let key = ProgramKey {
             clip: bindings.clipping && bindings.clip_mask != 0,
             points: points.then_some(bindings.points.sprite),
@@ -739,6 +746,7 @@ impl Session {
                 }
             }
         }
+        let texture_transforms = program.uses_texture_transforms();
         Ok(Some(ProgramDraw {
             extra_write_masks: bindings.extra_write_masks,
             alpha_blend: (bindings.blend_enabled && bindings.separate_alpha)
@@ -765,7 +773,11 @@ impl Session {
             state: raster,
             scissor,
             textures,
-            vertex_constants: Arc::clone(&bindings.vertex_constants),
+            vertex_constants: Arc::clone(if texture_transforms {
+                &bindings.stages.constants
+            } else {
+                &bindings.vertex_constants
+            }),
             pixel_constants: Arc::clone(if bindings.pixel_shader.is_some() {
                 &bindings.pixel_constants
             } else {

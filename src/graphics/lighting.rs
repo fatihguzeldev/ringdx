@@ -18,6 +18,8 @@ pub struct VertexLight {
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct VertexLighting {
     pub world: [[f32; 4]; 4],
+    pub view: [[f32; 4]; 4],
+    pub normal_view: [[f32; 4]; 3],
     pub normal_world: [[f32; 4]; 3],
     pub eye: [f32; 4],
     pub diffuse: [f32; 4],

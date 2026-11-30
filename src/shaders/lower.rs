@@ -43,6 +43,7 @@ pub struct LinkedProgram {
     writes_depth: bool,
     reads_face: bool,
     fixed_transform: bool,
+    texture_transforms: bool,
     lighting: bool,
 }
 
@@ -64,7 +65,10 @@ impl LinkedProgram {
             vertex,
             pixel,
             declaration,
-            &[CombinerStage::default(); 8],
+            &std::array::from_fn(|slot| CombinerStage {
+                coord: slot as u8,
+                ..Default::default()
+            }),
             None,
             false,
         )
@@ -175,7 +179,9 @@ impl LinkedProgram {
             )
             .unwrap();
         }
-        if interface.normal.is_some() {
+        let lighting = interface.normal.is_some()
+            || interface.coords.iter().flatten().any(|s| s.generation != 0);
+        if lighting {
             wgsl.push_str(include_str!("lighting.wgsl"));
         }
         wgsl.push_str("override add_specular: bool = false;\n");
@@ -210,7 +216,8 @@ impl LinkedProgram {
             writes_depth: outputs.depth,
             reads_face,
             fixed_transform,
-            lighting: interface.normal.is_some(),
+            texture_transforms: interface.coords.iter().flatten().any(|c| c.count != 0),
+            lighting,
         })
     }
 
@@ -272,6 +279,10 @@ impl LinkedProgram {
         self.lighting
     }
 
+    pub(crate) fn uses_texture_transforms(&self) -> bool {
+        self.texture_transforms
+    }
+
     pub fn uses_fixed_transform(&self) -> bool {
         self.fixed_transform
     }
@@ -293,7 +304,16 @@ enum VaryingValue {
     LitDiffuse,
     LitSpecular,
     PointUv,
+    FixedTexcoord(u8),
     Default,
+}
+
+#[derive(Clone, Copy)]
+struct FixedTexcoord {
+    source: VaryingValue,
+    components: u8,
+    generation: u8,
+    count: u8,
 }
 
 struct Varying {
@@ -314,6 +334,8 @@ struct Interface {
     normal: Option<u32>,
     colors: [Option<u32>; 2],
     fixed_specular: Option<usize>,
+    stage_rules: [CombinerStage; 8],
+    coords: [Option<FixedTexcoord>; 8],
     uvs: [Option<usize>; 8],
     supports_fog: bool,
     fog_source: Option<String>,
@@ -342,6 +364,8 @@ impl Interface {
             normal: None,
             colors: [None; 2],
             fixed_specular: None,
+            stage_rules: *stages,
+            coords: [None; 8],
             uvs: [None; 8],
             fog_source: None,
             supports_fog: pixel.is_none_or(|s| s.major() < 3),
@@ -500,7 +524,14 @@ impl Interface {
                 if stage.texture.is_none() {
                     continue;
                 }
-                let semantic = Semantic::new(SemanticUsage::TexCoord, stage.coord);
+                let semantic = Semantic::new(
+                    SemanticUsage::TexCoord,
+                    if vertex.is_some() {
+                        stage.coord
+                    } else {
+                        slot as u8
+                    },
+                );
                 let uv = if points == Some(true) {
                     VaryingValue::PointUv
                 } else if vertex.is_some() && !vertex_outputs.contains_key(&semantic) {
@@ -584,6 +615,26 @@ impl Interface {
                     ShaderError::link("pixel input has no matching vertex output semantic")
                 });
         }
+        if semantic.usage == SemanticUsage::TexCoord && semantic.index < 8 {
+            let slot = semantic.index as usize;
+            let rule = self.stage_rules[slot];
+            let source = Semantic::new(SemanticUsage::TexCoord, rule.coord);
+            let elem = find_element(declaration, source);
+            let attribute = elem.map_or(VaryingValue::Default, |e| {
+                VaryingValue::Attribute(self.attribute(e))
+            });
+            if self.position_transformed {
+                return Ok(attribute);
+            }
+            let components = elem.map_or(0, |e| e.format.components());
+            self.coords[slot] = Some(FixedTexcoord {
+                source: attribute,
+                components,
+                generation: rule.generation,
+                count: (rule.transform & 7) as u8,
+            });
+            return Ok(VaryingValue::FixedTexcoord(semantic.index));
+        }
         if self.normal.is_some() {
             if semantic == DIFFUSE {
                 return Ok(VaryingValue::LitDiffuse);
@@ -649,6 +700,71 @@ impl Interface {
         wgsl.push_str("}\n");
     }
 
+    fn emit_texture_coordinates(&self, wgsl: &mut String) {
+        if self.coords.iter().flatten().any(|s| s.generation != 0) {
+            wgsl.push_str(
+                "    let camera_position = lighting.view * lighting.world * native_position;\n",
+            );
+        }
+        if self
+            .coords
+            .iter()
+            .flatten()
+            .any(|s| matches!(s.generation, 1 | 3 | 4))
+        {
+            let normal = self
+                .normal
+                .map_or_else(|| "vec3f(0)".into(), |n| format!("attribute{n}.xyz"));
+            writeln!(wgsl,"    let normal_eye=lighting.normal_view * lighting.normal_world * {normal};\n    let camera_normal=select(normal_eye,unit(normal_eye),lighting.flags.w!=0u);").unwrap();
+        }
+        if self
+            .coords
+            .iter()
+            .flatten()
+            .any(|s| matches!(s.generation, 3 | 4))
+        {
+            wgsl.push_str("    let eye_direction=select(vec3f(0,0,-1),unit(camera_position.xyz),lighting.flags.z!=0u);\n    let reflection=reflect(eye_direction,camera_normal);\n");
+        }
+        for (slot, coord) in self.coords.iter().enumerate() {
+            let Some(c) = coord else {
+                continue;
+            };
+            let attribute = varying_value(c.source);
+            let raw = match c.generation {
+                1 => "vec4f(camera_normal,1)".into(),
+                2 => "vec4f(camera_position.xyz,1)".into(),
+                3 => "vec4f(reflection,1)".into(),
+                4 => "vec4f(reflection.xy / max(2.0*length(reflection + vec3f(0,0,1)),1e-30) + vec2f(0.5),0,1)".into(),
+                _ if c.count != 0 => match c.components {
+                    0 => "vec4f(0)".into(),
+                    1 => format!("vec4f(({attribute}).x,1,0,0)"),
+                    2 => format!("vec4f(({attribute}).xy,1,0)"),
+                    3 => format!("vec4f(({attribute}).xyz,1)"),
+                    _ => attribute,
+                },
+                _ => attribute,
+            };
+            let start = 16 + 4 * slot;
+            let value = if c.count == 0 {
+                raw
+            } else {
+                format!(
+                    "mat4x4f(vertex_constants.f[{start}],vertex_constants.f[{}],vertex_constants.f[{}],vertex_constants.f[{}]) * {raw}",
+                    start + 1,
+                    start + 2,
+                    start + 3
+                )
+            };
+            let padded = match c.count {
+                1 => format!("vec4f(({value}).x,0,0,1)"),
+                2 => format!("vec4f(({value}).xy,0,1)"),
+                3 => format!("vec4f(({value}).xyz,1)"),
+                _ => value,
+            };
+            writeln!(wgsl, "    let texcoord{slot}={padded};").unwrap();
+        }
+    }
+
     fn emit_vertex(
         &self,
         wgsl: &mut String,
@@ -692,6 +808,7 @@ impl Interface {
             let specular = specular.map_or_else(|| "vec4f(0)".into(), |i| format!("attribute{i}"));
             writeln!(wgsl,"    let lit = light_vertex(native_position, attribute{normal}.xyz, {diffuse}, {specular}, {mask}u);").unwrap();
         }
+        self.emit_texture_coordinates(wgsl);
         if self.position_transformed {
             wgsl.push_str(
                 "    let clip_w = 1.0 / native_position.w;\n\
@@ -1033,6 +1150,7 @@ fn varying_value(value: VaryingValue) -> String {
         VaryingValue::LitDiffuse => "lit.diffuse".into(),
         VaryingValue::LitSpecular => "lit.specular".into(),
         VaryingValue::White => "vec4f(1.0)".into(),
+        VaryingValue::FixedTexcoord(slot) => format!("texcoord{slot}"),
         VaryingValue::PointUv => "point_uv".into(),
         VaryingValue::Default => "vec4f(0.0, 0.0, 0.0, 1.0)".into(),
     }

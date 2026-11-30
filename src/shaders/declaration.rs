@@ -122,6 +122,14 @@ impl VertexFormat {
             .ok_or_else(|| ShaderError::invalid(offset, "unknown vertex element format"))
     }
 
+    pub(crate) const fn components(self) -> u8 {
+        match self {
+            Self::Float1 => 1,
+            Self::Float2 | Self::Short2 | Self::Short2N | Self::UShort2N | Self::Float16x2 => 2,
+            Self::Float3 | Self::UDec3 | Self::Dec3N => 3,
+            _ => 4,
+        }
+    }
     pub const fn size(self) -> u32 {
         match self {
             Self::Float2 | Self::Short4 | Self::Short4N | Self::UShort4N | Self::Float16x4 => 8,
@@ -273,10 +281,7 @@ impl VertexDeclaration {
                 4 => {
                     let count = (token >> 25) & 15;
                     let start = token & 127;
-                    if token & !0xfe00_007f != 0
-                        || count == 0
-                        || start + count > 96
-                    {
+                    if token & !0xfe00_007f != 0 || count == 0 || start + count > 96 {
                         return Err(ShaderError::invalid(
                             offset,
                             "invalid declaration constant range",

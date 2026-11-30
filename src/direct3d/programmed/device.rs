@@ -956,7 +956,9 @@ impl Session {
             .generation
             .checked_add(1)
             .ok_or(Error::OUT_OF_VIDEO_MEMORY)?;
-        let preserve_queries = preserve_state && current.state == DeviceStatus::Operational;
+        let hung = current.state == DeviceStatus::Hung;
+        let preserve_queries =
+            preserve_state && !hung && current.state == DeviceStatus::Operational;
         let old_handles = current
             .chain
             .handles()
@@ -1032,6 +1034,9 @@ impl Session {
         }
         self.queries
             .reset_device(owner, generation, preserve_queries);
+        if hung {
+            self.discard_hung_device_storage(graphics, owner);
+        }
         Ok(())
     }
 

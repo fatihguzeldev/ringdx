@@ -454,6 +454,24 @@ impl Graphics {
         self.commands.push(command);
     }
 
+    pub(crate) fn discard_texture_contents(&mut self, texture: &Texture) {
+        if self.texture_revision(texture) == 0 {
+            return;
+        }
+        let depth = texture.desc().format.is_depth();
+        self.record(Command::Clear(Clear {
+            target: (!depth).then(|| texture.clone()),
+            depth: depth.then(|| texture.clone()),
+            rects: Vec::new(),
+            color: (!depth).then_some(0),
+            depth_value: depth.then_some(0.0),
+            stencil_value: (texture.desc().format == PixelFormat::Depth24Stencil8).then_some(0),
+        }));
+        if let Some(image) = self.images.get_mut(&texture.id()) {
+            image.shadow = Shadow::Zero;
+        }
+    }
+
     pub fn texture_revision(&self, texture: &Texture) -> u64 {
         self.images
             .get(&texture.id())

@@ -1201,6 +1201,71 @@ fn base_and_extended_interfaces_share_the_identity_and_reference_count_of_their_
 }
 
 #[test]
+fn hung_reset_discards_default_contents_and_preserves_system_memory() {
+    use ringdx::direct3d::programmed::DeviceStatus;
+    let mut graphics = Graphics::new();
+    let mut session = Session::new();
+    let parameters = presentation(PixelFormat::Argb8888, SwapEffect::FlipEx);
+    let device = create_device(&mut session, &mut graphics, Extended, parameters);
+    let mut images = Vec::new();
+    for pool in [Pool::Default, Pool::SystemMem] {
+        let image = surface(
+            &mut session,
+            &mut graphics,
+            device,
+            spec(PixelFormat::Argb8888, 2, 2, pool, 0),
+        );
+        let mut lease = lock(&mut session, &mut graphics, device, image).unwrap();
+        lease.pixels.bytes.fill(0x3c);
+        unlock(
+            &mut session,
+            &mut graphics,
+            device,
+            image,
+            lease.token,
+            lease.pixels,
+        );
+        images.push(image);
+    }
+    for hung in [false, true] {
+        if hung {
+            session
+                .call(
+                    &mut graphics,
+                    Request::SetDeviceStatus {
+                        device,
+                        status: DeviceStatus::Hung,
+                    },
+                )
+                .unwrap();
+        }
+        ex(
+            &mut session,
+            &mut graphics,
+            Ex::ResetEx {
+                device,
+                presentation: parameters,
+                fullscreen_mode: None,
+            },
+        )
+        .unwrap();
+        for (i, &image) in images.iter().enumerate() {
+            let lease = lock(&mut session, &mut graphics, device, image).unwrap();
+            let expected = if hung && i == 0 { 0 } else { 0x3c };
+            assert!(lease.pixels.bytes.iter().all(|&b| b == expected));
+            unlock(
+                &mut session,
+                &mut graphics,
+                device,
+                image,
+                lease.token,
+                lease.pixels,
+            );
+        }
+    }
+}
+
+#[test]
 fn recorded_state_blocks_apply_only_written_values_and_recapture_in_place() {
     use ringdx::direct3d::StateBlockKind;
     use ringdx::direct3d::programmed::Version;

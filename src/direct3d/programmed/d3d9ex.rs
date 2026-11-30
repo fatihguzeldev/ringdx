@@ -1,6 +1,6 @@
 mod mono;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -768,6 +768,54 @@ impl Session {
             }
         };
         Ok(Response::D3d9Ex(result))
+    }
+
+    pub(super) fn discard_hung_device_storage(&mut self, graphics: &mut Graphics, owner: Handle) {
+        let mut cleared = HashSet::new();
+        let mut discard_image = |image: &ImageResource| {
+            for level in &image.levels {
+                if let Some(texture) = &level.borrow().gpu
+                    && cleared.insert(texture.id())
+                {
+                    graphics.discard_texture_contents(texture);
+                }
+            }
+        };
+        let objects: Vec<_> = self
+            .resources
+            .iter()
+            .filter(|(_, r)| r.owner == owner && r.pool == Pool::Default)
+            .map(|(id, _)| id)
+            .collect();
+        let mut shared = HashSet::new();
+        for id in objects {
+            match &mut self.resources.get_mut(id).expect("device resource").kind {
+                ResourceKind::Image(image) => discard_image(image),
+                ResourceKind::Buffer(buffer) => buffer.discard_contents(),
+                ResourceKind::SharedBuffer(token) => {
+                    shared.insert(*token);
+                }
+                _ => {}
+            }
+        }
+        for (_, entry) in self.ex.shares.iter().filter(|(_, e)| e.creator == owner) {
+            discard_image(&entry.image);
+        }
+        shared.extend(
+            self.ex
+                .buffers
+                .iter()
+                .filter(|(_, e)| e.creator == owner)
+                .map(|(id, _)| Handle(id)),
+        );
+        for handle in shared {
+            self.ex
+                .buffers
+                .get_mut(handle.0)
+                .expect("shared buffer")
+                .data
+                .discard_contents();
+        }
     }
 
     fn require_ex(&self, owner: Handle) -> Result<&super::device::Device> {

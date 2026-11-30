@@ -304,6 +304,15 @@ struct LockedBuffer {
 }
 
 impl BufferResource {
+    pub(super) fn discard_contents(&mut self) {
+        self.bytes.fill(0);
+        self.gpu = None;
+        self.lease = None;
+        self.uses.clear();
+        self.index_cache = None;
+        self.repeated_stream = None;
+    }
+
     pub(super) fn cancel_lease(&mut self, holder: Handle) {
         if self
             .lease

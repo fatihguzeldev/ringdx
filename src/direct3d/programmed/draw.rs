@@ -147,6 +147,20 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn bound_declaration(&self, owner: Handle) -> Result<Arc<VertexDeclaration>> {
+        let device = self.device(owner)?;
+        if let Some(handle) = device.bindings.declaration {
+            return self.declaration(owner, handle).map(Arc::clone);
+        }
+        let fvf = device.bindings.fvf.ok_or(Error::INVALID_CALL)?;
+        if let Some(layout) = device.fvf_declarations.get(&fvf) {
+            Ok(Arc::clone(layout))
+        } else {
+            // State blocks outlive the device's bounded FVF translation cache.
+            fvf_declaration(fvf).map(Arc::new)
+        }
+    }
+
     pub(super) fn set_fvf(&mut self, owner: Handle, fvf: u32) -> Result<()> {
         if !self.device(owner)?.fvf_declarations.contains_key(&fvf) {
             let declaration = Arc::new(fvf_declaration(fvf)?);
@@ -495,17 +509,7 @@ impl Session {
         if let Some(program) = device.linked.get(&key) {
             return Ok(Arc::clone(program));
         }
-        let declaration = if let Some(handle) = key.declaration {
-            self.declaration(owner, handle)?.clone()
-        } else {
-            let fvf = key.fvf.ok_or(Error::INVALID_CALL)?;
-            Arc::clone(
-                device
-                    .fvf_declarations
-                    .get(&fvf)
-                    .ok_or(Error::INVALID_CALL)?,
-            )
-        };
+        let declaration = self.bound_declaration(owner)?;
         let vertex = key
             .vertex
             .map(|handle| self.shader(owner, handle))

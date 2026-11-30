@@ -140,14 +140,7 @@ impl Session {
         } else {
             let (info, controls) = if let Some(info) = info {
                 let indices = info.control_indices()?;
-                let layout = if let Some(h) = bindings.declaration {
-                    self.declaration(owner, h)?
-                } else {
-                    device
-                        .fvf_declarations
-                        .get(&bindings.fvf.ok_or(Error::INVALID_CALL)?)
-                        .ok_or(Error::INVALID_CALL)?
-                };
+                let layout = self.bound_declaration(owner)?;
                 let mut controls = Vec::with_capacity(layout.elements().len());
                 for &element in layout.elements() {
                     let (method, source) = layout.patch_method(element);

@@ -1758,3 +1758,30 @@ fn patch_declarations_generate_normals_and_uvs_from_captured_control_points() {
     assert_eq!([f(32 + 24), f(32 + 28)], [0.5, 0.]);
     assert_eq!([f(3 * 32 + 24), f(3 * 32 + 28)], [0., 0.5]);
 }
+
+#[test]
+fn captured_fvf_still_draws_after_the_translation_cache_evicts_it() {
+    let mut session = Session::new();
+    let mut gfx = Graphics::new();
+    let device = new_device(&mut session, &mut gfx, Version::D3d8);
+    let mut call = |request| session.call(&mut gfx, request);
+    call(R::SetFvf { device, fvf: 0x42 }).unwrap();
+    let block = handle(call(R::CaptureState { device }).unwrap());
+    for texture_dimensions in 0..256 {
+        call(R::SetFvf {
+            device,
+            fvf: 0x402 | (texture_dimensions << 16),
+        })
+        .unwrap();
+    }
+    call(R::ApplyState { device, block }).unwrap();
+    call(R::BeginScene { device }).unwrap();
+    call(R::DrawUp {
+        device,
+        primitive: Primitive::TriangleList,
+        primitive_count: 1,
+        stride: 16,
+        bytes: vec![0; 48],
+    })
+    .unwrap();
+}

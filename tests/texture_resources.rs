@@ -193,3 +193,83 @@ fn volume_box_uses_row_and_slice_pitch_and_rejects_foreign_unlock() {
         .unwrap();
     assert!(matches!(desc, Response::Volume(d) if d.depth == 1 && d.image.width == 1));
 }
+
+#[test]
+fn update_texture_consumes_only_dirty_top_level_regions_and_their_mips() {
+    use ringdx::graphics::{Command, Rect};
+    let mut f = Fixture::new(Version::D3d9);
+    let mut make = |pool| {
+        handle(
+            f.api
+                .call(
+                    &mut f.gpu,
+                    Request::CreateImage {
+                        device: f.device,
+                        spec: spec(pool),
+                    },
+                )
+                .unwrap(),
+        )
+    };
+    let src = make(Pool::SystemMem);
+    let dst = make(Pool::Default);
+    let update = Request::UpdateTexture {
+        device: f.device,
+        source: src,
+        target: dst,
+    };
+    f.api.call(&mut f.gpu, update.clone()).unwrap();
+    assert_eq!(f.gpu.take_commands().len(), 3);
+    let rect = Rect::new(2, 0, 4, 2);
+    let Response::ImageLease(lease) = f
+        .api
+        .call(
+            &mut f.gpu,
+            Request::LockImage {
+                device: f.device,
+                image: src,
+                level: 0,
+                rect: Some(rect),
+                flags: LockFlags(LockFlags::NO_DIRTY_UPDATE),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut pixels = lease.pixels;
+    pixels.bytes.fill(37);
+    f.api
+        .call(
+            &mut f.gpu,
+            Request::UnlockImage {
+                device: f.device,
+                image: src,
+                level: 0,
+                token: lease.token,
+                pixels: Some(pixels),
+            },
+        )
+        .unwrap();
+    f.api.call(&mut f.gpu, update.clone()).unwrap();
+    assert!(f.gpu.take_commands().is_empty());
+    f.call(T::AddDirtyRect {
+        texture: src,
+        face: None,
+        rect: Some(rect),
+    })
+    .unwrap();
+    f.api.call(&mut f.gpu, update.clone()).unwrap();
+    let uploads = f.gpu.take_commands();
+    let copied: Vec<_> = uploads
+        .iter()
+        .map(|cmd| match cmd {
+            Command::Upload { rect, .. } => *rect,
+            _ => panic!("{cmd:?}"),
+        })
+        .collect();
+    assert_eq!(copied, [rect, Rect::new(1, 0, 2, 1), Rect::new(0, 0, 1, 1)]);
+    assert!(matches!(&uploads[0], Command::Upload { pixels,.. } if pixels.bytes == [37;16]));
+    f.api.call(&mut f.gpu, update).unwrap();
+    assert!(f.gpu.take_commands().is_empty());
+}

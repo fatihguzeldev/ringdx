@@ -91,6 +91,15 @@ pub enum TextureRequest {
         texture: Handle,
         level: u32,
     },
+    AddDirtyRect {
+        texture: Handle,
+        face: Option<u32>,
+        rect: Option<Rect>,
+    },
+    AddDirtyBox {
+        texture: Handle,
+        region: Option<Box3d>,
+    },
     LevelCount {
         texture: Handle,
     },
@@ -151,7 +160,7 @@ impl ImageResource {
         Ok((base, images.collect::<Result<Vec<_>>>()?, base_count as u32))
     }
 
-    fn level_planes(&self, level: u32) -> Result<&[Rc<RefCell<ImageLevel>>]> {
+    pub(super) fn level_planes(&self, level: u32) -> Result<&[Rc<RefCell<ImageLevel>>]> {
         if level >= u32::BITS {
             return Err(Error::INVALID_CALL);
         }
@@ -163,7 +172,7 @@ impl ImageResource {
             .ok_or(Error::INVALID_CALL)
     }
 
-    fn level_count(&self) -> u32 {
+    pub(super) fn level_count(&self) -> u32 {
         let mut planes = self.levels.len();
         let mut count = 0;
         while planes > 0 {
@@ -242,6 +251,54 @@ impl Session {
                     planes,
                     Shape::Volume(depth),
                 )?))
+            }
+            AddDirtyRect {
+                texture,
+                face,
+                rect,
+            } => {
+                let image = self.image(texture, owner)?;
+                if image.surface
+                    || !matches!(
+                        (image.shape, face),
+                        (Shape::Flat, None) | (Shape::Cube, Some(0..=5))
+                    )
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                let mut plane = image.level_planes(0)?[face.unwrap_or(0) as usize].borrow_mut();
+                let rect = rect.unwrap_or(plane.desc.rect());
+                if !plane.desc.rect().contains(rect) {
+                    return Err(Error::INVALID_CALL);
+                }
+                plane.mark_dirty(rect);
+                Ok(Response::Unit)
+            }
+            AddDirtyBox { texture, region } => {
+                let image = self.image(texture, owner)?;
+                if image.surface {
+                    return Err(Error::INVALID_CALL);
+                }
+                let planes = image.volume_planes(0)?;
+                let desc = planes[0].borrow().desc;
+                let region = region.unwrap_or(Box3d {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: desc.width,
+                    bottom: desc.height,
+                    back: planes.len() as u32,
+                });
+                if !desc.rect().contains(region.rect())
+                    || region.front >= region.back
+                    || region.back as usize > planes.len()
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                for plane in &planes[region.front as usize..region.back as usize] {
+                    plane.borrow_mut().mark_dirty(region.rect());
+                }
+                Ok(Response::Unit)
             }
             LevelCount { texture } => {
                 let image = self.image(texture, owner)?;
@@ -450,6 +507,9 @@ impl Session {
                         slice.rect(),
                         (region.left, region.top),
                     );
+                }
+                if !lease.flags.has(LockFlags::NO_DIRTY_UPDATE) {
+                    plane.mark_dirty(rect);
                 }
             }
         }

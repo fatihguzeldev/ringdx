@@ -111,6 +111,7 @@ impl ImageResource {
                 gpu: None,
                 cpu: Some(pixels),
                 volume_lock: None,
+                dirty: Some(vec![desc.rect()]),
                 lease: None,
                 texture_level: true,
                 caller_backed: true,
@@ -166,6 +167,8 @@ pub(super) struct ImageLevel {
     pub(super) gpu: Option<Texture>,
     cpu: Option<PixelData>,
     volume_lock: Option<texture::LockedVolume>,
+    // D3D records dirt on level zero; views share this record with their texture.
+    dirty: Option<Vec<Rect>>,
     lease: Option<LockedImage>,
     pub(super) texture_level: bool,
     caller_backed: bool,
@@ -174,6 +177,16 @@ pub(super) struct ImageLevel {
 impl ImageLevel {
     pub(super) fn locked(&self) -> bool {
         self.lease.is_some() || self.volume_lock.is_some()
+    }
+
+    fn mark_dirty(&mut self, rect: Rect) {
+        if let Some(regions) = &mut self.dirty {
+            if regions.iter().any(|region| region.contains(rect)) {
+                return;
+            }
+            regions.retain(|region| !rect.contains(*region));
+            regions.push(rect);
+        }
     }
 
     pub(super) fn replace_system_pixels(&mut self, pixels: PixelData) -> Result<()> {
@@ -207,6 +220,7 @@ impl ImageLevel {
             return Err(Error::INVALID_CALL);
         }
         self.cpu_storage()?.bytes.copy_from_slice(&pixels.bytes);
+        self.mark_dirty(self.desc.rect());
         Ok(())
     }
 
@@ -380,6 +394,8 @@ fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Res
                 gpu,
                 cpu: None,
                 volume_lock: None,
+                dirty: (pool == Pool::SystemMem && level == 0 && !surface)
+                    .then(|| vec![desc.rect()]),
                 lease: None,
                 texture_level: !surface,
                 caller_backed: false,
@@ -817,6 +833,7 @@ impl Session {
         } else {
             let pixels = pixels.ok_or(Error::INVALID_CALL)?;
             let rect = lease.rect;
+            let mark_dirty = !lease.flags.has(LockFlags::NO_DIRTY_UPDATE);
             if pixels.pitch != lease.pitch {
                 return Err(Error::INVALID_CALL);
             }
@@ -837,6 +854,9 @@ impl Session {
                     Rect::new(0, 0, rect.width() as i32, rect.height() as i32),
                     (rect.left as u32, rect.top as u32),
                 );
+            }
+            if mark_dirty {
+                image.mark_dirty(rect);
             }
         }
         image.lease = None;
@@ -978,33 +998,90 @@ impl Session {
             || source.shape.dimension() != target.shape.dimension()
             || source.surface
             || target.surface
-            || source.levels.len() < target.levels.len()
+            || source.level_count() < target.level_count()
         {
             return Err(Error::INVALID_CALL);
         }
-        // D3D pairs mip levels starting at the smallest level when the mip counts differ.
-        let start = source.levels.len() - target.levels.len();
-        let mut writes = Vec::with_capacity(target.levels.len());
-        for (source, target) in source.levels[start..].iter().zip(&target.levels) {
-            let source = source.borrow();
-            let target = target.borrow();
-            if source.desc != target.desc
-                || source.desc.format.is_depth()
-                || source.locked()
-                || target.locked()
-            {
+        let start = source.level_count() - target.level_count();
+        let top = source.level_planes(0)?;
+        let mut writes = Vec::new();
+        for level in 0..target.level_count() {
+            let src_level = start + level;
+            let src_planes = source.level_planes(src_level)?;
+            let dst_planes = target.level_planes(level)?;
+            if src_planes.len() != dst_planes.len() {
                 return Err(Error::INVALID_CALL);
             }
-            let texture = target.gpu.clone().ok_or(Error::INVALID_CALL)?;
-            let pixels = if let Some(pixels) = &source.cpu {
-                pixels.clone()
-            } else {
-                PixelData::zeroed(source.desc)?
-            };
-            writes.push((texture, pixels));
+            for (z, (src, dst)) in src_planes.iter().zip(dst_planes).enumerate() {
+                let src = src.borrow();
+                let dst = dst.borrow();
+                if src.desc != dst.desc
+                    || src.desc.format.is_depth()
+                    || src.locked()
+                    || dst.locked()
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                let texture = dst.gpu.clone().ok_or(Error::INVALID_CALL)?;
+                let top_range = match source.shape {
+                    Shape::Volume(_) => {
+                        let end = if z + 1 == src_planes.len() {
+                            top.len()
+                        } else {
+                            (z + 1) << src_level
+                        };
+                        (z << src_level)..end
+                    }
+                    _ => z..z + 1,
+                };
+                let mut regions = Vec::new();
+                for plane in &top[top_range] {
+                    let plane = plane.borrow();
+                    for original in plane.dirty.iter().flatten() {
+                        let scale = 1u32 << src_level;
+                        let rect = Rect::new(
+                            original.left / scale as i32,
+                            original.top / scale as i32,
+                            (original.right as u32).div_ceil(scale) as i32,
+                            (original.bottom as u32).div_ceil(scale) as i32,
+                        );
+                        if let Some(rect) = rect.intersect(src.desc.rect())
+                            && !regions.contains(&rect)
+                        {
+                            regions.push(rect);
+                        }
+                    }
+                }
+                for rect in regions {
+                    let pixels = if rect == src.desc.rect() {
+                        if let Some(cpu) = &src.cpu {
+                            cpu.clone()
+                        } else {
+                            PixelData::zeroed(src.desc)?
+                        }
+                    } else {
+                        let desc = TextureDesc {
+                            width: rect.width(),
+                            height: rect.height(),
+                            ..src.desc
+                        };
+                        let mut packed = PixelData::zeroed(desc)?;
+                        if let Some(cpu) = &src.cpu {
+                            copy_rows(cpu, &mut packed, src.desc, rect, (0, 0));
+                        }
+                        packed
+                    };
+                    writes.push((texture.clone(), rect, pixels));
+                }
+            }
         }
-        for (texture, pixels) in writes {
-            graphics.upload(&texture, texture.desc().rect(), pixels)?;
+        for (texture, rect, pixels) in writes {
+            graphics.upload(&texture, rect, pixels)?;
+        }
+        for plane in top {
+            if let Some(regions) = &mut plane.borrow_mut().dirty {
+                regions.clear();
+            }
         }
         Ok(())
     }

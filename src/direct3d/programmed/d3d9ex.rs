@@ -1032,6 +1032,12 @@ fn validate_fullscreen(presentation: Presentation, mode: Option<DisplayModeEx>) 
             {
                 return Err(Error::INVALID_CALL);
             }
+            if mode.refresh_hz != 0
+                && presentation.refresh_hz != 0
+                && mode.refresh_hz != presentation.refresh_hz
+            {
+                return Err(Error::INVALID_CALL);
+            }
             if !matches!(mode.refresh_hz, 0 | REFRESH_HZ)
                 || mode.scanline_ordering == ScanlineOrdering::Interlaced
             {
@@ -1068,7 +1074,7 @@ fn validate_present(
 ) -> Result<bool> {
     let flip = presentation.swap_effect == SwapEffect::FlipEx;
     if flags & !PRESENT_FLAGS != 0
-        || presentation.swap_effect != SwapEffect::Copy
+        || !presentation.swap_effect.copies()
             && (source.is_some() || destination.is_some() || dirty_rects.is_some())
         || flip && window_override.is_some()
         || !flip && flags & PRESENT_FORCE_IMMEDIATE != 0
@@ -1084,7 +1090,7 @@ fn validate_present(
     {
         return Err(Error::INVALID_CALL);
     }
-    if window_override.is_some()
+    if window_override.is_some() && window_override != presentation.device_window
         || flags
             & !(PRESENT_DO_NOT_FLIP
                 | PRESENT_DO_NOT_WAIT

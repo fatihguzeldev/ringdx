@@ -37,6 +37,9 @@ fn d3d9(
 
 fn presentation(format: PixelFormat, swap_effect: SwapEffect) -> Presentation {
     Presentation {
+        flags: 0,
+        refresh_hz: 0,
+        device_window: None,
         sample_count: 1,
         sample_quality: 0,
         width: 8,
@@ -1583,4 +1586,78 @@ fn a_single_flip_back_buffer_cannot_expose_an_unfinished_display_read() {
     graphics.complete_through(serial);
     ex(&mut session, &mut graphics, present(0x100)).unwrap();
     ex(&mut session, &mut graphics, present(0x101)).unwrap();
+}
+
+#[test]
+fn lockable_backbuffers_follow_native_presentation_flags() {
+    let mut graphics = Graphics::new();
+    let mut session = Session::new();
+    let mut pp = presentation(PixelFormat::Xrgb8888, SwapEffect::Copy);
+    pp.flags = 1;
+    pp.device_window = Some(Handle(0x1000));
+    let device = create_device(&mut session, &mut graphics, Extended, pp);
+    let back = handle(
+        session
+            .call(
+                &mut graphics,
+                Request::BackBuffer {
+                    device,
+                    chain: None,
+                    index: 0,
+                },
+            )
+            .unwrap(),
+    );
+    let lease = lock(&mut session, &mut graphics, device, back).unwrap();
+    let present = || Ex::PresentEx {
+        device,
+        source: None,
+        destination: None,
+        dirty_rects: None,
+        window_override: pp.device_window,
+        flags: 0,
+    };
+    assert_eq!(
+        ex(&mut session, &mut graphics, present()),
+        Err(Error::INVALID_CALL)
+    );
+    unlock(
+        &mut session,
+        &mut graphics,
+        device,
+        back,
+        lease.token,
+        lease.pixels,
+    );
+    ex(&mut session, &mut graphics, present()).unwrap();
+    for (parameters, failure) in [
+        (
+            Presentation {
+                swap_effect: SwapEffect::FlipEx,
+                ..pp
+            },
+            Error::INVALID_CALL,
+        ),
+        (
+            Presentation {
+                refresh_hz: 60,
+                ..pp
+            },
+            Error::INVALID_CALL,
+        ),
+        (Presentation { flags: 0x400, ..pp }, Error::NOT_AVAILABLE),
+    ] {
+        assert_eq!(
+            ex(
+                &mut session,
+                &mut graphics,
+                Ex::ResetEx {
+                    device,
+                    presentation: parameters,
+                    fullscreen_mode: None
+                }
+            ),
+            Err(failure)
+        );
+    }
 }

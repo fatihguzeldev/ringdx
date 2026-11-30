@@ -213,11 +213,18 @@ pub enum SwapEffect {
     Discard,
     Flip,
     Copy,
+    CopyVsync,
     FlipEx,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Presentation {
+    #[serde(default)]
+    pub flags: u32,
+    #[serde(default)]
+    pub device_window: Option<Handle>,
+    #[serde(default)]
+    pub refresh_hz: u32,
     #[serde(default)]
     pub sample_count: u32,
     #[serde(default)]
@@ -252,9 +259,34 @@ pub(super) fn supports_samples(format: PixelFormat, count: u32) -> bool {
                 || format.is_depth() && !format.is_lockable_plane())
 }
 
+impl SwapEffect {
+    pub(crate) fn copies(self) -> bool {
+        matches!(self, Self::Copy | Self::CopyVsync)
+    }
+}
+
 impl Presentation {
+    pub(crate) const LOCKABLE_BACKBUFFER: u32 = 1;
+
     pub(crate) fn validate(mut self, version: Version, max_extent: u32) -> Result<Self> {
         self.sample_count = self.sample_count.max(1);
+        let supported_flags = match version {
+            Version::D3d8 => Self::LOCKABLE_BACKBUFFER,
+            Version::D3d9 => 0x17, // LOCKABLE_BACKBUFFER, DISCARD_DEPTHSTENCIL, DEVICECLIP and VIDEO.
+            Version::D3d9Ex => 0x37, // The virtual output also supports identity NOAUTOROTATE.
+        };
+        if self.flags & !supported_flags != 0
+            || !self.windowed && !matches!(self.refresh_hz, 0 | 60)
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        if self.windowed && self.refresh_hz != 0
+            || self.flags & Self::LOCKABLE_BACKBUFFER != 0
+                && (self.sample_count != 1 || self.swap_effect == SwapEffect::FlipEx)
+            || self.swap_effect == SwapEffect::CopyVsync && version != Version::D3d8
+        {
+            return Err(Error::INVALID_CALL);
+        }
         if !supports_samples(self.format, self.sample_count) || self.sample_quality != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
@@ -269,9 +301,11 @@ impl Presentation {
             || self.height > max_extent
             || self.back_buffer_count > max_count
             || self.windowed && matches!(self.interval, 2 | 4 | 8)
-            || self.swap_effect == SwapEffect::Copy && self.back_buffer_count != 1
+            || self.swap_effect.copies() && self.back_buffer_count != 1
             || self.swap_effect == SwapEffect::FlipEx && (!version.is_ex() || !self.windowed)
-            || self.depth.is_some_and(|format| !format.is_depth())
+            || self
+                .depth
+                .is_some_and(|format| !format.is_depth() || format.is_lockable_plane())
         {
             return Err(Error::INVALID_CALL);
         }

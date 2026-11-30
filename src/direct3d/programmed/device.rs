@@ -900,9 +900,7 @@ impl Session {
         let chain = self.swap_chain(owner, extra)?;
         let gamma = chain.gamma.for_present(linear_content);
         let extra = extra.filter(|_| !std::ptr::eq(chain, &device.chain));
-        if (source.is_some() || destination.is_some())
-            && chain.presentation.swap_effect != SwapEffect::Copy
-        {
+        if (source.is_some() || destination.is_some()) && !chain.presentation.swap_effect.copies() {
             return Err(Error::INVALID_CALL);
         }
         let front = self.image(chain.front, owner)?.texture(0)?;
@@ -912,7 +910,7 @@ impl Session {
         if !back.desc().rect().contains(source) || !front.desc().rect().contains(destination) {
             return Err(Error::INVALID_CALL);
         }
-        let ring = if rotate && chain.presentation.swap_effect != SwapEffect::Copy {
+        let ring = if rotate && !chain.presentation.swap_effect.copies() {
             let handles = chain.handles().collect::<Vec<_>>();
             let views = handles
                 .iter()
@@ -1218,7 +1216,7 @@ fn prepare_chain(
         levels: 1,
         pool: Pool::Default,
         usage: Usage(Usage::RENDER_TARGET),
-        lockable: false,
+        lockable: presentation.flags & Presentation::LOCKABLE_BACKBUFFER != 0,
         surface: true,
     };
     (0..=presentation.back_buffer_count)

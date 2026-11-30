@@ -10,6 +10,9 @@ use ringdx::{
 
 fn presentation() -> Presentation {
     Presentation {
+        flags: 0,
+        refresh_hz: 0,
+        device_window: None,
         sample_count: 1,
         sample_quality: 0,
         width: 32,

@@ -32,6 +32,9 @@ impl Fixture {
                 .unwrap(),
         );
         let presentation = Presentation {
+            flags: 0,
+            refresh_hz: 0,
+            device_window: None,
             sample_count: 1,
             sample_quality: 0,
             width: 8,
@@ -619,6 +622,9 @@ fn lost_device_creates_lockable_dummy_backings_and_retains_managed_bytes_after_r
     assert_eq!(f.gpu.allocated_bytes(), bytes_before);
     assert!(f.gpu.take_commands().is_empty());
     let presentation = Presentation {
+        flags: 0,
+        refresh_hz: 0,
+        device_window: None,
         width: 4,
         height: 4,
         format: PixelFormat::Xrgb8888,
@@ -672,6 +678,9 @@ fn creating_thread_owns_reset_and_cooperative_level() {
             .unwrap(),
     );
     let presentation = Presentation {
+        flags: 0,
+        refresh_hz: 0,
+        device_window: None,
         width: 4,
         height: 4,
         format: PixelFormat::Xrgb8888,
@@ -766,6 +775,9 @@ fn mixed_device_admission_uses_the_virtual_adapter_and_vertex_mode() {
         Error::INVALID_CALL
     );
     let presentation = Presentation {
+        flags: 0,
+        refresh_hz: 0,
+        device_window: None,
         width: 8,
         height: 8,
         format: PixelFormat::Xrgb8888,
@@ -955,6 +967,9 @@ fn surfaces_retain_their_texture_or_additional_chain_until_the_last_view_release
         call(Request::CreateAdditionalSwapChain {
             device,
             presentation: Presentation {
+                flags: 0,
+                refresh_hz: 0,
+                device_window: None,
                 width: 8,
                 height: 8,
                 back_buffer_count: 1,

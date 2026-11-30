@@ -109,6 +109,12 @@ impl Lighting {
         self.lights.get(&index).copied().ok_or(Error::INVALID_CALL)
     }
 
+    pub(super) fn enabled_lights(&self) -> impl Iterator<Item = Light> + '_ {
+        self.lights
+            .values()
+            .filter_map(|(light, on)| on.then_some(*light))
+    }
+
     fn update_lights(&mut self) {
         let uniform = Arc::make_mut(&mut self.uniform);
         uniform.lights.fill(VertexLight::default());

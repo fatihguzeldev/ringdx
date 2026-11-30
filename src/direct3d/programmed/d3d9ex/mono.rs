@@ -9,7 +9,7 @@ impl Session {
         if resource.pool != Pool::Default || !resource.usage.has(Usage::TEXT_API) {
             return Err(Error::INVALID_CALL);
         }
-        self.buffer(buffer, owner)?.text_descriptors()
+        self.buffer(buffer, owner)?.vertex_bytes()
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -504,7 +504,7 @@ pub(super) struct InputVertex {
 }
 
 impl InputVertex {
-    fn new(transformed: bool, position_words: usize) -> Self {
+    pub(super) fn new(transformed: bool, position_words: usize) -> Self {
         Self {
             position: [0.0, 0.0, 0.0, 1.0],
             transformed,

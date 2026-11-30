@@ -10,6 +10,8 @@ use ringdx::{
 
 fn presentation() -> Presentation {
     Presentation {
+        sample_count: 1,
+        sample_quality: 0,
         width: 32,
         height: 16,
         format: PixelFormat::Xrgb8888,
@@ -227,6 +229,8 @@ fn fixed_stage_zero_selects_the_sampler_variant_without_relinking_untextured_dra
                 R::CreateImage {
                     device,
                     spec: ImageSpec {
+                        sample_count: 1,
+                        sample_quality: 0,
                         desc: TextureDesc {
                             width: 2,
                             height: 2,
@@ -634,6 +638,8 @@ fn clear_splits_larger_depth_from_color_but_rejects_smaller_depth_before_publish
                     R::CreateImage {
                         device,
                         spec: ImageSpec {
+                            sample_count: 1,
+                            sample_quality: 0,
                             desc: TextureDesc {
                                 width,
                                 height,
@@ -845,6 +851,8 @@ fn invalid_mrt_extent_and_texture_view_feedback_publish_neither_up_upload_nor_dr
                     R::CreateImage {
                         device,
                         spec: ImageSpec {
+                            sample_count: 1,
+                            sample_quality: 0,
                             desc: TextureDesc {
                                 width,
                                 height: 16,
@@ -992,6 +1000,8 @@ fn mip_views_share_one_lock_and_reset_preserves_eligible_objects() {
                 R::CreateImage {
                     device,
                     spec: ImageSpec {
+                        sample_count: 1,
+                        sample_quality: 0,
                         desc: TextureDesc {
                             width: 8,
                             height: 4,
@@ -1140,6 +1150,8 @@ fn failed_copy_validation_queues_nothing_and_explicit_readback_can_retry() {
                 R::CreateImage {
                     device,
                     spec: ImageSpec {
+                        sample_count: 1,
+                        sample_quality: 0,
                         desc,
                         levels: 1,
                         pool: Pool::SystemMem,
@@ -1319,4 +1331,121 @@ fn deleting_bound_d3d8_shaders_unbinds_them_and_zero_clears_fvf() {
         function: vs,
     })
     .unwrap();
+}
+
+#[test]
+fn process_vertices_writes_viewport_position_and_programmed_color_without_touching_other_vertices()
+{
+    let mut session = Session::new();
+    let mut gfx = Graphics::new();
+    let device = new_device(&mut session, &mut gfx, Version::D3d8);
+    let d8 = |request| R::D3d8 { request };
+    let mut call = |req| session.call(&mut gfx, req);
+    let buffer = |size, fvf| {
+        d8(D3d8Request::CreateVertexBuffer {
+            device,
+            size,
+            fvf,
+            pool: Pool::SystemMem,
+            usage: Usage::default(),
+        })
+    };
+    let source = handle(call(buffer(12, 0x002)).unwrap());
+    let dest = handle(call(buffer(60, 0x044)).unwrap());
+    let lock = |buffer| R::LockBuffer {
+        device,
+        buffer,
+        offset: 0,
+        size: 0,
+        flags: LockFlags::default(),
+    };
+    let unlock = |buffer, token, bytes| R::UnlockBuffer {
+        device,
+        buffer,
+        token,
+        bytes,
+    };
+    let write = lease(call(lock(source)).unwrap());
+    call(unlock(
+        source,
+        write.token,
+        [-0.5f32, 0.5, 0.25]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    ))
+    .unwrap();
+    let write = lease(call(lock(dest)).unwrap());
+    call(unlock(dest, write.token, vec![0x75; 60])).unwrap();
+    call(R::SetStreamSource {
+        device,
+        slot: 0,
+        source: Some(StreamSource {
+            buffer: source,
+            offset: 0,
+            stride: 12,
+        }),
+    })
+    .unwrap();
+    call(d8(D3d8Request::SetVertexShader {
+        device,
+        value: 0x002,
+    }))
+    .unwrap();
+    let process = |index, flags| {
+        d8(D3d8Request::ProcessVertices {
+            device,
+            source_start: 0,
+            destination_index: index,
+            count: 1,
+            destination: dest,
+            flags,
+        })
+    };
+    call(process(1, 1)).unwrap();
+    let read = lease(call(lock(dest)).unwrap());
+    let viewport = presentation();
+    let expected = [
+        viewport.width as f32 * 0.25,
+        viewport.height as f32 * 0.25,
+        0.25,
+        1.0,
+    ]
+    .into_iter()
+    .flat_map(f32::to_le_bytes)
+    .collect::<Vec<_>>();
+    assert_eq!(&read.bytes[20..36], expected);
+    assert_eq!(&read.bytes[36..40], &[0x75; 4]);
+    assert!(
+        read.bytes[..20]
+            .iter()
+            .chain(&read.bytes[40..])
+            .all(|&byte| byte == 0x75)
+    );
+    call(unlock(dest, read.token, read.bytes)).unwrap();
+
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+    let declaration = words(&[0x2000_0000, 0x4002_0000, 0xffff_ffff]);
+    let function = words(&[
+        0xfffe0101, 81, 0xa00f0000, 0x3f800000, 0, 0, 0x3f800000, 1, 0xc00f0000, 0x90e40000, 1,
+        0xd00f0000, 0xa0e40000, 0xffff,
+    ]);
+    let Response::Number(shader) = call(d8(D3d8Request::CreateVertexShader {
+        device,
+        declaration,
+        function,
+    }))
+    .unwrap() else {
+        panic!()
+    };
+    call(d8(D3d8Request::SetVertexShader {
+        device,
+        value: shader,
+    }))
+    .unwrap();
+    assert_eq!(call(process(3, 0)).unwrap_err(), Error::INVALID_CALL);
+    call(process(1, 0)).unwrap();
+    let read = lease(call(lock(dest)).unwrap());
+    assert_eq!(&read.bytes[20..36], expected);
+    assert_eq!(&read.bytes[36..40], &0xffff0000u32.to_le_bytes());
 }

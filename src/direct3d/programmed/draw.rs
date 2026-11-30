@@ -273,7 +273,9 @@ impl Session {
         if let Some(source) = source {
             let buffer = self.buffer(source.buffer, owner)?;
             if buffer.buffer_type != BufferType::Vertex
-                || !self.resource(source.buffer, owner)?.pool.gpu_visible()
+                || !(self.resource(source.buffer, owner)?.pool.gpu_visible()
+                    || device.version == Version::D3d8
+                        && self.resource(source.buffer, owner)?.pool == Pool::SystemMem)
                 || source.stride == 0
                 || !source.stride.is_multiple_of(4)
                 || source.stride > 2048
@@ -1282,7 +1284,7 @@ fn upload_expansion(
     ))
 }
 
-fn fvf_declaration(fvf: u32) -> Result<VertexDeclaration> {
+pub(super) fn fvf_declaration(fvf: u32) -> Result<VertexDeclaration> {
     use SemanticUsage::*;
     use VertexFormat::*;
     if fvf & 0xf021 != 0 {

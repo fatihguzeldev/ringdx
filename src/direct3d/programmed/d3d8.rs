@@ -1,3 +1,5 @@
+mod process;
+
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -16,6 +18,23 @@ use super::{CopyImage, Error, Handle, Pool, Response, Result, Session, Usage, Ve
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum D3d8Request {
+    CreateVertexBuffer {
+        device: Handle,
+        size: u32,
+        fvf: u32,
+        pool: Pool,
+        #[serde(default)]
+        usage: Usage,
+    },
+    ProcessVertices {
+        device: Handle,
+        source_start: u32,
+        destination_index: u32,
+        count: u32,
+        destination: Handle,
+        #[serde(default)]
+        flags: u32,
+    },
     CreateVertexShader {
         device: Handle,
         #[serde(with = "serde_bytes")]
@@ -114,6 +133,50 @@ impl Session {
     ) -> Result<Response> {
         use D3d8Request as Q;
         Ok(match request {
+            Q::CreateVertexBuffer {
+                device,
+                size,
+                fvf,
+                pool,
+                usage,
+            } => {
+                self.require_d3d8(device)?;
+                if fvf != 0 {
+                    super::draw::fvf_declaration(fvf)?;
+                }
+                let handle = self.create_buffer(
+                    graphics,
+                    device,
+                    size,
+                    super::BufferType::Vertex,
+                    pool,
+                    usage,
+                )?;
+                self.buffer_mut(handle, device)?.d3d8_fvf = fvf;
+                Response::Handle(handle)
+            }
+            Q::ProcessVertices {
+                device,
+                source_start,
+                destination_index,
+                count,
+                destination,
+                flags,
+            } => {
+                self.require_d3d8(device)?;
+                self.process_vertices8(
+                    graphics,
+                    device,
+                    source_start,
+                    destination_index
+                        ..destination_index
+                            .checked_add(count)
+                            .ok_or(Error::INVALID_CALL)?,
+                    destination,
+                    flags,
+                )?;
+                Response::Unit
+            }
             Q::CreateVertexShader {
                 device,
                 declaration,

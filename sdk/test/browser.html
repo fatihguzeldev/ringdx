@@ -4,13 +4,16 @@
 <canvas width="32" height="32"></canvas>
 <script type="module">
   import { verifyInterop, verifyShaders } from "./browser-fixture.mjs";
+  import { verifyProgrammed } from "./programmed-fixture.mjs";
 
   window.result = (async () => {
     try {
       if (new URLSearchParams(location.search).has("shaders")) {
         return { ok: true, details: await verifyShaders() };
       }
-      return { ok: true, details: await verifyInterop(document.querySelector("canvas")) };
+      const legacy = await verifyInterop(document.querySelector("canvas"));
+      const programmed = await verifyProgrammed();
+      return { ok: true, details: `${legacy}\n${programmed}` };
     } catch (error) {
       return {
         ok: false,

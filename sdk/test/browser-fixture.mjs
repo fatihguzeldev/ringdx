@@ -8,7 +8,7 @@ export async function verifyShaders() {
   const adapter = await navigator.gpu?.requestAdapter();
   check(adapter, "the browser did not expose a WebGPU adapter");
   const device = await adapter.requestDevice();
-  const modules = ["pixel", "clear", "blit", "draw", "present"];
+  const modules = ["pixel", "clear", "blit", "draw", "present", "scale", "occlusion"];
   const sources = await Promise.all(modules.map(async (name) => {
     const response = await fetch(`../../src/webgpu/${name}.wgsl`);
     check(response.ok, `failed to fetch ${name}`);
@@ -18,14 +18,14 @@ export async function verifyShaders() {
   for (let index = 0; index < modules.length; index += 1) {
     const shader = device.createShaderModule({
       label: modules[index],
-      code: index === 0 ? sources[0] : sources[0] + "\n" + sources[index],
+      code: index === 0 || modules[index] === "occlusion" ? sources[index] : sources[0] + "\n" + sources[index],
     });
     const messages = (await shader.getCompilationInfo()).messages;
     errors.push(...messages.filter((item) => item.type === "error").map((item) =>
       `${modules[index]}:${item.lineNum}:${item.linePos}: ${item.message}`));
   }
   check(errors.length === 0, errors.join("\n"));
-  return "all five WGSL modules compiled";
+  return "all fixed WGSL modules compiled";
 }
 
 export async function verifyInterop(canvas) {

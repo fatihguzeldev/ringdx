@@ -1,0 +1,475 @@
+import { createSession } from "../index.js";
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+const presentation = { width: 32, height: 32, format: "xrgb8888" };
+
+function words(values) {
+  const bytes = new Uint8Array(values.length * 4);
+  const data = new DataView(bytes.buffer);
+  values.forEach((value, index) => data.setUint32(index * 4, value, true));
+  return bytes;
+}
+
+function vertices(textured = false) {
+  const stride = textured ? 24 : 16;
+  const bytes = new Uint8Array(3 * stride);
+  const data = new DataView(bytes.buffer);
+  const positions = [[-.8, .8, .25], [-.8, -.8, .25], [.8, .8, .25]];
+  positions.forEach((position, vertex) => {
+    position.forEach((value, axis) => data.setFloat32(vertex * stride + axis * 4, value, true));
+    data.setUint32(vertex * stride + 12, 0xff00ff00, true);
+  });
+  return bytes;
+}
+
+const redShader = words([
+  0xffff0200,                   // ps_2_0
+  0x05000051, 0xa00f0000,       // def c0
+  0x3f800000, 0, 0, 0x3f800000, // (1, 0, 0, 1)
+  0x02000001, 0x800f0800, 0xa0e40000, // mov oC0, c0
+  0xffff,
+]);
+
+const sampleShader = words([
+  0xffff0200,
+  0x0200001f, 0x80000000, 0xb00f0000, // dcl t0
+  0x0200001f, 0x90000000, 0xa00f0800, // dcl_2d s0
+  0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800, // texld r0, t0, s0
+  0x02000001, 0x800f0800, 0x80e40000, // mov oC0, r0
+  0xffff,
+]);
+
+function calls(session, version, parameters = presentation) {
+  const call = (op, args = {}) => session.dispatchDirect3dDevice({ op, ...args });
+  const factory = call("create_factory", { version }).value;
+  const device = call("create_device", { factory, presentation: parameters }).value;
+  return {
+    factory,
+    device,
+    call,
+    dev: (op, args) => call(op, { device, ...args }),
+    d3d9: (op, args) => call("d3d9", { request: { op, device, ...args } }).value,
+    ex: (op, args) => call("d3d9_ex", { request: { op, device, ...args } }).value,
+  };
+}
+
+function upload(dev, buffer_type, bytes) {
+  const buffer = dev("create_buffer", { size: bytes.length, buffer_type, pool: "default" }).value;
+  const lock = dev("lock_buffer", { buffer }).value;
+  dev("unlock_buffer", { buffer, token: lock.token, bytes });
+  return buffer;
+}
+
+function triangle(dev, primitive_count = 1) {
+  dev("draw_indexed", {
+    primitive: "triangle_list", base_vertex: 0, min_vertex: 0,
+    vertex_count: 3, start_index: 0, primitive_count,
+  });
+}
+
+function draw(dev, primitive_count = 1) {
+  dev("begin_scene");
+  triangle(dev, primitive_count);
+  dev("end_scene");
+}
+
+function resultCode(run) {
+  try {
+    run();
+    return 0;
+  } catch (error) {
+    if (typeof error.hresult !== "number") throw error;
+    return error.hresult;
+  }
+}
+
+async function countSamples(d3d9, render) {
+  const query = d3d9("create_query", { kind: "occlusion" }).value;
+  d3d9("issue_query", { query, flags: 2 });
+  render();
+  d3d9("issue_query", { query, flags: 1 });
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const result = d3d9("get_query_data", { query, size: 4, flags: 1 }).value;
+    if (result.hresult === 0) {
+      d3d9("release_query", { query });
+      return result.data;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 4));
+  }
+  throw new Error("occlusion count did not complete");
+}
+
+function pixel(data, x, y) {
+  return [...data.bytes.subarray(data.pitch * y + x * 4, data.pitch * y + x * 4 + 3)];
+}
+
+async function verifyDraw(version, programmable) {
+  const session = await createSession();
+  try {
+    const { factory, device, call, dev, d3d9 } = calls(session, version);
+    const back = dev("back_buffer", { index: 0 }).value;
+    const vertex = upload(dev, "vertex", vertices());
+    const index = upload(dev, "index16", new Uint8Array([0, 0, 1, 0, 2, 0]));
+    dev("set_stream_source", { slot: 0, source: { buffer: vertex, offset: 0, stride: 16 } });
+    dev("set_indices", { buffer: index });
+    dev("set_fvf", { fvf: 0x42 }); // XYZ + diffuse
+    dev("set_render_state", { state: 22, value: 1 }); // no culling
+    if (programmable) {
+      const shader = dev("create_shader", { bytes: redShader }).value;
+      dev("set_shader", { shader, vertex: false });
+    }
+    dev("clear", { color: 0xff0000ff });
+    draw(dev);
+    session.flush();
+    const first = session.stats();
+    draw(dev);
+    session.flush();
+    const repeated = session.stats();
+    check(first.bufferUploads === 2n, `${version}: expected one upload per resident buffer`);
+    check(repeated.bufferUploads === first.bufferUploads, `${version}: warm draw reuploaded buffers`);
+    check(first.programPipelineBuilds === 1n, `${version}: expected one warm pipeline`);
+    check(repeated.programPipelineBuilds === first.programPipelineBuilds, `${version}: warm draw rebuilt its pipeline`);
+    check(repeated.programBindGroupBuilds === first.programBindGroupBuilds, `${version}: unchanged draw rebuilt bindings`);
+    check(repeated.readbacks === 0n, `${version}: ordinary draw read pixels back to the CPU`);
+
+    const rendered = await session.readbackDeviceSurface(device, back, 0);
+    const expected = programmable ? "0,0,255" : "0,255,0";
+    check(pixel(rendered, 8, 8).join() === expected,
+      `${version}: expected ${expected}, got ${pixel(rendered, 8, 8)}`);
+    check(pixel(rendered, 28, 29).join() === "255,0,0", `${version}: untouched pixels changed`);
+
+    if (programmable) {
+      let visible = 0;
+      for (let y = 0; y < presentation.height; y += 1) {
+        for (let x = 0; x < presentation.width; x += 1) {
+          if (pixel(rendered, x, y).join() === expected) visible += 1;
+        }
+      }
+      const passes = session.stats().programRenderPasses;
+      draw(dev);
+      const actual = await countSamples(d3d9, () => draw(dev));
+      check(visible > 200 && visible < 400 && actual === visible,
+        `${version}: occlusion counted ${actual} samples, color image shows ${visible}`);
+      check(session.stats().programRenderPasses - passes === 2n,
+        "a counted draw may not join an uncounted pass with the same targets");
+      check(await countSamples(d3d9, () => {}) === 0, `${version}: empty occlusion result`);
+      const triangles = 2050;
+      const repeatedIndices = new Uint8Array(triangles * 6);
+      for (let offset = 0; offset < repeatedIndices.length; offset += 6) {
+        repeatedIndices.set([0, 0, 1, 0, 2, 0], offset);
+      }
+      const overlapping = upload(dev, "index16", repeatedIndices);
+      dev("set_indices", { buffer: overlapping });
+      const dense = await countSamples(d3d9, () => draw(dev, triangles));
+      check(dense === visible * triangles,
+        `${version}: overlapping draws counted ${dense}, expected ${visible * triangles}`);
+      await verifyStretch(session, device, dev, d3d9);
+      await verifyMrt(session, call, factory, dev, d3d9);
+    }
+  } finally {
+    session.free();
+  }
+}
+
+async function verifyMrt(session, call, factory, dev, d3d9) {
+  const caps = call("caps", { factory, adapter: 0 }).value;
+  const shader = dev("create_shader", { bytes: words([
+    0xffff0200,
+    0x05000051, 0xa00f0000, 0x3f800000, 0, 0, 0x3f800000,
+    ...[0, 1, 2, 3].flatMap((slot) => [0x02000001, 0x800f0800 + slot, 0xa0e40000]),
+    0xffff,
+  ]) }).value;
+  dev("set_shader", { shader, vertex: false });
+  for (let slot = 1; slot < 4; slot += 1) {
+    const target = dev("create_image", {
+      spec: { desc: presentation, pool: "default", usage: 1, surface: true },
+    }).value;
+    dev("set_render_target", { slot, target });
+  }
+  draw(dev);
+  session.flush();
+  const before = session.stats();
+  const samples = await countSamples(d3d9, () => {
+    dev("begin_scene");
+    const code = resultCode(() => triangle(dev));
+    dev("end_scene");
+    const allowed = caps.max_occlusion_render_targets >= 4;
+    check(code === (allowed ? 0 : 0x8876086a), `occlusion with four outputs returned ${code}`);
+  });
+  if (caps.max_occlusion_render_targets < 4) {
+    check(samples === 0 && session.stats().draws === before.draws,
+      "rejected occlusion with four outputs changed the command stream");
+  } else {
+    check(samples > 0, "the adapter advertises occlusion with four outputs and must count them");
+  }
+  draw(dev);
+  session.flush();
+}
+
+async function verifyStretch(session, device, dev, d3d9) {
+  const surface = (width) => dev("create_image", {
+    spec: { desc: { width, height: 1, format: "xrgb8888" }, pool: "default", usage: 1, surface: true },
+  }).value;
+  const source = surface(2);
+  const target = surface(1);
+  d3d9("color_fill", { target: source, rect: { left: 0, top: 0, right: 1, bottom: 1 }, color: 0xffff0000 });
+  d3d9("color_fill", { target: source, rect: { left: 1, top: 0, right: 2, bottom: 1 }, color: 0xff00ff00 });
+  const stats = session.stats();
+  d3d9("stretch_rect", { source, target, filter: 2 });
+  session.flush();
+  check(session.stats().readbacks === stats.readbacks, "linear StretchRect unexpectedly reads back");
+  const result = await session.readbackDeviceSurface(device, target, 0);
+  const [blue, green, red] = pixel(result, 0, 0);
+  check(blue === 0 && Math.abs(green - 128) <= 1 && Math.abs(red - 128) <= 1,
+    `linear StretchRect should average red and green, got ${[blue, green, red]}`);
+}
+
+async function verifyWarmMaterials() {
+  const session = await createSession();
+  try {
+    const { device, dev } = calls(session, "d3d9");
+    const back = dev("back_buffer").value;
+    const vertex = upload(dev, "vertex", vertices(true));
+    const index = upload(dev, "index16", new Uint8Array([0, 0, 1, 0, 2, 0]));
+    dev("set_stream_source", { slot: 0, source: { buffer: vertex, offset: 0, stride: 24 } });
+    dev("set_indices", { buffer: index });
+    dev("set_fvf", { fvf: 0x142 });
+    dev("set_render_state", { state: 22, value: 1 });
+    const shader = dev("create_shader", { bytes: sampleShader }).value;
+    dev("set_shader", { shader, vertex: false });
+    const textures = [];
+    for (const color of [[0, 0, 255, 255], [0, 255, 0, 255]]) {
+      const image = dev("create_image", {
+        spec: { desc: { width: 1, height: 1, format: "argb8888" }, pool: "managed" },
+      }).value;
+      const lease = dev("lock_image", { image }).value;
+      const bytes = new Uint8Array(lease.pixels.pitch);
+      bytes.set(color);
+      dev("unlock_image", { image, token: lease.token, pixels: { pitch: lease.pixels.pitch, bytes } });
+      textures.push(image);
+      dev("set_texture", { slot: 0, texture: image });
+      draw(dev);
+    }
+    session.flush();
+    const before = session.stats();
+    check(before.programPipelineBuilds === 1n && before.programBindGroupBuilds === 2n,
+      "two warm materials should use one pipeline and two bind groups");
+    const prepare = [];
+    const submit = [];
+    for (let frame = 0; frame < 100; frame += 1) {
+      const start = performance.now();
+      dev("begin_scene");
+      for (let index = 0; index < 100; index += 1) {
+        dev("set_texture", { slot: 0, texture: textures[index % 2] });
+        triangle(dev);
+      }
+      dev("end_scene");
+      const recorded = performance.now();
+      session.flush();
+      prepare.push(recorded - start);
+      submit.push(performance.now() - recorded);
+    }
+    const after = session.stats();
+    check(after.draws - before.draws === 10_000n, "alternating workload did not record all draws");
+    check(after.programRenderPasses - before.programRenderPasses === 100n,
+      "each group of 100 compatible draws should use a single render pass");
+    for (const counter of ["bufferUploads", "uploads", "programPipelineBuilds", "programBindGroupBuilds", "readbacks"]) {
+      check(after[counter] === before[counter], `alternating warm draws changed ${counter}`);
+    }
+    const result = await session.readbackDeviceSurface(device, back, 0);
+    check(pixel(result, 8, 8).join() === "0,255,0", "the second material must win each pair");
+    const boundary = session.stats().programRenderPasses;
+    dev("set_texture", { slot: 0, texture: textures[0] });
+    draw(dev);
+    draw(dev);
+    dev("clear", { color: 0xff0000ff });
+    dev("set_texture", { slot: 0, texture: textures[1] });
+    draw(dev);
+    draw(dev);
+    const split = await session.readbackDeviceSurface(device, back, 0);
+    check(session.stats().programRenderPasses - boundary === 2n,
+      "an intervening clear must split compatible draw groups");
+    check(pixel(split, 8, 8).join() === "0,255,0" && pixel(split, 28, 29).join() === "255,0,0",
+      "pass batching must preserve the order of draws, clear, and readback");
+    dev("set_shader", { shader: null, vertex: false });
+    for (const slot of [0, 1]) {
+      dev("set_texture", { slot: 0, texture: textures[slot] });
+      draw(dev);
+      const fixed = await session.readbackDeviceSurface(device, back, 0);
+      const expected = slot === 0 ? "0,0,0" : "0,255,0";
+      check(pixel(fixed, 8, 8).join() === expected,
+        "fixed stage zero must modulate the bound texture by diffuse vertex color");
+    }
+    const p95 = (data) => data.sort((a, b) => a - b)[94].toFixed(2);
+    return `10,000 alternating draws, p95 per 100 draws ${p95(prepare)} ms prepare, ${p95(submit)} ms submit`;
+  } finally {
+    session.free();
+  }
+}
+
+async function verifyOpaqueTextureAlpha() {
+  const session = await createSession();
+  try {
+    const { device, dev } = calls(session, "d3d9");
+    const back = dev("back_buffer").value;
+    const vertex = upload(dev, "vertex", vertices(true));
+    const index = upload(dev, "index16", new Uint8Array([0, 0, 1, 0, 2, 0]));
+    dev("set_stream_source", { slot: 0, source: { buffer: vertex, offset: 0, stride: 24 } });
+    dev("set_indices", { buffer: index });
+    dev("set_fvf", { fvf: 0x142 });
+    dev("set_render_state", { state: 22, value: 1 });
+    const shader = dev("create_shader", { bytes: words([
+      0xffff0200,
+      0x0200001f, 0x80000000, 0xb00f0000, // dcl t0
+      0x0200001f, 0x90000000, 0xa00f0800, // dcl_2d s0
+      0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800, // texld r0, t0, s0
+      0x02000001, 0x800f0001, 0x80ff0000, // mov r1, r0.aaaa
+      0x02000001, 0x800f0800, 0x80e40001, // mov oC0, r1
+      0xffff,
+    ]) }).value;
+    dev("set_shader", { shader, vertex: false });
+    const textures = [];
+    for (const format of ["argb8888", "xrgb8888"]) {
+      const image = dev("create_image", {
+        spec: { desc: { width: 1, height: 1, format }, pool: "managed" },
+      }).value;
+      const lease = dev("lock_image", { image }).value;
+      const pitch = lease.pixels.pitch;
+      dev("unlock_image", { image, token: lease.token, pixels: { pitch, bytes: new Uint8Array(pitch) } });
+      textures.push(image);
+    }
+    for (const slot of [0, 1, 0]) {
+      dev("set_texture", { slot: 0, texture: textures[slot] });
+      draw(dev);
+      const read = await session.readbackDeviceSurface(device, back, 0);
+      const expected = slot === 1 ? "255,255,255" : "0,0,0";
+      check(pixel(read, 8, 8).join() === expected,
+        `texture sampled alpha must match ${slot === 1 ? "opaque XRGB" : "transparent ARGB"}`);
+    }
+    check(session.stats().programPipelineBuilds === 2n,
+      "changing texture alpha format must specialize once for each format");
+  } finally {
+    session.free();
+  }
+}
+
+async function verifyPhysicalLoss() {
+  const adapter = await navigator.gpu.requestAdapter();
+  const prototype = Object.getPrototypeOf(adapter);
+  const original = prototype.requestDevice;
+  let raw;
+  prototype.requestDevice = async function (...args) {
+    raw = await original.apply(this, args);
+    return raw;
+  };
+  let session;
+  try {
+    session = await createSession();
+  } finally {
+    prototype.requestDevice = original;
+  }
+  try {
+    const base = calls(session, "d3d9");
+    const extended = calls(session, "d3d9_ex");
+    check(raw, "test could not capture the GPUDevice");
+    raw.destroy();
+    await raw.lost;
+    check(resultCode(() => base.d3d9("test_cooperative_level")) === 0x88760868,
+      "loss must surface as DEVICELOST in Direct3D 9");
+    check(resultCode(() => extended.ex("check_device_state")) === 0x88760870,
+      "permanent loss must surface as DEVICEREMOVED in Direct3D 9Ex");
+    check(resultCode(() => extended.ex("present_ex")) === 0x88760870,
+      "permanent loss must reject new 9Ex presents");
+    check(base.dev("device_status").value === "lost", "base device status survived loss");
+    check(extended.dev("device_status").value === "removed", "Ex device status survived loss");
+    check(base.call("release", { handle: base.device }).value === 0,
+      "base device references should remain releasable after loss");
+    check(extended.call("release", { handle: extended.device }).value === 0,
+      "Ex device references should remain releasable after loss");
+  } finally {
+    session.free();
+  }
+}
+
+async function verifyEx() {
+  const canvas = new OffscreenCanvas(32, 32);
+  const session = await createSession(canvas);
+  try {
+    const { device, dev, ex } = calls(session, "d3d9_ex", {
+      ...presentation, swap_effect: "flip_ex", back_buffer_count: 2,
+    });
+    ex("set_maximum_frame_latency", { frames: 1 });
+    dev("clear", { color: 0xff112233 });
+    ex("present_ex");
+    dev("clear", { color: 0xff00ff00 });
+    let nonblocking;
+    try {
+      ex("present_ex", { flags: 1 });
+    } catch (error) {
+      nonblocking = error.hresult;
+    }
+    check(nonblocking === 0x8876021c, "9Ex should report a full nonblocking queue");
+    const waiting = session.dispatchDirect3dDevice({ op: "d3d9_ex", request: { op: "present_ex", device } });
+    check(waiting instanceof Promise, "9Ex wait must yield the browser thread");
+    await waiting;
+    check(ex("get_last_present_count").value === 2n, "9Ex accepted count changed on failed present");
+    check(session.stats().presents === 2n, "9Ex should submit two WebGPU presents");
+    const image = await createImageBitmap(canvas);
+    try {
+      const snapshot = new OffscreenCanvas(32, 32).getContext("2d");
+      snapshot.drawImage(image, 0, 0);
+      check([...snapshot.getImageData(8, 8, 1, 1).data].join() === "0,255,0,255",
+        "9Ex did not present the second buffer to the browser canvas");
+    } finally {
+      image.close();
+    }
+    const time = performance.now();
+    const vblank = session.dispatchDirect3dDevice({
+      op: "d3d9_ex", request: { op: "wait_for_v_blank", device, now_ns: 0n },
+    });
+    check(vblank instanceof Promise, "9Ex vblank must yield the browser thread");
+    check((await vblank).value.value > 0n && performance.now() - time >= 10,
+      "9Ex vblank did not wait for the virtual timeline");
+  } finally {
+    session.free();
+  }
+}
+
+async function verifySharedBacking() {
+  const session = await createSession();
+  try {
+    const writer = calls(session, "d3d9_ex");
+    const reader = calls(session, "d3d9_ex");
+    const image = { desc: presentation, pool: "default" };
+    const opened = writer.ex("create_image_ex", { family: "render_target", image, shared: 0n }).value;
+    const alias = reader.ex("create_image_ex", { family: "render_target", image, shared: opened.shared }).value;
+    check(opened.resource !== alias.resource, "shared views must have separate object handles");
+    const before = session.stats();
+    writer.d3d9("color_fill", { target: opened.resource, color: 0xff112233 });
+    writer.call("release", { handle: opened.resource });
+    writer.ex("close_shared_handle", { shared: opened.shared });
+    session.flush();
+    const submitted = session.stats();
+    check(submitted.uploads === before.uploads && submitted.readbacks === before.readbacks,
+      "same-session sharing unexpectedly staged pixels through the CPU");
+    const pixels = await session.readbackDeviceSurface(reader.device, alias.resource, 0);
+    check(pixel(pixels, 8, 8).join() === "51,34,17",
+      "shared backing did not survive closing the writer's view and share handle");
+  } finally {
+    session.free();
+  }
+}
+
+export async function verifyProgrammed() {
+  await verifyDraw("d3d8", false);
+  await verifyDraw("d3d9", true);
+  await verifyEx();
+  await verifySharedBacking();
+  await verifyOpaqueTextureAlpha();
+  await verifyPhysicalLoss();
+  const workload = await verifyWarmMaterials();
+  return `Direct3D 8/9 programmable rendering, persistent buffers, occlusion and 9Ex presentation\n${workload}`;
+}

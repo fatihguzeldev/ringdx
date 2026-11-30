@@ -1,7 +1,7 @@
 {
   "name": "ringdx",
   "version": "0.1.0",
-  "description": "DirectDraw and legacy Direct3D rendering on WebGPU",
+  "description": "DirectDraw and Direct3D rendering on WebGPU",
   "type": "module",
   "files": [
     "index.js",

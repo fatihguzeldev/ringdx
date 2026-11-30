@@ -10,6 +10,11 @@ export interface Direct3dRequest {
   [field: string]: unknown;
 }
 
+export interface Direct3dDeviceRequest {
+  op: string;
+  [field: string]: unknown;
+}
+
 export interface GraphicsResponse {
   kind: string;
   value?: unknown;
@@ -27,6 +32,9 @@ export interface SessionStatistics {
   uploadBytes: bigint;
   bufferUploads: bigint;
   bufferUploadBytes: bigint;
+  programPipelineBuilds: bigint;
+  programBindGroupBuilds: bigint;
+  programRenderPasses: bigint;
   blits: bigint;
   draws: bigint;
   clears: bigint;
@@ -41,9 +49,12 @@ export interface BrowserSession {
    */
   dispatchDirectDraw(request: DirectDrawRequest): GraphicsResponse | Promise<GraphicsResponse>;
   dispatchDirect3d(request: Direct3dRequest): GraphicsResponse;
+  /** Dispatches a Direct3D 8, 9 or 9Ex device operation. */
+  dispatchDirect3dDevice(request: Direct3dDeviceRequest): GraphicsResponse | Promise<GraphicsResponse>;
   flush(): void;
   stats(): SessionStatistics;
   readbackSurface(handle: Handle): Promise<PixelData>;
+  readbackDeviceSurface(device: Handle, surface: Handle, level: number): Promise<PixelData>;
   free(): void;
 }
 

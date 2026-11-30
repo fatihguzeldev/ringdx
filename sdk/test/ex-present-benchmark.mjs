@@ -2,7 +2,45 @@ import { createSession } from "../index.js";
 
 const frames = 1000;
 const textUsage = 0x10000000;
-const p95 = samples => samples.sort((a, b) => a - b)[Math.ceil(samples.length * 0.95) - 1];
+function percentiles(samples) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const value = p => +sorted[Math.ceil(sorted.length * p) - 1].toFixed(3);
+  return { median: value(0.5), p95: value(0.95), p99: value(0.99) };
+}
+
+function gpuTimer(client) {
+  const d9 = (op, args = {}) => client.call("d3d9", {request: {op, device: client.device, ...args}}).value.value;
+  const query = kind => d9("create_query", {kind});
+  const timed = d9("check_query_support", {kind: "timestamp"});
+  const start = timed && query("timestamp"), end = timed && query("timestamp");
+  const fence = query("event");
+  const issue = query => d9("issue_query", {query, flags: 1});
+  const read = async (query, size) => {
+    const deadline = performance.now() + 10000;
+    do {
+      const value = d9("get_query_data", {query, size, flags: 1});
+      if (value.hresult === 0) return value.data;
+      await new Promise(resolve => setTimeout(resolve, 1));
+    } while (performance.now() < deadline);
+    throw new Error("GPU benchmark fence timed out");
+  };
+  return {
+    start() { if (timed) issue(start); },
+    async finish() {
+      if (timed) issue(end);
+      issue(fence);
+      const drain = performance.now();
+      await read(fence, 4);
+      const queueDrainMs = performance.now() - drain;
+      let gpuSpanMs = null;
+      if (timed) {
+        const [first, last] = await Promise.all([read(start, 8), read(end, 8)]);
+        gpuSpanMs = Number(last - first) / 1e6;
+      }
+      return { queueDrainMs, gpuSpanMs };
+    },
+  };
+}
 
 function createDevice(session, parameters) {
   const call = (op, args) => session.dispatchDirect3dDevice({ op, ...args });
@@ -13,10 +51,14 @@ function createDevice(session, parameters) {
   return { call, dev, ex, device };
 }
 
-function makeGlyphTransfer(writer, reader) {
+function makeGlyphTransfer(writer, reader, session) {
   const image = { desc: { width: 64, height: 16, format: "a1" }, pool: "default", usage: textUsage };
+  const initialBytes = session.stats().liveResourceBytes;
   const create = writer.ex("create_image_ex", { family: "texture", image, shared: 0n }).value.value;
+  const writerBytes = session.stats().liveResourceBytes;
   const open = reader.ex("create_image_ex", { family: "texture", image, shared: create.shared }).value.value;
+  if (writerBytes <= initialBytes || session.stats().liveResourceBytes !== writerBytes)
+    throw new Error("opening a shared image changed its backing allocation");
   const input = writer.dev("create_image", { spec: image }).value;
   const surface = (device, texture) => device.dev("surface_level", { texture, level: 0 }).value;
   const glyph = surface(writer, input);
@@ -43,7 +85,7 @@ function makeGlyphTransfer(writer, reader) {
   return frame => { write(frame % 8); consume(frame % 8); };
 }
 
-async function measure(width, height, latency, swapEffect, compose) {
+async function measure(width, height, latency, swapEffect, compose, repetition) {
   const session = await createSession(new OffscreenCanvas(width, height));
   try {
     const parameters = { width, height, format: "xrgb8888", swap_effect: swapEffect,
@@ -51,16 +93,18 @@ async function measure(width, height, latency, swapEffect, compose) {
     const writer = createDevice(session, parameters);
     writer.ex("set_maximum_frame_latency", { frames: latency });
     const transfer = compose && makeGlyphTransfer(writer,
-      createDevice(session, { width: 64, height: 16, format: "xrgb8888" }));
+      createDevice(session, { width: 64, height: 16, format: "xrgb8888" }), session);
+    const timer = gpuTimer(writer);
     const prepare = [];
     const accept = [];
     const frameTimes = [];
     let peakQueue = 0;
+    let peakLiveResourceBytes = 0;
     let suspended = 0;
     let before;
-    const warmup = 20;
+    const warmup = 120;
     for (let i = 0; i < frames + warmup; i++) {
-      if (i === warmup) before = session.stats();
+      if (i === warmup) { before = session.stats(); timer.start(); }
       const frameStart = performance.now();
       writer.dev("clear", { color: 0xff101010 + i });
       if (transfer) transfer(i);
@@ -76,12 +120,16 @@ async function measure(width, height, latency, swapEffect, compose) {
         frameTimes.push(performance.now() - frameStart);
         prepare.push(prepared - start);
         accept.push(elapsed);
-        peakQueue = Math.max(peakQueue, Number(session.stats().queuedPresents));
+        const stats = session.stats();
+        peakQueue = Math.max(peakQueue, Number(stats.queuedPresents));
+        peakLiveResourceBytes = Math.max(peakLiveResourceBytes, Number(stats.liveResourceBytes));
       }
     }
+    const completion = await timer.finish();
     const after = session.stats();
     if (after.presents - before.presents !== BigInt(frames) || after.readbacks !== before.readbacks ||
-        after.uploadBytes !== before.uploadBytes || peakQueue > latency) {
+        after.uploadBytes !== before.uploadBytes || after.bufferUploadBytes !== before.bufferUploadBytes ||
+        after.readbackBytes !== before.readbackBytes || after.resolveBytes !== before.resolveBytes || peakQueue > latency) {
       throw new Error("unexpected queued frame count or steady-state data transfer");
     }
     let statistics;
@@ -90,21 +138,24 @@ async function measure(width, height, latency, swapEffect, compose) {
       if (error.hresult !== 0x88760884) throw error;
       statistics = "disjoint";
     }
-    return { width, height, latency, swapEffect, compose, frames, peakQueue, suspended,
-      presentPrepareP95Ms: +p95(prepare).toFixed(3), presentAcceptanceP95Ms: +p95(accept).toFixed(3),
-      frameP95Ms: +p95(frameTimes).toFixed(3),
-      blits: Number(after.blits - before.blits), uploadBytes: Number(after.uploadBytes - before.uploadBytes),
-      readbacks: Number(after.readbacks - before.readbacks), displayStats: statistics };
+    return { width, height, latency, swapEffect, compose, frames, repetition, warmup, peakQueue, suspended,
+      presentPrepareMs: percentiles(prepare), presentAcceptanceMs: percentiles(accept), cpuFrameMs: percentiles(frameTimes),
+      ...completion, peakLiveResourceBytes, blits: Number(after.blits - before.blits),
+      uploadBytes: Number(after.uploadBytes + after.bufferUploadBytes - before.uploadBytes - before.bufferUploadBytes),
+      resolveBytes: Number(after.resolveBytes - before.resolveBytes), readbackBytes: Number(after.readbackBytes - before.readbackBytes),
+      readbacks: Number(after.readbacks - before.readbacks), displayStats: statistics,
+      samples: { presentPrepareMs: prepare, presentAcceptanceMs: accept, cpuFrameMs: frameTimes } };
   } finally { session.free(); }
 }
 
 export async function benchmarkPresents() {
   const rows = [];
-  for (const [width, height] of [[1920, 1080], [2560, 1440]]) {
-    for (const latency of [1, 2, 3]) {
-      for (const swap of ["flip_ex", "copy"]) {
+  for (let repetition = 1; repetition <= 3; repetition++) {
+    for (const [width, height] of [[1920, 1080], [2560, 1440]]) {
+      for (const latency of [1, 2, 3]) {
         for (const compose of [false, true]) {
-          rows.push(await measure(width, height, latency, swap, compose));
+          const variants = repetition % 2 ? ["flip_ex", "copy"] : ["copy", "flip_ex"];
+          for (const swap of variants) rows.push(await measure(width, height, latency, swap, compose, repetition));
         }
       }
     }

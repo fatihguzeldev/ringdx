@@ -1661,3 +1661,56 @@ fn lockable_backbuffers_follow_native_presentation_flags() {
         );
     }
 }
+
+#[test]
+fn requested_windowed_blit_statistics_match_native_zeros_and_flip_requires_observed_delivery() {
+    let mut graphics = Graphics::new();
+    let mut session = Session::new();
+    let factory = handle(
+        session
+            .call(&mut graphics, Request::CreateFactory { version: Extended })
+            .unwrap(),
+    );
+    for effect in [SwapEffect::Copy, SwapEffect::FlipEx] {
+        let device = handle(
+            session
+                .call(
+                    &mut graphics,
+                    Request::D3d9Ex {
+                        request: Ex::CreateDeviceEx {
+                            factory,
+                            creation: ringdx::direct3d::programmed::CreationParameters {
+                                behavior_flags: 0x4040,
+                                ..Default::default()
+                            },
+                            presentation: presentation(PixelFormat::Xrgb8888, effect),
+                            fullscreen_mode: None,
+                        },
+                    },
+                )
+                .unwrap(),
+        );
+        let result = ex(
+            &mut session,
+            &mut graphics,
+            Ex::GetPresentStats {
+                device,
+                swap_chain: None,
+            },
+        );
+        if effect == SwapEffect::FlipEx {
+            assert_eq!(result, Err(Error::Hresult(0x88760884)));
+        } else {
+            assert_eq!(
+                result,
+                Ok(D3d9ExResponse::Statistics {
+                    present_count: 0,
+                    present_refresh_count: 0,
+                    sync_refresh_count: 0,
+                    sync_qpc_time: 0,
+                    sync_gpu_time: 0
+                })
+            );
+        }
+    }
+}

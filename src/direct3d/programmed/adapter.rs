@@ -6,6 +6,7 @@ use super::{
     valid_adapter,
 };
 
+pub(super) const ENABLE_PRESENT_STATS: u32 = 0x4000;
 const SOFTWARE: u32 = 0x20;
 const HARDWARE: u32 = 0x40;
 const MIXED: u32 = 0x80;
@@ -41,7 +42,7 @@ impl Default for CreationParameters {
     }
 }
 impl CreationParameters {
-    pub(super) fn validate(self) -> Result<()> {
+    pub(super) fn validate(self, version: Version) -> Result<()> {
         valid_adapter(self.adapter)?;
         validate_device_type(self.device_type)?;
         let vp = self.behavior_flags & (SOFTWARE | HARDWARE | MIXED);
@@ -54,8 +55,15 @@ impl CreationParameters {
         const FPU_PRESERVE: u32 = 0x2;
         const MULTITHREADED: u32 = 0x4;
         const NO_WINDOW_CHANGES: u32 = 0x800;
-        let supported =
+        let mut supported =
             SOFTWARE | HARDWARE | MIXED | FPU_PRESERVE | MULTITHREADED | NO_WINDOW_CHANGES;
+        // Software vertex work already executes on the caller thread, and the browser has no PrintScreen hook.
+        if version != Version::D3d8 {
+            supported |= 0x2000;
+        }
+        if version.is_ex() {
+            supported |= ENABLE_PRESENT_STATS | 0x8000;
+        }
         if self.behavior_flags & !supported != 0 {
             return Err(Error::NOT_AVAILABLE);
         }

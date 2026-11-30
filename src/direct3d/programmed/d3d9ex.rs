@@ -386,6 +386,13 @@ pub enum D3d9ExResponse {
         resource: Handle,
         shared: Option<Handle>,
     },
+    Statistics {
+        present_count: u32,
+        present_refresh_count: u32,
+        sync_refresh_count: u32,
+        sync_qpc_time: u64,
+        sync_gpu_time: u64,
+    },
     WaitDeadlineNs(u64),
 }
 
@@ -573,8 +580,23 @@ impl Session {
                 D3d9ExResponse::Count(chain.present_count)
             }
             GetPresentStats { device, swap_chain } => {
-                self.ex_chain(device, swap_chain)?;
-                return Err(PRESENT_STATISTICS_DISJOINT);
+                let dev = self.require_ex(device)?;
+                dev.state.check()?;
+                let chain = self.ex_chain(device, swap_chain)?;
+                if dev.creation.behavior_flags & super::adapter::ENABLE_PRESENT_STATS == 0
+                    || !chain.presentation.windowed
+                    || chain.presentation.swap_effect == SwapEffect::FlipEx
+                {
+                    return Err(PRESENT_STATISTICS_DISJOINT);
+                }
+                // The D3D9Ex windowed blit model defines a zeroed statistics structure.
+                D3d9ExResponse::Statistics {
+                    present_count: 0,
+                    present_refresh_count: 0,
+                    sync_refresh_count: 0,
+                    sync_qpc_time: 0,
+                    sync_gpu_time: 0,
+                }
             }
             CheckDeviceState { device } => {
                 self.require_ex(device)?.state.check()?;

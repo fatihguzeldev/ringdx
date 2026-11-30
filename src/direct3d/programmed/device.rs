@@ -420,7 +420,7 @@ impl Session {
             .get(factory.0)
             .ok_or(Error::INVALID_CALL)?
             .legacy_pixel_minor;
-        creation.validate()?;
+        creation.validate(version)?;
         let presentation = presentation.validate(version, graphics.max_extent())?;
         let prepared = prepare_chain(graphics, presentation)?;
         let depth = prepare_depth(graphics, presentation)?;

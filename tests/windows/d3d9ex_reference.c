@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
     pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 2; pp.SwapEffect = D3DSWAPEFFECT_FLIPEX;
     pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
     IDirect3DDevice9Ex *device = NULL, *reader = NULL;
-    OK(IDirect3D9Ex_CreateDeviceEx(factory, 0, D3DDEVTYPE_HAL, hwnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, NULL, &device));
+    OK(IDirect3D9Ex_CreateDeviceEx(factory, 0, D3DDEVTYPE_HAL, hwnd, D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_ENABLE_PRESENTSTATS, &pp, NULL, &device));
     D3DPRESENT_PARAMETERS reader_pp = pp; reader_pp.SwapEffect = D3DSWAPEFFECT_DISCARD; reader_pp.BackBufferCount = 1;
     OK(IDirect3D9Ex_CreateDeviceEx(factory, 0, D3DDEVTYPE_HAL, hwnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &reader_pp, NULL, &reader));
     OK(IDirect3DDevice9Ex_SetGPUThreadPriority(device, 2));
@@ -225,6 +225,10 @@ int main(int argc, char **argv) {
     OK(IDirect3DDevice9Ex_GetSwapChain(device, 0, &chain));
     OK(IDirect3DSwapChain9_QueryInterface(chain, &IID_IDirect3DSwapChain9Ex, (void **)&chainEx));
     OK(IDirect3DDevice9Ex_PresentEx(device, NULL, NULL, NULL, NULL, D3DPRESENT_FORCEIMMEDIATE));
+    D3DPRESENTSTATS stats = {0};
+    HRESULT statistics = IDirect3DSwapChain9Ex_GetPresentStats(chainEx, &stats);
+    REQUIRE(statistics == D3D_OK || statistics == D3DERR_PRESENT_STATISTICS_DISJOINT);
+    printf("present-statistics=%08lx refresh-count=%u\n", (unsigned long)statistics, stats.PresentRefreshCount);
     UINT count = 0; OK(IDirect3DSwapChain9Ex_GetLastPresentCount(chainEx, &count)); REQUIRE(count > 0);
     OK(IDirect3DDevice9Ex_TestCooperativeLevel(device));
     printf("mode=%ux%u rotation=%d last-present=%u state=%08lx\n", mode.Width, mode.Height, (int)rotation,

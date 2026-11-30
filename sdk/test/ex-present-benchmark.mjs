@@ -45,7 +45,7 @@ function gpuTimer(client) {
 function createDevice(session, parameters) {
   const call = (op, args) => session.dispatchDirect3dDevice({ op, ...args });
   const factory = call("create_factory", { version: "d3d9_ex" }).value;
-  const device = call("create_device", { factory, presentation: parameters }).value;
+  const device = call("create_device", { factory, creation: {behavior_flags: 0x4040}, presentation: parameters }).value;
   const dev = (op, args) => call(op, { device, ...args });
   const ex = (op, args) => call("d3d9_ex", { request: { op, device, ...args } });
   return { call, dev, ex, device };
@@ -133,9 +133,14 @@ async function measure(width, height, latency, swapEffect, compose, repetition) 
       throw new Error("unexpected queued frame count or steady-state data transfer");
     }
     let statistics;
-    try { writer.ex("get_present_stats", {}); statistics = "available"; }
+    try {
+      const result = writer.ex("get_present_stats", {}).value.value;
+      if (swapEffect !== "copy" || Object.values(result).some(value => value !== 0 && value !== 0n))
+        throw new Error("unexpected windowed blit presentation statistics");
+      statistics = "windowed-blit-zero";
+    }
     catch (error) {
-      if (error.hresult !== 0x88760884) throw error;
+      if (swapEffect !== "flip_ex" || error.hresult !== 0x88760884) throw error;
       statistics = "disjoint";
     }
     return { width, height, latency, swapEffect, compose, frames, repetition, warmup, peakQueue, suspended,

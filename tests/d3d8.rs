@@ -1673,3 +1673,85 @@ fn driver_info_reports_unavailable_cache_and_preserves_private_outputs() {
     );
     assert!(matches!(get(4,Some(32)), Ok(Response::DeviceInfo{hresult:1,bytes}) if bytes==[0;16]));
 }
+
+#[test]
+fn patch_declarations_generate_normals_and_uvs_from_captured_control_points() {
+    let mut s = Session::new();
+    let mut g = Graphics::new();
+    let device = new_device(&mut s, &mut g, Version::D3d8);
+    stage_triangle(&mut s, &mut g, device, Usage(Usage::RT_PATCHES));
+    let words = |code: &[u32]| code.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let decl = words(&[
+        0x20000000, 0x40020000, 0x30000000, 0x60020003, 0x70010007, 0xffffffff,
+    ]);
+    let vs = words(&[
+        0xfffe0101, 1, 0xc00f0000, 0x90e40000, 1, 0xd00f0000, 0x90e40003, 1, 0xe00f0000,
+        0x90e40007, 0xffff,
+    ]);
+    let Response::Number(shader) = s
+        .call(
+            &mut g,
+            R::D3d8 {
+                request: D3d8Request::CreateVertexShader {
+                    device,
+                    declaration: decl,
+                    function: vs,
+                },
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    s.call(
+        &mut g,
+        R::D3d8 {
+            request: D3d8Request::SetVertexShader {
+                device,
+                value: shader,
+            },
+        },
+    )
+    .unwrap();
+    s.call(&mut g, R::BeginScene { device }).unwrap();
+    s.call(
+        &mut g,
+        R::DrawTriPatch {
+            device,
+            handle: 0,
+            segments: Some([2.; 3]),
+            info: Some(ringdx::direct3d::programmed::TriPatchInfo {
+                start_vertex_offset: 0,
+                num_vertices: 3,
+                basis: 0,
+                degree: 1,
+            }),
+        },
+    )
+    .unwrap();
+    let cmds = g.take_commands();
+    let draw = cmds
+        .iter()
+        .find_map(|c| match c {
+            Command::ProgramDraw(d) => Some(d),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(draw.streams[0].stride, 32);
+    let stream = cmds
+        .iter()
+        .find_map(|c| match c {
+            Command::UploadBuffer { buffer, bytes, .. } if *buffer == draw.streams[0].buffer => {
+                Some(bytes)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let f = |i: usize| f32::from_le_bytes(stream[i..i + 4].try_into().unwrap());
+    for i in 0..6 {
+        let start = i * 32;
+        assert_eq!([f(start + 12), f(start + 16), f(start + 20)], [0., 0., 1.]);
+    }
+    assert_eq!([f(32 + 24), f(32 + 28)], [0.5, 0.]);
+    assert_eq!([f(3 * 32 + 24), f(3 * 32 + 28)], [0., 0.5]);
+}

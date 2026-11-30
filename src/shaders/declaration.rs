@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{FLOAT_CONSTANTS, ShaderError, words};
+use super::{ShaderError, words};
 
 const MAX_ELEMENTS: usize = 16;
 
@@ -141,9 +141,19 @@ pub struct VertexElement {
     pub register: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PatchMethod {
+    Interpolate,
+    Uv,
+    PartialU,
+    PartialV,
+    CrossUv,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct VertexDeclaration {
     elements: Vec<VertexElement>,
+    generated: Vec<(Semantic, PatchMethod, Option<VertexElement>)>,
     constants: Vec<(u32, [f32; 4])>,
     bytes: Vec<u8>,
 }
@@ -165,6 +175,7 @@ impl VertexDeclaration {
         bytes.extend_from_slice(&[255, 0, 0, 0, 17, 0, 0, 0]);
         Ok(Self {
             elements,
+            generated: Vec::new(),
             constants: Vec::new(),
             bytes,
         })
@@ -173,6 +184,8 @@ impl VertexDeclaration {
     pub fn decode_d3d8(bytes: &[u8]) -> Result<Self, ShaderError> {
         let data = words(bytes, 1024)?;
         let mut elements = Vec::new();
+        let mut generated = Vec::new();
+        let mut tessellator = false;
         let mut constants = Vec::new();
         let mut constant_indices = BTreeSet::new();
         let mut offsets = [0u32; 16];
@@ -183,13 +196,14 @@ impl VertexDeclaration {
             cursor += 1;
             match token >> 29 {
                 0 if token == 0 => {}
-                1 if token & 0x1000_0000 != 0 => {
-                    return Err(ShaderError::unsupported(
-                        offset,
-                        "tessellated vertex streams",
-                    ));
+                1 if token == 0x3000_0000 => {
+                    tessellator = true;
+                    stream = None;
                 }
-                1 if token & !0xe000_000f == 0 => stream = Some(token & 15),
+                1 if token & !0xe000_000f == 0 => {
+                    tessellator = false;
+                    stream = Some(token & 15);
+                }
                 2 => {
                     let stream = stream.ok_or_else(|| {
                         ShaderError::invalid(offset, "vertex data before stream selection")
@@ -222,10 +236,38 @@ impl VertexDeclaration {
                     });
                     *stream_offset += format.size();
                 }
-                3 => {
-                    return Err(ShaderError::unsupported(
-                        offset,
-                        "tessellator declaration tokens",
+                3 if tessellator => {
+                    let target = token & 31;
+                    let semantic = legacy_semantic(target, offset)?;
+                    let (method, source, format) = if token & !31 == 0x7001_0000 {
+                        (PatchMethod::Uv, None, VertexFormat::Float2)
+                    } else if token & !0x00f0_001f == 0x6002_0000 {
+                        let input = (token >> 20) & 15;
+                        let source = elements
+                            .iter()
+                            .find(|e| e.register == Some(input))
+                            .copied()
+                            .filter(|e| e.format == VertexFormat::Float3)
+                            .ok_or_else(|| {
+                                ShaderError::invalid(
+                                    offset,
+                                    "tessellated normal needs a three-component source",
+                                )
+                            })?;
+                        (PatchMethod::CrossUv, Some(source), VertexFormat::Float3)
+                    } else {
+                        return Err(ShaderError::invalid(offset, "invalid tessellator token"));
+                    };
+                    generated.push((
+                        VertexElement {
+                            stream: 0,
+                            offset: 0,
+                            semantic,
+                            format,
+                            register: Some(target),
+                        },
+                        method,
+                        source,
                     ));
                 }
                 4 => {
@@ -233,7 +275,7 @@ impl VertexDeclaration {
                     let start = token & 127;
                     if token & !0xfe00_007f != 0
                         || count == 0
-                        || (start + count) as usize > FLOAT_CONSTANTS
+                        || start + count > 96
                     {
                         return Err(ShaderError::invalid(
                             offset,
@@ -266,9 +308,11 @@ impl VertexDeclaration {
                     ));
                 }
                 7 if token == u32::MAX && cursor == data.len() => {
+                    let generated = append_generated(&mut elements, generated)?;
                     Self::validate_elements(&elements)?;
                     return Ok(Self {
                         elements,
+                        generated,
                         constants,
                         bytes: bytes.to_vec(),
                     });
@@ -291,30 +335,75 @@ impl VertexDeclaration {
         if !bytes.len().is_multiple_of(8) || bytes.len() / 8 > MAX_ELEMENTS + 1 {
             return Err(ShaderError::invalid(0, "invalid vertex declaration size"));
         }
+        let mut generated = Vec::new();
         let mut elements = Vec::new();
         for (index, entry) in bytes.chunks_exact(8).enumerate() {
             let offset = index * 8;
             if entry == [255, 0, 0, 0, 17, 0, 0, 0] && offset + 8 == bytes.len() {
+                let generated = append_generated(&mut elements, generated)?;
                 Self::validate_elements(&elements)?;
                 return Ok(Self {
                     elements,
+                    generated,
                     constants: Vec::new(),
                     bytes: bytes.to_vec(),
                 });
             }
-            if entry[5] != 0 {
-                return Err(ShaderError::unsupported(
-                    offset,
-                    "non-default vertex declaration method",
-                ));
-            }
-            elements.push(VertexElement {
-                stream: u32::from(u16::from_le_bytes([entry[0], entry[1]])),
-                offset: u32::from(u16::from_le_bytes([entry[2], entry[3]])),
-                format: VertexFormat::parse(entry[4], offset)?,
-                semantic: Semantic::parse(entry[6], entry[7], offset)?,
+            let method = match entry[5] {
+                0 => PatchMethod::Interpolate,
+                1 => PatchMethod::PartialU,
+                2 => PatchMethod::PartialV,
+                3 => PatchMethod::CrossUv,
+                4 => PatchMethod::Uv,
+                _ => {
+                    return Err(ShaderError::unsupported(
+                        offset,
+                        "vertex displacement map method",
+                    ));
+                }
+            };
+            let stream = u32::from(u16::from_le_bytes([entry[0], entry[1]]));
+            let start = u32::from(u16::from_le_bytes([entry[2], entry[3]]));
+            let semantic = Semantic::parse(entry[6], entry[7], offset)?;
+            let format = if method == PatchMethod::Uv {
+                if entry[4] != 17 || stream != 0 || start != 0 {
+                    return Err(ShaderError::invalid(
+                        offset,
+                        "generated patch coordinates require an unused input",
+                    ));
+                }
+                VertexFormat::Float2
+            } else {
+                VertexFormat::parse(entry[4], offset)?
+            };
+            let elem = VertexElement {
+                stream,
+                offset: start,
+                format,
+                semantic,
                 register: None,
-            });
+            };
+            match method {
+                PatchMethod::Interpolate => elements.push(elem),
+                PatchMethod::Uv => generated.push((elem, method, None)),
+                _ => {
+                    if format != VertexFormat::Float3
+                        || !matches!(
+                            semantic.usage,
+                            SemanticUsage::Position
+                                | SemanticUsage::Normal
+                                | SemanticUsage::BlendWeight
+                                | SemanticUsage::TexCoord
+                        )
+                    {
+                        return Err(ShaderError::invalid(
+                            offset,
+                            "patch derivative requires a supported three-component input",
+                        ));
+                    }
+                    generated.push((elem, method, Some(elem)));
+                }
+            }
         }
         Err(ShaderError::invalid(
             bytes.len(),
@@ -358,6 +447,19 @@ impl VertexDeclaration {
         Ok(())
     }
 
+    pub(crate) fn patch_method(&self, elem: VertexElement) -> (PatchMethod, Option<VertexElement>) {
+        self.generated
+            .iter()
+            .find(|(semantic, _, _)| *semantic == elem.semantic)
+            .map_or(
+                (PatchMethod::Interpolate, Some(elem)),
+                |(_, method, source)| (*method, *source),
+            )
+    }
+    pub(crate) fn needs_tessellation(&self) -> bool {
+        !self.generated.is_empty()
+    }
+
     pub fn elements(&self) -> &[VertexElement] {
         &self.elements
     }
@@ -371,6 +473,33 @@ impl VertexDeclaration {
     }
 }
 
+// Generated fields are appended to the physical layout for tessellated GPU streams.
+fn append_generated(
+    elements: &mut Vec<VertexElement>,
+    generated: Vec<(VertexElement, PatchMethod, Option<VertexElement>)>,
+) -> Result<Vec<(Semantic, PatchMethod, Option<VertexElement>)>, ShaderError> {
+    let mut methods = Vec::new();
+    let mut offset = elements
+        .iter()
+        .filter(|e| e.stream == 0)
+        .map(|e| e.offset + e.format.size())
+        .max()
+        .unwrap_or(0);
+    for (mut output, method, source) in generated {
+        output.stream = 0;
+        output.offset = offset;
+        offset += output.format.size();
+        if offset > 2048 {
+            return Err(ShaderError::unsupported(
+                0,
+                "generated patch stream exceeds the vertex stride limit",
+            ));
+        }
+        methods.push((output.semantic, method, source));
+        elements.push(output);
+    }
+    Ok(methods)
+}
 fn legacy_semantic(register: u32, offset: usize) -> Result<Semantic, ShaderError> {
     use SemanticUsage::*;
     Ok(match register {

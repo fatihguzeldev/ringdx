@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{Error, Handle, Primitive, Result, Session, device::STREAMS};
 use crate::{
     graphics::{Graphics, IndexFormat, ProgramIndices, ProgramStream},
-    shaders::{VertexElement, VertexFormat},
+    shaders::{PatchMethod, VertexElement, VertexFormat},
 };
 use mesh::Topology;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ pub(super) enum PatchInfo {
 
 #[derive(Clone)]
 struct ControlElement {
+    method: PatchMethod,
     element: VertexElement,
     values: Vec<[f32; 4]>,
 }
@@ -149,17 +150,29 @@ impl Session {
                 };
                 let mut controls = Vec::with_capacity(layout.elements().len());
                 for &element in layout.elements() {
-                    if element.format as u8 > VertexFormat::Short4 as u8 {
+                    let (method, source) = layout.patch_method(element);
+                    let Some(source) = source else {
+                        controls.push(ControlElement {
+                            element,
+                            method,
+                            values: Vec::new(),
+                        });
+                        continue;
+                    };
+                    if triangle && matches!(method, PatchMethod::PartialU | PatchMethod::PartialV) {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    if source.format as u8 > VertexFormat::Short4 as u8 {
                         return Err(Error::INVALID_CALL);
                     }
                     let stream = bindings
                         .streams
-                        .get(element.stream as usize)
+                        .get(source.stream as usize)
                         .copied()
                         .flatten()
                         .ok_or(Error::INVALID_CALL)?;
-                    let width = element.format.size();
-                    if element.offset + width > stream.stride {
+                    let width = source.format.size();
+                    if source.offset + width > stream.stride {
                         return Err(Error::INVALID_CALL);
                     }
                     let bytes = self.buffer(stream.buffer, owner)?.vertex_bytes()?;
@@ -168,15 +181,19 @@ impl Session {
                         let start = i
                             .checked_mul(stream.stride)
                             .and_then(|v| v.checked_add(stream.offset))
-                            .and_then(|v| v.checked_add(element.offset))
+                            .and_then(|v| v.checked_add(source.offset))
                             .ok_or(Error::INVALID_CALL)?;
                         let end = start.checked_add(width).ok_or(Error::INVALID_CALL)?;
                         let value = bytes
                             .get(start as usize..end as usize)
                             .ok_or(Error::INVALID_CALL)?;
-                        values.push(read_attribute(element.format, value));
+                        values.push(read_attribute(source.format, value));
                     }
-                    controls.push(ControlElement { element, values });
+                    controls.push(ControlElement {
+                        method,
+                        element,
+                        values,
+                    });
                 }
                 (info, Arc::from(controls))
             } else {
@@ -195,12 +212,24 @@ impl Session {
                 let weights = mesh::weights(info, *uv);
                 for control in controls.iter() {
                     let e = control.element;
-                    let mut sum = [0.0; 4];
-                    for &(j, weight) in &weights {
-                        for (out, input) in sum.iter_mut().zip(control.values[j]) {
-                            *out += input * weight;
+                    let sum = match control.method {
+                        PatchMethod::Interpolate => weighted_value(&control.values, &weights),
+                        PatchMethod::Uv => [uv[0], uv[1], 0., 1.],
+                        method => {
+                            let (du, dv) = mesh::derivatives(info, *uv, &control.values);
+                            match method {
+                                PatchMethod::PartialU => du,
+                                PatchMethod::PartialV => dv,
+                                PatchMethod::CrossUv => [
+                                    du[1] * dv[2] - du[2] * dv[1],
+                                    du[2] * dv[0] - du[0] * dv[2],
+                                    du[0] * dv[1] - du[1] * dv[0],
+                                    0.,
+                                ],
+                                _ => unreachable!(),
+                            }
                         }
-                    }
+                    };
                     let slot = e.stream as usize;
                     let start = i * strides[slot] as usize + e.offset as usize;
                     write_attribute(
@@ -266,6 +295,16 @@ impl Session {
         }
         Ok(())
     }
+}
+
+fn weighted_value(values: &[[f32; 4]], weights: &[(usize, f32)]) -> [f32; 4] {
+    let mut sum = [0.; 4];
+    for &(index, weight) in weights {
+        for (dst, input) in sum.iter_mut().zip(values[index]) {
+            *dst += input * weight;
+        }
+    }
+    sum
 }
 
 fn read_attribute(format: VertexFormat, bytes: &[u8]) -> [f32; 4] {

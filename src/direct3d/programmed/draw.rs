@@ -775,6 +775,15 @@ impl Session {
         }))
     }
 
+    fn require_regular_declaration(&self, owner: Handle) -> Result<()> {
+        if let Some(decl) = self.device(owner)?.bindings.declaration
+            && self.declaration(owner, decl)?.needs_tessellation()
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
     pub(super) fn draw(
         &mut self,
         graphics: &mut Graphics,
@@ -784,6 +793,7 @@ impl Session {
         primitive_count: u32,
         indexed: Option<IndexedDraw>,
     ) -> Result<()> {
+        self.require_regular_declaration(owner)?;
         if primitive == Primitive::PointList && indexed.is_some() {
             return Err(Error::INVALID_CALL);
         }
@@ -975,6 +985,7 @@ impl Session {
         owner: Handle,
         request: UpDraw,
     ) -> Result<()> {
+        self.require_regular_declaration(owner)?;
         let UpDraw {
             primitive,
             primitive_count,

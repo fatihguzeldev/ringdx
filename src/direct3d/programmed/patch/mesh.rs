@@ -179,6 +179,83 @@ pub(super) fn weights(info: PatchInfo, [u, v]: [f32; 2]) -> Vec<(usize, f32)> {
     result
 }
 
+pub(super) fn derivatives(
+    info: PatchInfo,
+    [u, v]: [f32; 2],
+    values: &[[f32; 4]],
+) -> ([f32; 4], [f32; 4]) {
+    let mut du = [0.; 4];
+    let mut dv = [0.; 4];
+    match info {
+        PatchInfo::Rect(r) => {
+            let n = r.degree as usize;
+            let width = r.width as usize;
+            let (x, col) = curve(r.basis, n, width, u);
+            let (y, row) = curve(r.basis, n, r.height as usize, v);
+            let dc = derivative_curve(r.basis, n, width, u);
+            let dr = derivative_curve(r.basis, n, r.height as usize, v);
+            for j in 0..=n {
+                for i in 0..=n {
+                    let control = values[(j + y) * width + i + x];
+                    for lane in 0..4 {
+                        du[lane] += control[lane] * dc[i] * row[j];
+                        dv[lane] += control[lane] * col[i] * dr[j];
+                    }
+                }
+            }
+        }
+        PatchInfo::Tri(t) => {
+            let n = t.degree as usize;
+            let w = (1. - u - v).max(0.);
+            for row in 0..n {
+                let start = row * (row + 1) / 2;
+                for col in 0..=row {
+                    let a = start + col;
+                    let b = a + row + 1;
+                    let weight = n as f32
+                        * binomial(n - 1, row)
+                        * binomial(row, col)
+                        * w.powi((n - 1 - row) as i32)
+                        * u.powi((row - col) as i32)
+                        * v.powi(col as i32);
+                    for lane in 0..4 {
+                        du[lane] += (values[b][lane] - values[a][lane]) * weight;
+                        dv[lane] += (values[b + 1][lane] - values[a][lane]) * weight;
+                    }
+                }
+            }
+        }
+    }
+    (du, dv)
+}
+
+fn derivative_curve(basis: u32, n: usize, count: usize, t: f32) -> [f32; 6] {
+    let spans = (count - n) as f32;
+    let mut d = [0.; 6];
+    if basis == 2 {
+        let p = t * spans;
+        let f = p - (p.floor().min(spans - 1.));
+        let f2 = f * f;
+        for (dst, coefficient) in d.iter_mut().zip([
+            -1. + 4. * f - 3. * f2,
+            -10. * f + 9. * f2,
+            1. + 8. * f - 9. * f2,
+            -2. * f + 3. * f2,
+        ]) {
+            *dst = coefficient * 0.5 * spans;
+        }
+    } else {
+        let (_, lower) = curve(basis, n - 1, count - 1, t);
+        let scale = if basis == 0 { n as f32 } else { spans };
+        for i in 0..=n {
+            let left = if i > 0 { lower[i - 1] } else { 0. };
+            let right = if i < n { lower[i] } else { 0. };
+            d[i] = (left - right) * scale;
+        }
+    }
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{RectPatchInfo, TriPatchInfo};

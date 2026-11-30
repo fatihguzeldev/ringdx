@@ -11,6 +11,7 @@ mod vertex;
 
 use std::fmt;
 
+pub(crate) use declaration::PatchMethod;
 pub use declaration::{Semantic, SemanticUsage, VertexDeclaration, VertexElement, VertexFormat};
 pub use decode::Shader;
 pub use lower::{Attribute, LinkedProgram, OCCLUSION_TARGET, Sampler};

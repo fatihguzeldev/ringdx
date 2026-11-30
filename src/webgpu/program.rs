@@ -23,13 +23,15 @@ const MAX_BIND_GROUPS_PER_PROGRAM: usize = 16;
 const MAX_DRAW_PARAMETER_BUFFERS: usize = 64;
 const EXACT_F16_ADDITIONS: u32 = 2048;
 
+type DrawParameters = [[u32; 4]; 16];
+
 #[derive(Default)]
 pub(super) struct Programs {
     linked: HashMap<usize, Realization>,
     uniforms: UniformCache<ConstantBank>,
     transforms: UniformCache<Matrix>,
     lights: UniformCache<crate::graphics::VertexLighting>,
-    parameters: HashMap<[[u32; 4]; 16], wgpu::Buffer>,
+    parameters: HashMap<DrawParameters, wgpu::Buffer>,
     pipeline_builds: u64,
     bind_group_builds: u64,
     render_passes: u64,
@@ -374,7 +376,11 @@ impl Realization {
         let mut entries = vec![
             constant(0, wgpu::ShaderStages::VERTEX, bank_size),
             constant(1, wgpu::ShaderStages::FRAGMENT, bank_size),
-            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 160),
+            constant(
+                VIEWPORT_BINDING,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                size_of::<DrawParameters>() as u64,
+            ),
         ];
         if program.uses_lighting() {
             entries.push(constant(

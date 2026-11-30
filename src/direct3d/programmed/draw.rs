@@ -667,7 +667,14 @@ impl Session {
                 return Err(Error::INVALID_CALL);
             }
             let state = bindings.samplers[slot].validate()?;
-            let (base, mipmaps, layers) = image.sampled_planes(graphics, state.mip_filter != 0)?;
+            let format = image.levels[0].borrow().desc.format;
+            if state.srgb_texture && !program_color(format) {
+                return Err(Error::INVALID_CALL);
+            }
+            let palette = (format == PixelFormat::Indexed8)
+                .then(|| device.palettes.get(bindings.current_palette));
+            let (base, mipmaps, layers) =
+                image.sampled_planes(graphics, state.mip_filter != 0, palette)?;
             if !program_color(base.desc().format)
                 && !matches!(base.desc().format, PixelFormat::Rgb565 | PixelFormat::A1)
             {

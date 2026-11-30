@@ -119,6 +119,7 @@ impl ImageResource {
                 dirty: Some(vec![desc.rect()]),
                 lease: None,
                 texture_level: true,
+                palette_cache: None,
                 caller_backed: true,
             }))],
             shape: Shape::Flat,
@@ -177,9 +178,54 @@ pub(super) struct ImageLevel {
     lease: Option<LockedImage>,
     pub(super) texture_level: bool,
     caller_backed: bool,
+    palette_cache: Option<ExpandedPalette>,
+}
+
+struct ExpandedPalette {
+    source_id: u64,
+    revision: u64,
+    palette: crate::graphics::Palette,
+    texture: Texture,
 }
 
 impl ImageLevel {
+    fn sampled(
+        &mut self,
+        graphics: &mut Graphics,
+        palette: Option<&crate::graphics::Palette>,
+    ) -> Result<Texture> {
+        let source = self.resident(graphics)?;
+        let Some(palette) = palette else {
+            return Ok(source);
+        };
+        let revision = graphics.texture_revision(&source);
+        if let Some(cache) = &self.palette_cache
+            && cache.source_id == source.id()
+            && cache.revision == revision
+            && Arc::ptr_eq(&cache.palette, palette)
+        {
+            return Ok(cache.texture.clone());
+        }
+        let texture = match &self.palette_cache {
+            Some(cache) => cache.texture.clone(),
+            None => graphics.create_texture(TextureDesc {
+                format: crate::graphics::PixelFormat::Rgba8888,
+                ..self.desc
+            })?,
+        };
+        let rect = self.desc.rect();
+        let mut blit = exact_copy(source.clone(), texture.clone(), rect, rect);
+        blit.source_palette = Some(Arc::clone(palette));
+        graphics.record(Command::Blit(blit));
+        self.palette_cache = Some(ExpandedPalette {
+            source_id: source.id(),
+            revision,
+            palette: Arc::clone(palette),
+            texture: texture.clone(),
+        });
+        Ok(texture)
+    }
+
     fn detach_after_loss(&mut self, graphics: &Graphics) {
         if let Some(texture) = self.gpu.take() {
             self.cpu = graphics.retained_pixels(&texture);
@@ -524,6 +570,7 @@ fn allocate_image(
                     .then(|| vec![desc.rect()]),
                 lease: None,
                 texture_level: !surface,
+                palette_cache: None,
                 caller_backed: false,
             })));
         }

@@ -11,6 +11,7 @@ pub(super) enum Member {
     Transform(u32),
     ClipPlane(u32),
     Material,
+    CurrentPalette,
     Light(u32),
     LightEnable(u32),
     Layout,
@@ -57,6 +58,7 @@ pub(super) fn members_written(request: &Request) -> Option<(Handle, Vec<Member>)
         Q::SetShader { device, stage } => (*device, M::Shader(stage.vertex)),
         Q::SetDeclaration { device, .. } | Q::SetFvf { device, .. } => (*device, M::Layout),
         Q::SetClipPlane { device, index, .. } => (*device, M::ClipPlane(*index)),
+        Q::SetCurrentTexturePalette { device, .. } => (*device, M::CurrentPalette),
         Q::SetMaterial { device, .. } => (*device, M::Material),
         Q::SetLight { device, index, .. } => (*device, M::Light(*index)),
         Q::LightEnable { device, index, .. } => (*device, M::LightEnable(*index)),
@@ -115,6 +117,7 @@ impl Member {
                 to.transforms.set(s, m, false)?;
                 to.lighting.transform(s, m);
             }
+            CurrentPalette => to.current_palette = from.current_palette,
             Material => to.lighting.set_material(from.lighting.material)?,
             Light(i) => to.lighting.set_light(i, from.lighting.light(i)?.0)?,
             LightEnable(i) => to.lighting.enable(i, from.lighting.light(i)?.1)?,

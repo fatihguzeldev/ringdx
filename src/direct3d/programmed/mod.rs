@@ -121,6 +121,22 @@ pub enum Request {
         creation: CreationParameters,
         presentation: Presentation,
     },
+    SetPaletteEntries {
+        device: Handle,
+        index: u32,
+        entries: Vec<[u8; 4]>,
+    },
+    GetPaletteEntries {
+        device: Handle,
+        index: u32,
+    },
+    SetCurrentTexturePalette {
+        device: Handle,
+        index: u32,
+    },
+    GetCurrentTexturePalette {
+        device: Handle,
+    },
     SetGammaRamp {
         device: Handle,
         #[serde(default)]
@@ -560,6 +576,7 @@ pub struct Caps {
     pub max_render_targets: u32,
     pub max_occlusion_render_targets: u32,
     pub post_blend_srgb_convert: bool,
+    pub alpha_palette: bool,
     pub max_user_clip_planes: u32,
     pub max_point_size: f32,
     pub max_vertex_constants: u32,
@@ -609,6 +626,7 @@ pub enum Response {
     Scissor(Option<Rect>),
     Sampler(SamplerState),
     Stream(Option<StreamSource>),
+    Palette(Vec<[u8; 4]>),
     GammaRamp(Vec<[u16; 3]>),
     Bytes(#[serde(with = "serde_bytes")] Vec<u8>),
     Constants(ConstantValues),
@@ -726,6 +744,28 @@ impl Session {
             return self.record_state(graphics, owner, members, request);
         }
         let response = match request {
+            Q::GetPaletteEntries { device, index } => A::Palette(
+                self.device(device)?
+                    .palettes
+                    .get(color::palette_index(index)?)
+                    .to_vec(),
+            ),
+            Q::SetPaletteEntries {
+                device,
+                index,
+                entries,
+            } => done!(
+                self.device_mut(device)?
+                    .palettes
+                    .set(color::palette_index(index)?, entries)
+            ),
+            Q::GetCurrentTexturePalette { device } => {
+                A::Number(self.device(device)?.bindings.current_palette.into())
+            }
+            Q::SetCurrentTexturePalette { device, index } => {
+                self.device_mut(device)?.bindings.current_palette = color::palette_index(index)?;
+                A::Unit
+            }
             Q::SetGammaRamp {
                 device,
                 chain,
@@ -771,6 +811,7 @@ impl Session {
                     } else {
                         self.occlusion_color_targets()
                     },
+                    alpha_palette: true,
                     post_blend_srgb_convert: version != Version::D3d8,
                     max_user_clip_planes: 6,
                     max_point_size: crate::graphics::PointParameters::MAX_SIZE,

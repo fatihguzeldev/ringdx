@@ -79,3 +79,27 @@ impl Session {
         Ok(())
     }
 }
+
+#[derive(Default)]
+pub(super) struct Palettes(std::collections::HashMap<u16, crate::graphics::Palette>);
+
+pub(super) fn palette_index(index: u32) -> Result<u16> {
+    index.try_into().map_err(|_| Error::INVALID_CALL)
+}
+
+impl Palettes {
+    pub(super) fn get(&self, index: u16) -> &crate::graphics::Palette {
+        static WHITE: std::sync::OnceLock<crate::graphics::Palette> = std::sync::OnceLock::new();
+        self.0
+            .get(&index)
+            .unwrap_or_else(|| WHITE.get_or_init(|| Arc::new([[255; 4]; 256])))
+    }
+
+    pub(super) fn set(&mut self, index: u16, entries: Vec<[u8; 4]>) -> Result<()> {
+        let entries: [[u8; 4]; 256] = entries.try_into().map_err(|_| Error::INVALID_CALL)?;
+        if *self.get(index).as_ref() != entries {
+            self.0.insert(index, Arc::new(entries));
+        }
+        Ok(())
+    }
+}

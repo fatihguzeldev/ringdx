@@ -681,6 +681,42 @@ async function verifyMonoSampling(session, { dev, ex, device }) {
     check(pixel(output, 8, 8).every(value => value === 255 / width),
       `monochrome convolution ${width}x1 did not include the zero border`);
   }
+  const indexed = dev("create_image", { spec: {
+    desc: { width: 2, height: 1, format: "indexed8" }, pool: "default", lockable: true,
+  } }).value;
+  const indicesLock = dev("lock_image", { image: indexed }).value;
+  indicesLock.pixels.bytes.set([2, 9]);
+  dev("unlock_image", { image: indexed, token: indicesLock.token, pixels: indicesLock.pixels });
+  dev("set_sampler_state", { slot: 0, sampler: {
+    address_u: 3, address_v: 3, min_filter: 2, mag_filter: 2, mip_filter: 0,
+  } });
+  dev("set_texture", { slot: 0, texture: indexed });
+  const entries = dev("get_palette_entries", { index: 7 }).value;
+  check(entries[2].join() === "255,255,255,255" && dev("get_current_texture_palette").value === 0, "default palette state");
+  entries[2] = [255, 0, 0, 255];
+  entries[9] = [0, 0, 255, 255];
+  dev("set_palette_entries", { index: 7, entries });
+  dev("begin_state_block");
+  dev("set_current_texture_palette", { index: 7 });
+  const block = dev("end_state_block").value;
+  check(dev("get_current_texture_palette").value === 0, "recorded palette affected live state");
+  dev("apply_state", { block });
+  check(dev("get_current_texture_palette").value === 7, "state block did not select the palette");
+  let blits;
+  for (let iteration = 0; iteration < 3; iteration++) {
+    if (iteration === 2) {
+      entries[2] = [0, 255, 0, 255];
+      dev("set_palette_entries", { index: 7, entries });
+    }
+    draw(dev);
+    const sample = pixel(await session.readbackDeviceSurface(device, back, 0), 8, 8);
+    const expected = iteration === 2 ? [128, 128, 0] : [128, 0, 128];
+    check(sample.every((v, i) => Math.abs(v - expected[i]) <= 1), `palette-filtered pixel ${sample}`);
+    const conversions = session.stats().blits;
+    if (iteration === 1) check(conversions === blits, "steady palette caused another texture conversion");
+    if (iteration === 2) check(conversions === blits + 1n, "changing the palette must convert its dependent image once");
+    blits = conversions;
+  }
 }
 
 async function verifySharedGeometry(session, writer, reader) {

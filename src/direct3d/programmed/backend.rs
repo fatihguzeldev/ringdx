@@ -132,6 +132,10 @@ impl Session {
             Q::GetSoftwareVertexProcessing { device }
             | Q::SetSoftwareVertexProcessing { device, .. }
             | Q::GetCreationParameters { device }
+            | Q::SetPaletteEntries { device, .. }
+            | Q::GetPaletteEntries { device, .. }
+            | Q::SetCurrentTexturePalette { device, .. }
+            | Q::GetCurrentTexturePalette { device }
             | Q::SetGammaRamp { device, .. }
             | Q::GetGammaRamp { device, .. }
             | Q::DeviceStatus { device }

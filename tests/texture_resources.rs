@@ -26,6 +26,8 @@ impl Fixture {
                 .unwrap(),
         );
         let presentation = Presentation {
+            sample_count: 1,
+            sample_quality: 0,
             width: 8,
             height: 8,
             format: PixelFormat::Xrgb8888,
@@ -61,6 +63,8 @@ impl Fixture {
 
 fn spec(pool: Pool) -> ImageSpec {
     ImageSpec {
+        sample_count: 1,
+        sample_quality: 0,
         desc: TextureDesc {
             width: 4,
             height: 4,
@@ -349,4 +353,80 @@ fn managed_pixels_survive_eviction_through_the_surface_view() {
         new
     );
     assert_eq!(f.gpu.pixels(&new).unwrap().bytes, [42; 16]);
+}
+
+#[test]
+fn multisampling_rejects_lockable_targets_and_direct_cpu_readback() {
+    use ringdx::direct3d::programmed::D3d9Request;
+    let mut f = Fixture::new(Version::D3d9);
+    let rt = ImageSpec {
+        sample_count: 4,
+        levels: 1,
+        pool: Pool::Default,
+        usage: Usage(Usage::RENDER_TARGET),
+        surface: true,
+        lockable: false,
+        ..spec(Pool::Default)
+    };
+    let create = |spec| Request::CreateImage {
+        device: f.device,
+        spec,
+    };
+    assert_eq!(
+        f.api
+            .call(
+                &mut f.gpu,
+                create(ImageSpec {
+                    lockable: true,
+                    ..rt
+                })
+            )
+            .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    assert_eq!(
+        f.api
+            .call(
+                &mut f.gpu,
+                create(ImageSpec {
+                    sample_count: 8,
+                    ..rt
+                })
+            )
+            .unwrap_err(),
+        Error::NOT_AVAILABLE
+    );
+    let source = handle(f.api.call(&mut f.gpu, create(rt)).unwrap());
+    let target = handle(
+        f.api
+            .call(
+                &mut f.gpu,
+                create(ImageSpec {
+                    sample_count: 1,
+                    pool: Pool::SystemMem,
+                    usage: Usage(0),
+                    lockable: true,
+                    ..rt
+                }),
+            )
+            .unwrap(),
+    );
+    let request = Request::D3d9 {
+        request: D3d9Request::GetRenderTargetData {
+            device: f.device,
+            source,
+            target,
+        },
+    };
+    assert_eq!(
+        f.api.call(&mut f.gpu, request).unwrap_err(),
+        Error::INVALID_CALL
+    );
+    assert_eq!(
+        f.api
+            .surface_texture(f.device, source, 0)
+            .unwrap()
+            .sample_count(),
+        4
+    );
 }

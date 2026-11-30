@@ -72,6 +72,14 @@ pub enum Request {
         adapter: u32,
     },
     /// A render-target usage check requires draw support. Packed 16-bit surfaces can be cleared and presented.
+    CheckDeviceMultisampleType {
+        factory: Handle,
+        #[serde(default)]
+        adapter: u32,
+        format: PixelFormat,
+        windowed: bool,
+        sample_type: u32,
+    },
     CheckFormat {
         factory: Handle,
         adapter: u32,
@@ -628,6 +636,25 @@ impl Session {
                     pixel_shader_version: 0,
                     event_queries: version != Version::D3d8,
                 })
+            }
+            Q::CheckDeviceMultisampleType {
+                factory,
+                adapter,
+                format,
+                windowed: _,
+                sample_type,
+            } => {
+                self.factory_version(factory)?;
+                valid_adapter(adapter)?;
+                let count = match sample_type {
+                    0 => 1,
+                    4 => 4,
+                    _ => return Err(Error::NOT_AVAILABLE),
+                };
+                if !supports_samples(format, count) {
+                    return Err(Error::NOT_AVAILABLE);
+                }
+                A::Number(1)
             }
             Q::CheckFormat {
                 factory,

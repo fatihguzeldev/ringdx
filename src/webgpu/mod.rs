@@ -67,6 +67,8 @@ struct GpuBacking {
 
 #[derive(Clone)]
 struct GpuImage {
+    // A multisampled color attachment resolves into the ordinary view for sampling, copies and presentation.
+    multisampled_color: Option<wgpu::TextureView>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     format: wgpu::TextureFormat,
@@ -80,32 +82,48 @@ impl GpuImage {
         usage: wgpu::TextureUsages,
         label: &'static str,
     ) -> Self {
-        Self::with_mips(device, extent, format, usage, 1, label)
+        Self::with_samples(device, extent, format, 1, usage, label)
     }
 
-    fn with_mips(
+    fn with_samples(
         device: &wgpu::Device,
         extent: wgpu::Extent3d,
         format: wgpu::TextureFormat,
+        sample_count: u32,
         usage: wgpu::TextureUsages,
-        mip_level_count: u32,
         label: &'static str,
     ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: extent,
-            mip_level_count,
-            sample_count: 1,
+            mip_level_count: 1,
+            sample_count,
             dimension: wgpu::TextureDimension::D2,
             format,
             usage,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&Default::default());
         Self {
             texture,
             view,
             format,
+            multisampled_color: None,
+        }
+    }
+
+    fn color_attachment(
+        &self,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> wgpu::RenderPassColorAttachment<'_> {
+        wgpu::RenderPassColorAttachment {
+            view: self.multisampled_color.as_ref().unwrap_or(&self.view),
+            depth_slice: None,
+            resolve_target: self.multisampled_color.as_ref().map(|_| &self.view),
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
         }
     }
 }
@@ -358,17 +376,18 @@ impl WebGpu {
                         }
                         let batch =
                             occlusion.get_or_insert_with(|| OcclusionBatch::new(&self.device));
-                        let extent = draw
+                        let attachment = draw
                             .targets
                             .first()
                             .and_then(Option::as_ref)
                             .or(draw.depth.as_ref())
-                            .ok_or_else(|| gpu_error("counted draw has no target"))?
-                            .desc();
+                            .ok_or_else(|| gpu_error("counted draw has no target"))?;
+                        let extent = attachment.desc();
                         let query = self.occlusion.draw(
                             &self.device,
                             batch,
                             [extent.width, extent.height],
+                            attachment.sample_count(),
                             draw.occlusion.clone(),
                         );
                         self.draw_program(encoder, &draw, Some(&query))?;
@@ -511,13 +530,43 @@ impl WebGpu {
                 GpuBacking {
                     identity: texture.weak(),
                     revision: 0,
-                    image: GpuImage::new(
-                        &self.device,
-                        extent(desc.width, desc.height),
-                        native_format(desc.format),
-                        usage,
-                        "ringdx shared backing",
-                    ),
+                    image: {
+                        let size = extent(desc.width, desc.height);
+                        let format = native_format(desc.format);
+                        let samples = texture.sample_count();
+                        if samples > 1 && desc.format.is_depth() {
+                            GpuImage::with_samples(
+                                &self.device,
+                                size,
+                                format,
+                                samples,
+                                usage,
+                                "ringdx multisample depth",
+                            )
+                        } else {
+                            let mut image = GpuImage::new(
+                                &self.device,
+                                size,
+                                format,
+                                usage,
+                                "ringdx shared backing",
+                            );
+                            if samples > 1 {
+                                image.multisampled_color = Some(
+                                    GpuImage::with_samples(
+                                        &self.device,
+                                        size,
+                                        format,
+                                        samples,
+                                        wgpu::TextureUsages::RENDER_ATTACHMENT,
+                                        "ringdx multisample color",
+                                    )
+                                    .view,
+                                );
+                            }
+                            image
+                        }
+                    },
                 }
             })
             .image

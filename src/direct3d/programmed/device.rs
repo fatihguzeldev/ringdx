@@ -593,6 +593,15 @@ impl Session {
         } else {
             Vec::new()
         };
+        let primary = device.bindings.targets[0].ok_or(Error::INVALID_CALL)?;
+        let samples = self.image(primary, owner)?.texture(0)?.sample_count();
+        if targets
+            .iter()
+            .chain(ds.iter())
+            .any(|t| t.sample_count() != samples)
+        {
+            return Err(Error::INVALID_CALL);
+        }
         let size = self.target_extent(owner)?;
         if ds.as_ref().is_some_and(|texture| {
             let desc = texture.desc();
@@ -1033,6 +1042,8 @@ fn prepare_chain(
     presentation: Presentation,
 ) -> Result<Vec<ImageResource>> {
     let spec = ImageSpec {
+        sample_count: presentation.sample_count,
+        sample_quality: presentation.sample_quality,
         desc: TextureDesc {
             width: presentation.width,
             height: presentation.height,
@@ -1059,6 +1070,8 @@ fn prepare_depth(
             image_resource(
                 graphics,
                 ImageSpec {
+                    sample_count: presentation.sample_count,
+                    sample_quality: presentation.sample_quality,
                     desc: TextureDesc {
                         width: presentation.width,
                         height: presentation.height,

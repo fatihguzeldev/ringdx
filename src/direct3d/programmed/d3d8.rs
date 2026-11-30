@@ -317,11 +317,13 @@ impl Session {
                 }
                 if let Some(depth) = depth {
                     let depth_resource = self.resource(depth, device)?;
-                    let color = self.image(color, device)?.levels[0].borrow().desc;
+                    let color_texture = self.image(color, device)?.texture(0)?;
+                    let color = color_texture.desc();
                     let depth_image = self.image(depth, device)?;
                     let desc = depth_image.levels[0].borrow().desc;
                     if !depth_resource.usage.has(Usage::DEPTH_STENCIL)
                         || !depth_image.surface
+                        || depth_image.texture(0)?.sample_count() != color_texture.sample_count()
                         || desc.width != color.width
                         || desc.height != color.height
                     {

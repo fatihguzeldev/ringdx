@@ -33,6 +33,7 @@ static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 struct TextureIdentity {
+    sample_count: u32,
     id: u64,
     desc: TextureDesc,
 }
@@ -41,6 +42,10 @@ struct TextureIdentity {
 pub struct Texture(Arc<TextureIdentity>);
 
 impl Texture {
+    pub fn sample_count(&self) -> u32 {
+        self.0.sample_count
+    }
+
     pub fn id(&self) -> u64 {
         self.0.id
     }
@@ -187,6 +192,17 @@ impl Graphics {
     }
 
     pub fn create_texture(&mut self, desc: TextureDesc) -> Result<Texture, GraphicsError> {
+        self.create_attachment(desc, 1)
+    }
+
+    pub(crate) fn create_attachment(
+        &mut self,
+        desc: TextureDesc,
+        sample_count: u32,
+    ) -> Result<Texture, GraphicsError> {
+        if !matches!(sample_count, 1 | 4) {
+            return Err(GraphicsError::InvalidDescriptor);
+        }
         if desc.width == 0
             || desc.height == 0
             || desc.width > self.max_extent
@@ -196,10 +212,19 @@ impl Graphics {
         }
         let size = (u64::from(desc.width) * u64::from(desc.height))
             .checked_mul(u64::from(desc.format.bytes_per_pixel().max(4)))
+            .and_then(|bytes| {
+                bytes.checked_mul(u64::from(
+                    sample_count + u32::from(sample_count > 1 && !desc.format.is_depth()),
+                ))
+            })
             .ok_or(GraphicsError::OutOfMemory)?;
         self.reserve(size)?;
         let id = NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed);
-        let texture = Texture(Arc::new(TextureIdentity { id, desc }));
+        let texture = Texture(Arc::new(TextureIdentity {
+            id,
+            desc,
+            sample_count,
+        }));
         self.images.insert(
             id,
             ImageState {

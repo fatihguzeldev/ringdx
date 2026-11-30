@@ -51,6 +51,10 @@ impl BufferType {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ImageSpec {
+    #[serde(default)]
+    pub sample_count: u32,
+    #[serde(default)]
+    pub sample_quality: u32,
     pub desc: TextureDesc,
     #[serde(default = "one_level")]
     pub levels: u32,
@@ -393,12 +397,29 @@ pub(super) fn image_resource(graphics: &mut Graphics, spec: ImageSpec) -> Result
 fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Result<ImageResource> {
     let ImageSpec {
         desc,
+        sample_count,
+        sample_quality,
         levels,
         pool,
         usage,
         lockable,
         surface,
     } = spec;
+    let sample_count = sample_count.max(1);
+    if sample_quality != 0
+        || sample_count > 1 && !super::supports_samples(desc.format, sample_count)
+    {
+        return Err(Error::NOT_AVAILABLE);
+    }
+    if sample_count > 1
+        && (!surface
+            || lockable
+            || levels != 1
+            || pool != Pool::Default
+            || !usage.has(Usage::RENDER_TARGET | Usage::DEPTH_STENCIL))
+    {
+        return Err(Error::INVALID_CALL);
+    }
     usage.validate_image(pool, desc.format)?;
     if desc.format == crate::graphics::PixelFormat::A1 && shape != Shape::Flat {
         return Err(Error::INVALID_CALL);
@@ -433,7 +454,7 @@ fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Res
         };
         for _ in 0..shape.planes(level) {
             let gpu = if pool.gpu_visible() {
-                Some(graphics.create_texture(desc)?)
+                Some(graphics.create_attachment(desc, sample_count)?)
             } else {
                 None
             };
@@ -983,7 +1004,8 @@ impl Session {
         let source = self.image(copy.source, owner)?;
         let target = target.level(copy.target_level)?.borrow();
         let source = source.level(copy.source_level)?.borrow();
-        if target.lease.is_some()
+        if target.gpu.as_ref().is_some_and(|t| t.sample_count() > 1)
+            || target.lease.is_some()
             || source.lease.is_some()
             || target.desc.format != source.desc.format
             || target.desc.format.is_depth()
@@ -1064,7 +1086,8 @@ impl Session {
                 .borrow();
             let original = copy.source_rect.unwrap_or(source.desc.rect());
             let destination = copy.target_rect.unwrap_or(target.desc.rect());
-            if source.locked()
+            if target.gpu.as_ref().is_some_and(|t| t.sample_count() > 1)
+                || source.locked()
                 || target.locked()
                 || source.desc.format != target.desc.format
                 || source.desc.format.is_depth()

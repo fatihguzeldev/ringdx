@@ -1,6 +1,6 @@
 import { verifyMonochrome } from "./ex-fixture.mjs";
 import { createSession } from "../index.js";
-import { verifySampledTextures } from "./texture-fixture.mjs";
+import { verifyMultisampling, verifySampledTextures } from "./texture-fixture.mjs";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -624,6 +624,20 @@ export async function verifyProgrammed() {
   await verifyLights("d3d9");
   await verifyAlphaTest("d3d8");
   await verifyAlphaTest("d3d9");
+  {
+    const session = await createSession();
+    try {
+      const {device, dev, d3d9, call, factory} = calls(session, "d3d9", {...presentation, sample_count: 4, depth: "depth24_stencil8"});
+      check(call("check_device_multisample_type", {factory, format:"xrgb8888",windowed:true,sample_type:4}).value === 1, "4x MSAA quality-level query");
+      const buffer = upload(dev, "vertex", vertices());
+      dev("set_stream_source", {slot:0,source:{buffer,offset:0,stride:16}});
+      const index = upload(dev, "index16", new Uint8Array([0,0,1,0,2,0]));
+      dev("set_indices",{buffer:index});
+      dev("set_fvf",{fvf:0x42});
+      dev("set_render_state",{state:22,value:1});
+      await verifyMultisampling({session,device,dev,d3d9,draw,check,pixel,countSamples});
+    } finally { session.free(); }
+  }
   await verifyEx();
   await verifySharedBacking();
   await verifyOpaqueTextureAlpha();

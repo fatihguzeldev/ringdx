@@ -10,8 +10,8 @@ const GROUP_SIZE: u32 = 8;
 
 #[derive(Default)]
 pub(super) struct OcclusionRenderer {
-    compute: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
-    scratch: Option<([u32; 2], GpuImage)>,
+    compute: [Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>; 2],
+    scratch: Option<([u32; 2], u32, GpuImage)>,
 }
 
 impl OcclusionRenderer {
@@ -20,9 +20,10 @@ impl OcclusionRenderer {
         device: &wgpu::Device,
         batch: &mut OcclusionBatch,
         extent: [u32; 2],
+        samples: u32,
         tokens: Vec<Occlusion>,
     ) -> OcclusionDraw {
-        let (pipeline, layout) = self.compute.get_or_insert_with(|| {
+        let (pipeline, layout) = self.compute[usize::from(samples > 1)].get_or_insert_with(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("ringdx occlusion reduction"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("occlusion.wgsl").into()),
@@ -31,7 +32,11 @@ impl OcclusionRenderer {
                 label: Some("ringdx occlusion reduction"),
                 layout: None,
                 module: &shader,
-                entry_point: Some("reduce_samples"),
+                entry_point: Some(if samples > 1 {
+                    "reduce_multisamples"
+                } else {
+                    "reduce_samples"
+                }),
                 compilation_options: Default::default(),
                 cache: None,
             });
@@ -41,12 +46,13 @@ impl OcclusionRenderer {
         if self
             .scratch
             .as_ref()
-            .is_none_or(|(size, _)| *size != extent)
+            .is_none_or(|(size, count, _)| *size != extent || *count != samples)
         {
             let [width, height] = extent;
             self.scratch = Some((
                 extent,
-                GpuImage::new(
+                samples,
+                GpuImage::with_samples(
                     device,
                     wgpu::Extent3d {
                         width,
@@ -54,12 +60,13 @@ impl OcclusionRenderer {
                         depth_or_array_layers: 1,
                     },
                     COUNT_FORMAT,
+                    samples,
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                     "ringdx passing samples",
                 ),
             ));
         }
-        let view = self.scratch.as_ref().unwrap().1.view.clone();
+        let view = self.scratch.as_ref().unwrap().2.view.clone();
         let offset = batch.members.len() as u64 * batch.stride;
         batch.members.push(tokens);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -67,7 +74,7 @@ impl OcclusionRenderer {
             layout,
             entries: &[
                 wgpu::BindGroupEntry {
-                    binding: 0,
+                    binding: if samples > 1 { 2 } else { 0 },
                     resource: wgpu::BindingResource::TextureView(&view),
                 },
                 wgpu::BindGroupEntry {

@@ -40,6 +40,7 @@ pub(super) struct Pipelines {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ClearKey {
+    pub sample_count: u32,
     pub color: Option<wgpu::TextureFormat>,
     pub depth: Option<wgpu::TextureFormat>,
     pub write_depth: bool,
@@ -105,8 +106,8 @@ impl Pipelines {
                 fullscreen_pipeline(
                     device,
                     "ringdx blit",
-                    vertex,
-                    fragment,
+                    1,
+                    (vertex, fragment),
                     "blit_fragment",
                     Some(format),
                     None,
@@ -137,8 +138,8 @@ impl Pipelines {
                 fullscreen_pipeline(
                     device,
                     "ringdx linear scale",
-                    &self.fullscreen_module,
-                    module,
+                    1,
+                    (&self.fullscreen_module, module),
                     "scale_fragment",
                     Some(format),
                     None,
@@ -160,8 +161,8 @@ impl Pipelines {
                 fullscreen_pipeline(
                     device,
                     "ringdx present",
-                    vertex,
-                    fragment,
+                    1,
+                    (vertex, fragment),
                     "present_fragment",
                     Some(format),
                     None,
@@ -207,8 +208,8 @@ impl Pipelines {
                 fullscreen_pipeline(
                     device,
                     "ringdx rect clear",
-                    vertex,
-                    fragment,
+                    key.sample_count,
+                    (vertex, fragment),
                     entry,
                     key.color,
                     depth,
@@ -285,8 +286,8 @@ fn shader<'a>(
 fn fullscreen_pipeline(
     device: &wgpu::Device,
     label: &'static str,
-    vertex: &wgpu::ShaderModule,
-    fragment: &wgpu::ShaderModule,
+    samples: u32,
+    (vertex, fragment): (&wgpu::ShaderModule, &wgpu::ShaderModule),
     entry: &'static str,
     color: Option<wgpu::TextureFormat>,
     depth: Option<wgpu::DepthStencilState>,
@@ -307,7 +308,10 @@ fn fullscreen_pipeline(
         },
         primitive: Default::default(),
         depth_stencil: depth,
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
         fragment: Some(wgpu::FragmentState {
             module: fragment,
             entry_point: Some(entry),

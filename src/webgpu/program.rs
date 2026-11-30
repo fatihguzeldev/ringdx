@@ -51,6 +51,7 @@ struct Realization {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct PipelineKey {
+    samples: u32,
     streams: [Option<StreamLayout>; STREAMS],
     targets: [Option<TargetFormat>; TARGETS],
     depth: Option<wgpu::TextureFormat>,
@@ -472,6 +473,7 @@ pub(super) fn can_share_program_pass(a: &ProgramDraw, b: &ProgramDraw) -> bool {
 }
 
 struct Attachments {
+    samples: u32,
     color: Vec<Option<GpuImage>>,
     formats: [Option<TargetFormat>; TARGETS],
     depth: Option<GpuImage>,
@@ -480,13 +482,14 @@ struct Attachments {
 
 impl Attachments {
     fn new(gpu: &mut WebGpu, draw: &ProgramDraw) -> BrowserResult<Self> {
-        let extent = draw
+        let attachment = draw
             .targets
             .first()
             .and_then(Option::as_ref)
             .or(draw.depth.as_ref())
-            .ok_or_else(|| gpu_error("draw has no render target"))?
-            .desc();
+            .ok_or_else(|| gpu_error("draw has no render target"))?;
+        let samples = attachment.sample_count();
+        let extent = attachment.desc();
         if draw.targets.len() > TARGETS {
             return Err(gpu_error("programmable draw has too many color targets"));
         }
@@ -508,6 +511,7 @@ impl Attachments {
             .collect();
         let depth = draw.depth.as_ref().map(|texture| gpu.image(texture));
         Ok(Self {
+            samples,
             color,
             formats,
             depth,
@@ -525,14 +529,10 @@ impl Attachments {
             store: wgpu::StoreOp::Store,
         };
         let mut colors: [_; OCCLUSION_TARGET + 1] = std::array::from_fn(|slot| {
-            self.color.get(slot).and_then(Option::as_ref).map(|image| {
-                wgpu::RenderPassColorAttachment {
-                    view: &image.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: load,
-                }
-            })
+            self.color
+                .get(slot)
+                .and_then(Option::as_ref)
+                .map(|image| image.color_attachment(load.load))
         });
         let color_count = if let Some(query) = query {
             colors[OCCLUSION_TARGET] = Some(wgpu::RenderPassColorAttachment {
@@ -754,6 +754,7 @@ impl WebGpu {
             ));
         }
         let mut key = PipelineKey {
+            samples: attachments.samples,
             streams: [None; STREAMS],
             targets: attachments.formats,
             depth: attachments.depth.as_ref().map(|image| image.format),
@@ -1077,7 +1078,10 @@ fn pipeline(
             ..Default::default()
         },
         depth_stencil,
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: key.samples,
+            ..Default::default()
+        },
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some(if key.counted {
@@ -1086,7 +1090,8 @@ fn pipeline(
                 "translated_ps"
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pixel_overrides[..pixel_overrides.len() - usize::from(pixel_opaque == 0)],
+                constants: &pixel_overrides
+                    [..pixel_overrides.len() - usize::from(pixel_opaque == 0)],
                 ..Default::default()
             },
             targets: &targets,

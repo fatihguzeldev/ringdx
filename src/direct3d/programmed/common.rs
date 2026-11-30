@@ -205,6 +205,10 @@ pub enum SwapEffect {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Presentation {
+    #[serde(default)]
+    pub sample_count: u32,
+    #[serde(default)]
+    pub sample_quality: u32,
     pub width: u32,
     pub height: u32,
     pub format: PixelFormat,
@@ -228,8 +232,20 @@ const fn windowed() -> bool {
     true
 }
 
+pub(super) fn supports_samples(format: PixelFormat, count: u32) -> bool {
+    count == 1 && format != PixelFormat::A1
+        || count == 4 && (super::draw::program_color(format) || format.is_depth())
+}
+
 impl Presentation {
     pub(crate) fn validate(mut self, version: Version, max_extent: u32) -> Result<Self> {
+        self.sample_count = self.sample_count.max(1);
+        if !supports_samples(self.format, self.sample_count) || self.sample_quality != 0 {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        if self.sample_count > 1 && self.swap_effect != SwapEffect::Discard {
+            return Err(Error::INVALID_CALL);
+        }
         self.back_buffer_count = self.back_buffer_count.max(1);
         let max_count = if version.is_ex() { 30 } else { 3 };
         if self.width == 0

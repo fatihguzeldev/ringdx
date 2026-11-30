@@ -43,3 +43,32 @@ export async function verifySampledTextures({session, device, dev, draw, words, 
   await render(cube, 0x98000000, [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]], colors);
   await render(volume, 0xa0000000, [[.5,.5,.25],[.5,.5,.75]], [colors[3], colors[4]]);
 }
+
+export async function verifyMultisampling({session, device, dev, d3d9, draw, check, pixel, countSamples}) {
+  const back = dev("back_buffer").value;
+  dev("clear", {color: 0xff0000ff, depth: 1, stencil: 0});
+  dev("clear", {color: 0xffffff00, depth: .5, stencil: 3, rects: [{left: 26, top: 26, right: 30, bottom: 30}]});
+  const passed = await countSamples(d3d9, () => draw(dev));
+  const resolved = await session.readbackDeviceSurface(device, back, 0);
+  let total = 0;
+  let mixed = 0;
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      const [blue, green, red] = pixel(resolved, x, y);
+      if (red > 0) continue; // yellow clear did not issue a draw
+      const coverage = Math.round(green * 4 / 255);
+      total += coverage;
+      if (coverage > 0 && coverage < 4) {
+        mixed++;
+        check(Math.abs(blue + green - 255) <= 1, "MSAA edge lost background samples");
+      }
+    }
+  }
+  check(passed === total && mixed > 0, `4x occlusion ${passed} differs from ${total} covered samples (${mixed} edge pixels)`);
+  check(pixel(resolved, 28, 28).join() === "0,255,255", "4x partial clear missed covered pixels");
+  const target = dev("create_image", {spec: {desc:{width:32,height:32,format:"xrgb8888"},pool:"default",usage:1,surface:true}}).value;
+  d3d9("stretch_rect", {source:back,target,filter:0});
+  const copied = await session.readbackDeviceSurface(device,target,0);
+  check(copied.bytes.every((v,i) => v === resolved.bytes[i]), "explicit multisample resolve changed pixels");
+  await dev("present");
+}

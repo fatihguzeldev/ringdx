@@ -102,6 +102,7 @@ impl WebGpu {
             });
             MipBacking {
                 image: GpuImage {
+                    multisampled_color: None,
                     texture,
                     view,
                     format,

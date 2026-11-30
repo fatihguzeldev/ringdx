@@ -31,6 +31,7 @@ impl Session {
             | Request::AdapterCount { .. }
             | Request::AdapterMode { .. }
             | Request::Caps { .. }
+            | Request::CheckDeviceMultisampleType { .. }
             | Request::CheckFormat { .. }
             | Request::DeviceStatus { .. }
             | Request::D3d9 {
@@ -171,6 +172,7 @@ impl Session {
             | Q::AdapterCount { .. }
             | Q::AdapterMode { .. }
             | Q::Caps { .. }
+            | Q::CheckDeviceMultisampleType { .. }
             | Q::CheckFormat { .. }
             | Q::D3d8 { .. } => return Ok(false),
         };

@@ -673,6 +673,11 @@ impl Session {
             .targets
             .get(..program.color_targets() as usize)
             .ok_or(Error::NOT_AVAILABLE)?;
+        let primary_handle = bindings.targets[0].ok_or(Error::INVALID_CALL)?;
+        let samples = self
+            .image(primary_handle, owner)?
+            .texture(0)?
+            .sample_count();
         let mut targets = Vec::with_capacity(target_handles.len());
         for (slot, handle) in target_handles.iter().enumerate() {
             let Some(handle) = handle else {
@@ -684,6 +689,9 @@ impl Session {
                 continue;
             };
             let texture = self.image(*handle, owner)?.texture(0)?;
+            if texture.sample_count() != samples {
+                return Err(Error::INVALID_CALL);
+            }
             let desc = texture.desc();
             if desc.width != primary.width
                 || desc.height != primary.height
@@ -700,7 +708,10 @@ impl Session {
         let depth = if let Some(handle) = bindings.depth {
             let texture = self.image(handle, owner)?.texture(0)?;
             let desc = texture.desc();
-            if desc.width != primary.width || desc.height != primary.height {
+            if desc.width != primary.width
+                || desc.height != primary.height
+                || texture.sample_count() != samples
+            {
                 return Err(Error::INVALID_CALL);
             }
             Some(texture)

@@ -342,12 +342,13 @@ impl WebGpu {
         } else {
             None
         };
-        let desc = match (color, depth) {
-            (Some((_, color)), _) => color.desc(),
-            (None, Some(depth)) => depth.desc(),
+        let target = match (color, depth) {
+            (Some((_, color)), _) => color,
+            (None, Some(depth)) => depth,
             (None, None) => return Ok(()),
         };
-        let bounds = desc.rect();
+        let sample_count = target.sample_count();
+        let bounds = target.desc().rect();
         let color = color.map(|(value, texture)| {
             (
                 quantized_color(argb(value), texture.desc().format),
@@ -377,19 +378,16 @@ impl WebGpu {
         }
         let entire_surface = regions.contains(&bounds);
         let colors = [color.as_ref().map(|(value, image)| {
-            color_attachment(
-                &image.view,
-                if entire_surface {
-                    wgpu::LoadOp::Clear(wgpu::Color {
-                        r: f64::from(value[0]),
-                        g: f64::from(value[1]),
-                        b: f64::from(value[2]),
-                        a: f64::from(value[3]),
-                    })
-                } else {
-                    wgpu::LoadOp::Load
-                },
-            )
+            image.color_attachment(if entire_surface {
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: f64::from(value[0]),
+                    g: f64::from(value[1]),
+                    b: f64::from(value[2]),
+                    a: f64::from(value[3]),
+                })
+            } else {
+                wgpu::LoadOp::Load
+            })
         })];
         let attachment = depth
             .as_ref()
@@ -425,6 +423,7 @@ impl WebGpu {
             let pipeline = self.pipelines.clear(
                 &self.device,
                 ClearKey {
+                    sample_count,
                     color: color.as_ref().map(|(_, image)| image.format),
                     depth: depth.as_ref().map(|image| image.format),
                     write_depth: clear.depth_value.is_some(),

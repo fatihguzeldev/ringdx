@@ -256,6 +256,15 @@ impl Session {
                 }
                 let source_rect = source_rect.unwrap_or(source_desc.rect());
                 let target_rect = target_rect.unwrap_or(target_desc.rect());
+                if target_image.texture(0)?.sample_count() > 1
+                    || source_image.texture(0)?.sample_count() > 1
+                        && (source_rect != source_desc.rect()
+                            || target_rect != target_desc.rect()
+                            || source_desc != target_desc
+                            || filter != 0)
+                {
+                    return Err(Error::INVALID_CALL);
+                }
                 let scaled = (source_rect.width(), source_rect.height())
                     != (target_rect.width(), target_rect.height());
                 if !source_desc.rect().contains(source_rect)
@@ -332,6 +341,7 @@ impl Session {
                 let (source_desc, source_pool, source_usage) = self.d3d9_surface(device, source)?;
                 let (target_desc, target_pool, _) = self.d3d9_surface(device, target)?;
                 if source_pool != Pool::Default
+                    || self.image(source, device)?.texture(0)?.sample_count() > 1
                     || !source_usage.has(Usage::RENDER_TARGET)
                     || target_pool != Pool::SystemMem
                     || source_desc != target_desc

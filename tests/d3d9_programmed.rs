@@ -37,6 +37,8 @@ fn d3d9(
 
 fn presentation(format: PixelFormat, swap_effect: SwapEffect) -> Presentation {
     Presentation {
+        sample_count: 1,
+        sample_quality: 0,
         width: 8,
         height: 8,
         format,
@@ -87,6 +89,8 @@ fn surface(
 
 fn spec(format: PixelFormat, width: u32, height: u32, pool: Pool, usage: u32) -> ImageSpec {
     ImageSpec {
+        sample_count: 1,
+        sample_quality: 0,
         desc: TextureDesc {
             width,
             height,
@@ -506,6 +510,8 @@ fn ex_sharing_reuses_one_backing_and_tokens_cannot_cross_sessions() {
         Err(Error::INVALID_CALL)
     );
     let mismatch = ImageSpec {
+        sample_count: 1,
+        sample_quality: 0,
         desc: TextureDesc {
             width: 3,
             ..image.desc

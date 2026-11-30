@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const presentBenchmark = process.argv.includes("--present-benchmark");
-const deadline = Date.now() + (presentBenchmark ? 900_000 : 45_000);
+const d3d9Benchmark = process.argv.includes("--d3d9-benchmark");
+const deadline = Date.now() + (presentBenchmark || d3d9Benchmark ? 900_000 : 45_000);
 const candidates = process.env.CHROME_PATH ? [process.env.CHROME_PATH] : [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/google-chrome",
@@ -38,7 +39,7 @@ const contentTypes = {
 const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, "http://localhost").pathname;
-    const fixturePath = /^\/sdk\/(?:index\.js|pkg\/ringdx(?:\.js|_bg\.wasm)|test\/(?:browser\.html|ex-present-benchmark\.mjs|(?:browser|programmed|shader|texture|ex)-fixture\.mjs))$/;
+    const fixturePath = /^\/sdk\/(?:index\.js|pkg\/ringdx(?:\.js|_bg\.wasm)|test\/(?:browser\.html|(?:ex-present|d3d9)-benchmark\.mjs|(?:browser|programmed|shader|texture|ex)-fixture\.mjs))$/;
     const shaderPath = /^\/src\/webgpu\/(?:pixel|clear|blit|draw|combine|present|scale|occlusion)\.wgsl$/;
     const path = resolve(root, "." + pathname);
     if ((!fixturePath.test(pathname) && !shaderPath.test(pathname)) || !path.startsWith(root + sep)) {
@@ -124,7 +125,7 @@ try {
   }
   await call("Page.enable");
   const loadEvent = new Promise((resolve) => { loaded = resolve; });
-  const suffix = presentBenchmark ? "?present-benchmark" : process.argv.includes("--shaders") ? "?shaders" : "";
+  const suffix = d3d9Benchmark ? "?d3d9-benchmark" : presentBenchmark ? "?present-benchmark" : process.argv.includes("--shaders") ? "?shaders" : "";
   const location = `http://127.0.0.1:${server.address().port}/sdk/test/browser.html${suffix}`;
   await call("Page.navigate", { url: location });
   let timer;

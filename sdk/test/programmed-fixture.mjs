@@ -1,4 +1,4 @@
-import { verifyLegacyShaderPixels } from "./shader-fixture.mjs";
+import { verifyLegacyShaderPixels, verifyModernShaderPixels } from "./shader-fixture.mjs";
 import { verifyDepthPlanes, verifyMonochrome } from "./ex-fixture.mjs";
 import { createSession, Direct3DCreate8, Direct3DCreate9, Direct3DCreate9Ex } from "../index.js";
 import { verifyMultisampling, verifySampledTextures } from "./texture-fixture.mjs";
@@ -866,6 +866,10 @@ export async function verifyProgrammed() {
   {
     const session=await createSession();
     try { await verifyLegacyShaderPixels(session,calls(session,"d3d8"),words); } finally {session.free();}
+  }
+  {
+    const session=await createSession();
+    try {await verifyModernShaderPixels(session,calls(session,"d3d9"),words);} finally {session.free();}
   }
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);

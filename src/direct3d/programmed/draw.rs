@@ -625,9 +625,6 @@ impl Session {
             raster.depth_write = false;
             None
         };
-        if program.writes_depth() && depth.is_none() {
-            return Err(Error::NOT_AVAILABLE);
-        }
         if bindings.stencil_enabled {
             if depth
                 .as_ref()

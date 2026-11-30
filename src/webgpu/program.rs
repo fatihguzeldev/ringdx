@@ -1163,11 +1163,14 @@ fn pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some(if key.counted {
-                "translated_ps_counted"
-            } else {
-                "translated_ps"
-            }),
+            entry_point: Some(
+                match (key.counted, key.depth.is_none() && program.writes_depth()) {
+                    (true, true) => "translated_ps_counted_no_depth",
+                    (false, true) => "translated_ps_no_depth",
+                    (true, false) => "translated_ps_counted",
+                    (false, false) => "translated_ps",
+                },
+            ),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &pixel_overrides
                     [..pixel_overrides.len() - usize::from(pixel_opaque == 0)],

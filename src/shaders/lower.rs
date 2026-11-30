@@ -129,12 +129,6 @@ impl LinkedProgram {
                 });
             }
         }
-        if samplers.len() > 16 {
-            return Err(ShaderError::link(
-                "portable shader texture binding limit exceeded",
-            ));
-        }
-
         let outputs = Outputs::new(pixel)?;
         let fixed_transform = vertex.is_none() && !interface.position_transformed;
         let mut wgsl = String::with_capacity(4096);
@@ -204,6 +198,9 @@ impl LinkedProgram {
             reads_face,
             stages,
         );
+        if outputs.depth {
+            emit_without_depth(&mut wgsl, &outputs, false, reads_face);
+        }
         Ok(Self {
             wgsl,
             attributes: interface.attributes,
@@ -243,6 +240,9 @@ impl LinkedProgram {
             wgsl.push_str("result.depth, ");
         }
         wgsl.push_str("1.0);\n}\n");
+        if outputs.depth {
+            emit_without_depth(&mut wgsl, &outputs, true, self.reads_face);
+        }
         wgsl
     }
 
@@ -826,6 +826,38 @@ impl Interface {
             "@fragment fn translated_ps(input: D3dVaryings{face}) -> D3dPixelOutput {{\n    return d3d_pixel(input{argument});\n}}"
         ).unwrap();
     }
+}
+
+fn emit_without_depth(wgsl: &mut String, outputs: &Outputs, counted: bool, reads_face: bool) {
+    let (face, argument) = fragment_face(reads_face);
+    let (entry, structure) = if counted {
+        ("translated_ps_counted_no_depth", "CountedColorOnly")
+    } else {
+        ("translated_ps_no_depth", "ColorOnly")
+    };
+    if outputs.colors == 0 && !counted {
+        writeln!(
+            wgsl,
+            "@fragment fn {entry}(input: D3dVaryings{face}) {{ _ = d3d_pixel(input{argument}); }}"
+        )
+        .unwrap();
+        return;
+    }
+    writeln!(wgsl, "struct {structure} {{").unwrap();
+    for i in 0..outputs.colors {
+        writeln!(wgsl, "    @location({i}) color{i}: vec4f,").unwrap();
+    }
+    if counted {
+        writeln!(wgsl, "    @location({OCCLUSION_TARGET}) count: f32,").unwrap();
+    }
+    writeln!(wgsl,"}}\n@fragment fn {entry}(input: D3dVaryings{face}) -> {structure} {{\n    let pixel = d3d_pixel(input{argument});").unwrap();
+    let mut fields = (0..outputs.colors)
+        .map(|i| format!("pixel.color{i}"))
+        .collect::<Vec<_>>();
+    if counted {
+        fields.push("1.0".into());
+    }
+    writeln!(wgsl, "    return {structure}({});\n}}", fields.join(", ")).unwrap();
 }
 
 fn fragment_face(reads_face: bool) -> (&'static str, &'static str) {

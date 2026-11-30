@@ -1207,10 +1207,6 @@ impl Decoder {
                     }
                     sampler.index
                 };
-                let dimension = self.program.samplers[&slot];
-                if opcode == TEX && ins.flags == 1 && dimension == TextureDimension::Cube {
-                    return Err(ShaderError::unsupported(offset, "projected cube sampling"));
-                }
                 self.program.used_samplers.insert(slot);
             }
             TEXCOORD | TEXDP3 => {

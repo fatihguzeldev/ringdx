@@ -147,6 +147,7 @@ pub(super) struct Source {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Destination {
+    pub relative: Option<Relative>,
     pub register: Register,
     pub mask: u8,
     pub saturate: bool,
@@ -288,7 +289,7 @@ pub struct Shader {
     bytes: Vec<u8>,
     pub(super) profile: Profile,
     pub(super) instructions: Vec<Instruction>,
-    declarations: BTreeMap<Register, Vec<Declaration>>,
+    pub(super) declarations: BTreeMap<Register, Vec<Declaration>>,
     pub(super) samplers: BTreeMap<u32, TextureDimension>,
     pub(super) used_samplers: BTreeSet<u32>,
     pub(super) definitions: BTreeMap<Register, [u32; 4]>,
@@ -514,15 +515,45 @@ impl Operands<'_> {
         Ok((token, offset))
     }
 
+    fn address(&mut self) -> Result<Relative, ShaderError> {
+        let (token, offset) = self.next()?;
+        let register = self.profile.register(token, offset)?;
+        let lane = ((token >> 16) & 3) as u8;
+        let swizzle = ((token >> 16) & 255) as u8;
+        if !matches!(register.file, File::Address | File::Loop)
+            || token & 0x0f00_2000 != 0
+            || swizzle != 0xe4 && swizzle != lane * 0x55
+            || register.file == File::Loop && lane != 0
+        {
+            return Err(ShaderError::invalid(
+                offset,
+                "invalid relative address operand",
+            ));
+        }
+        Ok(Relative { register, lane })
+    }
+
     fn destination(&mut self) -> Result<Destination, ShaderError> {
         let (token, offset) = self.next()?;
         let register = self.profile.register(token, offset)?;
-        if token & 0x2000 != 0 {
-            return Err(ShaderError::unsupported(
-                offset,
-                "relative destination addressing",
-            ));
-        }
+        let relative = if token & 0x2000 != 0 {
+            if self.profile.major != 3 || register.file != File::Varying {
+                return Err(ShaderError::invalid(
+                    offset,
+                    "relative write requires a vertex shader 3 output",
+                ));
+            }
+            let relative = self.address()?;
+            if relative.register.file != File::Loop {
+                return Err(ShaderError::invalid(
+                    offset,
+                    "relative output requires a loop address",
+                ));
+            }
+            Some(relative)
+        } else {
+            None
+        };
         let mask = ((token >> 16) & 15) as u8;
         let modifiers = ((token >> 20) & 15) as u8;
         let shift = ((token >> 24) & 15) as i8;
@@ -538,6 +569,7 @@ impl Operands<'_> {
             ));
         }
         Ok(Destination {
+            relative,
             register,
             mask,
             saturate: modifiers & 1 != 0,
@@ -562,15 +594,12 @@ impl Operands<'_> {
         }
         let relative = if token & 0x2000 == 0 {
             None
-        } else if self.profile.stage == Stage::Pixel && self.profile.major < 3 {
+        } else if !(register.file == File::Float && self.profile.stage == Stage::Vertex
+            || register.file == File::Input && self.profile.major == 3)
+        {
             return Err(ShaderError::invalid(
                 offset,
-                "relative addressing is invalid for this pixel profile",
-            ));
-        } else if register.file != File::Float {
-            return Err(ShaderError::unsupported(
-                offset,
-                "relative addressing outside float constants",
+                "register cannot be read through a relative address",
             ));
         } else if self.profile.major == 1 {
             Some(Relative {
@@ -578,20 +607,7 @@ impl Operands<'_> {
                 lane: 0,
             })
         } else {
-            let (address, address_offset) = self.next()?;
-            let register = self.profile.register(address, address_offset)?;
-            let lane = ((address >> 16) & 3) as u8;
-            let swizzle = ((address >> 16) & 255) as u8;
-            if !matches!(register.file, File::Address | File::Loop)
-                || address & 0x0f00_2000 != 0
-                || !matches!(swizzle, 0xe4) && swizzle != lane * 0x55
-            {
-                return Err(ShaderError::invalid(
-                    address_offset,
-                    "invalid relative address operand",
-                ));
-            }
-            Some(Relative { register, lane })
+            Some(self.address()?)
         };
         if matches!(
             register.file,
@@ -976,6 +992,9 @@ impl Decoder {
             self.validate_legacy_texture(ins)?;
         }
         if let Some(dest) = ins.destination {
+            if dest.relative.is_some() && !self.in_subroutine && !self.flow.contains(&Block::Loop) {
+                return Err(reject("relative output used outside a loop"));
+            }
             if profile.major == 3
                 && dest.register.file == File::Varying
                 && dest.mask & !self.program.declaration_mask(dest.register) != 0

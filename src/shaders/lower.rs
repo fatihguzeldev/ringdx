@@ -993,6 +993,16 @@ fn registers(shader: &Shader) -> BTreeSet<Register> {
     for instruction in &shader.instructions {
         if let Some(dest) = instruction.destination {
             used.insert(dest.register);
+            if let Some(address) = dest.relative {
+                used.insert(address.register);
+                used.extend(
+                    shader
+                        .declarations
+                        .keys()
+                        .filter(|r| r.file == File::Varying)
+                        .copied(),
+                );
+            }
         }
         for source in instruction
             .sources
@@ -1002,6 +1012,15 @@ fn registers(shader: &Shader) -> BTreeSet<Register> {
             used.insert(source.register);
             if let Some(relative) = source.relative {
                 used.insert(relative.register);
+                if source.register.file == File::Input {
+                    used.extend(
+                        shader
+                            .declarations
+                            .keys()
+                            .filter(|r| r.file == File::Input)
+                            .copied(),
+                    );
+                }
             }
         }
         if matches!(instruction.opcode, M4X4..=M3X2) {
@@ -1159,6 +1178,24 @@ fn emit_registers(
     if shader
         .instructions
         .iter()
+        .flat_map(|ins| &ins.sources)
+        .any(|s| s.relative.is_some() && s.register.file == File::Input)
+    {
+        // The extra zero-initialized entry handles out-of-range signed indices.
+        wgsl.push_str("    var relative_inputs: array<vec4f, 17>;\n");
+        for register in registers.iter().filter(|r| r.file == File::Input) {
+            writeln!(
+                wgsl,
+                "    relative_inputs[{}] = {};",
+                register.index,
+                name(*register)
+            )
+            .unwrap();
+        }
+    }
+    if shader
+        .instructions
+        .iter()
         .any(|instruction| matches!(instruction.opcode, op::TEXDEPTH | op::TEXM3X2DEPTH))
     {
         wgsl.push_str("    var legacy_depth = 1.0;\n");
@@ -1288,7 +1325,38 @@ fn emit_calculation(wgsl: &mut String, shader: &Shader, instruction: &Instructio
 
 fn emit_write(wgsl: &mut String, shader: &Shader, instruction: &Instruction, index: usize) {
     let destination = instruction.destination.unwrap();
-    let register = name(destination.register);
+    if let Some(address) = destination.relative {
+        writeln!(
+            wgsl,
+            "    switch ({} + {}.x) {{",
+            destination.register.index,
+            name(address.register)
+        )
+        .unwrap();
+        for &target in shader
+            .declarations
+            .keys()
+            .filter(|r| r.file == File::Varying)
+        {
+            writeln!(wgsl, "        case {}: {{", target.index).unwrap();
+            emit_write_lanes(wgsl, shader, instruction, index, target);
+            wgsl.push_str("        }\n");
+        }
+        wgsl.push_str("        default: {}\n    }\n");
+    } else {
+        emit_write_lanes(wgsl, shader, instruction, index, destination.register);
+    }
+}
+
+fn emit_write_lanes(
+    wgsl: &mut String,
+    shader: &Shader,
+    instruction: &Instruction,
+    index: usize,
+    target: Register,
+) {
+    let destination = instruction.destination.unwrap();
+    let register = name(target);
     for (lane, swizzle) in ['x', 'y', 'z', 'w'].into_iter().enumerate() {
         if destination.mask & (1 << lane) == 0 {
             continue;
@@ -1330,6 +1398,16 @@ fn source_expr(stage: Stage, source: &Source) -> String {
                 register.index.to_string()
             };
             format!("{prefix}_const_f({index})")
+        }
+        File::Input if source.relative.is_some() => {
+            let address = source.relative.unwrap();
+            let index = format!(
+                "({} + clamp({}.{}, -1048576, 1048576))",
+                register.index,
+                name(address.register),
+                channel(address.lane)
+            );
+            format!("relative_inputs[select(16, {index}, {index} >= 0 && {index} < 16)]")
         }
         File::Integer => format!("vec4f({prefix}_const_i({}))", register.index),
         File::Bool => format!(

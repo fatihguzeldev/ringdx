@@ -537,3 +537,26 @@ fn legacy_profiles_apply_slot_budgets_and_register_initialization() {
         .is_err()
     );
 }
+
+#[test]
+fn model_three_indexes_declared_inputs_and_vertex_outputs() {
+    let decl = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    let shader = [
+        0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000, // position v0
+        0x0200001f, 0x8000000a, 0x900f0001, // color v1
+        0x0200001f, 0x80000000, 0xe00f0000, // position o0
+        0x0200001f, 0x8000000a, 0xe00f0001, // color o1
+        0x05000030, 0xf00f0000, 1, 1, 1, 0, // i0 = count 1, start 1, step 1
+        0x02000001, 0xe00f0000, 0x90e40000, 0x0200001b, 0xf0e40800, 0xf0e40000, // loop aL,i0
+        0x04000001, 0xe00f2000, 0xf0000800, 0x90e42000, 0xf0000800, // mov o0[aL],v0[aL]
+        29, 0xffff,
+    ];
+    let vs = Shader::decode(Api::D3d9, &bytes(&shader)).unwrap();
+    let program = LinkedProgram::link_optional(Some(&vs), None, &decl).unwrap();
+    assert_eq!(program.attributes().len(), 2);
+    assert!(program.wgsl().contains("relative_inputs[1] = v1"));
+    assert!(program.wgsl().contains("switch (0 + loop_address0.x)"));
+    let mut invalid = shader;
+    invalid[27] = 0xb0000000; // relative output cannot select a0
+    assert!(Shader::decode(Api::D3d9, &bytes(&invalid)).is_err());
+}

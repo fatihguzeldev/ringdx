@@ -44,7 +44,9 @@ impl Session {
             }
             | Request::D3d9Ex {
                 request:
-                    D3d9ExRequest::CheckDeviceState { .. }
+                    D3d9ExRequest::QueryInterface { .. }
+                    | D3d9ExRequest::GetSwapChain { .. }
+                    | D3d9ExRequest::CheckDeviceState { .. }
                     | D3d9ExRequest::GetLastPresentCount { .. }
                     | D3d9ExRequest::GetPresentStats { .. }
                     | D3d9ExRequest::CloseSharedHandle { .. }

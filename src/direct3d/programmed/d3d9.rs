@@ -347,14 +347,7 @@ impl Session {
                 target,
             } => {
                 self.check_d3d9_operational(device)?;
-                let source = if let Some(handle) = swap_chain {
-                    match &self.resource(handle, device)?.kind {
-                        ResourceKind::SwapChain(chain) => chain.front,
-                        _ => return Err(Error::INVALID_CALL),
-                    }
-                } else {
-                    self.front_buffer(device)?
-                };
+                let source = self.swap_chain(device, swap_chain)?.front;
                 let (source_desc, _, _) = self.d3d9_surface(device, source)?;
                 let (target_desc, target_pool, _) = self.d3d9_surface(device, target)?;
                 if target_pool != Pool::SystemMem

@@ -670,20 +670,49 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn implicit_chain_handle(&mut self, owner: Handle) -> Result<Handle> {
+        let existing = self.resources.iter().find_map(|(id, resource)| {
+            (resource.owner == owner && matches!(resource.kind, ResourceKind::ImplicitSwapChain))
+                .then_some(Handle(id))
+        });
+        let handle = match existing {
+            Some(handle) => handle,
+            None => self.add_resource(
+                owner,
+                Pool::Default,
+                Usage::default(),
+                ResourceKind::ImplicitSwapChain,
+                true,
+            )?,
+        };
+        // An implicit chain follows its device through a successful reset.
+        let generation = self.device(owner)?.generation;
+        self.resources
+            .get_mut(handle.0)
+            .ok_or(Error::INVALID_CALL)?
+            .generation = generation;
+        self.add_ref(handle)?;
+        Ok(handle)
+    }
+
+    pub(super) fn swap_chain(&self, owner: Handle, handle: Option<Handle>) -> Result<&SwapChain> {
+        if let Some(handle) = handle {
+            return match &self.resource(handle, owner)?.kind {
+                ResourceKind::SwapChain(chain) => Ok(chain),
+                ResourceKind::ImplicitSwapChain => Ok(&self.device(owner)?.chain),
+                _ => Err(Error::INVALID_CALL),
+            };
+        }
+        Ok(&self.device(owner)?.chain)
+    }
+
     pub(super) fn back_buffer(
         &mut self,
         owner: Handle,
         chain: Option<Handle>,
         index: u32,
     ) -> Result<Handle> {
-        let chain = if let Some(chain) = chain {
-            match &self.resource(chain, owner)?.kind {
-                ResourceKind::SwapChain(chain) => chain,
-                _ => return Err(Error::INVALID_CALL),
-            }
-        } else {
-            &self.device(owner)?.chain
-        };
+        let chain = self.swap_chain(owner, chain)?;
         let handle = *chain
             .back_buffers
             .get(index as usize)
@@ -738,14 +767,8 @@ impl Session {
         if device.scene {
             return Err(Error::INVALID_CALL);
         }
-        let chain = if let Some(handle) = extra {
-            match &self.resource(handle, owner)?.kind {
-                ResourceKind::SwapChain(chain) => chain,
-                _ => return Err(Error::INVALID_CALL),
-            }
-        } else {
-            &device.chain
-        };
+        let chain = self.swap_chain(owner, extra)?;
+        let extra = extra.filter(|_| !std::ptr::eq(chain, &device.chain));
         if (source.is_some() || destination.is_some())
             && chain.presentation.swap_effect != SwapEffect::Copy
         {

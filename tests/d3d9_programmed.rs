@@ -1116,3 +1116,80 @@ fn physical_loss_uses_the_owning_device_version_and_allows_existing_caller_memor
         .unwrap();
     assert_eq!(graphics.sequence(), sequence);
 }
+
+#[test]
+fn base_and_extended_interfaces_share_the_identity_and_reference_count_of_their_object() {
+    use ringdx::direct3d::programmed::Interface9;
+    let mut session = Session::new();
+    let mut graphics = Graphics::new();
+    for version in [Base, Extended] {
+        let factory = handle(
+            session
+                .call(&mut graphics, Request::CreateFactory { version })
+                .unwrap(),
+        );
+        let device = handle(
+            session
+                .call(
+                    &mut graphics,
+                    Request::CreateDevice {
+                        factory,
+                        presentation: presentation(PixelFormat::Xrgb8888, SwapEffect::Discard),
+                    },
+                )
+                .unwrap(),
+        );
+        let chain = handle(
+            session
+                .call(
+                    &mut graphics,
+                    Request::D3d9Ex {
+                        request: Ex::GetSwapChain { device, index: 0 },
+                    },
+                )
+                .unwrap(),
+        );
+        for (object, inherited, extended) in [
+            (factory, Interface9::Factory, Interface9::FactoryEx),
+            (device, Interface9::Device, Interface9::DeviceEx),
+            (chain, Interface9::SwapChain, Interface9::SwapChainEx),
+        ] {
+            for interface in [Interface9::Unknown, inherited, extended, Interface9::Other] {
+                let result = session.call(
+                    &mut graphics,
+                    Request::D3d9Ex {
+                        request: Ex::QueryInterface { object, interface },
+                    },
+                );
+                if interface == Interface9::Other || (interface == extended && version == Base) {
+                    assert_eq!(result.unwrap_err(), Error::NO_INTERFACE);
+                } else {
+                    assert_eq!(handle(result.unwrap()), object);
+                    session
+                        .call(&mut graphics, Request::Release { handle: object })
+                        .unwrap();
+                }
+            }
+        }
+        let second = handle(
+            session
+                .call(
+                    &mut graphics,
+                    Request::D3d9Ex {
+                        request: Ex::GetSwapChain { device, index: 0 },
+                    },
+                )
+                .unwrap(),
+        );
+        assert_eq!(second, chain);
+        let back = |swap_chain| Request::BackBuffer {
+            device,
+            chain: swap_chain,
+            index: 0,
+        };
+        assert_eq!(
+            handle(session.call(&mut graphics, back(None)).unwrap()),
+            handle(session.call(&mut graphics, back(Some(chain))).unwrap())
+        );
+    }
+}

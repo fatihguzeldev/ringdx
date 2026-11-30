@@ -84,6 +84,7 @@ pub(super) enum ResourceKind {
     Declaration(Arc<VertexDeclaration>),
     StateBlock(Box<Bindings>),
     SwapChain(SwapChain),
+    ImplicitSwapChain,
 }
 
 #[derive(Clone)]

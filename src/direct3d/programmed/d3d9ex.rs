@@ -150,9 +150,30 @@ impl ExtensionState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interface9 {
+    Unknown,
+    Factory,
+    FactoryEx,
+    Device,
+    DeviceEx,
+    SwapChain,
+    SwapChainEx,
+    Other,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum D3d9ExRequest {
+    QueryInterface {
+        object: Handle,
+        interface: Interface9,
+    },
+    GetSwapChain {
+        device: Handle,
+        index: u32,
+    },
     CreateDeviceEx {
         factory: Handle,
         presentation: Presentation,
@@ -338,6 +359,48 @@ impl Session {
     ) -> Result<Response> {
         use D3d9ExRequest::*;
         let result = match request {
+            QueryInterface { object, interface } => {
+                if interface != Interface9::Unknown {
+                    let (base, extended, version) =
+                        if let Some(factory) = self.factories.get(object.0) {
+                            (Interface9::Factory, Interface9::FactoryEx, factory.version)
+                        } else if let Some(device) = self.devices.get(object.0) {
+                            (Interface9::Device, Interface9::DeviceEx, device.version)
+                        } else if let Some(resource) = self.resources.get(object.0) {
+                            if !matches!(
+                                resource.kind,
+                                ResourceKind::SwapChain(_) | ResourceKind::ImplicitSwapChain
+                            ) {
+                                return Err(Error::NO_INTERFACE);
+                            }
+                            self.resource(object, resource.owner)?;
+                            (
+                                Interface9::SwapChain,
+                                Interface9::SwapChainEx,
+                                self.device(resource.owner)?.version,
+                            )
+                        } else {
+                            return Err(if self.queries.query(object).is_ok() {
+                                Error::NO_INTERFACE
+                            } else {
+                                Error::INVALID_CALL
+                            });
+                        };
+                    if version == Version::D3d8
+                        || (interface != base && !(interface == extended && version.is_ex()))
+                    {
+                        return Err(Error::NO_INTERFACE);
+                    }
+                }
+                self.add_ref(object)?;
+                return Ok(Response::Handle(object));
+            }
+            GetSwapChain { device, index } => {
+                if index != 0 || self.device(device)?.version == Version::D3d8 {
+                    return Err(Error::INVALID_CALL);
+                }
+                return Ok(Response::Handle(self.implicit_chain_handle(device)?));
+            }
             CreateDeviceEx {
                 factory,
                 presentation,
@@ -662,14 +725,8 @@ impl Session {
     }
 
     fn ex_chain(&self, owner: Handle, chain: Option<Handle>) -> Result<&super::device::SwapChain> {
-        let device = self.require_ex(owner)?;
-        match chain {
-            None => Ok(&device.chain),
-            Some(handle) => match &self.resource(handle, owner)?.kind {
-                ResourceKind::SwapChain(chain) => Ok(chain),
-                _ => Err(Error::INVALID_CALL),
-            },
-        }
+        self.require_ex(owner)?;
+        self.swap_chain(owner, chain)
     }
 
     fn ex_status(&self, device: Handle) -> u32 {

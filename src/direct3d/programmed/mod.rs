@@ -21,7 +21,7 @@ pub use d3d9::{
     D3d9Request, D3d9Response, STREAM_INDEXED_DATA, STREAM_INSTANCE_DATA, SurfacePoint,
 };
 pub use d3d9ex::{
-    D3d9ExRequest, D3d9ExResponse, DisplayModeEx, DisplayModeFilter, ExImageFamily,
+    D3d9ExRequest, D3d9ExResponse, DisplayModeEx, DisplayModeFilter, ExImageFamily, Interface9,
     PRESENT_DO_NOT_WAIT, S_PRESENT_MODE_CHANGED, S_PRESENT_OCCLUDED, S_RESIDENT_IN_SHARED_MEMORY,
     ScanlineOrdering,
 };

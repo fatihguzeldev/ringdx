@@ -107,3 +107,49 @@ fn queued_writes_order_readbacks_and_keep_released_backings_charged() {
     assert_eq!(graphics.allocated_bytes(), 0);
     assert!(graphics.create_texture(desc).is_ok());
 }
+
+#[test]
+fn buffer_writes_are_aligned_ordered_and_own_their_storage_until_completion() {
+    let mut graphics = Graphics::with_limits(8, 16);
+    let buffer = graphics.create_buffer(13).unwrap();
+    assert_eq!(buffer.size(), 13);
+    assert_eq!(buffer.allocated_size(), 16);
+    assert!(graphics.upload_buffer(&buffer, 1, vec![1; 4]).is_err());
+    assert!(graphics.upload_buffer(&buffer, 12, vec![1; 8]).is_err());
+    assert!(!graphics.has_commands());
+    graphics
+        .upload_buffer(&buffer, 12, vec![7, 0, 0, 0])
+        .unwrap();
+    graphics.record(Command::Fence);
+    let serial = graphics.sequence();
+    assert!(graphics.buffer_busy(&buffer));
+    let commands = graphics.take_commands();
+    let [
+        Command::UploadBuffer {
+            buffer: recorded,
+            offset,
+            bytes,
+        },
+        Command::Fence,
+    ] = commands.as_slice()
+    else {
+        panic!("expected upload then fence");
+    };
+    assert_eq!(recorded.id(), buffer.id());
+    assert_eq!(*offset, 12);
+    assert_eq!(bytes, &[7, 0, 0, 0]);
+    drop(commands);
+    drop(buffer);
+    assert!(graphics.create_buffer(4).is_err());
+    graphics.complete_through(serial);
+    assert_eq!(graphics.completed_sequence(), serial);
+    assert!(graphics.create_buffer(4).is_ok());
+}
+
+#[test]
+fn buffers_cannot_be_uploaded_in_a_foreign_renderer() {
+    let buffer = Graphics::new().create_buffer(4).unwrap();
+    let mut foreign = Graphics::new();
+    assert!(foreign.upload_buffer(&buffer, 0, vec![9; 4]).is_err());
+    assert_eq!(foreign.sequence(), 0);
+}

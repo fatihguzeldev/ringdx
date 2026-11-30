@@ -10,7 +10,9 @@ use std::task::{Poll, Waker};
 
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::graphics::{Command, PixelData, PixelFormat, Rect, Texture, WeakTexture};
+use crate::graphics::{
+    Buffer, Command, PixelData, PixelFormat, Rect, Texture, WeakBuffer, WeakTexture,
+};
 
 use self::pipeline::Pipelines;
 
@@ -106,6 +108,7 @@ pub struct WebGpu {
     queue: wgpu::Queue,
     canvas: Option<CanvasTarget>,
     backings: HashMap<u64, GpuBacking>,
+    buffers: HashMap<u64, (WeakBuffer, wgpu::Buffer)>,
     mip_backings: HashMap<u64, MipBacking>,
     pipelines: Pipelines,
     scratch: HashMap<ScratchKey, GpuImage>,
@@ -224,6 +227,7 @@ impl WebGpu {
             queue,
             canvas,
             backings: HashMap::new(),
+            buffers: HashMap::new(),
             mip_backings: HashMap::new(),
             pipelines,
             scratch: HashMap::new(),
@@ -263,6 +267,7 @@ impl WebGpu {
         }
         self.backings
             .retain(|_, backing| backing.identity.upgrade().is_some());
+        self.buffers.retain(|_, (identity, _)| identity.is_live());
         self.mip_backings
             .retain(|id, _| self.backings.contains_key(id));
         let mut encoder: Option<wgpu::CommandEncoder> = None;
@@ -279,6 +284,17 @@ impl WebGpu {
                     self.mark_written(&texture);
                     wrote = true;
                 }
+                Command::UploadBuffer {
+                    buffer,
+                    offset,
+                    bytes,
+                } => {
+                    self.finish(&mut encoder);
+                    let backing = self.buffer(&buffer);
+                    self.queue.write_buffer(&backing, u64::from(offset), &bytes);
+                    wrote = true;
+                }
+                Command::Fence => {}
                 Command::Blit(blit) => {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());
                     self.blit(encoder, &blit, None)?;
@@ -432,6 +448,24 @@ impl WebGpu {
                 }
             })
             .image
+            .clone()
+    }
+
+    fn buffer(&mut self, buffer: &Buffer) -> wgpu::Buffer {
+        self.buffers
+            .entry(buffer.id())
+            .or_insert_with(|| {
+                let backing = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ringdx resident buffer"),
+                    size: u64::from(buffer.allocated_size()),
+                    usage: wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::INDEX,
+                    mapped_at_creation: false,
+                });
+                (buffer.weak(), backing)
+            })
+            .1
             .clone()
     }
 

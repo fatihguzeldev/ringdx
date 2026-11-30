@@ -1,4 +1,5 @@
 mod arena;
+mod buffer;
 mod commands;
 mod pixels;
 
@@ -8,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 pub use arena::Arena;
+pub use buffer::{Buffer, WeakBuffer};
 pub use commands::{
     AlphaTest, BlendState, Blit, Clear, ColorTransform, Command, Draw, GammaRamp, Palette, Present,
     RasterState, StencilState, TextureStage, Topology, Vertex, Viewport,
@@ -16,6 +18,7 @@ pub use pixels::{PixelData, PixelFormat, Rect, TextureDesc};
 
 const DEFAULT_MAX_EXTENT: u32 = 8192;
 const DEFAULT_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_BUFFER_SIZE: u32 = 256 * 1024 * 1024;
 static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
@@ -97,16 +100,24 @@ struct ImageState {
     last_use: u64,
 }
 
+struct BufferState {
+    buffer: WeakBuffer,
+    size: u64,
+    last_use: u64,
+}
+
 /// Owns the shared backing identities and ordered operations for one graphics session.
 pub struct Graphics {
     max_extent: u32,
     budget_bytes: u64,
     reserved_bytes: u64,
     images: HashMap<u64, ImageState>,
+    buffers: HashMap<u64, BufferState>,
     commands: Vec<Command>,
     sequence: u64,
     completed: u64,
     pending_present: bool,
+    flush_requested: bool,
 }
 
 impl Default for Graphics {
@@ -126,10 +137,12 @@ impl Graphics {
             budget_bytes,
             reserved_bytes: 0,
             images: HashMap::new(),
+            buffers: HashMap::new(),
             commands: Vec::new(),
             sequence: 0,
             completed: 0,
             pending_present: false,
+            flush_requested: false,
         }
     }
 
@@ -142,11 +155,19 @@ impl Graphics {
     }
 
     pub fn allocated_bytes(&self) -> u64 {
-        self.images
+        let texture_bytes: u64 = self
+            .images
             .values()
             .filter(|image| image.texture.0.strong_count() != 0 || image.last_use > self.completed)
             .map(|image| image.size)
-            .sum()
+            .sum();
+        texture_bytes
+            + self
+                .buffers
+                .values()
+                .filter(|buffer| buffer.buffer.is_live() || buffer.last_use > self.completed)
+                .map(|buffer| buffer.size)
+                .sum::<u64>()
     }
 
     pub fn create_texture(&mut self, desc: TextureDesc) -> Result<Texture, GraphicsError> {
@@ -160,12 +181,7 @@ impl Graphics {
         let size = (u64::from(desc.width) * u64::from(desc.height))
             .checked_mul(u64::from(desc.format.bytes_per_pixel().max(4)))
             .ok_or(GraphicsError::OutOfMemory)?;
-        if size > self.budget_bytes.saturating_sub(self.reserved_bytes) {
-            self.collect_garbage();
-            if size > self.budget_bytes.saturating_sub(self.reserved_bytes) {
-                return Err(GraphicsError::OutOfMemory);
-            }
-        }
+        self.reserve(size)?;
         let id = NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed);
         let texture = Texture(Arc::new(TextureIdentity { id, desc }));
         self.images.insert(
@@ -178,8 +194,69 @@ impl Graphics {
                 last_use: 0,
             },
         );
-        self.reserved_bytes += size;
         Ok(texture)
+    }
+
+    pub fn create_buffer(&mut self, size: u32) -> Result<Buffer, GraphicsError> {
+        if size == 0 || size > MAX_BUFFER_SIZE {
+            return Err(GraphicsError::InvalidDescriptor);
+        }
+        let actual = size.next_multiple_of(4);
+        self.reserve(u64::from(actual))?;
+        let buffer = Buffer::new(size, actual);
+        self.buffers.insert(
+            buffer.id(),
+            BufferState {
+                buffer: buffer.weak(),
+                size: u64::from(actual),
+                last_use: 0,
+            },
+        );
+        Ok(buffer)
+    }
+
+    /// Upload a queue-aligned span. The logical owner supplies unchanged edge bytes.
+    pub fn upload_buffer(
+        &mut self,
+        buffer: &Buffer,
+        offset: u32,
+        bytes: Vec<u8>,
+    ) -> Result<(), GraphicsError> {
+        if !self.buffers.contains_key(&buffer.id()) || !offset.is_multiple_of(4) {
+            return Err(GraphicsError::InvalidData);
+        }
+        let length = u32::try_from(bytes.len()).map_err(|_| GraphicsError::InvalidData)?;
+        if length == 0
+            || !length.is_multiple_of(4)
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > buffer.allocated_size())
+        {
+            return Err(GraphicsError::InvalidData);
+        }
+        self.record(Command::UploadBuffer {
+            buffer: buffer.clone(),
+            offset,
+            bytes,
+        });
+        Ok(())
+    }
+
+    pub fn buffer_busy(&self, buffer: &Buffer) -> bool {
+        self.buffers
+            .get(&buffer.id())
+            .is_some_and(|state| state.last_use > self.completed)
+    }
+
+    fn reserve(&mut self, size: u64) -> Result<(), GraphicsError> {
+        if size > self.budget_bytes.saturating_sub(self.reserved_bytes) {
+            self.collect_garbage();
+            if size > self.budget_bytes.saturating_sub(self.reserved_bytes) {
+                return Err(GraphicsError::OutOfMemory);
+            }
+        }
+        self.reserved_bytes += size;
+        Ok(())
     }
 
     pub fn pixels(&mut self, texture: &Texture) -> Option<&PixelData> {
@@ -256,6 +333,8 @@ impl Graphics {
         self.sequence += 1;
         match &command {
             Command::Upload { texture, .. } => self.use_image(texture, true, false),
+            Command::UploadBuffer { buffer, .. } => self.use_buffer(buffer),
+            Command::Fence => {}
             Command::Blit(blit) => self.use_blit(blit, true),
             Command::Clear(clear) => {
                 if let Some(target) = &clear.target {
@@ -319,6 +398,18 @@ impl Graphics {
         self.sequence
     }
 
+    pub fn completed_sequence(&self) -> u64 {
+        self.completed
+    }
+
+    pub fn request_flush(&mut self) {
+        self.flush_requested = true;
+    }
+
+    pub fn take_flush_requested(&mut self) -> bool {
+        std::mem::take(&mut self.flush_requested)
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn commands_since(&self, sequence: u64) -> &[Command] {
         let added = self
@@ -330,6 +421,7 @@ impl Graphics {
 
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.pending_present = false;
+        self.flush_requested = false;
         std::mem::take(&mut self.commands)
     }
 
@@ -364,5 +456,18 @@ impl Graphics {
             }
             active
         });
+        self.buffers.retain(|_, buffer| {
+            let active = buffer.buffer.is_live() || buffer.last_use > self.completed;
+            if !active {
+                self.reserved_bytes -= buffer.size;
+            }
+            active
+        });
+    }
+
+    fn use_buffer(&mut self, buffer: &Buffer) {
+        if let Some(state) = self.buffers.get_mut(&buffer.id()) {
+            state.last_use = self.sequence;
+        }
     }
 }

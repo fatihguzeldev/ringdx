@@ -33,6 +33,8 @@ struct Statistics {
     submitted_batches: u64,
     uploads: u64,
     upload_bytes: u64,
+    buffer_uploads: u64,
+    buffer_upload_bytes: u64,
     blits: u64,
     draws: u64,
     clears: u64,
@@ -230,6 +232,11 @@ impl BrowserState {
                     self.statistics.uploads += 1;
                     self.statistics.upload_bytes += pixels.bytes.len() as u64;
                 }
+                Command::UploadBuffer { bytes, .. } => {
+                    self.statistics.buffer_uploads += 1;
+                    self.statistics.buffer_upload_bytes += bytes.len() as u64;
+                }
+                Command::Fence => {}
                 Command::Blit(_) => self.statistics.blits += 1,
                 Command::Draw(_) => self.statistics.draws += 1,
                 Command::Clear(_) => self.statistics.clears += 1,

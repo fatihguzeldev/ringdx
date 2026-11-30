@@ -25,6 +25,8 @@ export interface SessionStatistics {
   submittedBatches: bigint;
   uploads: bigint;
   uploadBytes: bigint;
+  bufferUploads: bigint;
+  bufferUploadBytes: bigint;
   blits: bigint;
   draws: bigint;
   clears: bigint;

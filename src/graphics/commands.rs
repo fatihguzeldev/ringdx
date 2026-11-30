@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{PixelData, Rect, Texture};
+use super::{Buffer, PixelData, Rect, Texture};
 
 pub type Palette = Arc<[[u8; 4]; 256]>;
 pub type GammaRamp = Arc<[[u16; 3]; 256]>;
@@ -14,6 +14,12 @@ pub enum Command {
         rect: Rect,
         pixels: Arc<PixelData>,
     },
+    UploadBuffer {
+        buffer: Buffer,
+        offset: u32,
+        bytes: Vec<u8>,
+    },
+    Fence,
     Blit(Blit),
     Clear(Clear),
     Draw(Draw),

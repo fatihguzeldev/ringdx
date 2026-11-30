@@ -1,5 +1,7 @@
 mod encode;
+mod occlusion;
 mod pipeline;
+mod program;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,7 +16,11 @@ use crate::graphics::{
     Buffer, Command, PixelData, PixelFormat, Rect, Texture, WeakBuffer, WeakTexture,
 };
 
+use self::occlusion::{OcclusionBatch, OcclusionRenderer};
 use self::pipeline::Pipelines;
+use self::program::{Programs, can_share_program_pass};
+
+const MAX_PROGRAM_DRAWS_PER_PASS: usize = 128;
 
 type BrowserResult<T> = Result<T, JsValue>;
 pub type Readback = Pin<Box<dyn Future<Output = BrowserResult<PixelData>>>>;
@@ -111,6 +117,8 @@ pub struct WebGpu {
     buffers: HashMap<u64, (WeakBuffer, wgpu::Buffer)>,
     mip_backings: HashMap<u64, MipBacking>,
     pipelines: Pipelines,
+    programs: Programs,
+    occlusion: OcclusionRenderer,
     scratch: HashMap<ScratchKey, GpuImage>,
     default_texture: GpuImage,
     default_palette: GpuImage,
@@ -162,10 +170,17 @@ impl WebGpu {
             })
             .await
             .map_err(gpu_error)?;
+        let adapter_limits = adapter.limits();
+        let required_limits = wgpu::Limits {
+            max_color_attachment_bytes_per_sample: adapter_limits
+                .max_color_attachment_bytes_per_sample
+                .min(34),
+            ..wgpu::Limits::default().using_resolution(adapter_limits)
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                required_limits,
                 ..Default::default()
             })
             .await
@@ -230,6 +245,8 @@ impl WebGpu {
             buffers: HashMap::new(),
             mip_backings: HashMap::new(),
             pipelines,
+            programs: Programs::default(),
+            occlusion: OcclusionRenderer::default(),
             scratch: HashMap::new(),
             default_texture,
             default_palette,
@@ -240,6 +257,10 @@ impl WebGpu {
 
     pub fn max_extent(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn program_builds(&self) -> (u64, u64) {
+        self.programs.builds()
     }
 
     pub fn can_present(&self) -> bool {
@@ -268,11 +289,15 @@ impl WebGpu {
         self.backings
             .retain(|_, backing| backing.identity.upgrade().is_some());
         self.buffers.retain(|_, (identity, _)| identity.is_live());
+        self.programs.collect();
         self.mip_backings
             .retain(|id, _| self.backings.contains_key(id));
         let mut encoder: Option<wgpu::CommandEncoder> = None;
+        let mut occlusion: Option<OcclusionBatch> = None;
+        let mut query_readbacks = Vec::new();
         let mut wrote = false;
-        for command in commands {
+        let mut commands = commands.into_iter().peekable();
+        while let Some(command) = commands.next() {
             match command {
                 Command::Upload {
                     texture,
@@ -300,6 +325,11 @@ impl WebGpu {
                     self.blit(encoder, &blit, None)?;
                     self.mark_written(&blit.target);
                 }
+                Command::Scale(scale) => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    self.scale(encoder, &scale);
+                    self.mark_written(&scale.target);
+                }
                 Command::Clear(clear) => {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());
                     self.clear(encoder, &clear)?;
@@ -311,6 +341,56 @@ impl WebGpu {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());
                     self.draw(encoder, &draw)?;
                     self.mark_written(&draw.target);
+                }
+                Command::ProgramDraw(draw) => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    if !draw.occlusion.is_empty() {
+                        if occlusion.as_ref().is_some_and(OcclusionBatch::full) {
+                            query_readbacks
+                                .push(occlusion.take().unwrap().encode(&self.device, encoder));
+                        }
+                        let batch =
+                            occlusion.get_or_insert_with(|| OcclusionBatch::new(&self.device));
+                        let extent = draw
+                            .targets
+                            .first()
+                            .and_then(Option::as_ref)
+                            .or(draw.depth.as_ref())
+                            .ok_or_else(|| gpu_error("counted draw has no target"))?
+                            .desc();
+                        let query = self.occlusion.draw(
+                            &self.device,
+                            batch,
+                            [extent.width, extent.height],
+                            draw.occlusion.clone(),
+                        );
+                        self.draw_program(encoder, &draw, Some(&query))?;
+                    } else if matches!(commands.peek(), Some(Command::ProgramDraw(next)) if can_share_program_pass(&draw, next))
+                    {
+                        let mut draws = Vec::with_capacity(MAX_PROGRAM_DRAWS_PER_PASS);
+                        draws.push(draw);
+                        while draws.len() < MAX_PROGRAM_DRAWS_PER_PASS
+                            && matches!(commands.peek(), Some(Command::ProgramDraw(next)) if can_share_program_pass(&draws[0], next))
+                        {
+                            let Some(Command::ProgramDraw(next)) = commands.next() else {
+                                unreachable!("a compatible draw was already inspected")
+                            };
+                            draws.push(next);
+                        }
+                        self.draw_program_batch(encoder, &draws)?;
+                        if draws
+                            .iter()
+                            .any(|draw| draw.state.color_write_mask & 15 != 0)
+                        {
+                            self.mark_program_targets(&draws[0]);
+                        }
+                        continue;
+                    } else {
+                        self.draw_program(encoder, &draw, None)?;
+                    }
+                    if draw.state.color_write_mask & 15 != 0 {
+                        self.mark_program_targets(&draw);
+                    }
                 }
                 Command::Present(present) => {
                     let frame = self
@@ -330,10 +410,17 @@ impl WebGpu {
                 }
             }
         }
+        if let Some(batch) = occlusion {
+            query_readbacks
+                .push(batch.encode(&self.device, encoder.get_or_insert_with(|| self.encoder())));
+        }
         if encoder.is_some() {
             self.finish(&mut encoder);
         } else if wrote {
             self.queue.submit([]);
+        }
+        for readback in query_readbacks {
+            readback.publish();
         }
         Ok(())
     }
@@ -371,31 +458,10 @@ impl WebGpu {
         );
         self.queue.submit([encoder.finish()]);
 
-        let mapping = Arc::new(Mutex::new(Mapping::default()));
-        let completion = Arc::clone(&mapping);
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let mut completion = completion.lock().unwrap_or_else(|error| error.into_inner());
-                completion.result = Some(result);
-                if let Some(waker) = completion.waker.take() {
-                    waker.wake();
-                }
-            });
+        let mapping = begin_mapping(&buffer);
         let lost = Arc::clone(&self.lost);
         Ok(Box::pin(async move {
-            std::future::poll_fn(move |cx| {
-                let mut mapping = mapping.lock().unwrap_or_else(|error| error.into_inner());
-                match mapping.result.take() {
-                    Some(result) => Poll::Ready(result),
-                    None => {
-                        mapping.waker = Some(cx.waker().clone());
-                        Poll::Pending
-                    }
-                }
-            })
-            .await
-            .map_err(gpu_error)?;
+            mapping.await?;
             if lost.load(Ordering::Acquire) {
                 return Err(gpu_error("the WebGPU device was lost"));
             }
@@ -467,6 +533,12 @@ impl WebGpu {
             })
             .1
             .clone()
+    }
+
+    fn mark_program_targets(&mut self, draw: &crate::graphics::ProgramDraw) {
+        for target in draw.targets.iter().flatten() {
+            self.mark_written(target);
+        }
     }
 
     fn mark_written(&mut self, texture: &Texture) {
@@ -594,6 +666,33 @@ impl WebGpu {
             })
             .clone()
     }
+}
+
+fn begin_mapping(buffer: &wgpu::Buffer) -> impl Future<Output = BrowserResult<()>> + use<> {
+    let mapping = Arc::new(Mutex::new(Mapping::default()));
+    let completion = Arc::clone(&mapping);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let waker = {
+                let mut completion = completion.lock().unwrap_or_else(|error| error.into_inner());
+                completion.result = Some(result);
+                completion.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    std::future::poll_fn(move |cx| {
+        let mut mapping = mapping.lock().unwrap_or_else(|error| error.into_inner());
+        match mapping.result.take() {
+            Some(result) => Poll::Ready(result.map_err(gpu_error)),
+            None => {
+                mapping.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    })
 }
 
 #[derive(Default)]

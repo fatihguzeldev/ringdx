@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Buffer, PixelData, Rect, Texture};
+use super::{Buffer, PixelData, ProgramDraw, Rect, Texture};
 
 pub type Palette = Arc<[[u8; 4]; 256]>;
 pub type GammaRamp = Arc<[[u16; 3]; 256]>;
@@ -21,8 +21,10 @@ pub enum Command {
     },
     Fence,
     Blit(Blit),
+    Scale(Scale),
     Clear(Clear),
     Draw(Draw),
+    ProgramDraw(Box<ProgramDraw>),
     Preload(Texture),
     EvictManaged,
     Present(Present),
@@ -43,6 +45,14 @@ pub struct Blit {
     pub rop: u8,
     pub mirror_x: bool,
     pub mirror_y: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Scale {
+    pub source: Texture,
+    pub target: Texture,
+    pub source_rect: Rect,
+    pub target_rect: Rect,
 }
 
 #[derive(Clone, Debug)]

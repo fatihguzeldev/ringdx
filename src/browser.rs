@@ -27,7 +27,7 @@ pub struct BrowserSession {
     inner: Rc<RefCell<BrowserState>>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Statistics {
     submitted_batches: u64,
@@ -35,6 +35,9 @@ struct Statistics {
     upload_bytes: u64,
     buffer_uploads: u64,
     buffer_upload_bytes: u64,
+    program_pipeline_builds: u64,
+    program_bind_group_builds: u64,
+    program_render_passes: u64,
     blits: u64,
     draws: u64,
     clears: u64,
@@ -155,7 +158,14 @@ impl BrowserSession {
     }
 
     pub fn stats(&self) -> Result<JsValue, JsValue> {
-        serialize(&self.inner.borrow().statistics)
+        let state = self.inner.borrow();
+        let mut statistics = state.statistics.clone();
+        (
+            statistics.program_pipeline_builds,
+            statistics.program_bind_group_builds,
+        ) = state.backend.program_builds();
+        statistics.program_render_passes = state.backend.program_render_passes();
+        serialize(&statistics)
     }
 
     /// Explicit diagnostic readback. Normal drawing and presentation stay on the GPU.
@@ -237,8 +247,8 @@ impl BrowserState {
                     self.statistics.buffer_upload_bytes += bytes.len() as u64;
                 }
                 Command::Fence => {}
-                Command::Blit(_) => self.statistics.blits += 1,
-                Command::Draw(_) => self.statistics.draws += 1,
+                Command::Blit(_) | Command::Scale(_) => self.statistics.blits += 1,
+                Command::Draw(_) | Command::ProgramDraw(_) => self.statistics.draws += 1,
                 Command::Clear(_) => self.statistics.clears += 1,
                 Command::Preload(_) | Command::EvictManaged => {}
                 Command::Present(_) => self.statistics.presents += 1,

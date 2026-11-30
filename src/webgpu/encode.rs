@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::graphics::{
-    Blit, Clear, Draw, PixelData, PixelFormat, Present, Rect, Texture, TextureDesc, Topology,
+    Blit, Clear, Draw, PixelData, PixelFormat, Present, Rect, Scale, Texture, TextureDesc, Topology,
 };
 
 use super::pipeline::{ClearKey, DrawTarget, SamplerKey};
@@ -12,6 +12,79 @@ use super::{
     BrowserResult, GpuImage, ScratchPurpose, WebGpu, argb, default_colors, extent, format_code,
     gpu_error, rect_origin, rgba_lookup, write_rgba,
 };
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ScaleParams {
+    source: [f32; 4],
+    target: [f32; 4],
+    alpha_flags: [u32; 4],
+}
+
+impl WebGpu {
+    pub(super) fn scale(&mut self, encoder: &mut wgpu::CommandEncoder, scale: &Scale) {
+        let source = self.image(&scale.source);
+        let target = self.image(&scale.target);
+        let rect = |rect: Rect| {
+            [
+                rect.left as f32,
+                rect.top as f32,
+                rect.right as f32,
+                rect.bottom as f32,
+            ]
+        };
+        let uniform = self.uniform(&ScaleParams {
+            source: rect(scale.source_rect),
+            target: rect(scale.target_rect),
+            alpha_flags: [
+                u32::from(scale.source.desc().format == PixelFormat::Xrgb8888),
+                u32::from(scale.target.desc().format == PixelFormat::Xrgb8888),
+                0,
+                0,
+            ],
+        });
+        let sampler = self.pipelines.sampler(
+            &self.device,
+            SamplerKey {
+                address_u: 3,
+                address_v: 3,
+                mag: 2,
+                min: 2,
+                mip: 1,
+            },
+        );
+        let pipeline = self.pipelines.scale(&self.device, target.format);
+        let bindings = self.bind(
+            &pipeline,
+            &[
+                buffer_entry(0, &uniform),
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&source.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        );
+        let mut pass = color_pass(
+            encoder,
+            &target.view,
+            wgpu::LoadOp::Load,
+            "ringdx linear scale",
+        );
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_scissor_rect(
+            scale.target_rect.left as u32,
+            scale.target_rect.top as u32,
+            scale.target_rect.width(),
+            scale.target_rect.height(),
+        );
+        pass.draw(0..3, 0..1);
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

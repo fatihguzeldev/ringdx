@@ -25,11 +25,13 @@ struct DrawKey {
 
 pub(super) struct Pipelines {
     blit_module: wgpu::ShaderModule,
+    scale_module: Option<wgpu::ShaderModule>,
     draw_module: wgpu::ShaderModule,
     fullscreen_module: wgpu::ShaderModule,
     present_module: wgpu::ShaderModule,
     clear_module: wgpu::ShaderModule,
     blit: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    scale: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     draw: HashMap<DrawKey, wgpu::RenderPipeline>,
     present: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     clear: HashMap<ClearKey, wgpu::RenderPipeline>,
@@ -59,6 +61,7 @@ impl Pipelines {
         let source = |body| format!("{pixels}\n{body}");
         Self {
             blit_module: shader(device, "ringdx blit", source(include_str!("blit.wgsl"))),
+            scale_module: None,
             draw_module: shader(
                 device,
                 "ringdx fixed function",
@@ -76,6 +79,7 @@ impl Pipelines {
                 format!("{pixels}\n{}", include_str!("clear.wgsl")),
             ),
             blit: HashMap::new(),
+            scale: HashMap::new(),
             draw: HashMap::new(),
             present: HashMap::new(),
             clear: HashMap::new(),
@@ -99,6 +103,38 @@ impl Pipelines {
                     vertex,
                     fragment,
                     "blit_fragment",
+                    Some(format),
+                    None,
+                )
+            })
+            .clone()
+    }
+
+    pub(super) fn scale(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let module = self.scale_module.get_or_insert_with(|| {
+            shader(
+                device,
+                "ringdx linear scale",
+                format!(
+                    "{}\n{}",
+                    include_str!("pixel.wgsl"),
+                    include_str!("scale.wgsl")
+                ),
+            )
+        });
+        self.scale
+            .entry(format)
+            .or_insert_with(|| {
+                fullscreen_pipeline(
+                    device,
+                    "ringdx linear scale",
+                    &self.fullscreen_module,
+                    module,
+                    "scale_fragment",
                     Some(format),
                     None,
                 )
@@ -369,7 +405,7 @@ fn draw_pipeline(
     })
 }
 
-fn blend(state: BlendState, destination_alpha: bool) -> wgpu::BlendState {
+pub(super) fn blend(state: BlendState, destination_alpha: bool) -> wgpu::BlendState {
     let (src_factor, dst_factor) = match state.source {
         12 => (
             wgpu::BlendFactor::SrcAlpha,
@@ -448,7 +484,7 @@ fn blend_factor(value: u32) -> wgpu::BlendFactor {
     }
 }
 
-fn compare(value: u32) -> wgpu::CompareFunction {
+pub(super) fn compare(value: u32) -> wgpu::CompareFunction {
     match value {
         1 => wgpu::CompareFunction::Never,
         2 => wgpu::CompareFunction::Less,
@@ -461,7 +497,7 @@ fn compare(value: u32) -> wgpu::CompareFunction {
     }
 }
 
-fn stencil_op(value: u32) -> wgpu::StencilOperation {
+pub(super) fn stencil_op(value: u32) -> wgpu::StencilOperation {
     match value {
         2 => wgpu::StencilOperation::Zero,
         3 => wgpu::StencilOperation::Replace,

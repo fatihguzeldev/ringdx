@@ -1,7 +1,9 @@
 mod arena;
 mod buffer;
 mod commands;
+mod occlusion;
 mod pixels;
+mod program;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -12,9 +14,14 @@ pub use arena::Arena;
 pub use buffer::{Buffer, WeakBuffer};
 pub use commands::{
     AlphaTest, BlendState, Blit, Clear, ColorTransform, Command, Draw, GammaRamp, Palette, Present,
-    RasterState, StencilState, TextureStage, Topology, Vertex, Viewport,
+    RasterState, Scale, StencilState, TextureStage, Topology, Vertex, Viewport,
 };
+pub use occlusion::Occlusion;
 pub use pixels::{PixelData, PixelFormat, Rect, TextureDesc};
+pub use program::{
+    ConstantBank, IndexFormat, ProgramDraw, ProgramIndices, ProgramStream, ProgramTexture,
+    ProgramTopology,
+};
 
 const DEFAULT_MAX_EXTENT: u32 = 8192;
 const DEFAULT_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
@@ -336,6 +343,10 @@ impl Graphics {
             Command::UploadBuffer { buffer, .. } => self.use_buffer(buffer),
             Command::Fence => {}
             Command::Blit(blit) => self.use_blit(blit, true),
+            Command::Scale(scale) => {
+                self.use_image(&scale.source, false, false);
+                self.use_image(&scale.target, true, true);
+            }
             Command::Clear(clear) => {
                 if let Some(target) = &clear.target {
                     self.use_image(target, clear.color.is_some(), clear.color.is_some());
@@ -359,6 +370,34 @@ impl Graphics {
                     for mip in &stage.mipmaps {
                         self.use_image(mip, false, false);
                     }
+                }
+            }
+            Command::ProgramDraw(draw) => {
+                for (slot, target) in draw.targets.iter().enumerate() {
+                    if let Some(target) = target {
+                        let writes_color = (slot as u32) < draw.program.color_targets()
+                            && draw.state.color_write_mask & 15 != 0;
+                        self.use_image(target, writes_color, writes_color);
+                    }
+                }
+                if let Some(depth) = &draw.depth {
+                    let writes_depth = draw.state.depth_write || draw.state.stencil.is_some();
+                    self.use_image(depth, writes_depth, writes_depth);
+                }
+                for stream in &draw.streams {
+                    self.use_buffer(&stream.buffer);
+                }
+                if let Some(indices) = &draw.indices {
+                    self.use_buffer(&indices.buffer);
+                }
+                for binding in &draw.textures {
+                    self.use_image(&binding.texture, false, false);
+                    for mip in &binding.mipmaps {
+                        self.use_image(mip, false, false);
+                    }
+                }
+                for token in &draw.occlusion {
+                    token.record_sample();
                 }
             }
             Command::Preload(texture) => self.use_image(texture, false, false),

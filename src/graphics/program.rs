@@ -1,0 +1,99 @@
+use std::{ops::Range, sync::Arc};
+
+use crate::shaders::{LinkedProgram, Stage};
+
+use super::{Buffer, Occlusion, RasterState, Rect, Texture};
+
+/// Immutable uniform snapshot. Layout matches the emitted wgsl uniform block.
+#[repr(C)]
+#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[derive(Clone, Copy, Debug)]
+pub struct ConstantBank {
+    pub floats: [[f32; 4]; 256],
+    pub integers: [[i32; 4]; 16],
+    pub booleans: [[u32; 4]; 16],
+}
+
+impl Default for ConstantBank {
+    fn default() -> Self {
+        Self {
+            floats: [[0.0; 4]; 256],
+            integers: [[0; 4]; 16],
+            booleans: [[0; 4]; 16],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProgramStream {
+    pub slot: u32,
+    pub buffer: Buffer,
+    pub offset: u32,
+    pub stride: u32,
+    pub per_instance: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndexFormat {
+    Uint16,
+    Uint32,
+}
+
+impl IndexFormat {
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Uint16 => 2,
+            Self::Uint32 => 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProgramIndices {
+    pub buffer: Buffer,
+    pub offset: u32,
+    pub format: IndexFormat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProgramTopology {
+    PointList,
+    LineList,
+    LineStrip,
+    TriangleList,
+    TriangleStrip,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProgramTexture {
+    pub stage: Stage,
+    pub slot: u32,
+    pub texture: Texture,
+    pub mipmaps: Vec<Texture>,
+    pub address_u: u32,
+    pub address_v: u32,
+    pub mag_filter: u32,
+    pub min_filter: u32,
+    pub mip_filter: u32,
+}
+
+/// Fully resolved GPU operation. The API owner checks bounds and publishes it atomically.
+#[derive(Clone, Debug)]
+pub struct ProgramDraw {
+    pub targets: Vec<Option<Texture>>,
+    pub depth: Option<Texture>,
+    pub program: Arc<LinkedProgram>,
+    pub streams: Vec<ProgramStream>,
+    pub indices: Option<ProgramIndices>,
+    pub range: Range<u32>,
+    pub base_vertex: i32,
+    pub instances: u32,
+    pub topology: ProgramTopology,
+    pub state: RasterState,
+    pub scissor: Option<Rect>,
+    pub textures: Vec<ProgramTexture>,
+    pub vertex_constants: Arc<ConstantBank>,
+    pub pixel_constants: Arc<ConstantBank>,
+    pub fixed_transform: Option<Arc<[[f32; 4]; 4]>>,
+    pub occlusion: Vec<Occlusion>,
+}

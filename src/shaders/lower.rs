@@ -1,0 +1,1191 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use super::decode::{
+    Declaration, Destination, File, Instruction, Register, Source, matrix_dimensions, op,
+};
+use super::{
+    Semantic, SemanticUsage, Shader, ShaderError, Stage, TextureDimension, VertexDeclaration,
+    VertexElement, VertexFormat,
+};
+
+const POSITION: Semantic = Semantic::new(SemanticUsage::Position, 0);
+const POSITION_T: Semantic = Semantic::new(SemanticUsage::PositionT, 0);
+const DIFFUSE: Semantic = Semantic::new(SemanticUsage::Color, 0);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Attribute {
+    pub location: u32,
+    pub stream: u32,
+    pub offset: u32,
+    pub format: VertexFormat,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Sampler {
+    /// The texture is bound here and its sampler is bound at the next binding.
+    pub binding: u32,
+    pub stage: Stage,
+    pub slot: u32,
+    pub dimension: TextureDimension,
+}
+
+/// An immutable program variant with a validated shader and vertex input pairing.
+#[derive(Clone, Debug)]
+pub struct LinkedProgram {
+    wgsl: String,
+    attributes: Vec<Attribute>,
+    samplers: Vec<Sampler>,
+    color_targets: u32,
+    writes_depth: bool,
+}
+
+impl LinkedProgram {
+    pub fn link(
+        vertex: &Shader,
+        pixel: &Shader,
+        declaration: &VertexDeclaration,
+    ) -> Result<Self, ShaderError> {
+        Self::link_optional(Some(vertex), Some(pixel), declaration)
+    }
+
+    pub fn link_optional(
+        vertex: Option<&Shader>,
+        pixel: Option<&Shader>,
+        declaration: &VertexDeclaration,
+    ) -> Result<Self, ShaderError> {
+        if vertex.is_some_and(|shader| shader.stage() != Stage::Vertex)
+            || pixel.is_some_and(|shader| shader.stage() != Stage::Pixel)
+        {
+            return Err(ShaderError::link(
+                "a shader was supplied for the wrong stage",
+            ));
+        }
+
+        let vertex_registers = vertex.map(registers).unwrap_or_default();
+        let pixel_registers = pixel.map(registers).unwrap_or_default();
+        let interface = Interface::new(
+            vertex,
+            pixel,
+            declaration,
+            &vertex_registers,
+            &pixel_registers,
+        )?;
+
+        let mut samplers = Vec::new();
+        for shader in [vertex, pixel].into_iter().flatten() {
+            for &slot in &shader.used_samplers {
+                samplers.push(Sampler {
+                    binding: 2 + 2 * samplers.len() as u32,
+                    stage: shader.stage(),
+                    slot,
+                    dimension: shader.samplers[&slot],
+                });
+            }
+        }
+        if samplers.len() > 16 {
+            return Err(ShaderError::link(
+                "portable shader texture binding limit exceeded",
+            ));
+        }
+
+        let outputs = Outputs::new(pixel)?;
+        let mut wgsl = String::with_capacity(4096);
+        wgsl.push_str(
+            "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, }\n\
+             @group(0) @binding(0) var<uniform> vertex_constants: D3dConstants;\n\
+             @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
+             @group(0) @binding(64) var<uniform> draw_viewport: vec4f;\n",
+        );
+        for sampler in &samplers {
+            let prefix = stage_prefix(sampler.stage);
+            let dimension = match sampler.dimension {
+                TextureDimension::D2 => "2d",
+                TextureDimension::Cube => "cube",
+                TextureDimension::D3 => "3d",
+            };
+            writeln!(
+                wgsl,
+                "@group(0) @binding({}) var {prefix}_texture{}: texture_{dimension}<f32>;",
+                sampler.binding, sampler.slot
+            )
+            .unwrap();
+            writeln!(
+                wgsl,
+                "@group(0) @binding({}) var {prefix}_sampler{}: sampler;",
+                sampler.binding + 1,
+                sampler.slot
+            )
+            .unwrap();
+        }
+        interface.emit_declarations(&mut wgsl);
+        outputs.emit_declaration(&mut wgsl);
+        interface.emit_vertex(&mut wgsl, vertex, &vertex_registers);
+        interface.emit_pixel(&mut wgsl, pixel, &pixel_registers, &outputs);
+        Ok(Self {
+            wgsl,
+            attributes: interface.attributes,
+            samplers,
+            color_targets: outputs.colors,
+            writes_depth: outputs.depth,
+        })
+    }
+
+    pub fn wgsl(&self) -> &str {
+        &self.wgsl
+    }
+
+    pub fn attributes(&self) -> &[Attribute] {
+        &self.attributes
+    }
+
+    pub fn samplers(&self) -> &[Sampler] {
+        &self.samplers
+    }
+
+    pub fn color_targets(&self) -> u32 {
+        self.color_targets
+    }
+
+    pub fn writes_depth(&self) -> bool {
+        self.writes_depth
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Input {
+    Attribute(u32),
+    Varying(u32),
+    Position,
+    Face,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum VaryingValue {
+    Register(Register),
+    Attribute(u32),
+    White,
+    Default,
+}
+
+struct Varying {
+    value: [VaryingValue; 4],
+    centroid: bool,
+}
+
+struct Interface {
+    attributes: Vec<Attribute>,
+    vertex_inputs: BTreeMap<Register, Input>,
+    pixel_inputs: BTreeMap<Register, Input>,
+    varyings: Vec<Varying>,
+    position: VaryingValue,
+    position_transformed: bool,
+}
+
+impl Interface {
+    fn new(
+        vertex: Option<&Shader>,
+        pixel: Option<&Shader>,
+        declaration: &VertexDeclaration,
+        vertex_registers: &BTreeSet<Register>,
+        pixel_registers: &BTreeSet<Register>,
+    ) -> Result<Self, ShaderError> {
+        let mut interface = Self {
+            attributes: Vec::new(),
+            vertex_inputs: BTreeMap::new(),
+            pixel_inputs: BTreeMap::new(),
+            varyings: Vec::new(),
+            position: VaryingValue::Default,
+            position_transformed: false,
+        };
+        let mut vertex_outputs = BTreeMap::new();
+        if let Some(shader) = vertex {
+            for &register in vertex_registers {
+                if register.file == File::Input {
+                    if let Some(element) = vertex_element(shader, declaration, register) {
+                        let attribute = interface.attribute(element);
+                        interface
+                            .vertex_inputs
+                            .insert(register, Input::Attribute(attribute));
+                    } else if shader.major() < 2 {
+                        return Err(ShaderError::link(
+                            "vertex input is absent from the declaration",
+                        ));
+                    }
+                } else if shader.major() >= 3 && register.file == File::Varying {
+                    for decl in shader.declarations(register) {
+                        vertex_outputs.insert(decl.semantic, (register, decl.mask));
+                    }
+                } else if let Some(semantic) = vertex_output_semantic(register) {
+                    vertex_outputs.insert(semantic, (register, 15));
+                }
+            }
+            let (position, _) = vertex_outputs
+                .get(&POSITION)
+                .copied()
+                .ok_or_else(|| ShaderError::link("vertex shader must write a position"))?;
+            interface.position = VaryingValue::Register(position);
+        } else {
+            let (element, transformed) =
+                if let Some(element) = find_element(declaration, POSITION_T) {
+                    (element, true)
+                } else {
+                    (
+                        find_element(declaration, POSITION).ok_or_else(|| {
+                            ShaderError::link("fixed vertex input needs POSITION or POSITIONT")
+                        })?,
+                        false,
+                    )
+                };
+            if transformed && element.format != VertexFormat::Float4 {
+                return Err(ShaderError::link(
+                    "positiont requires four float components",
+                ));
+            }
+            interface.position = VaryingValue::Attribute(interface.attribute(element));
+            interface.position_transformed = transformed;
+        }
+
+        if let Some(shader) = pixel {
+            for &register in pixel_registers {
+                if register.file == File::Misc {
+                    let input = if register.index == 0 {
+                        Input::Position
+                    } else {
+                        Input::Face
+                    };
+                    interface.pixel_inputs.insert(register, input);
+                    continue;
+                }
+                let fallback;
+                let bindings = shader.declarations(register);
+                let bindings = if bindings.is_empty() {
+                    let Some(semantic) = legacy_pixel_input_semantic(register) else {
+                        continue;
+                    };
+                    fallback = [Declaration {
+                        semantic,
+                        mask: 15,
+                        centroid: false,
+                    }];
+                    &fallback
+                } else {
+                    bindings
+                };
+                let centroid = bindings[0].centroid;
+                let mut value = [VaryingValue::Default; 4];
+                let mut source_register = None;
+                for binding in bindings {
+                    if binding.centroid != centroid {
+                        return Err(ShaderError::unsupported(
+                            0,
+                            "mixed interpolation in a packed pixel register",
+                        ));
+                    }
+                    if let Some(&(source, mask)) = vertex_outputs.get(&binding.semantic) {
+                        if binding.mask & !mask != 0 {
+                            return Err(ShaderError::link(
+                                "pixel declaration mask exceeds the vertex output mask",
+                            ));
+                        }
+                        if source_register
+                            .replace(source)
+                            .is_some_and(|previous| source != previous)
+                        {
+                            return Err(ShaderError::link(
+                                "pixel and vertex registers have incompatible semantic packing",
+                            ));
+                        }
+                    }
+                    let item = interface.varying_source(
+                        binding.semantic,
+                        vertex,
+                        declaration,
+                        &vertex_outputs,
+                    )?;
+                    for (lane, output) in value.iter_mut().enumerate() {
+                        if binding.mask & (1 << lane) != 0 {
+                            *output = item;
+                        }
+                    }
+                }
+                let location = interface.varyings.len() as u32;
+                interface.varyings.push(Varying { value, centroid });
+                interface
+                    .pixel_inputs
+                    .insert(register, Input::Varying(location));
+            }
+        } else {
+            let value = interface.varying_source(DIFFUSE, vertex, declaration, &vertex_outputs)?;
+            interface.varyings.push(Varying {
+                value: [value; 4],
+                centroid: false,
+            });
+        }
+        Ok(interface)
+    }
+
+    fn attribute(&mut self, element: &VertexElement) -> u32 {
+        if let Some(attribute) = self.attributes.iter().find(|attribute| {
+            attribute.stream == element.stream
+                && attribute.offset == element.offset
+                && attribute.format == element.format
+        }) {
+            return attribute.location;
+        }
+        let location = self.attributes.len() as u32;
+        self.attributes.push(Attribute {
+            location,
+            stream: element.stream,
+            offset: element.offset,
+            format: element.format,
+        });
+        location
+    }
+
+    fn varying_source(
+        &mut self,
+        semantic: Semantic,
+        vertex: Option<&Shader>,
+        declaration: &VertexDeclaration,
+        outputs: &BTreeMap<Semantic, (Register, u8)>,
+    ) -> Result<VaryingValue, ShaderError> {
+        if vertex.is_some() {
+            return outputs
+                .get(&semantic)
+                .copied()
+                .map(|(register, _)| VaryingValue::Register(register))
+                .or_else(|| (semantic == DIFFUSE).then_some(VaryingValue::White))
+                .ok_or_else(|| {
+                    ShaderError::link("pixel input has no matching vertex output semantic")
+                });
+        }
+        if let Some(element) = find_element(declaration, semantic) {
+            return Ok(VaryingValue::Attribute(self.attribute(element)));
+        }
+        Ok(if semantic == DIFFUSE {
+            VaryingValue::White
+        } else {
+            VaryingValue::Default
+        })
+    }
+
+    fn emit_declarations(&self, wgsl: &mut String) {
+        if !self.attributes.is_empty() {
+            wgsl.push_str("struct D3dVertexInput {\n");
+            for attr in &self.attributes {
+                writeln!(
+                    wgsl,
+                    "    @location({}) a{}: {},",
+                    attr.location,
+                    attr.location,
+                    attribute_type(attr.format)
+                )
+                .unwrap();
+            }
+            wgsl.push_str("}\n");
+        }
+        wgsl.push_str("struct D3dVaryings {\n    @builtin(position) position: vec4f,\n");
+        for (index, varying) in self.varyings.iter().enumerate() {
+            let interpolation = if varying.centroid {
+                " @interpolate(perspective, centroid)"
+            } else {
+                ""
+            };
+            writeln!(
+                wgsl,
+                "    @location({index}){interpolation} varying{index}: vec4f,"
+            )
+            .unwrap();
+        }
+        wgsl.push_str("}\n");
+    }
+
+    fn emit_vertex(
+        &self,
+        wgsl: &mut String,
+        shader: Option<&Shader>,
+        registers: &BTreeSet<Register>,
+    ) {
+        if let Some(shader) = shader {
+            emit_constants(wgsl, shader);
+        }
+        let input = if self.attributes.is_empty() {
+            ""
+        } else {
+            "input: D3dVertexInput"
+        };
+        writeln!(wgsl, "@vertex fn translated_vs({input}) -> D3dVaryings {{").unwrap();
+        for attr in &self.attributes {
+            let field = format!("input.a{}", attr.location);
+            let expression = attribute_value(attr.format, &field);
+            writeln!(wgsl, "    let attribute{} = {expression};", attr.location).unwrap();
+        }
+        if let Some(shader) = shader {
+            emit_registers(wgsl, shader, registers, &self.vertex_inputs);
+            emit_body(wgsl, shader);
+        }
+        let value = varying_value(self.position);
+        writeln!(wgsl, "    let native_position = {value};").unwrap();
+        if self.position_transformed {
+            wgsl.push_str(
+                "    let clip_w = 1.0 / native_position.w;\n\
+                 \x20   let viewport_xy = (native_position.xy - draw_viewport.zw) / draw_viewport.xy;\n\
+                 \x20   let clip_position = vec4f(vec2f(2.0, -2.0) * viewport_xy * clip_w + vec2f(-clip_w, clip_w), native_position.z * clip_w, clip_w);\n",
+            );
+        } else {
+            wgsl.push_str("    let clip_position = native_position;\n");
+        }
+        wgsl.push_str(
+            "    let corrected_position = vec4f(clip_position.xy + vec2f(1.0, -1.0) * clip_position.w / draw_viewport.xy, clip_position.zw);\n\
+             \x20   return D3dVaryings(corrected_position",
+        );
+        for varying in &self.varyings {
+            if varying.value.iter().all(|&item| item == varying.value[0]) {
+                write!(wgsl, ", {}", varying_value(varying.value[0])).unwrap();
+            } else {
+                let components = varying.value.map(varying_value);
+                write!(
+                    wgsl,
+                    ", vec4f(({}).x, ({}).y, ({}).z, ({}).w)",
+                    components[0], components[1], components[2], components[3]
+                )
+                .unwrap();
+            }
+        }
+        wgsl.push_str(");\n}\n");
+    }
+
+    fn emit_pixel(
+        &self,
+        wgsl: &mut String,
+        shader: Option<&Shader>,
+        registers: &BTreeSet<Register>,
+        outputs: &Outputs,
+    ) {
+        if let Some(shader) = shader {
+            emit_constants(wgsl, shader);
+        }
+        let face = if self
+            .pixel_inputs
+            .values()
+            .any(|input| matches!(input, Input::Face))
+        {
+            ", @builtin(front_facing) front_face: bool"
+        } else {
+            ""
+        };
+        writeln!(
+            wgsl,
+            "@fragment fn translated_ps(input: D3dVaryings{face}) -> D3dPixelOutput {{"
+        )
+        .unwrap();
+        if let Some(shader) = shader {
+            emit_registers(wgsl, shader, registers, &self.pixel_inputs);
+            emit_body(wgsl, shader);
+        }
+        wgsl.push_str("    return D3dPixelOutput(");
+        for slot in 0..outputs.colors {
+            if slot != 0 {
+                wgsl.push_str(", ");
+            }
+            if let Some(shader) = shader {
+                if shader.major() == 1 {
+                    wgsl.push_str("r0");
+                } else {
+                    write!(wgsl, "color{slot}").unwrap();
+                }
+            } else {
+                wgsl.push_str("input.varying0");
+            }
+        }
+        if outputs.depth {
+            if outputs.colors != 0 {
+                wgsl.push_str(", ");
+            }
+            wgsl.push_str(if shader.is_some_and(|shader| shader.major() == 1) {
+                "clamp(legacy_depth, 0.0, 1.0)"
+            } else {
+                "clamp(depth0.x, 0.0, 1.0)"
+            });
+        }
+        wgsl.push_str(");\n}\n");
+    }
+}
+
+struct Outputs {
+    colors: u32,
+    depth: bool,
+}
+
+impl Outputs {
+    fn new(pixel: Option<&Shader>) -> Result<Self, ShaderError> {
+        let Some(pixel) = pixel else {
+            return Ok(Self {
+                colors: 1,
+                depth: false,
+            });
+        };
+        let mut color_mask = if pixel.major() == 1 { 1u32 } else { 0 };
+        let mut depth = false;
+        for instruction in &pixel.instructions {
+            if instruction.opcode == op::TEXDEPTH {
+                depth = true;
+            }
+            if let Some(dest) = instruction.destination {
+                match dest.register.file {
+                    File::Color => color_mask |= 1u32 << dest.register.index,
+                    File::Depth => depth = true,
+                    _ => {}
+                }
+            }
+        }
+        let colors = color_mask.count_ones();
+        if color_mask != (1 << colors) - 1 {
+            return Err(ShaderError::link("sparse render target writes"));
+        }
+        Ok(Self { colors, depth })
+    }
+
+    fn emit_declaration(&self, wgsl: &mut String) {
+        wgsl.push_str("struct D3dPixelOutput {\n");
+        for index in 0..self.colors {
+            writeln!(wgsl, "    @location({index}) color{index}: vec4f,").unwrap();
+        }
+        if self.depth {
+            wgsl.push_str("    @builtin(frag_depth) depth: f32,\n");
+        }
+        wgsl.push_str("}\n");
+    }
+}
+
+fn find_element(declaration: &VertexDeclaration, semantic: Semantic) -> Option<&VertexElement> {
+    declaration
+        .elements()
+        .iter()
+        .find(|element| element.semantic == semantic)
+}
+
+fn vertex_element<'a>(
+    shader: &Shader,
+    declaration: &'a VertexDeclaration,
+    register: Register,
+) -> Option<&'a VertexElement> {
+    if let Some(binding) = shader.declarations(register).first() {
+        return find_element(declaration, binding.semantic);
+    }
+    if declaration
+        .elements()
+        .iter()
+        .any(|element| element.register.is_some())
+    {
+        return declaration
+            .elements()
+            .iter()
+            .find(|element| element.register == Some(register.index));
+    }
+    declaration.elements().get(register.index as usize)
+}
+
+fn vertex_output_semantic(register: Register) -> Option<Semantic> {
+    use SemanticUsage::*;
+    let index = register.index as u8;
+    match register.file {
+        File::Raster if index == 0 => Some(POSITION),
+        File::Raster if index == 1 => Some(Semantic::new(Fog, 0)),
+        File::Attr => Some(Semantic::new(Color, index)),
+        File::Varying => Some(Semantic::new(TexCoord, index)),
+        _ => None,
+    }
+}
+
+fn legacy_pixel_input_semantic(register: Register) -> Option<Semantic> {
+    use SemanticUsage::*;
+    let index = register.index as u8;
+    match register.file {
+        File::Input => Some(Semantic::new(Color, index)),
+        File::Texture => Some(Semantic::new(TexCoord, index)),
+        _ => None,
+    }
+}
+
+fn attribute_type(format: VertexFormat) -> &'static str {
+    use VertexFormat::*;
+    match format {
+        Float1 => "f32",
+        Float2 | Short2N | UShort2N | Float16x2 => "vec2f",
+        Float3 => "vec3f",
+        UByte4 => "vec4u",
+        Short2 => "vec2i",
+        Short4 => "vec4i",
+        UDec3 | Dec3N => "u32",
+        _ => "vec4f",
+    }
+}
+
+fn attribute_value(format: VertexFormat, source: &str) -> String {
+    use VertexFormat::*;
+    match format {
+        Float1 => format!("vec4f({source}, 0.0, 0.0, 1.0)"),
+        Float2 | Short2N | UShort2N | Float16x2 => format!("vec4f({source}, 0.0, 1.0)"),
+        Float3 => format!("vec4f({source}, 1.0)"),
+        Color => format!("{source}.zyxw"),
+        UByte4 | Short4 => format!("vec4f({source})"),
+        Short2 => format!("vec4f(vec2f({source}), 0.0, 1.0)"),
+        UDec3 => format!(
+            "vec4f(f32({source} & 1023u), f32(({source} >> 10u) & 1023u), f32(({source} >> 20u) & 1023u), 1.0)"
+        ),
+        Dec3N => {
+            let lanes = [22, 12, 2]
+                .map(|left| {
+                    format!("max(-1.0, f32(bitcast<i32>({source} << {left}u) >> 22u) / 511.0)")
+                })
+                .join(", ");
+            format!("vec4f({lanes}, 1.0)")
+        }
+        _ => source.to_string(),
+    }
+}
+
+fn varying_value(value: VaryingValue) -> String {
+    match value {
+        VaryingValue::Register(register) if register.file == File::Attr => {
+            format!("clamp({}, vec4f(0.0), vec4f(1.0))", name(register))
+        }
+        VaryingValue::Register(register) => name(register),
+        VaryingValue::Attribute(location) => format!("attribute{location}"),
+        VaryingValue::White => "vec4f(1.0)".into(),
+        VaryingValue::Default => "vec4f(0.0, 0.0, 0.0, 1.0)".into(),
+    }
+}
+
+fn registers(shader: &Shader) -> BTreeSet<Register> {
+    use op::*;
+    let mut used = BTreeSet::new();
+    for instruction in &shader.instructions {
+        if let Some(dest) = instruction.destination {
+            used.insert(dest.register);
+        }
+        for source in instruction
+            .sources
+            .iter()
+            .chain(instruction.predicate.iter())
+        {
+            used.insert(source.register);
+            if let Some(relative) = source.relative {
+                used.insert(relative.register);
+            }
+        }
+        if matches!(instruction.opcode, M4X4..=M3X2) {
+            let start = instruction.sources[1].register;
+            let rows = matrix_dimensions(instruction.opcode).1;
+            for row in 1..u32::from(rows) {
+                used.insert(Register::new(start.file, start.index + row));
+            }
+        }
+    }
+    if shader.major() == 1 && shader.stage() == Stage::Pixel {
+        used.insert(Register::new(File::Temp, 0));
+    }
+    used
+}
+
+fn name(register: Register) -> String {
+    let prefix = match register.file {
+        File::Temp => "r",
+        File::Input => "v",
+        File::Address => "a",
+        File::Texture => "t",
+        File::Raster => "raster",
+        File::Attr => "color_varying",
+        File::Varying => "vary",
+        File::Color => "color",
+        File::Depth => "depth",
+        File::Loop => "loop_address",
+        File::HalfTemp => "half_r",
+        File::Misc => "misc",
+        File::Predicate => "p",
+        File::Float | File::Integer | File::Sampler | File::Bool => unreachable!(),
+    };
+    format!("{prefix}{}", register.index)
+}
+
+fn stage_prefix(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Vertex => "vs",
+        Stage::Pixel => "ps",
+    }
+}
+
+fn constants_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Vertex => "vertex_constants",
+        Stage::Pixel => "pixel_constants",
+    }
+}
+
+fn emit_constants(wgsl: &mut String, shader: &Shader) {
+    let prefix = stage_prefix(shader.stage());
+    let constants = constants_name(shader.stage());
+    let registers = registers(shader);
+    for (file, letter, ty, limit) in [
+        (File::Float, "f", "vec4f", shader.profile.float_limit()),
+        (File::Integer, "i", "vec4i", 16),
+        (File::Bool, "b", "vec4u", 16),
+    ] {
+        if !registers.iter().any(|register| register.file == file) {
+            continue;
+        }
+        writeln!(wgsl, "fn {prefix}_const_{letter}(index: i32) -> {ty} {{").unwrap();
+        if shader
+            .definitions
+            .keys()
+            .any(|register| register.file == file)
+        {
+            wgsl.push_str("    switch index {\n");
+            for (register, bits) in shader
+                .definitions
+                .iter()
+                .filter(|(reg, _)| reg.file == file)
+            {
+                let raw = bits.map(|channel| format!("{channel:#010x}u")).join(", ");
+                let value = if file == File::Bool {
+                    format!("vec4u({raw})")
+                } else {
+                    format!("bitcast<{ty}>(vec4u({raw}))")
+                };
+                writeln!(
+                    wgsl,
+                    "        case {}: {{ return {value}; }}",
+                    register.index
+                )
+                .unwrap();
+            }
+            wgsl.push_str("        default: {}\n    }\n");
+        }
+        writeln!(wgsl,
+            "    if (index < 0 || index >= {limit}) {{ return {ty}(); }}\n    return {constants}.{letter}[u32(index)];\n}}"
+        ).unwrap();
+    }
+}
+
+fn emit_registers(
+    wgsl: &mut String,
+    shader: &Shader,
+    registers: &BTreeSet<Register>,
+    inputs: &BTreeMap<Register, Input>,
+) {
+    for &register in registers {
+        if matches!(
+            register.file,
+            File::Float | File::Integer | File::Bool | File::Sampler
+        ) {
+            continue;
+        }
+        let input = inputs.get(&register);
+        let value = match input {
+            Some(Input::Attribute(location)) => format!("attribute{location}"),
+            Some(Input::Varying(location)) => format!("input.varying{location}"),
+            Some(Input::Position) => {
+                "vec4f(input.position.xy - vec2f(0.5), input.position.zw)".into()
+            }
+            Some(Input::Face) => "vec4f(select(-1.0, 1.0, front_face))".into(),
+            None => match register.file {
+                File::Address | File::Loop => "vec4i()".into(),
+                File::Predicate => "vec4<bool>()".into(),
+                _ => "vec4f()".into(),
+            },
+        };
+        let mask = shader.declaration_mask(register);
+        let value = if input.is_some() && mask != 0 && mask != 15 {
+            let enabled = [1, 2, 4, 8].map(|lane| (mask & lane != 0).to_string());
+            format!(
+                "select(vec4f(0.0), {value}, vec4<bool>({}))",
+                enabled.join(", ")
+            )
+        } else {
+            value
+        };
+        let register_name = name(register);
+        writeln!(wgsl, "    var {register_name} = {value};").unwrap();
+        if shader.major() == 1 && register.file == File::Texture {
+            writeln!(wgsl, "    let original_{register_name} = {register_name};").unwrap();
+        }
+    }
+    if shader
+        .instructions
+        .iter()
+        .any(|instruction| instruction.opcode == op::TEXDEPTH)
+    {
+        wgsl.push_str("    var legacy_depth = 1.0;\n");
+    }
+}
+
+fn emit_body(wgsl: &mut String, shader: &Shader) {
+    let mut index = 0;
+    let mut loops = Vec::new();
+    while let Some(instruction) = shader.instructions.get(index) {
+        if let Some(next) = shader.instructions.get(index + 1).filter(|ins| ins.coissue) {
+            emit_calculation(wgsl, shader, instruction, index);
+            emit_calculation(wgsl, shader, next, index + 1);
+            emit_write(wgsl, shader, instruction, index);
+            emit_write(wgsl, shader, next, index + 1);
+            index += 2;
+        } else {
+            let profile = shader.profile;
+            if !emit_control(wgsl, shader, instruction, index, &mut loops)
+                && instruction.destination.is_some()
+            {
+                emit_calculation(wgsl, shader, instruction, index);
+                emit_write(wgsl, shader, instruction, index);
+            } else if instruction.opcode == op::PHASE && profile.major == 1 {
+                for register in registers(shader)
+                    .into_iter()
+                    .filter(|register| register.file == File::Temp)
+                {
+                    writeln!(wgsl, "    {}.w = 0.0;", name(register)).unwrap();
+                }
+            }
+            index += 1;
+        }
+    }
+}
+
+fn emit_control(
+    wgsl: &mut String,
+    shader: &Shader,
+    instruction: &Instruction,
+    index: usize,
+    loops: &mut Vec<usize>,
+) -> bool {
+    use op::*;
+    let stage = shader.stage();
+    let source = |index| source_expr(stage, &instruction.sources[index]);
+    let condition = || {
+        format!(
+            "({}).x {} ({}).x",
+            source(0),
+            compare(instruction.flags),
+            source(1)
+        )
+    };
+    match instruction.opcode {
+        NOP | PHASE => {}
+        IF => writeln!(wgsl, "    if (({}).x != 0.0) {{", source(0)).unwrap(),
+        IFC => writeln!(wgsl, "    if ({}) {{", condition()).unwrap(),
+        ELSE => wgsl.push_str("    } else {\n"),
+        ENDIF | ENDREP => wgsl.push_str("    }\n"),
+        BREAK => wgsl.push_str("    break;\n"),
+        BREAKC => writeln!(wgsl, "    if ({}) {{ break; }}", condition()).unwrap(),
+        BREAKP => writeln!(wgsl, "    if (({}).x != 0.0) {{ break; }}", source(0)).unwrap(),
+        REP | LOOP => {
+            let source = instruction.sources.last().unwrap();
+            let integers = integer_source(stage, source);
+            writeln!(wgsl, "    let loop_args{index} = {integers};").unwrap();
+            if instruction.opcode == LOOP {
+                loops.push(index);
+                writeln!(wgsl, "    let old_loop_address{index} = loop_address0;").unwrap();
+            }
+            writeln!(wgsl, "    for (var iter{index} = 0; iter{index} < clamp(loop_args{index}.x, 0, 255); iter{index} += 1) {{").unwrap();
+            if instruction.opcode == LOOP {
+                writeln!(wgsl,
+                    "        loop_address0 = vec4i(clamp(loop_args{index}.y, -16384, 16384) + iter{index} * clamp(loop_args{index}.z, -16384, 16384));"
+                ).unwrap();
+            }
+        }
+        ENDLOOP => {
+            let start = loops.pop().unwrap();
+            writeln!(wgsl, "    }}\n    loop_address0 = old_loop_address{start};").unwrap();
+        }
+        TEXKILL => {
+            let register = name(instruction.destination.unwrap().register);
+            if shader.major() == 1 {
+                writeln!(
+                    wgsl,
+                    "    if (any({register}.xyz < vec3f(0.0))) {{ discard; }}"
+                )
+                .unwrap();
+            } else {
+                writeln!(wgsl, "    if (any({register} < vec4f(0.0))) {{ discard; }}").unwrap();
+            }
+        }
+        TEXDEPTH => wgsl.push_str("    legacy_depth = select(1.0, r5.x / r5.y, r5.y != 0.0);\n"),
+        _ => return false,
+    }
+    true
+}
+
+fn emit_calculation(wgsl: &mut String, shader: &Shader, instruction: &Instruction, index: usize) {
+    let destination = instruction.destination.unwrap();
+    if let Some(predicate) = &instruction.predicate {
+        let predicate = source_expr(shader.stage(), predicate);
+        writeln!(wgsl, "    let predicate{index} = {predicate};").unwrap();
+    }
+    let expression = calculate(shader, instruction);
+    let expression = if destination.shift == 0 {
+        expression
+    } else {
+        let factor = 2f32.powi(i32::from(destination.shift));
+        format!("({expression}) * {factor:.3}")
+    };
+    let expression = if destination.saturate {
+        format!("clamp({expression}, vec4f(0.0), vec4f(1.0))")
+    } else {
+        expression
+    };
+    writeln!(wgsl, "    let value{index} = {expression};").unwrap();
+}
+
+fn emit_write(wgsl: &mut String, shader: &Shader, instruction: &Instruction, index: usize) {
+    let destination = instruction.destination.unwrap();
+    let register = name(destination.register);
+    for (lane, swizzle) in ['x', 'y', 'z', 'w'].into_iter().enumerate() {
+        if destination.mask & (1 << lane) == 0 {
+            continue;
+        }
+        let mut value = format!("value{index}.{swizzle}");
+        match destination.register.file {
+            File::Address => {
+                let rounding = if shader.major() == 1 {
+                    "floor"
+                } else {
+                    "round"
+                };
+                value = format!("i32({rounding}({value}))");
+            }
+            File::Predicate => value = format!("{value} != 0.0"),
+            _ => {}
+        }
+        if instruction.predicate.is_some() {
+            value =
+                format!("select({register}.{swizzle}, {value}, predicate{index}.{swizzle} != 0.0)");
+        }
+        writeln!(wgsl, "    {register}.{swizzle} = {value};").unwrap();
+    }
+}
+
+fn source_expr(stage: Stage, source: &Source) -> String {
+    let register = source.register;
+    let prefix = stage_prefix(stage);
+    let mut value = match register.file {
+        File::Float => {
+            let index = if let Some(relative) = source.relative {
+                let address = name(relative.register);
+                let lane = channel(relative.lane);
+                format!(
+                    "{} + clamp({address}.{lane}, -1048576, 1048576)",
+                    register.index
+                )
+            } else {
+                register.index.to_string()
+            };
+            format!("{prefix}_const_f({index})")
+        }
+        File::Integer => format!("vec4f({prefix}_const_i({}))", register.index),
+        File::Bool => format!(
+            "vec4f(select(0.0, 1.0, {prefix}_const_b({}).x != 0u))",
+            register.index
+        ),
+        File::Predicate => format!("select(vec4f(0.0), vec4f(1.0), {})", name(register)),
+        File::Address | File::Loop => format!("vec4f({})", name(register)),
+        _ => name(register),
+    };
+    if source.swizzle != [0, 1, 2, 3] {
+        let swizzle: String = source.swizzle.map(channel).into_iter().collect();
+        value = format!("({value}).{swizzle}");
+    }
+    match source.modifier {
+        0 => value,
+        1 => format!("-({value})"),
+        2 => format!("({value} - vec4f(0.5))"),
+        3 => format!("(vec4f(0.5) - {value})"),
+        4 => format!("({value} * 2.0 - vec4f(1.0))"),
+        5 => format!("(vec4f(1.0) - {value} * 2.0)"),
+        6 => format!("(vec4f(1.0) - {value})"),
+        7 => format!("({value} * 2.0)"),
+        8 => format!("-({value} * 2.0)"),
+        9 => format!("({value} / ({value}).z)"),
+        10 => format!("({value} / ({value}).w)"),
+        11 => format!("abs({value})"),
+        12 => format!("-abs({value})"),
+        13 => format!("(vec4f(1.0) - {value})"),
+        _ => unreachable!(),
+    }
+}
+
+fn integer_source(stage: Stage, source: &Source) -> String {
+    let prefix = stage_prefix(stage);
+    let value = format!("{prefix}_const_i({})", source.register.index);
+    let value = if source.swizzle == [0, 1, 2, 3] {
+        value
+    } else {
+        let swizzle: String = source.swizzle.map(channel).into_iter().collect();
+        format!("{value}.{swizzle}")
+    };
+    if source.modifier == 1 {
+        format!("-({value})")
+    } else {
+        value
+    }
+}
+
+fn channel(lane: u8) -> char {
+    ['x', 'y', 'z', 'w'][lane as usize]
+}
+
+fn compare(flags: u8) -> &'static str {
+    [">", "==", ">=", "<", "!=", "<="][usize::from(flags - 1)]
+}
+
+fn calculate(shader: &Shader, instruction: &Instruction) -> String {
+    use op::*;
+    let source = |index| source_expr(shader.stage(), &instruction.sources[index]);
+    let a = || source(0);
+    let b = || source(1);
+    let c = || source(2);
+    let op2 = |operator: &str| format!("({} {operator} {})", a(), b());
+    let fun2 = |function: &str| format!("{function}({}, {})", a(), b());
+    let unary = |function: &str| format!("{function}({})", a());
+    let scalar = |function: &str| format!("vec4f({function}(({}).x))", a());
+    match instruction.opcode {
+        MOV | MOVA => a(),
+        ADD => op2("+"),
+        SUB => op2("-"),
+        MUL => op2("*"),
+        MAD => format!("({} * {} + {})", a(), b(), c()),
+        RCP => format!("vec4f(1.0 / ({}).x)", a()),
+        RSQ => format!("vec4f(inverseSqrt(abs(({}).x)))", a()),
+        DP3 | DP4 => {
+            let swizzle = if instruction.opcode == DP3 {
+                "xyz"
+            } else {
+                "xyzw"
+            };
+            format!("vec4f(dot(({}).{swizzle}, ({}).{swizzle}))", a(), b())
+        }
+        MIN => fun2("min"),
+        MAX => fun2("max"),
+        SLT => format!("select(vec4f(0.0), vec4f(1.0), {})", op2("<")),
+        SGE => format!("select(vec4f(0.0), vec4f(1.0), {})", op2(">=")),
+        EXP => scalar("exp2"),
+        LOG => format!("vec4f(log2(abs(({}).x)))", a()),
+        EXPP if shader.stage() == Stage::Vertex && shader.major() == 1 => {
+            let value = a();
+            format!("vec4f(exp2(floor(({value}).x)), fract(({value}).x), exp2(({value}).x), 1.0)")
+        }
+        EXPP => scalar("exp2"),
+        LOGP if shader.stage() == Stage::Vertex && shader.major() == 1 => {
+            let value = format!("abs(({}).x)", a());
+            let power = format!("floor(log2({value}))");
+            format!("vec4f({power}, {value} / exp2({power}), log2({value}), 1.0)")
+        }
+        LOGP => format!("vec4f(log2(abs(({}).x)))", a()),
+        LIT => {
+            let value = a();
+            format!(
+                "vec4f(1.0, max(({value}).x, 0.0), select(0.0, pow(max(({value}).y, 0.0), clamp(({value}).w, -127.9961, 127.9961)), ({value}).x > 0.0), 1.0)"
+            )
+        }
+        DST => {
+            let left = a();
+            let right = b();
+            format!("vec4f(1.0, ({left}).y * ({right}).y, ({left}).z, ({right}).w)")
+        }
+        LRP => {
+            let weight = a();
+            format!("({weight} * {} + (vec4f(1.0) - {weight}) * {})", b(), c())
+        }
+        FRC => unary("fract"),
+        M4X4..=M3X2 => {
+            let (columns, rows) = matrix_dimensions(instruction.opcode);
+            let swizzle = if columns == 4 { "xyzw" } else { "xyz" };
+            let vector = a();
+            let mut outputs: [String; 4] = std::array::from_fn(|_| "0.0".into());
+            for row in 0..rows {
+                let mut source = instruction.sources[1];
+                source.register.index += u32::from(row);
+                let row_source = source_expr(shader.stage(), &source);
+                outputs[row as usize] =
+                    format!("dot(({vector}).{swizzle}, ({row_source}).{swizzle})");
+            }
+            format!("vec4f({})", outputs.join(", "))
+        }
+        POW => format!("vec4f(pow(abs(({}).x), ({}).x))", a(), b()),
+        CRS => format!("vec4f(cross(({}).xyz, ({}).xyz), 1.0)", a(), b()),
+        SGN => unary("sign"),
+        ABS => unary("abs"),
+        NRM => format!("vec4f(normalize(({}).xyz), 0.0)", a()),
+        SINCOS => {
+            let value = a();
+            format!("vec4f(cos(({value}).x), sin(({value}).x), 0.0, 0.0)")
+        }
+        CND if shader.minor() < 4 => format!("select({}, {}, ({}).w > 0.5)", c(), b(), a()),
+        CND => format!("select({}, {}, {} > vec4f(0.5))", c(), b(), a()),
+        CMP => format!("select({}, {}, {} >= vec4f(0.0))", c(), b(), a()),
+        DP2ADD => format!("vec4f(dot(({}).xy, ({}).xy) + ({}).x)", a(), b(), c()),
+        DSX => unary("dpdx"),
+        DSY => unary("dpdy"),
+        SETP => format!(
+            "select(vec4f(0.0), vec4f(1.0), {})",
+            op2(compare(instruction.flags))
+        ),
+        TEXCOORD if shader.minor() == 4 => a(),
+        TEXCOORD => {
+            let target = destination_texture(instruction.destination.unwrap());
+            format!("vec4f(clamp(original_{target}.xyz, vec3f(0.0), vec3f(1.0)), 1.0)")
+        }
+        TEXDP3 => {
+            let target = destination_texture(instruction.destination.unwrap());
+            format!("vec4f(dot(original_{target}.xyz, ({}).xyz))", a())
+        }
+        TEX | TEXLDL | TEXLDD | TEXREG2AR | TEXREG2GB | TEXREG2RGB => sample(shader, instruction),
+        _ => unreachable!(),
+    }
+}
+
+fn destination_texture(destination: Destination) -> String {
+    name(destination.register)
+}
+
+fn sample(shader: &Shader, instruction: &Instruction) -> String {
+    use op::*;
+    let stage = shader.stage();
+    let prefix = stage_prefix(stage);
+    let (slot, coord) = if shader.major() == 1 {
+        let target = instruction.destination.unwrap().register;
+        let coord = match instruction.opcode {
+            TEX if shader.minor() < 4 => format!("original_{}", name(target)),
+            TEXREG2AR => format!("({}).wxyy", source_expr(stage, &instruction.sources[0])),
+            TEXREG2GB => format!("({}).yzzw", source_expr(stage, &instruction.sources[0])),
+            _ => source_expr(stage, &instruction.sources[0]),
+        };
+        (target.index, coord)
+    } else {
+        (
+            instruction.sources[1].register.index,
+            source_expr(stage, &instruction.sources[0]),
+        )
+    };
+    let sampler = format!("{prefix}_texture{slot}, {prefix}_sampler{slot}");
+    let lanes = match shader.samplers[&slot] {
+        TextureDimension::D2 => "xy",
+        _ => "xyz",
+    };
+    match instruction.opcode {
+        TEXLDL => format!("textureSampleLevel({sampler}, ({coord}).{lanes}, ({coord}).w)"),
+        TEXLDD => {
+            let dx = source_expr(stage, &instruction.sources[2]);
+            let dy = source_expr(stage, &instruction.sources[3]);
+            format!(
+                "textureSampleGrad({sampler}, ({coord}).{lanes}, ({dx}).{lanes}, ({dy}).{lanes})"
+            )
+        }
+        _ if instruction.flags == 1 => {
+            format!("textureSample({sampler}, ({coord}).{lanes} / ({coord}).w)")
+        }
+        _ if instruction.flags == 2 => {
+            format!("textureSampleBias({sampler}, ({coord}).{lanes}, ({coord}).w)")
+        }
+        _ => format!("textureSample({sampler}, ({coord}).{lanes})"),
+    }
+}

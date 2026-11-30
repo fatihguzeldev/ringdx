@@ -1,0 +1,329 @@
+use ringdx::shaders::{
+    Api, LinkedProgram, Shader, Stage, TextureDimension, VertexDeclaration, VertexFormat,
+};
+
+fn bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+const LEGACY_DECLARATION: &[u32] = &[
+    0x2000_0000, // stream 0
+    0x4003_0000, // v0 from float4
+    0x4004_0005, // v5 from packed color
+    0xffff_ffff,
+];
+
+const LEGACY_VERTEX: &[u32] = &[
+    0xfffe_0101,
+    1,
+    0xc00f_0000,
+    0x90e4_0000, // mov oPos, v0
+    1,
+    0xd00f_0000,
+    0x90e4_0005, // mov oD0, v5
+    0xffff,
+];
+
+#[test]
+fn link_shader_model_one_with_native_vertex_declaration() {
+    let declaration = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    let vertex = Shader::decode(Api::D3d8, &bytes(LEGACY_VERTEX)).unwrap();
+    let pixel = Shader::decode(
+        Api::D3d8,
+        &bytes(&[0xffff_0101, 1, 0x800f_0000, 0x90e4_0000, 0xffff]),
+    )
+    .unwrap();
+    assert_eq!(vertex.stage(), Stage::Vertex);
+    assert_eq!(pixel.stage(), Stage::Pixel);
+    let program = LinkedProgram::link(&vertex, &pixel, &declaration).unwrap();
+    assert_eq!(program.color_targets(), 1);
+    assert_eq!(program.attributes()[0].format, VertexFormat::Float4);
+    assert_eq!(program.attributes()[1].format, VertexFormat::Color);
+    assert_eq!(program.attributes()[1].offset, 16);
+    assert!(program.wgsl().contains("translated_vs"));
+    assert!(program.wgsl().contains("translated_ps"));
+    assert!(program.wgsl().contains(".zyxw"));
+}
+
+#[test]
+fn rejects_lengths_undeclared_streams_and_read_only_writes() {
+    let mut malformed = bytes(&[0xfffe_0200, 0x0300_0001, 0xc00f_0000, 0x90e4_0000, 0xffff]);
+    assert!(Shader::decode(Api::D3d9, &malformed).is_err());
+    malformed.push(1);
+    assert!(Shader::decode(Api::D3d9, &malformed).is_err());
+    assert!(
+        Shader::decode(
+            Api::D3d8,
+            &bytes(&[0xfffe_0101, 1, 0x900f_0000, 0x90e4_0000, 0xffff])
+        )
+        .is_err()
+    );
+    assert!(
+        Shader::decode(
+            Api::D3d8,
+            &bytes(&[0xfffe_0101, 1, 0xc00f_0000, 0x90e4_0000, 0xffff, 0])
+        )
+        .is_err()
+    );
+    assert!(VertexDeclaration::decode_d3d8(&bytes(&[0x4003_0000, 0xffff_ffff])).is_err());
+}
+
+#[test]
+fn pixel_shader_two_sampler_reflection_and_masks() {
+    let declaration = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    let vertex = Shader::decode(
+        Api::D3d8,
+        &bytes(&[
+            0xfffe_0101,
+            1,
+            0xc00f_0000,
+            0x90e4_0000,
+            1,
+            0xe00f_0000,
+            0x90e4_0005, // oT0
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let pixel = Shader::decode(
+        Api::D3d9,
+        &bytes(&[
+            0xffff_0200,
+            0x0200_001f,
+            0x8000_0000,
+            0xb00f_0000, // dcl t0
+            0x0200_001f,
+            0x9000_0000,
+            0xa00f_0801, // dcl_2d s1
+            0x0300_0042,
+            0x800f_0000,
+            0xb0e4_0000,
+            0xa0e4_0801, // texld r0,t0,s1
+            0x0200_0001,
+            0x8007_0001,
+            0x80e4_0000, // mov r1.rgb,r0
+            0x0200_0001,
+            0x800f_0800,
+            0x80e4_0001, // mov oC0,r1
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let program = LinkedProgram::link(&vertex, &pixel, &declaration).unwrap();
+    assert_eq!(program.samplers().len(), 1);
+    let sampler = &program.samplers()[0];
+    assert_eq!(
+        (sampler.stage, sampler.slot, sampler.binding),
+        (Stage::Pixel, 1, 2)
+    );
+    assert_eq!(sampler.dimension, TextureDimension::D2);
+    assert!(program.wgsl().contains("textureSample("));
+    assert!(program.wgsl().contains("r1.x = "));
+    assert!(!program.wgsl().contains("r1.w = "));
+}
+
+#[test]
+fn shader_model_three_links_semantics_and_bounded_loops() {
+    let declaration = VertexDeclaration::decode_d3d9(&[
+        0, 0, 0, 0, 3, 0, 0, 0, // stream 0, POSITION0, FLOAT4
+        255, 0, 0, 0, 17, 0, 0, 0,
+    ])
+    .unwrap();
+    let vertex = Shader::decode(
+        Api::D3d9,
+        &bytes(&[
+            0xfffe_0300,
+            0x0200_001f,
+            0x8000_0000,
+            0x900f_0000, // dcl_position v0
+            0x0200_001f,
+            0x8000_0000,
+            0xe00f_0003, // dcl_position o3
+            0x0200_001f,
+            0x8000_000a,
+            0xe00f_0002, // dcl_color o2
+            0x0500_0051,
+            0xa00f_0000,
+            0,
+            0,
+            0,
+            0, // def c0
+            0x0200_002e,
+            0xb001_0000,
+            0xa000_0000, // mova a0.x,c0.x
+            0x0200_0001,
+            0xe00f_0003,
+            0x90e4_0000, // mov o3,v0
+            0x0300_0001,
+            0xe00f_0002,
+            0xa0e4_2000,
+            0xb000_0000, // mov o2,c0[a0.x]
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let pixel = Shader::decode(
+        Api::D3d9,
+        &bytes(&[
+            0xffff_0300,
+            0x0200_001f,
+            0x8000_000a,
+            0x904f_0008, // dcl_color_centroid v8
+            0x0500_0030,
+            0xf00f_0000,
+            2,
+            0,
+            1,
+            0, // defi i0
+            0x0200_002f,
+            0xe001_0800,
+            1, // defb b0
+            0x0100_0026,
+            0xf0e4_0000, // rep i0
+            0x0100_0028,
+            0xe0e4_0800, // if b0
+            0x0200_0001,
+            0x800f_0000,
+            0x90e4_0008, // mov r0,v8
+            43,          // endif
+            39,          // endrep
+            0x0200_0001,
+            0x800f_0800,
+            0x80e4_0000, // mov oC0,r0
+            0x0200_0001,
+            0x9001_0800,
+            0x8000_0000, // mov oDepth,r0.x
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let program = LinkedProgram::link(&vertex, &pixel, &declaration).unwrap();
+    assert!(program.writes_depth());
+    assert_eq!(program.attributes().len(), 1);
+    assert!(
+        program.wgsl().contains("clamp(loop_args2.x, 0, 255)")
+            || program.wgsl().contains("clamp(loop_args0.x, 0, 255)")
+    );
+    assert!(
+        program
+            .wgsl()
+            .contains("@interpolate(perspective, centroid)")
+    );
+    assert!(program.wgsl().contains("vs_const_f(0 + clamp(a0.x"));
+}
+
+#[test]
+fn supports_fixed_transformed_vertex_layout() {
+    let declaration = VertexDeclaration::decode_d3d9(&[
+        0, 0, 0, 0, 3, 0, 9, 0, // stream 0, POSITIONT, FLOAT4
+        0, 0, 16, 0, 4, 0, 10, 0, // stream 0, COLOR0, D3DCOLOR
+        255, 0, 0, 0, 17, 0, 0, 0,
+    ])
+    .unwrap();
+    let program = LinkedProgram::link_optional(None, None, &declaration).unwrap();
+    assert_eq!(program.attributes().len(), 2);
+    assert!(
+        program
+            .wgsl()
+            .contains("native_position.xy - draw_viewport.zw")
+    );
+    assert!(program.wgsl().contains("1.0 / native_position.w"));
+}
+
+#[test]
+fn invalid_texture_coordinates_report_error_instead_of_reaching_lowering() {
+    let invalid = bytes(&[
+        0xffff_0101,
+        64,
+        0x800f_0000, // illegal texcoord r0
+        1,
+        0x800f_0000,
+        0x90e4_0000,
+        0xffff,
+    ]);
+    let error = Shader::decode(Api::D3d8, &invalid).unwrap_err();
+    assert_eq!(error.byte_offset(), 4);
+}
+
+#[test]
+fn shader_model_one_d3d9_uses_dcl_semantics() {
+    let declaration = VertexDeclaration::decode_d3d9(&[
+        0, 0, 0, 0, 3, 0, 0, 0, // POSITION0 is first in the declaration
+        255, 0, 0, 0, 17, 0, 0, 0,
+    ])
+    .unwrap();
+    let vertex = Shader::decode(
+        Api::D3d9,
+        &bytes(&[
+            0xfffe_0101,
+            31,
+            0x8000_0000,
+            0x900f_0007, // dcl_position v7
+            1,
+            0xc00f_0000,
+            0x90e4_0007, // mov oPos, v7
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let program = LinkedProgram::link_optional(Some(&vertex), None, &declaration).unwrap();
+    assert_eq!(program.attributes().len(), 1);
+    assert!(program.wgsl().contains("var v7 = attribute0"));
+}
+
+#[test]
+fn shader_model_three_packs_several_semantics_into_one_varying() {
+    let declaration =
+        VertexDeclaration::decode_d3d9(&[0, 0, 0, 0, 3, 0, 0, 0, 255, 0, 0, 0, 17, 0, 0, 0])
+            .unwrap();
+    let vertex = Shader::decode(
+        Api::D3d9,
+        &bytes(&[
+            0xfffe_0300,
+            0x0200_001f,
+            0x8000_0000,
+            0x900f_0000, // dcl_position v0
+            0x0200_001f,
+            0x8000_0000,
+            0xe00f_0000, // dcl_position o0
+            0x0200_001f,
+            0x8000_0005,
+            0xe003_0001, // dcl_texcoord0 o1.xy
+            0x0200_001f,
+            0x8001_0005,
+            0xe00c_0001, // dcl_texcoord1 o1.zw
+            0x0200_0001,
+            0xe00f_0000,
+            0x90e4_0000, // mov o0,v0
+            0x0200_0001,
+            0xe00f_0001,
+            0x90e4_0000, // mov o1,v0
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let pixel = Shader::decode(
+        Api::D3d9,
+        &bytes(&[
+            0xffff_0300,
+            0x0200_001f,
+            0x8000_0005,
+            0x9003_0003, // dcl_texcoord0 v3.xy
+            0x0200_001f,
+            0x8001_0005,
+            0x900c_0003, // dcl_texcoord1 v3.zw
+            0x0200_0001,
+            0x800f_0800,
+            0x90e4_0003, // mov oC0,v3
+            0xffff,
+        ]),
+    )
+    .unwrap();
+    let program = LinkedProgram::link(&vertex, &pixel, &declaration).unwrap();
+    assert!(
+        program
+            .wgsl()
+            .contains("D3dVaryings(corrected_position, vary1)")
+    );
+    assert!(program.wgsl().contains("var v3 = input.varying0"));
+}

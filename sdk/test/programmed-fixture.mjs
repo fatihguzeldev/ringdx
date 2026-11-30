@@ -174,6 +174,31 @@ async function verifyDraw(version, programmable) {
   }
 }
 
+async function verifyAlphaTest(version) {
+  const session = await createSession();
+  try {
+    const { device, dev } = calls(session, version);
+    dev("set_render_state", { state: 22, value: 1 });
+    dev("set_fvf", { fvf: 0x42 });
+    const bytes = vertices();
+    for (const offset of [15, 31, 47]) bytes[offset] = 127;
+    const surface = dev("back_buffer").value;
+    dev("set_render_state", { state: 15, value: 1 });
+    dev("set_render_state", { state: 25, value: 7 }); // GREATER_EQUAL
+    for (const [reference, expected] of [[128, "255,0,0"], [127, "0,255,0"]]) {
+      dev("set_render_state", { state: 24, value: reference });
+      dev("clear", { color: 0xff0000ff });
+      dev("begin_scene");
+      dev("draw_up", { primitive: "triangle_list", primitive_count: 1, stride: 16, bytes });
+      dev("end_scene");
+      const rendered = await session.readbackDeviceSurface(device, surface, 0);
+      check(pixel(rendered, 8, 8).join() === expected, version + ": alpha comparison at " + reference);
+    }
+  } finally {
+    session.free();
+  }
+}
+
 async function verifyMrt(session, call, factory, dev, d3d9) {
   const caps = call("caps", { factory, adapter: 0 }).value;
   const shader = dev("create_shader", { bytes: words([
@@ -466,6 +491,8 @@ async function verifySharedBacking() {
 export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
+  await verifyAlphaTest("d3d8");
+  await verifyAlphaTest("d3d9");
   await verifyEx();
   await verifySharedBacking();
   await verifyOpaqueTextureAlpha();

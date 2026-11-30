@@ -20,7 +20,7 @@ const VIEWPORT_BINDING: u32 = 64;
 const FIXED_TRANSFORM_BINDING: u32 = 65;
 const MAX_PIPELINES_PER_PROGRAM: usize = 256;
 const MAX_BIND_GROUPS_PER_PROGRAM: usize = 16;
-const MAX_VIEWPORT_BUFFERS: usize = 64;
+const MAX_DRAW_PARAMETER_BUFFERS: usize = 64;
 const EXACT_F16_ADDITIONS: u32 = 2048;
 
 #[derive(Default)]
@@ -28,7 +28,7 @@ pub(super) struct Programs {
     linked: HashMap<usize, Realization>,
     uniforms: UniformCache<ConstantBank>,
     transforms: UniformCache<Matrix>,
-    viewports: HashMap<[u32; 4], wgpu::Buffer>,
+    parameters: HashMap<[[u32; 4]; 2], wgpu::Buffer>,
     pipeline_builds: u64,
     bind_group_builds: u64,
     render_passes: u64,
@@ -60,6 +60,7 @@ struct PipelineKey {
     blend: Option<BlendState>,
     cull: u32,
     color_mask: u32,
+    alpha_comparison: u32,
     depth_bias: i32,
     topology: ProgramTopology,
     strip_index: Option<IndexFormat>,
@@ -82,7 +83,7 @@ struct StreamLayout {
 #[derive(PartialEq, Eq, Hash)]
 struct BindingKey {
     constants: [wgpu::Buffer; 2],
-    viewport: wgpu::Buffer,
+    parameters: wgpu::Buffer,
     fixed_transform: Option<wgpu::Buffer>,
     textures: Vec<(wgpu::TextureView, wgpu::Sampler)>,
 }
@@ -158,25 +159,36 @@ impl Programs {
                 matrix,
             )
         });
-        if self.viewports.len() >= MAX_VIEWPORT_BUFFERS
-            && !self.viewports.contains_key(&viewport.map(f32::to_bits))
+        let parameters = [
+            viewport.map(f32::to_bits),
+            [
+                draw.state
+                    .alpha_test
+                    .map_or(0, |test| u32::from(test.reference)),
+                0,
+                0,
+                0,
+            ],
+        ];
+        if self.parameters.len() >= MAX_DRAW_PARAMETER_BUFFERS
+            && !self.parameters.contains_key(&parameters)
         {
-            self.viewports.clear();
+            self.parameters.clear();
         }
-        let viewport = self
-            .viewports
-            .entry(viewport.map(f32::to_bits))
+        let parameters = self
+            .parameters
+            .entry(parameters)
             .or_insert_with(|| {
                 uniform(
                     device,
-                    "ringdx programmable viewport",
-                    bytemuck::bytes_of(&viewport),
+                    "ringdx draw parameters",
+                    bytemuck::bytes_of(&parameters),
                 )
             })
             .clone();
         let binding_key = BindingKey {
             constants,
-            viewport,
+            parameters,
             fixed_transform,
             textures,
         };
@@ -300,7 +312,7 @@ impl Realization {
         let mut entries = vec![
             constant(0, wgpu::ShaderStages::VERTEX, bank_size),
             constant(1, wgpu::ShaderStages::FRAGMENT, bank_size),
-            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX, 16),
+            constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 32),
         ];
         if program.uses_fixed_transform() {
             entries.push(constant(
@@ -376,7 +388,7 @@ impl Realization {
             },
             wgpu::BindGroupEntry {
                 binding: VIEWPORT_BINDING,
-                resource: key.viewport.as_entire_binding(),
+                resource: key.parameters.as_entire_binding(),
             },
         ];
         if let Some(matrix) = &key.fixed_transform {
@@ -705,6 +717,7 @@ impl WebGpu {
             blend: draw.state.blend,
             cull: draw.state.cull_mode,
             color_mask: draw.state.color_write_mask,
+            alpha_comparison: draw.state.alpha_test.map_or(8, |test| test.function),
             depth_bias: draw.state.depth_bias,
             topology: draw.topology,
             strip_index: matches!(
@@ -961,7 +974,10 @@ fn pipeline(
         Stage::Vertex.opaque_mask_override(),
         f64::from(vertex_opaque),
     )];
-    let pixel_overrides = [(Stage::Pixel.opaque_mask_override(), f64::from(pixel_opaque))];
+    let pixel_overrides = [
+        ("alpha_comparison", f64::from(key.alpha_comparison)),
+        (Stage::Pixel.opaque_mask_override(), f64::from(pixel_opaque)),
+    ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ringdx programmable pipeline"),
         layout: Some(layout),
@@ -1001,7 +1017,7 @@ fn pipeline(
                 "translated_ps"
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pixel_overrides[..usize::from(pixel_opaque != 0)],
+                constants: &pixel_overrides[..1 + usize::from(pixel_opaque != 0)],
                 ..Default::default()
             },
             targets: &targets,

@@ -418,12 +418,23 @@ impl Session {
             7 if value <= 1 => raster.depth_test = value == 1,
             8 if value == 3 => raster.fill_mode = value,
             14 => raster.depth_write = value != 0,
-            15 if value == 0 => raster.alpha_test = None,
-            15 => return Err(Error::NOT_AVAILABLE),
+            15 => raster.alpha_test = (value != 0).then_some(device.bindings.alpha_test),
             19 if (1..=11).contains(&value) => device.bindings.blend_source = value,
             20 if (1..=11).contains(&value) => device.bindings.blend_destination = value,
             22 if (1..=3).contains(&value) => raster.cull_mode = value,
             23 if (1..=8).contains(&value) => raster.depth_func = value,
+            24 | 25 => {
+                if state == 24 {
+                    device.bindings.alpha_test.reference = value as u8;
+                } else if (1..=8).contains(&value) {
+                    device.bindings.alpha_test.function = value;
+                } else {
+                    return Err(Error::INVALID_CALL);
+                }
+                if raster.alpha_test.is_some() {
+                    raster.alpha_test = Some(device.bindings.alpha_test);
+                }
+            }
             26 if value == 0 => raster.dither = false,
             27 => device.bindings.blend_enabled = value != 0,
             28 if value == 0 => raster.fog_enabled = false,
@@ -458,6 +469,8 @@ impl Session {
             20 => bindings.blend_destination,
             22 => raster.cull_mode,
             23 => raster.depth_func,
+            24 => u32::from(bindings.alpha_test.reference),
+            25 => bindings.alpha_test.function,
             26 => u32::from(raster.dither),
             27 => u32::from(bindings.blend_enabled),
             28 => u32::from(raster.fog_enabled),

@@ -123,7 +123,9 @@ impl LinkedProgram {
             "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, }\n\
              @group(0) @binding(0) var<uniform> vertex_constants: D3dConstants;\n\
              @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
-             @group(0) @binding(64) var<uniform> draw_viewport: vec4f;\n",
+             struct DrawParameters { viewport: vec4f, alpha: vec4u, }\n\
+             override alpha_comparison: u32 = 8u;\n\
+             @group(0) @binding(64) var<uniform> draw_parameters: DrawParameters;\n",
         );
         if !samplers.is_empty() {
             wgsl.push_str(
@@ -519,6 +521,7 @@ impl Interface {
             emit_registers(wgsl, shader, registers, &self.vertex_inputs);
             emit_body(wgsl, shader);
         }
+        wgsl.push_str("    let draw_viewport = draw_parameters.viewport;\n");
         let value = varying_value(self.position);
         writeln!(wgsl, "    let native_position = {value};").unwrap();
         if self.position_transformed {
@@ -577,7 +580,7 @@ impl Interface {
             let opaque = Stage::Pixel.opaque_mask_override();
             writeln!(wgsl, "    let stage0 = sampled_color(textureSample(ps_texture0, ps_sampler0, input.varying1.xy), ({opaque} & 1u) != 0u);").unwrap();
         }
-        wgsl.push_str("    return D3dPixelOutput(");
+        wgsl.push_str("    let output = D3dPixelOutput(");
         for slot in 0..outputs.colors {
             if slot != 0 {
                 wgsl.push_str(", ");
@@ -604,7 +607,11 @@ impl Interface {
                 "clamp(depth0.x, 0.0, 1.0)"
             });
         }
-        wgsl.push_str(");\n}\n");
+        wgsl.push_str(");\n");
+        if outputs.colors != 0 {
+            wgsl.push_str("    if (alpha_comparison != 8u) {\n        let alpha = u32(round(clamp(output.color0.a, 0.0, 1.0) * 255.0));\n        let reference = draw_parameters.alpha.x;\n        let relation = select(select(4u, 1u, alpha < reference), 2u, alpha == reference);\n        if (((alpha_comparison - 1u) & relation) == 0u) { discard; }\n    }\n");
+        }
+        wgsl.push_str("    return output;\n}\n");
         let (face, argument) = fragment_face(reads_face);
         writeln!(wgsl,
             "@fragment fn translated_ps(input: D3dVaryings{face}) -> D3dPixelOutput {{\n    return d3d_pixel(input{argument});\n}}"

@@ -155,6 +155,7 @@ pub(super) struct Bindings {
     pub(super) vertex_constants: Arc<ConstantBank>,
     pub(super) pixel_constants: Arc<ConstantBank>,
     pub(super) transforms: FixedTransforms,
+    pub(super) alpha_test: crate::graphics::AlphaTest,
     pub(super) stencil: StencilState,
     pub(super) stencil_enabled: bool,
     pub(super) blend_source: u32,
@@ -194,6 +195,10 @@ impl Bindings {
             vertex_constants: Arc::new(ConstantBank::default()),
             pixel_constants: Arc::new(ConstantBank::default()),
             transforms: FixedTransforms::default(),
+            alpha_test: crate::graphics::AlphaTest {
+                function: 8,
+                reference: 0,
+            },
             stencil: StencilState {
                 fail: 1,
                 depth_fail: 1,

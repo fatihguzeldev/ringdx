@@ -104,6 +104,7 @@ pub struct AdapterIdentifier {
     pub vendor_id: u32,
     pub device_id: u32,
     pub luid: u64,
+    pub device_identifier: [u8; 16],
 }
 
 impl Session {
@@ -149,6 +150,10 @@ impl Session {
                 vendor_id: 0,
                 device_id: 0,
                 luid: crate::graphics::ADAPTER_LUID,
+                // Native GUID byte order for the RingDX virtual adapter (UUIDv5).
+                device_identifier: [
+                    204, 236, 167, 90, 154, 58, 128, 90, 142, 237, 165, 59, 158, 137, 157, 160,
+                ],
             })),
             ModeCount { format } => Ok(Response::Number(u32::from(matches_mode(format)?))),
             EnumMode { format, mode } => {

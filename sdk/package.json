@@ -6,6 +6,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "direct3d-abi.js",
+    "direct3d-abi.d.ts",
     "pkg/ringdx.js",
     "pkg/ringdx.d.ts",
     "pkg/ringdx_bg.wasm",
@@ -15,11 +17,15 @@
     ".": {
       "types": "./index.d.ts",
       "default": "./index.js"
+    },
+    "./direct3d-abi": {
+      "types": "./direct3d-abi.d.ts",
+      "default": "./direct3d-abi.js"
     }
   },
   "scripts": {
     "build": "wasm-pack build .. --release --target web --out-dir sdk/pkg --out-name ringdx --no-opt --no-pack --no-gitignore -- --locked",
-    "test": "node --test test/package.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser.mjs",
     "prepack": "npm run build"
   },

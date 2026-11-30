@@ -636,7 +636,7 @@ impl Outputs {
         let mut color_mask = if pixel.major() == 1 { 1u32 } else { 0 };
         let mut depth = false;
         for instruction in &pixel.instructions {
-            if instruction.opcode == op::TEXDEPTH {
+            if matches!(instruction.opcode, op::TEXDEPTH | op::TEXM3X2DEPTH) {
                 depth = true;
             }
             if let Some(dest) = instruction.destination {
@@ -926,7 +926,7 @@ fn emit_registers(
     if shader
         .instructions
         .iter()
-        .any(|instruction| instruction.opcode == op::TEXDEPTH)
+        .any(|instruction| matches!(instruction.opcode, op::TEXDEPTH | op::TEXM3X2DEPTH))
     {
         wgsl.push_str("    var legacy_depth = 1.0;\n");
     }
@@ -1019,6 +1019,12 @@ fn emit_control(
             } else {
                 writeln!(wgsl, "    if (any({register} < vec4f(0.0))) {{ discard; }}").unwrap();
             }
+        }
+        TEXM3X2DEPTH => {
+            let stage = instruction.destination.unwrap().register.index;
+            let denominator = texture_dot(shader, instruction);
+            writeln!(wgsl, "    let denominator{index} = {denominator};").unwrap();
+            writeln!(wgsl, "    legacy_depth = select(1.0, t{}.x / denominator{index}, denominator{index} != 0.0);", stage - 1).unwrap();
         }
         TEXDEPTH => wgsl.push_str("    legacy_depth = select(1.0, r5.x / r5.y, r5.y != 0.0);\n"),
         _ => return false,
@@ -1245,17 +1251,32 @@ fn calculate(shader: &Shader, instruction: &Instruction) -> String {
             let target = destination_texture(instruction.destination.unwrap());
             format!("vec4f(clamp(original_{target}.xyz, vec3f(0.0), vec3f(1.0)), 1.0)")
         }
-        TEXDP3 => {
-            let target = destination_texture(instruction.destination.unwrap());
-            format!("vec4f(dot(original_{target}.xyz, ({}).xyz))", a())
-        }
-        TEX | TEXLDL | TEXLDD | TEXREG2AR | TEXREG2GB | TEXREG2RGB => sample(shader, instruction),
+        TEXDP3 | TEXM3X2PAD | TEXM3X3PAD => format!("vec4f({})", texture_dot(shader, instruction)),
+        TEXM3X3 => format!("vec4f({}, 1.0)", texture_matrix3(shader, instruction)),
+        TEX | TEXLDL | TEXLDD | TEXREG2AR | TEXREG2GB | TEXREG2RGB | TEXDP3TEX | TEXM3X2TEX
+        | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => sample(shader, instruction),
         _ => unreachable!(),
     }
 }
 
 fn destination_texture(destination: Destination) -> String {
     name(destination.register)
+}
+
+fn texture_dot(shader: &Shader, ins: &Instruction) -> String {
+    let stage = ins.destination.unwrap().register.index;
+    let source = source_expr(shader.stage(), &ins.sources[0]);
+    format!("dot(original_t{stage}.xyz, ({source}).xyz)")
+}
+
+fn texture_matrix3(shader: &Shader, ins: &Instruction) -> String {
+    let stage = ins.destination.unwrap().register.index;
+    format!(
+        "vec3f(t{}.x, t{}.x, {})",
+        stage - 2,
+        stage - 1,
+        texture_dot(shader, ins)
+    )
 }
 
 fn sample(shader: &Shader, instruction: &Instruction) -> String {
@@ -1266,6 +1287,27 @@ fn sample(shader: &Shader, instruction: &Instruction) -> String {
         let target = instruction.destination.unwrap().register;
         let coord = match instruction.opcode {
             TEX if shader.minor() < 4 => format!("original_{}", name(target)),
+            TEXDP3TEX => format!("vec4f({}, 0.0, 0.0, 1.0)", texture_dot(shader, instruction)),
+            TEXM3X2TEX => format!(
+                "vec4f(t{}.x, {}, 0.0, 1.0)",
+                target.index - 1,
+                texture_dot(shader, instruction)
+            ),
+            TEXM3X3TEX => format!("vec4f({}, 1.0)", texture_matrix3(shader, instruction)),
+            TEXM3X3SPEC | TEXM3X3VSPEC => {
+                let normal = texture_matrix3(shader, instruction);
+                let eye = if instruction.opcode == TEXM3X3SPEC {
+                    format!("({}).xyz", source_expr(stage, &instruction.sources[1]))
+                } else {
+                    format!(
+                        "vec3f(original_t{}.w, original_t{}.w, original_t{}.w)",
+                        target.index - 2,
+                        target.index - 1,
+                        target.index
+                    )
+                };
+                format!("vec4f(reflect(-{eye}, normalize({normal})), 1.0)")
+            }
             TEXREG2AR => format!("({}).wxyy", source_expr(stage, &instruction.sources[0])),
             TEXREG2GB => format!("({}).yzzw", source_expr(stage, &instruction.sources[0])),
             _ => source_expr(stage, &instruction.sources[0]),

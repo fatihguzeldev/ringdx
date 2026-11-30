@@ -61,12 +61,21 @@ pub(super) mod op {
     pub const TEX: u16 = 66;
     pub const TEXREG2AR: u16 = 69;
     pub const TEXREG2GB: u16 = 70;
+    pub const TEXM3X2PAD: u16 = 71;
+    pub const TEXM3X2TEX: u16 = 72;
+    pub const TEXM3X3PAD: u16 = 73;
+    pub const TEXM3X3TEX: u16 = 74;
+    pub const TEXM3X3SPEC: u16 = 76;
+    pub const TEXM3X3VSPEC: u16 = 77;
     pub const EXPP: u16 = 78;
     pub const LOGP: u16 = 79;
     pub const CND: u16 = 80;
     pub const DEF: u16 = 81;
     pub const TEXREG2RGB: u16 = 82;
+    pub const TEXDP3TEX: u16 = 83;
+    pub const TEXM3X2DEPTH: u16 = 84;
     pub const TEXDP3: u16 = 85;
+    pub const TEXM3X3: u16 = 86;
     pub const TEXDEPTH: u16 = 87;
     pub const CMP: u16 = 88;
     pub const DP2ADD: u16 = 90;
@@ -292,6 +301,8 @@ impl Shader {
             },
             flow: Vec::new(),
             execution_cost: 0,
+            matrix_row: None,
+            depth_register: None,
             phase: false,
             output_writes: 0,
             color_writes: 0,
@@ -304,6 +315,9 @@ impl Shader {
             let opcode = token as u16;
             match opcode {
                 op::END if token == u32::from(op::END) && cursor == data.len() => {
+                    if decoder.matrix_row.is_some() {
+                        return Err(ShaderError::invalid(offset, "unterminated texture matrix"));
+                    }
                     if !decoder.flow.is_empty() {
                         return Err(ShaderError::invalid(
                             offset,
@@ -401,10 +415,19 @@ enum Block {
     Loop,
 }
 
+struct MatrixRow {
+    pad: u16,
+    rows: u8,
+    stage: u32,
+    source: Register,
+}
+
 struct Decoder {
     program: Shader,
     flow: Vec<Block>,
     execution_cost: usize,
+    matrix_row: Option<MatrixRow>,
+    depth_register: Option<Register>,
     phase: bool,
     output_writes: u8,
     color_writes: u8,
@@ -830,6 +853,9 @@ impl Decoder {
         let opcode = ins.opcode;
         let offset = ins.offset;
         let reject = |reason| ShaderError::invalid(offset, reason);
+        if profile.stage == Stage::Pixel && profile.major == 1 {
+            self.validate_legacy_texture(ins)?;
+        }
         if let Some(dest) = ins.destination {
             if dest.register == Register::new(File::Raster, 2) {
                 return Err(ShaderError::unsupported(offset, "programmable point size"));
@@ -992,7 +1018,8 @@ impl Decoder {
                     ));
                 }
             }
-            TEX | TEXLDD | TEXLDL | TEXREG2AR | TEXREG2GB | TEXREG2RGB => {
+            TEX | TEXLDD | TEXLDL | TEXREG2AR | TEXREG2GB | TEXREG2RGB | TEXDP3TEX | TEXM3X2TEX
+            | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => {
                 let dest = ins.destination.unwrap().register;
                 let slot = if profile.major == 1 {
                     if !(profile.minor < 4 && dest.file == File::Texture
@@ -1006,10 +1033,13 @@ impl Decoder {
                     {
                         return Err(reject("invalid shader model 1 texture source"));
                     }
-                    self.program
-                        .samplers
-                        .entry(dest.index)
-                        .or_insert(TextureDimension::D2);
+                    self.program.samplers.entry(dest.index).or_insert(
+                        if matches!(opcode, TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC) {
+                            TextureDimension::Cube
+                        } else {
+                            TextureDimension::D2
+                        },
+                    );
                     dest.index
                 } else {
                     let sampler = ins.sources[1].register;
@@ -1139,6 +1169,82 @@ impl Decoder {
         Ok(())
     }
 
+    fn validate_legacy_texture(&mut self, ins: &Instruction) -> Result<(), ShaderError> {
+        use op::*;
+        let invalid = |reason| ShaderError::invalid(ins.offset, reason);
+        if let Some(register) = self.depth_register
+            && (ins.sources.iter().any(|src| src.register == register)
+                || ins.destination.is_some_and(|dst| dst.register == register))
+        {
+            return Err(invalid("use of consumed depth register"));
+        }
+        let opcode = ins.opcode;
+        let matrix = matches!(
+            opcode,
+            TEXM3X2PAD
+                | TEXM3X2TEX
+                | TEXM3X2DEPTH
+                | TEXM3X3PAD
+                | TEXM3X3TEX
+                | TEXM3X3
+                | TEXM3X3SPEC
+                | TEXM3X3VSPEC
+        );
+        if !matrix && self.matrix_row.is_some() {
+            return Err(invalid("interrupted texture matrix sequence"));
+        }
+        if matrix || opcode == TEXDP3TEX {
+            let dst = ins.destination.unwrap();
+            let src = ins.sources[0];
+            if dst.register.file != File::Texture
+                || src.register.file != File::Texture
+                || dst.register.index <= src.register.index
+                || dst.mask != 15
+                || dst.shift != 0
+                || dst.saturate
+                || src.swizzle != [0, 1, 2, 3]
+                || !matches!(src.modifier, 0 | 4)
+                || opcode == TEXM3X3SPEC && ins.sources[1].register.file != File::Float
+            {
+                return Err(invalid("invalid legacy texture matrix operands"));
+            }
+            if matrix {
+                let pad = if matches!(opcode, TEXM3X2PAD | TEXM3X2TEX | TEXM3X2DEPTH) {
+                    TEXM3X2PAD
+                } else {
+                    TEXM3X3PAD
+                };
+                let previous = self.matrix_row.take();
+                let rows = if let Some(previous) = previous {
+                    if previous.pad != pad
+                        || previous.stage + 1 != dst.register.index
+                        || previous.source != src.register
+                    {
+                        return Err(invalid("texture matrix stages or source do not match"));
+                    }
+                    previous.rows
+                } else {
+                    0
+                };
+                let pads = if pad == TEXM3X2PAD { 1 } else { 2 };
+                if opcode == pad && rows < pads {
+                    self.matrix_row = Some(MatrixRow {
+                        pad,
+                        rows: rows + 1,
+                        stage: dst.register.index,
+                        source: src.register,
+                    });
+                } else if opcode == pad || rows != pads {
+                    return Err(invalid("wrong number of texture matrix rows"));
+                }
+            }
+        }
+        if matches!(opcode, TEXM3X2DEPTH | TEXDEPTH) {
+            self.depth_register = Some(ins.destination.unwrap().register);
+        }
+        Ok(())
+    }
+
     fn push(&mut self, block: Block, offset: usize) -> Result<(), ShaderError> {
         if self.flow.len() >= MAX_FLOW_DEPTH {
             return Err(ShaderError::unsupported(
@@ -1185,7 +1291,18 @@ fn operand_shape(
         TEXKILL if pixel => (true, 0),
         TEX if pixel && major >= 2 => (true, 2),
         TEXREG2AR | TEXREG2GB if pixel && major == 1 && minor < 4 => (true, 1),
-        TEXREG2RGB | TEXDP3 if pixel && major == 1 && (2..4).contains(&minor) => (true, 1),
+        TEXM3X2PAD | TEXM3X2TEX | TEXM3X3PAD | TEXM3X3TEX | TEXM3X3VSPEC
+            if pixel && major == 1 && minor < 4 =>
+        {
+            (true, 1)
+        }
+        TEXM3X3SPEC if pixel && major == 1 && minor < 4 => (true, 2),
+        TEXM3X2DEPTH if pixel && major == 1 && minor == 3 => (true, 1),
+        TEXREG2RGB | TEXDP3 | TEXM3X3 | TEXDP3TEX
+            if pixel && major == 1 && (2..4).contains(&minor) =>
+        {
+            (true, 1)
+        }
         TEXDEPTH if pixel && major == 1 && minor == 4 => (true, 0),
         DSX | DSY if pixel && extended => (true, 1),
         TEXLDD if pixel && extended => (true, 4),

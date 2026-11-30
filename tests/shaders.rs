@@ -327,3 +327,73 @@ fn shader_model_three_packs_several_semantics_into_one_varying() {
     );
     assert!(program.wgsl().contains("var v3 = input.varying0"));
 }
+
+#[test]
+fn legacy_dependent_matrix_texture_rows_and_depth() {
+    let t = |i: u32| 0xb00f_0000 | i;
+    let s = |i: u32| 0xb0e4_0000 | i;
+    let decl = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    for (version, sequence, slots, depth) in [
+        (
+            0x0101,
+            vec![71, t(1), s(0), 72, t(2), s(0)],
+            vec![0, 2],
+            false,
+        ),
+        (0x0103, vec![71, t(1), s(0), 84, t(2), s(0)], vec![0], true),
+        (0x0102, vec![83, t(1), s(0)], vec![0, 1], false),
+        (
+            0x0102,
+            vec![73, t(1), s(0), 73, t(2), s(0), 86, t(3), s(0)],
+            vec![0],
+            false,
+        ),
+        (
+            0x0101,
+            vec![73, t(1), s(0), 73, t(2), s(0), 74, t(3), s(0)],
+            vec![0, 3],
+            false,
+        ),
+        (
+            0x0101,
+            vec![73, t(1), s(0), 73, t(2), s(0), 76, t(3), s(0), 0xa0e4_0000],
+            vec![0, 3],
+            false,
+        ),
+        (
+            0x0101,
+            vec![73, t(1), s(0), 73, t(2), s(0), 77, t(3), s(0)],
+            vec![0, 3],
+            false,
+        ),
+    ] {
+        let mut words = vec![0xffff_0000 | version, 66, t(0)];
+        words.extend(sequence);
+        words.extend([1, 0x800f_0000, s(0), 0xffff]);
+        let shader = Shader::decode(Api::D3d8, &bytes(&words)).unwrap();
+        let program = LinkedProgram::link_optional(None, Some(&shader), &decl).unwrap();
+        assert_eq!(
+            program
+                .samplers()
+                .iter()
+                .map(|entry| entry.slot)
+                .collect::<Vec<_>>(),
+            slots
+        );
+        assert_eq!(program.writes_depth(), depth);
+        assert!(program.wgsl().contains("dot(original_t1.xyz, (t0).xyz)"));
+    }
+
+    for sequence in [
+        vec![72, t(2), s(0)],
+        vec![71, t(1), s(0)],
+        vec![71, t(1), s(0), 72, t(3), s(0)],
+        vec![73, t(1), s(0), 74, t(2), s(0)],
+        vec![73, t(1), s(0), 73, t(2), s(0), 77, t(3), s(1)],
+    ] {
+        let mut words = vec![0xffff_0103, 66, t(0)];
+        words.extend(sequence);
+        words.extend([1, 0x800f_0000, s(0), 0xffff]);
+        assert!(Shader::decode(Api::D3d8, &bytes(&words)).is_err());
+    }
+}

@@ -35,11 +35,9 @@ impl StreamFrequency {
         match raw & STREAM_FLAGS {
             0 if count == 1 => Ok(Self::PerVertex),
             STREAM_INDEXED_DATA if stream == 0 => Ok(Self::IndexedInstances(count)),
-            STREAM_INSTANCE_DATA if stream != 0 && count == 1 => Ok(Self::PerInstance(count)),
-            // The WebGPU stream contract admits per-instance step mode at a divisor of one.
+            STREAM_INSTANCE_DATA if stream != 0 => Ok(Self::PerInstance(count)),
             // Legacy non-indexed stream repetition is a software vertex-processing mode.
             0 => Err(Error::NOT_AVAILABLE),
-            STREAM_INSTANCE_DATA if stream != 0 => Err(Error::NOT_AVAILABLE),
             _ => Err(Error::INVALID_CALL),
         }
     }
@@ -598,7 +596,7 @@ mod tests {
         );
         assert_eq!(
             StreamFrequency::decode(1, STREAM_INSTANCE_DATA | 2),
-            Err(Error::NOT_AVAILABLE)
+            Ok(StreamFrequency::PerInstance(2))
         );
     }
 }

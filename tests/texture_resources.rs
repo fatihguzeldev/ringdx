@@ -430,3 +430,116 @@ fn multisampling_rejects_lockable_targets_and_direct_cpu_readback() {
         4
     );
 }
+
+#[test]
+fn instance_dividers_repeat_only_the_required_attributes_and_reuse_the_expansion() {
+    use ringdx::direct3d::programmed::{
+        BufferType, D3d9Request, IndexedDraw, Primitive, STREAM_INDEXED_DATA, STREAM_INSTANCE_DATA,
+        StreamSource,
+    };
+    use ringdx::graphics::Command;
+    let mut f = Fixture::new(Version::D3d9);
+    let device = f.device;
+    let mut call = |request| f.api.call(&mut f.gpu, request).unwrap();
+    let decl = handle(call(Request::CreateDeclaration {
+        device,
+        bytes: vec![
+            0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 4, 0, 10, 0, 255, 0, 0, 0, 17, 0, 0, 0,
+        ],
+    }));
+    call(Request::SetDeclaration {
+        device,
+        declaration: decl,
+    });
+    let mut buffer = |size, buffer_type| {
+        handle(call(Request::CreateBuffer {
+            device,
+            size,
+            buffer_type,
+            pool: Pool::Default,
+            usage: Usage(0),
+        }))
+    };
+    let xyz = buffer(36, BufferType::Vertex);
+    let colors = buffer(24, BufferType::Vertex);
+    let index = buffer(6, BufferType::Index16);
+    let Response::BufferLease(lease) = call(Request::LockBuffer {
+        device,
+        buffer: colors,
+        offset: 0,
+        size: 0,
+        flags: LockFlags(0),
+    }) else {
+        panic!()
+    };
+    call(Request::UnlockBuffer {
+        device,
+        buffer: colors,
+        token: lease.token,
+        bytes: (0..24).collect(),
+    });
+    for (slot, buffer, offset, stride) in [(0, xyz, 0, 12), (1, colors, 4, 8)] {
+        call(Request::SetStreamSource {
+            device,
+            slot,
+            source: Some(StreamSource {
+                buffer,
+                offset,
+                stride,
+            }),
+        });
+    }
+    call(Request::SetIndices {
+        device,
+        buffer: Some(index),
+        base_vertex: 0,
+    });
+    for (stream, frequency) in [(0, STREAM_INDEXED_DATA | 5), (1, STREAM_INSTANCE_DATA | 2)] {
+        call(Request::D3d9 {
+            request: D3d9Request::SetStreamSourceFreq {
+                device,
+                stream,
+                setting: frequency,
+            },
+        });
+    }
+    call(Request::BeginScene { device });
+    let request = Request::DrawIndexed {
+        device,
+        draw: IndexedDraw {
+            primitive: Primitive::TriangleList,
+            base_vertex: 0,
+            min_vertex: 0,
+            vertex_count: 3,
+            start_index: 0,
+            primitive_count: 1,
+        },
+    };
+    call(request.clone());
+    call(request);
+    let commands = f.gpu.take_commands();
+    let expansions: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::UploadBuffer { bytes, .. } if bytes.len() == 20 => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(expansions.len(), 1);
+    assert_eq!(
+        &expansions[0][..],
+        &[
+            4, 5, 6, 7, 4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15, 20, 21, 22, 23
+        ]
+    );
+    let draws: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::ProgramDraw(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws[0].instances, 5);
+    assert_eq!(draws[0].streams[1].buffer, draws[1].streams[1].buffer);
+}

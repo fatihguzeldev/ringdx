@@ -15,7 +15,7 @@ use crate::{
 
 use super::d3d9::StreamFrequency;
 use super::device::{ProgramKey, STREAMS, TARGETS};
-use super::resources::{BufferType, MAX_BUFFER_BYTES, ResourceKind};
+use super::resources::{BufferType, InstanceLayout, MAX_BUFFER_BYTES, ResourceKind};
 use super::{
     ConstantKind, DeviceStatus, DeviceViewport, Error, Handle, IndexType, Pool, Primitive, Result,
     Session, StreamSource, Usage, Version,
@@ -936,26 +936,25 @@ impl Session {
         };
         draw.instances = instances;
         let requirements = required_streams(&draw)?;
+        let mut selected = [None; STREAMS];
         for (slot, required) in requirements.into_iter().enumerate() {
             let Some(required) = required else {
                 continue;
             };
             let source = streams[slot].ok_or(Error::INVALID_CALL)?;
-            let buffer = self.buffer_mut(source.buffer, owner)?;
-            let per_instance = matches!(frequencies[slot], StreamFrequency::PerInstance(_));
-            let range = if per_instance {
-                0..instances
-            } else {
-                vertex_range.clone()
+            let buffer = self.buffer(source.buffer, owner)?;
+            if buffer.locked() {
+                return Err(Error::INVALID_CALL);
+            }
+            let divisor = match frequencies[slot] {
+                StreamFrequency::PerInstance(divisor) => Some(divisor),
+                _ => None,
             };
+            let range = divisor.map_or_else(
+                || vertex_range.clone(),
+                |divisor| 0..instances.div_ceil(divisor),
+            );
             let byte_range = checked_stream_range(source, buffer.size, required, range)?;
-            draw.streams.push(ProgramStream {
-                slot: slot as u32,
-                buffer: buffer.resident(graphics)?,
-                offset: source.offset,
-                stride: source.stride,
-                per_instance,
-            });
             if self
                 .resource(source.buffer, owner)?
                 .usage
@@ -963,6 +962,33 @@ impl Session {
             {
                 uses.push((source.buffer, byte_range));
             }
+            selected[slot] = Some((slot, source, required, divisor));
+        }
+        for (slot, source, width, divisor) in selected.into_iter().flatten() {
+            let buffer = self.buffer_mut(source.buffer, owner)?;
+            let (buffer, offset, stride) = if let Some(divisor) = divisor.filter(|value| *value > 1)
+            {
+                let (gpu, stride) = buffer.repeat_instances(
+                    graphics,
+                    InstanceLayout {
+                        offset: source.offset,
+                        stride: source.stride,
+                        width,
+                        divisor,
+                        instances,
+                    },
+                )?;
+                (gpu, 0, stride)
+            } else {
+                (buffer.resident(graphics)?, source.offset, source.stride)
+            };
+            draw.streams.push(ProgramStream {
+                slot: slot as u32,
+                buffer,
+                offset,
+                stride,
+                per_instance: divisor.is_some(),
+            });
         }
 
         draw.topology = topology(primitive);

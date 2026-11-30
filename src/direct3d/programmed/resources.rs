@@ -278,6 +278,16 @@ pub(super) struct BufferResource {
     lease: Option<LockedBuffer>,
     uses: VecDeque<(Range<u32>, u64)>,
     index_cache: Option<(Range<u32>, (u32, u32))>,
+    repeated_stream: Option<(InstanceLayout, Buffer)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct InstanceLayout {
+    pub offset: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub divisor: u32,
+    pub instances: u32,
 }
 
 struct LockedBuffer {
@@ -287,6 +297,38 @@ struct LockedBuffer {
 }
 
 impl BufferResource {
+    pub(super) fn repeat_instances(
+        &mut self,
+        graphics: &mut Graphics,
+        layout: InstanceLayout,
+    ) -> Result<(Buffer, u32)> {
+        if self.locked() {
+            return Err(Error::INVALID_CALL);
+        }
+        let stride = layout.width.next_multiple_of(4);
+        if let Some((previous, buffer)) = &self.repeated_stream
+            && *previous == layout
+        {
+            return Ok((buffer.clone(), stride));
+        }
+        let size = stride
+            .checked_mul(layout.instances)
+            .filter(|size| *size <= MAX_BUFFER_BYTES)
+            .ok_or(Error::OUT_OF_VIDEO_MEMORY)?;
+        let mut repeated = zero_bytes(size as usize)?;
+        for (index, destination) in repeated.chunks_exact_mut(stride as usize).enumerate() {
+            let source =
+                layout.offset as usize + (index / layout.divisor as usize) * layout.stride as usize;
+            let end = source + layout.width as usize;
+            destination[..layout.width as usize]
+                .copy_from_slice(self.bytes.get(source..end).ok_or(Error::INVALID_CALL)?);
+        }
+        let buffer = graphics.create_buffer(size)?;
+        graphics.upload_buffer(&buffer, 0, repeated)?;
+        self.repeated_stream = Some((layout, buffer.clone()));
+        Ok((buffer, stride))
+    }
+
     pub(super) fn resident(&mut self, graphics: &mut Graphics) -> Result<Buffer> {
         if self.locked() {
             return Err(Error::INVALID_CALL);
@@ -331,6 +373,7 @@ impl BufferResource {
             graphics.upload_buffer(gpu, (start & !3) as u32, aligned)?;
         }
         self.bytes[start..end].copy_from_slice(bytes);
+        self.repeated_stream = None;
         Ok(())
     }
 
@@ -502,6 +545,7 @@ impl Session {
             {
                 ResourceKind::Buffer(buffer) => {
                     buffer.gpu = None;
+                    buffer.repeated_stream = None;
                 }
                 ResourceKind::Image(image) => {
                     for plane in &image.levels {
@@ -743,6 +787,7 @@ impl Session {
             lease: None,
             uses: VecDeque::new(),
             index_cache: None,
+            repeated_stream: None,
         };
         self.add_resource(owner, pool, usage, ResourceKind::Buffer(buffer), false)
     }
@@ -851,6 +896,7 @@ impl Session {
         buffer.bytes[start..end].copy_from_slice(&bytes);
         buffer.lease = None;
         buffer.index_cache = None;
+        buffer.repeated_stream = None;
         Ok(())
     }
 

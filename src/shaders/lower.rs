@@ -1254,6 +1254,14 @@ fn emit_registers(
 }
 
 fn emit_body(wgsl: &mut String, shader: &Shader) {
+    if !shader.loop_costs.is_empty() {
+        writeln!(
+            wgsl,
+            "    var loop_budget = {};",
+            super::decode::MAX_EXECUTION_COST
+        )
+        .unwrap();
+    }
     let mut index = 0;
     let mut loops = Vec::new();
     while let Some(instruction) = shader.instructions.get(index) {
@@ -1319,6 +1327,14 @@ fn emit_control(
                 writeln!(wgsl, "    let old_loop_address{index} = loop_address0;").unwrap();
             }
             writeln!(wgsl, "    for (var iter{index} = 0; iter{index} < clamp(loop_args{index}.x, 0, 255); iter{index} += 1) {{").unwrap();
+            if let Some(cost) = shader.loop_costs.get(&index) {
+                writeln!(
+                    wgsl,
+                    "        if (loop_budget < {cost}) {{ break; }}
+        loop_budget -= {cost};"
+                )
+                .unwrap();
+            }
             if instruction.opcode == LOOP {
                 writeln!(wgsl,
                     "        loop_address0 = vec4i(clamp(loop_args{index}.y, -16384, 16384) + iter{index} * clamp(loop_args{index}.z, -16384, 16384));"

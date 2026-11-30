@@ -145,3 +145,38 @@ pub(super) fn validate_pixel_flow(code: &[Instruction]) -> Result<(), ShaderErro
     }
     Ok(())
 }
+
+/// Straight-line and statically bounded programs need no runtime loop accounting.
+/// Only programs whose worst-case cost exceeds the limit receive a budget.
+/// Charge each loop for its own lexical body; the inner loops charge themselves.
+pub(super) fn bounded_loops(shader: &super::Shader) -> BTreeMap<usize, usize> {
+    use super::decode::{MAX_EXECUTION_COST, op::*};
+    let mut loops = Vec::new();
+    let mut costs = BTreeMap::new();
+    let mut multiplier = 1usize;
+    let mut worst_case = 0usize;
+    for (index, ins) in shader.instructions.iter().enumerate() {
+        worst_case = worst_case.saturating_add(multiplier);
+        if let Some(&(start, _)) = loops.last() {
+            *costs.entry(start).or_insert(0) += 1;
+        }
+        match ins.opcode {
+            LOOP | REP => {
+                let count = shader
+                    .definitions
+                    .get(&ins.sources.last().unwrap().register)
+                    .map_or(255, |bits| (bits[0] as i32).clamp(0, 255) as usize);
+                loops.push((index, multiplier));
+                multiplier = multiplier.saturating_mul(count);
+            }
+            ENDLOOP | ENDREP => {
+                multiplier = loops.pop().unwrap().1;
+            }
+            _ => {}
+        }
+    }
+    if worst_case <= MAX_EXECUTION_COST {
+        costs.clear();
+    }
+    costs
+}

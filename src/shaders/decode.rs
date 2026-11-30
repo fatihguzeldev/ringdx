@@ -8,7 +8,7 @@ use super::{
 const MAX_WORDS: usize = 65_536;
 const MAX_INSTRUCTIONS: usize = 4096;
 const MAX_FLOW_DEPTH: usize = 24;
-const MAX_EXECUTION_COST: usize = 1_048_576;
+pub(super) const MAX_EXECUTION_COST: usize = 1_048_576;
 
 pub(super) mod op {
     pub const NOP: u16 = 0;
@@ -289,6 +289,7 @@ pub struct Shader {
     bytes: Vec<u8>,
     pub(super) profile: Profile,
     pub(super) instructions: Vec<Instruction>,
+    pub(super) loop_costs: BTreeMap<usize, usize>,
     pub(super) declarations: BTreeMap<Register, Vec<Declaration>>,
     pub(super) samplers: BTreeMap<u32, TextureDimension>,
     pub(super) used_samplers: BTreeSet<u32>,
@@ -309,13 +310,13 @@ impl Shader {
                 bytes: Vec::new(),
                 profile,
                 instructions: Vec::new(),
+                loop_costs: BTreeMap::new(),
                 declarations: BTreeMap::new(),
                 samplers: BTreeMap::new(),
                 used_samplers: BTreeSet::new(),
                 definitions: BTreeMap::new(),
             },
             flow: Vec::new(),
-            execution_cost: 0,
             matrix_row: None,
             depth_register: None,
             bump_sources: 0,
@@ -367,6 +368,8 @@ impl Shader {
                     if profile.major == 1 {
                         super::legacy::validate(&decoder.program)?;
                     }
+                    decoder.program.loop_costs =
+                        super::subroutines::bounded_loops(&decoder.program);
                     decoder.program.bytes = bytes.to_vec();
                     return Ok(decoder.program);
                 }
@@ -495,7 +498,6 @@ struct MatrixRow {
 struct Decoder {
     program: Shader,
     flow: Vec<Block>,
-    execution_cost: usize,
     matrix_row: Option<MatrixRow>,
     depth_register: Option<Register>,
     bump_sources: u8,
@@ -680,7 +682,6 @@ impl Decoder {
                 "shader exceeds the instruction budget",
             ));
         }
-        self.charge_execution(offset)?;
         if !match opcode {
             IFC | BREAKC | SETP => (1..=6).contains(&flags),
             TEX if profile.major >= 2 => flags <= 2,
@@ -730,25 +731,6 @@ impl Decoder {
         Ok(operands.cursor)
     }
 
-    fn charge_execution(&mut self, offset: usize) -> Result<(), ShaderError> {
-        let nested_loops = self
-            .flow
-            .iter()
-            .filter(|block| matches!(block, Block::Loop | Block::Rep))
-            .count();
-        let multiplier = 256usize
-            .checked_pow(nested_loops as u32)
-            .unwrap_or(usize::MAX);
-        self.execution_cost = self.execution_cost.saturating_add(multiplier);
-        if self.execution_cost > MAX_EXECUTION_COST {
-            return Err(ShaderError::unsupported(
-                offset,
-                "shader exceeds the bounded loop budget",
-            ));
-        }
-        Ok(())
-    }
-
     fn finish_subroutines(&mut self, offset: usize) -> Result<(), ShaderError> {
         if self.in_subroutine
             && self
@@ -770,10 +752,8 @@ impl Decoder {
         self.program.instructions.clear();
         self.output_writes = 0;
         self.color_writes = 0;
-        self.execution_cost = 0;
         self.in_subroutine = false;
         for ins in expanded {
-            self.charge_execution(ins.offset)?;
             self.validate_instruction(&ins)?;
             self.program.instructions.push(ins);
         }

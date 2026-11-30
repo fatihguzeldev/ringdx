@@ -605,3 +605,24 @@ fn early_pixel_shaders_clip_against_interpolated_coordinates_after_sampling() {
     let linked = LinkedProgram::link_optional(None, Some(&pixel), &declaration).unwrap();
     assert!(linked.wgsl().contains("any(original_t0.xyz < vec3f(0.0))"));
 }
+
+#[test]
+fn deeply_nested_shader_loops_accept_short_runtime_counts() {
+    let declaration = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    for local_count in [true, false] {
+        let mut code = vec![0xffff0300];
+        if local_count {
+            code.extend([0x05000030, 0xf00f0000, 1, 0, 0, 0]);
+        }
+        for _ in 0..3 {
+            code.extend([0x01000026, 0xf0e40000]);
+        }
+        code.extend([
+            0x02000001, 0x800f0000, 0xa0e40000, 39, 39, 39, 0x02000001, 0x800f0800, 0x80e40000,
+            0xffff,
+        ]);
+        let pixel = Shader::decode(Api::D3d9, &bytes(&code)).unwrap();
+        let linked = LinkedProgram::link_optional(None, Some(&pixel), &declaration).unwrap();
+        assert_eq!(linked.wgsl().contains("loop_budget"), !local_count);
+    }
+}

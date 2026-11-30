@@ -28,7 +28,10 @@ pub use d3d9ex::{
 pub use device::{SamplerState, StreamSource};
 pub use draw::{ConstantValues, IndexedDraw};
 pub use query::{QueryData, QueryKind};
-pub use resources::{BufferLease, BufferType, CopyImage, ImageLease, ImageSpec};
+pub use resources::{
+    Box3d, BoxLease, BufferLease, BufferType, CopyImage, ImageLease, ImageSpec, TextureRequest,
+    VolumeDesc,
+};
 
 use device::{Device, Factory, PresentOptions};
 use resources::{Resource, ResourceKind};
@@ -86,6 +89,10 @@ pub enum Request {
     SetDeviceStatus {
         device: Handle,
         status: DeviceStatus,
+    },
+    Texture {
+        device: Handle,
+        request: TextureRequest,
     },
     CreateImage {
         device: Handle,
@@ -458,6 +465,8 @@ pub enum Response {
     Image(TextureDesc),
     BufferLease(BufferLease),
     ImageLease(ImageLease),
+    BoxLease(BoxLease),
+    Volume(VolumeDesc),
     Viewport(DeviceViewport),
     Transform(Matrix),
     Scissor(Option<Rect>),
@@ -473,7 +482,13 @@ pub enum Response {
 impl Request {
     pub fn can_suspend(&self) -> bool {
         match self {
-            Self::LockImage { .. } | Self::CopyImage { .. } | Self::Present { .. } => true,
+            Self::Texture {
+                request: TextureRequest::LockBox { .. },
+                ..
+            }
+            | Self::LockImage { .. }
+            | Self::CopyImage { .. }
+            | Self::Present { .. } => true,
             Self::D3d8 { request } => request.can_suspend(),
             Self::D3d9 { request } => request.can_suspend(),
             Self::D3d9Ex { request } => request.is_present(),
@@ -593,6 +608,7 @@ impl Session {
                 target.state = status;
                 A::Unit
             }
+            Q::Texture { device, request } => self.texture_request(graphics, device, request)?,
             Q::CreateImage { device, spec } => {
                 A::Handle(self.create_image(graphics, device, spec)?)
             }

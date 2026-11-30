@@ -1,3 +1,7 @@
+mod texture;
+use texture::Shape;
+pub use texture::{Box3d, BoxLease, TextureRequest, VolumeDesc};
+
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc, sync::Arc};
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +89,7 @@ pub(super) enum ResourceKind {
 #[derive(Clone)]
 pub(super) struct ImageResource {
     pub(super) levels: Vec<Rc<RefCell<ImageLevel>>>,
+    shape: Shape,
     pub(super) lockable: bool,
     pub(super) surface: bool,
 }
@@ -105,22 +110,25 @@ impl ImageResource {
                 desc,
                 gpu: None,
                 cpu: Some(pixels),
+                volume_lock: None,
                 lease: None,
                 caller_backed: true,
             }))],
+            shape: Shape::Flat,
             lockable: true,
             surface: false,
         })
     }
 
     pub(super) fn level(&self, index: u32) -> Result<&Rc<RefCell<ImageLevel>>> {
+        if self.shape != Shape::Flat {
+            return Err(Error::INVALID_CALL);
+        }
         self.levels.get(index as usize).ok_or(Error::INVALID_CALL)
     }
 
     pub(super) fn locked(&self) -> bool {
-        self.levels
-            .iter()
-            .any(|level| level.borrow().lease.is_some())
+        self.levels.iter().any(|level| level.borrow().locked())
     }
 
     pub(super) fn texture(&self, level: u32) -> Result<Texture> {
@@ -134,6 +142,13 @@ impl ImageResource {
     pub(super) fn cancel_lease(&self, holder: Handle) {
         for level in &self.levels {
             let mut level = level.borrow_mut();
+            if level
+                .volume_lock
+                .as_ref()
+                .is_some_and(|lock| lock.holder == holder)
+            {
+                level.volume_lock = None;
+            }
             if level
                 .lease
                 .as_ref()
@@ -149,13 +164,14 @@ pub(super) struct ImageLevel {
     pub(super) desc: TextureDesc,
     pub(super) gpu: Option<Texture>,
     cpu: Option<PixelData>,
+    volume_lock: Option<texture::LockedVolume>,
     lease: Option<LockedImage>,
     caller_backed: bool,
 }
 
 impl ImageLevel {
     pub(super) fn locked(&self) -> bool {
-        self.lease.is_some()
+        self.lease.is_some() || self.volume_lock.is_some()
     }
 
     pub(super) fn replace_system_pixels(&mut self, pixels: PixelData) -> Result<()> {
@@ -300,6 +316,10 @@ impl BufferResource {
 }
 
 pub(super) fn image_resource(graphics: &mut Graphics, spec: ImageSpec) -> Result<ImageResource> {
+    allocate_image(graphics, spec, Shape::Flat)
+}
+
+fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Result<ImageResource> {
     let ImageSpec {
         desc,
         levels,
@@ -316,7 +336,12 @@ pub(super) fn image_resource(graphics: &mut Graphics, spec: ImageSpec) -> Result
     {
         return Err(Error::INVALID_CALL);
     }
-    let max_levels = u32::BITS - desc.width.max(desc.height).leading_zeros();
+    let max_levels = u32::BITS
+        - desc
+            .width
+            .max(desc.height)
+            .max(shape.volume_depth())
+            .leading_zeros();
     let levels = if levels == 0 { max_levels } else { levels };
     if levels > max_levels || surface && levels != 1 || desc.format.is_depth() && levels != 1 {
         return Err(Error::INVALID_CALL);
@@ -332,22 +357,26 @@ pub(super) fn image_resource(graphics: &mut Graphics, spec: ImageSpec) -> Result
             height: (desc.height >> level).max(1),
             ..desc
         };
-        let gpu = if pool.gpu_visible() {
-            Some(graphics.create_texture(desc)?)
-        } else {
-            None
-        };
-        storage.push(Rc::new(RefCell::new(ImageLevel {
-            desc,
-            gpu,
-            cpu: None,
-            lease: None,
-            caller_backed: false,
-        })));
+        for _ in 0..shape.planes(level) {
+            let gpu = if pool.gpu_visible() {
+                Some(graphics.create_texture(desc)?)
+            } else {
+                None
+            };
+            storage.push(Rc::new(RefCell::new(ImageLevel {
+                desc,
+                gpu,
+                cpu: None,
+                volume_lock: None,
+                lease: None,
+                caller_backed: false,
+            })));
+        }
     }
     let lockable = lockable || !matches!(pool, Pool::Default) || usage.has(Usage::DYNAMIC);
     Ok(ImageResource {
         levels: storage,
+        shape,
         lockable,
         surface,
     })
@@ -463,16 +492,26 @@ impl Session {
             return Err(Error::INVALID_CALL);
         }
         let view = Rc::clone(image.level(level)?);
+        self.subresource_view(owner, handle, vec![view], Shape::Flat)
+    }
+
+    fn subresource_view(
+        &mut self,
+        owner: Handle,
+        parent: Handle,
+        levels: Vec<Rc<RefCell<ImageLevel>>>,
+        shape: Shape,
+    ) -> Result<Handle> {
+        let resource = self.resource(parent, owner)?;
         let pool = resource.pool;
         let usage = resource.usage;
-        let lockable = image.lockable;
+        let lockable = self.image(parent, owner)?.lockable;
         let existing = self.resources.iter().find_map(|(id, resource)| {
-            if resource.owner != owner {
-                return None;
-            }
-            if let ResourceKind::Image(image) = &resource.kind
+            if resource.owner == owner
+                && let ResourceKind::Image(image) = &resource.kind
                 && image.surface
-                && Rc::ptr_eq(&image.levels[0], &view)
+                && image.shape == shape
+                && Rc::ptr_eq(&image.levels[0], &levels[0])
             {
                 return Some(Handle(id));
             }
@@ -487,7 +526,8 @@ impl Session {
             pool,
             usage,
             ResourceKind::Image(ImageResource {
-                levels: vec![view],
+                levels,
+                shape,
                 lockable,
                 surface: true,
             }),
@@ -910,6 +950,7 @@ impl Session {
         let target = self.image(target, owner)?;
         if source_pool != Pool::SystemMem
             || target_pool != Pool::Default
+            || source.shape.dimension() != target.shape.dimension()
             || source.surface
             || target.surface
             || source.levels.len() < target.levels.len()

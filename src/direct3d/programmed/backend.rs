@@ -95,6 +95,7 @@ impl Session {
             }
             Q::DeviceStatus { device }
             | Q::SetDeviceStatus { device, .. }
+            | Q::Texture { device, .. }
             | Q::CreateImage { device, .. }
             | Q::SurfaceLevel { device, .. }
             | Q::DescribeImage { device, .. }

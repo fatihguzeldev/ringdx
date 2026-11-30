@@ -174,6 +174,8 @@ impl GpuImage {
     }
 }
 
+type GammaLut = (std::sync::Weak<[[u16; 3]; 256]>, GpuImage);
+
 pub struct WebGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -190,7 +192,7 @@ pub struct WebGpu {
     scratch: HashMap<ScratchKey, GpuImage>,
     default_texture: GpuImage,
     default_palette: GpuImage,
-    gamma_luts: HashMap<usize, (std::sync::Weak<[[u16; 3]; 256]>, GpuImage)>,
+    gamma_luts: HashMap<usize, GammaLut>,
     lost: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
 }

@@ -905,6 +905,15 @@ impl Session {
                     .queued_present_index(serial)
                     .map(|index| (serial, index))
             });
+        let reuse = if rotate && chain.presentation.swap_effect == SwapEffect::FlipEx {
+            let candidate = chain.back_buffers.get(1).copied().unwrap_or(chain.front);
+            let texture = self.image(candidate, owner)?.texture(0)?;
+            graphics
+                .pending_display_read(&texture)
+                .filter(|serial| !superseded.is_some_and(|(old, _)| old == *serial))
+        } else {
+            None
+        };
         if let Some(through) = device
             .present_serials
             .iter()
@@ -915,6 +924,7 @@ impl Session {
             })
             .rev()
             .nth(device.maximum_frame_latency - 1)
+            .max(reuse)
         {
             return Err(if nonblocking {
                 Error::WAS_STILL_DRAWING

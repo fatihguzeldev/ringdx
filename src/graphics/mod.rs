@@ -117,6 +117,7 @@ struct ImageState {
     size: u64,
     shadow: Shadow,
     revision: u64,
+    last_present: u64,
     last_use: u64,
 }
 
@@ -237,6 +238,7 @@ impl Graphics {
                 size,
                 shadow: Shadow::Zero,
                 revision: 0,
+                last_present: 0,
                 last_use: 0,
             },
         );
@@ -451,6 +453,9 @@ impl Graphics {
             Command::EvictManaged => {}
             Command::Present(present) => {
                 self.pending_present = true;
+                if let Some(image) = self.images.get_mut(&present.texture.id()) {
+                    image.last_present = self.sequence;
+                }
                 self.use_image(&present.texture, false, false);
                 for overlay in &present.overlays {
                     self.use_blit(overlay, false);
@@ -490,6 +495,11 @@ impl Graphics {
             .is_some_and(|image| image.last_use > self.completed)
     }
 
+    pub(crate) fn pending_display_read(&self, texture: &Texture) -> Option<u64> {
+        let serial = self.images.get(&texture.id())?.last_present;
+        (serial > self.completed).then_some(serial)
+    }
+
     pub(crate) fn queued_present_index(&self, serial: u64) -> Option<usize> {
         let start = self.sequence - self.commands.len() as u64;
         let index = usize::try_from(serial.checked_sub(start + 1)?).ok()?;
@@ -498,6 +508,14 @@ impl Graphics {
 
     pub(crate) fn supersede_present(&mut self, index: usize) {
         // Keep command serials and all preceding renders alive through submission.
+        if let Command::Present(present) = &self.commands[index]
+            && let Some(image) = self.images.get_mut(&present.texture.id())
+        {
+            let serial = self.sequence - (self.commands.len() - index - 1) as u64;
+            if image.last_present == serial {
+                image.last_present = 0;
+            }
+        }
         self.commands[index] = Command::Fence;
     }
 

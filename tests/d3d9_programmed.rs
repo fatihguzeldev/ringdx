@@ -1545,3 +1545,42 @@ fn ex_windowed_modes_follow_the_display_and_residency_follows_physical_allocatio
     }
     assert_eq!(graphics.sequence(), sequence);
 }
+
+#[test]
+fn a_single_flip_back_buffer_cannot_expose_an_unfinished_display_read() {
+    let mut graphics = Graphics::new();
+    let mut session = Session::new();
+    let device = create_device(
+        &mut session,
+        &mut graphics,
+        Extended,
+        presentation(PixelFormat::Xrgb8888, SwapEffect::FlipEx),
+    );
+    let present = |flags| Ex::PresentEx {
+        device,
+        flags,
+        source: None,
+        destination: None,
+        dirty_rects: None,
+        window_override: None,
+    };
+    ex(
+        &mut session,
+        &mut graphics,
+        Ex::SetMaximumFrameLatency { device, frames: 3 },
+    )
+    .unwrap();
+    ex(&mut session, &mut graphics, present(0)).unwrap();
+    let serial = graphics.sequence();
+    assert_eq!(
+        ex(&mut session, &mut graphics, present(1)),
+        Err(Error::WAS_STILL_DRAWING)
+    );
+    assert_eq!(
+        ex(&mut session, &mut graphics, present(0)),
+        Err(Error::WaitForGpu { through: serial })
+    );
+    graphics.complete_through(serial);
+    ex(&mut session, &mut graphics, present(0x100)).unwrap();
+    ex(&mut session, &mut graphics, present(0x101)).unwrap();
+}

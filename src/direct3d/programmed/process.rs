@@ -79,7 +79,7 @@ impl Session {
             }
             &buffer_layout
         };
-        if output.elements().iter().any(|e| e.stream != 0) {
+        if output.needs_tessellation() || output.elements().iter().any(|e| e.stream != 0) {
             return Err(Error::INVALID_CALL);
         }
         let stride = output
@@ -109,6 +109,9 @@ impl Session {
             input_fvf = fvf_declaration(bindings.fvf.ok_or(Error::INVALID_CALL)?)?;
             &input_fvf
         };
+        if layout.needs_tessellation() {
+            return Err(Error::INVALID_CALL);
+        }
         // Validate every stream span before publishing output, including aliases of the destination.
         let mut streams = Vec::with_capacity(layout.elements().len());
         for elem in layout.elements() {

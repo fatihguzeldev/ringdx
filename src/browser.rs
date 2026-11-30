@@ -262,12 +262,17 @@ impl BrowserSession {
         surface: u64,
         level: u32,
     ) -> Result<JsValue, JsValue> {
-        let texture = self
-            .inner
-            .borrow()
-            .programmed
-            .surface_texture(DeviceHandle(device), DeviceHandle(surface), level)
-            .map_err(|error| failure(error.hresult(), &error.to_string()))?;
+        let texture = {
+            let mut state = self.inner.borrow_mut();
+            let BrowserState {
+                programmed,
+                graphics,
+                ..
+            } = &mut *state;
+            programmed
+                .readback_texture(graphics, DeviceHandle(device), DeviceHandle(surface), level)
+                .map_err(|error| failure(error.hresult(), &error.to_string()))?
+        };
         let (pixels, _) = read_pixels(&self.inner, &texture).await?;
         serialize(&pixels)
     }

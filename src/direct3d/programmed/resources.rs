@@ -109,7 +109,7 @@ impl ImageResource {
             levels: vec![Rc::new(RefCell::new(ImageLevel {
                 desc,
                 gpu: None,
-                cpu: Some(pixels),
+                cpu: Some(Arc::new(pixels)),
                 volume_lock: None,
                 dirty: Some(vec![desc.rect()]),
                 lease: None,
@@ -165,7 +165,7 @@ impl ImageResource {
 pub(super) struct ImageLevel {
     pub(super) desc: TextureDesc,
     pub(super) gpu: Option<Texture>,
-    cpu: Option<PixelData>,
+    cpu: Option<Arc<PixelData>>,
     volume_lock: Option<texture::LockedVolume>,
     // D3D records dirt on level zero; views share this record with their texture.
     dirty: Option<Vec<Rect>>,
@@ -177,6 +177,21 @@ pub(super) struct ImageLevel {
 impl ImageLevel {
     pub(super) fn locked(&self) -> bool {
         self.lease.is_some() || self.volume_lock.is_some()
+    }
+
+    fn resident(&mut self, graphics: &mut Graphics) -> Result<Texture> {
+        if self.locked() {
+            return Err(Error::INVALID_CALL);
+        }
+        if let Some(texture) = &self.gpu {
+            return Ok(texture.clone());
+        }
+        let texture = graphics.create_texture(self.desc)?;
+        if let Some(pixels) = &self.cpu {
+            graphics.upload(&texture, self.desc.rect(), pixels.as_ref().clone())?;
+        }
+        self.gpu = Some(texture.clone());
+        Ok(texture)
     }
 
     fn mark_dirty(&mut self, rect: Rect) {
@@ -197,7 +212,7 @@ impl ImageLevel {
             return Err(Error::INVALID_CALL);
         }
         pixels.validate(self.desc.width, self.desc.height, self.desc.format)?;
-        self.cpu = Some(pixels);
+        self.cpu = Some(Arc::new(pixels));
         Ok(())
     }
 
@@ -228,14 +243,16 @@ impl ImageLevel {
         if !self.caller_backed || self.locked() {
             return Err(Error::INVALID_CALL);
         }
-        self.cpu.as_ref().ok_or(Error::INVALID_CALL)
+        self.cpu.as_deref().ok_or(Error::INVALID_CALL)
     }
 
     pub(super) fn cpu_storage(&mut self) -> Result<&mut PixelData> {
         if self.cpu.is_none() {
-            self.cpu = Some(PixelData::zeroed(self.desc)?);
+            self.cpu = Some(Arc::new(PixelData::zeroed(self.desc)?));
         }
-        Ok(self.cpu.as_mut().expect("initialized CPU image"))
+        Ok(Arc::make_mut(
+            self.cpu.as_mut().expect("initialized CPU image"),
+        ))
     }
 }
 
@@ -264,11 +281,21 @@ struct LockedBuffer {
 }
 
 impl BufferResource {
-    pub(super) fn available(&self) -> Result<Buffer> {
-        if self.lease.is_some() {
+    pub(super) fn resident(&mut self, graphics: &mut Graphics) -> Result<Buffer> {
+        if self.locked() {
             return Err(Error::INVALID_CALL);
         }
-        self.gpu.clone().ok_or(Error::INVALID_CALL)
+        if let Some(buffer) = &self.gpu {
+            return Ok(buffer.clone());
+        }
+        let buffer = graphics.create_buffer(self.size)?;
+        graphics.upload_buffer(
+            &buffer,
+            0,
+            aligned_upload(0, self.size as usize, &self.bytes, None)?,
+        )?;
+        self.gpu = Some(buffer.clone());
+        Ok(buffer)
     }
 
     pub(super) fn locked(&self) -> bool {
@@ -412,6 +439,66 @@ fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Res
 }
 
 impl Session {
+    pub(super) fn evict_managed(&mut self, graphics: &mut Graphics, owner: Handle) -> Result<()> {
+        let device = self.device(owner)?;
+        device.state.check()?;
+        if device.version.is_ex() {
+            return Err(Error::INVALID_CALL);
+        }
+        let resources = self
+            .resources
+            .iter()
+            .filter(|(_, r)| r.owner == owner && r.pool == Pool::Managed)
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        for id in resources {
+            match &mut self
+                .resources
+                .get_mut(id)
+                .expect("live managed object")
+                .kind
+            {
+                ResourceKind::Buffer(buffer) => {
+                    buffer.gpu = None;
+                }
+                ResourceKind::Image(image) => {
+                    for plane in &image.levels {
+                        let mut plane = plane.borrow_mut();
+                        if let Some(texture) = &plane.gpu {
+                            let retained = graphics.retained_pixels(texture);
+                            // A queued GPU-only writer still owns these contents.
+                            if retained.is_some() || graphics.texture_revision(texture) == 0 {
+                                plane.cpu = retained;
+                                plane.gpu = None;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        graphics.collect_garbage();
+        graphics.record(Command::EvictManaged);
+        Ok(())
+    }
+
+    pub fn readback_texture(
+        &self,
+        graphics: &mut Graphics,
+        owner: Handle,
+        surface: Handle,
+        level: u32,
+    ) -> Result<Texture> {
+        if self.resource(surface, owner)?.pool == Pool::Managed {
+            return self
+                .image(surface, owner)?
+                .level(level)?
+                .borrow_mut()
+                .resident(graphics);
+        }
+        self.surface_texture(owner, surface, level)
+    }
+
     pub(super) fn add_resource(
         &mut self,
         owner: Handle,
@@ -1055,7 +1142,7 @@ impl Session {
                 for rect in regions {
                     let pixels = if rect == src.desc.rect() {
                         if let Some(cpu) = &src.cpu {
-                            cpu.clone()
+                            cpu.as_ref().clone()
                         } else {
                             PixelData::zeroed(src.desc)?
                         }

@@ -273,3 +273,80 @@ fn update_texture_consumes_only_dirty_top_level_regions_and_their_mips() {
     f.api.call(&mut f.gpu, update).unwrap();
     assert!(f.gpu.take_commands().is_empty());
 }
+
+#[test]
+fn managed_pixels_survive_eviction_through_the_surface_view() {
+    let mut f = Fixture::new(Version::D3d9);
+    let texture = handle(
+        f.api
+            .call(
+                &mut f.gpu,
+                Request::CreateImage {
+                    device: f.device,
+                    spec: spec(Pool::Managed),
+                },
+            )
+            .unwrap(),
+    );
+    let view = handle(
+        f.api
+            .call(
+                &mut f.gpu,
+                Request::SurfaceLevel {
+                    device: f.device,
+                    texture,
+                    level: 1,
+                },
+            )
+            .unwrap(),
+    );
+    let Response::ImageLease(mut lock) = f
+        .api
+        .call(
+            &mut f.gpu,
+            Request::LockImage {
+                device: f.device,
+                image: view,
+                level: 0,
+                rect: None,
+                flags: LockFlags(0),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    lock.pixels.bytes.fill(42);
+    f.api
+        .call(
+            &mut f.gpu,
+            Request::UnlockImage {
+                device: f.device,
+                image: view,
+                level: 0,
+                token: lock.token,
+                pixels: Some(lock.pixels),
+            },
+        )
+        .unwrap();
+    drop(f.gpu.take_commands());
+    f.gpu.complete_through(f.gpu.sequence());
+    let resident = f.gpu.allocated_bytes();
+    let old_id = f.api.surface_texture(f.device, view, 0).unwrap().id();
+    f.api
+        .call(&mut f.gpu, Request::EvictManaged { device: f.device })
+        .unwrap();
+    assert!(f.gpu.allocated_bytes() < resident);
+    let new = f
+        .api
+        .readback_texture(&mut f.gpu, f.device, texture, 1)
+        .unwrap();
+    assert_ne!(new.id(), old_id);
+    assert_eq!(
+        f.api
+            .readback_texture(&mut f.gpu, f.device, view, 0)
+            .unwrap(),
+        new
+    );
+    assert_eq!(f.gpu.pixels(&new).unwrap().bytes, [42; 16]);
+}

@@ -275,6 +275,13 @@ impl Graphics {
         Ok(())
     }
 
+    pub(crate) fn retained_pixels(&self, texture: &Texture) -> Option<Arc<PixelData>> {
+        match &self.images.get(&texture.id())?.shadow {
+            Shadow::Known(pixels) => Some(Arc::clone(pixels)),
+            _ => None,
+        }
+    }
+
     pub fn pixels(&mut self, texture: &Texture) -> Option<&PixelData> {
         let image = self.images.get_mut(&texture.id())?;
         if matches!(image.shadow, Shadow::Zero) {

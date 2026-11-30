@@ -12,9 +12,7 @@ mod resources;
 use serde::{Deserialize, Serialize};
 
 use crate::direct3d::{Light, Material, Matrix};
-use crate::graphics::{
-    Arena, Command, Graphics, PixelData, PixelFormat, Rect, Texture, TextureDesc,
-};
+use crate::graphics::{Arena, Graphics, PixelData, PixelFormat, Rect, Texture, TextureDesc};
 
 pub use common::*;
 pub use d3d8::{CopyRect, D3d8Request};
@@ -701,15 +699,7 @@ impl Session {
                         .min(u64::from(u32::MAX)) as u32,
                 )
             }
-            Q::EvictManaged { device } => {
-                let device = self.device(device)?;
-                device.state.check()?;
-                if device.version.is_ex() {
-                    return Err(Error::INVALID_CALL);
-                }
-                graphics.record(Command::EvictManaged);
-                A::Unit
-            }
+            Q::EvictManaged { device } => done!(self.evict_managed(graphics, device)),
             Q::BeginScene { device } => {
                 let device = self.device_mut(device)?;
                 if device.scene {

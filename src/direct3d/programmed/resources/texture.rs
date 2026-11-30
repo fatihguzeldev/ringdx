@@ -141,6 +141,7 @@ impl ImageResource {
 
     pub(in crate::direct3d::programmed) fn sampled_planes(
         &self,
+        graphics: &mut Graphics,
         mipmaps: bool,
     ) -> Result<(Texture, Vec<Texture>, u32)> {
         let base_count = self.shape.planes(0) as usize;
@@ -149,13 +150,9 @@ impl ImageResource {
         } else {
             base_count
         };
-        let mut images = self.levels[..count].iter().map(|plane| {
-            let plane = plane.borrow();
-            if plane.locked() {
-                return Err(Error::INVALID_CALL);
-            }
-            plane.gpu.clone().ok_or(Error::INVALID_CALL)
-        });
+        let mut images = self.levels[..count]
+            .iter()
+            .map(|plane| plane.borrow_mut().resident(graphics));
         let base = images.next().ok_or(Error::INVALID_CALL)??;
         Ok((base, images.collect::<Result<Vec<_>>>()?, base_count as u32))
     }

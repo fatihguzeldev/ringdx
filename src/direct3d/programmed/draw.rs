@@ -273,7 +273,7 @@ impl Session {
         if let Some(source) = source {
             let buffer = self.buffer(source.buffer, owner)?;
             if buffer.buffer_type != BufferType::Vertex
-                || buffer.gpu.is_none()
+                || !self.resource(source.buffer, owner)?.pool.gpu_visible()
                 || source.stride == 0
                 || !source.stride.is_multiple_of(4)
                 || source.stride > 2048
@@ -306,7 +306,9 @@ impl Session {
         }
         if let Some(handle) = buffer {
             let buffer = self.buffer(handle, owner)?;
-            if buffer.buffer_type == BufferType::Vertex || buffer.gpu.is_none() {
+            if buffer.buffer_type == BufferType::Vertex
+                || !self.resource(handle, owner)?.pool.gpu_visible()
+            {
                 return Err(Error::INVALID_CALL);
             }
         }
@@ -588,7 +590,11 @@ impl Session {
         Ok(linked)
     }
 
-    fn draw_context(&mut self, owner: Handle) -> Result<Option<ProgramDraw>> {
+    fn draw_context(
+        &mut self,
+        graphics: &mut Graphics,
+        owner: Handle,
+    ) -> Result<Option<ProgramDraw>> {
         let device = self.device(owner)?;
         if !device.scene {
             return Err(Error::INVALID_CALL);
@@ -698,7 +704,7 @@ impl Session {
                 return Err(Error::INVALID_CALL);
             }
             let state = bindings.samplers[slot].validate()?;
-            let (base, mipmaps, layers) = image.sampled_planes(state.mip_filter != 0)?;
+            let (base, mipmaps, layers) = image.sampled_planes(graphics, state.mip_filter != 0)?;
             if !program_color(base.desc().format)
                 && !matches!(base.desc().format, PixelFormat::Rgb565 | PixelFormat::A1)
             {
@@ -775,7 +781,7 @@ impl Session {
         primitive_count: u32,
         indexed: Option<IndexedDraw>,
     ) -> Result<()> {
-        let Some(mut draw) = self.draw_context(owner)? else {
+        let Some(mut draw) = self.draw_context(graphics, owner)? else {
             return Ok(());
         };
         let count = primitive.element_count(primitive_count)?;
@@ -800,7 +806,7 @@ impl Session {
             let dynamic = self.resource(handle, owner)?.usage.has(Usage::DYNAMIC);
             let buffer = self.buffer_mut(handle, owner)?;
             let format = buffer.buffer_type.index_type().ok_or(Error::INVALID_CALL)?;
-            let gpu = buffer.available()?;
+            let gpu = buffer.resident(graphics)?;
             let (first, last) = buffer.index_range(start..end)?;
             let bound = indexed
                 .min_vertex
@@ -832,6 +838,7 @@ impl Session {
         };
         let device = self.device(owner)?;
         let frequencies = device.bindings.stream_frequency;
+        let streams = device.bindings.streams;
         if indexed.is_none()
             && frequencies
                 .iter()
@@ -862,8 +869,8 @@ impl Session {
             let Some(required) = required else {
                 continue;
             };
-            let source = device.bindings.streams[slot].ok_or(Error::INVALID_CALL)?;
-            let buffer = self.buffer(source.buffer, owner)?;
+            let source = streams[slot].ok_or(Error::INVALID_CALL)?;
+            let buffer = self.buffer_mut(source.buffer, owner)?;
             let per_instance = matches!(frequencies[slot], StreamFrequency::PerInstance(_));
             let range = if per_instance {
                 0..instances
@@ -873,7 +880,7 @@ impl Session {
             let byte_range = checked_stream_range(source, buffer.size, required, range)?;
             draw.streams.push(ProgramStream {
                 slot: slot as u32,
-                buffer: buffer.available()?,
+                buffer: buffer.resident(graphics)?,
                 offset: source.offset,
                 stride: source.stride,
                 per_instance,
@@ -920,7 +927,7 @@ impl Session {
             vertices,
             indices,
         } = request;
-        let Some(mut draw) = self.draw_context(owner)? else {
+        let Some(mut draw) = self.draw_context(graphics, owner)? else {
             return Ok(());
         };
         let count = primitive.element_count(primitive_count)?;

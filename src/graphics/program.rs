@@ -12,6 +12,7 @@ pub struct ConstantBank {
     pub floats: [[f32; 4]; 256],
     pub integers: [[i32; 4]; 16],
     pub booleans: [[u32; 4]; 16],
+    pub bump_stage: [[[f32; 4]; 2]; 8],
 }
 
 impl Default for ConstantBank {
@@ -20,6 +21,7 @@ impl Default for ConstantBank {
             floats: [[0.0; 4]; 256],
             integers: [[0; 4]; 16],
             booleans: [[0; 4]; 16],
+            bump_stage: [[[0.0; 4]; 2]; 8],
         }
     }
 }

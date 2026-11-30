@@ -63,6 +63,8 @@ pub(super) mod op {
     pub const TEXCOORD: u16 = 64;
     pub const TEXKILL: u16 = 65;
     pub const TEX: u16 = 66;
+    pub const TEXBEM: u16 = 67;
+    pub const TEXBEML: u16 = 68;
     pub const TEXREG2AR: u16 = 69;
     pub const TEXREG2GB: u16 = 70;
     pub const TEXM3X2PAD: u16 = 71;
@@ -82,6 +84,7 @@ pub(super) mod op {
     pub const TEXM3X3: u16 = 86;
     pub const TEXDEPTH: u16 = 87;
     pub const CMP: u16 = 88;
+    pub const BEM: u16 = 89;
     pub const DP2ADD: u16 = 90;
     pub const DSX: u16 = 91;
     pub const DSY: u16 = 92;
@@ -311,6 +314,7 @@ impl Shader {
             execution_cost: 0,
             matrix_row: None,
             depth_register: None,
+            bump_sources: 0,
             in_subroutine: false,
             phase: false,
             output_writes: 0,
@@ -477,6 +481,7 @@ struct Decoder {
     execution_cost: usize,
     matrix_row: Option<MatrixRow>,
     depth_register: Option<Register>,
+    bump_sources: u8,
     in_subroutine: bool,
     phase: bool,
     output_writes: u8,
@@ -1135,8 +1140,8 @@ impl Decoder {
                     ));
                 }
             }
-            TEX | TEXLDD | TEXLDL | TEXREG2AR | TEXREG2GB | TEXREG2RGB | TEXDP3TEX | TEXM3X2TEX
-            | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => {
+            TEX | TEXLDD | TEXLDL | TEXBEM | TEXBEML | TEXREG2AR | TEXREG2GB | TEXREG2RGB
+            | TEXDP3TEX | TEXM3X2TEX | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => {
                 let dest = ins.destination.unwrap().register;
                 let slot = if profile.major == 1 {
                     if !(profile.minor < 4 && dest.file == File::Texture
@@ -1296,6 +1301,39 @@ impl Decoder {
             return Err(invalid("use of consumed depth register"));
         }
         let opcode = ins.opcode;
+        if matches!(opcode, TEXBEM | TEXBEML) {
+            let dst = ins.destination.unwrap();
+            let src = ins.sources[0];
+            if src.register.file != File::Texture
+                || dst.register.index <= src.register.index
+                || src.swizzle != [0, 1, 2, 3]
+                || src.modifier != 0 && !(src.modifier == 4 && self.program.minor() >= 2)
+                || dst.mask != 15
+                || dst.shift != 0
+                || dst.saturate
+            {
+                return Err(invalid("invalid bump texture operands"));
+            }
+            self.bump_sources |= 1 << src.register.index;
+        } else if ins.sources.iter().any(|src| {
+            src.register.file == File::Texture && self.bump_sources & (1 << src.register.index) != 0
+        }) {
+            return Err(invalid(
+                "bump offset register cannot be read again by an arithmetic instruction",
+            ));
+        }
+        if opcode == BEM
+            && (self.phase
+                || ins.destination.unwrap().register.file != File::Temp
+                || ins.destination.unwrap().mask != 3
+                || self
+                    .program
+                    .instructions
+                    .iter()
+                    .any(|previous| previous.opcode == BEM))
+        {
+            return Err(invalid("bem requires one phase-one two-component write"));
+        }
         let matrix = matches!(
             opcode,
             TEXM3X2PAD
@@ -1407,7 +1445,8 @@ fn operand_shape(
         TEXCOORD | TEX if pixel && major == 1 => (true, usize::from(minor == 4)),
         TEXKILL if pixel => (true, 0),
         TEX if pixel && major >= 2 => (true, 2),
-        TEXREG2AR | TEXREG2GB if pixel && major == 1 && minor < 4 => (true, 1),
+        BEM if pixel && major == 1 && minor == 4 => (true, 2),
+        TEXBEM | TEXBEML | TEXREG2AR | TEXREG2GB if pixel && major == 1 && minor < 4 => (true, 1),
         TEXM3X2PAD | TEXM3X2TEX | TEXM3X3PAD | TEXM3X3TEX | TEXM3X3VSPEC
             if pixel && major == 1 && minor < 4 =>
         {

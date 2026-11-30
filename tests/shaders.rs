@@ -462,3 +462,34 @@ fn shader_model_three_calls_expand_forward_with_a_bounded_call_stack() {
         );
     }
 }
+
+#[test]
+fn bump_texture_reads_use_the_destination_stage_matrix_and_luminance() {
+    let decl = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    for op in [67, 68] {
+        let code = [
+            0xffff0101, 66, 0xb00f0000, op, 0xb00f0001, 0xb0e40000, 1, 0x800f0000, 0xb0e40001,
+            0xffff,
+        ];
+        let shader = Shader::decode(Api::D3d8, &bytes(&code)).unwrap();
+        let program = LinkedProgram::link_optional(None, Some(&shader), &decl).unwrap();
+        assert!(program.wgsl().contains("pixel_constants.bump[1][0]"));
+        assert_eq!(
+            program.wgsl().contains("pixel_constants.bump[1][1]"),
+            op == 68
+        );
+        let mut invalid = code;
+        invalid[8] = 0xb0e40000;
+        assert!(Shader::decode(Api::D3d8, &bytes(&invalid)).is_err());
+    }
+    let code = [
+        0xffff0104, 66, 0x800f0000, 0xb0e40000, 89, 0x80030001, 0x80e40000, 0x80e40000, 0xfffd, 1,
+        0x800f0000, 0x80e40001, 0xffff,
+    ];
+    let shader = Shader::decode(Api::D3d8, &bytes(&code)).unwrap();
+    let program = LinkedProgram::link_optional(None, Some(&shader), &decl).unwrap();
+    assert!(program.wgsl().contains("pixel_constants.bump[1][0]"));
+    let mut invalid = code;
+    invalid[5] = 0x800f0001;
+    assert!(Shader::decode(Api::D3d8, &bytes(&invalid)).is_err());
+}

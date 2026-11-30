@@ -16,7 +16,7 @@ pub const FLOAT_CONSTANTS: usize = 256;
 pub const INTEGER_CONSTANTS: usize = 16;
 pub const BOOLEAN_CONSTANTS: usize = 16;
 pub const CONSTANT_BLOCK_BYTES: usize =
-    16 * (FLOAT_CONSTANTS + INTEGER_CONSTANTS + BOOLEAN_CONSTANTS);
+    16 * (FLOAT_CONSTANTS + INTEGER_CONSTANTS + BOOLEAN_CONSTANTS + 2 * 8);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Api {

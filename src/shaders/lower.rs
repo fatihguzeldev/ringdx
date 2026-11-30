@@ -121,7 +121,7 @@ impl LinkedProgram {
         let fixed_transform = vertex.is_none() && !interface.position_transformed;
         let mut wgsl = String::with_capacity(4096);
         wgsl.push_str(
-            "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, }\n\
+            "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, bump: array<array<vec4f, 2>, 8>, }\n\
              @group(0) @binding(0) var<uniform> vertex_constants: D3dConstants;\n\
              @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
              struct DrawParameters { viewport: vec4f, alpha: vec4u, }\n\
@@ -1341,16 +1341,32 @@ fn calculate(shader: &Shader, instruction: &Instruction) -> String {
             let target = destination_texture(instruction.destination.unwrap());
             format!("vec4f(clamp(original_{target}.xyz, vec3f(0.0), vec3f(1.0)), 1.0)")
         }
+        BEM => bump_coordinates(instruction.destination.unwrap().register.index, &a(), &b()),
+        TEXBEML => {
+            let slot = instruction.destination.unwrap().register.index;
+            let source = a();
+            let sample = sample(shader, instruction);
+            format!(
+                "({sample} * (({source}).z * pixel_constants.bump[{slot}][1].x + pixel_constants.bump[{slot}][1].y))"
+            )
+        }
         TEXDP3 | TEXM3X2PAD | TEXM3X3PAD => format!("vec4f({})", texture_dot(shader, instruction)),
         TEXM3X3 => format!("vec4f({}, 1.0)", texture_matrix3(shader, instruction)),
-        TEX | TEXLDL | TEXLDD | TEXREG2AR | TEXREG2GB | TEXREG2RGB | TEXDP3TEX | TEXM3X2TEX
-        | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => sample(shader, instruction),
+        TEX | TEXLDL | TEXLDD | TEXBEM | TEXREG2AR | TEXREG2GB | TEXREG2RGB | TEXDP3TEX
+        | TEXM3X2TEX | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => sample(shader, instruction),
         _ => unreachable!(),
     }
 }
 
 fn destination_texture(destination: Destination) -> String {
     name(destination.register)
+}
+
+fn bump_coordinates(stage: u32, base: &str, displacement: &str) -> String {
+    let matrix = format!("pixel_constants.bump[{stage}][0]");
+    format!(
+        "vec4f(({base}).xy + {matrix}.xy * ({displacement}).x + {matrix}.zw * ({displacement}).y, 0.0, 1.0)"
+    )
 }
 
 fn texture_dot(shader: &Shader, ins: &Instruction) -> String {
@@ -1377,6 +1393,11 @@ fn sample(shader: &Shader, instruction: &Instruction) -> String {
         let target = instruction.destination.unwrap().register;
         let coord = match instruction.opcode {
             TEX if shader.minor() < 4 => format!("original_{}", name(target)),
+            TEXBEM | TEXBEML => bump_coordinates(
+                target.index,
+                &format!("original_{}", name(target)),
+                &source_expr(stage, &instruction.sources[0]),
+            ),
             TEXDP3TEX => format!("vec4f({}, 0.0, 0.0, 1.0)", texture_dot(shader, instruction)),
             TEXM3X2TEX => format!(
                 "vec4f(t{}.x, {}, 0.0, 1.0)",

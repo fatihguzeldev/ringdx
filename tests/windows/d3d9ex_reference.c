@@ -21,7 +21,16 @@ static int shared_surface(IDirect3DDevice9Ex *writer, IDirect3DDevice9Ex *reader
     REQUIRE(token != NULL);
     HRESULT mismatch = IDirect3DDevice9Ex_CreateRenderTarget(reader, 17, 16, D3DFMT_A8R8G8B8,
         D3DMULTISAMPLE_NONE, 0, FALSE, &opened, &token);
-    REQUIRE(FAILED(mismatch));
+    REQUIRE(mismatch == D3DERR_INVALIDCALL);
+    HANDLE foreign = CreateEventW(NULL, FALSE, FALSE, NULL);
+    REQUIRE(foreign != NULL);
+    HRESULT wrong = IDirect3DDevice9Ex_CreateRenderTarget(reader, 16, 16, D3DFMT_A8R8G8B8,
+        D3DMULTISAMPLE_NONE, 0, FALSE, &opened, &foreign);
+    CloseHandle(foreign);
+    REQUIRE(wrong == D3DERR_INVALIDCALL);
+    HRESULT format_mismatch = IDirect3DDevice9Ex_CreateRenderTarget(reader, 16, 16, D3DFMT_R5G6B5,
+        D3DMULTISAMPLE_NONE, 0, FALSE, &opened, &token);
+    REQUIRE(FAILED(format_mismatch));
     OK(IDirect3DDevice9Ex_CreateRenderTarget(reader, 16, 16, D3DFMT_A8R8G8B8,
         D3DMULTISAMPLE_NONE, 0, FALSE, &opened, &token));
     OK(IDirect3DDevice9Ex_ColorFill(writer, original, NULL, 0xff112233));
@@ -97,7 +106,86 @@ static int monochrome(IDirect3D9Ex *factory, IDirect3DDevice9Ex *device, D3DFORM
     return 0;
 }
 
-int main(void) {
+static void pump_messages(void) {
+    MSG message;
+    while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+}
+
+static int window_transitions(IDirect3DDevice9Ex *device, HWND hwnd, D3DPRESENT_PARAMETERS pp, D3DDISPLAYMODEEX desktop) {
+    D3DDISPLAYMODEEX active = {0}; active.Size = sizeof(active);
+    OK(IDirect3DDevice9Ex_GetDisplayModeEx(device, 0, &active, NULL));
+    REQUIRE(active.Width == desktop.Width && active.Height == desktop.Height);
+    unsigned busy = 0, accepted = 0;
+    for (unsigned i = 0; i < 256; ++i) {
+        HRESULT hr = IDirect3DDevice9Ex_PresentEx(device, NULL, NULL, NULL, NULL, D3DPRESENT_DONOTWAIT);
+        if (hr == D3DERR_WASSTILLDRAWING) ++busy;
+        else if (hr == D3D_OK) ++accepted;
+        else REQUIRE(hr == S_PRESENT_OCCLUDED || hr == S_PRESENT_MODE_CHANGED);
+    }
+    printf("nonblocking-accepted=%u nonblocking-busy=%u\n", accepted, busy);
+    ShowWindow(hwnd, SW_MINIMIZE);
+    pump_messages();
+    HRESULT minimized = IDirect3DDevice9Ex_CheckDeviceState(device, hwnd);
+    REQUIRE(minimized == D3D_OK || minimized == S_PRESENT_OCCLUDED || minimized == S_PRESENT_MODE_CHANGED);
+    OK(IDirect3DDevice9Ex_TestCooperativeLevel(device));
+    ShowWindow(hwnd, SW_RESTORE);
+    pump_messages();
+    IDirect3DSurface9 *keep = NULL;
+    OK(IDirect3DDevice9Ex_CreateRenderTarget(device, 8, 8, D3DFMT_A8R8G8B8,
+        D3DMULTISAMPLE_NONE, 0, FALSE, &keep, NULL));
+    OK(IDirect3DDevice9Ex_ColorFill(device, keep, NULL, 0xff10cc20));
+    pp.BackBufferWidth += 32;
+    pp.BackBufferHeight += 32;
+    OK(IDirect3DDevice9Ex_ResetEx(device, &pp, NULL));
+    IDirect3DSurface9 *back = NULL, *staging = NULL;
+    D3DSURFACE_DESC desc;
+    OK(IDirect3DDevice9Ex_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back));
+    OK(IDirect3DSurface9_GetDesc(back, &desc));
+    REQUIRE(desc.Width == pp.BackBufferWidth && desc.Height == pp.BackBufferHeight);
+    OK(IDirect3DDevice9Ex_CreateOffscreenPlainSurface(device, 8, 8, D3DFMT_A8R8G8B8,
+        D3DPOOL_SYSTEMMEM, &staging, NULL));
+    OK(IDirect3DDevice9Ex_GetRenderTargetData(device, keep, staging));
+    D3DLOCKED_RECT lock;
+    OK(IDirect3DSurface9_LockRect(staging, &lock, NULL, D3DLOCK_READONLY));
+    DWORD pixel;
+    memcpy(&pixel, lock.pBits, sizeof pixel);
+    REQUIRE(pixel == 0xff10cc20);
+    OK(IDirect3DSurface9_UnlockRect(staging));
+    IDirect3DSurface9_Release(keep); IDirect3DSurface9_Release(back); IDirect3DSurface9_Release(staging);
+    printf("minimized-state=%08lx reset-backbuffer=%ux%u retained-pixel=%08lx\n",
+        (unsigned long)minimized, desc.Width, desc.Height, (unsigned long)pixel);
+    return 0;
+}
+
+// Observe externally occurring mode changes and device interruptions on an interactive reference run.
+static int observe_states(IDirect3DDevice9Ex *device, HWND hwnd, D3DPRESENT_PARAMETERS pp) {
+    const DWORD start = GetTickCount();
+    HRESULT previous = E_PENDING;
+    while (GetTickCount() - start < 30000) {
+        pump_messages();
+        HRESULT state = IDirect3DDevice9Ex_CheckDeviceState(device, hwnd);
+        if (state != previous) {
+            HRESULT cooperative = IDirect3DDevice9Ex_TestCooperativeLevel(device);
+            printf("observed-state=%08lx cooperative=%08lx\n", (unsigned long)state, (unsigned long)cooperative);
+            REQUIRE(cooperative == D3D_OK);
+            if (state == D3DERR_DEVICEHUNG) {
+                HRESULT reset = IDirect3DDevice9Ex_ResetEx(device, &pp, NULL);
+                printf("hung-reset=%08lx\n", (unsigned long)reset);
+            } else if (state == D3DERR_DEVICEREMOVED) {
+                REQUIRE(FAILED(IDirect3DDevice9Ex_ResetEx(device, &pp, NULL)));
+                return 0;
+            } else REQUIRE(SUCCEEDED(state) || state == D3DERR_DEVICELOST);
+            previous = state;
+        }
+        Sleep(25);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
     HWND hwnd = CreateWindowA("STATIC", "RingDX native Direct3D 9Ex reference", WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 320, 240, NULL, NULL, GetModuleHandle(NULL), NULL);
     REQUIRE(hwnd != NULL);
@@ -144,6 +232,9 @@ int main(void) {
     REQUIRE(shared_surface(device, reader) == 0);
     REQUIRE(monochrome(factory, device, mode.Format) == 0);
     IDirect3DSwapChain9Ex_Release(chainEx); IDirect3DSwapChain9_Release(chain);
+    REQUIRE(window_transitions(device, hwnd, pp, mode) == 0);
+    if (argc > 1 && strcmp(argv[1], "--observe") == 0)
+        REQUIRE(observe_states(device, hwnd, pp) == 0);
     IDirect3DDevice9Ex_Release(reader); IDirect3DDevice9Ex_Release(device); IDirect3D9Ex_Release(factory);
     DestroyWindow(hwnd);
     return 0;

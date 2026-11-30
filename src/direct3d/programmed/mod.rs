@@ -517,7 +517,9 @@ impl Request {
             | Self::Present { .. } => true,
             Self::D3d8 { request } => request.can_suspend(),
             Self::D3d9 { request } => request.can_suspend(),
-            Self::D3d9Ex { request } => request.is_present(),
+            Self::D3d9Ex { request } => {
+                request.is_present() || matches!(request, D3d9ExRequest::ComposeRects { .. })
+            }
             _ => false,
         }
     }

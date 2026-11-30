@@ -1,6 +1,6 @@
 const TEXT_API = 0x10000000;
 
-export async function verifyMonochrome(session, { dev, call, device, factory }) {
+export async function verifyMonochrome(session, { dev, call, d3d9, device, factory }) {
   const check = (condition, message) => { if (!condition) throw new Error(message); };
   const desc = { width: 12, height: 2, format: "a1" };
   const caps = call("check_format", { factory, adapter: 0, format: "a1", usage: TEXT_API, pool: "default" });
@@ -53,4 +53,11 @@ export async function verifyMonochrome(session, { dev, call, device, factory }) 
     await compose(target, 4, single, 1);
     check((await read()).every(x => x === 0), "A1 bitwise NEG");
   }
+  d3d9("color_fill", { target: src, color: 0xffffffff });
+  const suspended = compose(system, 1, single, 1);
+  check(suspended instanceof Promise, "a GPU-written A1 source must suspend a system-memory copy");
+  await suspended;
+  const updated = (await dev("lock_image", { image: system, flags: 0x10 })).value;
+  check(updated.pixels.bytes[0] === 0x3f && updated.pixels.bytes[1] === 0xc0, "GPU glyph readback to system memory");
+  dev("unlock_image", { image: system, token: updated.token });
 }

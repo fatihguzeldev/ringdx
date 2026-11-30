@@ -109,8 +109,8 @@ impl Session {
             let input = graphics.pixels(texture).ok_or_else(|| Error::Readback {
                 texture: texture.clone(),
             })?;
-            let output = dst.cpu_storage()?;
             for (source_rect, target_rect) in copies {
+                let output = dst.cpu_storage()?;
                 for y in 0..target_rect.height() {
                     for x in 0..target_rect.width() {
                         let tx = target_rect.left as u32 + x;
@@ -130,6 +130,7 @@ impl Session {
                         );
                     }
                 }
+                dst.mark_dirty(target_rect);
             }
         }
         Ok(())

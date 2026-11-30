@@ -194,7 +194,7 @@ impl ImageLevel {
         Ok(texture)
     }
 
-    fn mark_dirty(&mut self, rect: Rect) {
+    pub(super) fn mark_dirty(&mut self, rect: Rect) {
         if let Some(regions) = &mut self.dirty {
             if regions.iter().any(|region| region.contains(rect)) {
                 return;

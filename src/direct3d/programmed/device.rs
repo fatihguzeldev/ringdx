@@ -279,6 +279,7 @@ pub(super) struct PresentOptions {
     pub(super) destination: Option<Rect>,
     pub(super) nonblocking: bool,
     pub(super) rotate: bool,
+    pub(super) immediate: bool,
     pub(super) gamma: Option<GammaRamp>,
 }
 
@@ -299,6 +300,7 @@ pub(super) struct Device {
     pub(super) implicit_target: Handle,
     pub(super) implicit_depth: Option<Handle>,
     pub(super) chain: SwapChain,
+    last_immediate: Option<u64>,
     pub(super) present_serials: VecDeque<u64>,
     pub(super) maximum_frame_latency: usize,
     pub(super) bindings: Bindings,
@@ -374,6 +376,7 @@ impl Session {
                 front: placeholder,
                 present_count: 0,
             },
+            last_immediate: None,
             present_serials: VecDeque::new(),
             maximum_frame_latency: DEFAULT_FRAME_LATENCY,
             bindings: Bindings::new(placeholder, None, presentation.width, presentation.height),
@@ -768,6 +771,7 @@ impl Session {
             source,
             destination,
             nonblocking,
+            immediate,
             rotate,
             gamma,
         } = options;
@@ -805,11 +809,22 @@ impl Session {
         } else {
             None
         };
+        let superseded = device
+            .last_immediate
+            .filter(|_| immediate && rotate && extra.is_none())
+            .and_then(|serial| {
+                graphics
+                    .queued_present_index(serial)
+                    .map(|index| (serial, index))
+            });
         if let Some(through) = device
             .present_serials
             .iter()
             .copied()
-            .filter(|sequence| *sequence > graphics.completed_sequence())
+            .filter(|sequence| {
+                *sequence > graphics.completed_sequence()
+                    && !superseded.is_some_and(|(serial, _)| serial == *sequence)
+            })
             .rev()
             .nth(device.maximum_frame_latency - 1)
         {
@@ -841,6 +856,9 @@ impl Session {
             front
         };
 
+        if let Some((_, index)) = superseded {
+            graphics.supersede_present(index);
+        }
         if rotate {
             graphics.record(Command::Present(Present {
                 texture: output,
@@ -855,9 +873,10 @@ impl Session {
         }
         let serial = graphics.sequence();
         let device = self.device_mut(owner)?;
-        device
-            .present_serials
-            .retain(|sequence| *sequence > graphics.completed_sequence());
+        device.present_serials.retain(|sequence| {
+            *sequence > graphics.completed_sequence()
+                && !superseded.is_some_and(|(serial, _)| serial == *sequence)
+        });
         device.present_serials.push_back(serial);
         device.last_submission = serial;
         device.present_count = device.present_count.saturating_add(1);
@@ -869,6 +888,7 @@ impl Session {
             chain.present_count = chain.present_count.saturating_add(1);
             Ok(chain.present_count)
         } else {
+            device.last_immediate = (immediate && rotate).then_some(serial);
             device.chain.present_count = device.chain.present_count.saturating_add(1);
             Ok(device.chain.present_count)
         }
@@ -974,6 +994,7 @@ impl Session {
         device.bindings = bindings;
         device.state = DeviceStatus::Operational;
         device.present_serials.clear();
+        device.last_immediate = None;
         device.linked.clear();
         if !preserve_state {
             if device.version == Version::D3d8 {

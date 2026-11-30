@@ -547,6 +547,19 @@ async function verifyEx() {
     check(vblank instanceof Promise, "9Ex vblank must yield the browser thread");
     check((await vblank).value.value > 0n && performance.now() - time >= 10,
       "9Ex vblank did not wait for the virtual timeline");
+    dev("clear", { color: 0xffff0000 });
+    ex("present_ex", { flags: 0x100 });
+    dev("clear", { color: 0xff0000ff });
+    ex("present_ex", { flags: 0x101 });
+    check(ex("get_last_present_count").value === 4n, "both immediate flips must be accepted");
+    session.flush();
+    check(session.stats().presents === 3n, "queued consecutive immediate flips should display only the last frame");
+    const latest = await createImageBitmap(canvas);
+    try {
+      const context = new OffscreenCanvas(32, 32).getContext("2d");
+      context.drawImage(latest, 0, 0);
+      check(context.getImageData(8, 8, 1, 1).data.join() === "0,0,255,255", "the most recent immediate frame must reach the canvas");
+    } finally { latest.close(); }
   } finally {
     session.free();
   }

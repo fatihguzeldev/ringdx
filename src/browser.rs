@@ -61,6 +61,7 @@ struct BrowserState {
     statistics: Statistics,
     faulted: bool,
     frame_scheduled: bool,
+    defer_present: bool,
 }
 
 enum DevicePause {
@@ -95,6 +96,7 @@ impl BrowserSession {
                 statistics: Statistics::default(),
                 faulted: false,
                 frame_scheduled: false,
+                defer_present: false,
             })),
         })
     }
@@ -178,8 +180,12 @@ impl BrowserSession {
     #[wasm_bindgen(js_name = dispatchDirect3dDevice)]
     pub fn dispatch_direct3d_device(&self, input: JsValue) -> Result<JsValue, JsValue> {
         let request = parse::<DeviceRequest>(input)?;
+        let immediate = request.forces_immediate_present();
         let retry = request.can_suspend().then(|| request.clone());
         let result = self.inner.borrow_mut().dispatch_device(request)?;
+        if immediate {
+            schedule_presentation(&self.inner);
+        }
         match result {
             Ok(value) => Ok(value),
             Err(DevicePause::VBlank {
@@ -214,8 +220,14 @@ impl BrowserSession {
                                 unreachable!("vblank completes without re-dispatch")
                             }
                         }
-                        match inner.borrow_mut().dispatch_device(request.clone())? {
-                            Ok(value) => return Ok(value),
+                        let result = inner.borrow_mut().dispatch_device(request.clone())?;
+                        match result {
+                            Ok(value) => {
+                                if immediate {
+                                    schedule_presentation(&inner);
+                                }
+                                return Ok(value);
+                            }
                             Err(next_pause) => pause = next_pause,
                         }
                     }
@@ -306,9 +318,14 @@ impl BrowserState {
             } => Some(*now_ns),
             _ => None,
         };
+        let is_present = request.is_present();
+        let immediate = request.forces_immediate_present();
         let response = self.programmed.call(&mut self.graphics, request);
+        if is_present && response.is_ok() {
+            self.defer_present = immediate && self.graphics.pending_present();
+        }
         let flush_requested = self.graphics.take_flush_requested();
-        if self.graphics.pending_present()
+        if self.graphics.pending_present() && !self.defer_present
             || flush_requested
             || matches!(&response, Err(error) if *error == DeviceError::WAS_STILL_DRAWING)
         {
@@ -385,6 +402,7 @@ impl BrowserState {
             return Ok(());
         }
         let sequence = self.graphics.sequence();
+        self.defer_present = false;
         let commands = self.graphics.take_commands();
         for command in &commands {
             match command {
@@ -472,7 +490,9 @@ async fn wait_through(inner: &Rc<RefCell<BrowserState>>, sequence: u64) -> Resul
 fn schedule_presentation(inner: &Rc<RefCell<BrowserState>>) {
     {
         let mut state = inner.borrow_mut();
-        if state.frame_scheduled || !state.direct_draw.has_pending_presentation() {
+        if state.frame_scheduled
+            || (!state.defer_present && !state.direct_draw.has_pending_presentation())
+        {
             return;
         }
         state.frame_scheduled = true;
@@ -492,7 +512,7 @@ fn schedule_presentation(inner: &Rc<RefCell<BrowserState>>) {
                 ..
             } = &mut *state;
             let ready = direct_draw.present_pending(graphics).unwrap_or(false);
-            ready && state.flush().is_ok()
+            (ready || state.defer_present) && state.flush().is_ok()
         };
         if did_present {
             schedule_presentation(&inner);

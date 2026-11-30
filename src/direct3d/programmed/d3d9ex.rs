@@ -18,7 +18,7 @@ pub const PRESENT_DO_NOT_WAIT: u32 = 0x01;
 const PRESENT_LINEAR_CONTENT: u32 = 0x02;
 const PRESENT_DO_NOT_FLIP: u32 = 0x04;
 const PRESENT_FLIP_RESTART: u32 = 0x08;
-const PRESENT_FORCE_IMMEDIATE: u32 = 0x100;
+pub(super) const PRESENT_FORCE_IMMEDIATE: u32 = 0x100;
 const PRESENT_FLAGS: u32 = 0x1ff;
 
 pub const S_RESIDENT_IN_SHARED_MEMORY: u32 = 0x0876_0876;
@@ -516,6 +516,7 @@ impl Session {
                             destination,
                             nonblocking: flags & PRESENT_DO_NOT_WAIT != 0,
                             rotate,
+                            immediate: flags & PRESENT_FORCE_IMMEDIATE != 0,
                             gamma,
                         },
                     )?
@@ -865,7 +866,12 @@ fn validate_present(
         return Err(Error::INVALID_CALL);
     }
     if window_override.is_some()
-        || flags & !(PRESENT_DO_NOT_FLIP | PRESENT_DO_NOT_WAIT | PRESENT_LINEAR_CONTENT) != 0
+        || flags
+            & !(PRESENT_DO_NOT_FLIP
+                | PRESENT_DO_NOT_WAIT
+                | PRESENT_LINEAR_CONTENT
+                | PRESENT_FORCE_IMMEDIATE)
+            != 0
     {
         return Err(Error::NOT_AVAILABLE);
     }

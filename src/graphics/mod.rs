@@ -466,6 +466,17 @@ impl Graphics {
             .is_some_and(|image| image.last_use > self.completed)
     }
 
+    pub(crate) fn queued_present_index(&self, serial: u64) -> Option<usize> {
+        let start = self.sequence - self.commands.len() as u64;
+        let index = usize::try_from(serial.checked_sub(start + 1)?).ok()?;
+        matches!(self.commands.get(index), Some(Command::Present(_))).then_some(index)
+    }
+
+    pub(crate) fn supersede_present(&mut self, index: usize) {
+        // Keep command serials and all preceding renders alive through submission.
+        self.commands[index] = Command::Fence;
+    }
+
     pub fn pending_present(&self) -> bool {
         self.pending_present
     }

@@ -544,6 +544,10 @@ impl Request {
         }
     }
 
+    pub fn forces_immediate_present(&self) -> bool {
+        matches!(self, Self::D3d9Ex { request: D3d9ExRequest::PresentEx { flags, .. } } if flags & d3d9ex::PRESENT_FORCE_IMMEDIATE != 0)
+    }
+
     pub fn is_present(&self) -> bool {
         match self {
             Self::Present { .. } => true,
@@ -1121,6 +1125,7 @@ impl Session {
                     destination,
                     nonblocking,
                     rotate: true,
+                    immediate: false,
                     gamma: None,
                 },
             )?),

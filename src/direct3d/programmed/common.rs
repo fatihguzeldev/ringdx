@@ -110,6 +110,7 @@ impl Usage {
     pub const DEPTH_STENCIL: u32 = 2;
     pub const WRITE_ONLY: u32 = 8;
     pub const SOFTWARE_PROCESSING: u32 = 16;
+    pub const RT_PATCHES: u32 = 128;
     pub const DYNAMIC: u32 = 512;
     pub const TEXT_API: u32 = 0x1000_0000;
     pub const AUTO_GEN_MIP_MAP: u32 = 1024;
@@ -136,8 +137,11 @@ impl Usage {
     }
 
     pub(crate) fn validate_buffer(self, pool: Pool) -> Result<()> {
-        let implemented =
-            Self::WRITE_ONLY | Self::SOFTWARE_PROCESSING | Self::DYNAMIC | Self::TEXT_API;
+        let implemented = Self::WRITE_ONLY
+            | Self::SOFTWARE_PROCESSING
+            | Self::DYNAMIC
+            | Self::TEXT_API
+            | Self::RT_PATCHES;
         if self.0 & !implemented != 0 {
             return Err(Error::NOT_AVAILABLE);
         }

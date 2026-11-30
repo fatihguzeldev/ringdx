@@ -7,6 +7,7 @@ mod d3d9ex;
 mod device;
 mod draw;
 mod lighting;
+mod patch;
 mod query;
 mod render_state;
 mod resources;
@@ -31,6 +32,7 @@ pub use d3d9ex::{
 };
 pub use device::{SamplerState, StreamSource};
 pub use draw::{ConstantValues, IndexedDraw};
+pub use patch::{RectPatchInfo, TriPatchInfo};
 pub use query::{QueryData, QueryKind};
 pub use resources::{
     Box3d, BoxLease, BufferLease, BufferType, CopyImage, ImageLease, ImageSpec, TextureRequest,
@@ -223,6 +225,22 @@ pub enum Request {
         device: Handle,
         #[serde(flatten)]
         draw: IndexedDraw,
+    },
+    DrawRectPatch {
+        device: Handle,
+        handle: u32,
+        segments: Option<[f32; 4]>,
+        info: Option<RectPatchInfo>,
+    },
+    DrawTriPatch {
+        device: Handle,
+        handle: u32,
+        segments: Option<[f32; 3]>,
+        info: Option<TriPatchInfo>,
+    },
+    DeletePatch {
+        device: Handle,
+        handle: u32,
     },
     DrawUp {
         device: Handle,
@@ -894,6 +912,39 @@ impl Session {
                 draw.primitive_count,
                 Some(draw)
             )),
+            Q::DrawRectPatch {
+                device,
+                handle,
+                segments,
+                info,
+            } => done!(self.draw_patch(
+                graphics,
+                device,
+                handle,
+                false,
+                segments,
+                info.map(patch::PatchInfo::Rect)
+            )),
+            Q::DrawTriPatch {
+                device,
+                handle,
+                segments,
+                info,
+            } => done!(self.draw_patch(
+                graphics,
+                device,
+                handle,
+                true,
+                segments.map(|[a, b, c]| [a, b, c, 1.]),
+                info.map(patch::PatchInfo::Tri)
+            )),
+            Q::DeletePatch { device, handle } => {
+                self.device_mut(device)?
+                    .patches
+                    .remove(&handle)
+                    .ok_or(Error::INVALID_CALL)?;
+                A::Unit
+            }
             Q::DrawUp {
                 device,
                 primitive,

@@ -49,7 +49,12 @@ impl Session {
         // Validate every stream span before publishing output, including aliases of the destination.
         let mut streams = Vec::with_capacity(layout.elements().len());
         for elem in layout.elements() {
-            let stream = bindings.streams[elem.stream as usize].ok_or(Error::INVALID_CALL)?;
+            let stream = bindings
+                .streams
+                .get(elem.stream as usize)
+                .copied()
+                .flatten()
+                .ok_or(Error::INVALID_CALL)?;
             let size = elem.format.size();
             if elem.offset + size > stream.stride {
                 return Err(Error::INVALID_CALL);

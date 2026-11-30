@@ -144,6 +144,9 @@ impl Session {
             | Q::Clear { device, .. }
             | Q::Draw { device, .. }
             | Q::DrawIndexed { device, .. }
+            | Q::DrawRectPatch { device, .. }
+            | Q::DrawTriPatch { device, .. }
+            | Q::DeletePatch { device, .. }
             | Q::DrawUp { device, .. }
             | Q::DrawIndexedUp { device, .. }
             | Q::SetStreamSource { device, .. }

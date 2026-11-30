@@ -497,7 +497,7 @@ impl Session {
         Ok(linked)
     }
 
-    fn draw_context(
+    pub(super) fn draw_context(
         &mut self,
         graphics: &mut Graphics,
         owner: Handle,
@@ -1005,7 +1005,7 @@ impl Session {
         Ok(())
     }
 
-    fn publish_draw(
+    pub(super) fn publish_draw(
         &mut self,
         graphics: &mut Graphics,
         owner: Handle,

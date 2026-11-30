@@ -310,6 +310,7 @@ pub(super) struct Device {
     pub(super) maximum_frame_latency: usize,
     pub(super) bindings: Bindings,
     pub(super) references: u32,
+    pub(super) patches: HashMap<u32, super::patch::Patch>,
     pub(super) linked: HashMap<ProgramKey, Arc<LinkedProgram>>,
     pub(super) fvf_declarations: HashMap<u32, Arc<VertexDeclaration>>,
     pub(super) shader_tokens: HashMap<u32, ShaderToken>,
@@ -393,6 +394,7 @@ impl Session {
             maximum_frame_latency: DEFAULT_FRAME_LATENCY,
             bindings: Bindings::new(placeholder, None, presentation.width, presentation.height),
             references: 1,
+            patches: HashMap::new(),
             linked: HashMap::new(),
             fvf_declarations: HashMap::new(),
             shader_tokens: HashMap::new(),
@@ -1027,6 +1029,7 @@ impl Session {
         device.present_serials.clear();
         device.last_immediate = None;
         device.linked.clear();
+        device.patches.clear();
         if !preserve_state {
             if device.version == Version::D3d8 {
                 device.shader_tokens.clear();

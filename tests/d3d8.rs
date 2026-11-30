@@ -1504,3 +1504,82 @@ fn point_vertices_reuse_streams_to_draw_sized_quads() {
             .contains("@builtin(vertex_index) point_vertex")
     );
 }
+
+#[test]
+fn patch_replay_uses_captured_streams_and_reuses_the_uploaded_mesh() {
+    use ringdx::direct3d::programmed::TriPatchInfo;
+    for version in [Version::D3d8, Version::D3d9] {
+        let mut s = Session::new();
+        let mut g = Graphics::new();
+        let device = new_device(&mut s, &mut g, version);
+        stage_triangle(&mut s, &mut g, device, Usage(Usage::RT_PATCHES));
+        s.call(&mut g, R::BeginScene { device }).unwrap();
+        let draw = |segments, info| R::DrawTriPatch {
+            device,
+            handle: 7,
+            segments,
+            info,
+        };
+        let info = TriPatchInfo {
+            start_vertex_offset: 0,
+            num_vertices: 3,
+            basis: 0,
+            degree: 1,
+        };
+        s.call(&mut g, draw(Some([2.; 3]), Some(info))).unwrap();
+        let cmds = g.take_commands();
+        let first = cmds
+            .iter()
+            .find_map(|c| match c {
+                Command::ProgramDraw(d) => Some(d),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(first.range, 0..12);
+        let uploaded = cmds
+            .iter()
+            .find_map(|c| match c {
+                Command::UploadBuffer { buffer, bytes, .. }
+                    if *buffer == first.streams[0].buffer =>
+                {
+                    Some(bytes)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(&uploaded[16..20], &0f32.to_le_bytes());
+        assert_eq!(&uploaded[28..32], &[0, 128, 128, 255]);
+        s.call(
+            &mut g,
+            R::SetStreamSource {
+                device,
+                slot: 0,
+                source: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            s.call(&mut g, draw(Some([f32::NAN; 3]), None)).unwrap_err(),
+            Error::INVALID_CALL
+        );
+        s.call(&mut g, draw(None, None)).unwrap();
+        let replay = g.take_commands();
+        assert_eq!(replay.len(), 1);
+        let Command::ProgramDraw(second) = &replay[0] else {
+            panic!("missing cached draw")
+        };
+        assert_eq!(second.streams[0].buffer, first.streams[0].buffer);
+        s.call(&mut g, draw(Some([3.; 3]), None)).unwrap();
+        assert!(
+            g.take_commands()
+                .iter()
+                .any(|c| matches!(c,Command::ProgramDraw(d) if d.range==(0..27)))
+        );
+        s.call(&mut g, R::DeletePatch { device, handle: 7 })
+            .unwrap();
+        assert_eq!(
+            s.call(&mut g, draw(None, None)).unwrap_err(),
+            Error::INVALID_CALL
+        );
+    }
+}

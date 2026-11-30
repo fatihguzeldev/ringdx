@@ -83,6 +83,48 @@ static int check_processed_vertex(IDirect3DDevice8 *device) {
     return 0;
 }
 
+static int check_patch(IDirect3DDevice8 *device) {
+    D3DCAPS8 caps;
+    OK(IDirect3DDevice8_GetDeviceCaps(device, &caps));
+    if (!(caps.DevCaps & D3DDEVCAPS_RTPATCHES)) {
+        printf("D3D8 RT patches unavailable on this adapter\n");
+        return 0;
+    }
+    const struct { float x,y,z; DWORD color; } vertices[] = {
+        {-1,-1,.25f,0xff00ff00},{0,1,.25f,0xff00ff00},{1,-1,.25f,0xff00ff00}
+    };
+    IDirect3DVertexBuffer8 *source;
+    const DWORD fvf = D3DFVF_XYZ | D3DFVF_DIFFUSE;
+    OK(IDirect3DDevice8_CreateVertexBuffer(device, sizeof(vertices), D3DUSAGE_RTPATCHES, fvf, D3DPOOL_DEFAULT, &source));
+    BYTE *mapped;
+    OK(IDirect3DVertexBuffer8_Lock(source,0,0,&mapped,0));
+    memcpy(mapped, vertices,sizeof(vertices));
+    OK(IDirect3DVertexBuffer8_Unlock(source));
+    OK(IDirect3DDevice8_SetVertexShader(device,fvf));
+    OK(IDirect3DDevice8_SetStreamSource(device,0,source,sizeof(vertices[0])));
+    const D3DTRIPATCH_INFO info = {0,3,D3DBASIS_BEZIER,D3DORDER_LINEAR};
+    const float segments[] = {2,2,2};
+    OK(IDirect3DDevice8_BeginScene(device));
+    OK(IDirect3DDevice8_DrawTriPatch(device,7,segments,&info));
+    OK(IDirect3DDevice8_SetStreamSource(device,0,NULL,0));
+    OK(IDirect3DDevice8_Clear(device,0,NULL,D3DCLEAR_TARGET,0,1,0));
+    OK(IDirect3DDevice8_DrawTriPatch(device,7,NULL,NULL));
+    OK(IDirect3DDevice8_EndScene(device));
+    OK(IDirect3DDevice8_DeletePatch(device,7));
+    IDirect3DSurface8 *target;
+    OK(IDirect3DDevice8_GetRenderTarget(device,&target));
+    D3DLOCKED_RECT lock;
+    OK(IDirect3DSurface8_LockRect(target,&lock,NULL,D3DLOCK_READONLY));
+    DWORD pixel;
+    memcpy(&pixel,(const BYTE *)lock.pBits + 16*lock.Pitch + 16*4,sizeof(pixel));
+    OK(IDirect3DSurface8_UnlockRect(target));
+    CHECK(pixel == 0xff00ff00);
+    printf("D3D8 captured triangular patch pixel %08lx\n",(unsigned long)pixel);
+    IDirect3DSurface8_Release(target);
+    IDirect3DVertexBuffer8_Release(source);
+    return 0;
+}
+
 int main(void) {
     HMODULE dll = LoadLibraryW(L"d3d8.dll");
     CHECK(dll);
@@ -105,7 +147,7 @@ int main(void) {
     IDirect3DDevice8 *device;
     OK(IDirect3D8_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
                               D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &device));
-    int failed = check_shaders(device) || check_processed_vertex(device);
+    int failed = check_shaders(device) || check_processed_vertex(device) || check_patch(device);
     IDirect3DDevice8_Release(device);
     IDirect3D8_Release(d3d);
     DestroyWindow(window);

@@ -7,8 +7,10 @@ mod device;
 mod draw;
 mod lighting;
 mod query;
+mod render_state;
 mod resources;
 mod stages;
+mod stateblock;
 
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +48,7 @@ pub struct Session {
     lease_serial: u64,
     ex: d3d9ex::ExtensionState,
     queries: query::QueryStore,
+    recordings: std::collections::HashMap<Handle, stateblock::StateBlock>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -404,6 +407,20 @@ pub enum Request {
         #[serde(default)]
         bank: ConstantKind,
     },
+    BeginStateBlock {
+        device: Handle,
+    },
+    EndStateBlock {
+        device: Handle,
+    },
+    CreateStateBlock {
+        device: Handle,
+        scope: crate::direct3d::StateBlockKind,
+    },
+    RecaptureState {
+        device: Handle,
+        block: Handle,
+    },
     CaptureState {
         device: Handle,
     },
@@ -606,6 +623,12 @@ impl Session {
                 $call?;
                 A::Unit
             }};
+        }
+        if !self.recordings.is_empty()
+            && let Some((owner, members)) = stateblock::members_written(&request)
+            && self.recordings.contains_key(&owner)
+        {
+            return self.record_state(graphics, owner, members, request);
         }
         let response = match request {
             Q::CreateFactory { version } => A::Handle(self.create_factory(version)),
@@ -1037,8 +1060,13 @@ impl Session {
                 device,
                 state,
                 value,
-            } => done!(self.set_render_state(device, state, value)),
-            Q::GetRenderState { device, state } => A::Number(self.render_state(device, state)?),
+            } => {
+                let d = self.device_mut(device)?;
+                done!(d.bindings.set_render_state(d.version, state, value))
+            }
+            Q::GetRenderState { device, state } => {
+                A::Number(self.device(device)?.bindings.render_state(state)?)
+            }
             Q::CreateDeclaration { device, bytes } => {
                 A::Handle(self.create_declaration(device, bytes)?)
             }
@@ -1089,18 +1117,14 @@ impl Session {
                 count,
                 bank,
             } => A::Constants(self.constants(device, vertex, start, count, bank)?),
+            Q::BeginStateBlock { device } => done!(self.begin_state_block(device)),
+            Q::EndStateBlock { device } => A::Handle(self.end_state_block(device)?),
+            Q::CreateStateBlock { device, scope } => {
+                A::Handle(self.create_state_block(device, scope)?)
+            }
+            Q::RecaptureState { device, block } => done!(self.recapture_state(device, block)),
             Q::CaptureState { device } => {
-                let bindings = self.device(device)?.bindings.snapshot();
-                for handle in bindings.references() {
-                    self.retain_internal(handle)?;
-                }
-                A::Handle(self.add_resource(
-                    device,
-                    Pool::Managed,
-                    Usage::default(),
-                    ResourceKind::StateBlock(Box::new(bindings)),
-                    false,
-                )?)
+                A::Handle(self.create_state_block(device, crate::direct3d::StateBlockKind::All)?)
             }
             Q::ApplyState { device, block } => done!(self.apply_state(device, block)),
             Q::BackBuffer {

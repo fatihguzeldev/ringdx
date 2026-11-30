@@ -12,8 +12,8 @@ use std::fmt;
 
 pub use declaration::{Semantic, SemanticUsage, VertexDeclaration, VertexElement, VertexFormat};
 pub use decode::Shader;
-pub(crate) use vertex_1::VertexResult;
 pub use lower::{Attribute, LinkedProgram, OCCLUSION_TARGET, Sampler};
+pub(crate) use vertex_1::VertexResult;
 
 /// Uniform byte layout used by each translated stage, independent of device state.
 pub const FLOAT_CONSTANTS: usize = 256;

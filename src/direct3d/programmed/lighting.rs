@@ -105,6 +105,10 @@ impl Lighting {
         Ok(())
     }
 
+    pub(super) fn indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.lights.keys().copied()
+    }
+
     pub(super) fn light(&self, index: u32) -> Result<(Light, bool)> {
         self.lights.get(&index).copied().ok_or(Error::INVALID_CALL)
     }

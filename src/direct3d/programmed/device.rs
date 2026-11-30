@@ -499,7 +499,7 @@ impl Session {
             match resource.kind {
                 ResourceKind::SharedBuffer(token) => self.ex.release_buffer_view(token),
                 ResourceKind::StateBlock(bindings) => {
-                    for child in bindings.references() {
+                    for child in bindings.values.references() {
                         self.release_internal(child);
                     }
                 }
@@ -526,6 +526,7 @@ impl Session {
         {
             return;
         }
+        self.recordings.remove(&owner);
         self.devices.remove(owner.0);
         let handles: Vec<u64> = self
             .resources

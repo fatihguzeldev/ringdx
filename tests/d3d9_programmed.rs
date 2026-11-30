@@ -1199,3 +1199,71 @@ fn base_and_extended_interfaces_share_the_identity_and_reference_count_of_their_
         );
     }
 }
+
+#[test]
+fn recorded_state_blocks_apply_only_written_values_and_recapture_in_place() {
+    use ringdx::direct3d::StateBlockKind;
+    use ringdx::direct3d::programmed::Version;
+    let mut session = Session::new();
+    let mut gfx = Graphics::new();
+    let device = create_device(
+        &mut session,
+        &mut gfx,
+        Version::D3d9,
+        presentation(PixelFormat::Xrgb8888, SwapEffect::Discard),
+    );
+    let mut call = |op| session.call(&mut gfx, op);
+    let set = |state, value| Request::SetRenderState {
+        device,
+        state,
+        value,
+    };
+    let get = |state| Request::GetRenderState { device, state };
+    call(Request::BeginStateBlock { device }).unwrap();
+    assert_eq!(
+        call(Request::BeginStateBlock { device }).unwrap_err(),
+        Error::INVALID_CALL
+    );
+    call(set(22, 1)).unwrap();
+    call(set(24, 16)).unwrap();
+    call(set(24, 128)).unwrap();
+    assert!(matches!(call(get(24)).unwrap(), Response::Number(0)));
+    let recorded = handle(call(Request::EndStateBlock { device }).unwrap());
+    call(set(25, 4)).unwrap();
+    call(Request::ApplyState {
+        device,
+        block: recorded,
+    })
+    .unwrap();
+    assert!(matches!(call(get(24)).unwrap(), Response::Number(128)));
+    assert!(matches!(call(get(22)).unwrap(), Response::Number(1)));
+    assert!(matches!(call(get(25)).unwrap(), Response::Number(4)));
+    call(set(24, 32)).unwrap();
+    call(Request::RecaptureState {
+        device,
+        block: recorded,
+    })
+    .unwrap();
+    let pixels = handle(
+        call(Request::CreateStateBlock {
+            device,
+            scope: StateBlockKind::Pixel,
+        })
+        .unwrap(),
+    );
+    call(set(22, 2)).unwrap();
+    call(set(24, 7)).unwrap();
+    call(Request::ApplyState {
+        device,
+        block: pixels,
+    })
+    .unwrap();
+    assert!(matches!(call(get(24)).unwrap(), Response::Number(32)));
+    assert!(matches!(call(get(22)).unwrap(), Response::Number(2)));
+    call(Request::ApplyState {
+        device,
+        block: recorded,
+    })
+    .unwrap();
+    assert!(matches!(call(get(22)).unwrap(), Response::Number(1)));
+}

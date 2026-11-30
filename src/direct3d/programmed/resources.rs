@@ -10,8 +10,7 @@ use crate::graphics::{Blit, Buffer, Command, Graphics, PixelData, Rect, Texture,
 use crate::shaders::{Shader, VertexDeclaration};
 
 use super::{
-    Error, Handle, IndexType, LockFlags, LockKind, Pool, Result, Session, Usage,
-    device::{Bindings, SwapChain},
+    Error, Handle, IndexType, LockFlags, LockKind, Pool, Result, Session, Usage, device::SwapChain,
 };
 
 pub(crate) const MAX_BUFFER_BYTES: u32 = 256 * 1024 * 1024;
@@ -87,7 +86,7 @@ pub(super) enum ResourceKind {
     Image(ImageResource),
     Shader(Arc<Shader>),
     Declaration(Arc<VertexDeclaration>),
-    StateBlock(Box<Bindings>),
+    StateBlock(Box<super::stateblock::StateBlock>),
     SwapChain(SwapChain),
     ImplicitSwapChain,
 }

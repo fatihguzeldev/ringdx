@@ -173,6 +173,10 @@ impl Session {
             | Q::GetDeclarationBytes { device, .. }
             | Q::SetConstants { device, .. }
             | Q::GetConstants { device, .. }
+            | Q::BeginStateBlock { device }
+            | Q::EndStateBlock { device }
+            | Q::CreateStateBlock { device, .. }
+            | Q::RecaptureState { device, .. }
             | Q::CaptureState { device }
             | Q::ApplyState { device, .. }
             | Q::BackBuffer { device, .. }

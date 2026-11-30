@@ -585,7 +585,9 @@ impl Session {
             } => {
                 let version = self.factory_version(factory)?;
                 valid_adapter(adapter)?;
-                let available = usage.validate_image(pool, format).is_ok()
+                let available = (format != PixelFormat::A1
+                    || d3d9ex::supports_a1(graphics, version))
+                    && usage.validate_image(pool, format).is_ok()
                     && !(version.is_ex() && pool == Pool::Managed)
                     && (!usage.has(Usage::RENDER_TARGET) || draw::program_color(format));
                 A::Bool(available)

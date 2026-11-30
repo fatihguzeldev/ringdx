@@ -342,6 +342,7 @@ impl Session {
             };
             if image.surface
                 || !resource.pool.gpu_visible()
+                || slot >= 16 && image.levels[0].borrow().desc.format == PixelFormat::A1
                 || image.levels[0].borrow().desc.format.is_depth()
             {
                 return Err(Error::INVALID_CALL);
@@ -696,8 +697,15 @@ impl Session {
             }
             let state = bindings.samplers[slot].validate()?;
             let (base, mipmaps, layers) = image.sampled_planes(state.mip_filter != 0)?;
-            if !program_color(base.desc().format) && base.desc().format != PixelFormat::Rgb565 {
+            if !program_color(base.desc().format)
+                && !matches!(base.desc().format, PixelFormat::Rgb565 | PixelFormat::A1)
+            {
                 return Err(Error::NOT_AVAILABLE);
+            }
+            if base.desc().format == PixelFormat::A1
+                && (state.min_filter != 1 || state.mag_filter != 1 || state.mip_filter != 0)
+            {
+                return Err(Error::INVALID_CALL);
             }
             if std::iter::once(&base).chain(&mipmaps).any(|texture| {
                 targets.iter().flatten().any(|target| target == texture)

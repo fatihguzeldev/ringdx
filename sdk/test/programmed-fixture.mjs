@@ -1,3 +1,4 @@
+import { verifyMonochrome } from "./ex-fixture.mjs";
 import { createSession } from "../index.js";
 import { verifySampledTextures } from "./texture-fixture.mjs";
 
@@ -472,6 +473,7 @@ async function verifySharedBacking() {
   try {
     const writer = calls(session, "d3d9_ex");
     const reader = calls(session, "d3d9_ex");
+    await verifyMonochrome(session, writer);
     const image = { desc: presentation, pool: "default" };
     const opened = writer.ex("create_image_ex", { family: "render_target", image, shared: 0n }).value;
     const alias = reader.ex("create_image_ex", { family: "render_target", image, shared: opened.shared }).value;

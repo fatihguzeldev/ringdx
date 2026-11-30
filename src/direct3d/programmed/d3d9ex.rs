@@ -1,3 +1,5 @@
+mod mono;
+
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -29,6 +31,10 @@ const MODE_SIZE: u32 = 24;
 const FILTER_SIZE: u32 = 12;
 const DEFAULT_FRAME_LATENCY: usize = 3;
 const ADAPTER_LUID: u64 = 1;
+
+pub(super) fn supports_a1(graphics: &Graphics, version: Version) -> bool {
+    version.is_ex() && graphics.max_extent() >= 8192 && graphics.budget_bytes() >= 2048 * 8192 * 4
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -614,23 +620,22 @@ impl Session {
                 destination_rects,
                 count,
                 operation,
-                ..
+                x_offset,
+                y_offset,
             } => {
                 self.require_ex(device)?.state.check()?;
-                self.image(source, device)?;
-                self.image(target, device)?;
-                for handle in [source_rects, destination_rects] {
-                    if !matches!(
-                        &self.resource(handle, device)?.kind,
-                        ResourceKind::Buffer(_)
-                    ) {
-                        return Err(Error::INVALID_CALL);
-                    }
-                }
-                if !(1..=4).contains(&operation) || count > u16::MAX as u32 {
-                    return Err(Error::INVALID_CALL);
-                }
-                return Err(Error::NOT_AVAILABLE);
+                self.compose_rects(
+                    graphics,
+                    device,
+                    source,
+                    target,
+                    source_rects,
+                    destination_rects,
+                    count,
+                    operation,
+                    (x_offset, y_offset),
+                )?;
+                D3d9ExResponse::Hresult(0)
             }
         };
         Ok(Response::D3d9Ex(result))

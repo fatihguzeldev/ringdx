@@ -112,6 +112,7 @@ impl ImageResource {
                 cpu: Some(pixels),
                 volume_lock: None,
                 lease: None,
+                texture_level: true,
                 caller_backed: true,
             }))],
             shape: Shape::Flat,
@@ -166,6 +167,7 @@ pub(super) struct ImageLevel {
     cpu: Option<PixelData>,
     volume_lock: Option<texture::LockedVolume>,
     lease: Option<LockedImage>,
+    pub(super) texture_level: bool,
     caller_backed: bool,
 }
 
@@ -215,7 +217,7 @@ impl ImageLevel {
         self.cpu.as_ref().ok_or(Error::INVALID_CALL)
     }
 
-    fn cpu_storage(&mut self) -> Result<&mut PixelData> {
+    pub(super) fn cpu_storage(&mut self) -> Result<&mut PixelData> {
         if self.cpu.is_none() {
             self.cpu = Some(PixelData::zeroed(self.desc)?);
         }
@@ -257,6 +259,13 @@ impl BufferResource {
 
     pub(super) fn locked(&self) -> bool {
         self.lease.is_some()
+    }
+
+    pub(super) fn text_descriptors(&self) -> Result<&[u8]> {
+        if self.buffer_type != BufferType::Vertex || self.locked() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(&self.bytes)
     }
 
     pub(super) fn mark_used(&mut self, byte_range: Range<u32>, sequence: u64, completed: u64) {
@@ -329,6 +338,9 @@ fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Res
         surface,
     } = spec;
     usage.validate_image(pool, desc.format)?;
+    if desc.format == crate::graphics::PixelFormat::A1 && shape != Shape::Flat {
+        return Err(Error::INVALID_CALL);
+    }
     if desc.width == 0
         || desc.height == 0
         || desc.width > graphics.max_extent()
@@ -369,6 +381,7 @@ fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Res
                 cpu: None,
                 volume_lock: None,
                 lease: None,
+                texture_level: !surface,
                 caller_backed: false,
             })));
         }
@@ -456,6 +469,11 @@ impl Session {
         device.state.check()?;
         if device.version.is_ex() && spec.pool == Pool::Managed {
             return Err(Error::INVALID_CALL);
+        }
+        if spec.desc.format == crate::graphics::PixelFormat::A1
+            && (!super::d3d9ex::supports_a1(graphics, device.version) || spec.levels != 1)
+        {
+            return Err(Error::NOT_AVAILABLE);
         }
         let image = image_resource(graphics, spec)?;
         self.add_resource(
@@ -550,6 +568,13 @@ impl Session {
             return Err(Error::INVALID_CALL);
         }
         usage.validate_buffer(pool)?;
+        if usage.has(Usage::TEXT_API)
+            && (!device.version.is_ex()
+                || buffer_type != BufferType::Vertex
+                || pool != Pool::Default)
+        {
+            return Err(Error::INVALID_CALL);
+        }
         if size == 0
             || size > MAX_BUFFER_BYTES
             || buffer_type

@@ -39,6 +39,7 @@ pub struct LinkedProgram {
     attributes: Vec<Attribute>,
     samplers: Vec<Sampler>,
     color_targets: u32,
+    color_mask: u32,
     writes_depth: bool,
     reads_face: bool,
     fixed_transform: bool,
@@ -208,6 +209,7 @@ impl LinkedProgram {
             attributes: interface.attributes,
             samplers,
             color_targets: outputs.colors,
+            color_mask: outputs.color_mask,
             writes_depth: outputs.depth,
             reads_face,
             fixed_transform,
@@ -223,6 +225,7 @@ impl LinkedProgram {
         let mut wgsl = self.wgsl.clone();
         let outputs = Outputs {
             colors: self.color_targets,
+            color_mask: self.color_mask,
             depth: self.writes_depth,
         };
         wgsl.push_str("struct D3dCountedOutput {\n");
@@ -249,6 +252,12 @@ impl LinkedProgram {
 
     pub fn samplers(&self) -> &[Sampler] {
         &self.samplers
+    }
+
+    pub fn writes_color(&self, slot: u32) -> bool {
+        self.color_mask
+            .checked_shr(slot)
+            .is_some_and(|mask| mask & 1 != 0)
     }
 
     pub fn color_targets(&self) -> u32 {
@@ -775,7 +784,9 @@ impl Interface {
             if slot != 0 {
                 wgsl.push_str(", ");
             }
-            if let Some(shader) = shader {
+            if outputs.color_mask & (1 << slot) == 0 {
+                wgsl.push_str("vec4f()");
+            } else if let Some(shader) = shader {
                 if shader.major() == 1 {
                     wgsl.push_str("r0");
                 } else {
@@ -798,10 +809,12 @@ impl Interface {
             });
         }
         wgsl.push_str(");\n");
-        if let Some(location) = self.fixed_specular {
+        if let Some(location) = self.fixed_specular
+            && outputs.color_mask & 1 != 0
+        {
             writeln!(wgsl, "    if (add_specular) {{ output.color0 = vec4f(output.color0.rgb + input.varying{location}.rgb, output.color0.a); }}").unwrap();
         }
-        if outputs.colors != 0 {
+        if outputs.color_mask & 1 != 0 {
             wgsl.push_str("    if (alpha_comparison != 8u) {\n        let alpha = u32(round(clamp(output.color0.a, 0.0, 1.0) * 255.0));\n        let reference = draw_parameters.alpha.x;\n        let relation = select(select(4u, 1u, alpha < reference), 2u, alpha == reference);\n        if (((alpha_comparison - 1u) & relation) == 0u) { discard; }\n    }\n");
         }
         if outputs.colors != 0 && shader.is_none_or(|s| s.major() < 3) {
@@ -825,6 +838,7 @@ fn fragment_face(reads_face: bool) -> (&'static str, &'static str) {
 
 struct Outputs {
     colors: u32,
+    color_mask: u32,
     depth: bool,
 }
 
@@ -833,6 +847,7 @@ impl Outputs {
         let Some(pixel) = pixel else {
             return Ok(Self {
                 colors: 1,
+                color_mask: 1,
                 depth: false,
             });
         };
@@ -850,11 +865,15 @@ impl Outputs {
                 }
             }
         }
-        let colors = color_mask.count_ones();
-        if color_mask != (1 << colors) - 1 {
+        let colors = u32::BITS - color_mask.leading_zeros();
+        if pixel.major() == 2 && color_mask != (1 << colors) - 1 {
             return Err(ShaderError::link("sparse render target writes"));
         }
-        Ok(Self { colors, depth })
+        Ok(Self {
+            colors,
+            color_mask,
+            depth,
+        })
     }
 
     fn emit_declaration(&self, wgsl: &mut String) {

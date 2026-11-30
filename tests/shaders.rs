@@ -560,3 +560,18 @@ fn model_three_indexes_declared_inputs_and_vertex_outputs() {
     invalid[27] = 0xb0000000; // relative output cannot select a0
     assert!(Shader::decode(Api::D3d9, &bytes(&invalid)).is_err());
 }
+
+#[test]
+fn shader_three_sparse_outputs_mask_unwritten_render_targets() {
+    let declaration = VertexDeclaration::decode_d3d8(&bytes(LEGACY_DECLARATION)).unwrap();
+    for (register, expected) in [(0x800f0802, 3), (0x90010800, 0)] {
+        let code = [0xffff0300, 0x02000001, register, 0xa0000000, 0xffff];
+        let shader = Shader::decode(Api::D3d9, &bytes(&code)).unwrap();
+        let program = LinkedProgram::link_optional(None, Some(&shader), &declaration).unwrap();
+        assert_eq!(program.color_targets(), expected);
+        assert!(!program.writes_color(0));
+        assert!(!program.writes_color(1));
+        assert_eq!(program.writes_color(2), expected == 3);
+        assert_eq!(program.writes_depth(), expected == 0);
+    }
+}

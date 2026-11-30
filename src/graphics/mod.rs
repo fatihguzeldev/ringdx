@@ -419,7 +419,7 @@ impl Graphics {
             Command::ProgramDraw(draw) => {
                 for (slot, target) in draw.targets.iter().enumerate() {
                     if let Some(target) = target {
-                        let writes_color = (slot as u32) < draw.program.color_targets()
+                        let writes_color = draw.program.writes_color(slot as u32)
                             && draw.state.color_write_mask & 15 != 0;
                         self.use_image(target, writes_color, writes_color);
                     }

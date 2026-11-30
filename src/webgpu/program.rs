@@ -1018,7 +1018,7 @@ fn pipeline(
                 format: target.format,
                 blend: key.blend.map(|state| blend(state, target.alpha)),
                 write_mask: wgpu::ColorWrites::from_bits_truncate(
-                    if index >= program.color_targets() as usize {
+                    if !program.writes_color(index as u32) {
                         0
                     } else {
                         key.color_mask & if target.alpha { 15 } else { 7 }

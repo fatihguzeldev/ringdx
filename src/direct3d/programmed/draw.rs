@@ -572,7 +572,7 @@ impl Session {
         };
         let target_handles = bindings
             .targets
-            .get(..program.color_targets() as usize)
+            .get(..program.color_targets().max(1) as usize)
             .ok_or(Error::NOT_AVAILABLE)?;
         let primary_handle = bindings.targets[0].ok_or(Error::INVALID_CALL)?;
         let samples = self

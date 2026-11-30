@@ -347,6 +347,13 @@ impl Shader {
                         decoder.finish_subroutines(offset)?;
                     }
                     if decoder.output_writes == 0
+                        && !(profile.major == 3
+                            && profile.stage == Stage::Pixel
+                            && decoder.program.instructions.iter().any(|i| {
+                                i.destination.is_some_and(|d| {
+                                    matches!(d.register.file, File::Depth | File::Color)
+                                })
+                            }))
                         || profile.stage == Stage::Vertex && decoder.output_writes != 15
                     {
                         return Err(ShaderError::invalid(

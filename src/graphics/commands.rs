@@ -19,6 +19,12 @@ pub enum Command {
         offset: u32,
         bytes: Vec<u8>,
     },
+    DepthUpload {
+        target: Texture,
+        rect: Rect,
+        stencil: bool,
+        values: Vec<u32>,
+    },
     Fence,
     Blit(Blit),
     Scale(Scale),

@@ -173,6 +173,7 @@ pub(super) struct Instruction {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Profile {
+    api: Api,
     pub stage: Stage,
     pub major: u8,
     pub minor: u8,
@@ -198,6 +199,7 @@ impl Profile {
             }
         }
         Ok(Self {
+            api,
             stage,
             major,
             minor,
@@ -206,6 +208,7 @@ impl Profile {
 
     pub const fn float_limit(self) -> usize {
         match (self.stage, self.major) {
+            (Stage::Vertex, _) if matches!(self.api, Api::D3d8) => 96,
             (Stage::Vertex, _) => FLOAT_CONSTANTS,
             (Stage::Pixel, 1) => 8,
             (Stage::Pixel, 2) => 32,
@@ -349,6 +352,9 @@ impl Shader {
                             offset,
                             "shader does not write its required stage output",
                         ));
+                    }
+                    if profile.major == 1 {
+                        super::legacy::validate(&decoder.program)?;
                     }
                     decoder.program.bytes = bytes.to_vec();
                     return Ok(decoder.program);
@@ -1151,7 +1157,7 @@ impl Decoder {
                     }
                     if let Some(src) = ins.sources.first()
                         && !(src.register.file == File::Texture
-                            || profile.minor == 4 && src.register.file == File::Temp && self.phase)
+                            || profile.minor == 4 && src.register.file == File::Temp)
                     {
                         return Err(reject("invalid shader model 1 texture source"));
                     }
@@ -1205,10 +1211,7 @@ impl Decoder {
                     return Err(reject("invalid texture coordinate register"));
                 }
             }
-            TEXDEPTH
-                if ins.destination.unwrap().register != Register::new(File::Temp, 5)
-                    || !self.phase =>
-            {
+            TEXDEPTH if ins.destination.unwrap().register != Register::new(File::Temp, 5) => {
                 return Err(reject("texdepth requires r5 in phase 2"));
             }
             PHASE => {

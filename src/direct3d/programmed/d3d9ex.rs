@@ -1,3 +1,4 @@
+mod depth;
 mod mono;
 
 use std::collections::{HashMap, HashSet};
@@ -939,7 +940,10 @@ impl Session {
             return Ok(D3d9ExResponse::Image { resource, shared });
         }
         if shared.is_some()
-            && (spec.pool != Pool::Default || spec.sample_count > 1 || spec.sample_quality != 0)
+            && (spec.pool != Pool::Default
+                || spec.sample_count > 1
+                || spec.sample_quality != 0
+                || spec.desc.format.is_lockable_plane())
         {
             return Err(Error::INVALID_CALL);
         }

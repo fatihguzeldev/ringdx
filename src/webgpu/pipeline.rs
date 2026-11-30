@@ -283,7 +283,7 @@ fn shader<'a>(
     })
 }
 
-fn fullscreen_pipeline(
+pub(super) fn fullscreen_pipeline(
     device: &wgpu::Device,
     label: &'static str,
     samples: u32,

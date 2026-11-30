@@ -48,6 +48,27 @@ static int check_shaders(IDirect3DDevice8 *device) {
     memcpy(&argb, (const BYTE *)lock.pBits + 8 * lock.Pitch + 8 * 4, sizeof(argb));
     OK(IDirect3DSurface8_UnlockRect(target));
     CHECK(argb == 0xffff0000);
+    D3DCAPS8 caps;
+    OK(IDirect3DDevice8_GetDeviceCaps(device,&caps));
+    if (caps.PixelShaderVersion >= D3DPS_VERSION(1,4)) {
+        const DWORD phase_shader[] = {0xffff0104, 1,0x800f0001,0xa0e40000, 0xfffd,
+            1,0x80070000,0x80e40001, 1,0x80080000,0xa0ff0000, 0xffff};
+        DWORD ps14;
+        OK(IDirect3DDevice8_CreatePixelShader(device,phase_shader,&ps14));
+        OK(IDirect3DDevice8_SetPixelShader(device,ps14));
+        OK(IDirect3DDevice8_Clear(device,0,NULL,D3DCLEAR_TARGET,0,1,0));
+        OK(IDirect3DDevice8_BeginScene(device));
+        OK(IDirect3DDevice8_DrawPrimitiveUP(device,D3DPT_TRIANGLELIST,1,triangle,sizeof(triangle[0])));
+        OK(IDirect3DDevice8_EndScene(device));
+        OK(IDirect3DSurface8_LockRect(target,&lock,NULL,D3DLOCK_READONLY));
+        memcpy(&argb,(const BYTE *)lock.pBits+8*lock.Pitch+8*4,sizeof(argb));
+        OK(IDirect3DSurface8_UnlockRect(target));
+        CHECK(argb == 0xffff0000);
+        OK(IDirect3DDevice8_DeletePixelShader(device,ps14));
+        printf("D3D8.1 two-phase pixel %08lx\n",(unsigned long)argb);
+    } else {
+        printf("D3D8.1 two-phase shader unavailable on this adapter\n");
+    }
     IDirect3DSurface8_Release(target);
     OK(IDirect3DDevice8_DeletePixelShader(device, ps));
     OK(IDirect3DDevice8_GetPixelShader(device, &value));

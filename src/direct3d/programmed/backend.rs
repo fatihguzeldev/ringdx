@@ -97,6 +97,7 @@ impl Session {
         use Request as Q;
         let device = match request {
             Q::D3d9Ex { .. } => return Ok(true),
+            Q::Direct3dCreate8 { .. } => return Ok(false),
             Q::CreateFactory { version } => return Ok(version.is_ex()),
             Q::CreateDevice { factory, .. } => return Ok(self.factory_version(*factory)?.is_ex()),
             Q::D3d9 { request } => {

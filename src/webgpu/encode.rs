@@ -1128,6 +1128,15 @@ pub(super) fn pack_pixels(
         let source = y * rgba_pitch as usize;
         let target = y * pixels.pitch as usize;
         let rgba = &mapped[source..source + width * 4];
+        if desc.format.is_depth() {
+            for (pixel, bytes) in rgba
+                .chunks_exact(4)
+                .zip(pixels.bytes[target..target + width * bpp].chunks_exact_mut(bpp))
+            {
+                bytes.copy_from_slice(&pixel[..bpp]);
+            }
+            continue;
+        }
         if desc.format == PixelFormat::A1 {
             for (x, pixel) in rgba.chunks_exact(4).enumerate() {
                 pixels.set_bit(x as u32, y as u32, pixel[3] >= 128);

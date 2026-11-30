@@ -1583,3 +1583,67 @@ fn patch_replay_uses_captured_streams_and_reuses_the_uploaded_mesh() {
         );
     }
 }
+
+#[test]
+fn direct3dcreate8_sdk_selects_pixel_shader_versions_and_caps() {
+    let mut s = Session::new();
+    let mut g = Graphics::new();
+    for (sdk_version, minor) in [(120, 1), (220, 4)] {
+        let factory = handle(s.call(&mut g, R::Direct3dCreate8 { sdk_version }).unwrap());
+        let Response::Caps(caps) = s
+            .call(
+                &mut g,
+                R::Caps {
+                    factory,
+                    adapter: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (caps.vertex_shader_version, caps.pixel_shader_version),
+            (0xfffe0101, 0xffff0100 | minor)
+        );
+        let device = handle(
+            s.call(
+                &mut g,
+                R::CreateDevice {
+                    factory,
+                    presentation: presentation(),
+                    creation: Default::default(),
+                },
+            )
+            .unwrap(),
+        );
+        let shader = [
+            0xffff0104u32,
+            66,
+            0x800f0000,
+            0xb0e40000,
+            0xfffd,
+            66,
+            0x800f0001,
+            0x80e40000,
+            1,
+            0x800f0000,
+            0x80e40001,
+            0xffff,
+        ];
+        let result = s.call(
+            &mut g,
+            R::D3d8 {
+                request: D3d8Request::CreatePixelShader {
+                    device,
+                    function: shader.into_iter().flat_map(u32::to_le_bytes).collect(),
+                },
+            },
+        );
+        if minor == 1 {
+            assert_eq!(result.unwrap_err(), Error::INVALID_CALL);
+        } else {
+            result.unwrap();
+        }
+    }
+}

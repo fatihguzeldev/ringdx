@@ -72,4 +72,13 @@ export async function verifyLegacyShaderPixels(session, {call, device, dev}, wor
   image=await drawPoint();
   expectPixel(image,13,16,[255,0,0]);
   expectPixel(image,18,16,[0,0,255]);
+  dev("set_render_state",{state:156,value:0});
+  dev("set_texture",{slot:0,texture:texture(1,[0,0,192,255])});
+  const dependent=d8("create_pixel_shader",{function:words([
+    0xffff0104,66,0x800f0000,0xb0e40000, // texld r0, t0
+    0xfffd,66,0x800f0001,0x80e40000, // phase; texld r1, r0
+    1,0x800f0000,0x80e40001,0xffff])});
+  d8("set_pixel_shader",{value:dependent});
+  image=await drawPoint();
+  expectPixel(image,16,16,[0,0,255]);
 }

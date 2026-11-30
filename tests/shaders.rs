@@ -484,7 +484,7 @@ fn bump_texture_reads_use_the_destination_stage_matrix_and_luminance() {
     }
     let code = [
         0xffff0104, 66, 0x800f0000, 0xb0e40000, 89, 0x80030001, 0x80e40000, 0x80e40000, 0xfffd, 1,
-        0x800f0000, 0x80e40001, 0xffff,
+        0x800f0000, 0x80440001, 0xffff,
     ];
     let shader = Shader::decode(Api::D3d8, &bytes(&code)).unwrap();
     let program = LinkedProgram::link_optional(None, Some(&shader), &decl).unwrap();
@@ -492,4 +492,48 @@ fn bump_texture_reads_use_the_destination_stage_matrix_and_luminance() {
     let mut invalid = code;
     invalid[5] = 0x800f0001;
     assert!(Shader::decode(Api::D3d8, &bytes(&invalid)).is_err());
+}
+
+#[test]
+fn legacy_profiles_apply_slot_budgets_and_register_initialization() {
+    let mut vs = vec![0xfffe0101];
+    vs.resize(128, 0); // 127 nops and a move fit in 128 slots.
+    vs.extend([1, 0xc00f0000, 0x90e40000, 0xffff]);
+    assert!(Shader::decode(Api::D3d8, &bytes(&vs)).is_ok());
+    vs.insert(1, 0);
+    assert!(Shader::decode(Api::D3d8, &bytes(&vs)).is_err());
+    for (source, ok) in [(0xa0e4005f, true), (0xa0e40060, false), (0x80e40000, false)] {
+        assert_eq!(
+            Shader::decode(
+                Api::D3d8,
+                &bytes(&[0xfffe0101, 1, 0xc00f0000, source, 0xffff])
+            )
+            .is_ok(),
+            ok
+        );
+    }
+    let mut ps = vec![0xffff0101];
+    for _ in 0..8 {
+        ps.extend([1, 0x800f0000, 0x90e40000]);
+    }
+    ps.push(0xffff);
+    assert!(Shader::decode(Api::D3d8, &bytes(&ps)).is_ok());
+    ps.splice(1..1, [1, 0x800f0000, 0x90e40000]);
+    assert!(Shader::decode(Api::D3d8, &bytes(&ps)).is_err());
+    assert!(
+        Shader::decode(
+            Api::D3d8,
+            &bytes(&[0xffff0104, 1, 0x800f0000, 0x90e40000, 0xffff])
+        )
+        .is_ok()
+    );
+    assert!(
+        Shader::decode(
+            Api::D3d8,
+            &bytes(&[
+                0xffff0104, 1, 0x800f0000, 0x90e40000, 0xfffd, 1, 0x800f0000, 0x90e40000, 0xffff
+            ])
+        )
+        .is_err()
+    );
 }

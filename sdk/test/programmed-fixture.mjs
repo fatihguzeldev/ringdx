@@ -1,5 +1,5 @@
 import { verifyLegacyShaderPixels } from "./shader-fixture.mjs";
-import { verifyMonochrome } from "./ex-fixture.mjs";
+import { verifyDepthPlanes, verifyMonochrome } from "./ex-fixture.mjs";
 import { createSession } from "../index.js";
 import { verifyMultisampling, verifySampledTextures } from "./texture-fixture.mjs";
 
@@ -715,6 +715,7 @@ async function verifySharedBacking() {
     const writer = calls(session, "d3d9_ex");
     const reader = calls(session, "d3d9_ex");
     await verifySharedGeometry(session, writer, reader);
+    await verifyDepthPlanes(writer);
     await verifyMonochrome(session, writer);
     await verifyMonoSampling(session, writer);
     const image = { desc: presentation, pool: "default" };

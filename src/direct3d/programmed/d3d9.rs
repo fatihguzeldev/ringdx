@@ -144,7 +144,9 @@ impl D3d9Request {
     pub(super) fn can_suspend(&self) -> bool {
         matches!(
             self,
-            Self::GetRenderTargetData { .. } | Self::GetFrontBufferData { .. }
+            Self::GetRenderTargetData { .. }
+                | Self::GetFrontBufferData { .. }
+                | Self::UpdateSurface { .. }
         )
     }
 }
@@ -190,10 +192,7 @@ impl Session {
             } => {
                 self.check_d3d9_operational(device)?;
                 let (source_desc, source_pool, _) = self.d3d9_surface(device, source)?;
-                let (_, target_pool, _) = self.d3d9_surface(device, target)?;
-                if source_pool != Pool::SystemMem || target_pool != Pool::Default {
-                    return Err(Error::INVALID_CALL);
-                }
+                let (target_desc, target_pool, _) = self.d3d9_surface(device, target)?;
                 let source_rect = source_rect.unwrap_or(source_desc.rect());
                 let point = destination.unwrap_or(SurfacePoint { x: 0, y: 0 });
                 let end = |origin: i32, size: u32| {
@@ -207,6 +206,21 @@ impl Session {
                     end(point.x, source_rect.width()).ok_or(Error::INVALID_CALL)?,
                     end(point.y, source_rect.height()).ok_or(Error::INVALID_CALL)?,
                 );
+                if source_desc.format.is_lockable_plane() || target_desc.format.is_lockable_plane()
+                {
+                    self.update_depth_plane(
+                        graphics,
+                        device,
+                        source,
+                        source_rect,
+                        target,
+                        target_rect,
+                    )?;
+                    return Ok(Response::D3d9(D3d9Response::Unit));
+                }
+                if source_pool != Pool::SystemMem || target_pool != Pool::Default {
+                    return Err(Error::INVALID_CALL);
+                }
                 self.copy_d3d9_surface(
                     graphics,
                     device,

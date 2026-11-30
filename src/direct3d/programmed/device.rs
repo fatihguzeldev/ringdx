@@ -303,6 +303,7 @@ impl SwapChain {
 }
 
 pub(super) struct Device {
+    pub(super) legacy_pixel_minor: u8,
     pub(super) creation_thread: u32,
     pub(super) creation: super::CreationParameters,
     pub(super) software_processing: bool,
@@ -340,13 +341,15 @@ pub(super) struct ProgramKey {
 }
 
 pub(super) struct Factory {
+    pub(super) legacy_pixel_minor: u8,
     pub(super) version: Version,
     pub(super) references: u32,
 }
 
 impl Session {
-    pub(super) fn create_factory(&mut self, version: Version) -> Handle {
+    pub(super) fn create_factory(&mut self, version: Version, legacy_pixel_minor: u8) -> Handle {
         Handle(self.factories.insert(Factory {
+            legacy_pixel_minor,
             version,
             references: 1,
         }))
@@ -377,12 +380,18 @@ impl Session {
     ) -> Result<Handle> {
         let version = self.factory_version(factory)?;
         let presentation = presentation.validate(version, graphics.max_extent())?;
+        let legacy_pixel_minor = self
+            .factories
+            .get(factory.0)
+            .ok_or(Error::INVALID_CALL)?
+            .legacy_pixel_minor;
         creation.validate()?;
         let prepared = prepare_chain(graphics, presentation)?;
         let depth = prepare_depth(graphics, presentation)?;
         // Backings are prepared above. Publishing handles below does not submit graphics work.
         let placeholder = Handle(0);
         let owner = Handle(self.devices.insert(Device {
+            legacy_pixel_minor,
             creation_thread,
             version,
             creation,

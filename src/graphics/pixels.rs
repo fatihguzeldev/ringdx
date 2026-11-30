@@ -15,6 +15,10 @@ pub enum PixelFormat {
     Xrgb8888,
     Argb8888,
     Rgba8888,
+    Depth16Lockable,
+    Depth32Lockable,
+    Depth32FloatLockable,
+    Stencil8Lockable,
     Depth16,
     Depth24Stencil8,
     Depth32,
@@ -24,14 +28,21 @@ impl PixelFormat {
     /// Bytes occupied by one standalone pixel. Use row_bytes for packed rows.
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::A1 | Self::Indexed8 => 1,
-            Self::Rgb555 | Self::Rgb565 | Self::Argb1555 | Self::Argb4444 | Self::Depth16 => 2,
+            Self::A1 | Self::Indexed8 | Self::Stencil8Lockable => 1,
+            Self::Rgb555
+            | Self::Rgb565
+            | Self::Argb1555
+            | Self::Argb4444
+            | Self::Depth16
+            | Self::Depth16Lockable => 2,
             Self::Bgr24 => 3,
             Self::Xrgb8888
             | Self::Argb8888
             | Self::Rgba8888
             | Self::Depth24Stencil8
-            | Self::Depth32 => 4,
+            | Self::Depth32
+            | Self::Depth32Lockable
+            | Self::Depth32FloatLockable => 4,
         }
     }
 
@@ -43,8 +54,18 @@ impl PixelFormat {
         }
     }
 
+    pub const fn is_lockable_plane(self) -> bool {
+        matches!(
+            self,
+            Self::Depth16Lockable
+                | Self::Depth32Lockable
+                | Self::Depth32FloatLockable
+                | Self::Stencil8Lockable
+        )
+    }
     pub const fn is_depth(self) -> bool {
-        matches!(self, Self::Depth16 | Self::Depth24Stencil8 | Self::Depth32)
+        self.is_lockable_plane()
+            || matches!(self, Self::Depth16 | Self::Depth24Stencil8 | Self::Depth32)
     }
 }
 

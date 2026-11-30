@@ -194,7 +194,7 @@ impl Session {
                     }
                     None
                 } else {
-                    let shader = self.decode_d3d8(&function, Stage::Vertex)?;
+                    let shader = self.decode_d3d8(device, &function, Stage::Vertex)?;
                     shader
                         .validate_d3d8_inputs(&declaration)
                         .map_err(shader_error)?;
@@ -209,7 +209,7 @@ impl Session {
             }
             Q::CreatePixelShader { device, function } => {
                 self.require_d3d8(device)?;
-                let shader = self.decode_d3d8(&function, Stage::Pixel)?;
+                let shader = self.decode_d3d8(device, &function, Stage::Pixel)?;
                 Response::Number(self.create_d3d8_token(
                     device,
                     Stage::Pixel,
@@ -379,9 +379,11 @@ impl Session {
         Ok(())
     }
 
-    fn decode_d3d8(&self, bytes: &[u8], stage: Stage) -> Result<Arc<Shader>> {
+    fn decode_d3d8(&self, device: Handle, bytes: &[u8], stage: Stage) -> Result<Arc<Shader>> {
         let shader = Shader::decode(Api::D3d8, bytes).map_err(shader_error)?;
-        if shader.stage() != stage {
+        if shader.stage() != stage
+            || stage == Stage::Pixel && shader.minor() > self.device(device)?.legacy_pixel_minor
+        {
             return Err(Error::INVALID_CALL);
         }
         Ok(Arc::new(shader))

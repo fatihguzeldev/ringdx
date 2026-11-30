@@ -60,7 +60,7 @@ impl SurfaceDesc {
     }
 
     fn checked_pitch(self) -> Result<u32> {
-        if self.format == PixelFormat::A1 {
+        if self.format == PixelFormat::A1 || self.format.is_lockable_plane() {
             return Err(Error::InvalidParams);
         }
         let row = self

@@ -61,3 +61,56 @@ export async function verifyMonochrome(session, { dev, call, d3d9, device, facto
   check(updated.pixels.bytes[0] === 0x3f && updated.pixels.bytes[1] === 0xc0, "GPU glyph readback to system memory");
   dev("unlock_image", { image: system, token: updated.token });
 }
+
+export async function verifyDepthPlanes({ dev, ex, call, device }) {
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  const surface = (format, depth = false) => ex("create_image_ex", {
+    family: depth ? "depth_stencil" : "offscreen_plain", image: {
+      desc: { width: 4, height: 2, format }, pool: depth ? "default" : "system_mem",
+    },
+  }).value.resource;
+  const transfer = (source, target, args = {}) => call("d3d9", {
+    request: { op: "update_surface", device, source, target, ...args },
+  });
+  const lock = (image, flags = 0) => dev("lock_image", { image, flags }).value;
+  const unlock = (image, entry, written) => dev("unlock_image", {
+    image, token: entry.token, pixels: written ? entry.pixels : undefined,
+  });
+  const packed = surface("depth24_stencil8", true);
+  const depth = surface("depth16_lockable");
+  const stencil = surface("stencil8_lockable");
+  const result = surface("depth32_float_lockable");
+  const ints = lock(depth);
+  const view = new DataView(ints.pixels.bytes.buffer, ints.pixels.bytes.byteOffset);
+  for (let y = 0; y < 2; y++) for (let x = 0; x < 4; x++)
+    view.setUint16(y * ints.pixels.pitch + x * 2, 0x1111 * (x + y + 1), true);
+  unlock(depth, ints, true);
+  await transfer(depth, packed);
+  const bytes = lock(stencil);
+  bytes.pixels.bytes.set([1, 2, 3, 4], 0);
+  bytes.pixels.bytes.set([8, 7, 6, 5], bytes.pixels.pitch);
+  unlock(stencil, bytes, true);
+  await transfer(stencil, packed);
+  const partial = { source_rect: { left: 0, top: 0, right: 2, bottom: 1 }, destination: { x: 1, y: 1 } };
+  await transfer(depth, packed, partial);
+  await transfer(stencil, packed, partial);
+  await transfer(packed, result);
+  await transfer(packed, stencil);
+  const floats = lock(result, 0x10);
+  const floatView = new DataView(floats.pixels.bytes.buffer, floats.pixels.bytes.byteOffset);
+  const zs = [1, 2, 3, 4, 2, 1, 2, 5];
+  for (let i = 0; i < zs.length; i++) {
+    const value = floatView.getFloat32(Math.floor(i / 4) * floats.pixels.pitch + (i % 4) * 4, true);
+    check(Math.abs(value - zs[i] / 15) < 0.000001, `depth plane texel ${i} = ${value}`);
+  }
+  unlock(result, floats, false);
+  const read = lock(stencil, 0x10);
+  check([...read.pixels.bytes.slice(0, 4)].join() === "1,2,3,4", "stencil plane first row");
+  check([...read.pixels.bytes.slice(read.pixels.pitch, read.pixels.pitch + 4)].join() === "8,1,2,5", "stencil plane partial copy");
+  unlock(stencil, read, false);
+  for (const [a, b] of [[depth, result], [stencil, surface("depth16", true)]]) {
+    let hr;
+    try { await transfer(a, b); } catch (error) { hr = error.hresult; }
+    check(hr === 0x8876086c, "invalid depth/stencil transfer accepted");
+  }
+}

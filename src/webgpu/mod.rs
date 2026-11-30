@@ -1,3 +1,4 @@
+mod depth;
 mod encode;
 mod occlusion;
 mod pipeline;
@@ -168,6 +169,7 @@ pub struct WebGpu {
     backings: HashMap<u64, GpuBacking>,
     buffers: HashMap<u64, (WeakBuffer, wgpu::Buffer)>,
     mip_backings: HashMap<u64, MipBacking>,
+    plane_pipelines: depth::Planes,
     pipelines: Pipelines,
     programs: Programs,
     occlusion: OcclusionRenderer,
@@ -314,6 +316,7 @@ impl WebGpu {
             mip_backings: HashMap::new(),
             pipelines,
             programs: Programs::default(),
+            plane_pipelines: depth::Planes::default(),
             occlusion: OcclusionRenderer::default(),
             scratch: HashMap::new(),
             default_texture,
@@ -394,6 +397,16 @@ impl WebGpu {
                     wrote = true;
                 }
                 Command::Fence => {}
+                Command::DepthUpload {
+                    target,
+                    rect,
+                    stencil,
+                    values,
+                } => {
+                    let encoder = encoder.get_or_insert_with(|| self.encoder());
+                    self.write_plane(encoder, &target, rect, stencil, &values);
+                    self.mark_written(&target);
+                }
                 Command::Blit(blit) => {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());
                     self.blit(encoder, &blit, None)?;
@@ -505,12 +518,17 @@ impl WebGpu {
             return Err(self.device_error());
         }
         let desc = texture.desc();
-        if desc.format.is_depth() {
-            return Err(gpu_error(
-                "depth backing is not readable as packed guest pixels",
-            ));
-        }
-        let image = self.image(texture);
+        let mut encoder = self.encoder();
+        let image = if desc.format.is_depth() {
+            if texture.sample_count() > 1 {
+                return Err(gpu_error(
+                    "multisample depth readback requires an explicit resolve",
+                ));
+            }
+            self.read_planes(&mut encoder, texture)
+        } else {
+            self.image(texture)
+        };
         let rgba_pitch = (desc.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ringdx explicit readback"),
@@ -518,7 +536,6 @@ impl WebGpu {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = self.encoder();
         encoder.copy_texture_to_buffer(
             image.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -572,7 +589,7 @@ impl WebGpu {
             .or_insert_with(|| {
                 let desc = texture.desc();
                 let usage = if desc.format.is_depth() {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
                 } else {
                     color_usage()
                 };
@@ -801,7 +818,13 @@ fn format_code(format: PixelFormat) -> u32 {
         PixelFormat::Argb1555 => 7,
         PixelFormat::Argb4444 => 8,
         PixelFormat::A1 => 9,
-        PixelFormat::Depth16 | PixelFormat::Depth24Stencil8 | PixelFormat::Depth32 => 0,
+        PixelFormat::Depth16
+        | PixelFormat::Depth24Stencil8
+        | PixelFormat::Depth32
+        | PixelFormat::Depth16Lockable
+        | PixelFormat::Depth32Lockable
+        | PixelFormat::Depth32FloatLockable
+        | PixelFormat::Stencil8Lockable => 0,
     }
 }
 

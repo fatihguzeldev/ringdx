@@ -382,6 +382,7 @@ impl Graphics {
         match &command {
             Command::Upload { texture, .. } => self.use_image(texture, true, false),
             Command::UploadBuffer { buffer, .. } => self.use_buffer(buffer),
+            Command::DepthUpload { target, .. } => self.use_image(target, true, true),
             Command::Fence => {}
             Command::Blit(blit) => self.use_blit(blit, true),
             Command::Scale(scale) => {

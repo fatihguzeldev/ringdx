@@ -37,6 +37,7 @@ impl Registers<'_> {
                     };
                 usize::try_from(i)
                     .ok()
+                    .filter(|n| *n < self.shader.profile.float_limit())
                     .and_then(|n| self.constants.get(n).map(|value| (n, value)))
                     .map_or([0.; 4], |(n, value)| {
                         self.shader

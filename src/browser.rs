@@ -427,6 +427,10 @@ impl BrowserState {
                     self.statistics.buffer_uploads += 1;
                     self.statistics.buffer_upload_bytes += bytes.len() as u64;
                 }
+                Command::DepthUpload { values, .. } => {
+                    self.statistics.uploads += 1;
+                    self.statistics.upload_bytes += values.len() as u64 * 4;
+                }
                 Command::Fence => {}
                 Command::Blit(_) | Command::Scale(_) => self.statistics.blits += 1,
                 Command::Draw(_) | Command::ProgramDraw(_) => self.statistics.draws += 1,

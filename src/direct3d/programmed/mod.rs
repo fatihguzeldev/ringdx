@@ -58,6 +58,9 @@ pub struct Session {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    Direct3dCreate8 {
+        sdk_version: u32,
+    },
     CreateFactory {
         version: Version,
     },
@@ -704,7 +707,15 @@ impl Session {
             return self.record_state(graphics, owner, members, request);
         }
         let response = match request {
-            Q::CreateFactory { version } => A::Handle(self.create_factory(version)),
+            Q::CreateFactory { version } => A::Handle(self.create_factory(version, 4)),
+            Q::Direct3dCreate8 { sdk_version } => {
+                let minor = match sdk_version {
+                    120 => 1,
+                    220 => 4,
+                    _ => return Err(Error::INVALID_CALL),
+                };
+                A::Handle(self.create_factory(Version::D3d8, minor))
+            }
             Q::AddRef { handle } => A::Number(self.add_ref(handle)?),
             Q::Release { handle } => A::Number(self.release(handle)?),
             Q::AdapterCount { factory } => {
@@ -736,8 +747,14 @@ impl Session {
                     max_user_clip_planes: 6,
                     max_point_size: crate::graphics::PointParameters::MAX_SIZE,
                     max_vertex_constants: if version == Version::D3d8 { 96 } else { 256 },
-                    vertex_shader_version: 0,
-                    pixel_shader_version: 0,
+                    vertex_shader_version: 0xfffe_0101,
+                    pixel_shader_version: 0xffff_0100
+                        | u32::from(
+                            self.factories
+                                .get(factory.0)
+                                .ok_or(Error::INVALID_CALL)?
+                                .legacy_pixel_minor,
+                        ),
                     event_queries: version != Version::D3d8,
                 })
             }
@@ -774,6 +791,7 @@ impl Session {
                     || version != Version::D3d8 && draw::program_color(format);
                 let usage = Usage(usage.0 & !srgb_query);
                 let available = srgb_supported
+                    && (!format.is_lockable_plane() || version.is_ex())
                     && (format != PixelFormat::A1 || d3d9ex::supports_a1(graphics, version))
                     && usage.validate_image(pool, format).is_ok()
                     && !(version.is_ex() && pool == Pool::Managed)

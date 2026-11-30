@@ -4,6 +4,7 @@ mod combiner;
 pub(crate) use combiner::CombinerStage;
 mod declaration;
 mod decode;
+mod legacy;
 mod lower;
 mod subroutines;
 mod vertex_1;

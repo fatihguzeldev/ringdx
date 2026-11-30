@@ -122,6 +122,13 @@ impl Usage {
     }
 
     pub(crate) fn validate_image(self, pool: Pool, format: PixelFormat) -> Result<()> {
+        if format.is_lockable_plane() {
+            return if self.0 == 0 && matches!(pool, Pool::SystemMem | Pool::Default) {
+                Ok(())
+            } else {
+                Err(Error::INVALID_CALL)
+            };
+        }
         let implemented =
             Self::RENDER_TARGET | Self::DEPTH_STENCIL | Self::DYNAMIC | Self::TEXT_API;
         if self.0 & !implemented != 0 {

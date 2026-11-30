@@ -515,7 +515,10 @@ fn allocate_image(
     if levels > max_levels || surface && levels != 1 || desc.format.is_depth() && levels != 1 {
         return Err(Error::INVALID_CALL);
     }
-    if lockable && desc.format.is_depth() {
+    if desc.format.is_lockable_plane() && (!surface || levels != 1 || sample_count != 1) {
+        return Err(Error::INVALID_CALL);
+    }
+    if lockable && desc.format.is_depth() && !desc.format.is_lockable_plane() {
         return Err(Error::NOT_AVAILABLE);
     }
 
@@ -527,7 +530,7 @@ fn allocate_image(
             ..desc
         };
         for _ in 0..shape.planes(level) {
-            let gpu = if gpu_available && pool.gpu_visible() {
+            let gpu = if gpu_available && pool.gpu_visible() && !desc.format.is_lockable_plane() {
                 Some(graphics.create_attachment(desc, sample_count)?)
             } else {
                 None
@@ -545,7 +548,10 @@ fn allocate_image(
             })));
         }
     }
-    let lockable = lockable || !matches!(pool, Pool::Default) || usage.has(Usage::DYNAMIC);
+    let lockable = lockable
+        || desc.format.is_lockable_plane()
+        || !matches!(pool, Pool::Default)
+        || usage.has(Usage::DYNAMIC);
     Ok(ImageResource {
         levels: storage,
         shape,
@@ -715,6 +721,9 @@ impl Session {
         let gpu_available = self.resource_gpu_available(owner)?;
         if device.version.is_ex() && spec.pool == Pool::Managed {
             return Err(Error::INVALID_CALL);
+        }
+        if spec.desc.format.is_lockable_plane() && !device.version.is_ex() {
+            return Err(Error::NOT_AVAILABLE);
         }
         if spec.desc.format == crate::graphics::PixelFormat::A1
             && (!super::d3d9ex::supports_a1(graphics, device.version) || spec.levels != 1)

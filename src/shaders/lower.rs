@@ -12,6 +12,7 @@ use super::{
 const POSITION: Semantic = Semantic::new(SemanticUsage::Position, 0);
 const POSITION_T: Semantic = Semantic::new(SemanticUsage::PositionT, 0);
 const DIFFUSE: Semantic = Semantic::new(SemanticUsage::Color, 0);
+const TEXCOORD0: Semantic = Semantic::new(SemanticUsage::TexCoord, 0);
 pub const OCCLUSION_TARGET: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -57,11 +58,25 @@ impl LinkedProgram {
         pixel: Option<&Shader>,
         declaration: &VertexDeclaration,
     ) -> Result<Self, ShaderError> {
+        Self::link_with_fixed_stage0(vertex, pixel, declaration, false)
+    }
+
+    pub(crate) fn link_with_fixed_stage0(
+        vertex: Option<&Shader>,
+        pixel: Option<&Shader>,
+        declaration: &VertexDeclaration,
+        fixed_stage0: bool,
+    ) -> Result<Self, ShaderError> {
         if vertex.is_some_and(|shader| shader.stage() != Stage::Vertex)
             || pixel.is_some_and(|shader| shader.stage() != Stage::Pixel)
         {
             return Err(ShaderError::link(
                 "a shader was supplied for the wrong stage",
+            ));
+        }
+        if fixed_stage0 && pixel.is_some() {
+            return Err(ShaderError::link(
+                "fixed stage zero requires fixed pixel processing",
             ));
         }
 
@@ -73,6 +88,7 @@ impl LinkedProgram {
             declaration,
             &vertex_registers,
             &pixel_registers,
+            fixed_stage0,
         )?;
 
         let mut samplers = Vec::new();
@@ -85,6 +101,14 @@ impl LinkedProgram {
                     dimension: shader.samplers[&slot],
                 });
             }
+        }
+        if fixed_stage0 {
+            samplers.push(Sampler {
+                binding: 2 + 2 * samplers.len() as u32,
+                stage: Stage::Pixel,
+                slot: 0,
+                dimension: TextureDimension::D2,
+            });
         }
         if samplers.len() > 16 {
             return Err(ShaderError::link(
@@ -142,7 +166,14 @@ impl LinkedProgram {
             .pixel_inputs
             .values()
             .any(|input| matches!(input, Input::Face));
-        interface.emit_pixel(&mut wgsl, pixel, &pixel_registers, &outputs, reads_face);
+        interface.emit_pixel(
+            &mut wgsl,
+            pixel,
+            &pixel_registers,
+            &outputs,
+            reads_face,
+            fixed_stage0,
+        );
         Ok(Self {
             wgsl,
             attributes: interface.attributes,
@@ -240,6 +271,7 @@ impl Interface {
         declaration: &VertexDeclaration,
         vertex_registers: &BTreeSet<Register>,
         pixel_registers: &BTreeSet<Register>,
+        fixed_stage0: bool,
     ) -> Result<Self, ShaderError> {
         let mut interface = Self {
             attributes: Vec::new(),
@@ -372,6 +404,17 @@ impl Interface {
                 value: [value; 4],
                 centroid: false,
             });
+            if fixed_stage0 {
+                let uv = if vertex.is_some() && !vertex_outputs.contains_key(&TEXCOORD0) {
+                    VaryingValue::Default
+                } else {
+                    interface.varying_source(TEXCOORD0, vertex, declaration, &vertex_outputs)?
+                };
+                interface.varyings.push(Varying {
+                    value: [uv; 4],
+                    centroid: false,
+                });
+            }
         }
         Ok(interface)
     }
@@ -516,6 +559,7 @@ impl Interface {
         registers: &BTreeSet<Register>,
         outputs: &Outputs,
         reads_face: bool,
+        fixed_stage0: bool,
     ) {
         if let Some(shader) = shader {
             emit_constants(wgsl, shader);
@@ -529,6 +573,9 @@ impl Interface {
         if let Some(shader) = shader {
             emit_registers(wgsl, shader, registers, &self.pixel_inputs);
             emit_body(wgsl, shader);
+        } else if fixed_stage0 {
+            let opaque = Stage::Pixel.opaque_mask_override();
+            writeln!(wgsl, "    let stage0 = sampled_color(textureSample(ps_texture0, ps_sampler0, input.varying1.xy), ({opaque} & 1u) != 0u);").unwrap();
         }
         wgsl.push_str("    return D3dPixelOutput(");
         for slot in 0..outputs.colors {
@@ -541,6 +588,8 @@ impl Interface {
                 } else {
                     write!(wgsl, "color{slot}").unwrap();
                 }
+            } else if fixed_stage0 {
+                wgsl.push_str("vec4f(stage0.rgb * input.varying0.rgb, stage0.a)");
             } else {
                 wgsl.push_str("input.varying0");
             }

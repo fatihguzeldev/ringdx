@@ -29,7 +29,7 @@ pub(super) struct Programs {
     uniforms: UniformCache<ConstantBank>,
     transforms: UniformCache<Matrix>,
     lights: UniformCache<crate::graphics::VertexLighting>,
-    parameters: HashMap<[[u32; 4]; 10], wgpu::Buffer>,
+    parameters: HashMap<[[u32; 4]; 16], wgpu::Buffer>,
     pipeline_builds: u64,
     bind_group_builds: u64,
     render_passes: u64,
@@ -221,6 +221,12 @@ impl Programs {
             world_view[3],
             point_size,
             point_scale,
+            draw.clip_planes[0].map(f32::to_bits),
+            draw.clip_planes[1].map(f32::to_bits),
+            draw.clip_planes[2].map(f32::to_bits),
+            draw.clip_planes[3].map(f32::to_bits),
+            draw.clip_planes[4].map(f32::to_bits),
+            draw.clip_planes[5].map(f32::to_bits),
         ];
         if self.parameters.len() >= MAX_DRAW_PARAMETER_BUFFERS
             && !self.parameters.contains_key(&parameters)

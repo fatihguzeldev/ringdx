@@ -452,6 +452,7 @@ impl Session {
             }
         }
         let key = ProgramKey {
+            clip: bindings.clipping && bindings.clip_mask != 0,
             points: points.then_some(bindings.points.sprite),
             legacy_samplers,
             vertex: bindings.vertex_shader,
@@ -486,8 +487,15 @@ impl Session {
             .map_err(shader_error)?;
         let pixel = specialized.as_ref().or(pixel);
         let linked = Arc::new(
-            LinkedProgram::link_with_stages(vertex, pixel, &declaration, &key.stages, key.points)
-                .map_err(shader_error)?,
+            LinkedProgram::link_with_stages(
+                vertex,
+                pixel,
+                &declaration,
+                &key.stages,
+                key.points,
+                key.clip,
+            )
+            .map_err(shader_error)?,
         );
         let cache = &mut self.device_mut(owner)?.linked;
         if cache.len() >= 256 {
@@ -671,7 +679,23 @@ impl Session {
         let lighting = program
             .uses_lighting()
             .then(|| Arc::clone(&bindings.lighting.uniform));
+        let mut clip_planes = [[0.; 4]; 6];
+        if bindings.clipping && bindings.clip_mask != 0 {
+            let world = bindings.transforms.get(256)?;
+            for (index, dest) in clip_planes.iter_mut().enumerate() {
+                if bindings.clip_mask & (1 << index) != 0 {
+                    let plane = bindings.clip_planes[index];
+                    // Fixed-function equations are in world space. Vertex shaders supply clip-space positions.
+                    *dest = if fixed_transform.is_some() {
+                        world.map(|row| row.iter().zip(plane).map(|(a, b)| a * b).sum())
+                    } else {
+                        plane
+                    };
+                }
+            }
+        }
         Ok(Some(ProgramDraw {
+            clip_planes,
             points: points.then_some((bindings.points, bindings.transforms.world_view)),
             lighting,
             fog: raster.fog_enabled.then_some(crate::graphics::DrawFog {

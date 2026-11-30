@@ -335,6 +335,15 @@ pub enum Request {
     GetViewport {
         device: Handle,
     },
+    SetClipPlane {
+        device: Handle,
+        index: u32,
+        equation: [f32; 4],
+    },
+    GetClipPlane {
+        device: Handle,
+        index: u32,
+    },
     SetMaterial {
         device: Handle,
         material: Material,
@@ -529,6 +538,7 @@ pub struct Caps {
     pub max_streams: u32,
     pub max_render_targets: u32,
     pub max_occlusion_render_targets: u32,
+    pub max_user_clip_planes: u32,
     pub max_point_size: f32,
     pub max_vertex_constants: u32,
     pub vertex_shader_version: u32,
@@ -569,6 +579,7 @@ pub enum Response {
     Volume(VolumeDesc),
     Viewport(DeviceViewport),
     Transform(Matrix),
+    Plane([f32; 4]),
     Light(Light),
     Material(Material),
     Scissor(Option<Rect>),
@@ -720,6 +731,7 @@ impl Session {
                     } else {
                         self.occlusion_color_targets()
                     },
+                    max_user_clip_planes: 6,
                     max_point_size: crate::graphics::PointParameters::MAX_SIZE,
                     max_vertex_constants: if version == Version::D3d8 { 96 } else { 256 },
                     vertex_shader_version: 0,
@@ -1083,6 +1095,30 @@ impl Session {
                 A::Unit
             }
             Q::GetViewport { device } => A::Viewport(self.device(device)?.bindings.viewport),
+            Q::SetClipPlane {
+                device,
+                index,
+                equation,
+            } => {
+                if !equation.into_iter().all(f32::is_finite) {
+                    return Err(Error::INVALID_CALL);
+                }
+                *self
+                    .device_mut(device)?
+                    .bindings
+                    .clip_planes
+                    .get_mut(index as usize)
+                    .ok_or(Error::INVALID_CALL)? = equation;
+                A::Unit
+            }
+            Q::GetClipPlane { device, index } => A::Plane(
+                *self
+                    .device(device)?
+                    .bindings
+                    .clip_planes
+                    .get(index as usize)
+                    .ok_or(Error::INVALID_CALL)?,
+            ),
             Q::SetMaterial { device, material } => done!(
                 self.device_mut(device)?
                     .bindings

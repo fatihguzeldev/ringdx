@@ -177,6 +177,9 @@ pub(super) struct Bindings {
     pub(super) pixel_constants: Arc<ConstantBank>,
     pub(super) transforms: FixedTransforms,
     pub(super) stages: super::stages::Stages,
+    pub(super) clip_planes: [[f32; 4]; 6],
+    pub(super) clip_mask: u32,
+    pub(super) clipping: bool,
     pub(super) fog: crate::graphics::FogParameters,
     pub(super) points: crate::graphics::PointParameters,
     pub(super) lighting: super::lighting::Lighting,
@@ -222,6 +225,9 @@ impl Bindings {
             pixel_constants: Arc::new(ConstantBank::default()),
             transforms: FixedTransforms::default(),
             stages: Default::default(),
+            clip_planes: [[0.; 4]; 6],
+            clip_mask: 0,
+            clipping: true,
             fog: Default::default(),
             points: Default::default(),
             lighting: Default::default(),
@@ -318,6 +324,7 @@ pub(super) struct Device {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ProgramKey {
+    pub(super) clip: bool,
     pub(super) points: Option<bool>,
     pub(super) vertex: Option<Handle>,
     pub(super) pixel: Option<Handle>,

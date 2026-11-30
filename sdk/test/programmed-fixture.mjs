@@ -240,6 +240,31 @@ async function verifyTextureStages() {
   } finally {session.free();}
 }
 
+async function verifyClipPlanes(version) {
+  const session = await createSession();
+  try {
+    const { device, dev } = calls(session, version);
+    const surface = dev("back_buffer").value;
+    dev("set_fvf", { fvf: 0x42 });
+    dev("set_render_state", { state: 22, value: 1 });
+    dev("set_clip_plane", { index: 5, equation: [1, 0, 0, .25] });
+    const saved = dev("capture_state").value;
+    dev("set_clip_plane", { index: 5, equation: [0, 0, 0, 0] });
+    dev("apply_state", { block: saved });
+    check(dev("get_clip_plane", { index: 5 }).value[3] === .25, "clip plane capture");
+    for (const mask of [32, 0]) {
+      dev("set_render_state", { state: 152, value: mask });
+      dev("clear", { color: 0xff0000ff });
+      dev("begin_scene");
+      dev("draw_up", { primitive: "triangle_list", primitive_count: 1, stride: 16, bytes: vertices() });
+      dev("end_scene");
+      const image = await session.readbackDeviceSurface(device, surface, 0);
+      check(pixel(image, 8, 8).join() === (mask ? "255,0,0" : "0,255,0"), version + " clipped side");
+      check(pixel(image, 18, 8).join() === "0,255,0", version + " retained side");
+    }
+  } finally { session.free(); }
+}
+
 async function verifyFog(version) {
   const session = await createSession();
   try {
@@ -679,6 +704,8 @@ export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
   await verifyTextureStages();
+  await verifyClipPlanes("d3d8");
+  await verifyClipPlanes("d3d9");
   await verifyFog("d3d8");
   await verifyFog("d3d9");
   await verifyLights("d3d8");

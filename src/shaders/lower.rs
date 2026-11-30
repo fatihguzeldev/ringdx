@@ -65,6 +65,7 @@ impl LinkedProgram {
             declaration,
             &[CombinerStage::default(); 8],
             None,
+            false,
         )
     }
 
@@ -74,6 +75,7 @@ impl LinkedProgram {
         declaration: &VertexDeclaration,
         stages: &[CombinerStage; 8],
         points: Option<bool>,
+        clip: bool,
     ) -> Result<Self, ShaderError> {
         if vertex.is_some_and(|shader| shader.stage() != Stage::Vertex)
             || pixel.is_some_and(|shader| shader.stage() != Stage::Pixel)
@@ -90,7 +92,7 @@ impl LinkedProgram {
 
         let vertex_registers = vertex.map(registers).unwrap_or_default();
         let pixel_registers = pixel.map(registers).unwrap_or_default();
-        let interface = Interface::new(
+        let mut interface = Interface::new(
             vertex,
             pixel,
             declaration,
@@ -100,6 +102,7 @@ impl LinkedProgram {
             points,
         )?;
 
+        interface.clip = clip && !interface.position_transformed;
         let mut samplers = Vec::new();
         for shader in [vertex, pixel].into_iter().flatten() {
             for &slot in &shader.used_samplers {
@@ -138,7 +141,7 @@ impl LinkedProgram {
             "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, bump: array<array<vec4f, 2>, 8>, }\n\
              @group(0) @binding(0) var<uniform> vertex_constants: D3dConstants;\n\
              @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
-             struct DrawParameters { viewport: vec4f, alpha: vec4u, fog_modes: vec4u, fog_params: vec4f, world_view: mat4x4f, point_size:vec4f, point_scale:vec4f, }\n\
+             struct DrawParameters { viewport: vec4f, alpha: vec4u, fog_modes: vec4u, fog_params: vec4f, world_view: mat4x4f, point_size:vec4f, point_scale:vec4f, clip_planes:array<vec4f,6>, }\n\
              override alpha_comparison: u32 = 8u;\n\
              @group(0) @binding(64) var<uniform> draw_parameters: DrawParameters;\n",
         );
@@ -290,6 +293,7 @@ struct Varying {
 }
 
 struct Interface {
+    clip: bool,
     attributes: Vec<Attribute>,
     vertex_inputs: BTreeMap<Register, Input>,
     pixel_inputs: BTreeMap<Register, Input>,
@@ -317,6 +321,7 @@ impl Interface {
         points: Option<bool>,
     ) -> Result<Self, ShaderError> {
         let mut interface = Self {
+            clip: false,
             attributes: Vec::new(),
             vertex_inputs: BTreeMap::new(),
             pixel_inputs: BTreeMap::new(),
@@ -604,6 +609,14 @@ impl Interface {
             wgsl.push_str("}\n");
         }
         wgsl.push_str("struct D3dVaryings {\n    @builtin(position) position: vec4f,\n");
+        if self.clip {
+            writeln!(
+                wgsl,
+                "    @location({}) @interpolate(perspective, sample) clip_vertex: vec4f,",
+                self.varyings.len() + usize::from(self.supports_fog)
+            )
+            .unwrap();
+        }
         if self.supports_fog {
             writeln!(
                 wgsl,
@@ -708,6 +721,9 @@ impl Interface {
             "    let corrected_position = vec4f(clip_position.xy + {offset} * clip_position.w / draw_viewport.xy, clip_position.zw);\n\
              \x20   return D3dVaryings(corrected_position",
         ).unwrap();
+        if self.clip {
+            wgsl.push_str(", native_position");
+        }
         if self.supports_fog {
             wgsl.push_str(", fog_value");
         }
@@ -750,6 +766,9 @@ impl Interface {
             emit_body(wgsl, shader);
         } else if stages[0].color_op > 1 {
             super::combiner::emit(stages, &self.uvs, self.fixed_specular, wgsl);
+        }
+        if self.clip {
+            wgsl.push_str("    for (var plane = 0u; plane < 6u; plane++) { if (dot(input.clip_vertex, draw_parameters.clip_planes[plane]) < 0.0) { discard; } }\n");
         }
         wgsl.push_str("    var output = D3dPixelOutput(");
         for slot in 0..outputs.colors {

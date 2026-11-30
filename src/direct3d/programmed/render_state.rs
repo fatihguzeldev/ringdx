@@ -70,6 +70,9 @@ impl Bindings {
                 Arc::make_mut(&mut self.stages.constants).floats[0] =
                     crate::direct3d::vertices::argb(value);
             }
+            136 => self.clipping = value != 0,
+            152 if value < (1 << 6) => self.clip_mask = value,
+            152 => return Err(Error::INVALID_CALL),
             137 | 139 | 141..=143 | 145..=148 => self.lighting.set_render(state, value)?,
             154 | 155 | 158..=160 | 166 => {
                 let f = f32::from_bits(value);
@@ -127,6 +130,8 @@ impl Bindings {
             58 => self.stencil.read_mask,
             59 => self.stencil.write_mask,
             60 => raster.texture_factor,
+            136 => u32::from(self.clipping),
+            152 => self.clip_mask,
             137 | 139 | 141..=143 | 145..=148 => self.lighting.render(state),
             154 => self.points.size.to_bits(),
             155 => self.points.min.to_bits(),

@@ -9,6 +9,7 @@ pub(super) enum Member {
     Sampler(usize),
     Texture(usize),
     Transform(u32),
+    ClipPlane(u32),
     Material,
     Light(u32),
     LightEnable(u32),
@@ -55,6 +56,7 @@ pub(super) fn members_written(request: &Request) -> Option<(Handle, Vec<Member>)
         Q::SetIndices { device, .. } => (*device, M::Indices),
         Q::SetShader { device, stage } => (*device, M::Shader(stage.vertex)),
         Q::SetDeclaration { device, .. } | Q::SetFvf { device, .. } => (*device, M::Layout),
+        Q::SetClipPlane { device, index, .. } => (*device, M::ClipPlane(*index)),
         Q::SetMaterial { device, .. } => (*device, M::Material),
         Q::SetLight { device, index, .. } => (*device, M::Light(*index)),
         Q::LightEnable { device, index, .. } => (*device, M::LightEnable(*index)),
@@ -84,7 +86,7 @@ pub(super) fn members_written(request: &Request) -> Option<(Handle, Vec<Member>)
             return Some((
                 *device,
                 (0..len.min(256))
-                    .map(|i| M::Register(*vertex, bank, *start as usize + i))
+                    .map(|i| M::Register(*vertex, bank, (*start as usize).saturating_add(i)))
                     .collect(),
             ));
         }
@@ -104,6 +106,7 @@ impl Member {
                 from.stage_state(slot, state, version)?,
                 version,
             )?,
+            ClipPlane(i) => to.clip_planes[i as usize] = from.clip_planes[i as usize],
             Transform(s) if (16..=23).contains(&s) => {
                 to.stages.set_matrix(s, from.stages.get_matrix(s), false)?
             }
@@ -191,7 +194,7 @@ impl StateBlock {
             .collect();
         keys.extend([Shader(vertex), Constants(vertex)]);
         if vertex {
-            keys.extend((154..=160).chain([166]).map(Render));
+            keys.extend((154..=160).chain([136, 152, 166]).map(Render));
         }
         if vertex {
             keys.insert(Layout);

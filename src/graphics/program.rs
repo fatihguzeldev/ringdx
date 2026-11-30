@@ -143,6 +143,7 @@ impl Default for PointParameters {
 /// Fully resolved GPU operation. The API owner checks bounds and publishes it atomically.
 #[derive(Clone, Debug)]
 pub struct ProgramDraw {
+    pub clip_planes: [[f32; 4]; 6],
     pub targets: Vec<Option<Texture>>,
     pub depth: Option<Texture>,
     pub program: Arc<LinkedProgram>,

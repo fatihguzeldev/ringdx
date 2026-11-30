@@ -8,6 +8,10 @@
 
   window.result = (async () => {
     try {
+      if (new URLSearchParams(location.search).has("d3d8-benchmark")) {
+        const { benchmarkD3d8 } = await import("./d3d8-benchmark.mjs");
+        return { ok: true, details: await benchmarkD3d8() };
+      }
       if (new URLSearchParams(location.search).has("d3d9-benchmark")) {
         const { benchmarkD3d9 } = await import("./d3d9-benchmark.mjs");
         return { ok: true, details: await benchmarkD3d9() };

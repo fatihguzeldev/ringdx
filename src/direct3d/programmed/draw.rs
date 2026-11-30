@@ -498,8 +498,12 @@ impl Session {
             .map_err(shader_error)?,
         );
         let cache = &mut self.device_mut(owner)?.linked;
-        if cache.len() >= 256 {
-            cache.clear();
+        // Keep a full legacy shader corpus resident. Retire one variant on overflow
+        // so creating one more program does not discard every other pipeline.
+        if cache.len() >= 4096
+            && let Some(old) = cache.keys().next().copied()
+        {
+            cache.remove(&old);
         }
         cache.insert(key, Arc::clone(&linked));
         Ok(linked)

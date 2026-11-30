@@ -3,7 +3,7 @@ use crate::graphics::Timestamp;
 
 const CAPACITY: u32 = 256;
 
-pub(super) fn marker_pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
+fn marker_pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ringdx timestamp marker"),
         source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn mark() {}".into()),
@@ -18,12 +18,14 @@ pub(super) fn marker_pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
     })
 }
 
-pub(super) struct TimestampBatch {
+#[derive(Clone)]
+pub(super) struct TimestampArena {
     set: wgpu::QuerySet,
-    pending: Vec<Timestamp>,
+    resolved: wgpu::Buffer,
+    pipeline: wgpu::ComputePipeline,
 }
 
-impl TimestampBatch {
+impl TimestampArena {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -31,31 +33,45 @@ impl TimestampBatch {
                 ty: wgpu::QueryType::Timestamp,
                 count: CAPACITY,
             }),
+            resolved: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ringdx resolved timestamps"),
+                size: u64::from(CAPACITY) * 8,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            pipeline: marker_pipeline(device),
+        }
+    }
+    pub(super) fn batch(&self) -> TimestampBatch {
+        TimestampBatch {
+            arena: self.clone(),
             pending: Vec::new(),
         }
     }
+}
 
+pub(super) struct TimestampBatch {
+    arena: TimestampArena,
+    pending: Vec<Timestamp>,
+}
+
+impl TimestampBatch {
     pub(super) fn full(&self) -> bool {
         self.pending.len() == CAPACITY as usize
     }
 
-    pub(super) fn record(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::ComputePipeline,
-        timestamp: Timestamp,
-    ) {
+    pub(super) fn record(&mut self, encoder: &mut wgpu::CommandEncoder, timestamp: Timestamp) {
         // Core timestamp-query permits pass-boundary writes without the native-only encoder feature.
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ringdx timestamp marker"),
             timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                query_set: &self.set,
+                query_set: &self.arena.set,
                 beginning_of_pass_write_index: None,
                 end_of_pass_write_index: Some(self.pending.len() as u32),
             }),
         });
         // Drivers may elide an empty pass, leaving its resolved timestamp at zero.
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&self.arena.pipeline);
         pass.dispatch_workgroups(1, 1, 1);
         drop(pass);
         self.pending.push(timestamp);
@@ -68,20 +84,16 @@ impl TimestampBatch {
     ) -> TimestampReadback {
         let count = self.pending.len() as u32;
         let size = u64::from(count) * 8;
-        let resolved = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ringdx resolved timestamps"),
-            size,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
         let mapped = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ringdx timestamp results"),
             size,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        encoder.resolve_query_set(&self.set, 0..count, &resolved, 0);
-        encoder.copy_buffer_to_buffer(&resolved, 0, &mapped, 0, size);
+        // The queue orders this copy before any later marker reuses a slot, including
+        // markers in a subsequent command buffer. Each batch has its own mapped result.
+        encoder.resolve_query_set(&self.arena.set, 0..count, &self.arena.resolved, 0);
+        encoder.copy_buffer_to_buffer(&self.arena.resolved, 0, &mapped, 0, size);
         TimestampReadback {
             mapped,
             pending: self.pending,
@@ -105,10 +117,12 @@ impl TimestampReadback {
                     }
                     drop(view);
                     self.mapped.unmap();
+                    self.mapped.destroy();
                     return;
                 }
                 self.mapped.unmap();
             }
+            self.mapped.destroy();
             for slot in &self.pending {
                 slot.complete(None);
             }

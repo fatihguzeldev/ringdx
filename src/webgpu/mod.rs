@@ -186,7 +186,7 @@ pub struct WebGpu {
     pipelines: Pipelines,
     programs: Programs,
     occlusion: OcclusionRenderer,
-    timestamp_marker: Option<wgpu::ComputePipeline>,
+    timestamp_arena: Option<timestamp::TimestampArena>,
     scratch: HashMap<ScratchKey, GpuImage>,
     default_texture: GpuImage,
     default_palette: GpuImage,
@@ -335,7 +335,7 @@ impl WebGpu {
             plane_pipelines: depth::Planes::default(),
             resolve_bytes: 0,
             occlusion: OcclusionRenderer::default(),
-            timestamp_marker: None,
+            timestamp_arena: None,
             scratch: HashMap::new(),
             default_texture,
             default_palette,
@@ -459,12 +459,13 @@ impl WebGpu {
                         timestamp_readbacks
                             .push(timestamps.take().unwrap().resolve(&self.device, encoder));
                     }
-                    let pipeline = self
-                        .timestamp_marker
-                        .get_or_insert_with(|| timestamp::marker_pipeline(&self.device));
                     timestamps
-                        .get_or_insert_with(|| timestamp::TimestampBatch::new(&self.device))
-                        .record(encoder, pipeline, token);
+                        .get_or_insert_with(|| {
+                            self.timestamp_arena
+                                .get_or_insert_with(|| timestamp::TimestampArena::new(&self.device))
+                                .batch()
+                        })
+                        .record(encoder, token);
                 }
                 Command::Blit(blit) => {
                     let encoder = encoder.get_or_insert_with(|| self.encoder());

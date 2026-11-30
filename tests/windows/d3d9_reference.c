@@ -23,6 +23,8 @@ static int check_pixel(IDirect3DDevice9 *device, IDirect3DSurface9 *target,
     return 0;
 }
 
+#include "d3d9_shader_reference.h"
+
 static int check_alpha(IDirect3DDevice9 *device) {
     struct vertex vertices[] = {
         {-.8f, .8f,.25f,0x7f00ff00}, {-.8f,-.8f,.25f,0x7f00ff00}, {.8f,.8f,.25f,0x7f00ff00}
@@ -139,7 +141,8 @@ int main(void) {
     present.BackBufferWidth = present.BackBufferHeight = 32;
     IDirect3DDevice9 *device;
     OK(IDirect3D9_CreateDevice(factory,D3DADAPTER_DEFAULT,D3DDEVTYPE_HAL,window,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&present,&device));
-    int failed = check_alpha(device) || check_resource_and_query(device) || check_reset(device, present);
+    int failed = check_modern_shaders(device) || check_alpha(device) ||
+                 check_resource_and_query(device) || check_reset(device, present);
     IDirect3DDevice9_Release(device);
     IDirect3D9_Release(factory);
     DestroyWindow(window);

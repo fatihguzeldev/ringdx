@@ -1216,3 +1216,107 @@ fn failed_copy_validation_queues_nothing_and_explicit_readback_can_retry() {
     session.call(&mut gfx, copy).unwrap();
     assert_eq!(gfx.sequence(), written);
 }
+
+#[test]
+fn deleting_bound_d3d8_shaders_unbinds_them_and_zero_clears_fvf() {
+    let mut session = Session::new();
+    let mut graphics = Graphics::new();
+    let device = new_device(&mut session, &mut graphics, Version::D3d8);
+    let mut call = |request| session.call(&mut graphics, R::D3d8 { request });
+    let bytes = |words: &[u32]| {
+        words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let declaration = bytes(&[0x2000_0000, 0x4002_0000, 0xffff_ffff]);
+    let vs = bytes(&[0xfffe_0101, 1, 0xc00f_0000, 0x90e4_0000, 0xffff]);
+    let ps = bytes(&[0xffff_0101, 1, 0x800f_0000, 0x90e4_0000, 0xffff]);
+    let Response::Number(vertex) = call(D3d8Request::CreateVertexShader {
+        device,
+        declaration: declaration.clone(),
+        function: vs.clone(),
+    })
+    .unwrap() else {
+        panic!()
+    };
+    let Response::Number(pixel) = call(D3d8Request::CreatePixelShader {
+        device,
+        function: ps,
+    })
+    .unwrap() else {
+        panic!()
+    };
+    call(D3d8Request::SetVertexShader {
+        device,
+        value: 0x42,
+    })
+    .unwrap();
+    call(D3d8Request::SetVertexShader { device, value: 0 }).unwrap();
+    assert!(matches!(
+        call(D3d8Request::GetVertexShader { device }).unwrap(),
+        Response::Number(0)
+    ));
+    call(D3d8Request::SetVertexShader {
+        device,
+        value: vertex,
+    })
+    .unwrap();
+    call(D3d8Request::SetPixelShader {
+        device,
+        value: pixel,
+    })
+    .unwrap();
+    call(D3d8Request::DeleteVertexShader {
+        device,
+        value: vertex,
+    })
+    .unwrap();
+    call(D3d8Request::DeletePixelShader {
+        device,
+        value: pixel,
+    })
+    .unwrap();
+    assert!(matches!(
+        call(D3d8Request::GetVertexShader { device }).unwrap(),
+        Response::Number(0)
+    ));
+    assert!(matches!(
+        call(D3d8Request::GetPixelShader { device }).unwrap(),
+        Response::Number(0)
+    ));
+    assert_eq!(
+        call(D3d8Request::DeletePixelShader {
+            device,
+            value: pixel
+        })
+        .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    let undeclared = bytes(&[0xfffe_0101, 1, 0xc00f_0000, 0x90e4_0001, 0xffff]);
+    assert_eq!(
+        call(D3d8Request::CreateVertexShader {
+            device,
+            declaration,
+            function: undeclared
+        })
+        .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    let short_normal = bytes(&[0x2000_0000, 0x4002_0000, 0x4001_0003, 0xffff_ffff]);
+    assert_eq!(
+        call(D3d8Request::CreateVertexShader {
+            device,
+            declaration: short_normal.clone(),
+            function: vec![]
+        })
+        .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    call(D3d8Request::CreateVertexShader {
+        device,
+        declaration: short_normal,
+        function: vs,
+    })
+    .unwrap();
+}

@@ -808,6 +808,22 @@ fn registers(shader: &Shader) -> BTreeSet<Register> {
     used
 }
 
+impl Shader {
+    pub(crate) fn validate_d3d8_inputs(
+        &self,
+        declaration: &VertexDeclaration,
+    ) -> Result<(), ShaderError> {
+        if registers(self).iter().any(|&register| {
+            register.file == File::Input && vertex_element(self, declaration, register).is_none()
+        }) {
+            return Err(ShaderError::link(
+                "vertex input is absent from the declaration",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn name(register: Register) -> String {
     let prefix = match register.file {
         File::Temp => "r",

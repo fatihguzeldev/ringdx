@@ -6,7 +6,7 @@ use std::sync::{
 use serde::{Deserialize, Serialize};
 
 use crate::graphics::{Graphics, Rect};
-use crate::shaders::{Api, Shader, Stage, VertexDeclaration};
+use crate::shaders::{Api, SemanticUsage, Shader, Stage, VertexDeclaration, VertexFormat};
 
 use super::draw::shader_error;
 use super::resources::ResourceKind;
@@ -123,9 +123,19 @@ impl Session {
                 let declaration =
                     Arc::new(VertexDeclaration::decode_d3d8(&declaration).map_err(shader_error)?);
                 let shader = if function.is_empty() {
+                    if declaration.elements().iter().any(|element| {
+                        element.semantic.usage == SemanticUsage::Normal
+                            && element.format != VertexFormat::Float3
+                    }) {
+                        return Err(Error::INVALID_CALL);
+                    }
                     None
                 } else {
-                    Some(self.decode_d3d8(&function, Stage::Vertex)?)
+                    let shader = self.decode_d3d8(&function, Stage::Vertex)?;
+                    shader
+                        .validate_d3d8_inputs(&declaration)
+                        .map_err(shader_error)?;
+                    Some(shader)
                 };
                 Response::Number(self.create_d3d8_token(
                     device,
@@ -146,7 +156,9 @@ impl Session {
             }
             Q::SetVertexShader { device, value } => {
                 self.require_d3d8(device)?;
-                if value < 0x8000_0000 {
+                if value == 0 {
+                    self.clear_d3d8_vertex_shader(device)?;
+                } else if value < 0x8000_0000 {
                     self.set_fvf(device, value)?;
                 } else {
                     let token = self.d3d8_token(device, value, Stage::Vertex)?;
@@ -359,13 +371,25 @@ impl Session {
         self.add_resource(owner, Pool::Managed, Usage::default(), kind, true)
     }
 
+    fn clear_d3d8_vertex_shader(&mut self, owner: Handle) -> Result<()> {
+        self.set_shader(owner, true, None)?;
+        let declaration = self.device(owner)?.bindings.declaration;
+        self.replace_binding(declaration, None)?;
+        let bindings = &mut self.device_mut(owner)?.bindings;
+        bindings.declaration = None;
+        bindings.fvf = None;
+        bindings.d3d8_vertex_token = None;
+        Ok(())
+    }
+
     fn delete_d3d8_token(&mut self, owner: Handle, value: u32, stage: Stage) -> Result<()> {
         let token = self.d3d8_token(owner, value, stage)?;
         let bindings = &self.device(owner)?.bindings;
-        if stage == Stage::Vertex && bindings.d3d8_vertex_token == Some(value)
-            || stage == Stage::Pixel && bindings.d3d8_pixel_token == Some(value)
-        {
-            return Err(Error::INVALID_CALL);
+        if stage == Stage::Vertex && bindings.d3d8_vertex_token == Some(value) {
+            self.clear_d3d8_vertex_shader(owner)?;
+        } else if stage == Stage::Pixel && bindings.d3d8_pixel_token == Some(value) {
+            self.set_shader(owner, false, None)?;
+            self.device_mut(owner)?.bindings.d3d8_pixel_token = None;
         }
         self.device_mut(owner)?.shader_tokens.remove(&value);
         for reference in token.references() {

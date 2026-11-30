@@ -195,7 +195,18 @@ impl Session {
         request: TextureRequest,
     ) -> Result<Response> {
         use TextureRequest::*;
-        self.device(owner)?.state.check()?;
+        let gpu_available = self.resource_gpu_available(owner)?;
+        if !gpu_available {
+            let texture = match &request {
+                LockBox { texture, .. } | UnlockBox { texture, .. } => Some(*texture),
+                _ => None,
+            };
+            if let Some(texture) = texture {
+                for plane in &self.image(texture, owner)?.levels {
+                    plane.borrow_mut().detach_after_loss(graphics);
+                }
+            }
+        }
         match request {
             CreateCube { spec } => {
                 if spec.desc.width != spec.desc.height {
@@ -344,7 +355,7 @@ impl Session {
         {
             return Err(Error::INVALID_CALL);
         }
-        let image = allocate_image(graphics, spec, shape)?;
+        let image = allocate_image(graphics, spec, shape, self.resource_gpu_available(owner)?)?;
         Ok(Response::Handle(self.add_resource(
             owner,
             spec.pool,
@@ -475,11 +486,12 @@ impl Session {
             let mut writes = Vec::with_capacity(affected.len());
             for (plane, bytes) in affected.iter().zip(bytes.chunks_exact(size)) {
                 let mut plane = plane.borrow_mut();
-                let gpu = if lease.flags.has(LockFlags::DISCARD) {
-                    Some(graphics.create_texture(desc)?)
-                } else {
-                    plane.gpu.clone()
-                };
+                let gpu =
+                    if self.resource_gpu_available(owner)? && lease.flags.has(LockFlags::DISCARD) {
+                        Some(graphics.create_texture(desc)?)
+                    } else {
+                        plane.gpu.clone()
+                    };
                 if gpu.is_none() {
                     plane.cpu_storage()?;
                 }

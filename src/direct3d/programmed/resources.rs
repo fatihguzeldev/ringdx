@@ -180,6 +180,12 @@ pub(super) struct ImageLevel {
 }
 
 impl ImageLevel {
+    fn detach_after_loss(&mut self, graphics: &Graphics) {
+        if let Some(texture) = self.gpu.take() {
+            self.cpu = graphics.retained_pixels(&texture);
+        }
+    }
+
     pub(super) fn locked(&self) -> bool {
         self.lease.is_some() || self.volume_lock.is_some()
     }
@@ -434,10 +440,15 @@ impl BufferResource {
 }
 
 pub(super) fn image_resource(graphics: &mut Graphics, spec: ImageSpec) -> Result<ImageResource> {
-    allocate_image(graphics, spec, Shape::Flat)
+    allocate_image(graphics, spec, Shape::Flat, true)
 }
 
-fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Result<ImageResource> {
+fn allocate_image(
+    graphics: &mut Graphics,
+    spec: ImageSpec,
+    shape: Shape,
+    gpu_available: bool,
+) -> Result<ImageResource> {
     let ImageSpec {
         desc,
         sample_count,
@@ -496,7 +507,7 @@ fn allocate_image(graphics: &mut Graphics, spec: ImageSpec, shape: Shape) -> Res
             ..desc
         };
         for _ in 0..shape.planes(level) {
-            let gpu = if pool.gpu_visible() {
+            let gpu = if gpu_available && pool.gpu_visible() {
                 Some(graphics.create_attachment(desc, sample_count)?)
             } else {
                 None
@@ -648,6 +659,21 @@ impl Session {
         }
     }
 
+    pub(super) fn resource_gpu_available(&self, owner: Handle) -> Result<bool> {
+        let device = self.device(owner)?;
+        if device.version == super::Version::D3d9
+            && matches!(
+                device.state,
+                super::DeviceStatus::Lost | super::DeviceStatus::NotReset
+            )
+        {
+            Ok(false)
+        } else {
+            device.state.check()?;
+            Ok(true)
+        }
+    }
+
     pub(super) fn create_image(
         &mut self,
         graphics: &mut Graphics,
@@ -655,7 +681,7 @@ impl Session {
         spec: ImageSpec,
     ) -> Result<Handle> {
         let device = self.device(owner)?;
-        device.state.check()?;
+        let gpu_available = self.resource_gpu_available(owner)?;
         if device.version.is_ex() && spec.pool == Pool::Managed {
             return Err(Error::INVALID_CALL);
         }
@@ -664,7 +690,7 @@ impl Session {
         {
             return Err(Error::NOT_AVAILABLE);
         }
-        let image = image_resource(graphics, spec)?;
+        let image = allocate_image(graphics, spec, Shape::Flat, gpu_available)?;
         self.add_resource(
             owner,
             spec.pool,
@@ -752,7 +778,7 @@ impl Session {
         usage: Usage,
     ) -> Result<Handle> {
         let device = self.device(owner)?;
-        device.state.check()?;
+        let gpu_available = self.resource_gpu_available(owner)?;
         if device.version.is_ex() && pool == Pool::Managed {
             return Err(Error::INVALID_CALL);
         }
@@ -772,7 +798,7 @@ impl Session {
         {
             return Err(Error::INVALID_CALL);
         }
-        let gpu = if pool.gpu_visible() {
+        let gpu = if gpu_available && pool.gpu_visible() {
             Some(graphics.create_buffer(size)?)
         } else {
             None
@@ -801,10 +827,13 @@ impl Session {
         size: u32,
         flags: LockFlags,
     ) -> Result<BufferLease> {
-        self.device(owner)?.state.check()?;
+        let gpu_available = self.resource_gpu_available(owner)?;
         let resource = self.resource(handle, owner)?;
         flags.validate(LockKind::Buffer, resource.pool, resource.usage)?;
         let buffer = self.buffer_mut(handle, owner)?;
+        if !gpu_available {
+            buffer.gpu = None;
+        }
         let end = if size == 0 {
             buffer.size
         } else {
@@ -865,7 +894,11 @@ impl Session {
         token: u64,
         bytes: Vec<u8>,
     ) -> Result<()> {
+        let gpu_available = self.resource_gpu_available(owner)?;
         let buffer = self.buffer_mut(handle, owner)?;
+        if !gpu_available {
+            buffer.gpu = None;
+        }
         let lease = buffer.lease.as_ref().ok_or(Error::INVALID_CALL)?;
         if lease.token != token {
             return Err(Error::INVALID_CALL);
@@ -882,7 +915,7 @@ impl Session {
         if bytes.len() != end - start {
             return Err(Error::INVALID_CALL);
         }
-        if lease.flags.has(LockFlags::DISCARD) {
+        if gpu_available && lease.flags.has(LockFlags::DISCARD) {
             let fresh = graphics.create_buffer(buffer.size)?;
             let aligned = aligned_upload(start, end, &bytes, None)?;
             graphics.upload_buffer(&fresh, (start & !3) as u32, aligned)?;
@@ -909,7 +942,7 @@ impl Session {
         rect: Option<Rect>,
         flags: LockFlags,
     ) -> Result<ImageLease> {
-        self.device(owner)?.state.check()?;
+        let gpu_available = self.resource_gpu_available(owner)?;
         let resource = self.resource(handle, owner)?;
         flags.validate(LockKind::Image, resource.pool, resource.usage)?;
         let image = self.image(handle, owner)?;
@@ -918,6 +951,9 @@ impl Session {
         }
         let image = Rc::clone(image.level(level)?);
         let mut image = image.borrow_mut();
+        if !gpu_available {
+            image.detach_after_loss(graphics);
+        }
         let full = image.desc.rect();
         let rect = rect.unwrap_or(full);
         if image.lease.is_some()
@@ -993,11 +1029,19 @@ impl Session {
         token: u64,
         pixels: Option<PixelData>,
     ) -> Result<()> {
+        let gpu_available = match self.resource_gpu_available(owner) {
+            Ok(available) => available,
+            Err(_) if self.resource(handle, owner)?.pool == Pool::SystemMem => false,
+            Err(error) => return Err(error),
+        };
         let image = self.image(handle, owner)?;
         if !image.lockable {
             return Err(Error::INVALID_CALL);
         }
         let mut image = image.level(level)?.borrow_mut();
+        if !gpu_available {
+            image.detach_after_loss(graphics);
+        }
         let lease = image.lease.as_ref().ok_or(Error::INVALID_CALL)?;
         if lease.token != token || lease.holder != handle {
             return Err(Error::INVALID_CALL);
@@ -1013,7 +1057,7 @@ impl Session {
             if pixels.pitch != lease.pitch {
                 return Err(Error::INVALID_CALL);
             }
-            if lease.flags.has(LockFlags::DISCARD) {
+            if gpu_available && lease.flags.has(LockFlags::DISCARD) {
                 let fresh = graphics.create_texture(image.desc)?;
                 graphics.upload(&fresh, rect, pixels)?;
                 image.gpu = Some(fresh);
@@ -1045,9 +1089,19 @@ impl Session {
         owner: Handle,
         copy: CopyImage,
     ) -> Result<()> {
-        self.device(owner)?.state.check()?;
+        let gpu_available = self.resource_gpu_available(owner)?;
         let target = self.image(copy.target, owner)?;
         let source = self.image(copy.source, owner)?;
+        if !gpu_available {
+            target
+                .level(copy.target_level)?
+                .borrow_mut()
+                .detach_after_loss(graphics);
+            source
+                .level(copy.source_level)?
+                .borrow_mut()
+                .detach_after_loss(graphics);
+        }
         let target = target.level(copy.target_level)?.borrow();
         let source = source.level(copy.source_level)?.borrow();
         if target.gpu.as_ref().is_some_and(|t| t.sample_count() > 1)

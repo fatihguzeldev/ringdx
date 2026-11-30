@@ -1059,12 +1059,12 @@ fn physical_loss_uses_the_owning_device_version_and_allows_existing_caller_memor
             device,
             spec: image,
         };
-        assert_eq!(
-            session
-                .call_after_backend_loss(&mut graphics, create)
-                .unwrap_err(),
-            expected
-        );
+        let created = session.call_after_backend_loss(&mut graphics, create);
+        if device == base {
+            assert!(matches!(created, Ok(Response::Handle(_))));
+        } else {
+            assert_eq!(created.unwrap_err(), expected);
+        }
         let issue = Request::D3d9 {
             request: D3d9::CreateQuery {
                 device,

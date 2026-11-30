@@ -543,3 +543,109 @@ fn instance_dividers_repeat_only_the_required_attributes_and_reuse_the_expansion
     assert_eq!(draws[0].instances, 5);
     assert_eq!(draws[0].streams[1].buffer, draws[1].streams[1].buffer);
 }
+
+#[test]
+fn lost_device_creates_lockable_dummy_backings_and_retains_managed_bytes_after_reset() {
+    use ringdx::direct3d::programmed::{BufferType, DeviceStatus};
+    let mut f = Fixture::new(Version::D3d9);
+    let device = f.device;
+    let bytes_before = f.gpu.allocated_bytes();
+    let mut call = |request| f.api.call(&mut f.gpu, request);
+    call(Request::SetDeviceStatus {
+        device,
+        status: DeviceStatus::Lost,
+    })
+    .unwrap();
+    let image = handle(
+        call(Request::CreateImage {
+            device,
+            spec: spec(Pool::Managed),
+        })
+        .unwrap(),
+    );
+    let buffer = handle(
+        call(Request::CreateBuffer {
+            device,
+            size: 8,
+            buffer_type: BufferType::Vertex,
+            pool: Pool::Default,
+            usage: Usage(Usage::DYNAMIC),
+        })
+        .unwrap(),
+    );
+    let Response::BufferLease(l) = call(Request::LockBuffer {
+        device,
+        buffer,
+        offset: 0,
+        size: 0,
+        flags: LockFlags(LockFlags::DISCARD),
+    })
+    .unwrap() else {
+        panic!()
+    };
+    call(Request::UnlockBuffer {
+        device,
+        buffer,
+        token: l.token,
+        bytes: vec![31; 8],
+    })
+    .unwrap();
+    let Response::ImageLease(mut l) = call(Request::LockImage {
+        device,
+        image,
+        level: 0,
+        rect: None,
+        flags: LockFlags(0),
+    })
+    .unwrap() else {
+        panic!()
+    };
+    l.pixels.bytes.fill(21);
+    call(Request::UnlockImage {
+        device,
+        image,
+        level: 0,
+        token: l.token,
+        pixels: Some(l.pixels),
+    })
+    .unwrap();
+    assert_eq!(f.gpu.allocated_bytes(), bytes_before);
+    assert!(f.gpu.take_commands().is_empty());
+    let presentation = Presentation {
+        width: 4,
+        height: 4,
+        format: PixelFormat::Xrgb8888,
+        sample_count: 1,
+        sample_quality: 0,
+        back_buffer_count: 1,
+        windowed: true,
+        interval: 0,
+        swap_effect: SwapEffect::Discard,
+        depth: None,
+    };
+    let mut call = |request| f.api.call(&mut f.gpu, request);
+    call(Request::SetDeviceStatus {
+        device,
+        status: DeviceStatus::NotReset,
+    })
+    .unwrap();
+    assert_eq!(
+        call(Request::Reset {
+            device,
+            presentation
+        })
+        .unwrap_err(),
+        Error::INVALID_CALL
+    );
+    call(Request::Release { handle: buffer }).unwrap();
+    call(Request::Reset {
+        device,
+        presentation,
+    })
+    .unwrap();
+    let storage = f
+        .api
+        .readback_texture(&mut f.gpu, device, image, 0)
+        .unwrap();
+    assert_eq!(f.gpu.pixels(&storage).unwrap().bytes, [21; 64]);
+}

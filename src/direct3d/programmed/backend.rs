@@ -26,6 +26,20 @@ impl Session {
         }
         self.backend_lost();
         match &request {
+            Request::CreateImage { device, .. }
+            | Request::CreateBuffer { device, .. }
+            | Request::SurfaceLevel { device, .. }
+            | Request::DescribeImage { device, .. }
+            | Request::Texture { device, .. }
+            | Request::LockBuffer { device, .. }
+            | Request::UnlockBuffer { device, .. }
+            | Request::CopyImage { device, .. }
+            | Request::LockImage { device, .. }
+            | Request::UnlockImage { device, .. }
+                if self.device(*device)?.version == super::Version::D3d9 =>
+            {
+                self.call(graphics, request)
+            }
             Request::AddRef { .. }
             | Request::Release { .. }
             | Request::AdapterCount { .. }

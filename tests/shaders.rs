@@ -589,3 +589,19 @@ fn gradients_in_uniform_pixel_flow_are_accepted() {
     divergent[8] = 0xb0e41000; // if p0
     assert!(Shader::decode(Api::D3d9, &bytes(&divergent)).is_err());
 }
+
+#[test]
+fn early_pixel_shaders_clip_against_interpolated_coordinates_after_sampling() {
+    let declaration =
+        VertexDeclaration::decode_d3d8(&bytes(&[0x20000000, 0x40020000, 0x40010007, 0xffffffff]))
+            .unwrap();
+    let pixel = Shader::decode(
+        Api::D3d8,
+        &bytes(&[
+            0xffff0101, 66, 0xb00f0000, 65, 0xb00f0000, 1, 0x800f0000, 0xb0e40000, 0xffff,
+        ]),
+    )
+    .unwrap();
+    let linked = LinkedProgram::link_optional(None, Some(&pixel), &declaration).unwrap();
+    assert!(linked.wgsl().contains("any(original_t0.xyz < vec3f(0.0))"));
+}

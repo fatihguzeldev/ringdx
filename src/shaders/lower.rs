@@ -1332,9 +1332,14 @@ fn emit_control(
         TEXKILL => {
             let register = name(instruction.destination.unwrap().register);
             if shader.major() == 1 {
+                let coordinates = if shader.minor() < 4 {
+                    format!("original_{register}")
+                } else {
+                    register
+                };
                 writeln!(
                     wgsl,
-                    "    if (any({register}.xyz < vec3f(0.0))) {{ discard; }}"
+                    "    if (any({coordinates}.xyz < vec3f(0.0))) {{ discard; }}"
                 )
                 .unwrap();
             } else {

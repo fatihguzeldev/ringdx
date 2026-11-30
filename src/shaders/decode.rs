@@ -1012,7 +1012,10 @@ impl Decoder {
                 return Err(reject("vertex output write exceeds its declaration mask"));
             }
             if opcode == TEXKILL {
-                if !matches!(dest.register.file, File::Temp | File::Texture | File::Input) {
+                let coordinate_only = profile.major == 1 && profile.minor < 4;
+                if (coordinate_only && dest.register.file != File::Texture)
+                    || !matches!(dest.register.file, File::Temp | File::Texture | File::Input)
+                {
                     return Err(reject("invalid texkill operand"));
                 }
             } else {

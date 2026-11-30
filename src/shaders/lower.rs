@@ -12,6 +12,7 @@ use super::{
 const POSITION: Semantic = Semantic::new(SemanticUsage::Position, 0);
 const POSITION_T: Semantic = Semantic::new(SemanticUsage::PositionT, 0);
 const DIFFUSE: Semantic = Semantic::new(SemanticUsage::Color, 0);
+pub const OCCLUSION_TARGET: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Attribute {
@@ -38,6 +39,8 @@ pub struct LinkedProgram {
     samplers: Vec<Sampler>,
     color_targets: u32,
     writes_depth: bool,
+    reads_face: bool,
+    fixed_transform: bool,
 }
 
 impl LinkedProgram {
@@ -90,6 +93,7 @@ impl LinkedProgram {
         }
 
         let outputs = Outputs::new(pixel)?;
+        let fixed_transform = vertex.is_none() && !interface.position_transformed;
         let mut wgsl = String::with_capacity(4096);
         wgsl.push_str(
             "struct D3dConstants { f: array<vec4f, 256>, i: array<vec4i, 16>, b: array<vec4u, 16>, }\n\
@@ -97,6 +101,19 @@ impl LinkedProgram {
              @group(0) @binding(1) var<uniform> pixel_constants: D3dConstants;\n\
              @group(0) @binding(64) var<uniform> draw_viewport: vec4f;\n",
         );
+        if !samplers.is_empty() {
+            wgsl.push_str(
+                "fn sampled_color(value: vec4f, opaque_format: bool) -> vec4f {\n    return vec4f(value.rgb, select(value.a, 1.0, opaque_format));\n}\n",
+            );
+        }
+        for stage in [Stage::Vertex, Stage::Pixel] {
+            if samplers.iter().any(|sampler| sampler.stage == stage) {
+                writeln!(wgsl, "override {}: u32 = 0u;", stage.opaque_mask_override()).unwrap();
+            }
+        }
+        if fixed_transform {
+            wgsl.push_str("@group(0) @binding(65) var<uniform> fixed_transform: mat4x4f;\n");
+        }
         for sampler in &samplers {
             let prefix = stage_prefix(sampler.stage);
             let dimension = match sampler.dimension {
@@ -121,18 +138,48 @@ impl LinkedProgram {
         interface.emit_declarations(&mut wgsl);
         outputs.emit_declaration(&mut wgsl);
         interface.emit_vertex(&mut wgsl, vertex, &vertex_registers);
-        interface.emit_pixel(&mut wgsl, pixel, &pixel_registers, &outputs);
+        let reads_face = interface
+            .pixel_inputs
+            .values()
+            .any(|input| matches!(input, Input::Face));
+        interface.emit_pixel(&mut wgsl, pixel, &pixel_registers, &outputs, reads_face);
         Ok(Self {
             wgsl,
             attributes: interface.attributes,
             samplers,
             color_targets: outputs.colors,
             writes_depth: outputs.depth,
+            reads_face,
+            fixed_transform,
         })
     }
 
     pub fn wgsl(&self) -> &str {
         &self.wgsl
+    }
+
+    pub fn wgsl_counted(&self) -> String {
+        let mut wgsl = self.wgsl.clone();
+        let outputs = Outputs {
+            colors: self.color_targets,
+            depth: self.writes_depth,
+        };
+        wgsl.push_str("struct D3dCountedOutput {\n");
+        outputs.emit_fields(&mut wgsl);
+        writeln!(wgsl, "    @location({OCCLUSION_TARGET}) count: f32,\n}}").unwrap();
+        let (face, argument) = fragment_face(self.reads_face);
+        writeln!(wgsl,
+            "@fragment fn translated_ps_counted(input: D3dVaryings{face}) -> D3dCountedOutput {{\n    let result = d3d_pixel(input{argument});"
+        ).unwrap();
+        wgsl.push_str("    return D3dCountedOutput(");
+        for index in 0..self.color_targets {
+            write!(wgsl, "result.color{index}, ").unwrap();
+        }
+        if self.writes_depth {
+            wgsl.push_str("result.depth, ");
+        }
+        wgsl.push_str("1.0);\n}\n");
+        wgsl
     }
 
     pub fn attributes(&self) -> &[Attribute] {
@@ -149,6 +196,10 @@ impl LinkedProgram {
 
     pub fn writes_depth(&self) -> bool {
         self.writes_depth
+    }
+
+    pub fn uses_fixed_transform(&self) -> bool {
+        self.fixed_transform
     }
 }
 
@@ -433,6 +484,8 @@ impl Interface {
                  \x20   let viewport_xy = (native_position.xy - draw_viewport.zw) / draw_viewport.xy;\n\
                  \x20   let clip_position = vec4f(vec2f(2.0, -2.0) * viewport_xy * clip_w + vec2f(-clip_w, clip_w), native_position.z * clip_w, clip_w);\n",
             );
+        } else if shader.is_none() {
+            wgsl.push_str("    let clip_position = fixed_transform * native_position;\n");
         } else {
             wgsl.push_str("    let clip_position = native_position;\n");
         }
@@ -462,22 +515,15 @@ impl Interface {
         shader: Option<&Shader>,
         registers: &BTreeSet<Register>,
         outputs: &Outputs,
+        reads_face: bool,
     ) {
         if let Some(shader) = shader {
             emit_constants(wgsl, shader);
         }
-        let face = if self
-            .pixel_inputs
-            .values()
-            .any(|input| matches!(input, Input::Face))
-        {
-            ", @builtin(front_facing) front_face: bool"
-        } else {
-            ""
-        };
+        let face = if reads_face { ", front_face: bool" } else { "" };
         writeln!(
             wgsl,
-            "@fragment fn translated_ps(input: D3dVaryings{face}) -> D3dPixelOutput {{"
+            "fn d3d_pixel(input: D3dVaryings{face}) -> D3dPixelOutput {{"
         )
         .unwrap();
         if let Some(shader) = shader {
@@ -510,6 +556,18 @@ impl Interface {
             });
         }
         wgsl.push_str(");\n}\n");
+        let (face, argument) = fragment_face(reads_face);
+        writeln!(wgsl,
+            "@fragment fn translated_ps(input: D3dVaryings{face}) -> D3dPixelOutput {{\n    return d3d_pixel(input{argument});\n}}"
+        ).unwrap();
+    }
+}
+
+fn fragment_face(reads_face: bool) -> (&'static str, &'static str) {
+    if reads_face {
+        (", @builtin(front_facing) front_face: bool", ", front_face")
+    } else {
+        ("", "")
     }
 }
 
@@ -549,13 +607,17 @@ impl Outputs {
 
     fn emit_declaration(&self, wgsl: &mut String) {
         wgsl.push_str("struct D3dPixelOutput {\n");
+        self.emit_fields(wgsl);
+        wgsl.push_str("}\n");
+    }
+
+    fn emit_fields(&self, wgsl: &mut String) {
         for index in 0..self.colors {
             writeln!(wgsl, "    @location({index}) color{index}: vec4f,").unwrap();
         }
         if self.depth {
             wgsl.push_str("    @builtin(frag_depth) depth: f32,\n");
         }
-        wgsl.push_str("}\n");
     }
 }
 
@@ -1171,7 +1233,7 @@ fn sample(shader: &Shader, instruction: &Instruction) -> String {
         TextureDimension::D2 => "xy",
         _ => "xyz",
     };
-    match instruction.opcode {
+    let sample = match instruction.opcode {
         TEXLDL => format!("textureSampleLevel({sampler}, ({coord}).{lanes}, ({coord}).w)"),
         TEXLDD => {
             let dx = source_expr(stage, &instruction.sources[2]);
@@ -1187,5 +1249,10 @@ fn sample(shader: &Shader, instruction: &Instruction) -> String {
             format!("textureSampleBias({sampler}, ({coord}).{lanes}, ({coord}).w)")
         }
         _ => format!("textureSample({sampler}, ({coord}).{lanes})"),
-    }
+    };
+    let opaque = stage.opaque_mask_override();
+    format!(
+        "sampled_color({sample}, ({opaque} & {}u) != 0u)",
+        1u32 << slot
+    )
 }

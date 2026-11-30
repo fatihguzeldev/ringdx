@@ -8,7 +8,7 @@ use std::fmt;
 
 pub use declaration::{Semantic, SemanticUsage, VertexDeclaration, VertexElement, VertexFormat};
 pub use decode::Shader;
-pub use lower::{Attribute, LinkedProgram, Sampler};
+pub use lower::{Attribute, LinkedProgram, OCCLUSION_TARGET, Sampler};
 
 /// Uniform byte layout used by each translated stage, independent of device state.
 pub const FLOAT_CONSTANTS: usize = 256;
@@ -27,6 +27,15 @@ pub enum Api {
 pub enum Stage {
     Vertex,
     Pixel,
+}
+
+impl Stage {
+    pub(crate) fn opaque_mask_override(self) -> &'static str {
+        match self {
+            Self::Vertex => "vs_opaque_samplers",
+            Self::Pixel => "ps_opaque_samplers",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

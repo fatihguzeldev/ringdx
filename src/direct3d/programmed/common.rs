@@ -226,7 +226,7 @@ pub struct Presentation {
     pub height: u32,
     pub format: PixelFormat,
     #[serde(default = "one")]
-    pub back_buffer_count: u8,
+    pub back_buffer_count: u32,
     #[serde(default = "windowed")]
     pub windowed: bool,
     #[serde(default)]
@@ -237,7 +237,7 @@ pub struct Presentation {
     pub depth: Option<PixelFormat>,
 }
 
-const fn one() -> u8 {
+const fn one() -> u32 {
     1
 }
 
@@ -268,6 +268,7 @@ impl Presentation {
             || self.width > max_extent
             || self.height > max_extent
             || self.back_buffer_count > max_count
+            || self.windowed && matches!(self.interval, 2 | 4 | 8)
             || self.swap_effect == SwapEffect::Copy && self.back_buffer_count != 1
             || self.swap_effect == SwapEffect::FlipEx && (!version.is_ex() || !self.windowed)
             || self.depth.is_some_and(|format| !format.is_depth())

@@ -149,16 +149,14 @@ async function measure(width, height, latency, swapEffect, compose, repetition) 
 }
 
 export async function benchmarkPresents() {
-  const rows = [];
-  for (let repetition = 1; repetition <= 3; repetition++) {
-    for (const [width, height] of [[1920, 1080], [2560, 1440]]) {
-      for (const latency of [1, 2, 3]) {
-        for (const compose of [false, true]) {
-          const variants = repetition % 2 ? ["flip_ex", "copy"] : ["copy", "flip_ex"];
-          for (const swap of variants) rows.push(await measure(width, height, latency, swap, compose, repetition));
-        }
-      }
-    }
-  }
-  return JSON.stringify({ userAgent: navigator.userAgent, rows }, null, 2);
+  const scenario = Number(new URLSearchParams(location.search).get("case"));
+  const repetition = Math.floor(scenario / 24) + 1;
+  const width = Math.floor(scenario / 12) % 2 ? 2560 : 1920;
+  const height = width === 1920 ? 1080 : 1440;
+  const latency = Math.floor(scenario / 4) % 3 + 1;
+  const compose = Math.floor(scenario / 2) % 2 === 1;
+  const copyFirst = repetition % 2 === 0;
+  const swap = (scenario % 2 === 1) !== copyFirst ? "copy" : "flip_ex";
+  const row = await measure(width, height, latency, swap, compose, repetition);
+  return JSON.stringify({userAgent: navigator.userAgent, row});
 }

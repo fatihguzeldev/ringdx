@@ -8,6 +8,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const presentBenchmark = process.argv.includes("--present-benchmark");
+const presentCase = process.argv.find(arg => arg.startsWith("--present-case="))?.slice("--present-case=".length);
+if (presentBenchmark && presentCase === undefined) {
+  const { runPresentMatrix } = await import("./ex-run-benchmarks.mjs");
+  await runPresentMatrix();
+  process.exit(0);
+}
 const d3d8Benchmark = process.argv.includes("--d3d8-benchmark");
 const d3d9Benchmark = process.argv.includes("--d3d9-benchmark");
 const deadline = Date.now() + (presentBenchmark || d3d9Benchmark || d3d8Benchmark ? 900_000 : 45_000);
@@ -101,7 +107,7 @@ try {
   }
   await call("Page.enable");
   const loadEvent = new Promise((resolve) => { loaded = resolve; });
-  const suffix = d3d8Benchmark ? "?d3d8-benchmark" : d3d9Benchmark ? "?d3d9-benchmark" : presentBenchmark ? "?present-benchmark" : process.argv.includes("--shaders") ? "?shaders" : "";
+  const suffix = d3d8Benchmark ? "?d3d8-benchmark" : d3d9Benchmark ? "?d3d9-benchmark" : presentBenchmark ? `?present-benchmark&case=${Number(presentCase)}` : process.argv.includes("--shaders") ? "?shaders" : "";
   const location = `http://127.0.0.1:${server.address().port}/sdk/test/browser.html${suffix}`;
   await call("Page.navigate", { url: location });
   let timer;

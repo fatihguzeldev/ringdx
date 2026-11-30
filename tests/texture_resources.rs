@@ -930,3 +930,68 @@ fn nonindexed_software_vertex_dividers_rebase_at_unaligned_vertex_start() {
         [0, 0, 4, 4, 4, 8]
     );
 }
+
+#[test]
+fn surfaces_retain_their_texture_or_additional_chain_until_the_last_view_release() {
+    let mut f = Fixture::new(Version::D3d9);
+    let device = f.device;
+    let mut call = |op| f.api.call(&mut f.gpu, op);
+    let texture = handle(
+        call(Request::CreateImage {
+            device,
+            spec: spec(Pool::Managed),
+        })
+        .unwrap(),
+    );
+    let mip = handle(
+        call(Request::SurfaceLevel {
+            device,
+            texture,
+            level: 1,
+        })
+        .unwrap(),
+    );
+    let chain = handle(
+        call(Request::CreateAdditionalSwapChain {
+            device,
+            presentation: Presentation {
+                width: 8,
+                height: 8,
+                back_buffer_count: 1,
+                format: PixelFormat::Argb8888,
+                interval: 0,
+                depth: None,
+                swap_effect: SwapEffect::Discard,
+                windowed: true,
+                sample_count: 1,
+                sample_quality: 0,
+            },
+        })
+        .unwrap(),
+    );
+    let Response::Handle(back) = call(Request::BackBuffer {
+        device,
+        chain: Some(chain),
+        index: 0,
+    })
+    .unwrap() else {
+        panic!()
+    };
+    for (parent, view) in [(texture, mip), (chain, back)] {
+        call(Request::Release { handle: parent }).unwrap();
+        let restored = handle(
+            call(Request::Texture {
+                device,
+                request: T::GetContainer { view },
+            })
+            .unwrap(),
+        );
+        assert_eq!(restored, parent);
+        call(Request::Release { handle: restored }).unwrap();
+        call(Request::Release { handle: view }).unwrap();
+        assert_eq!(
+            call(Request::AddRef { handle: parent }).unwrap_err(),
+            Error::INVALID_CALL
+        );
+    }
+}

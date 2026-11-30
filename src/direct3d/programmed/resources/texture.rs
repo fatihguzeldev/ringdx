@@ -75,6 +75,9 @@ pub struct BoxLease {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TextureRequest {
+    GetContainer {
+        view: Handle,
+    },
     CreateCube {
         spec: ImageSpec,
     },
@@ -212,6 +215,22 @@ impl Session {
             }
         }
         match request {
+            GetContainer { view } => {
+                let resource = self.resource(view, owner)?;
+                let image = self.image(view, owner)?;
+                if !image.surface {
+                    return Err(Error::INVALID_CALL);
+                }
+                if let Some(parent) = resource.container {
+                    self.add_ref(parent)?;
+                    return Ok(Response::Handle(parent));
+                }
+                if self.device(owner)?.chain.back_buffers.contains(&view) {
+                    return Ok(Response::Handle(self.implicit_chain_handle(owner)?));
+                }
+                self.add_ref(owner)?;
+                Ok(Response::Handle(owner))
+            }
             CreateCube { spec } => {
                 if spec.desc.width != spec.desc.height {
                     return Err(Error::INVALID_CALL);

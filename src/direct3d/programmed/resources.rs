@@ -71,6 +71,8 @@ const fn one_level() -> u32 {
 }
 
 pub(super) struct Resource {
+    // A texture/volume view keeps its container alive while retained by any caller or binding.
+    pub(super) container: Option<Handle>,
     pub(super) owner: Handle,
     pub(super) generation: u64,
     pub(super) pool: Pool,
@@ -679,6 +681,7 @@ impl Session {
     ) -> Result<Handle> {
         let generation = self.device(owner)?.generation;
         Ok(Handle(self.resources.insert(Resource {
+            container: None,
             owner,
             generation,
             pool,
@@ -828,6 +831,7 @@ impl Session {
         let lockable = self.image(parent, owner)?.lockable;
         let existing = self.resources.iter().find_map(|(id, resource)| {
             if resource.owner == owner
+                && resource.container == Some(parent)
                 && let ResourceKind::Image(image) = &resource.kind
                 && image.surface
                 && image.shape == shape
@@ -841,7 +845,7 @@ impl Session {
             self.add_ref(handle)?;
             return Ok(handle);
         }
-        self.add_resource(
+        let view = self.add_resource(
             owner,
             pool,
             usage,
@@ -852,7 +856,13 @@ impl Session {
                 surface: true,
             }),
             false,
-        )
+        )?;
+        if let Err(error) = self.retain_internal(parent) {
+            self.release(view)?;
+            return Err(error);
+        }
+        self.resources.get_mut(view.0).unwrap().container = Some(parent);
+        Ok(view)
     }
 
     pub(super) fn create_buffer(

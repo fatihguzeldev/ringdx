@@ -415,13 +415,13 @@ impl Session {
         creation_thread: u32,
     ) -> Result<Handle> {
         let version = self.factory_version(factory)?;
-        let presentation = presentation.validate(version, graphics.max_extent())?;
         let legacy_pixel_minor = self
             .factories
             .get(factory.0)
             .ok_or(Error::INVALID_CALL)?
             .legacy_pixel_minor;
         creation.validate()?;
+        let presentation = presentation.validate(version, graphics.max_extent())?;
         let prepared = prepare_chain(graphics, presentation)?;
         let depth = prepare_depth(graphics, presentation)?;
         // Backings are prepared above. Publishing handles below does not submit graphics work.
@@ -429,9 +429,9 @@ impl Session {
         let owner = Handle(self.devices.insert(Device {
             legacy_pixel_minor,
             creation_thread,
-            version,
             creation,
             software_processing: creation.software(),
+            version,
             generation: 1,
             state: DeviceStatus::Operational,
             presentation,
@@ -559,14 +559,39 @@ impl Session {
     }
 
     fn collect_resource(&mut self, handle: Handle) {
-        if !self
-            .resources
-            .get(handle.0)
-            .is_some_and(|resource| resource.external == 0 && resource.internal == 0)
+        let Some(resource) = self.resources.get(handle.0) else {
+            return;
+        };
+        if resource.external != 0 {
+            return;
+        }
+        if resource.internal != 0 {
+            // Additional chains own one empty reference to every back buffer. A
+            // released chain survives until the last caller or binding lets go.
+            if resource.internal == 1
+                && let Some(parent) = resource.container
+                && self
+                    .resources
+                    .get(parent.0)
+                    .is_some_and(|r| matches!(&r.kind, ResourceKind::SwapChain(_)))
+            {
+                self.collect_resource(parent);
+            }
+            return;
+        }
+        if let ResourceKind::SwapChain(chain) = &resource.kind
+            && chain.back_buffers.iter().any(|h| {
+                self.resources
+                    .get(h.0)
+                    .is_some_and(|r| r.external != 0 || r.internal > 1)
+            })
         {
             return;
         }
         if let Some(resource) = self.resources.remove(handle.0) {
+            if let Some(parent) = resource.container {
+                self.release_internal(parent);
+            }
             match resource.kind {
                 ResourceKind::SharedBuffer(token) => self.ex.release_buffer_view(token),
                 ResourceKind::StateBlock(bindings) => {
@@ -838,13 +863,18 @@ impl Session {
         }
         let prepared = prepare_chain(graphics, presentation)?;
         let chain = self.publish_chain(owner, presentation, prepared)?;
-        self.add_resource(
+        let buffers = chain.back_buffers.clone();
+        let handle = self.add_resource(
             owner,
             Pool::Default,
             Usage::default(),
             ResourceKind::SwapChain(chain),
             false,
-        )
+        )?;
+        for buffer in buffers {
+            self.resources.get_mut(buffer.0).unwrap().container = Some(handle);
+        }
+        Ok(handle)
     }
 
     pub(super) fn present_chain(

@@ -163,6 +163,7 @@ pub(super) struct Bindings {
     pub(super) vertex_constants: Arc<ConstantBank>,
     pub(super) pixel_constants: Arc<ConstantBank>,
     pub(super) transforms: FixedTransforms,
+    pub(super) lighting: super::lighting::Lighting,
     pub(super) alpha_test: crate::graphics::AlphaTest,
     pub(super) stencil: StencilState,
     pub(super) stencil_enabled: bool,
@@ -203,6 +204,7 @@ impl Bindings {
             vertex_constants: Arc::new(ConstantBank::default()),
             pixel_constants: Arc::new(ConstantBank::default()),
             transforms: FixedTransforms::default(),
+            lighting: Default::default(),
             alpha_test: crate::graphics::AlphaTest {
                 function: 8,
                 reference: 0,

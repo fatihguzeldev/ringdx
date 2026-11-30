@@ -5,12 +5,13 @@ mod d3d9;
 mod d3d9ex;
 mod device;
 mod draw;
+mod lighting;
 mod query;
 mod resources;
 
 use serde::{Deserialize, Serialize};
 
-use crate::direct3d::Matrix;
+use crate::direct3d::{Light, Material, Matrix};
 use crate::graphics::{
     Arena, Command, Graphics, PixelData, PixelFormat, Rect, Texture, TextureDesc,
 };
@@ -275,6 +276,31 @@ pub enum Request {
     GetViewport {
         device: Handle,
     },
+    SetMaterial {
+        device: Handle,
+        material: Material,
+    },
+    GetMaterial {
+        device: Handle,
+    },
+    SetLight {
+        device: Handle,
+        index: u32,
+        light: Light,
+    },
+    GetLight {
+        device: Handle,
+        index: u32,
+    },
+    LightEnable {
+        device: Handle,
+        index: u32,
+        enable: bool,
+    },
+    GetLightEnable {
+        device: Handle,
+        index: u32,
+    },
     SetTransform {
         device: Handle,
         state: u32,
@@ -469,6 +495,8 @@ pub enum Response {
     Volume(VolumeDesc),
     Viewport(DeviceViewport),
     Transform(Matrix),
+    Light(Light),
+    Material(Material),
     Scissor(Option<Rect>),
     Sampler(SamplerState),
     Stream(Option<StreamSource>),
@@ -847,17 +875,50 @@ impl Session {
                 A::Unit
             }
             Q::GetViewport { device } => A::Viewport(self.device(device)?.bindings.viewport),
+            Q::SetMaterial { device, material } => done!(
+                self.device_mut(device)?
+                    .bindings
+                    .lighting
+                    .set_material(material)
+            ),
+            Q::GetMaterial { device } => {
+                A::Material(self.device(device)?.bindings.lighting.material)
+            }
+            Q::SetLight {
+                device,
+                index,
+                light,
+            } => done!(
+                self.device_mut(device)?
+                    .bindings
+                    .lighting
+                    .set_light(index, light)
+            ),
+            Q::GetLight { device, index } => {
+                A::Light(self.device(device)?.bindings.lighting.light(index)?.0)
+            }
+            Q::LightEnable {
+                device,
+                index,
+                enable,
+            } => done!(
+                self.device_mut(device)?
+                    .bindings
+                    .lighting
+                    .enable(index, enable)
+            ),
+            Q::GetLightEnable { device, index } => {
+                A::Bool(self.device(device)?.bindings.lighting.light(index)?.1)
+            }
             Q::SetTransform {
                 device,
                 state,
                 matrix,
             } => {
-                done!(
-                    self.device_mut(device)?
-                        .bindings
-                        .transforms
-                        .set(state, matrix, false)
-                )
+                let bindings = &mut self.device_mut(device)?.bindings;
+                bindings.transforms.set(state, matrix, false)?;
+                bindings.lighting.transform(state, matrix);
+                A::Unit
             }
             Q::GetTransform { device, state } => {
                 A::Transform(self.device(device)?.bindings.transforms.get(state)?)
@@ -867,12 +928,12 @@ impl Session {
                 state,
                 matrix,
             } => {
-                done!(
-                    self.device_mut(device)?
-                        .bindings
-                        .transforms
-                        .set(state, matrix, true)
-                )
+                let bindings = &mut self.device_mut(device)?.bindings;
+                bindings.transforms.set(state, matrix, true)?;
+                bindings
+                    .lighting
+                    .transform(state, bindings.transforms.get(state)?);
+                A::Unit
             }
             Q::SetScissor { device, rect } => {
                 let descriptor = self.target_extent(device)?;

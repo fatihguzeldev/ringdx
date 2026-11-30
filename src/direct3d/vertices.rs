@@ -840,7 +840,7 @@ pub(super) fn transform(vertex: [f32; 4], matrix: Matrix) -> [f32; 4] {
     })
 }
 
-fn inverse_normal(matrix: Matrix) -> Option<NormalMatrix> {
+pub(super) fn inverse_normal(matrix: Matrix) -> Option<NormalMatrix> {
     let [a, b, c, _] = matrix;
     let cofactor = [
         [
@@ -873,7 +873,7 @@ fn transform_normal(normal: [f32; 3], matrix: Option<NormalMatrix>) -> Result<[f
     }))
 }
 
-fn eye(view: Matrix) -> Option<[f32; 3]> {
+pub(super) fn eye(view: Matrix) -> Option<[f32; 3]> {
     let inverse = inverse_normal(view)?;
     Some(inverse.map(|row| -dot([view[3][0], view[3][1], view[3][2]], row)))
 }

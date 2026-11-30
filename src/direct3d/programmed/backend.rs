@@ -129,6 +129,12 @@ impl Session {
             | Q::GetDepthStencil { device }
             | Q::SetViewport { device, .. }
             | Q::GetViewport { device }
+            | Q::SetMaterial { device, .. }
+            | Q::GetMaterial { device, .. }
+            | Q::SetLight { device, .. }
+            | Q::GetLight { device, .. }
+            | Q::LightEnable { device, .. }
+            | Q::GetLightEnable { device, .. }
             | Q::SetTransform { device, .. }
             | Q::GetTransform { device, .. }
             | Q::MultiplyTransform { device, .. }

@@ -179,6 +179,36 @@ async function verifyDraw(version, programmable) {
   }
 }
 
+async function verifyLights(version) {
+  const session = await createSession();
+  try {
+    const { device, dev } = calls(session, version);
+    const surface = dev("back_buffer").value;
+    const positions = [[-.8,.8,.25],[-.8,-.8,.25],[.8,.8,.25]];
+    const vertices = new Float32Array(positions.flatMap(p => [...p, 0, 0, -1]));
+    dev("set_fvf", { fvf: 0x12 });
+    dev("set_render_state", { state: 22, value: 1 });
+    const zero = [0,0,0,0];
+    dev("set_material", { material: { diffuse: [1,1,1,1], ambient: [1,1,1,1],
+      specular: zero, emissive: zero, power: 1 } });
+    const light = { kind: "directional", diffuse: [0,1,0,1], ambient: zero, specular: zero,
+      position: [0,0,0], direction: [0,0,1], range: 10, attenuation: [1,0,0], falloff: 1, theta: 0, phi: 2 };
+    dev("set_light", { index: 42, light });
+    for (const [enable, expected] of [[false, "0,0,0"], [true, "0,255,0"]]) {
+      dev("light_enable", { index: 42, enable });
+      check(dev("get_light_enable", { index: 42 }).value === enable, "light enable getter");
+      dev("clear", { color: 0xff0000ff });
+      dev("begin_scene");
+      dev("draw_up", { primitive: "triangle_list", primitive_count: 1, stride: 24, bytes: new Uint8Array(vertices.buffer) });
+      dev("end_scene");
+      const image = await session.readbackDeviceSurface(device, surface, 0);
+      check(pixel(image, 8, 8).join() === expected, version + ": directional light " + pixel(image, 8, 8));
+    }
+  } finally {
+    session.free();
+  }
+}
+
 async function verifyAlphaTest(version) {
   const session = await createSession();
   try {
@@ -497,6 +527,8 @@ async function verifySharedBacking() {
 export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
+  await verifyLights("d3d8");
+  await verifyLights("d3d9");
   await verifyAlphaTest("d3d8");
   await verifyAlphaTest("d3d9");
   await verifyEx();

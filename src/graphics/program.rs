@@ -97,6 +97,7 @@ pub struct ProgramDraw {
     pub textures: Vec<ProgramTexture>,
     pub vertex_constants: Arc<ConstantBank>,
     pub pixel_constants: Arc<ConstantBank>,
+    pub lighting: Option<Arc<super::VertexLighting>>,
     pub fixed_transform: Option<Arc<[[f32; 4]; 4]>>,
     pub occlusion: Vec<Occlusion>,
 }

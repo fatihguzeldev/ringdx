@@ -1,4 +1,6 @@
 mod arena;
+mod lighting;
+pub use lighting::{VertexLight, VertexLighting};
 mod buffer;
 mod commands;
 mod occlusion;

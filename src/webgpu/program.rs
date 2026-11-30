@@ -28,6 +28,7 @@ pub(super) struct Programs {
     linked: HashMap<usize, Realization>,
     uniforms: UniformCache<ConstantBank>,
     transforms: UniformCache<Matrix>,
+    lights: UniformCache<crate::graphics::VertexLighting>,
     parameters: HashMap<[[u32; 4]; 2], wgpu::Buffer>,
     pipeline_builds: u64,
     bind_group_builds: u64,
@@ -61,6 +62,7 @@ struct PipelineKey {
     cull: u32,
     color_mask: u32,
     alpha_comparison: u32,
+    specular: bool,
     depth_bias: i32,
     topology: ProgramTopology,
     strip_index: Option<IndexFormat>,
@@ -84,6 +86,7 @@ struct StreamLayout {
 struct BindingKey {
     constants: [wgpu::Buffer; 2],
     parameters: wgpu::Buffer,
+    lighting: Option<wgpu::Buffer>,
     fixed_transform: Option<wgpu::Buffer>,
     textures: Vec<(wgpu::TextureView, wgpu::Sampler)>,
 }
@@ -92,6 +95,7 @@ struct Binding {
     group: wgpu::BindGroup,
     last_use: u64,
     uniforms: [Weak<ConstantBank>; 2],
+    lighting: Option<Weak<crate::graphics::VertexLighting>>,
     fixed_transform: Option<Weak<Matrix>>,
     textures: Vec<WeakTexture>,
 }
@@ -99,6 +103,7 @@ struct Binding {
 impl Binding {
     fn is_live(&self) -> bool {
         self.uniforms.iter().all(|bank| bank.strong_count() != 0)
+            && self.lighting.as_ref().is_none_or(|x| x.strong_count() != 0)
             && self
                 .fixed_transform
                 .as_ref()
@@ -125,6 +130,7 @@ impl Programs {
         });
         self.uniforms
             .retain(|_, (bank, _)| bank.strong_count() != 0);
+        self.lights.retain(|_, (v, _)| v.strong_count() != 0);
         self.transforms
             .retain(|_, (matrix, _)| matrix.strong_count() != 0);
     }
@@ -188,6 +194,9 @@ impl Programs {
             .clone();
         let binding_key = BindingKey {
             constants,
+            lighting: draw.lighting.as_ref().map(|lights| {
+                cached_uniform(&mut self.lights, device, "ringdx vertex lighting", lights)
+            }),
             parameters,
             fixed_transform,
             textures,
@@ -248,6 +257,7 @@ impl Programs {
                 Binding {
                     group: bindings.clone(),
                     last_use,
+                    lighting: draw.lighting.as_ref().map(Arc::downgrade),
                     uniforms: [
                         Arc::downgrade(&draw.vertex_constants),
                         Arc::downgrade(&draw.pixel_constants),
@@ -314,6 +324,13 @@ impl Realization {
             constant(1, wgpu::ShaderStages::FRAGMENT, bank_size),
             constant(VIEWPORT_BINDING, wgpu::ShaderStages::VERTEX_FRAGMENT, 32),
         ];
+        if program.uses_lighting() {
+            entries.push(constant(
+                66,
+                wgpu::ShaderStages::VERTEX,
+                std::mem::size_of::<crate::graphics::VertexLighting>() as u64,
+            ));
+        }
         if program.uses_fixed_transform() {
             entries.push(constant(
                 FIXED_TRANSFORM_BINDING,
@@ -391,6 +408,12 @@ impl Realization {
                 resource: key.parameters.as_entire_binding(),
             },
         ];
+        if let Some(lights) = &key.lighting {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 66,
+                resource: lights.as_entire_binding(),
+            });
+        }
         if let Some(matrix) = &key.fixed_transform {
             entries.push(wgpu::BindGroupEntry {
                 binding: FIXED_TRANSFORM_BINDING,
@@ -717,6 +740,7 @@ impl WebGpu {
             blend: draw.state.blend,
             cull: draw.state.cull_mode,
             color_mask: draw.state.color_write_mask,
+            specular: draw.state.specular_enabled,
             alpha_comparison: draw.state.alpha_test.map_or(8, |test| test.function),
             depth_bias: draw.state.depth_bias,
             topology: draw.topology,
@@ -979,6 +1003,7 @@ fn pipeline(
         f64::from(vertex_opaque),
     )];
     let pixel_overrides = [
+        ("add_specular", f64::from(key.specular)),
         ("alpha_comparison", f64::from(key.alpha_comparison)),
         (Stage::Pixel.opaque_mask_override(), f64::from(pixel_opaque)),
     ];
@@ -1021,7 +1046,7 @@ fn pipeline(
                 "translated_ps"
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pixel_overrides[..1 + usize::from(pixel_opaque != 0)],
+                constants: &pixel_overrides[..2 + usize::from(pixel_opaque != 0)],
                 ..Default::default()
             },
             targets: &targets,

@@ -42,6 +42,7 @@ pub struct LinkedProgram {
     writes_depth: bool,
     reads_face: bool,
     fixed_transform: bool,
+    lighting: bool,
 }
 
 impl LinkedProgram {
@@ -161,6 +162,10 @@ impl LinkedProgram {
             )
             .unwrap();
         }
+        if interface.normal.is_some() {
+            wgsl.push_str(include_str!("lighting.wgsl"));
+        }
+        wgsl.push_str("override add_specular: bool = false;\n");
         interface.emit_declarations(&mut wgsl);
         outputs.emit_declaration(&mut wgsl);
         interface.emit_vertex(&mut wgsl, vertex, &vertex_registers);
@@ -184,6 +189,7 @@ impl LinkedProgram {
             writes_depth: outputs.depth,
             reads_face,
             fixed_transform,
+            lighting: interface.normal.is_some(),
         })
     }
 
@@ -231,6 +237,10 @@ impl LinkedProgram {
         self.writes_depth
     }
 
+    pub fn uses_lighting(&self) -> bool {
+        self.lighting
+    }
+
     pub fn uses_fixed_transform(&self) -> bool {
         self.fixed_transform
     }
@@ -249,6 +259,8 @@ enum VaryingValue {
     Register(Register),
     Attribute(u32),
     White,
+    LitDiffuse,
+    LitSpecular,
     Default,
 }
 
@@ -264,6 +276,9 @@ struct Interface {
     varyings: Vec<Varying>,
     position: VaryingValue,
     position_transformed: bool,
+    normal: Option<u32>,
+    colors: [Option<u32>; 2],
+    fixed_specular: Option<usize>,
 }
 
 impl Interface {
@@ -282,6 +297,9 @@ impl Interface {
             varyings: Vec::new(),
             position: VaryingValue::Default,
             position_transformed: false,
+            normal: None,
+            colors: [None; 2],
+            fixed_specular: None,
         };
         let mut vertex_outputs = BTreeMap::new();
         if let Some(shader) = vertex {
@@ -329,6 +347,19 @@ impl Interface {
             }
             interface.position = VaryingValue::Attribute(interface.attribute(element));
             interface.position_transformed = transformed;
+            if !transformed
+                && let Some(normal) =
+                    find_element(declaration, Semantic::new(SemanticUsage::Normal, 0))
+            {
+                interface.normal = Some(interface.attribute(normal));
+                for index in 0..2 {
+                    interface.colors[index] = find_element(
+                        declaration,
+                        Semantic::new(SemanticUsage::Color, index as u8),
+                    )
+                    .map(|e| interface.attribute(e));
+                }
+            }
         }
 
         if let Some(shader) = pixel {
@@ -418,6 +449,21 @@ impl Interface {
                 });
             }
         }
+        if pixel.is_none() {
+            let semantic = Semantic::new(SemanticUsage::Color, 1);
+            if interface.normal.is_some()
+                || vertex_outputs.contains_key(&semantic)
+                || vertex.is_none() && find_element(declaration, semantic).is_some()
+            {
+                let value =
+                    interface.varying_source(semantic, vertex, declaration, &vertex_outputs)?;
+                interface.fixed_specular = Some(interface.varyings.len());
+                interface.varyings.push(Varying {
+                    value: [value; 4],
+                    centroid: false,
+                });
+            }
+        }
         Ok(interface)
     }
 
@@ -455,6 +501,14 @@ impl Interface {
                 .ok_or_else(|| {
                     ShaderError::link("pixel input has no matching vertex output semantic")
                 });
+        }
+        if self.normal.is_some() {
+            if semantic == DIFFUSE {
+                return Ok(VaryingValue::LitDiffuse);
+            }
+            if semantic == Semantic::new(SemanticUsage::Color, 1) {
+                return Ok(VaryingValue::LitSpecular);
+            }
         }
         if let Some(element) = find_element(declaration, semantic) {
             return Ok(VaryingValue::Attribute(self.attribute(element)));
@@ -524,6 +578,13 @@ impl Interface {
         wgsl.push_str("    let draw_viewport = draw_parameters.viewport;\n");
         let value = varying_value(self.position);
         writeln!(wgsl, "    let native_position = {value};").unwrap();
+        if let Some(normal) = self.normal {
+            let [diffuse, specular] = self.colors;
+            let mask = u32::from(diffuse.is_some()) | (u32::from(specular.is_some()) << 1);
+            let diffuse = diffuse.map_or_else(|| "vec4f(1)".into(), |i| format!("attribute{i}"));
+            let specular = specular.map_or_else(|| "vec4f(0)".into(), |i| format!("attribute{i}"));
+            writeln!(wgsl,"    let lit = light_vertex(native_position, attribute{normal}.xyz, {diffuse}, {specular}, {mask}u);").unwrap();
+        }
         if self.position_transformed {
             wgsl.push_str(
                 "    let clip_w = 1.0 / native_position.w;\n\
@@ -580,7 +641,7 @@ impl Interface {
             let opaque = Stage::Pixel.opaque_mask_override();
             writeln!(wgsl, "    let stage0 = sampled_color(textureSample(ps_texture0, ps_sampler0, input.varying1.xy), ({opaque} & 1u) != 0u);").unwrap();
         }
-        wgsl.push_str("    let output = D3dPixelOutput(");
+        wgsl.push_str("    var output = D3dPixelOutput(");
         for slot in 0..outputs.colors {
             if slot != 0 {
                 wgsl.push_str(", ");
@@ -608,6 +669,9 @@ impl Interface {
             });
         }
         wgsl.push_str(");\n");
+        if let Some(location) = self.fixed_specular {
+            writeln!(wgsl, "    if (add_specular) {{ output.color0 = vec4f(output.color0.rgb + input.varying{location}.rgb, output.color0.a); }}").unwrap();
+        }
         if outputs.colors != 0 {
             wgsl.push_str("    if (alpha_comparison != 8u) {\n        let alpha = u32(round(clamp(output.color0.a, 0.0, 1.0) * 255.0));\n        let reference = draw_parameters.alpha.x;\n        let relation = select(select(4u, 1u, alpha < reference), 2u, alpha == reference);\n        if (((alpha_comparison - 1u) & relation) == 0u) { discard; }\n    }\n");
         }
@@ -772,6 +836,8 @@ fn varying_value(value: VaryingValue) -> String {
         }
         VaryingValue::Register(register) => name(register),
         VaryingValue::Attribute(location) => format!("attribute{location}"),
+        VaryingValue::LitDiffuse => "lit.diffuse".into(),
+        VaryingValue::LitSpecular => "lit.specular".into(),
         VaryingValue::White => "vec4f(1.0)".into(),
         VaryingValue::Default => "vec4f(0.0, 0.0, 0.0, 1.0)".into(),
     }

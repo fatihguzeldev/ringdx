@@ -439,7 +439,7 @@ impl Session {
             26 if value == 0 => raster.dither = false,
             27 => device.bindings.blend_enabled = value != 0,
             28 if value == 0 => raster.fog_enabled = false,
-            29 if value == 0 => raster.specular_enabled = false,
+            29 => raster.specular_enabled = value != 0,
             52 => device.bindings.stencil_enabled = value != 0,
             53 if (1..=8).contains(&value) => device.bindings.stencil.fail = value,
             54 if (1..=8).contains(&value) => device.bindings.stencil.depth_fail = value,
@@ -449,7 +449,9 @@ impl Session {
             58 => device.bindings.stencil.read_mask = value,
             59 => device.bindings.stencil.write_mask = value,
             60 => raster.texture_factor = value,
-            137 if value == 0 => {}
+            137 | 139 | 141..=143 | 145..=148 => {
+                device.bindings.lighting.set_render(state, value)?
+            }
             168 if value <= 15 => raster.color_write_mask = value,
             171 if (1..=5).contains(&value) => device.bindings.blend_operation = value,
             174 if device.version != Version::D3d8 => device.bindings.scissor_enabled = value != 0,
@@ -485,7 +487,7 @@ impl Session {
             58 => bindings.stencil.read_mask,
             59 => bindings.stencil.write_mask,
             60 => raster.texture_factor,
-            137 => 0,
+            137 | 139 | 141..=143 | 145..=148 => bindings.lighting.render(state),
             168 => raster.color_write_mask,
             171 => bindings.blend_operation,
             174 => u32::from(bindings.scissor_enabled),
@@ -737,7 +739,11 @@ impl Session {
         {
             return Err(Error::NOT_AVAILABLE);
         }
+        let lighting = program
+            .uses_lighting()
+            .then(|| Arc::clone(&bindings.lighting.uniform));
         Ok(Some(ProgramDraw {
+            lighting,
             targets,
             depth,
             program,

@@ -240,6 +240,43 @@ async function verifyTextureStages() {
   } finally {session.free();}
 }
 
+async function verifySrgb(sampleCount) {
+  const session = await createSession();
+  try {
+    const { device, dev } = calls(session, "d3d9", { ...presentation, sample_count: sampleCount });
+    const target = dev("back_buffer").value;
+    const texture = dev("create_image", { spec: {
+      desc: { width: 2, height: 1, format: "argb8888" }, pool: "managed",
+    } }).value;
+    const lease = dev("lock_image", { image: texture }).value;
+    const bytes = new Uint8Array(lease.pixels.pitch);
+    bytes.set([0, 0, 0, 255, 128, 128, 128, 255]);
+    dev("unlock_image", { image: texture, token: lease.token, pixels: { pitch: lease.pixels.pitch, bytes } });
+    dev("set_texture", { slot: 0, texture });
+    dev("set_fvf", { fvf: 0x142 });
+    dev("set_render_state", { state: 22, value: 1 });
+    dev("set_shader", { vertex: false, shader: dev("create_shader", { bytes: sampleShader }).value });
+    const triangle = vertices(true);
+    const view = new DataView(triangle.buffer);
+    for (let i = 0; i < 3; i++) {
+      view.setFloat32(i * 24 + 16, 0.5, true);
+      view.setFloat32(i * 24 + 20, 0.5, true);
+    }
+    // A midpoint sample decodes the two texels before filtering. The write then encodes the linear result.
+    for (const [read, write, expected] of [[false, false, 64], [true, false, 28], [true, true, 92], [false, true, 137]]) {
+      dev("set_sampler_state", { slot: 0, sampler: {
+        address_u: 3, address_v: 3, min_filter: 2, mag_filter: 2, mip_filter: 0, srgb_texture: read,
+      } });
+      dev("set_render_state", { state: 194, value: Number(write) });
+      dev("begin_scene");
+      dev("draw_up", { primitive: "triangle_list", primitive_count: 1, stride: 24, bytes: triangle });
+      dev("end_scene");
+      const actual = pixel(await session.readbackDeviceSurface(device, target, 0), 8, 8);
+      check(actual.every(c => Math.abs(c - expected) <= 1), "sRGB " + [sampleCount, read, write, expected, actual]);
+    }
+  } finally { session.free(); }
+}
+
 async function verifyClipPlanes(version) {
   const session = await createSession();
   try {
@@ -704,6 +741,8 @@ export async function verifyProgrammed() {
   await verifyDraw("d3d8", false);
   await verifyDraw("d3d9", true);
   await verifyTextureStages();
+  await verifySrgb(1);
+  await verifySrgb(4);
   await verifyClipPlanes("d3d8");
   await verifyClipPlanes("d3d9");
   await verifyFog("d3d8");

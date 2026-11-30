@@ -538,6 +538,7 @@ pub struct Caps {
     pub max_streams: u32,
     pub max_render_targets: u32,
     pub max_occlusion_render_targets: u32,
+    pub post_blend_srgb_convert: bool,
     pub max_user_clip_planes: u32,
     pub max_point_size: f32,
     pub max_vertex_constants: u32,
@@ -731,6 +732,7 @@ impl Session {
                     } else {
                         self.occlusion_color_targets()
                     },
+                    post_blend_srgb_convert: version != Version::D3d8,
                     max_user_clip_planes: 6,
                     max_point_size: crate::graphics::PointParameters::MAX_SIZE,
                     max_vertex_constants: if version == Version::D3d8 { 96 } else { 256 },
@@ -767,8 +769,12 @@ impl Session {
             } => {
                 let version = self.factory_version(factory)?;
                 valid_adapter(adapter)?;
-                let available = (format != PixelFormat::A1
-                    || d3d9ex::supports_a1(graphics, version))
+                let srgb_query = Usage::QUERY_SRGB_READ | Usage::QUERY_SRGB_WRITE;
+                let srgb_supported = !usage.has(srgb_query)
+                    || version != Version::D3d8 && draw::program_color(format);
+                let usage = Usage(usage.0 & !srgb_query);
+                let available = srgb_supported
+                    && (format != PixelFormat::A1 || d3d9ex::supports_a1(graphics, version))
                     && usage.validate_image(pool, format).is_ok()
                     && !(version.is_ex() && pool == Pool::Managed)
                     && (!usage.has(Usage::RENDER_TARGET) || draw::program_color(format));
@@ -1061,6 +1067,9 @@ impl Session {
                 sampler,
             } => {
                 let slot = self.texture_slot(device, slot)?;
+                if sampler.srgb_texture && self.device(device)?.version == Version::D3d8 {
+                    return Err(Error::INVALID_CALL);
+                }
                 if sampler.convolution() && (!self.device(device)?.version.is_ex() || slot >= 16) {
                     return Err(Error::INVALID_CALL);
                 }

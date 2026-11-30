@@ -69,6 +69,8 @@ struct GpuBacking {
 struct GpuImage {
     // A multisampled color attachment resolves into the ordinary view for sampling, copies and presentation.
     multisampled_color: Option<wgpu::TextureView>,
+    multisampled_srgb: Option<wgpu::TextureView>,
+    srgb_view: Option<wgpu::TextureView>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     format: wgpu::TextureFormat,
@@ -101,15 +103,46 @@ impl GpuImage {
             dimension: wgpu::TextureDimension::D2,
             format,
             usage,
-            view_formats: &[],
+            view_formats: srgb_formats(format),
         });
-        let view = texture.create_view(&Default::default());
+        Self::from_texture(texture, format, None)
+    }
+
+    fn from_texture(
+        texture: wgpu::Texture,
+        format: wgpu::TextureFormat,
+        dimension: Option<wgpu::TextureViewDimension>,
+    ) -> Self {
+        let descriptor = wgpu::TextureViewDescriptor {
+            dimension,
+            ..Default::default()
+        };
+        let view = texture.create_view(&descriptor);
+        let srgb_view = srgb_formats(format).first().map(|format| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(*format),
+                ..descriptor
+            })
+        });
         Self {
+            srgb_view,
+            multisampled_srgb: None,
             texture,
             view,
             format,
             multisampled_color: None,
         }
+    }
+
+    // GpuImage is a lightweight clone of the retained backing. Changing these views
+    // only changes how this draw samples, blends and resolves the same texels.
+    fn select_srgb(mut self) -> Self {
+        if let Some(view) = self.srgb_view.take() {
+            self.format = self.format.add_srgb_suffix();
+            self.view = view;
+            self.multisampled_color = self.multisampled_srgb.take();
+        }
+        self
     }
 
     fn color_attachment(
@@ -552,17 +585,16 @@ impl WebGpu {
                                 "ringdx shared backing",
                             );
                             if samples > 1 {
-                                image.multisampled_color = Some(
-                                    GpuImage::with_samples(
-                                        &self.device,
-                                        size,
-                                        format,
-                                        samples,
-                                        wgpu::TextureUsages::RENDER_ATTACHMENT,
-                                        "ringdx multisample color",
-                                    )
-                                    .view,
+                                let multisampled = GpuImage::with_samples(
+                                    &self.device,
+                                    size,
+                                    format,
+                                    samples,
+                                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                                    "ringdx multisample color",
                                 );
+                                image.multisampled_color = Some(multisampled.view);
+                                image.multisampled_srgb = multisampled.srgb_view;
                             }
                             image
                         }
@@ -689,6 +721,14 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     }
 }
 
+fn srgb_formats(format: wgpu::TextureFormat) -> &'static [wgpu::TextureFormat] {
+    use wgpu::TextureFormat::*;
+    match format {
+        Rgba8Unorm => &[Rgba8UnormSrgb],
+        Bgra8Unorm => &[Bgra8UnormSrgb],
+        _ => &[],
+    }
+}
 fn native_format(format: PixelFormat) -> wgpu::TextureFormat {
     match format {
         PixelFormat::Xrgb8888 | PixelFormat::Argb8888 => wgpu::TextureFormat::Bgra8Unorm,

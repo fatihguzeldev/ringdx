@@ -642,6 +642,9 @@ impl Session {
             {
                 return Err(Error::NOT_AVAILABLE);
             }
+            if state.srgb_texture && !program_color(base.desc().format) {
+                return Err(Error::INVALID_CALL);
+            }
             if state.convolution() && base.desc().format != PixelFormat::A1
                 || base.desc().format == PixelFormat::A1
                     && !state.convolution()
@@ -656,6 +659,7 @@ impl Session {
                 return Err(Error::INVALID_CALL);
             }
             textures.push(ProgramTexture {
+                srgb: state.srgb_texture,
                 stage: sampler.stage,
                 slot: sampler.slot,
                 mono_kernel: state.convolution().then_some(bindings.mono_kernel),
@@ -699,6 +703,7 @@ impl Session {
             }
         }
         Ok(Some(ProgramDraw {
+            srgb_write: bindings.srgb_write,
             clip_planes,
             points: points.then_some((bindings.points, bindings.transforms.world_view)),
             lighting,

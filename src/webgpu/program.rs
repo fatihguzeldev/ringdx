@@ -499,7 +499,11 @@ impl Realization {
 }
 
 pub(super) fn can_share_program_pass(a: &ProgramDraw, b: &ProgramDraw) -> bool {
-    a.occlusion.is_empty() && b.occlusion.is_empty() && a.targets == b.targets && a.depth == b.depth
+    a.occlusion.is_empty()
+        && b.occlusion.is_empty()
+        && a.targets == b.targets
+        && a.depth == b.depth
+        && a.srgb_write == b.srgb_write
 }
 
 struct Attachments {
@@ -531,6 +535,11 @@ impl Attachments {
             .map(|(slot, texture)| {
                 texture.as_ref().map(|texture| {
                     let image = gpu.image(texture);
+                    let image = if draw.srgb_write {
+                        image.select_srgb()
+                    } else {
+                        image
+                    };
                     formats[slot] = Some(TargetFormat {
                         format: image.format,
                         alpha: texture.desc().format != PixelFormat::Xrgb8888,
@@ -894,6 +903,11 @@ impl WebGpu {
                     mip: binding.mip_filter.saturating_add(1),
                 },
             );
+            let texture = if binding.srgb {
+                texture.select_srgb()
+            } else {
+                texture
+            };
             textures.push((texture.view, sampler));
         }
         let (pipeline, bindings) = self.programs.realize(

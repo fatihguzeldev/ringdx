@@ -107,6 +107,8 @@ pub struct StreamSource {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SamplerState {
+    #[serde(default)]
+    pub srgb_texture: bool,
     pub address_u: u32,
     pub address_v: u32,
     #[serde(default = "wrap_address")]
@@ -123,6 +125,7 @@ const fn wrap_address() -> u32 {
 impl Default for SamplerState {
     fn default() -> Self {
         Self {
+            srgb_texture: false,
             address_u: 1,
             address_v: 1,
             address_w: 1,
@@ -178,6 +181,7 @@ pub(super) struct Bindings {
     pub(super) transforms: FixedTransforms,
     pub(super) stages: super::stages::Stages,
     pub(super) clip_planes: [[f32; 4]; 6],
+    pub(super) srgb_write: bool,
     pub(super) clip_mask: u32,
     pub(super) clipping: bool,
     pub(super) fog: crate::graphics::FogParameters,
@@ -226,6 +230,7 @@ impl Bindings {
             transforms: FixedTransforms::default(),
             stages: Default::default(),
             clip_planes: [[0.; 4]; 6],
+            srgb_write: false,
             clip_mask: 0,
             clipping: true,
             fog: Default::default(),

@@ -183,13 +183,13 @@ impl StateBlock {
         } else {
             &[
                 7, 8, 14, 15, 19, 20, 23, 24, 25, 26, 27, 29, 36, 37, 38, 52, 53, 54, 55, 56, 57,
-                58, 59, 60, 142, 145, 146, 147, 148, 168, 171, 174,
+                58, 59, 60, 142, 145, 146, 147, 148, 168, 171, 174, 194,
             ]
         };
         let mut keys: BTreeSet<_> = renders
             .iter()
             .copied()
-            .filter(|s| *s != 174 || version != Version::D3d8)
+            .filter(|s| !matches!(*s, 174 | 194) || version != Version::D3d8)
             .map(Render)
             .collect();
         keys.extend([Shader(vertex), Constants(vertex)]);

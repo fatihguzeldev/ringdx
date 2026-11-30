@@ -113,6 +113,8 @@ impl Usage {
     pub const RT_PATCHES: u32 = 128;
     pub const DYNAMIC: u32 = 512;
     pub const TEXT_API: u32 = 0x1000_0000;
+    pub const QUERY_SRGB_READ: u32 = 0x10000;
+    pub const QUERY_SRGB_WRITE: u32 = 0x40000;
     pub const AUTO_GEN_MIP_MAP: u32 = 1024;
 
     pub fn has(self, flag: u32) -> bool {

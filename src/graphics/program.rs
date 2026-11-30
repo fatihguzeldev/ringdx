@@ -68,6 +68,7 @@ pub enum ProgramTopology {
 
 #[derive(Clone, Debug)]
 pub struct ProgramTexture {
+    pub srgb: bool,
     pub mono_kernel: Option<[u8; 2]>,
     pub stage: Stage,
     pub slot: u32,
@@ -143,6 +144,7 @@ impl Default for PointParameters {
 /// Fully resolved GPU operation. The API owner checks bounds and publishes it atomically.
 #[derive(Clone, Debug)]
 pub struct ProgramDraw {
+    pub srgb_write: bool,
     pub clip_planes: [[f32; 4]; 6],
     pub targets: Vec<Option<Texture>>,
     pub depth: Option<Texture>,

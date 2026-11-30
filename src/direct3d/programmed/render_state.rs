@@ -91,6 +91,7 @@ impl Bindings {
             157 => self.points.scale = value != 0,
             168 if value <= 15 => raster.color_write_mask = value,
             171 if (1..=5).contains(&value) => self.blend_operation = value,
+            194 if version != Version::D3d8 => self.srgb_write = value != 0,
             174 if version != Version::D3d8 => self.scissor_enabled = value != 0,
             _ => return Err(Error::NOT_AVAILABLE),
         }
@@ -142,6 +143,7 @@ impl Bindings {
             168 => raster.color_write_mask,
             171 => self.blend_operation,
             174 => u32::from(self.scissor_enabled),
+            194 => u32::from(self.srgb_write),
             _ => return Err(Error::NOT_AVAILABLE),
         })
     }

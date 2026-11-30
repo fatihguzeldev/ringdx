@@ -90,23 +90,15 @@ impl WebGpu {
                 },
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+                view_formats: super::srgb_formats(format),
             });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(match dimension {
-                    TextureDimension::D2 => wgpu::TextureViewDimension::D2,
-                    TextureDimension::Cube => wgpu::TextureViewDimension::Cube,
-                    TextureDimension::D3 => wgpu::TextureViewDimension::D3,
-                }),
-                ..Default::default()
-            });
+            let dimension = match dimension {
+                TextureDimension::D2 => wgpu::TextureViewDimension::D2,
+                TextureDimension::Cube => wgpu::TextureViewDimension::Cube,
+                TextureDimension::D3 => wgpu::TextureViewDimension::D3,
+            };
             MipBacking {
-                image: GpuImage {
-                    multisampled_color: None,
-                    texture,
-                    view,
-                    format,
-                },
+                image: GpuImage::from_texture(texture, format, Some(dimension)),
                 levels: Vec::new(),
             }
         };

@@ -3,19 +3,34 @@ use crate::graphics::Timestamp;
 
 const CAPACITY: u32 = 256;
 
-fn marker_pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
+fn marker_pipeline(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroup) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ringdx timestamp marker"),
-        source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn mark() {}".into()),
+        source: wgpu::ShaderSource::Wgsl("@group(0) @binding(0) var<storage,read_write> serial:atomic<u32>; @compute @workgroup_size(1) fn mark() {atomicAdd(&serial,1u);}".into()),
     });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("ringdx timestamp marker"),
         layout: None,
         module: &shader,
         entry_point: Some("mark"),
         compilation_options: Default::default(),
         cache: None,
-    })
+    });
+    let serial = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ringdx timestamp ordering"),
+        size: 4,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ringdx timestamp ordering"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: serial.as_entire_binding(),
+        }],
+    });
+    (pipeline, binding)
 }
 
 #[derive(Clone)]
@@ -23,10 +38,12 @@ pub(super) struct TimestampArena {
     set: wgpu::QuerySet,
     resolved: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
+    binding: wgpu::BindGroup,
 }
 
 impl TimestampArena {
     pub(super) fn new(device: &wgpu::Device) -> Self {
+        let (pipeline, binding) = marker_pipeline(device);
         Self {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("ringdx GPU timestamps"),
@@ -39,7 +56,8 @@ impl TimestampArena {
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
-            pipeline: marker_pipeline(device),
+            pipeline,
+            binding,
         }
     }
     pub(super) fn batch(&self) -> TimestampBatch {
@@ -72,6 +90,7 @@ impl TimestampBatch {
         });
         // Drivers may elide an empty pass, leaving its resolved timestamp at zero.
         pass.set_pipeline(&self.arena.pipeline);
+        pass.set_bind_group(0, &self.arena.binding, &[]);
         pass.dispatch_workgroups(1, 1, 1);
         drop(pass);
         self.pending.push(timestamp);

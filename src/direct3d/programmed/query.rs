@@ -3,6 +3,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disjoint_checks_gpu_values_in_issue_order_and_waits_for_all_mappings() {
+        let mut store = QueryStore::with_timestamps(Some(1_000_000_000));
+        let mut gpu = Graphics::new();
+        let owner = Handle(2);
+        let timer = store
+            .create(owner, 1, QueryKind::TimestampDisjoint)
+            .unwrap();
+        let stamp = store.create(owner, 1, QueryKind::Timestamp).unwrap();
+        store.issue(timer, 1, ISSUE_BEGIN, &mut gpu).unwrap();
+        store.issue(stamp, 1, ISSUE_END, &mut gpu).unwrap();
+        store.issue(timer, 1, ISSUE_END, &mut gpu).unwrap();
+        let markers = gpu.take_commands();
+        let [
+            Command::Timestamp(a),
+            Command::Timestamp(b),
+            Command::Timestamp(c),
+        ] = &markers[..]
+        else {
+            panic!()
+        };
+        gpu.complete_through(gpu.sequence());
+        c.complete(Some(23));
+        a.complete(Some(25));
+        assert_eq!(
+            store
+                .poll(timer, 1, DeviceStatus::Operational, 4, 0, &mut gpu)
+                .unwrap()
+                .hresult,
+            1
+        );
+        b.complete(Some(25));
+        assert_eq!(
+            store
+                .poll(timer, 1, DeviceStatus::Operational, 4, 0, &mut gpu)
+                .unwrap()
+                .data,
+            Some(1)
+        );
+    }
+
+    #[test]
     fn timed_issues_keep_their_own_64_bit_result() {
         let mut store = QueryStore::with_timestamps(Some(1_000_000_000));
         let mut gpu = Graphics::new();
@@ -194,7 +235,7 @@ mod tests {
     }
 }
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -266,7 +307,11 @@ pub(super) struct Query {
 enum QueryState {
     Idle,
     Building(Occlusion),
-    Timing,
+    Timing(DisjointWindow),
+    Disjoint {
+        fence: u64,
+        window: DisjointWindow,
+    },
     Timestamp {
         fence: u64,
         token: Timestamp,
@@ -278,10 +323,53 @@ enum QueryState {
 }
 
 #[derive(Default)]
+struct DisjointWindow {
+    pending: VecDeque<Timestamp>,
+    last: Option<u64>,
+    disjoint: bool,
+    failed: bool,
+}
+impl DisjointWindow {
+    // Keep completed ordered samples as a summary. GPU callbacks for later batches
+    // may fire first, so only retire the contiguous prefix.
+    fn push(&mut self, token: Timestamp) {
+        while let Some(value) = self.pending.front().and_then(Timestamp::result) {
+            self.pending.pop_front();
+            if let Some(value) = value {
+                self.disjoint |= self.last.is_some_and(|last| value < last);
+                self.last = Some(value);
+            } else {
+                self.failed = true;
+            }
+        }
+        self.pending.push_back(token);
+    }
+    fn result(&self) -> Result<Option<u64>, Error> {
+        if self.failed {
+            return Err(Error::DRIVER_INTERNAL_ERROR);
+        }
+        let mut last = self.last;
+        let mut disjoint = self.disjoint;
+        for token in &self.pending {
+            match token.result() {
+                None => return Ok(None),
+                Some(None) => return Err(Error::DRIVER_INTERNAL_ERROR),
+                Some(Some(v)) => {
+                    disjoint |= last.is_some_and(|previous| v < previous);
+                    last = Some(v);
+                }
+            }
+        }
+        Ok(Some(u64::from(disjoint)))
+    }
+}
+
+#[derive(Default)]
 pub(super) struct QueryStore {
     timestamp_frequency: Option<u64>,
     arena: Arena<Query>,
     active: HashMap<Handle, Vec<(Handle, Occlusion)>>,
+    timing: HashMap<Handle, Vec<Handle>>,
 }
 
 impl QueryStore {
@@ -336,6 +424,7 @@ impl QueryStore {
             let owner = query.owner;
             self.arena.remove(handle.0);
             self.remove_active(owner, handle);
+            self.remove_timer(owner, handle);
         }
         Some(refs)
     }
@@ -346,6 +435,7 @@ impl QueryStore {
 
     pub fn remove_device(&mut self, owner: Handle) {
         self.active.remove(&owner);
+        self.timing.remove(&owner);
         let owned: Vec<_> = self
             .arena
             .iter()
@@ -359,6 +449,7 @@ impl QueryStore {
     pub fn reset_device(&mut self, owner: Handle, generation: u64, preserve: bool) {
         if !preserve {
             self.active.remove(&owner);
+            self.timing.remove(&owner);
             return;
         }
         let retained: Vec<_> = self
@@ -387,6 +478,29 @@ impl QueryStore {
         }
     }
 
+    fn remove_timer(&mut self, owner: Handle, id: Handle) {
+        if let Some(timers) = self.timing.get_mut(&owner) {
+            timers.retain(|handle| *handle != id);
+            if timers.is_empty() {
+                self.timing.remove(&owner);
+            }
+        }
+    }
+    fn timestamp(&mut self, owner: Handle, graphics: &mut Graphics) -> Timestamp {
+        let token = Timestamp::default();
+        graphics.record(Command::Timestamp(token.clone()));
+        if let Some(timers) = self.timing.get(&owner) {
+            for id in timers {
+                if let QueryState::Timing(window) =
+                    &mut self.arena.get_mut(id.0).expect("retained timer").state
+                {
+                    window.push(token.clone());
+                }
+            }
+        }
+        token
+    }
+
     pub fn issue(
         &mut self,
         handle: Handle,
@@ -407,23 +521,36 @@ impl QueryStore {
                 self.active.entry(owner).or_default().push((handle, token));
             }
             (QueryKind::TimestampDisjoint, ISSUE_BEGIN) => {
-                query.state = QueryState::Timing;
+                query.state = QueryState::Timing(Default::default());
+                self.remove_timer(owner, handle);
+                self.timing.entry(owner).or_default().push(handle);
+                self.timestamp(owner, graphics);
             }
             (QueryKind::Timestamp, ISSUE_END) => {
-                let token = Timestamp::default();
-                graphics.record(Command::Timestamp(token.clone()));
-                query.state = QueryState::Timestamp {
+                let token = self.timestamp(owner, graphics);
+                self.arena.get_mut(handle.0).unwrap().state = QueryState::Timestamp {
                     fence: graphics.sequence(),
                     token,
                 };
             }
-            (
-                QueryKind::Event
-                | QueryKind::Occlusion
-                | QueryKind::TimestampFreq
-                | QueryKind::TimestampDisjoint,
-                ISSUE_END,
-            ) => {
+            (QueryKind::TimestampDisjoint, ISSUE_END) => {
+                if !matches!(query.state, QueryState::Timing(_)) {
+                    return Err(Error::INVALID_CALL);
+                }
+                self.timestamp(owner, graphics);
+                self.remove_timer(owner, handle);
+                let query = self.arena.get_mut(handle.0).unwrap();
+                let QueryState::Timing(window) =
+                    std::mem::replace(&mut query.state, QueryState::Idle)
+                else {
+                    unreachable!()
+                };
+                query.state = QueryState::Disjoint {
+                    fence: graphics.sequence(),
+                    window,
+                };
+            }
+            (QueryKind::Event | QueryKind::Occlusion | QueryKind::TimestampFreq, ISSUE_END) => {
                 let occlusion = if query.kind == QueryKind::Occlusion {
                     Some(match &query.state {
                         QueryState::Building(token) => token.clone(),
@@ -489,7 +616,19 @@ impl QueryStore {
         let data = match &query.state {
             // A newly created query is signaled with an undefined payload.
             QueryState::Idle => None,
-            QueryState::Building(_) | QueryState::Timing => return Err(Error::INVALID_CALL),
+            QueryState::Building(_) | QueryState::Timing(_) => return Err(Error::INVALID_CALL),
+            QueryState::Disjoint { fence, window } => {
+                let Some(value) = window
+                    .result()?
+                    .filter(|_| *fence <= graphics.completed_sequence())
+                else {
+                    if flags == GET_DATA_FLUSH {
+                        graphics.request_flush();
+                    }
+                    return Ok(pending);
+                };
+                (size != 0).then_some(value)
+            }
             QueryState::Timestamp { fence, token } => {
                 if token.result() == Some(None) {
                     return Err(Error::DRIVER_INTERNAL_ERROR);
@@ -522,7 +661,6 @@ impl QueryStore {
                     QueryKind::TimestampFreq => {
                         self.timestamp_frequency.ok_or(Error::NOT_AVAILABLE)?
                     }
-                    QueryKind::TimestampDisjoint => 0, // One WebGPU device uses a constant timestamp period.
                     _ => samples,
                 })
             }

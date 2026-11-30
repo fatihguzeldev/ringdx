@@ -525,7 +525,23 @@ impl Session {
     fn program(&mut self, owner: Handle) -> Result<Arc<LinkedProgram>> {
         let device = self.device(owner)?;
         let bindings = &device.bindings;
+        let pixel = bindings
+            .pixel_shader
+            .map(|handle| self.shader(owner, handle))
+            .transpose()?
+            .map(Arc::as_ref);
+        let mut legacy_samplers = [TextureDimension::D2; 8];
+        if let Some(shader) = pixel.filter(|shader| shader.major() == 1) {
+            for slot in shader.sampler_slots() {
+                let index = slot as usize;
+                if let Some(texture) = bindings.textures[index] {
+                    *legacy_samplers.get_mut(index).ok_or(Error::INVALID_CALL)? =
+                        self.image(texture, owner)?.dimension();
+                }
+            }
+        }
         let key = ProgramKey {
+            legacy_samplers,
             vertex: bindings.vertex_shader,
             pixel: bindings.pixel_shader,
             declaration: bindings.declaration,
@@ -551,11 +567,12 @@ impl Session {
             .map(|handle| self.shader(owner, handle))
             .transpose()?
             .map(Arc::as_ref);
-        let pixel = key
-            .pixel
-            .map(|handle| self.shader(owner, handle))
-            .transpose()?
-            .map(Arc::as_ref);
+        let specialized = pixel
+            .filter(|shader| shader.major() == 1)
+            .map(|shader| shader.with_legacy_sampler_dimensions(&legacy_samplers))
+            .transpose()
+            .map_err(shader_error)?;
+        let pixel = specialized.as_ref().or(pixel);
         let linked = Arc::new(
             LinkedProgram::link_with_fixed_stage0(vertex, pixel, &declaration, key.fixed_stage0)
                 .map_err(shader_error)?,
@@ -669,41 +686,34 @@ impl Session {
                 } else {
                     0
                 };
-            if sampler.dimension != TextureDimension::D2 || slot >= bindings.textures.len() {
+            if slot >= bindings.textures.len() {
                 return Err(Error::NOT_AVAILABLE);
             }
             let handle = bindings.textures[slot].ok_or(Error::INVALID_CALL)?;
             let image = self.image(handle, owner)?;
-            let base = image.texture(0)?;
-            if !program_color(base.desc().format) && base.desc().format != PixelFormat::Rgb565 {
-                return Err(Error::NOT_AVAILABLE);
-            }
-            let target_alias = |texture: &crate::graphics::Texture| {
-                targets.iter().flatten().any(|target| target == texture)
-                    || depth.as_ref() == Some(texture)
-            };
-            if target_alias(&base) {
+            if sampler.dimension != image.dimension() {
                 return Err(Error::INVALID_CALL);
             }
             let state = bindings.samplers[slot].validate()?;
-            let mipmaps = if state.mip_filter == 0 {
-                Vec::new()
-            } else {
-                let mipmaps = (1..image.levels.len() as u32)
-                    .map(|level| image.texture(level))
-                    .collect::<Result<Vec<_>>>()?;
-                if mipmaps.iter().any(target_alias) {
-                    return Err(Error::INVALID_CALL);
-                }
-                mipmaps
-            };
+            let (base, mipmaps, layers) = image.sampled_planes(state.mip_filter != 0)?;
+            if !program_color(base.desc().format) && base.desc().format != PixelFormat::Rgb565 {
+                return Err(Error::NOT_AVAILABLE);
+            }
+            if std::iter::once(&base).chain(&mipmaps).any(|texture| {
+                targets.iter().flatten().any(|target| target == texture)
+                    || depth.as_ref() == Some(texture)
+            }) {
+                return Err(Error::INVALID_CALL);
+            }
             textures.push(ProgramTexture {
                 stage: sampler.stage,
                 slot: sampler.slot,
                 texture: base,
+                layers,
                 mipmaps,
                 address_u: state.address_u,
                 address_v: state.address_v,
+                address_w: state.address_w,
                 mag_filter: state.mag_filter,
                 min_filter: state.min_filter,
                 mip_filter: state.mip_filter,

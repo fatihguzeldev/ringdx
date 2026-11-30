@@ -2,6 +2,7 @@ mod encode;
 mod occlusion;
 mod pipeline;
 mod program;
+mod sampled;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -551,86 +552,6 @@ impl WebGpu {
         if let Some(backing) = self.backings.get_mut(&texture.id()) {
             backing.revision = backing.revision.wrapping_add(1);
         }
-    }
-
-    fn sampled_image(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        base: &Texture,
-        mipmaps: &[Texture],
-    ) -> BrowserResult<GpuImage> {
-        if mipmaps.is_empty() {
-            return Ok(self.image(base));
-        }
-        let desc = base.desc();
-        let level_count = u32::try_from(mipmaps.len())
-            .map_err(gpu_error)?
-            .saturating_add(1);
-        if desc.format.is_depth()
-            || level_count > u32::BITS - desc.width.max(desc.height).leading_zeros()
-        {
-            return Err(gpu_error("invalid fixed-function mip chain"));
-        }
-        let levels = std::iter::once(base).chain(mipmaps);
-        for (level, image) in levels.clone().enumerate() {
-            let current = image.desc();
-            if current.width != (desc.width >> level).max(1)
-                || current.height != (desc.height >> level).max(1)
-                || current.format != desc.format
-            {
-                return Err(gpu_error(
-                    "fixed-function mip chain dimensions or format differ",
-                ));
-            }
-            self.image(image);
-        }
-        let backing = self
-            .mip_backings
-            .entry(base.id())
-            .or_insert_with(|| MipBacking {
-                levels: Vec::new(),
-                image: GpuImage::with_mips(
-                    &self.device,
-                    extent(desc.width, desc.height),
-                    native_format(desc.format),
-                    color_usage(),
-                    level_count,
-                    "ringdx cached mip chain",
-                ),
-            });
-        if backing.image.texture.mip_level_count() != level_count {
-            backing.image = GpuImage::with_mips(
-                &self.device,
-                extent(desc.width, desc.height),
-                native_format(desc.format),
-                color_usage(),
-                level_count,
-                "ringdx cached mip chain",
-            );
-            backing.levels.clear();
-        }
-
-        for (level, texture) in levels.enumerate() {
-            let source = &self.backings[&texture.id()];
-            let identity = (texture.id(), source.revision);
-            if backing.levels.get(level) == Some(&identity) {
-                continue;
-            }
-            encoder.copy_texture_to_texture(
-                source.image.texture.as_image_copy(),
-                wgpu::TexelCopyTextureInfo {
-                    mip_level: level as u32,
-                    ..backing.image.texture.as_image_copy()
-                },
-                source.image.texture.size(),
-            );
-            if let Some(old) = backing.levels.get_mut(level) {
-                *old = identity;
-            } else {
-                backing.levels.push(identity);
-            }
-        }
-        Ok(backing.image.clone())
     }
 
     fn snapshot(

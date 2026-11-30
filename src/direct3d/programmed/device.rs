@@ -102,9 +102,15 @@ pub struct StreamSource {
 pub struct SamplerState {
     pub address_u: u32,
     pub address_v: u32,
+    #[serde(default = "wrap_address")]
+    pub address_w: u32,
     pub mag_filter: u32,
     pub min_filter: u32,
     pub mip_filter: u32,
+}
+
+const fn wrap_address() -> u32 {
+    1
 }
 
 impl Default for SamplerState {
@@ -112,6 +118,7 @@ impl Default for SamplerState {
         Self {
             address_u: 1,
             address_v: 1,
+            address_w: 1,
             mag_filter: 1,
             min_filter: 1,
             mip_filter: 0,
@@ -123,6 +130,7 @@ impl SamplerState {
     pub(super) fn validate(self) -> Result<Self> {
         if !matches!(self.address_u, 1..=3)
             || !matches!(self.address_v, 1..=3)
+            || !matches!(self.address_w, 1..=3)
             || !matches!(self.mag_filter, 1 | 2)
             || !matches!(self.min_filter, 1 | 2)
             || self.mip_filter > 2
@@ -287,6 +295,7 @@ pub(super) struct ProgramKey {
     pub(super) declaration: Option<Handle>,
     pub(super) fvf: Option<u32>,
     pub(super) fixed_stage0: bool,
+    pub(super) legacy_samplers: [crate::shaders::TextureDimension; 8],
 }
 
 pub(super) struct Factory {

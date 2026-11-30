@@ -1,4 +1,5 @@
 import { createSession } from "../index.js";
+import { verifySampledTextures } from "./texture-fixture.mjs";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -168,6 +169,9 @@ async function verifyDraw(version, programmable) {
         `${version}: overlapping draws counted ${dense}, expected ${visible * triangles}`);
       await verifyStretch(session, device, dev, d3d9);
       await verifyMrt(session, call, factory, dev, d3d9);
+    }
+    if (programmable) {
+      await verifySampledTextures({session, device, dev, draw, words, check, pixel});
     }
   } finally {
     session.free();

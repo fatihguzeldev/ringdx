@@ -780,9 +780,6 @@ impl WebGpu {
                     "programmable textures do not follow sampler order",
                 ));
             }
-            if use_.dimension != TextureDimension::D2 {
-                return Err(gpu_error("unsupported programmable texture dimension"));
-            }
             if matches!(
                 binding.texture.desc().format,
                 PixelFormat::Xrgb8888 | PixelFormat::Rgb565
@@ -790,12 +787,19 @@ impl WebGpu {
                 let stage = usize::from(binding.stage == Stage::Pixel);
                 key.opaque_samplers[stage] |= 1 << binding.slot;
             }
-            let texture = self.sampled_image(encoder, &binding.texture, &binding.mipmaps)?;
+            let texture = self.sampled_planes(
+                encoder,
+                &binding.texture,
+                &binding.mipmaps,
+                binding.layers,
+                use_.dimension,
+            )?;
             let sampler = self.pipelines.sampler(
                 &self.device,
                 SamplerKey {
                     address_u: binding.address_u,
                     address_v: binding.address_v,
+                    address_w: binding.address_w,
                     mag: binding.mag_filter,
                     min: binding.min_filter,
                     mip: binding.mip_filter.saturating_add(1),

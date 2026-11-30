@@ -50,6 +50,7 @@ pub(super) struct ClearKey {
 pub(super) struct SamplerKey {
     pub address_u: u32,
     pub address_v: u32,
+    pub address_w: u32,
     pub mag: u32,
     pub min: u32,
     pub mip: u32,
@@ -250,6 +251,7 @@ impl Pipelines {
                     label: Some("ringdx fixed function sampler"),
                     address_mode_u: address(key.address_u),
                     address_mode_v: address(key.address_v),
+                    address_mode_w: address(key.address_w),
                     mag_filter: filter(key.mag),
                     min_filter: filter(key.min),
                     mipmap_filter: if key.mip == 3 {

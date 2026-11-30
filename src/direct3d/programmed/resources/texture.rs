@@ -126,6 +126,31 @@ pub(super) struct LockedVolume {
 }
 
 impl ImageResource {
+    pub(in crate::direct3d::programmed) fn dimension(&self) -> TextureDimension {
+        self.shape.dimension()
+    }
+
+    pub(in crate::direct3d::programmed) fn sampled_planes(
+        &self,
+        mipmaps: bool,
+    ) -> Result<(Texture, Vec<Texture>, u32)> {
+        let base_count = self.shape.planes(0) as usize;
+        let count = if mipmaps {
+            self.levels.len()
+        } else {
+            base_count
+        };
+        let mut images = self.levels[..count].iter().map(|plane| {
+            let plane = plane.borrow();
+            if plane.locked() {
+                return Err(Error::INVALID_CALL);
+            }
+            plane.gpu.clone().ok_or(Error::INVALID_CALL)
+        });
+        let base = images.next().ok_or(Error::INVALID_CALL)??;
+        Ok((base, images.collect::<Result<Vec<_>>>()?, base_count as u32))
+    }
+
     fn level_planes(&self, level: u32) -> Result<&[Rc<RefCell<ImageLevel>>]> {
         if level >= u32::BITS {
             return Err(Error::INVALID_CALL);

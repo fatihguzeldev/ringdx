@@ -48,6 +48,7 @@ impl WebGpu {
             SamplerKey {
                 address_u: 3,
                 address_v: 3,
+                address_w: 3,
                 mag: 2,
                 min: 2,
                 mip: 1,
@@ -526,6 +527,7 @@ impl WebGpu {
         let fallbacks = SamplerKey {
             address_u: 3,
             address_v: 3,
+            address_w: 3,
             mag: 1,
             min: 1,
             mip: 0,
@@ -569,6 +571,7 @@ impl WebGpu {
             let sampler = SamplerKey {
                 address_u: stage.address_u,
                 address_v: stage.address_v,
+                address_w: 3,
                 mag: stage.mag_filter,
                 min: stage.min_filter,
                 mip: stage.mip_filter,

@@ -69,9 +69,12 @@ pub struct ProgramTexture {
     pub stage: Stage,
     pub slot: u32,
     pub texture: Texture,
+    /// Planes after the first, ordered by mip level then face or depth slice.
     pub mipmaps: Vec<Texture>,
+    pub layers: u32,
     pub address_u: u32,
     pub address_v: u32,
+    pub address_w: u32,
     pub mag_filter: u32,
     pub min_filter: u32,
     pub mip_filter: u32,

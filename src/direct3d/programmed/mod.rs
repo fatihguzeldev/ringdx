@@ -1,5 +1,6 @@
 mod adapter;
 mod backend;
+mod color;
 mod common;
 mod d3d8;
 mod d3d9;
@@ -118,6 +119,19 @@ pub enum Request {
         #[serde(flatten)]
         creation: CreationParameters,
         presentation: Presentation,
+    },
+    SetGammaRamp {
+        device: Handle,
+        #[serde(default)]
+        chain: Option<Handle>,
+        #[serde(default)]
+        flags: u32,
+        entries: Vec<[u16; 3]>,
+    },
+    GetGammaRamp {
+        device: Handle,
+        #[serde(default)]
+        chain: Option<Handle>,
     },
     DeviceStatus {
         device: Handle,
@@ -592,6 +606,7 @@ pub enum Response {
     Scissor(Option<Rect>),
     Sampler(SamplerState),
     Stream(Option<StreamSource>),
+    GammaRamp(Vec<[u16; 3]>),
     Bytes(#[serde(with = "serde_bytes")] Vec<u8>),
     Constants(ConstantValues),
     Raster(RasterStatus),
@@ -710,6 +725,15 @@ impl Session {
             return self.record_state(graphics, owner, members, request);
         }
         let response = match request {
+            Q::SetGammaRamp {
+                device,
+                chain,
+                flags,
+                entries,
+            } => done!(self.set_gamma(device, chain, flags, entries)),
+            Q::GetGammaRamp { device, chain } => {
+                A::GammaRamp(self.swap_chain(device, chain)?.gamma.entries())
+            }
             Q::CreateFactory { version } => A::Handle(self.create_factory(version, 4)),
             Q::Direct3dCreate8 { sdk_version } => {
                 let minor = match sdk_version {
@@ -1343,7 +1367,7 @@ impl Session {
                     nonblocking,
                     rotate: true,
                     immediate: false,
-                    gamma: None,
+                    linear_content: false,
                 },
             )?),
             Q::PresentCount { device } => A::Counter(self.device(device)?.present_count),

@@ -813,19 +813,27 @@ impl WebGpu {
         };
         let gamma = match &present.gamma {
             Some(gamma) => {
-                let rows: [[[u8; 4]; 256]; 2] = std::array::from_fn(|row| {
-                    std::array::from_fn(|column| {
-                        let [r, g, b] = gamma[column];
-                        let shift = if row == 0 { 8 } else { 0 };
-                        [
-                            (r >> shift) as u8,
-                            (g >> shift) as u8,
-                            (b >> shift) as u8,
-                            255,
-                        ]
-                    })
-                });
-                self.lookup(bytemuck::cast_slice(&rows), 256, 2)
+                let key = std::sync::Arc::as_ptr(gamma) as usize;
+                if let Some((_, lut)) = self.gamma_luts.get(&key) {
+                    lut.clone()
+                } else {
+                    let rows: [[[u8; 4]; 256]; 2] = std::array::from_fn(|row| {
+                        std::array::from_fn(|column| {
+                            let [r, g, b] = gamma[column];
+                            let shift = if row == 0 { 8 } else { 0 };
+                            [
+                                (r >> shift) as u8,
+                                (g >> shift) as u8,
+                                (b >> shift) as u8,
+                                255,
+                            ]
+                        })
+                    });
+                    let lut = self.lookup(bytemuck::cast_slice(&rows), 256, 2);
+                    self.gamma_luts
+                        .insert(key, (std::sync::Arc::downgrade(gamma), lut.clone()));
+                    lut
+                }
             }
             None => self.default_palette.clone(),
         };

@@ -178,6 +178,7 @@ pub struct WebGpu {
     scratch: HashMap<ScratchKey, GpuImage>,
     default_texture: GpuImage,
     default_palette: GpuImage,
+    gamma_luts: HashMap<usize, (std::sync::Weak<[[u16; 3]; 256]>, GpuImage)>,
     lost: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
 }
@@ -325,6 +326,7 @@ impl WebGpu {
             scratch: HashMap::new(),
             default_texture,
             default_palette,
+            gamma_luts: HashMap::new(),
             lost,
             error,
         })
@@ -379,6 +381,8 @@ impl WebGpu {
         self.backings
             .retain(|_, backing| backing.identity.upgrade().is_some());
         self.buffers.retain(|_, (identity, _)| identity.is_live());
+        self.gamma_luts
+            .retain(|_, (curve, _)| curve.strong_count() != 0);
         self.programs.collect();
         self.mip_backings
             .retain(|id, _| self.backings.contains_key(id));

@@ -627,6 +627,22 @@ async function verifyEx() {
       context.drawImage(latest, 0, 0);
       check(context.getImageData(8, 8, 1, 1).data.join() === "0,0,255,255", "the most recent immediate frame must reach the canvas");
     } finally { latest.close(); }
+    const extra = dev("create_additional_swap_chain", { presentation }).value;
+    const identity = dev("get_gamma_ramp", { chain: extra }).value;
+    check(identity[64].join() === "16448,16448,16448", "additional chain identity gamma");
+    const gamma = identity.map(([r, g, b]) => [r, 0, 65535 - b]);
+    dev("set_gamma_ramp", { entries: gamma });
+    check(dev("get_gamma_ramp").value[64].join() === "16448,0,49087", "primary ramp getter");
+    check(dev("get_gamma_ramp", { chain: extra }).value[64].join() === identity[64].join(), "primary gamma must stay on its own chain");
+    dev("clear", { color: 0xff404040 });
+    await session.dispatchDirect3dDevice({ op: "d3d9_ex", request: { op: "present_ex", device, flags: 2 } });
+    session.flush();
+    const corrected = await createImageBitmap(canvas);
+    try {
+      const context = new OffscreenCanvas(32, 32).getContext("2d");
+      context.drawImage(corrected, 0, 0);
+      check(context.getImageData(8, 8, 1, 1).data.join() === "137,0,118,255", "linear to sRGB conversion before the local gamma ramp");
+    } finally { corrected.close(); }
   } finally {
     session.free();
   }

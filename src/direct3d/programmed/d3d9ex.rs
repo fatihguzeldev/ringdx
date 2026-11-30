@@ -544,10 +544,9 @@ impl Session {
                 )?;
                 let hresult = self.ex_status(device);
                 let count = if hresult == 0 {
-                    let gamma = (presentation.windowed
+                    let linear_content = presentation.windowed
                         && presentation.format == PixelFormat::Xrgb8888
-                        && flags & PRESENT_LINEAR_CONTENT != 0)
-                        .then(linear_content_ramp);
+                        && flags & PRESENT_LINEAR_CONTENT != 0;
                     self.present_chain(
                         graphics,
                         device,
@@ -558,7 +557,7 @@ impl Session {
                             nonblocking: flags & PRESENT_DO_NOT_WAIT != 0,
                             rotate,
                             immediate: flags & PRESENT_FORCE_IMMEDIATE != 0,
-                            gamma,
+                            linear_content,
                         },
                     )?
                 } else {
@@ -1086,7 +1085,7 @@ fn validate_present(
     Ok(flags & PRESENT_DO_NOT_FLIP == 0)
 }
 
-fn linear_content_ramp() -> GammaRamp {
+pub(super) fn linear_content_ramp() -> GammaRamp {
     static RAMP: OnceLock<GammaRamp> = OnceLock::new();
     Arc::clone(RAMP.get_or_init(|| {
         Arc::new(std::array::from_fn(|index| {

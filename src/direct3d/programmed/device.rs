@@ -10,8 +10,8 @@ use crate::direct3d::{
     vertices::{IDENTITY, multiply},
 };
 use crate::graphics::{
-    Clear, Command, ConstantBank, GammaRamp, Graphics, PixelFormat, Present, RasterState, Rect,
-    StencilState, TextureDesc,
+    Clear, Command, ConstantBank, Graphics, PixelFormat, Present, RasterState, Rect, StencilState,
+    TextureDesc,
 };
 use crate::shaders::{LinkedProgram, VertexDeclaration};
 
@@ -297,6 +297,7 @@ impl Bindings {
 }
 
 pub(super) struct SwapChain {
+    pub(super) gamma: super::color::Gamma,
     pub(super) presentation: Presentation,
     pub(super) back_buffers: Vec<Handle>,
     pub(super) front: Handle,
@@ -309,7 +310,7 @@ pub(super) struct PresentOptions {
     pub(super) nonblocking: bool,
     pub(super) rotate: bool,
     pub(super) immediate: bool,
-    pub(super) gamma: Option<GammaRamp>,
+    pub(super) linear_content: bool,
 }
 
 impl SwapChain {
@@ -421,6 +422,7 @@ impl Session {
             implicit_target: placeholder,
             implicit_depth: None,
             chain: SwapChain {
+                gamma: Default::default(),
                 presentation,
                 back_buffers: Vec::new(),
                 front: placeholder,
@@ -836,7 +838,7 @@ impl Session {
             nonblocking,
             immediate,
             rotate,
-            gamma,
+            linear_content,
         } = options;
         let device = self.device(owner)?;
         device.state.check()?;
@@ -844,6 +846,7 @@ impl Session {
             return Err(Error::INVALID_CALL);
         }
         let chain = self.swap_chain(owner, extra)?;
+        let gamma = chain.gamma.for_present(linear_content);
         let extra = extra.filter(|_| !std::ptr::eq(chain, &device.chain));
         if (source.is_some() || destination.is_some())
             && chain.presentation.swap_effect != SwapEffect::Copy
@@ -1058,6 +1061,10 @@ impl Session {
         }
         let device = self.device_mut(owner)?;
         device.presentation = presentation;
+        let mut chain = chain;
+        if preserve_state {
+            chain.gamma = std::mem::take(&mut device.chain.gamma);
+        }
         device.chain = chain;
         device.implicit_target = target;
         device.implicit_depth = depth;
@@ -1106,6 +1113,7 @@ impl Session {
             .collect::<Result<Vec<_>>>()?;
         let front = handles.pop().expect("prepared front buffer");
         Ok(SwapChain {
+            gamma: Default::default(),
             presentation,
             front,
             back_buffers: handles,

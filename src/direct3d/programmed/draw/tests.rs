@@ -1,0 +1,314 @@
+use super::*;
+#[derive(Default)]
+struct Recording {
+    calls: u32,
+    bytes: Option<Rc<[u8]>>,
+    indices: Vec<u32>,
+    index_data: Option<Rc<[u8]>>,
+    base: i32,
+    shader: Option<Rc<PipelineShader>>,
+}
+impl gpu::Backend for Recording {
+    fn draw(&mut self, d: &gpu::Draw) -> std::result::Result<(), g::RenderError> {
+        self.calls += 1;
+        self.bytes = Some(d.streams[0].data.clone());
+        self.index_data = d.indices.map(|e| e.data.clone());
+        self.indices = d.indices.map_or_else(Vec::new, |e| {
+            index_view(e, d.range.start, d.range.len() as u32)
+                .unwrap()
+                .chunks_exact(index_width(e.format))
+                .map(index_value)
+                .collect()
+        });
+        self.base = d.base_vertex;
+        self.shader = Some(d.shader.clone());
+        Ok(())
+    }
+}
+#[test]
+fn an_unbound_declared_sampler_reads_opaque_black_in_each_dimension() {
+    let mut d = Factory::new(Version::D3d9)
+        .create_device(
+            1,
+            1,
+            PresentationParameters::windowed(4, 4, g::PixelFormat::Argb8888),
+        )
+        .unwrap();
+    d.set_fvf(0x10104).unwrap();
+    d.set_sampler_state(0, 1, 4).unwrap();
+    d.set_sampler_state(0, 4, 0xffff_ffff).unwrap();
+    let mut previous = None;
+    for (kind, layers) in [(2u32, 1), (3, 6), (4, 1)] {
+        let words = [
+            0xffff0200,
+            0x0200001f,
+            0x80000000,
+            0xb00f0000,
+            0x0200001f,
+            0x80000000 | (kind << 27),
+            0xa00f0800,
+            0x03000042,
+            0x800f0000,
+            0xb0e40000,
+            0xa0e40800,
+            0x02000001,
+            0x800f0800,
+            0x80e40000,
+            0xffff,
+        ];
+        let shader = d
+            .create_shader(
+                ShaderStage::Pixel,
+                &words
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        d.set_shader(ShaderStage::Pixel, Some(&shader)).unwrap();
+        assert_eq!(d.validate_device(), Ok(1));
+        let pipeline = d.program(None, false, None).unwrap();
+        let samples = d.draw_samples(&pipeline, &[]).unwrap();
+        let s = &samples[0];
+        assert_eq!(s.layers, layers);
+        assert_eq!(s.sampler.address_u, g::AddressMode::Clamp);
+        assert!(s.images.iter().all(|im| im.id() == s.images[0].id()));
+        let image = &s.images[0];
+        assert!(image.try_read(|b| b == [0, 0, 0, 255]).unwrap());
+        if let Some(id) = previous {
+            assert_eq!(image.id(), id);
+        }
+        previous = Some(image.id());
+    }
+}
+#[test]
+fn switching_mixed_processing_rechecks_the_shader_model_pair_on_cached_draws() {
+    let mut d = Factory::new(Version::D3d9)
+        .create_device_on(
+            1,
+            1,
+            DeviceCreation {
+                adapter: 0,
+                device_type: 1,
+                focus_window: 1,
+                behavior: 0x80,
+            },
+            PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+            None,
+        )
+        .unwrap();
+    let bytecode = [
+        0xfffe0300u32,
+        0x0200001f,
+        0x80000000,
+        0x900f0000,
+        0x0200001f,
+        0x80000000,
+        0xe00f0000,
+        0x02000001,
+        0xe00f0000,
+        0x90e40000,
+        0xffff,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect::<Vec<_>>();
+    let vs = d.create_shader(ShaderStage::Vertex, &bytecode).unwrap();
+    d.set_fvf(2).unwrap();
+    d.set_shader(ShaderStage::Vertex, Some(&vs)).unwrap();
+    let vb = d
+        .create_vertex_buffer(36, Usage(0), 0, Pool::Default)
+        .unwrap();
+    d.set_stream(0, Some(&vb), 0, 12).unwrap();
+    d.begin_scene().unwrap();
+    let mut backend = Recording::default();
+    d.set_software_vertex_processing(true).unwrap();
+    d.draw_primitive(&mut backend, Primitive::Triangles, 0, 1)
+        .unwrap();
+    d.set_software_vertex_processing(false).unwrap();
+    assert_eq!(
+        d.draw_primitive(&mut backend, Primitive::Triangles, 0, 1),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(backend.calls, 1);
+}
+#[test]
+fn cached_patches_materialize_multistream_tangents_without_changing_the_declaration() {
+    use super::super::patch::{Basis, RectPatchInfo, TriPatchInfo};
+    let mut d = Factory::new(Version::D3d9)
+        .create_device(
+            1,
+            1,
+            PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+        )
+        .unwrap();
+    let decl = d
+        .create_vertex_declaration(&[
+            0, 0, 0, 0, 2, 0, 0, 0, // position
+            0, 0, 0, 0, 2, 1, 5, 1, // u tangent from position
+            0, 0, 0, 0, 2, 2, 5, 2, // v tangent
+            0, 0, 0, 0, 2, 3, 3, 0, // normal
+            1, 0, 0, 0, 4, 0, 10, 0, // diffuse from second stream
+            0, 0, 0, 0, 17, 4, 5, 0, // parameter coordinates
+            255, 0, 0, 0, 17, 0, 0, 0,
+        ])
+        .unwrap();
+    d.set_vertex_declaration(Some(&decl)).unwrap();
+    let positions = d
+        .create_buffer(BufferKind::Vertex, 48, Usage(0), Pool::Managed)
+        .unwrap();
+    let mut lock = positions.lock(0, 0, LockFlags(0)).unwrap();
+    for (dst, value) in lock
+        .bytes_mut()
+        .unwrap()
+        .chunks_exact_mut(4)
+        .zip([0f32, 0., 0., 2., 0., 0., 0., 3., 0., 2., 3., 0.])
+    {
+        dst.copy_from_slice(&value.to_le_bytes());
+    }
+    lock.unlock().unwrap();
+    let colors = d
+        .create_buffer(BufferKind::Vertex, 16, Usage(0), Pool::Managed)
+        .unwrap();
+    let mut lock = colors.lock(0, 0, LockFlags(0)).unwrap();
+    lock.bytes_mut().unwrap().fill(255);
+    lock.unlock().unwrap();
+    d.set_stream(0, Some(&positions), 0, 12).unwrap();
+    d.set_stream(1, Some(&colors), 0, 4).unwrap();
+    d.begin_scene().unwrap();
+    let info = RectPatchInfo {
+        start: [0, 0],
+        width: 2,
+        height: 2,
+        stride: 2,
+        basis: Basis::Bezier,
+        degree: 1,
+    };
+    let mut rec = Recording::default();
+    d.draw_rect_patch(&mut rec, 3, Some([2.; 4]), Some(info))
+        .unwrap();
+    let bytes = rec.bytes.clone().unwrap();
+    let middle = &bytes[4 * 60..5 * 60];
+    let floats = |start: usize, end: usize| {
+        middle[start..end]
+            .chunks_exact(4)
+            .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        floats(0, 48),
+        [1., 1.5, 0., 2., 0., 0., 0., 3., 0., 0., 0., 6.]
+    );
+    assert_eq!(&middle[48..52], &[255; 4]);
+    assert_eq!(floats(52, 60), [0.5, 0.5]);
+    assert_eq!(d.vertex_declaration().unwrap().id(), decl.id());
+    assert_eq!(d.stream(1).unwrap().unwrap().buffer.id(), colors.id());
+    assert_eq!(
+        d.draw_tri_patch(
+            &mut rec,
+            0,
+            Some([2.; 3]),
+            Some(TriPatchInfo {
+                start: 0,
+                vertices: 3,
+                basis: Basis::Bezier,
+                degree: 1
+            })
+        ),
+        Err(Error::INVALID_CALL)
+    );
+    d.set_stream(0, None, 0, 0).unwrap();
+    d.set_stream(1, None, 0, 0).unwrap();
+    d.draw_rect_patch(&mut rec, 3, None, None).unwrap();
+    assert!(Rc::ptr_eq(&bytes, rec.bytes.as_ref().unwrap()));
+    d.draw_rect_patch(&mut rec, 3, Some([1.; 4]), None).unwrap();
+    assert_eq!(rec.bytes.unwrap().len(), 4 * 60);
+}
+
+#[test]
+fn indexed_fan_preserves_snapshot_and_invalid_up_preserves_both_bindings() {
+    let mut d = Factory::new(Version::D3d9)
+        .create_device(
+            1,
+            1,
+            PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+        )
+        .unwrap();
+    d.set_fvf(0x44).unwrap();
+    let v = d
+        .create_buffer(BufferKind::Vertex, 80, Usage(Usage::DYNAMIC), Pool::Default)
+        .unwrap();
+    d.set_stream(0, Some(&v), 0, 20).unwrap();
+    let idx = d
+        .create_buffer(BufferKind::Index16, 8, Usage(0), Pool::Managed)
+        .unwrap();
+    let mut l = idx.lock(0, 8, LockFlags(0)).unwrap();
+    l.bytes_mut()
+        .unwrap()
+        .copy_from_slice(&[1, 0, 2, 0, 4, 0, 3, 0]);
+    l.unlock().unwrap();
+    d.set_indices(Some(&idx), 0).unwrap();
+    d.begin_scene().unwrap();
+    let mut rec = Recording::default();
+    let range = IndexedRange {
+        base_vertex: -1,
+        min_vertex: 1,
+        vertex_count: 4,
+        start_index: 0,
+    };
+    d.draw_indexed_primitive(&mut rec, Primitive::TriangleFan, range, 2)
+        .unwrap();
+    assert_eq!(rec.indices, [1, 2, 4, 1, 4, 3]);
+    let expanded = rec.index_data.clone().unwrap();
+    assert_eq!(rec.base, -1);
+    let old = rec.bytes.clone().unwrap();
+    let p = rec.shader.clone().unwrap();
+    let mut lock = v.lock(0, 0, LockFlags(LockFlags::DISCARD)).unwrap();
+    lock.bytes_mut().unwrap()[0] = 12;
+    lock.unlock().unwrap();
+    assert_eq!(old[0], 0);
+    d.draw_indexed_primitive(&mut rec, Primitive::TriangleFan, range, 2)
+        .unwrap();
+    assert!(Rc::ptr_eq(&p, rec.shader.as_ref().unwrap()));
+    assert_eq!(rec.bytes.as_ref().unwrap()[0], 12);
+    assert!(Rc::ptr_eq(&expanded, rec.index_data.as_ref().unwrap()));
+    let mut map = idx.lock(2, 2, LockFlags(0)).unwrap();
+    map.bytes_mut()
+        .unwrap()
+        .copy_from_slice(&3u16.to_le_bytes());
+    map.unlock().unwrap();
+    d.draw_indexed_primitive(&mut rec, Primitive::TriangleFan, range, 2)
+        .unwrap();
+    assert_eq!(rec.indices, [1, 3, 4, 1, 4, 3]);
+    assert!(!Rc::ptr_eq(&expanded, rec.index_data.as_ref().unwrap()));
+
+    let result = d.draw_indexed_primitive_up(
+        &mut rec,
+        Primitive::Triangles,
+        1,
+        0,
+        3,
+        &[0, 0, 3, 0, 1, 0],
+        gpu::IndexWidth::U16,
+        &[0; 60],
+        20,
+    );
+    assert_eq!(result, Err(Error::INVALID_CALL));
+    assert_eq!(rec.calls, 3);
+    assert_eq!(d.indices().unwrap().0.id(), idx.id());
+    assert_eq!(d.stream(0).unwrap().unwrap().buffer.id(), v.id());
+    d.draw_indexed_primitive_up(
+        &mut rec,
+        Primitive::Triangles,
+        1,
+        0,
+        3,
+        &[0, 0, 2, 0, 1, 0],
+        gpu::IndexWidth::U16,
+        &[0; 60],
+        20,
+    )
+    .unwrap();
+    assert!(d.indices().is_none() && d.stream(0).unwrap().is_none());
+    assert_eq!(rec.calls, 4)
+}

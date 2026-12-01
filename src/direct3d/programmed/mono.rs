@@ -268,6 +268,64 @@ impl Device {
         write.unlock()
     }
 
+    pub fn update_mono_texture(&self, source: &MonoSurface, dest: &MonoSurface) -> Result<()> {
+        if !source.texture || !dest.texture || source.rect() != dest.rect() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.update_mono_surface(source, None, dest, [0, 0])
+    }
+
+    pub fn update_mono_surface(
+        &self,
+        source: &MonoSurface,
+        region: Option<Rect>,
+        dest: &MonoSurface,
+        origin: [u32; 2],
+    ) -> Result<()> {
+        self.live()?;
+        self.validate(source.backing.life())?;
+        self.validate(dest.backing.life())?;
+        let r = region.unwrap_or_else(|| source.rect());
+        if source.backing.pool() != Pool::SystemMemory
+            || dest.backing.pool() != Pool::Default
+            || r.left >= r.right
+            || r.top >= r.bottom
+            || r.right > source.width
+            || r.bottom > source.height
+            || origin[0] > dest.width
+            || origin[1] > dest.height
+            || r.right - r.left > dest.width - origin[0]
+            || r.bottom - r.top > dest.height - origin[1]
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let src = source.backing.snapshot()?;
+        let mut lock = dest.lock(LockFlags(0))?;
+        let dst = lock.bytes_mut()?;
+        let width = r.right - r.left;
+        for row in 0..(r.bottom - r.top) {
+            let line = &mut dst[(origin[1] + row) as usize * dest.pitch..];
+            let mut x = 0;
+            if (r.left | origin[0]) & 7 == 0 {
+                let n = (width / 8) as usize;
+                let at = (r.top + row) as usize * source.pitch + (r.left / 8) as usize;
+                let start = (origin[0] / 8) as usize;
+                line[start..start + n].copy_from_slice(&src[at..at + n]);
+                x = n as u32 * 8;
+            }
+            for dx in x..width {
+                let target = origin[0] + dx;
+                let mask = 0x80 >> (target % 8);
+                let byte = &mut line[(target / 8) as usize];
+                if source.bit(&src, r.left + dx, r.top + row) {
+                    *byte |= mask;
+                } else {
+                    *byte &= !mask;
+                }
+            }
+        }
+        lock.unlock()
+    }
     pub fn color_fill_mono(
         &self,
         surface: &MonoSurface,
@@ -340,6 +398,11 @@ mod tests {
             .unwrap();
         assert_eq!(dst.backing.snapshot().unwrap()[0], 0b0110_0000);
         dev.set_convolution_mono_kernel(3, 1, None, None).unwrap();
+        let state = dev
+            .create_state_block(crate::direct3d::programmed::StateBlockKind::Pixel)
+            .unwrap();
+        dev.set_convolution_mono_kernel(1, 1, None, None).unwrap();
+        dev.apply_state_block(&state).unwrap();
         let filtered = dev.resolve_mono_texture(&dst, true).unwrap();
         assert_eq!(
             filtered.try_read(|p| [p[0], p[4], p[8], p[12]]).unwrap(),
@@ -359,5 +422,38 @@ mod tests {
             Err(Error::INVALID_CALL)
         );
         drop(held);
+    }
+    #[test]
+    fn packed_updates_preserve_bits_beside_an_unaligned_rectangle() {
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(8, 2, PixelFormat::Argb8888),
+            )
+            .unwrap();
+        let src = d
+            .create_mono_surface(12, 1, Pool::SystemMemory, false, true)
+            .unwrap();
+        let dst = d
+            .create_mono_surface(12, 1, Pool::Default, false, true)
+            .unwrap();
+        let mut map = src.lock(LockFlags(0)).unwrap();
+        map.bytes_mut().unwrap()[..2].copy_from_slice(&[0xa5, 0xf0]);
+        map.unlock().unwrap();
+        d.update_mono_texture(&src, &dst).unwrap();
+        d.update_mono_surface(
+            &src,
+            Some(Rect {
+                left: 4,
+                top: 0,
+                right: 10,
+                bottom: 1,
+            }),
+            &dst,
+            [1, 0],
+        )
+        .unwrap();
+        assert_eq!(&dst.backing.snapshot().unwrap()[..2], &[0xaf, 0xf0]);
     }
 }

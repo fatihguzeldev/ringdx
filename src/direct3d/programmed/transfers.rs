@@ -242,6 +242,8 @@ impl Device {
             if self.scene
                 || source.kind() != SurfaceKind::Depth
                 || dest.kind() != SurfaceKind::Depth
+                || source.discardable
+                || dest.discardable
                 || from != full(source)
                 || to != full(dest)
                 || !equal
@@ -349,5 +351,73 @@ impl Device {
             })
         })??;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::{Clear, Draw};
+
+    #[test]
+    fn stretch_depth_rejects_discardable_attachments_at_either_end_before_copy() {
+        struct Copies(u32);
+        impl Renderer for Copies {
+            fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+                unreachable!()
+            }
+            fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+                unreachable!()
+            }
+            fn copy_rect(
+                &mut self,
+                _: &Image,
+                _: Rect,
+                _: &Image,
+                _: u32,
+                _: u32,
+            ) -> std::result::Result<(), RenderError> {
+                self.0 += 1;
+                Ok(())
+            }
+        }
+        let mut p = PresentationParameters::windowed(2, 2, PixelFormat::Argb8888);
+        p.auto_depth = Some(PixelFormat::Z24S8);
+        p.flags = 2;
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, p)
+            .unwrap();
+        let implicit = d.depth_stencil().unwrap();
+        let mut registry = SharedResources::new();
+        let mut make = |discard| {
+            d.create_depth_stencil_surface_ex(
+                &mut registry,
+                SurfaceFormatEx {
+                    width: 2,
+                    height: 2,
+                    format: 75,
+                    usage: Usage(0),
+                },
+                0,
+                0,
+                discard,
+                None,
+            )
+            .unwrap()
+        };
+        let a = make(false);
+        let b = make(false);
+        let explicit = make(true);
+        let mut copies = Copies(0);
+        assert_eq!(
+            d.stretch_rect(&mut copies, &a, None, &implicit, None, 0),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            d.stretch_rect(&mut copies, &explicit, None, &b, None, 0),
+            Err(Error::INVALID_CALL)
+        );
+        d.stretch_rect(&mut copies, &a, None, &b, None, 0).unwrap();
+        assert_eq!(copies.0, 1);
     }
 }

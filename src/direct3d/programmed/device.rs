@@ -128,7 +128,7 @@ impl Chain {
                 p.flags & 1 != 0,
             )?);
         }
-        let depth = p
+        let mut depth = p
             .auto_depth
             .map(|f| {
                 Surface::new(
@@ -142,6 +142,9 @@ impl Chain {
                 )
             })
             .transpose()?;
+        if let Some(depth) = &mut depth {
+            depth.discardable = p.flags & 2 != 0;
+        }
         Ok(Self {
             visible: p.back_buffer_count as usize,
             history: Default::default(),

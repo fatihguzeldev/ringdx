@@ -148,6 +148,7 @@ impl SharedResources {
                 level
                     .iter()
                     .map(|image| Surface {
+                        discardable: false,
                         dirty: Default::default(),
                         parent: None,
                         handle: h.reference(false),
@@ -409,6 +410,7 @@ impl Device {
                 return Err(Error::INVALID_CALL);
             };
             return Ok(Surface {
+                discardable: d.discard,
                 dirty: Default::default(),
                 parent: None,
                 handle: h.reference(true),
@@ -420,6 +422,7 @@ impl Device {
         }
         let mut s = self.create_surface(d.width, d.height, d.format, d.kind, d.pool, d.lockable)?;
         s.usage.0 |= d.usage.0;
+        s.discardable = d.discard;
         if let Some(handle) = handle {
             *handle = registry
                 .publish(self, desc, Storage::Surface(s.image.clone()), s.life())?

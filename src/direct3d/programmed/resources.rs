@@ -339,6 +339,7 @@ impl std::fmt::Debug for SurfaceParent {
 }
 #[derive(Clone, Debug)]
 pub struct Surface {
+    pub(super) discardable: bool,
     pub(super) dirty: super::dirty::DirtyRegion,
     pub(super) parent: Option<Rc<SurfaceParent>>,
     pub(super) handle: Handle,
@@ -369,6 +370,7 @@ impl Surface {
         }
         Ok(Self {
             dirty: Default::default(),
+            discardable: false,
             parent: None,
             handle,
             image,
@@ -395,6 +397,7 @@ impl Surface {
     pub(super) fn reference(&self, external: bool) -> Self {
         Self {
             parent: self.parent.clone(),
+            discardable: self.discardable,
             handle: self.handle.reference(external),
             image: self.image.clone(),
             dirty: self.dirty.clone(),

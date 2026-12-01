@@ -212,11 +212,11 @@ pub(super) fn texture_value(
     if op == Tex33 {
         return format!("vec4f({},1.)", normal());
     }
-    let dim = textures
+    let input = textures
         .iter()
         .find(|s| s.stage == ShaderStage::Pixel && s.register == slot as u8)
-        .unwrap()
-        .dimension;
+        .unwrap();
+    let dim = input.dimension;
     let coords = match op {
         Sample32 => format!("vec3f(b3[{}].x,{row},0.)", slot - 1),
         Sample33 => normal(),
@@ -243,12 +243,11 @@ pub(super) fn texture_value(
     } else {
         "xyz"
     };
-    let sample = format!("textureSample(pst{slot},pss{slot},({coords}).{axes})");
-    let sample = if dim == super::SamplerDimension::D2 {
-        format!("filter_mono({sample},pst{slot},({coords}).xy,{slot}u)")
-    } else {
-        sample
-    };
+    let sample = super::sampling::read(
+        input,
+        &format!("({coords}).{axes}"),
+        super::sampling::Lod::Implicit,
+    );
     if op == BumpL {
         format!(
             "({sample}*clamp({src}.z*ff.bump_luminance[{slot}].x+ff.bump_luminance[{slot}].y,0.,1.))"

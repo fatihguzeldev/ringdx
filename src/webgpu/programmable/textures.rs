@@ -5,6 +5,7 @@ use crate::{
     webgpu::image::{self, COLOR},
 };
 use std::collections::HashMap;
+use wgpu::util::DeviceExt;
 
 #[derive(Hash, Eq, PartialEq)]
 struct SampleKey {
@@ -17,8 +18,13 @@ type BoundSamples = Vec<(wgpu::TextureView, wgpu::Sampler)>;
 #[derive(Default)]
 pub(super) struct Textures {
     views: HashMap<SampleKey, (wgpu::TextureView, u64)>,
-    samplers: HashMap<(SamplerState, AddressMode, bool), wgpu::Sampler>,
-    last: Option<(wgpu::BindGroupLayout, BoundSamples, wgpu::BindGroup)>,
+    samplers: HashMap<(SamplerState, AddressMode, bool, u8, u8), wgpu::Sampler>,
+    last: Option<(
+        wgpu::BindGroupLayout,
+        BoundSamples,
+        Vec<[u32; 8]>,
+        wgpu::BindGroup,
+    )>,
 }
 impl Textures {
     pub fn prune(&mut self, resident: impl Fn(&u64) -> bool) {
@@ -34,21 +40,66 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
     ) -> Result<wgpu::BindGroup> {
         let mut resources = Vec::with_capacity(draw.textures.len());
+        let mut settings = Vec::with_capacity(draw.textures.len());
         for (slot, samples) in draw.shader.textures().iter().zip(draw.textures) {
             let view = self.shader_view(slot.dimension, samples)?;
-            let key = (samples.sampler, samples.address_w, samples.mipmapped);
+            let s = samples.sampler;
+            let o = samples.options;
+            if !o.lod_bias.is_finite() || !(1..=16).contains(&o.max_anisotropy) {
+                return Err(RenderError::InvalidCall);
+            }
+            let hardware_aniso =
+                s.linear_min && s.linear_mag && (s.linear_mip || !samples.mipmapped);
+            let anisotropy = if hardware_aniso { o.max_anisotropy } else { 1 };
+            let key = (
+                s,
+                samples.address_w,
+                samples.mipmapped,
+                anisotropy,
+                o.first_mip,
+            );
+            let axes = [s.address_u, s.address_v, samples.address_w];
+            let mode = |i: usize| {
+                if o.mirror_once[i] {
+                    5
+                } else {
+                    match axes[i] {
+                        AddressMode::Wrap => 1,
+                        AddressMode::Mirror => 2,
+                        AddressMode::Clamp => 3,
+                        AddressMode::Border => 4,
+                    }
+                }
+            };
+            let flags = u32::from(s.linear_mag)
+                | u32::from(s.linear_min) << 1
+                | u32::from(s.linear_mip) << 2
+                | u32::from(samples.mipmapped) << 3
+                | u32::from(anisotropy < o.max_anisotropy) << 4;
+            settings.push([
+                mode(0),
+                mode(1),
+                mode(2),
+                flags,
+                o.lod_bias.to_bits(),
+                u32::from(o.first_mip),
+                u32::from_le_bytes(o.border),
+                u32::from(o.max_anisotropy),
+            ]);
+
             let sampler = match self.program.textures.samplers.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(sampler(&self.device, samples)?).clone()
+                    e.insert(sampler(&self.device, samples, anisotropy)).clone()
                 }
             };
             resources.push((view, sampler));
         }
         let tex = &mut self.program.textures;
-        if let Some((prev, bound, group)) = &tex.last
+        if let Some((prev, bound, last_settings, group)) = &tex.last
             && prev == layout
             && bound == &resources
+            && last_settings == &settings
         {
             return Ok(group.clone());
         }
@@ -63,12 +114,26 @@ impl Renderer {
                 resource: wgpu::BindingResource::Sampler(s),
             });
         }
+        let controls;
+        if !settings.is_empty() {
+            controls = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("texture addressing and LOD"),
+                    contents: bytemuck::cast_slice(&settings),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 40,
+                resource: controls.as_entire_binding(),
+            });
+        }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D sampled textures"),
             layout,
             entries: &entries,
         });
-        tex.last = Some((layout.clone(), resources, group.clone()));
+        tex.last = Some((layout.clone(), resources, settings, group.clone()));
         Ok(group)
     }
     fn shader_view(
@@ -221,13 +286,12 @@ impl Renderer {
         Ok(view)
     }
 }
-fn sampler(device: &wgpu::Device, samples: &Samples) -> Result<wgpu::Sampler> {
+fn sampler(device: &wgpu::Device, samples: &Samples, anisotropy: u8) -> wgpu::Sampler {
     let s = samples.sampler;
     let address = |v| match v {
-        AddressMode::Wrap => Ok(wgpu::AddressMode::Repeat),
-        AddressMode::Mirror => Ok(wgpu::AddressMode::MirrorRepeat),
-        AddressMode::Clamp => Ok(wgpu::AddressMode::ClampToEdge),
-        AddressMode::Border => Err(RenderError::Unsupported),
+        AddressMode::Wrap => wgpu::AddressMode::Repeat,
+        AddressMode::Mirror => wgpu::AddressMode::MirrorRepeat,
+        AddressMode::Clamp | AddressMode::Border => wgpu::AddressMode::ClampToEdge,
     };
     let filter = |linear| {
         if linear {
@@ -236,19 +300,25 @@ fn sampler(device: &wgpu::Device, samples: &Samples) -> Result<wgpu::Sampler> {
             wgpu::FilterMode::Nearest
         }
     };
-    Ok(device.create_sampler(&wgpu::SamplerDescriptor {
+    device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("Direct3D programmable sampler"),
-        address_mode_u: address(s.address_u)?,
-        address_mode_v: address(s.address_v)?,
-        address_mode_w: address(samples.address_w)?,
+        address_mode_u: address(s.address_u),
+        address_mode_v: address(s.address_v),
+        address_mode_w: address(samples.address_w),
         mag_filter: filter(s.linear_mag),
         min_filter: filter(s.linear_min),
-        mipmap_filter: if s.linear_mip {
+        anisotropy_clamp: u16::from(anisotropy),
+        mipmap_filter: if s.linear_mip || anisotropy > 1 {
             wgpu::MipmapFilterMode::Linear
         } else {
             wgpu::MipmapFilterMode::Nearest
         },
-        lod_max_clamp: if samples.mipmapped { 32. } else { 0. },
+        lod_min_clamp: f32::from(samples.options.first_mip),
+        lod_max_clamp: if samples.mipmapped {
+            32.
+        } else {
+            f32::from(samples.options.first_mip)
+        },
         ..Default::default()
-    }))
+    })
 }

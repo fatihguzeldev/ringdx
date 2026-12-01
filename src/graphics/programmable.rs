@@ -44,7 +44,30 @@ pub struct Samples {
     pub sampler: SamplerState,
     pub address_w: AddressMode,
     pub mipmapped: bool,
+    pub options: SamplingOptions,
     pub srgb: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SamplingOptions {
+    /// Axes which mirror negative coordinates once, before clamping U/V/W.
+    pub mirror_once: [bool; 3],
+    pub border: [u8; 4],
+    pub lod_bias: f32,
+    pub first_mip: u8,
+    pub max_anisotropy: u8,
+}
+
+impl Default for SamplingOptions {
+    fn default() -> Self {
+        Self {
+            mirror_once: [false; 3],
+            border: [0; 4],
+            lod_bias: 0.,
+            first_mip: 0,
+            max_anisotropy: 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

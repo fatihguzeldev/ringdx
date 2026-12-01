@@ -37,7 +37,7 @@ struct Varying {
     reg: Reg,
     binding: SemanticBinding,
 }
-fn stage_id(stage: ShaderStage) -> &'static str {
+pub(super) fn stage_id(stage: ShaderStage) -> &'static str {
     match stage {
         ShaderStage::Pixel => "ps",
         ShaderStage::Vertex => "vs",
@@ -244,6 +244,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
         }
+        super::sampling::declare(&mut source, &textures);
         let mut vary = Vec::new();
         let mut fixed_uvs = [None; 8];
         if let Some(ps) = ps {
@@ -550,7 +551,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
         } else {
-            super::fixed::shade(&mut source, stages, fixed_uvs)
+            super::fixed::shade(&mut source, stages, fixed_uvs, &textures)
         }
         source.push_str("for(var p=0u;p<6u;p++){if ((ff.raster.x>>p)&1u)!=0u && dot(ff.clip_planes[p],input.clip)<0. {discard;}}\n");
         if color_mask & 1 != 0 {
@@ -999,13 +1000,11 @@ fn emit_code(
                 } else {
                     i.inputs[1].reg.1
                 } as u8;
-                let dim = textures
+                let texture = textures
                     .iter()
                     .find(|t| t.stage == m.stage() && t.register == slot)
-                    .unwrap()
-                    .dimension;
-                let st = stage_id(m.stage());
-                let tex = format!("{st}t{slot},{st}s{slot}");
+                    .unwrap();
+                let dim = texture.dimension;
                 let coords = if args.is_empty() {
                     format!("iterator[{}]", w.reg.1)
                 } else {
@@ -1034,27 +1033,24 @@ fn emit_code(
                 } else {
                     uv
                 };
+                use super::sampling::{Lod, read};
+                let w = format!("{coords}.w");
                 let expr = match i.op {
-                    TexLod => format!("textureSampleLevel({tex},{uv},{coords}.w)"),
+                    TexLod => read(texture, &uv, Lod::Level(&w)),
                     TexGrad => {
                         let axes = if dim == SamplerDimension::D2 {
                             "xy"
                         } else {
                             "xyz"
                         };
-                        format!(
-                            "textureSampleGrad({tex},{uv},{}.{axes},{}.{axes})",
-                            c(),
-                            args[3]
+                        read(
+                            texture,
+                            &uv,
+                            Lod::Grad(&format!("{}.{axes}", c()), &format!("{}.{axes}", args[3])),
                         )
                     }
-                    _ if i.control == 2 => format!("textureSampleBias({tex},{uv},{coords}.w)"),
-                    _ => format!("textureSample({tex},{uv})"),
-                };
-                let expr = if dim == SamplerDimension::D2 && m.stage() == ShaderStage::Pixel {
-                    format!("filter_mono({expr},{st}t{slot},{uv},{slot}u)")
-                } else {
-                    expr
+                    _ if i.control == 2 => read(texture, &uv, Lod::Bias(&w)),
+                    _ => read(texture, &uv, Lod::Implicit),
                 };
                 if m.profile.major >= 3 {
                     let sw: String = i.inputs[1]

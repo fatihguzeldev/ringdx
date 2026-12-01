@@ -286,3 +286,22 @@ fn packed_shader_interpolators_preserve_masks_and_flat_color() {
     split.splice(7..7, [0x03000002, 0x800f0000, 0x90e40004, 0x90e40002]);
     assert!(make(&module(&split)).is_err());
 }
+
+#[test]
+fn explicit_vertex_and_gradient_pixel_reads_validate_for_all_sampler_dimensions() {
+    let layout = VertexLayout::from_fvf(D3d9, 2).unwrap();
+    for dim in [2, 3, 4] {
+        let sampler = 0x80000000 | (dim << 27);
+        let vs = module(&[
+            0xfffe0300, 0x0200001f, sampler, 0xa00f0800, 0x0200001f, 0x80000000, 0xe00f0000,
+            0x0300005f, 0xe00f0000, 0xa0e40000, 0xa0e40800, 0xffff,
+        ]);
+        let ps = module(&[
+            0xffff0300, 0x0200001f, sampler, 0xa00f0800, 0x0500005d, 0x800f0800, 0xa0e40000,
+            0xa0e40800, 0xa0e40001, 0xa0e40002, 0xffff,
+        ]);
+        let shader = PipelineShader::assemble(Some(&vs), Some(&ps), &layout).unwrap();
+        validate(&shader);
+        assert_eq!(shader.textures().len(), 2);
+    }
+}

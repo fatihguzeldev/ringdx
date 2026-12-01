@@ -79,6 +79,18 @@ impl Pipelines {
                     count: None,
                 });
             }
+            if !entries.is_empty() {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: 40,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                });
+            }
             let samples = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("shader texture registers"),
                 entries: &entries,

@@ -96,7 +96,12 @@ pub struct FixedStage {
     pub texture: Option<SamplerDimension>,
 }
 
-pub(super) fn shade(source: &mut String, stages: &[FixedStage; 8], uvs: [Option<usize>; 8]) {
+pub(super) fn shade(
+    source: &mut String,
+    stages: &[FixedStage; 8],
+    uvs: [Option<usize>; 8],
+    textures: &[super::TextureSlot],
+) {
     use std::fmt::Write as _;
     source.push_str("var current=input.v0;var tmp=vec4f(0);var delta=vec2f(0);var lum=1.;\n");
     for (slot, stage) in stages.iter().take_while(|s| s.rgb & 255 > 1).enumerate() {
@@ -113,12 +118,15 @@ pub(super) fn shade(source: &mut String, stages: &[FixedStage; 8], uvs: [Option<
             } else {
                 "xyz"
             };
-            let sample = format!("textureSample(pst{slot},pss{slot},coord.{swizzle})");
-            let sample = if dim == SamplerDimension::D2 {
-                format!("filter_mono({sample},pst{slot},coord.xy,{slot}u)")
-            } else {
-                sample
-            };
+            let input = textures
+                .iter()
+                .find(|t| t.stage == super::ShaderStage::Pixel && usize::from(t.register) == slot)
+                .unwrap();
+            let sample = super::sampling::read(
+                input,
+                &format!("coord.{swizzle}"),
+                super::sampling::Lod::Implicit,
+            );
             writeln!(
                 source,
                 "coord.x+=delta.x;coord.y+=delta.y;let raw={sample};"

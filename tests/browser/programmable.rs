@@ -154,6 +154,7 @@ impl Probe {
                 sampler: Default::default(),
                 address_w: AddressMode::Clamp,
                 mipmapped: false,
+                options: Default::default(),
                 srgb: false,
             }];
             Backend::draw(
@@ -268,6 +269,7 @@ impl Probe {
                     sampler: Default::default(),
                     address_w: AddressMode::Clamp,
                     mipmapped: false,
+                options: Default::default(),
                     srgb: false,
                 }],
                 raster: ringdx::graphics::programmable::Raster {
@@ -390,6 +392,7 @@ impl Probe {
                     sampler: Default::default(),
                     address_w: AddressMode::Clamp,
                     mipmapped: false,
+                options: Default::default(),
                     srgb: false,
                 }],
                 raster: Default::default(),

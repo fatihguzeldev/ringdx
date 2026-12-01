@@ -84,3 +84,5 @@ mod model_one;
 
 mod fixed;
 pub use fixed::{FixedLight, FixedStage, FixedUniforms};
+
+mod sampling;

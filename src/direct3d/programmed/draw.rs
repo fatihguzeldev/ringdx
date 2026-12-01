@@ -638,8 +638,7 @@ impl Device {
         p: &PipelineShader,
         colors: &[Option<g::Image>],
     ) -> Result<Vec<gpu::Samples>> {
-        use crate::shaders::SamplerDimension as D;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(p.textures().len());
         for s in p.textures() {
             let i = usize::from(s.register)
                 + if s.stage == ShaderStage::Vertex {
@@ -647,71 +646,28 @@ impl Device {
                 } else {
                     0
                 };
-            let t = self
+            let texture = self
                 .state
                 .textures
                 .get(i)
                 .and_then(Option::as_ref)
                 .ok_or(Error::INVALID_CALL)?;
-            let get = |k| self.state.scalar(Member::Sampler(i, k));
-            let t = match t {
-                TextureBinding::Color(t) => t,
-                TextureBinding::Mono(m) => {
-                    if s.stage != ShaderStage::Pixel
-                        || s.dimension != D::D2
-                        || get(7) != 0
-                        || get(11) != 0
-                    {
+            let sampler = self.sampler_for(i, texture, s.dimension)?;
+            let (images, layers) = match texture {
+                TextureBinding::Mono(m) => (vec![self.resolve_mono_texture(m, false)?], 1),
+                TextureBinding::Color(t) => {
+                    if t.levels.iter().flatten().any(|s| s.image.leased()) {
                         return Err(Error::INVALID_CALL);
                     }
-                    let convolution = get(5) == 8 || get(6) == 8;
-                    if convolution
-                        && (get(5) != 8
-                            || get(6) != 8
-                            || m.backing.usage().contains(Usage::TEXT_API))
-                        || !convolution && (get(5) != 1 || get(6) != 1)
-                    {
-                        return Err(Error::INVALID_CALL);
-                    }
-                    let address = |v| match v {
-                        1 => Ok(g::AddressMode::Wrap),
-                        2 => Ok(g::AddressMode::Mirror),
-                        3 | 4 => Ok(g::AddressMode::Clamp),
-                        _ => Err(Error::INVALID_CALL),
-                    };
-                    let sampler = g::SamplerState {
-                        address_u: address(get(1))?,
-                        address_v: address(get(2))?,
-                        linear_min: false,
-                        linear_mag: false,
-                        linear_mip: false,
-                    };
-                    out.push(gpu::Samples {
-                        layers: 1,
-                        images: vec![self.resolve_mono_texture(m, false)?],
-                        sampler,
-                        address_w: g::AddressMode::Clamp,
-                        mipmapped: false,
-                        srgb: false,
-                    });
-                    continue;
+                    let images = t
+                        .levels
+                        .iter()
+                        .flatten()
+                        .map(|s| self.state.palettes.resolve(&s.image))
+                        .collect::<Result<Vec<_>>>()?;
+                    (images, t.levels[0].len() as u32)
                 }
             };
-            if !matches!(
-                (s.dimension, t.kind),
-                (D::D2, TextureKind::Texture2D)
-                    | (D::Cube, TextureKind::Cube)
-                    | (D::Volume, TextureKind::Volume)
-            ) || t.levels.iter().flatten().any(|s| s.image.leased())
-            {
-                return Err(Error::INVALID_CALL);
-            }
-            let images: Vec<_> = t
-                .levels
-                .iter()
-                .flatten()
-                .map(|v| self.state.palettes.resolve(&v.image))
-                .collect::<Result<_>>()?;
             if images.iter().any(|image| {
                 colors.iter().flatten().any(|c| c.id() == image.id())
                     || self
@@ -721,31 +677,7 @@ impl Device {
             }) {
                 return Err(Error::INVALID_CALL);
             }
-            let get = |k| self.state.scalar(Member::Sampler(i, k));
-            let address = |v| match v {
-                1 => Ok(g::AddressMode::Wrap),
-                2 => Ok(g::AddressMode::Mirror),
-                3 => Ok(g::AddressMode::Clamp),
-                4 => Ok(g::AddressMode::Border),
-                _ => Err(Error::NOT_AVAILABLE),
-            };
-            if get(5) > 2 || get(6) > 2 || get(7) > 2 || get(8) != 0 || get(9) != 0 {
-                return Err(Error::NOT_AVAILABLE);
-            }
-            out.push(gpu::Samples {
-                layers: t.levels[0].len() as u32,
-                images,
-                sampler: g::SamplerState {
-                    address_u: address(get(1))?,
-                    address_v: address(get(2))?,
-                    linear_mag: get(5) == 2,
-                    linear_min: get(6) == 2,
-                    linear_mip: get(7) == 2,
-                },
-                address_w: address(get(3))?,
-                mipmapped: get(7) != 0,
-                srgb: get(11) != 0,
-            })
+            out.push(sampler.bind(images, layers));
         }
         Ok(out)
     }

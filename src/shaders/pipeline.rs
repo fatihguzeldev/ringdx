@@ -1,5 +1,5 @@
 use super::instructions::{LANES, accessed, declare_locals, emit_code, emit_float_reader};
-use super::tokens::{Op, Reg, SemanticBinding};
+use super::tokens::{Reg, SemanticBinding};
 use super::{
     AttributeFormat as F, FixedStage, SamplerDimension, ShaderError, ShaderModule, ShaderStage,
     VertexField, VertexLayout,
@@ -89,6 +89,7 @@ pub struct Rasterization {
     pub points: Option<bool>,
     pub flat_colors: bool,
     pub depth_bias: bool,
+    pub ignore_shader_depth: bool,
 }
 
 impl From<Option<bool>> for Rasterization {
@@ -165,6 +166,7 @@ impl PipelineShader {
             points,
             flat_colors,
             depth_bias,
+            ignore_shader_depth,
         } = raster.into();
         let invalid = |msg| ShaderError::invalid(0, msg);
         if vs.is_some_and(|s| s.stage() != ShaderStage::Vertex)
@@ -361,7 +363,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         if let Some(vs) = vs {
             declare_locals(&mut source, vs);
             source.push_str(&vertex_regs);
-            emit_code(&mut source, vs, &textures)?;
+            emit_code(&mut source, vs, &textures, false)?;
         }
         let get_vertex = |usage: Semantic| -> Option<String> {
             if let Some(vs) = vs {
@@ -527,26 +529,16 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             write_varying(&mut source, j, v.binding.mask, &value);
         }
         source.push_str("return out;\n}\n");
-        let mut color_mask = 0;
-        let mut depth = false;
-        if let Some(ps) = ps {
-            for w in ps.code.iter().filter_map(|i| i.output) {
-                match w.reg {
-                    Reg(8, n) => color_mask |= 1 << n,
-                    Reg(9, _) => depth = true,
-                    _ => (),
-                }
-            }
-            if ps.profile.major == 1 {
-                depth = ps
-                    .code
-                    .iter()
-                    .any(|i| matches!(i.op, Op::TexDepth | Op::Depth32));
-                color_mask = 1
-            }
-        } else {
-            color_mask = 1;
-        }
+        let color_mask = match ps {
+            Some(ps) if ps.profile.major >= 2 => ps
+                .code
+                .iter()
+                .filter_map(|i| i.output)
+                .filter(|w| w.reg.0 == 8)
+                .fold(0, |mask, w| mask | (1 << w.reg.1)),
+            _ => 1,
+        };
+        let depth = !ignore_shader_depth && ps.is_some_and(ShaderModule::writes_depth);
         let raster_depth = depth_bias && !depth;
         source.push_str("struct Fragment {\n");
         let fragment_fields = source.len();
@@ -557,8 +549,14 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         }
         if depth || raster_depth {
             source.push_str("@builtin(frag_depth) depth:f32,\n")
+        } else if color_mask == 0 {
+            // A detached depth-only shader can still discard pixels and participate in queries.
+            source.push_str("@builtin(sample_mask) mask:u32,\n")
         }
         source.push_str("}\n@fragment fn pixel_main(input:Interpolants,@builtin(front_facing) face:bool)->Fragment {\nvar out:Fragment;\n");
+        if color_mask == 0 && !(depth || raster_depth) {
+            source.push_str("out.mask=0xffffffffu;\n");
+        }
         if raster_depth {
             source.push_str("let z=input.position.z;let slope=max(abs(dpdx(z)),abs(dpdy(z)));out.depth=clamp(z+ff.depth_bias.x+slope*ff.depth_bias.y,0.,1.);\n");
         }
@@ -577,7 +575,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             if ps.profile.major == 1 && accessed(ps).iter().any(|reg| reg.0 == 3) {
                 source.push_str("let iterator=b3;\n");
             }
-            emit_code(&mut source, ps, &textures)?;
+            emit_code(&mut source, ps, &textures, depth)?;
             if depth && ps.profile.major >= 2 {
                 source.push_str("out.depth=clamp(b9[0].x,0.,1.);\n")
             }

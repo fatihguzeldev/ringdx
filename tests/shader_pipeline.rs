@@ -258,9 +258,29 @@ fn dependent_matrix_reads_reflect_only_the_final_texture_and_keep_depth_separate
         0xffff0103, 66, 0xb00f0000, 71, 0xb00f0001, 0xb0e40000, 84, 0xb00f0002, 0xb0e40000, 1,
         0x800f0000, 0xb0e40000, 0xffff,
     ]);
-    let depth = PipelineShader::assemble(None, Some(&depth), &layout).unwrap();
-    validate(&depth);
-    assert!(depth.depth_output());
+    let attached = PipelineShader::assemble(None, Some(&depth), &layout).unwrap();
+    validate(&attached);
+    assert!(attached.depth_output());
+    // A detached shader can still write color, discard and contribute to queries.
+    for ps in [
+        depth,
+        module(&[0xffff0300, 0x02000001, 0x90010800, 0xa0000000, 0xffff]),
+    ] {
+        let detached = PipelineShader::assemble_with_state(
+            None,
+            Some(&ps),
+            &layout,
+            ringdx::shaders::Rasterization {
+                ignore_shader_depth: true,
+                ..Default::default()
+            },
+            &[ringdx::shaders::FixedStage::default(); 8],
+        )
+        .unwrap();
+        validate(&detached);
+        validate_source(&detached.coverage_source(1).unwrap());
+        assert!(!detached.depth_output());
+    }
 }
 #[test]
 fn loop_index_routes_two_distinct_inputs_to_declared_outputs() {
@@ -317,6 +337,7 @@ fn packed_shader_interpolators_preserve_masks_and_flat_color() {
                 points: None,
                 flat_colors: true,
                 depth_bias: true,
+                ..Default::default()
             },
             &[FixedStage::default(); 8],
         )

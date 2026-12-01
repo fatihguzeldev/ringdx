@@ -247,11 +247,13 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
+        let ignore_shader_depth = self.depth.is_none() && ps.is_some_and(|s| s.writes_depth());
         let flat_colors = self.state.scalar(Member::Render(9)) == 1;
         let key = [
             points.map_or(0, |sprite| 1 + u64::from(sprite))
                 | (u64::from(flat_colors) << 2)
-                | (u64::from(depth_bias) << 3),
+                | (u64::from(depth_bias) << 3)
+                | (u64::from(ignore_shader_depth) << 4),
             decl.id(),
             stages[0].as_ref().map_or(0, Shader::id),
             stages[1].as_ref().map_or(0, Shader::id),
@@ -274,6 +276,7 @@ impl Device {
                     points,
                     flat_colors,
                     depth_bias,
+                    ignore_shader_depth,
                 },
                 &fixed_stages,
             )?);

@@ -371,6 +371,27 @@ impl Probe {
             }
             previous = z;
         }
+        // The very same shader must compile both against an attached Z surface and without one.
+        use ringdx::shaders::ShaderStage::Pixel;
+        let shader = d.create_shader(Pixel, &shader_words(&[
+            0xffff0200, 0x02000001, 0x90010800, 0xa0000000, 0x02000001, 0x800f0800,
+            0xa0e40001, 0xffff,
+        ])).map_err(js)?;
+        d.set_shader(Pixel, Some(&shader)).map_err(js)?;
+        d.set_render_state(7, 0).map_err(js)?;
+        let color = d.back_buffer(0).map_err(js)?;
+        for target in [Some(&z), None, Some(&z)] {
+            d.set_depth_stencil(target).map_err(js)?;
+            d.set_float_constants(Pixel, 0, &[[0.25;4], [1., 0., 0., 1.]]).map_err(js)?;
+            d.clear(&mut self.renderer, &[], Some([0.;4]), None, None).map_err(js)?;
+            d.begin_scene().map_err(js)?;
+            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &vertices, 20).map_err(js)?;
+            d.end_scene().map_err(js)?;
+            self.renderer.readback(color.image()).await.map_err(js)?;
+            if !color.image().try_read(|p| p.chunks_exact(4).all(|v| v == [0, 0, 255, 255])).map_err(js)? {
+                return Err(js("pixel shader depth output lost color after switching depth attachments"));
+            }
+        }
         Ok(())
     }
 }

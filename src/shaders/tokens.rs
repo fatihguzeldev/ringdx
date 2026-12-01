@@ -125,6 +125,7 @@ pub(super) struct SemanticBinding {
 #[derive(Debug, Clone)]
 pub struct ShaderModule {
     raw: Box<[u8]>,
+    writes_depth: bool,
     pub(super) pixel_flow: super::pixel_flow::PixelFlow,
     pub(super) profile: Profile,
     pub(super) code: Vec<Instruction>,
@@ -262,6 +263,7 @@ impl ShaderModule {
             .ok_or_else(|| ShaderError::unsupported(0, "shader version outside device profile"))?;
         let mut shader = Self {
             raw: Box::default(),
+            writes_depth: false,
             pixel_flow: Default::default(),
             profile: p,
             code: vec![],
@@ -285,6 +287,11 @@ impl ShaderModule {
                     super::model_one::validate(&shader)?;
                 }
                 shader.validate_outputs()?;
+                shader.writes_depth = p.stage == ShaderStage::Pixel
+                    && shader.code.iter().any(|i| {
+                        i.output.is_some_and(|w| w.reg.0 == 9)
+                            || matches!(i.op, Op::TexDepth | Op::Depth32)
+                    });
                 super::pixel_flow::validate_depth(&shader)?;
                 shader.pixel_flow = super::pixel_flow::PixelFlow::analyze(&shader)?;
                 shader.raw = bytes.into();
@@ -751,6 +758,9 @@ impl ShaderModule {
     }
     pub fn stage(&self) -> ShaderStage {
         self.profile.stage
+    }
+    pub(crate) fn writes_depth(&self) -> bool {
+        self.writes_depth
     }
     pub fn bytecode(&self) -> &[u8] {
         &self.raw

@@ -171,6 +171,7 @@ pub(super) fn emit_code(
     out: &mut String,
     m: &ShaderModule,
     textures: &[TextureSlot],
+    write_depth: bool,
 ) -> Result<(), ShaderError> {
     use Op::*;
     let insertion = out.len();
@@ -251,6 +252,7 @@ pub(super) fn emit_code(
                 writeln!(out, "if ({test}) {{break;}}").unwrap();
                 continue;
             }
+            TexDepth | Depth32 if !write_depth => continue,
             TexDepth => {
                 out.push_str("out.depth=clamp(select(b0[5].x/b0[5].y,1.,b0[5].y==0.),0.,1.);\n");
                 continue;

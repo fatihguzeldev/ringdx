@@ -211,13 +211,7 @@ impl PixelFlow {
 // path. Track the sixteen possible p0 truth vectors on paths still lacking it.
 pub(super) fn validate_depth(m: &ShaderModule) -> Result<(), ShaderError> {
     use Op::*;
-    if m.stage() != super::ShaderStage::Pixel
-        || m.version().0 < 2
-        || !m
-            .code
-            .iter()
-            .any(|i| i.output.is_some_and(|w| w.reg.0 == 9))
-    {
+    if m.version().0 < 2 || !m.writes_depth() {
         return Ok(());
     }
     let invalid = |at| ShaderError::invalid(at, "depth is not assigned on every shader path");

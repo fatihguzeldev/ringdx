@@ -1,0 +1,187 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_programmable(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            graphics::{
+                AddressMode,
+                programmable::{Assembly, Backend, Draw, Elements, IndexWidth, Samples, Stream},
+            },
+            shaders::{
+                PipelineShader, ShaderModule, ShaderUniforms, ShaderVersionPolicy::D3d9,
+                VertexLayout,
+            },
+        };
+        use std::rc::Rc;
+        let color = || Image::new(4, 4, PixelFormat::Argb8888).map_err(js);
+        let target = color()?;
+        let colors = [Some(target.clone())];
+        let make_shader = |words: &[u32], fvf| {
+            let bytes = words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>();
+            let ps = ShaderModule::parse(D3d9, &bytes).map_err(js)?;
+            let layout = VertexLayout::from_fvf(D3d9, fvf).map_err(js)?;
+            Ok::<_, JsValue>(Rc::new(
+                PipelineShader::assemble(None, Some(&ps), &layout).map_err(js)?,
+            ))
+        };
+        let vertices = |uv: [f32; 3]| {
+            let data = [[-2., -2.], [12., -2.], [-2., 12.]]
+                .into_iter()
+                .flat_map(|[x, y]| [x, y, 0.5, 1., uv[0], uv[1], uv[2]])
+                .flat_map(|n| n.to_le_bytes())
+                .collect::<Vec<_>>();
+            Stream {
+                slot: 0,
+                data: Rc::from(data),
+                byte_offset: 0,
+                stride: 28,
+                per_instance: false,
+            }
+        };
+        let indices = Elements {
+            data: Rc::from([99, 0, 0, 0, 1, 0, 2, 0]),
+            byte_offset: 2,
+            format: IndexWidth::U16,
+        };
+        let mut shader = make_shader(
+            &[0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff],
+            0x10104,
+        )?;
+        let mut streams = [vertices([0., 0., 0.])];
+        let vs = Rc::new(ShaderUniforms::default());
+        let mut ps = ShaderUniforms::default();
+        ps.float[0] = [1., 0., 0., 1.];
+        let red = Rc::new(ps);
+        ps.float[0] = [0., 0., 1., 1.];
+        let blue = Rc::new(ps);
+        let before = self.renderer.statistics();
+        for (constants, rect) in [
+            (&red, None),
+            (
+                &blue,
+                Some(Rect {
+                    left: 1,
+                    top: 1,
+                    right: 3,
+                    bottom: 3,
+                }),
+            ),
+        ] {
+            Backend::draw(
+                &mut self.renderer,
+                &Draw {
+                    colors: &colors,
+                    depth: None,
+                    shader: &shader,
+                    registers: [&vs, constants],
+                    streams: &streams,
+                    indices: Some(&indices),
+                    primitive: Assembly::Triangles,
+                    range: 0..3,
+                    base_vertex: 0,
+                    instances: 1,
+                    textures: &[],
+                    raster: Default::default(),
+                    viewport: None,
+                    scissor: rect,
+                    stencil_reference: 0,
+                },
+            )
+            .map_err(js)?;
+        }
+        self.renderer.readback(&target).await.map_err(js)?;
+        let after = self.renderer.statistics();
+        if after.render_passes - before.render_passes != 1 || after.draws - before.draws != 2 {
+            return Err(js("programmable draw submission boundaries"));
+        }
+        let pixels = target.try_read(|b| b.to_vec()).map_err(js)?;
+        for y in 0..4 {
+            for x in 0..4 {
+                let expected = if (1..3).contains(&x) && (1..3).contains(&y) {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                if pixels[4 * (4 * y + x)..4 * (4 * y + x + 1)] != expected {
+                    return Err(js(("shader constants or scissor", x, y, &pixels)));
+                }
+            }
+        }
+        // ps_2_0 dcl t0; dcl_{2d,cube,volume} s0; texld oC0,t0,s0.
+        for (kind, layers, uv, expected_layer) in [
+            (2u32, 1, [0.5, 0.5, 0.], 0),
+            (3, 6, [0., 0., 1.], 4),
+            (4, 2, [0.5, 0.5, 0.75], 1),
+        ] {
+            shader = make_shader(
+                &[
+                    0xffff0200,
+                    0x0200001f,
+                    0x80000000,
+                    0xb00f0000,
+                    0x0200001f,
+                    0x80000000 | (kind << 27),
+                    0xa00f0800,
+                    0x03000042,
+                    0x800f0000,
+                    0xb0e40000,
+                    0xa0e40800,
+                    0x02000001,
+                    0x800f0800,
+                    0x80e40000,
+                    0xffff,
+                ],
+                0x10104,
+            )?;
+            streams[0] = vertices(uv);
+            let samples = (0..layers)
+                .map(|i| {
+                    let plane = Image::new(1, 1, PixelFormat::Argb8888).map_err(js)?;
+                    plane
+                        .try_write(|b| b.copy_from_slice(&[10 + i as u8, 20 + i as u8, 31, 255]))
+                        .map_err(js)?;
+                    Ok::<_, JsValue>(plane)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let textures = [Samples {
+                images: samples,
+                layers,
+                sampler: Default::default(),
+                address_w: AddressMode::Clamp,
+                mipmapped: false,
+                srgb: false,
+            }];
+            Backend::draw(
+                &mut self.renderer,
+                &Draw {
+                    colors: &colors,
+                    depth: None,
+                    shader: &shader,
+                    registers: [&vs, &red],
+                    streams: &streams,
+                    indices: None,
+                    primitive: Assembly::Triangles,
+                    range: 0..3,
+                    base_vertex: 0,
+                    instances: 1,
+                    textures: &textures,
+                    raster: Default::default(),
+                    viewport: None,
+                    scissor: None,
+                    stencil_reference: 0,
+                },
+            )
+            .map_err(js)?;
+            self.renderer.readback(&target).await.map_err(js)?;
+            let actual = target
+                .try_read(|b| <[u8; 4]>::try_from(&b[..4]).unwrap())
+                .map_err(js)?;
+            if actual != [10 + expected_layer, 20 + expected_layer, 31, 255] {
+                return Err(js(("sampled slice", kind, actual)));
+            }
+        }
+        Ok(())
+    }
+}

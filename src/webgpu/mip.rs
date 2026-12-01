@@ -201,9 +201,11 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         let view = chain.view.clone();
-        let cacheable = bytes <= CACHE_BYTES;
-        if cacheable {
+        let mut bind_group_cacheable = bytes <= CACHE_BYTES;
+        if bind_group_cacheable {
             if self.mip_views.make_room(bytes) {
+                // An earlier view contributing to this bind group may just have been evicted.
+                bind_group_cacheable = false;
                 self.sampler_groups.clear();
             }
             chain.used = tick;
@@ -211,7 +213,7 @@ impl Renderer {
             chain.revisions.extend(images().map(Image::revision));
             self.mip_views.views.insert(key, chain);
         }
-        Ok((view, cacheable))
+        Ok((view, bind_group_cacheable))
     }
 }
 

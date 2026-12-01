@@ -52,7 +52,7 @@ async function reference(adapter) {
         @builtin(instance_index) i: u32) -> Vertex {
       let p=worlds[i]*pos;
       let clip=vec4f(p.xy+vec2f(1./400.,-1./200.)*p.w,p.zw);
-      return Vertex(clip,diffuse,vec2f(0.),vec2f(0.),vec4f(0.,0.,0.,1.));
+      return Vertex(clip,diffuse,vec2f(0.),vec2f(0.),vec4f(0.,0.,0.,1.),vec2f(0.));
     }
   `,
   });

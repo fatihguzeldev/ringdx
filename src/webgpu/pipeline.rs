@@ -105,6 +105,8 @@ impl PipelineCache {
 }
 pub(super) struct Shaders {
     module: wgpu::ShaderModule,
+    variants: [std::cell::OnceCell<CubePipeline>; 4],
+    cube_bindings: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
     pub bindings: wgpu::BindGroupLayout,
     present_layout: wgpu::PipelineLayout,
@@ -113,32 +115,42 @@ pub(super) struct Shaders {
     pub sampler: wgpu::Sampler,
 }
 
+struct CubePipeline {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    packed_layout: wgpu::PipelineLayout,
+}
+
 impl Shaders {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::include_wgsl!("fixed.wgsl"));
-        let sampled = |binding| wgpu::BindGroupLayoutEntry {
+        let sampled = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension,
                 multisampled: false,
             },
             count: None,
         };
-        let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("legacy texture"),
-            entries: &[
-                sampled(0),
-                sampled(2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+        let make_bindings = |dimension| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("legacy texture"),
+                entries: &[
+                    sampled(0, dimension),
+                    sampled(2, dimension),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            })
+        };
+        let bindings = make_bindings(wgpu::TextureViewDimension::D2);
+        let cube_bindings = make_bindings(wgpu::TextureViewDimension::Cube);
         let constants = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fixed-function colors"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -178,6 +190,8 @@ impl Shaders {
             ..Default::default()
         });
         Self {
+            cube_bindings,
+            variants: Default::default(),
             module,
             layout,
             bindings,
@@ -189,7 +203,7 @@ impl Shaders {
     }
 
     pub fn texture(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        self.bind_texture(device, view, &self.sampler, view)
+        self.bind_texture(device, view, &self.sampler, view, false)
     }
     pub fn bind_texture(
         &self,
@@ -197,10 +211,15 @@ impl Shaders {
         view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
         coverage: &wgpu::TextureView,
+        cube: bool,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sampled backing"),
-            layout: &self.bindings,
+            layout: if cube {
+                &self.cube_bindings
+            } else {
+                &self.bindings
+            },
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -235,6 +254,11 @@ impl Shaders {
             address_mode_u: address(state.address_u),
             address_mode_v: address(state.address_v),
             min_filter: filter(state.linear_min),
+            mipmap_filter: if state.linear_mip {
+                wgpu::MipmapFilterMode::Linear
+            } else {
+                wgpu::MipmapFilterMode::Nearest
+            },
             mag_filter: filter(state.linear_mag),
             ..Default::default()
         })
@@ -257,17 +281,84 @@ impl Shaders {
             }],
         })
     }
+    fn cube_pipeline(&self, device: &wgpu::Device, cube: [bool; 2]) -> &CubePipeline {
+        let index = usize::from(cube[0]) | usize::from(cube[1]) << 1;
+        self.variants[index].get_or_init(|| {
+            // Keep the standalone WGSL usable by the independent 2D reference.
+            let (prefix, rest) = include_str!("fixed.wgsl")
+                .split_once("// BEGIN STAGE TYPES")
+                .unwrap();
+            let (_, suffix) = rest.split_once("// END STAGE TYPES").unwrap();
+            let mut shader = prefix.to_owned();
+            for (stage, cube) in cube.into_iter().enumerate() {
+                use std::fmt::Write;
+                let uv = if stage == 0 { "v.uv" } else { "v.uv1" };
+                let z = if stage == 0 {
+                    "v.coord_z.x"
+                } else {
+                    "v.coord_z.y"
+                };
+                let (texture, coord, expression) = if cube {
+                    ("texture_cube", "vec3f", format!("vec3f({uv},{z})"))
+                } else {
+                    ("texture_2d", "vec2f", uv.to_owned())
+                };
+                writeln!(&mut shader, "alias StageImage{stage} = {texture}<f32>;").unwrap();
+                writeln!(
+                    &mut shader,
+                    "fn coords{stage}(v:Vertex) -> {coord} {{ return {expression}; }}"
+                )
+                .unwrap();
+            }
+            shader.push_str(suffix);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("cube texture stages"),
+                source: wgpu::ShaderSource::Wgsl(shader.into()),
+            });
+            let [a, b] = cube.map(|v| {
+                Some(if v {
+                    &self.cube_bindings
+                } else {
+                    &self.bindings
+                })
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cube texture stages"),
+                bind_group_layouts: &[a, b, Some(&self.constants)],
+                immediate_size: 0,
+            });
+            let packed_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("packed cube texture stages"),
+                bind_group_layouts: &[a, b, Some(&self.constants), Some(&self.bindings)],
+                immediate_size: 0,
+            });
+            CubePipeline {
+                module,
+                layout,
+                packed_layout,
+            }
+        })
+    }
     pub fn pipeline(
         &self,
         device: &wgpu::Device,
         format: TextureFormat,
         key: Option<Key>,
     ) -> wgpu::RenderPipeline {
-        const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2,3=>Float32x2,4=>Float32x4];
+        const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2,3=>Float32x2,4=>Float32x4,5=>Float32x2];
+        let cube = key.map(|k| k.stages.map(|s| s.cube)).unwrap_or_default();
+        let variant = cube
+            .contains(&true)
+            .then(|| self.cube_pipeline(device, cube));
+        let module = variant.map_or(&self.module, |v| &v.module);
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<DrawVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &ATTRS,
+            attributes: if variant.is_some() {
+                &ATTRS
+            } else {
+                &ATTRS[..5]
+            },
         })];
         let state = key.map(|k| k.state).unwrap_or_default();
         let stages = key.map(|k| k.stages).unwrap_or_default();
@@ -275,6 +366,14 @@ impl Shaders {
             ("specular_add", f64::from(state.specular_add)),
             ("stage0_rgb", stages[0].rgb as f64),
             ("stage0_a", stages[0].alpha as f64),
+            (
+                "stage0_bias",
+                f64::from(f32::from_bits(stages[0].lod_bias_bits).clamp(-32., 32.)),
+            ),
+            (
+                "stage1_bias",
+                f64::from(f32::from_bits(stages[1].lod_bias_bits).clamp(-32., 32.)),
+            ),
             ("stage0_key", f64::from(stages[0].color_key)),
             ("stage1_rgb", stages[1].rgb as f64),
             ("stage1_a", stages[1].alpha as f64),
@@ -338,15 +437,21 @@ impl Shaders {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("legacy pipeline"),
             layout: Some(if packed.is_some() {
-                &self.packed_layout
+                variant.map_or(&self.packed_layout, |v| &v.packed_layout)
             } else if key.is_some() {
-                &self.layout
+                variant.map_or(&self.layout, |v| &v.layout)
             } else {
                 &self.present_layout
             }),
             vertex: wgpu::VertexState {
-                module: &self.module,
-                entry_point: Some(if key.is_some() { "vs" } else { "screen" }),
+                module,
+                entry_point: Some(if variant.is_some() {
+                    "vs_cube"
+                } else if key.is_some() {
+                    "vs"
+                } else {
+                    "screen"
+                }),
                 compilation_options: Default::default(),
                 buffers: if key.is_some() { &buffers } else { &[] },
             },
@@ -374,7 +479,7 @@ impl Shaders {
                 }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &self.module,
+                module,
                 entry_point: Some(if packed.is_some() {
                     "fs_packed_blend"
                 } else if key.is_some() {

@@ -94,7 +94,7 @@ impl Direct3D {
         Ok(())
     }
 }
-fn prim_caps(bytes: &mut [u8], offset: usize) {
+fn prim_caps(bytes: &mut [u8], offset: usize, version: Version) {
     // D3DPRIMCAPS fields in SDK order. Width/height remain zero for stippling.
     put(
         bytes,
@@ -102,14 +102,14 @@ fn prim_caps(bytes: &mut [u8], offset: usize) {
         &[
             56,
             0x70,
-            0x1_00b0,
+            0x1_20b0,
             0xff,
             0x1fff,
             0x7ff,
             0xff,
             0x8520a,
-            0xd, // Perspective, alpha, and color-key transparency.
-            0x0300_0303,
+            0xd | if version == Version::V7 { 0x1800 } else { 0 }, // Cube maps and alpha-blended keying arrived in DX7.
+            0x0303_033f,
             0xcf,
             0x17,
             0,
@@ -156,8 +156,8 @@ impl Version {
             .fold(0u32, |m, n| m | 1 << (n - 1));
         if self == Version::V7 {
             put(dst, 0, &[dev]);
-            prim_caps(dst, 4);
-            prim_caps(dst, 60);
+            prim_caps(dst, 4, self);
+            prim_caps(dst, 60, self);
             put(
                 dst,
                 116,
@@ -186,8 +186,8 @@ impl Version {
                 0,
                 &[requested as u32, 0x7ff, 2, dev, 8, 1, 1, 16, 15, 2, 8],
             );
-            prim_caps(dst, 44);
-            prim_caps(dst, 100);
+            prim_caps(dst, 44, self);
+            prim_caps(dst, 100, self);
             put(
                 dst,
                 156,

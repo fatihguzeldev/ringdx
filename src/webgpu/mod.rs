@@ -1,6 +1,7 @@
 mod batch;
 mod canvas;
 mod composite;
+mod mip;
 mod readback;
 pub(crate) use composite::Layer;
 mod copy;
@@ -87,7 +88,8 @@ pub struct Renderer {
     canvas: Option<Canvas>,
     shaders: Shaders,
     white: wgpu::BindGroup,
-    sampler_groups: HashMap<(u64, Option<u64>, SamplerState), wgpu::BindGroup>,
+    sampler_groups: HashMap<(wgpu::TextureView, wgpu::TextureView, SamplerState), wgpu::BindGroup>,
+    mip_views: mip::Cache,
     samplers: HashMap<SamplerState, wgpu::Sampler>,
     colors: HashMap<(u32, u32), wgpu::BindGroup>,
     images: HashMap<u64, Resident>,
@@ -175,6 +177,7 @@ impl Renderer {
             shaders,
             white: white.sampled.unwrap(),
             sampler_groups: Default::default(),
+            mip_views: Default::default(),
             samplers: Default::default(),
             colors: Default::default(),
             images: HashMap::new(),
@@ -196,6 +199,7 @@ impl Renderer {
     // of logical video memory until the queue has retired its references.
     fn retire_images(&mut self, mut remove: impl FnMut(&u64, &Resident) -> bool) {
         let mut reservations = Vec::new();
+        let before = self.images.len();
         self.images.retain(|id, record| {
             if !remove(id, record) {
                 return true;
@@ -205,9 +209,10 @@ impl Renderer {
             }
             false
         });
-        self.sampler_groups.retain(|(id, mask, _), _| {
-            self.images.contains_key(id) && mask.is_none_or(|id| self.images.contains_key(&id))
-        });
+        if before != self.images.len() {
+            self.mip_views.prune(|id| self.images.contains_key(id));
+            self.sampler_groups.clear();
+        }
         if !reservations.is_empty() {
             self.queue
                 .on_submitted_work_done(move || drop(reservations));
@@ -376,23 +381,33 @@ impl Renderer {
         let Some(img) = stage.image else {
             return Ok(self.white.clone());
         };
-        let gpu = self.gpu(img)?;
-        if stage.coverage.is_none() && stage.sampler == SamplerState::default() {
-            return gpu.sampled.ok_or(RenderError::Unsupported);
+        if stage.mips.is_empty()
+            && stage.cube_faces == 0
+            && stage.coverage.is_none()
+            && stage.sampler == SamplerState::default()
+        {
+            return self.gpu(img)?.sampled.ok_or(RenderError::Unsupported);
         }
-        let mask = stage.coverage.map(|i| self.gpu(i)).transpose()?;
-        let view = mask.as_ref().map_or(&gpu.view, |m| &m.view);
+        let (view, reuse) = self.mip_view(img, stage.mips, stage.cube_faces)?;
+        let (mask, mask_reuse) = match stage.coverage {
+            Some(mask) => self.mip_view(mask, stage.coverage_mips, stage.cube_faces)?,
+            None => (view.clone(), true),
+        };
         let sampler = self
             .samplers
             .entry(stage.sampler)
             .or_insert_with(|| Shaders::sampler(&self.device, stage.sampler));
+        let group = || {
+            self.shaders
+                .bind_texture(&self.device, &view, sampler, &mask, stage.program.cube)
+        };
+        if !reuse || !mask_reuse {
+            return Ok(group());
+        }
         Ok(self
             .sampler_groups
-            .entry((img.id(), stage.coverage.map(Image::id), stage.sampler))
-            .or_insert_with(|| {
-                self.shaders
-                    .bind_texture(&self.device, &gpu.view, sampler, view)
-            })
+            .entry((view.clone(), mask.clone(), stage.sampler))
+            .or_insert_with(group)
             .clone())
     }
     fn colors(&mut self, factor: u32, fog: u32) -> wgpu::BindGroup {

@@ -18,6 +18,7 @@ pub struct DrawVertex {
     pub texcoord1: [f32; 2],
     /// Post-combiner specular RGB and vertex fog factor.
     pub specular_fog: [f32; 4],
+    pub texcoord_z: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -119,6 +120,7 @@ pub struct SamplerState {
     pub address_v: AddressMode,
     pub linear_min: bool,
     pub linear_mag: bool,
+    pub linear_mip: bool,
 }
 /// Each channel implements a D3DTEXTUREOP with two D3DTA operands.
 /// Zero disables this stage. Operand 1 occupies bits 8-13 and operand 2 bits 16-21.
@@ -127,11 +129,16 @@ pub struct StageProgram {
     pub rgb: u32,
     pub alpha: u32,
     pub color_key: bool,
+    pub lod_bias_bits: u32,
+    pub cube: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TextureStage<'a> {
     pub image: Option<&'a Image>,
     pub coverage: Option<&'a Image>,
+    pub mips: &'a [Image],
+    pub coverage_mips: &'a [Image],
+    pub cube_faces: u8,
     pub program: StageProgram,
     pub sampler: SamplerState,
 }

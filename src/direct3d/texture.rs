@@ -265,73 +265,119 @@ impl Device {
 /// conversion. Keep the resulting coverage independent of the texel's alpha.
 pub(super) struct ColorKey {
     source: u64,
-    range: (u32, u32),
-    coverage: RefCell<Option<(u64, Image)>>,
+
+    levels: RefCell<BTreeMap<u64, KeyedLevel>>,
+}
+struct KeyedLevel {
+    revision: u64,
+    palette: Option<(u64, u64)>,
+    blend: bool,
+    owner: crate::graphics::WeakImage,
+    range: Option<(u32, u32)>,
+    image: Image,
 }
 impl ColorKey {
-    pub fn for_source(slot: &mut Option<Rc<Self>>, image: &Image, range: (u32, u32)) -> Rc<Self> {
+    pub fn for_source(slot: &mut Option<Rc<Self>>, image: &Image) -> Rc<Self> {
         if let Some(key) = slot
             && key.source == image.id()
-            && key.range == range
         {
             return key.clone();
         }
         let key = Rc::new(Self {
             source: image.id(),
-            range,
-            coverage: RefCell::default(),
+            levels: RefCell::default(),
         });
         *slot = Some(key.clone());
         key
     }
 
-    pub fn resolve(&self, source: &Image, readback: &mut Option<Image>) -> Result<Image> {
-        let mut cache = self.coverage.borrow_mut();
-        if let Some((revision, mask)) = &*cache
-            && *revision == source.revision()
-        {
-            return Ok(mask.clone());
+    pub fn resolve(
+        &self,
+        source: &Image,
+        palette: Option<&Image>,
+        range: Option<(u32, u32)>,
+        blend: bool,
+        readback: &mut Option<Image>,
+    ) -> Result<Image> {
+        if source.leased() || palette.is_some_and(Image::leased) {
+            return Err(RenderError::WouldBlock.into());
         }
-        if !source.cpu_is_current() {
+        let mut cache = self.levels.borrow_mut();
+        let palette = palette.filter(|_| blend);
+        let stamp = palette.map(|p| (p.id(), p.revision()));
+        let prior = cache.get(&source.id());
+        if let Some(level) = prior
+            && level.revision == source.revision()
+            && level.palette == stamp
+            && level.range == range
+            && level.blend == blend
+        {
+            return Ok(level.image.clone());
+        }
+        if range.is_some() && !source.cpu_is_current() {
             *readback = Some(source.clone());
             return Err(RenderError::WouldBlock.into());
         }
-        if source.leased() {
-            return Err(RenderError::WouldBlock.into());
-        }
-        let mask = match &*cache {
-            Some((_, image)) => image.clone(),
+        let busy = |_| Direct3dError::from(RenderError::WouldBlock);
+        let output = match prior {
+            Some(level) => level.image.clone(),
             None => Image::new(source.width(), source.height(), PixelFormat::Argb8888)
                 .map_err(|_| Direct3dError::OUT_OF_MEMORY)?,
         };
+        let colors = palette
+            .map(|p| p.try_read(|bytes| bytes.to_vec()).map_err(busy))
+            .transpose()?;
         let bytes = source.format().bytes_per_pixel() as usize;
-        let range = self.range.0..=self.range.1;
-        source
-            .try_read(|src| {
-                mask.try_write(|dest| {
-                    for (row, out) in src
-                        .chunks_exact(source.pitch() as usize)
-                        .zip(dest.chunks_exact_mut(mask.pitch() as usize))
-                    {
-                        for (pixel, out) in row
-                            .chunks_exact(bytes)
-                            .zip(out.chunks_exact_mut(4))
-                            .take(source.width() as usize)
-                        {
-                            let mut native = [0; 4];
-                            native[..bytes].copy_from_slice(pixel);
-                            out.fill(if range.contains(&u32::from_le_bytes(native)) {
-                                0
-                            } else {
-                                255
-                            });
-                        }
-                    }
+        if let Some((lo, hi)) = range {
+            let selected = lo..=hi;
+            source
+                .try_read(|src| {
+                    output
+                        .try_write(|dest| -> Result<()> {
+                            for (row, out) in src
+                                .chunks_exact(source.pitch() as usize)
+                                .zip(dest.chunks_exact_mut(output.pitch() as usize))
+                            {
+                                for (pixel, out) in row
+                                    .chunks_exact(bytes)
+                                    .zip(out.chunks_exact_mut(4))
+                                    .take(source.width() as usize)
+                                {
+                                    let mut native = [0; 4];
+                                    native[..bytes].copy_from_slice(pixel);
+                                    if selected.contains(&u32::from_le_bytes(native)) {
+                                        out.fill(0);
+                                    } else if blend {
+                                        let color = source
+                                            .format()
+                                            .bgra(pixel, colors.as_deref().unwrap_or_default())
+                                            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+                                        out.copy_from_slice(&color);
+                                    } else {
+                                        out.fill(255);
+                                    }
+                                }
+                            }
+                            Ok(())
+                        })
+                        .map_err(busy)?
                 })
-            })
-            .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?
-            .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?;
-        *cache = Some((source.revision(), mask.clone()));
-        Ok(mask)
+                .map_err(busy)??;
+        } else {
+            output.try_write(|pixels| pixels.fill(255)).map_err(busy)?;
+        }
+        cache.retain(|_, level| level.owner.upgrade().is_some());
+        cache.insert(
+            source.id(),
+            KeyedLevel {
+                revision: source.revision(),
+                palette: stamp,
+                blend,
+                range,
+                owner: source.downgrade(),
+                image: output.clone(),
+            },
+        );
+        Ok(output)
     }
 }

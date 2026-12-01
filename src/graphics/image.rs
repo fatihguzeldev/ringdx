@@ -30,6 +30,27 @@ impl PixelFormat {
         }
     }
 
+    pub(crate) fn bgra(self, pixel: &[u8], palette: &[u8]) -> Option<[u8; 4]> {
+        Some(match self {
+            Self::Index8 => {
+                let at = usize::from(pixel[0]) * 4;
+                palette.get(at..at + 4)?.try_into().ok()?
+            }
+            Self::Rgb555 | Self::Rgb565 => {
+                let n = u32::from(u16::from_le_bytes([pixel[0], pixel[1]]));
+                let g = if self == Self::Rgb565 { 6 } else { 5 };
+                let component = |shift: u32, bits: u32| {
+                    let mask = (1u32 << bits) - 1;
+                    ((((n >> shift) & mask) * 255 + mask / 2) / mask) as u8
+                };
+                [component(0, 5), component(5, g), component(5 + g, 5), 255]
+            }
+            Self::Bgr24 | Self::Xrgb8888 => [pixel[0], pixel[1], pixel[2], 255],
+            Self::Argb8888 => pixel.try_into().ok()?,
+            _ => return None,
+        })
+    }
+
     pub const fn is_depth(self) -> bool {
         matches!(self, Self::Z16 | Self::Z24S8)
     }

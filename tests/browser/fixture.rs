@@ -10,6 +10,7 @@ mod browser {
     include!("checks.rs");
     include!("viewport_checks.rs");
     include!("texture_keys.rs");
+    include!("cube_faces.rs");
     include!("execute_workload.rs");
     include!("workloads.rs");
     include!("dd_workloads.rs");

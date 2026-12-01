@@ -4,23 +4,36 @@ struct Vertex {
     @location(1) uv: vec2f,
     @location(2) uv1: vec2f,
     @location(3) specular_fog: vec4f,
+    @location(4) coord_z: vec2f,
 }
 @vertex fn vs(@location(0) position: vec4f, @location(1) color: vec4f, @location(2) uv: vec2f,
         @location(3) uv1: vec2f, @location(4) specular_fog: vec4f) -> Vertex {
-    return Vertex(position, color, uv, uv1, specular_fog);
+    return Vertex(position, color, uv, uv1, specular_fog, vec2f(0.));
 }
-@group(0) @binding(0) var image: texture_2d<f32>;
+@vertex fn vs_cube(@location(0) position:vec4f, @location(1) color:vec4f, @location(2) uv:vec2f,
+        @location(3) uv1:vec2f, @location(4) specular_fog:vec4f, @location(5) z:vec2f) -> Vertex {
+    return Vertex(position,color,uv,uv1,specular_fog,z);
+}
+// BEGIN STAGE TYPES
+alias StageImage0 = texture_2d<f32>;
+alias StageImage1 = texture_2d<f32>;
+fn coords0(v:Vertex) -> vec2f { return v.uv; }
+fn coords1(v:Vertex) -> vec2f { return v.uv1; }
+// END STAGE TYPES
+@group(0) @binding(0) var image: StageImage0;
 @group(0) @binding(1) var sample_state: sampler;
-@group(0) @binding(2) var coverage: texture_2d<f32>;
-@group(1) @binding(0) var image1: texture_2d<f32>;
+@group(0) @binding(2) var coverage: StageImage0;
+@group(1) @binding(0) var image1: StageImage1;
 @group(1) @binding(1) var sample_state1: sampler;
-@group(1) @binding(2) var coverage1: texture_2d<f32>;
+@group(1) @binding(2) var coverage1: StageImage1;
 struct Colors { factor: vec4f, fog: vec4f }
 @group(2) @binding(0) var<uniform> colors: Colors;
 override specular_add:u32=0u;
 override alpha_compare: u32 = 7u;
 override alpha_reference: u32 = 0u;
 override packed_green_bits: u32 = 0u;
+override stage0_bias: f32 = 0.;
+override stage1_bias: f32 = 0.;
 override stage0_key: u32 = 0u;
 override stage1_key: u32 = 0u;
 override stage0_rgb: u32 = 0u;
@@ -78,13 +91,14 @@ fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, texel:vec4f)->vec4f{
 fn shade(input: Vertex) -> vec4f {
     var color = input.color;
     if stage0_rgb != 0u {
-        color=stage(stage0_rgb,stage0_a,input,color,textureSample(image,sample_state,input.uv));
+        color=stage(stage0_rgb,stage0_a,input,color,textureSampleBias(image,sample_state,coords0(input),stage0_bias));
     }
     if stage1_rgb != 0u {
-        color=stage(stage1_rgb,stage1_a,input,color,textureSample(image1,sample_state1,input.uv1));
+        color=stage(stage1_rgb,stage1_a,input,color,textureSampleBias(image1,sample_state1,coords1(input),stage1_bias));
     }
-    if stage0_key != 0u && textureSampleLevel(coverage,sample_state,input.uv,0.).r < 0.5 {discard;}
-    if stage1_key != 0u && textureSampleLevel(coverage1,sample_state1,input.uv1,0.).r < 0.5 {discard;}
+    let killed0 = stage0_key != 0u && textureSampleBias(coverage,sample_state,coords0(input),stage0_bias).r < 0.5;
+    let killed1 = stage1_key != 0u && textureSampleBias(coverage1,sample_state1,coords1(input),stage1_bias).r < 0.5;
+    if killed0 || killed1 {discard;}
     if specular_add!=0u {color=vec4f(clamp(color.rgb+input.specular_fog.rgb,vec3f(0.),vec3f(1.)),color.a);}
     color=vec4f(mix(colors.fog.rgb,color.rgb,input.specular_fog.a),color.a);
     if !test_alpha(u32(round(clamp(color.a, 0., 1.) * 255.))) { discard; }
@@ -124,8 +138,8 @@ fn blend_factor(id:u32,src:vec4f,dst:vec4f)->vec3f {
 }
 @vertex fn screen(@builtin(vertex_index) id: u32) -> Vertex {
     let uv = vec2f(f32((id << 1u) & 2u), f32(id & 2u));
-    return Vertex(vec4f(uv * vec2f(2., -2.) + vec2f(-1., 1.), 0., 1.), vec4f(1.), uv, vec2f(0.),vec4f(0.));
+    return Vertex(vec4f(uv * vec2f(2., -2.) + vec2f(-1., 1.), 0., 1.), vec4f(1.), uv, vec2f(0.),vec4f(0.),vec2f(0.));
 }
 @fragment fn present(input: Vertex) -> @location(0) vec4f {
-    return textureSample(image, sample_state, input.uv);
+    return textureSample(image, sample_state, coords0(input));
 }

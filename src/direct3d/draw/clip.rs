@@ -111,6 +111,7 @@ fn intersection(
             clip_position: lerp(a.0.clip_position, b.0.clip_position, t),
             color: lerp(a.0.color, b.0.color, t),
             texcoord: lerp(a.0.texcoord, b.0.texcoord, t),
+            texcoord_z: lerp(a.0.texcoord_z, b.0.texcoord_z, t),
             texcoord1: lerp(a.0.texcoord1, b.0.texcoord1, t),
             specular_fog: lerp(a.0.specular_fog, b.0.specular_fog, t),
         },

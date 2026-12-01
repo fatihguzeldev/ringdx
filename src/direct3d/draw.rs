@@ -1,4 +1,5 @@
 mod clip;
+mod texture_stage;
 use clip::clip_indices;
 pub(super) use clip::{clip_distances, clip_mask};
 pub(super) mod strided;
@@ -12,12 +13,20 @@ use vertex::InputVertex;
 
 #[derive(Default)]
 pub(super) struct Stage {
-    pub image: Option<Image>,
-    palette: Option<Image>,
+    first: Option<TextureLevel>,
+    rest: Vec<TextureLevel>,
+    cube_faces: u8,
+    blend_key: bool,
+
     key: Option<Rc<texture::ColorKey>>,
     pub program: StageProgram,
     sampler: SamplerState,
     coordinates: u32,
+}
+struct TextureLevel {
+    image: Image,
+    palette: Option<Image>,
+    range: Option<(u32, u32)>,
 }
 pub(super) struct Packet {
     pub target: Image,
@@ -71,20 +80,50 @@ impl Packet {
         };
         let mut resolved: [Option<Image>; 2] = Default::default();
         let mut coverage: [Option<Image>; 2] = Default::default();
-        for (i, s) in self.stages.iter().enumerate() {
-            if let Some(img) = &s.image {
-                if let Some(key) = &s.key {
-                    coverage[i] = Some(key.resolve(img, readback)?);
+        let mut mips: [Vec<Image>; 2] = Default::default();
+        let mut mask_mips: [Vec<Image>; 2] = Default::default();
+        for (i, stage) in self.stages.iter().enumerate() {
+            for (level, input) in stage.first.iter().chain(&stage.rest).enumerate() {
+                let image = &input.image;
+                let keyed = stage
+                    .key
+                    .as_ref()
+                    .filter(|_| !stage.blend_key || input.range.is_some())
+                    .map(|key| {
+                        key.resolve(
+                            image,
+                            input.palette.as_ref(),
+                            input.range,
+                            stage.blend_key,
+                            readback,
+                        )
+                    })
+                    .transpose()?;
+                let color = if let Some(filtered) = keyed.as_ref().filter(|_| stage.blend_key) {
+                    filtered.clone()
+                } else if let Some(palette) = &input.palette {
+                    r.resolve_indexed(image, palette)?
+                } else {
+                    image.clone()
+                };
+                let mask = keyed.filter(|_| !stage.blend_key);
+                if level == 0 {
+                    resolved[i] = Some(color);
+                    coverage[i] = mask;
+                } else {
+                    mips[i].push(color);
+                    if let Some(mask) = mask {
+                        mask_mips[i].push(mask);
+                    }
                 }
-                resolved[i] = Some(match &s.palette {
-                    Some(pal) => r.resolve_indexed(img, pal)?,
-                    None => img.clone(),
-                });
             }
         }
         let stages = std::array::from_fn(|i| TextureStage {
             image: resolved[i].as_ref(),
             coverage: coverage[i].as_ref(),
+            mips: &mips[i],
+            coverage_mips: &mask_mips[i],
+            cube_faces: self.stages[i].cube_faces,
             program: self.stages[i].program,
             sampler: self.stages[i].sampler,
         });
@@ -116,6 +155,9 @@ impl Device {
     }
     pub fn set_render_state(&mut self, key: u32, v: u32) -> Result<()> {
         self.render_state(key)?;
+        if key == 144 && self.version != Version::V7 {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
         let valid = match key {
             3 | 44 | 45 => (1..=5).contains(&v),
             7 => v <= 1,
@@ -235,15 +277,14 @@ impl Device {
                 break;
             }
             if i >= result.len()
-                || state.render[144] != 0
                 || state.render[4] == 0
                 || state.render[128 + i] != 0
                 || state.render[5] != 0
                 || state.render[6] != 0
-                || !matches!(stage[24], 0 | 2)
+                || !matches!(stage[24], 0 | 2 | 3)
                 || !matches!(stage[16], 1 | 2)
                 || !matches!(stage[17], 1 | 2)
-                || stage[18] != 1
+                || !(1..=3).contains(&stage[18])
             {
                 return Err(Direct3dError::UNSUPPORTED);
             }
@@ -252,54 +293,23 @@ impl Device {
                 address_v: address_mode(stage[14])?,
                 linear_min: stage[17] == 2,
                 linear_mag: stage[16] == 2,
+                linear_mip: stage[18] == 3,
             };
-            let image = if needs_texture {
-                Some(bound.unwrap().texture_image()?)
-            } else {
-                None
-            };
-            if image.as_ref().is_some_and(|img| img.id() == target.id()) {
-                return Err(Direct3dError::CONFLICTING_RENDER_STATE);
-            }
-            let palette = if image
-                .as_ref()
-                .is_some_and(|img| img.format() == PixelFormat::Index8)
-            {
-                Some(bound.unwrap().palette()?.image().clone())
-            } else {
-                None
-            };
-            let key = match (state.render[41] != 0, bound, &image) {
-                (true, Some(surface), Some(img)) => match self
-                    .execute_edits
-                    .as_ref()
-                    .and_then(|edits| edits.texture_keys.get(&surface.id()))
-                    .map_or_else(|| surface.color_key(true).ok(), |keys| keys[0])
-                {
-                    Some(_) if sampler.linear_min || sampler.linear_mag => {
-                        return Err(Direct3dError::UNSUPPORTED);
-                    }
-                    Some(range) => Some(texture::ColorKey::for_source(
-                        &mut self.color_keys.borrow_mut()[i],
-                        img,
-                        range,
-                    )),
-                    None => None,
-                },
-                _ => None,
-            };
-            result[i] = Stage {
-                image,
-                palette,
+            let mut active = Stage {
                 sampler,
+                coordinates: stage[11],
+                blend_key: state.render[144] != 0,
                 program: StageProgram {
                     rgb,
                     alpha,
-                    color_key: key.is_some(),
+                    ..Default::default()
                 },
-                key,
-                coordinates: stage[11],
+                ..Default::default()
             };
+            if let Some(texture) = bound.filter(|_| needs_texture) {
+                self.capture_texture(&mut active, texture, target, state, i)?;
+            }
+            result[i] = active;
         }
         Ok(result)
     }
@@ -447,7 +457,7 @@ impl Device {
                     }
                     _ => return Err(Direct3dError::UNSUPPORTED),
                 };
-                if !input.transformed && state.stages[i][24] == 2 {
+                if !input.transformed && matches!(state.stages[i][24], 2 | 3) {
                     if coord >> 16 == 0 {
                         // The texture matrix uses the first missing component as homogeneous 1.
                         let n = input.texcoord_sizes[(coord & 0xffff) as usize];
@@ -458,6 +468,7 @@ impl Device {
                     }
                     uv = transform::transform(uv, state.texture_transform[i]);
                 }
+                vert.texcoord_z[i] = uv[2];
                 if i == 0 {
                     vert.texcoord = [uv[0], uv[1]];
                 } else {

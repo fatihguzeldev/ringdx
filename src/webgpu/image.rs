@@ -154,29 +154,11 @@ pub(super) fn upload(
                     let bytes_per_pixel = pixel_format.bytes_per_pixel() as usize;
                     for row in bytes.chunks(pitch) {
                         for pixel in row[..width * bytes_per_pixel].chunks_exact(bytes_per_pixel) {
-                            let bgr = match pixel_format {
-                                PixelFormat::Xrgb8888 | PixelFormat::Bgr24 => {
-                                    [pixel[0], pixel[1], pixel[2]]
-                                }
-                                PixelFormat::Rgb555 | PixelFormat::Rgb565 => {
-                                    let p = u32::from(u16::from_le_bytes([pixel[0], pixel[1]]));
-                                    let green_bits = if pixel_format == PixelFormat::Rgb565 {
-                                        6
-                                    } else {
-                                        5
-                                    };
-                                    let green_mask = (1 << green_bits) - 1;
-                                    [
-                                        (((p & 31) * 255 + 15) / 31) as u8,
-                                        ((((p >> 5) & green_mask) * 255 + green_mask / 2)
-                                            / green_mask)
-                                            as u8,
-                                        ((((p >> (5 + green_bits)) & 31) * 255 + 15) / 31) as u8,
-                                    ]
-                                }
-                                _ => return Err(RenderError::Unsupported),
-                            };
-                            bgra.extend_from_slice(&[bgr[0], bgr[1], bgr[2], 255]);
+                            bgra.extend_from_slice(
+                                &pixel_format
+                                    .bgra(pixel, &[])
+                                    .ok_or(RenderError::Unsupported)?,
+                            );
                         }
                     }
                     write(

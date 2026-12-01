@@ -24,9 +24,9 @@ impl Device {
                     } else {
                         0
                     };
-                let texture = self.state.textures[slot]
-                    .as_ref()
-                    .ok_or(Error::WRONG_TEXTURE_FORMAT)?;
+                let Some(texture) = &self.state.textures[slot] else {
+                    continue;
+                };
                 let dim = declared.unwrap_or(match texture.kind() {
                     TextureKind::Texture2D => SamplerDimension::D2,
                     TextureKind::Cube => SamplerDimension::Cube,

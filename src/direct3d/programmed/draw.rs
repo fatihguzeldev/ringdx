@@ -73,6 +73,7 @@ pub(super) struct Programs {
     variants: HashMap<VariantKey, Rc<PipelineShader>>,
     last: Option<(VariantKey, Rc<PipelineShader>)>,
     source_bytes: usize,
+    missing_texture: Option<g::Image>,
 }
 fn owned(bytes: &[u8]) -> Result<Rc<[u8]>> {
     let mut copy = Vec::new();
@@ -654,7 +655,7 @@ impl Device {
         Ok(streams)
     }
     fn draw_samples(
-        &self,
+        &mut self,
         p: &PipelineShader,
         colors: &[Option<g::Image>],
     ) -> Result<Vec<gpu::Samples>> {
@@ -666,12 +667,19 @@ impl Device {
                 } else {
                     0
                 };
-            let texture = self
+            let Some(texture) = self
                 .state
                 .textures
                 .get(i)
-                .and_then(Option::as_ref)
-                .ok_or(Error::INVALID_CALL)?;
+                .ok_or(Error::INVALID_CALL)?
+                .as_ref()
+            else {
+                out.push(super::sampler::unbound(
+                    &mut self.programs.missing_texture,
+                    s.dimension,
+                )?);
+                continue;
+            };
             let sampler = self.sampler_for(i, texture, s.dimension)?;
             let (images, layers) = match texture {
                 TextureBinding::Mono(m) => (vec![self.resolve_mono_texture(m, false)?], 1),
@@ -727,6 +735,62 @@ mod tests {
             self.base = d.base_vertex;
             self.shader = Some(d.shader.clone());
             Ok(())
+        }
+    }
+    #[test]
+    fn an_unbound_declared_sampler_reads_opaque_black_in_each_dimension() {
+        let mut d = Factory::new(Version::D3d9)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(4, 4, g::PixelFormat::Argb8888),
+            )
+            .unwrap();
+        d.set_fvf(0x10104).unwrap();
+        d.set_sampler_state(0, 1, 4).unwrap();
+        d.set_sampler_state(0, 4, 0xffff_ffff).unwrap();
+        let mut previous = None;
+        for (kind, layers) in [(2u32, 1), (3, 6), (4, 1)] {
+            let words = [
+                0xffff0200,
+                0x0200001f,
+                0x80000000,
+                0xb00f0000,
+                0x0200001f,
+                0x80000000 | (kind << 27),
+                0xa00f0800,
+                0x03000042,
+                0x800f0000,
+                0xb0e40000,
+                0xa0e40800,
+                0x02000001,
+                0x800f0800,
+                0x80e40000,
+                0xffff,
+            ];
+            let shader = d
+                .create_shader(
+                    ShaderStage::Pixel,
+                    &words
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+            d.set_shader(ShaderStage::Pixel, Some(&shader)).unwrap();
+            assert_eq!(d.validate_device(), Ok(1));
+            let pipeline = d.program(None, false, None).unwrap();
+            let samples = d.draw_samples(&pipeline, &[]).unwrap();
+            let s = &samples[0];
+            assert_eq!(s.layers, layers);
+            assert_eq!(s.sampler.address_u, g::AddressMode::Clamp);
+            assert!(s.images.iter().all(|im| im.id() == s.images[0].id()));
+            let image = &s.images[0];
+            assert!(image.try_read(|b| b == [0, 0, 0, 255]).unwrap());
+            if let Some(id) = previous {
+                assert_eq!(image.id(), id);
+            }
+            previous = Some(image.id());
         }
     }
     #[test]

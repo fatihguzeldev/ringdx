@@ -4,6 +4,34 @@ use crate::{
     shaders::SamplerDimension as D,
 };
 
+/// An unbound programmable sampler reads opaque black, independent of sampler state.
+pub(super) fn unbound(texel: &mut Option<g::Image>, dim: D) -> Result<gpu::Samples> {
+    let image = match texel {
+        Some(image) => image,
+        None => texel.insert(g::Image::from_bytes(
+            1,
+            1,
+            g::PixelFormat::Argb8888,
+            4,
+            vec![0, 0, 0, 255],
+        )?),
+    };
+    let layers = if dim == D::Cube { 6 } else { 1 };
+    Ok(gpu::Samples {
+        images: vec![image.clone(); layers],
+        layers: layers as u32,
+        sampler: g::SamplerState {
+            address_u: g::AddressMode::Clamp,
+            address_v: g::AddressMode::Clamp,
+            ..Default::default()
+        },
+        address_w: g::AddressMode::Clamp,
+        mipmapped: false,
+        srgb: false,
+        options: Default::default(),
+    })
+}
+
 pub(super) struct Sampler {
     filter: g::SamplerState,
     w: g::AddressMode,

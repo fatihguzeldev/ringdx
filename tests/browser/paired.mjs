@@ -4,6 +4,7 @@ export async function pairedFrames({
   paths,
   warm,
   samples,
+  prepare,
   frame,
   submit,
   counterNames,
@@ -17,8 +18,9 @@ export async function pairedFrames({
       pipelines = candidate.cached_pipelines?.();
     }
     for (const j of [i % 2, 1 - (i % 2)]) {
-      const p = paths[j],
-        t0 = performance.now();
+      const p = paths[j];
+      prepare?.(p, i);
+      const t0 = performance.now();
       frame(p, i);
       const t1 = performance.now();
       submit(p);
@@ -48,19 +50,24 @@ export async function pairedFrames({
 }
 
 export async function pairedGpu(
-  { paths, warm, samples, frame, submit },
+  { paths, warm, samples, prepare, frame, submit, computeGpu },
   timer,
 ) {
   const gpu = [[], []];
   if (timer) {
     for (let i = 0; i < warm + samples; i++) {
       for (const j of [i % 2, 1 - (i % 2)]) {
+        prepare?.(paths[j], warm + samples + i);
+        const extra = computeGpu && {};
         const ms = await timer(() => {
           frame(paths[j], i);
           submit(paths[j]);
-        });
+        }, undefined, extra);
         if (ms === null) throw Error("missing render pass timestamp");
-        if (i >= warm) gpu[j].push(ms);
+        if (i >= warm) {
+          gpu[j].push(ms);
+          if (computeGpu) computeGpu[j].push(extra.computeMs);
+        }
       }
     }
   }

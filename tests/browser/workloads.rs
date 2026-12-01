@@ -231,6 +231,31 @@ impl VolumeWorkload {
     pub async fn wait(&mut self) -> Result<(), JsValue> {
         self.renderer.wait().await.map_err(js)
     }
+    pub fn set_strided_colors(
+        &mut self,
+        step: usize,
+        end: usize,
+        inverted: bool,
+    ) -> Result<(), JsValue> {
+        if step == 0 || end > self.triangle_streams.len() {
+            return Err(js("invalid mutation range"));
+        }
+        for i in (0..end).step_by(step) {
+            let at = i * 3 * 32 + 16;
+            let mut color: [u8; 4] = self.interleaved[at..at + 4].try_into().unwrap();
+            if inverted {
+                for channel in &mut color[..3] {
+                    *channel ^= 0xff;
+                }
+            }
+            let diffuse = self.triangle_streams[i].diffuse.as_mut().unwrap();
+            for pixel in diffuse.bytes.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_first_strided_color(&mut self, argb: u32) {
         let diffuse = self.triangle_streams[0].diffuse.as_mut().unwrap();
         for pixel in diffuse.bytes.chunks_exact_mut(4) {
@@ -253,6 +278,7 @@ impl VolumeWorkload {
             s.readbacks,
             s.geometry_bytes_packed,
             s.static_draws,
+            s.geometry_patch_bytes_staged,
         ]
     }
     pub async fn pixels(&mut self) -> Result<Vec<u8>, JsValue> {

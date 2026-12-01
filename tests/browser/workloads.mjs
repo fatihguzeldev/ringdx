@@ -27,6 +27,55 @@ const heavyCases = [
   ["d3d2-tl-light-5000", 11, 5000],
 ];
 
+// All cases issue the same 10,000 indexed draws, with each guest triangle drawn twice.
+const mutationCases = [
+  ["unchanged", 1, 0],
+  ["scattered-1pct", 100, triangles],
+  ["scattered-10pct", 10, triangles],
+  ["clustered-10pct", 1, triangles / 10],
+  ["dense", 1, triangles],
+].map(([pattern, step, end]) => [
+  "d3d3-indexed-strided-" + pattern, 7, 10000, { step, end },
+]);
+
+// Observe a separate frame so JS instrumentation never enters the CPU samples.
+function transferCounts(render) {
+  const counts = { writes: 0, uploadBytes: 0, copies: 0, dispatches: 0, submissions: 0 };
+  const write = GPUQueue.prototype.writeBuffer;
+  const copy = GPUCommandEncoder.prototype.copyBufferToBuffer;
+  const dispatch = GPUComputePassEncoder.prototype.dispatchWorkgroups;
+  const submit = GPUQueue.prototype.submit;
+  GPUQueue.prototype.writeBuffer = function (buffer, offset, data, start = 0, length) {
+    const elementBytes = data.BYTES_PER_ELEMENT || 1;
+    counts.writes++;
+    counts.uploadBytes += length === undefined
+      ? data.byteLength - start * elementBytes
+      : length * elementBytes;
+    return write.apply(this, arguments);
+  };
+  GPUCommandEncoder.prototype.copyBufferToBuffer = function (...args) {
+    counts.copies++;
+    return copy.apply(this, args);
+  };
+  GPUComputePassEncoder.prototype.dispatchWorkgroups = function (...args) {
+    counts.dispatches++;
+    return dispatch.apply(this, args);
+  };
+  GPUQueue.prototype.submit = function (...args) {
+    counts.submissions++;
+    return submit.apply(this, args);
+  };
+  try {
+    render();
+  } finally {
+    GPUQueue.prototype.writeBuffer = write;
+    GPUCommandEncoder.prototype.copyBufferToBuffer = copy;
+    GPUComputePassEncoder.prototype.dispatchWorkgroups = dispatch;
+    GPUQueue.prototype.submit = submit;
+  }
+  return counts;
+}
+
 function singleTriangle(mode) {
   return mode >= 6 && mode <= 10;
 }
@@ -225,7 +274,7 @@ async function reference(adapter) {
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
   });
   const view = image.createView();
-  let encoder;
+  let encoder, dirtyFloats = 0;
   return {
     errors,
     features: [...device.features],
@@ -233,11 +282,26 @@ async function reference(adapter) {
       maxTextureDimension2D: device.limits.maxTextureDimension2D,
       maxBufferSize: device.limits.maxBufferSize,
     },
+    set_strided_colors(step, end, inverted) {
+      for (let i = 0; i < end; i += step) {
+        const rgb = color(i).map((c) => (inverted ? 255 - c : c) / 255);
+        for (let j = 0; j < 3; j++) vertices.set(rgb, (i * 3 + j) * 16 + 4);
+      }
+      // The reference uploads one contiguous range spanning the edited vertices.
+      if (end) {
+        const last = Math.floor((end - 1) / step) * step;
+        dirtyFloats = Math.max(dirtyFloats, (last + 1) * 3 * 16);
+      }
+    },
     set_first_strided_color(argb) {
       const rgba = new Float32Array([16, 8, 0, 24].map((shift) => ((argb >>> shift) & 255) / 255));
       for (let i = 0; i < 3; i++) queue.writeBuffer(vertex, i * 64 + 16, rgba);
     },
     frame(mode, calls) {
+      if (dirtyFloats) {
+        queue.writeBuffer(vertex, 0, vertices, 0, dirtyFloats);
+        dirtyFloats = 0;
+      }
       encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({
         colorAttachments: [
@@ -305,10 +369,14 @@ async function reference(adapter) {
   };
 }
 
-async function witness(candidate, baseline, mode, calls, firstColor) {
+async function witness(candidate, baseline, mode, calls, { firstColor, inverted, observe } = {}) {
   for (const p of [candidate, baseline]) {
-    p.frame(mode, calls);
-    p.submit();
+    const draw = () => {
+      p.frame(mode, calls);
+      p.submit();
+    };
+    if (observe) observe(p, draw);
+    else draw();
     await p.wait();
   }
   const [a, b] = await Promise.all([candidate.pixels(), baseline.pixels()]);
@@ -326,6 +394,8 @@ async function witness(candidate, baseline, mode, calls, firstColor) {
       (mode === 5 && Math.floor(i / (triangles / calls)) % 2 === 1);
     let rgb = mode === 9 ? [222, 118, 53] : color(i);
     if (i === 0 && firstColor) rgb = firstColor;
+    if (inverted && i < inverted.end && i % inverted.step === 0)
+      rgb = rgb.map((n) => 255 - n);
     if (mode === 8 && i % 2 === 1) rgb = rgb.map((n) => 255 - n);
     const [r, g, blue] = drawn && !skipped ? rgb : [0, 0, 0];
     for (const [offset, expected] of [
@@ -370,18 +440,38 @@ async function run() {
     "readbacks",
     "geometryPackedBytes",
     "staticDrawCalls",
+    "geometryPatchBytesStaged",
   ];
   await candidate.verify_static_order();
-  const tests = params.get("profile") === "heavy" ? heavyCases : cases;
-  for (const [name, mode, calls] of tests) {
+  const profiles = { heavy: heavyCases, mutation: mutationCases };
+  const tests = profiles[params.get("profile")] || cases;
+  for (const [name, mode, calls, edit] of tests) {
     const frameTriangles = singleTriangle(mode) ? calls : triangles;
     const hash = await witness(candidate, baseline, mode, calls);
-    let sparseEdit;
-    if (mode === 7) {
+    let sparseEdit, transfers, referenceTransfers, changedDraws;
+    if (edit) {
+      for (const p of paths) p.set_strided_colors(edit.step, edit.end, true);
+      const edited = await witness(candidate, baseline, mode, calls, {
+        inverted: edit,
+        observe: (p, draw) => {
+          const counts = transferCounts(draw);
+          if (p === candidate) transfers = counts;
+          else referenceTransfers = counts;
+        },
+      });
+      changedDraws = 2 * Math.ceil(edit.end / edit.step);
+      // Keep headroom above the 168 bytes per draw needed by the compact upload.
+      if (name === "d3d3-indexed-strided-scattered-10pct" &&
+          (transfers.uploadBytes > changedDraws * 256 || transfers.writes > 4))
+        throw Error(name + " exceeded sparse transfer budget: " + JSON.stringify(transfers));
+      const shouldChange = edit.end > 0;
+      if ((edited !== hash) !== shouldChange)
+        throw Error("unexpected mutation witness " + name);
+    } else if (mode === 7) {
       // The same guest triangle is submitted at two widely separated offsets.
       for (const p of paths) p.set_first_strided_color(0xffabcdef);
       const before = candidate.stats();
-      const edited = await witness(candidate, baseline, mode, calls, [0xab, 0xcd, 0xef]);
+      const edited = await witness(candidate, baseline, mode, calls, { firstColor: [0xab, 0xcd, 0xef] });
       const after = candidate.stats();
       const uploaded = after[4] - before[4];
       sparseEdit = { uploadBytes: Number(uploaded), packedBytes: Number(after[6] - before[6]) };
@@ -391,10 +481,13 @@ async function run() {
       if (await witness(candidate, baseline, mode, calls) !== hash)
         throw Error("restored strided input did not restore the image");
     }
+    const computeGpu = edit && [[], []];
     const pair = {
+      computeGpu,
       paths,
       warm,
       samples,
+      prepare: edit && ((p, i) => p.set_strided_colors(edit.step, edit.end, Boolean(i % 2))),
       frame: (p) => p.frame(mode, calls),
       submit: (p) => p.submit(),
       counterNames: counterKeys,
@@ -406,7 +499,10 @@ async function run() {
       stats.drawRenderPasses !== samples ||
       stats.drawBatchSubmissions !== samples ||
       stats.readbacks !== 0 ||
-      (warm > 0 && [3, 4, 7].includes(mode) &&
+      (transfers &&
+        (transfers.submissions !== 1 ||
+          stats.geometryUploadBytes !== transfers.uploadBytes * samples)) ||
+      (!edit?.end && warm > 0 && [3, 4, 7].includes(mode) &&
         (stats.geometryPackedBytes !== 0 || stats.geometryUploadBytes !== 0)) ||
       ([1, 2, 5, 6, 8, 10].includes(mode) &&
         (stats.staticDrawCalls !== calls * samples ||
@@ -421,6 +517,7 @@ async function run() {
     scenarios.push({
       name,
       ...(sparseEdit && { sparseEdit }),
+      ...(edit && { changedDraws, transfers, referenceTransfers, computeGpu }),
       present: false,
       triangles: frameTriangles,
       calls,
@@ -430,6 +527,9 @@ async function run() {
       ringdx: rows[1],
       gpu,
     });
+    if (edit) {
+      for (const p of paths) p.set_strided_colors(edit.step, edit.end, false);
+    }
   }
   if (baseline.errors.length) throw Error(baseline.errors.join("\n"));
   const { vendor, architecture, device, description } = adapter.info;

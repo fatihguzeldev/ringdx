@@ -1,6 +1,7 @@
 // Instrument a second run of the same frame at WebGPU's render-pass boundary,
 // including passes issued by the Rust bindings. Ordinary CPU timings use the
-// original prototype methods. Texture writes and inter-pass gaps are excluded.
+// original prototype methods. Optional compute durations are reported separately.
+// Queue writes, buffer copies and inter-pass gaps are excluded.
 export function gpuTimers() {
   const devices = new WeakMap();
   const encoders = new WeakMap();
@@ -30,7 +31,9 @@ export function gpuTimers() {
   };
   const create = GPUDevice.prototype.createCommandEncoder;
   const pass = GPUCommandEncoder.prototype.beginRenderPass;
-  return async function timed(render, passLabel) {
+  const compute = GPUCommandEncoder.prototype.beginComputePass;
+  return async function timed(render, passLabel, extra) {
+    const kinds = [];
     let device,
       count = 0;
     GPUDevice.prototype.createCommandEncoder = function (...args) {
@@ -38,11 +41,11 @@ export function gpuTimers() {
       encoders.set(encoder, this);
       return encoder;
     };
-    GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
+    function timedPass(method, kind, descriptor) {
       const owner = encoders.get(this),
         pool = devices.get(owner);
       if (!pool || (passLabel && descriptor.label !== passLabel))
-        return pass.call(this, descriptor);
+        return method.call(this, descriptor);
       if ((device && owner !== device) || count + 2 > 8)
         throw Error("unexpected timed pass");
       device = owner;
@@ -52,13 +55,23 @@ export function gpuTimers() {
         endOfPassWriteIndex: count + 1,
       };
       count += 2;
-      return pass.call(this, { ...descriptor, timestampWrites });
+      kinds.push(kind);
+      return method.call(this, { ...descriptor, timestampWrites });
+    }
+    GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
+      return timedPass.call(this, pass, "render", descriptor);
     };
+    if (extra) {
+      GPUCommandEncoder.prototype.beginComputePass = function (descriptor = {}) {
+        return timedPass.call(this, compute, "compute", descriptor);
+      };
+    }
     try {
       await render();
     } finally {
       GPUDevice.prototype.createCommandEncoder = create;
       GPUCommandEncoder.prototype.beginRenderPass = pass;
+      if (extra) GPUCommandEncoder.prototype.beginComputePass = compute;
     }
     if (!count) return null;
     const pool = devices.get(device),
@@ -68,8 +81,13 @@ export function gpuTimers() {
     device.queue.submit([encoder.finish()]);
     await pool.read.mapAsync(GPUMapMode.READ);
     const stamps = new BigUint64Array(pool.read.getMappedRange(0, count * 8));
-    let ns = 0n;
-    for (let i = 0; i < count; i += 2) ns += stamps[i + 1] - stamps[i];
+    let ns = 0n, computeNs = 0n;
+    for (let i = 0; i < count; i += 2) {
+      const elapsed = stamps[i + 1] - stamps[i];
+      if (kinds[i / 2] === "compute") computeNs += elapsed;
+      else ns += elapsed;
+    }
+    if (extra) extra.computeMs = Number(computeNs) / 1e6;
     pool.read.unmap();
     return Number(ns) / 1e6;
   };

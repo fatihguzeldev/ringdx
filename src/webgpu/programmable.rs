@@ -67,6 +67,9 @@ impl Pass {
     }
 }
 impl State {
+    pub(super) fn evict_buffer(&mut self, data: &std::rc::Rc<[u8]>) {
+        self.geometry.evict(data)
+    }
     pub(super) fn buffer_resident(&self, data: &std::rc::Rc<[u8]>) -> bool {
         self.geometry.resident(data)
     }

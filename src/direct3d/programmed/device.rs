@@ -158,6 +158,7 @@ pub struct Device {
     status: DeviceStatus,
     pub(super) loss_reported: bool,
     pub(super) scene: bool,
+    software_vp: bool,
     pub(super) params: PresentationParameters,
     pub(super) chain: Chain,
     pub(super) targets: [Option<Surface>; 4],
@@ -201,6 +202,7 @@ impl Device {
             thread,
             process,
             scene: false,
+            software_vp: creation.behavior & 0x20 != 0,
             resources: Vec::new(),
             programs: Default::default(),
             patches: Default::default(),
@@ -223,6 +225,20 @@ impl Device {
             occluded: false,
             mode_changed: false,
         })
+    }
+    pub fn software_vertex_processing(&self) -> bool {
+        self.software_vp
+    }
+    pub fn set_software_vertex_processing(&mut self, enable: bool) -> Result<()> {
+        if self.version == Version::D3d8
+            || self.creation.behavior & 0x80 == 0
+            || self.recording.is_some()
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.software_vp = enable;
+        self.state.replay.clear();
+        Ok(())
     }
     pub fn version(&self) -> Version {
         self.version

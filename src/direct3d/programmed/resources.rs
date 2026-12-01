@@ -53,7 +53,8 @@ pub(super) struct Life {
     pub owner: u64,
     pub generation: u64,
     pub pool: Pool,
-    pub implicit: bool,
+    managed_images: RefCell<Vec<crate::graphics::WeakImage>>,
+    managed_buffer: RefCell<Weak<BufferData>>,
     pub external: Cell<usize>,
     pub leases: Cell<usize>,
     pub id: u64,
@@ -69,13 +70,14 @@ impl std::fmt::Debug for Life {
     }
 }
 impl Handle {
-    pub fn new(owner: u64, generation: u64, pool: Pool, implicit: bool) -> Result<Self> {
+    pub fn new(owner: u64, generation: u64, pool: Pool, _implicit: bool) -> Result<Self> {
         Ok(Self {
             life: Rc::new(Life {
                 owner,
                 generation,
                 pool,
-                implicit,
+                managed_images: Default::default(),
+                managed_buffer: Default::default(),
                 external: Cell::new(0),
                 leases: Cell::new(0),
                 id: new_id()?,
@@ -141,15 +143,19 @@ impl Buffer {
             .try_reserve_exact(len)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         bytes.resize(len, 0);
+        let data = Rc::new(BufferData {
+            fvf: Cell::new(0),
+            bytes: RefCell::new(bytes.into()),
+            locked: Cell::new(false),
+            usage,
+            kind,
+        });
+        if handle.life.pool == Pool::Managed {
+            handle.life.managed_buffer.replace(Rc::downgrade(&data));
+        }
         Ok(Self {
             handle: handle.reference(true),
-            data: Rc::new(BufferData {
-                fvf: Cell::new(0),
-                bytes: RefCell::new(bytes.into()),
-                locked: Cell::new(false),
-                usage,
-                kind,
-            }),
+            data,
         })
     }
     fn reference(&self, external: bool) -> Self {
@@ -321,6 +327,11 @@ impl Surface {
         } else {
             Image::new(width, height, format)?
         };
+        if handle.life.pool == Pool::Managed {
+            let mut list = handle.life.managed_images.borrow_mut();
+            list.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            list.push(image.downgrade());
+        }
         Ok(Self {
             handle,
             image,
@@ -520,5 +531,41 @@ mod tests {
         assert_eq!(&*before, &[9; 8]);
         assert_eq!(&*b.snapshot().unwrap(), &[0, 0, 0, 0, 3, 3, 3, 3]);
         assert!(b.lock(5, usize::MAX, LockFlags::default()).is_err());
+    }
+}
+
+impl super::Device {
+    pub fn evict_managed_resources(
+        &self,
+        renderer: &mut impl crate::graphics::Renderer,
+    ) -> Result<()> {
+        self.live()?;
+        if self.version == super::Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        for life in self
+            .resources
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|l| l.pool == Pool::Managed)
+        {
+            if let Some(buffer) = life.managed_buffer.borrow().upgrade() {
+                let bytes = buffer.bytes.borrow();
+                if !buffer.locked.get() && renderer.buffer_resident(&bytes) {
+                    renderer.evict_buffer(&bytes)?
+                }
+            }
+            for img in life
+                .managed_images
+                .borrow()
+                .iter()
+                .filter_map(crate::graphics::WeakImage::upgrade)
+            {
+                if !img.leased() && img.cpu_is_current() && renderer.image_resident(&img) {
+                    renderer.evict(&img)?
+                }
+            }
+        }
+        Ok(())
     }
 }

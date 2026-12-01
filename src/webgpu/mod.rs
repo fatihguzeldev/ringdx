@@ -584,6 +584,11 @@ impl Render for Renderer {
             .get(&image.id())
             .is_some_and(|r| r.revision.get() == image.revision())
     }
+    fn evict_buffer(&mut self, data: &Rc<[u8]>) -> Result<()> {
+        self.flush()?;
+        self.program.evict_buffer(data);
+        Ok(())
+    }
     fn buffer_resident(&self, data: &Rc<[u8]>) -> bool {
         self.program.buffer_resident(data)
     }

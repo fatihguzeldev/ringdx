@@ -148,6 +148,9 @@ pub(super) fn fetch_window(
     at + range.start as usize * stride..at + (range.end - 1) as usize * stride + end
 }
 impl Geometry {
+    pub(super) fn evict(&mut self, data: &Rc<[u8]>) {
+        self.0.remove(&data.as_ptr());
+    }
     pub(super) fn resident(&self, data: &Rc<[u8]>) -> bool {
         self.0.contains_key(&data.as_ptr())
     }

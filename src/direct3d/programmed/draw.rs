@@ -510,6 +510,9 @@ impl Device {
             r
         };
         let rs = |k| self.state.scalar(Member::Render(k));
+        if n == 0 {
+            return Ok(());
+        }
         let packet = gpu::Draw {
             colors: &colors[..count],
             depth: self.depth.as_ref().map(|s| &s.image),

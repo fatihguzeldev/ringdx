@@ -1,3 +1,4 @@
+use crate::direct3d::Primitive;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 pub const MAX_EXECUTE_BYTES: usize = 16 * 1024 * 1024;
@@ -141,8 +142,63 @@ pub(super) enum Operation {
 pub(super) struct Instruction {
     pub offset: u32,
     pub operations: Vec<Operation>,
+    pub draw_run: Option<DrawRun>,
 }
 
+// A purely structural remap stays valid when processed vertices or device
+// matrices change. Per-record operations remain available to picking.
+#[derive(Clone, Debug)]
+pub(super) struct DrawRun {
+    pub primitive: Primitive,
+    pub sources: Vec<u16>,
+    pub indices: Vec<u16>,
+}
+
+impl DrawRun {
+    pub(super) fn new(ops: &[Operation], mapping: &mut [u16]) -> Option<Self> {
+        let primitive = match ops.first()? {
+            Operation::Triangle { .. } => Primitive::Triangles,
+            Operation::Line(_) => Primitive::Lines,
+            Operation::Point { .. } => Primitive::Points,
+            _ => return None,
+        };
+        let mut run = Self {
+            primitive,
+            sources: Vec::new(),
+            indices: Vec::new(),
+        };
+        let mut valid = true;
+        for op in ops {
+            match op {
+                Operation::Triangle { indices, flags } if !(1..30).contains(&(flags & 31)) => {
+                    indices.iter().for_each(|&id| run.push(id, mapping))
+                }
+                Operation::Line(indices) => indices.iter().for_each(|&id| run.push(id, mapping)),
+                Operation::Point { first, count } => {
+                    for id in u32::from(*first)..u32::from(*first) + u32::from(*count) {
+                        run.push(id as u16, mapping);
+                    }
+                }
+                _ => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        for &id in &run.sources {
+            mapping[usize::from(id)] = u16::MAX;
+        }
+        valid.then_some(run)
+    }
+    fn push(&mut self, id: u16, mapping: &mut [u16]) {
+        let index = &mut mapping[usize::from(id)];
+        if *index == u16::MAX {
+            *index = self.sources.len() as u16;
+            self.sources.push(id);
+        }
+        self.indices.push(*index);
+    }
+}
 #[derive(Clone, Debug)]
 pub(super) struct ExecutePlan {
     pub instructions: Vec<Instruction>,
@@ -172,6 +228,7 @@ pub(super) fn scan(
     let failure = |offset: usize| fault(offset as u32);
     let mut plan = Vec::new();
     let mut boundaries = BTreeMap::new();
+    let mut vertex_map = Vec::new();
     let mut cursor = 0;
     let mut total = 0;
     while cursor < packet.len() {
@@ -213,7 +270,14 @@ pub(super) fn scan(
             }
         }
         boundaries.insert(at, plan.len());
+        let draw_run = if matches!(opcode, 2 | 3) && operations.len() > 1 {
+            vertex_map.resize(data.vertex_count as usize, u16::MAX);
+            DrawRun::new(&operations, &mut vertex_map)
+        } else {
+            None
+        };
         plan.push(Instruction {
+            draw_run,
             offset: at as u32,
             operations,
         });

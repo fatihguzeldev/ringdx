@@ -5,7 +5,10 @@ pub use decode::{ExecuteData, ExecuteFault, ExecuteStatus, MAX_EXECUTE_BYTES};
 use decode::{ExecutePlan, decode, scan};
 use replay::Execution;
 pub use replay::PickRecord;
-use std::{cell::OnceCell, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecuteRuntime {
@@ -14,7 +17,14 @@ pub enum ExecuteRuntime {
     DirectX7,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct DecodeStatistics {
+    pub hits: u64,
+    pub decodes: u64,
+}
+
 pub struct ExecuteBuffer {
+    stats: Cell<DecodeStatistics>,
     pub(super) owner: Option<u32>,
     pub(super) runtime: ExecuteRuntime,
     bytes: Vec<u8>,
@@ -34,6 +44,7 @@ impl ExecuteBuffer {
             .map_err(|_| E::OUT_OF_MEMORY)?;
         bytes.resize(size, 0);
         Ok(Self {
+            stats: Cell::default(),
             owner: None,
             runtime: ExecuteRuntime::DirectX7,
             bytes,
@@ -73,16 +84,24 @@ impl ExecuteBuffer {
     pub fn data(&self) -> ExecuteData {
         self.data
     }
+    pub fn decode_statistics(&self) -> DecodeStatistics {
+        self.stats.get()
+    }
     fn decoded(&self) -> Result<Arc<ExecutePlan>, ExecuteFault> {
         if self.locked {
             return Err(ExecuteFault {
                 offset: self.data.instruction_offset,
             });
         }
+        let mut stats = self.stats.get();
         if let Some(plan) = self.plan.get() {
+            stats.hits += 1;
+            self.stats.set(stats);
             return Ok(plan.clone());
         }
         let plan = decode(&self.bytes, self.data)?;
+        stats.decodes += 1;
+        self.stats.set(stats);
         let _ = self.plan.set(plan.clone());
         Ok(plan)
     }

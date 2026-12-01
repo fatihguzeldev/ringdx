@@ -20,8 +20,8 @@ use crate::directdraw::{self, Surface};
 use crate::graphics::{Clear, DrawTopology, PixelFormat, Rect, RenderError, Renderer};
 pub use buffer::{BufferCaps, VertexBuffer, VertexBufferDesc};
 pub use execute::{
-    ExecuteBuffer, ExecuteData, ExecuteFault, ExecuteRuntime, ExecuteStatus, PickRecord,
-    ValidateCallback,
+    DecodeStatistics, ExecuteBuffer, ExecuteData, ExecuteFault, ExecuteRuntime, ExecuteStatus,
+    PickRecord, ValidateCallback,
 };
 pub use state::BlockKind;
 use state::{Block, Key, Values};

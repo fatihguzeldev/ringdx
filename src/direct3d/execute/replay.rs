@@ -1,4 +1,4 @@
-use super::decode::Operation;
+use super::decode::{DrawRun, Operation};
 use super::{ExecuteBuffer, ExecuteRuntime, ExecuteStatus};
 use crate::direct3d as d3d;
 use crate::direct3d::draw::{Packet, transform_for};
@@ -159,38 +159,35 @@ impl Device {
                         .filter(|&n| n <= MAX_PREPARED_VERTICES)
                         .ok_or(E::OUT_OF_MEMORY)?;
                 }
-                if pick.is_none()
+                // Point ranges expand only on a reached instruction, after the
+                // prepared-vertex limit has been checked. Lines and triangles
+                // reuse the compact mapping retained by the decoded plan.
+                let point_run = if pick.is_none()
                     && instruction.operations.len() > 1
-                    && let Some((primitive, ids)) = batch_indices(&instruction.operations)
+                    && matches!(instruction.operations[0], Operation::Point { .. })
+                {
+                    DrawRun::new(&instruction.operations, &mut vec![u16::MAX; output.len()])
+                } else {
+                    None
+                };
+                if pick.is_none()
+                    && let Some(run) = instruction.draw_run.as_ref().or(point_run.as_ref())
                 {
                     let fmt = VertexFormat::new(FVF_TLVERTEX)?;
-                    let mut mapping = vec![None; output.len()];
-                    let mut inputs = Vec::new();
-                    let mut indices = Vec::with_capacity(ids.len());
-                    for index in ids {
-                        let n = usize::from(index);
-                        let local = match mapping[n] {
-                            Some(i) => i,
-                            None => {
-                                let i = inputs.len() as u16;
-                                let vertex = match output[n] {
-                                    Some(v) => v,
-                                    None => fmt.decode_one(&bytes[n * 32..n * 32 + 32])?,
-                                };
-                                inputs.push(vertex);
-                                mapping[n] = Some(i);
-                                i
-                            }
-                        };
-                        indices.push(local);
-                    }
+                    let vertices = run.sources.iter().map(|&id| {
+                        let n = usize::from(id);
+                        match output[n] {
+                            Some(v) => Ok(v),
+                            None => fmt.decode_one(&bytes[n * 32..n * 32 + 32]),
+                        }
+                    });
                     work.push(Work::Draw(self.prepare(
                         &self.state,
                         vp.get(),
                         Some(vp),
-                        primitive,
-                        inputs.iter().copied().map(Ok),
-                        Some(&indices),
+                        run.primitive,
+                        vertices,
+                        Some(&run.indices),
                     )?));
                     continue;
                 }
@@ -516,27 +513,6 @@ fn pick_depth(p: &Packet, rect: Rect) -> Option<f32> {
     closest
 }
 
-fn batch_indices(records: &[Operation]) -> Option<(Primitive, Vec<u16>)> {
-    let primitive = match records.first()? {
-        Operation::Point { .. } => Primitive::Points,
-        Operation::Line(_) => Primitive::Lines,
-        Operation::Triangle { .. } => Primitive::Triangles,
-        _ => return None,
-    };
-    let mut ids = Vec::new();
-    for record in records {
-        match *record {
-            Operation::Point { first, count } => ids
-                .extend((u32::from(first)..u32::from(first) + u32::from(count)).map(|n| n as u16)),
-            Operation::Line(pair) => ids.extend(pair),
-            Operation::Triangle { indices, flags } if !(1..30).contains(&(flags & 31)) => {
-                ids.extend(indices)
-            }
-            _ => return None,
-        }
-    }
-    Some((primitive, ids))
-}
 fn triangle_visible(p: &Packet) -> bool {
     p.indices.chunks_exact(3).any(|idx| {
         let [a, b, c] = [idx[0], idx[1], idx[2]].map(|i| {

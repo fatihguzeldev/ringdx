@@ -1,0 +1,123 @@
+use std::{ops::Range, rc::Rc};
+
+use super::{
+    AddressMode, BlendFactor, Compare, Cull, Image, Rect, RenderError, SamplerState, StencilState,
+};
+use crate::shaders::{PipelineShader, ShaderUniforms};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Assembly {
+    Points,
+    Lines,
+    LineStrip,
+    Triangles,
+    TriangleStrip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndexWidth {
+    U16,
+    U32,
+}
+
+/// Bytes belong to one version of a vertex or index allocation. A discard supplies a new allocation.
+#[derive(Clone, Debug)]
+pub struct Stream {
+    pub slot: u32,
+    pub data: Rc<[u8]>,
+    pub byte_offset: u32,
+    pub stride: u32,
+    pub per_instance: bool,
+}
+#[derive(Clone, Debug)]
+pub struct Elements {
+    pub data: Rc<[u8]>,
+    pub byte_offset: u32,
+    pub format: IndexWidth,
+}
+
+/// Levels are consecutive, with each level's cube faces or volume slices contiguous.
+#[derive(Clone, Debug)]
+pub struct Samples {
+    pub images: Vec<Image>,
+    pub layers: u32,
+    pub sampler: SamplerState,
+    pub address_w: AddressMode,
+    pub mipmapped: bool,
+    pub srgb: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlendOp {
+    Add,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Blend {
+    pub source: BlendFactor,
+    pub destination: BlendFactor,
+    pub op: BlendOp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Raster {
+    pub cull: Cull,
+    pub depth_test: Compare,
+    pub depth_write: bool,
+    pub depth_bias: i32,
+    pub stencil: Option<StencilState>,
+    /// RGB and alpha blend equations, applied to every active color attachment.
+    pub blend: Option<[Blend; 2]>,
+    pub write_mask: [u8; 4],
+    pub srgb_write: bool,
+}
+impl Default for Raster {
+    fn default() -> Self {
+        Self {
+            cull: Cull::None,
+            depth_test: Compare::Always,
+            depth_write: false,
+            depth_bias: 0,
+            stencil: None,
+            blend: None,
+            write_mask: [15; 4],
+            srgb_write: false,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub near: f32,
+    pub far: f32,
+}
+
+/// The device resolves its bindings at the draw call. The backend retains the resources needed by queued GPU commands.
+pub struct Draw<'a> {
+    pub colors: &'a [Option<Image>],
+    pub depth: Option<&'a Image>,
+    pub shader: &'a Rc<PipelineShader>,
+    pub registers: [&'a Rc<ShaderUniforms>; 2],
+    pub streams: &'a [Stream],
+    pub indices: Option<&'a Elements>,
+    pub primitive: Assembly,
+    pub range: Range<u32>,
+    pub base_vertex: i32,
+    pub instances: u32,
+    /// Same order as the linked shader's texture inputs.
+    pub textures: &'a [Samples],
+    pub raster: Raster,
+    pub viewport: Option<Viewport>,
+    pub scissor: Option<Rect>,
+    pub stencil_reference: u32,
+}
+
+pub trait Backend {
+    fn draw(&mut self, draw: &Draw<'_>) -> Result<(), RenderError>;
+}

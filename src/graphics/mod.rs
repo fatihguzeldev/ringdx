@@ -1,5 +1,6 @@
 mod image;
 mod memory;
+pub mod programmable;
 pub use memory::{VideoMemory, VideoReservation};
 
 pub(crate) use image::ImageMapping;

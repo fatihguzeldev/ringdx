@@ -2,12 +2,18 @@
 //! commands resolve that surface's current allocation when they are accepted.
 mod buffer;
 mod draw;
+mod execute;
 mod state;
+#[cfg(test)]
+mod tests;
 mod texture;
+mod views;
+pub use views::{DeviceView, Immediate1, Immediate2, Immediate3, Immediate7};
 mod vertex;
 use crate::directdraw::{self, Surface};
 use crate::graphics::{Clear, DrawTopology, PixelFormat, Rect, RenderError, Renderer};
 pub use buffer::{BufferCaps, VertexBuffer, VertexBufferDesc};
+pub use execute::{ExecuteBuffer, ExecuteData, ExecuteFault, ExecuteStatus, PickRecord};
 pub use state::BlockKind;
 use state::{Block, Key, Values};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +48,9 @@ impl Direct3dError {
     pub const STENCIL_MISSING: Self = Self::legacy(2071);
     pub const CONFLICTING_RENDER_STATE: Self = Self::legacy(2081);
     pub const INVALID_MATRIX: Self = Self::legacy(2084);
+    pub const INVALID_STATE_BLOCK: Self=Self::legacy(2100);
+    pub const IN_STATE_BLOCK: Self=Self::legacy(2101);
+    pub const NOT_IN_STATE_BLOCK: Self=Self::legacy(2102);
     pub const TOO_MANY_VERTICES: Self = Self::legacy(2085);
     const fn legacy(code: u32) -> Self {
         Self(0x8876_0000 | code)
@@ -200,6 +209,8 @@ pub struct Device {
     blocks: BTreeMap<u32, Block>,
     stats: Statistics,
     clip: ClipStatus,
+    picks: Vec<PickRecord>,
+    execute_writes: Option<BTreeSet<Key>>,
 }
 impl Drop for Device {
     fn drop(&mut self) {
@@ -228,6 +239,8 @@ impl Device {
             blocks: BTreeMap::new(),
             stats: Statistics::default(),
             clip: ClipStatus::default(),
+            picks: Vec::new(),
+            execute_writes: None,
         })
     }
     pub fn id(&self) -> u32 {
@@ -327,6 +340,7 @@ impl Device {
             .map_or(self.state.viewport, ViewportObject::get)
     }
     fn write(&mut self, key: Key) -> &mut Values {
+        if let Some(changed) = &mut self.execute_writes { changed.insert(key); }
         if let Some(block) = &mut self.recording {
             block.keys.insert(key);
             &mut block.values
@@ -497,7 +511,7 @@ impl Device {
     pub fn begin_state_block(&mut self) -> Result<()> {
         self.at_least(Version::V7)?;
         if self.recording.is_some() {
-            return Err(Direct3dError::INVALID_PARAMETERS);
+            return Err(Direct3dError::IN_STATE_BLOCK);
         }
         self.recording = Some(Block::capture(&self.state, BTreeSet::new()));
         Ok(())
@@ -507,14 +521,14 @@ impl Device {
         let b = self
             .recording
             .take()
-            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+            .ok_or(Direct3dError::NOT_IN_STATE_BLOCK)?;
         self.blocks.insert(id, b);
         Ok(id)
     }
     pub fn create_state_block(&mut self, kind: BlockKind) -> Result<u32> {
         self.at_least(Version::V7)?;
         if self.recording.is_some() {
-            return Err(Direct3dError::INVALID_PARAMETERS);
+            return Err(Direct3dError::IN_STATE_BLOCK);
         }
         let keys = self.state.keys().filter(|k| k.included(kind)).collect();
         let id = token()?;
@@ -523,12 +537,12 @@ impl Device {
     }
     pub fn capture_state_block(&mut self, id: u32) -> Result<()> {
         if self.recording.is_some() {
-            return Err(Direct3dError::INVALID_PARAMETERS);
+            return Err(Direct3dError::IN_STATE_BLOCK);
         }
         let block = self
             .blocks
             .get_mut(&id)
-            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+            .ok_or(Direct3dError::INVALID_STATE_BLOCK)?;
         for &k in &block.keys {
             block.values.copy_key(&self.state, k)
         }
@@ -536,12 +550,12 @@ impl Device {
     }
     pub fn apply_state_block(&mut self, id: u32) -> Result<()> {
         if self.recording.is_some() {
-            return Err(Direct3dError::INVALID_PARAMETERS);
+            return Err(Direct3dError::IN_STATE_BLOCK);
         }
         let b = self
             .blocks
             .get(&id)
-            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+            .ok_or(Direct3dError::INVALID_STATE_BLOCK)?;
         for &k in &b.keys {
             self.state.copy_key(&b.values, k)
         }
@@ -551,7 +565,7 @@ impl Device {
         self.blocks
             .remove(&id)
             .map(|_| ())
-            .ok_or(Direct3dError::INVALID_PARAMETERS)
+            .ok_or(Direct3dError::INVALID_STATE_BLOCK)
     }
     pub fn clear(
         &self,

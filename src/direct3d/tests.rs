@@ -1,0 +1,285 @@
+use super::*;
+use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc};
+use crate::graphics::{Draw, DrawVertex};
+#[derive(Default)]
+struct Recorder {
+    targets: Vec<u64>,
+    vertices: Vec<Vec<DrawVertex>>,
+    clear_targets: Vec<u64>,
+}
+impl Renderer for Recorder {
+    fn draw(&mut self, draw: Draw<'_>) -> std::result::Result<(), RenderError> {
+        self.targets.push(draw.target.id());
+        self.vertices.push(
+            draw.indices
+                .iter()
+                .map(|&i| draw.vertices[i as usize])
+                .collect(),
+        );
+        Ok(())
+    }
+    fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+        self.clear_targets.push(clear.target.id());
+        Ok(())
+    }
+}
+fn factory() -> DirectDraw {
+    let dd = DirectDraw::new(directdraw::Version::V7);
+    dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })
+        .unwrap();
+    dd
+}
+fn device(dd: &DirectDraw, version: Version) -> Device {
+    Device::new(
+        version,
+        dd.create_surface(SurfaceDesc::render_target(32, 32, PixelFormat::Xrgb8888))
+            .unwrap(),
+    )
+    .unwrap()
+}
+fn triangle() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (x, y, c) in [
+        (2., 2., 0xffff0000u32),
+        (17., 3., 0xff00ff00),
+        (3., 18., 0xff0000ff),
+    ] {
+        for f in [x, y, 0.5f32, 1.] {
+            bytes.extend(f.to_le_bytes());
+        }
+        bytes.extend(c.to_le_bytes());
+        bytes.extend([0; 12]);
+    }
+    bytes
+}
+#[test]
+fn legacy_views_and_vertex_buffers_resolve_the_flipped_surface_at_submission() {
+    let dd = factory();
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(32, 32, PixelFormat::Xrgb8888, 1))
+        .unwrap();
+    let back = front.back_buffer(0).unwrap();
+    let before = back.render_image().unwrap();
+    let mut d = Device::new(Version::V7, back.clone()).unwrap();
+    let mut gpu = Recorder::default();
+    let bytes = triangle();
+    assert_eq!(
+        d.immediate2().unwrap().render_target().version(),
+        directdraw::Version::V1
+    );
+    assert_eq!(
+        d.immediate3().unwrap().render_target().version(),
+        directdraw::Version::V4
+    );
+    d.begin_scene().unwrap();
+    d.begin_indexed(Primitive::Triangles, VertexType::Transformed, &bytes, 3)
+        .unwrap();
+    for i in [0, 1, 2] {
+        d.index(i).unwrap();
+    }
+    d.end(&mut gpu).unwrap();
+    d.clear(&mut gpu, &[], Some(0xffabcdef), None, None)
+        .unwrap();
+    front.flip(None).unwrap();
+    let next = back.render_image().unwrap();
+    let mut vb = VertexBuffer::new(VertexBufferDesc {
+        size: 16,
+        caps: 0,
+        fvf: FVF_TLVERTEX,
+        vertex_count: 3,
+    })
+    .unwrap();
+    vb.lock().unwrap().copy_from_slice(&bytes);
+    assert_eq!(
+        d.draw_vertex_buffer(&mut gpu, Primitive::Triangles, &vb, 0, 3, None),
+        Err(Direct3dError::BUFFER_LOCKED)
+    );
+    vb.unlock().unwrap();
+    vb.optimize().unwrap();
+    d.immediate7()
+        .unwrap()
+        .draw_indexed_buffer(&mut gpu, Primitive::Triangles, &vb, 0, 3, &[0, 1, 2])
+        .unwrap();
+    d.clear(&mut gpu, &[], Some(0xffabcdef), None, None)
+        .unwrap();
+    d.end_scene().unwrap();
+    assert_eq!(d.render_target().id(), back.id());
+    assert_ne!(before.id(), next.id());
+    assert_eq!(gpu.targets, [before.id(), next.id()]);
+    assert_eq!(gpu.clear_targets, gpu.targets);
+    assert_eq!(gpu.vertices[0], gpu.vertices[1]);
+    assert_eq!(gpu.vertices[0][0].color, [1., 0., 0., 1.]);
+    assert_eq!(
+        gpu.vertices[0][0].clip_position,
+        [-0.84375, 0.84375, 0.5, 1.]
+    );
+}
+fn execute_buffer(stream: &[u8]) -> ExecuteBuffer {
+    let mut bytes = triangle();
+    let offset = bytes.len();
+    bytes.extend_from_slice(stream);
+    let mut b = ExecuteBuffer::new(bytes.len()).unwrap();
+    b.lock().unwrap().copy_from_slice(&bytes);
+    b.unlock().unwrap();
+    b.set_data(ExecuteData {
+        vertex_count: 3,
+        instruction_offset: offset as u32,
+        instruction_length: stream.len() as u32,
+        ..Default::default()
+    })
+    .unwrap();
+    b
+}
+#[test]
+fn execute_validates_live_handles_before_submission_and_picks_without_drawing() {
+    let dd = factory();
+    let mut d = device(&dd, Version::V1);
+    let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.add_viewport(&vp).unwrap();
+    d.begin_scene().unwrap();
+    let mut r = Recorder::default();
+    let triangle = [3, 8, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0];
+    let mut ops = triangle.to_vec();
+    ops.extend([11, 0, 0, 0]);
+    let mut buf = execute_buffer(&ops);
+    buf.optimize().unwrap();
+    let hits = d
+        .pick(
+            &buf,
+            &vp,
+            Rect {
+                left: 6,
+                top: 6,
+                right: 7,
+                bottom: 7,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        hits,
+        [PickRecord {
+            opcode: 3,
+            instruction_offset: 4,
+            depth: 0.5
+        }]
+    );
+    assert_eq!(d.pick_record_count(), 1);
+    let mut out = hits.clone();
+    assert_eq!(d.get_pick_records(&mut out).unwrap(), 1);
+    d.execute(&mut r, &mut buf, &vp).unwrap();
+    assert_eq!(r.targets.len(), 1);
+    let removed = d.register_matrix(IDENTITY).unwrap();
+    d.delete_matrix(removed).unwrap();
+    let mut bad = triangle.to_vec();
+    bad.extend([4, 8, 1, 0]);
+    bad.extend(removed.to_le_bytes());
+    bad.extend(removed.to_le_bytes());
+    bad.extend([11, 0, 0, 0]);
+    let mut invalid = execute_buffer(&bad);
+    assert_eq!(
+        d.execute(&mut r, &mut invalid, &vp),
+        Err(Direct3dError::INVALID_MATRIX)
+    );
+    assert_eq!(r.targets.len(), 1);
+    buf.lock().unwrap()[96] = 255;
+    buf.unlock().unwrap();
+    assert_eq!(buf.validate().unwrap_err().offset, 0);
+}
+#[test]
+fn explicit_state_blocks_capture_only_written_keys_and_reject_foreign_handles() {
+    let dd = factory();
+    let mut d = device(&dd, Version::V7);
+    d.begin_state_block().unwrap();
+    d.set_render_state(22, 1).unwrap();
+    let block = d.end_state_block().unwrap();
+    assert_eq!(d.render_state(22).unwrap(), 3);
+    d.set_render_state(14, 0).unwrap();
+    d.apply_state_block(block).unwrap();
+    assert_eq!(d.render_state(22).unwrap(), 1);
+    assert_eq!(d.render_state(14).unwrap(), 0);
+    d.set_render_state(22, 2).unwrap();
+    d.capture_state_block(block).unwrap();
+    d.set_render_state(22, 3).unwrap();
+    d.apply_state_block(block).unwrap();
+    assert_eq!(d.render_state(22).unwrap(), 2);
+    assert!(device(&dd, Version::V7).apply_state_block(block).is_err());
+    d.delete_state_block(block).unwrap();
+    assert!(d.apply_state_block(block).is_err());
+}
+#[test]
+fn load_matches_mip_levels_and_handles_overlapping_coordinates() {
+    let dd = factory();
+    let d = device(&dd, Version::V7);
+    let s = dd
+        .create_surface(SurfaceDesc {
+            mip_levels: 3,
+            ..SurfaceDesc::texture(8, 8, PixelFormat::Xrgb8888)
+        })
+        .unwrap();
+    let t = dd
+        .create_surface(SurfaceDesc {
+            mip_levels: 2,
+            ..SurfaceDesc::texture(4, 4, PixelFormat::Xrgb8888)
+        })
+        .unwrap();
+    for level in 0..3 {
+        s.mip_level(level)
+            .unwrap()
+            .texture_image()
+            .unwrap()
+            .try_write(|b| {
+                for (i, row) in b.chunks_exact_mut(4).enumerate() {
+                    row[0] = (i + level as usize) as u8;
+                }
+            })
+            .unwrap();
+    }
+    let mut r = Recorder::default();
+    d.load(&mut r, &t, None, &s, None, 0).unwrap();
+    for i in 0..2 {
+        let expected = s
+            .mip_level(i + 1)
+            .unwrap()
+            .texture_image()
+            .unwrap()
+            .try_read(|b| b.to_vec())
+            .unwrap();
+        let actual = t
+            .mip_level(i)
+            .unwrap()
+            .texture_image()
+            .unwrap()
+            .try_read(|b| b.to_vec())
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+    let source = dd
+        .create_surface(SurfaceDesc::texture(4, 1, PixelFormat::Xrgb8888))
+        .unwrap();
+    let img = source.texture_image().unwrap();
+    img.try_write(|b| {
+        for (i, p) in b.chunks_mut(4).enumerate() {
+            p[0] = i as u8;
+        }
+    })
+    .unwrap();
+    d.load(
+        &mut r,
+        &source,
+        Some([1, 0]),
+        &source,
+        Some(Rect {
+            left: 0,
+            top: 0,
+            right: 3,
+            bottom: 1,
+        }),
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        img.try_read(|b| b.chunks(4).map(|v| v[0]).collect::<Vec<_>>())
+            .unwrap(),
+        [0, 0, 1, 2]
+    );
+}

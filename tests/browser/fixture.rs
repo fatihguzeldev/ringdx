@@ -11,6 +11,7 @@ mod browser {
     include!("checks.rs");
     include!("viewport_checks.rs");
     include!("texture_keys.rs");
+    include!("shared_texture.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");
     include!("execute_workload.rs");

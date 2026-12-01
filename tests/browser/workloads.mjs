@@ -369,13 +369,13 @@ async function reference(adapter) {
   };
 }
 
-async function witness(candidate, baseline, mode, calls, { firstColor, inverted, observe } = {}) {
+async function witness(candidate, baseline, mode, calls, { firstColor, inverted, counts } = {}) {
   for (const p of [candidate, baseline]) {
     const draw = () => {
       p.frame(mode, calls);
       p.submit();
     };
-    if (observe) observe(p, draw);
+    if (counts) counts[p === candidate ? "ringdx" : "reference"] = transferCounts(draw);
     else draw();
     await p.wait();
   }
@@ -448,25 +448,37 @@ async function run() {
   for (const [name, mode, calls, edit] of tests) {
     const frameTriangles = singleTriangle(mode) ? calls : triangles;
     const hash = await witness(candidate, baseline, mode, calls);
-    let sparseEdit, transfers, referenceTransfers, changedDraws;
+    let sparseEdit, mutation, expectedUploadBytes;
     if (edit) {
-      for (const p of paths) p.set_strided_colors(edit.step, edit.end, true);
-      const edited = await witness(candidate, baseline, mode, calls, {
-        inverted: edit,
-        observe: (p, draw) => {
-          const counts = transferCounts(draw);
-          if (p === candidate) transfers = counts;
-          else referenceTransfers = counts;
-        },
-      });
-      changedDraws = 2 * Math.ceil(edit.end / edit.step);
-      // Keep headroom above the 168 bytes per draw needed by the compact upload.
-      if (name === "d3d3-indexed-strided-scattered-10pct" &&
-          (transfers.uploadBytes > changedDraws * 256 || transfers.writes > 4))
-        throw Error(name + " exceeded sparse transfer budget: " + JSON.stringify(transfers));
-      const shouldChange = edit.end > 0;
-      if ((edited !== hash) !== shouldChange)
-        throw Error("unexpected mutation witness " + name);
+      const first = {}, restored = {}, repeated = {};
+      const changedDraws = 2 * Math.ceil(edit.end / edit.step);
+      // A recurring pattern can use a different upload strategy from the first edit.
+      for (const [inverted, counts] of [[true, first], [false, restored], [true, repeated]]) {
+        for (const p of paths) p.set_strided_colors(edit.step, edit.end, inverted);
+        const before = candidate.stats();
+        const edited = await witness(candidate, baseline, mode, calls, {
+          inverted: inverted && edit, counts,
+        });
+        if ((edited !== hash) !== (inverted && edit.end > 0))
+          throw Error("unexpected mutation witness " + name);
+        const after = candidate.stats();
+        counts.ringdx.mirrorBytes = Number(after[6] - before[6]);
+        counts.ringdx.stagedBytes = Number(after[8] - before[8]);
+        const { submissions, uploadBytes, writes } = counts.ringdx;
+        // Allow room for metadata on the first edit and on recurring edits.
+        const bytesPerDraw = counts === first ? 256 : 96;
+        if (submissions !== 1 || (name === "d3d3-indexed-strided-scattered-10pct" &&
+            (uploadBytes > changedDraws * bytesPerDraw || writes > 4)))
+          throw Error(name + " exceeded sparse transfer budget: " + JSON.stringify(counts.ringdx));
+      }
+      // Even frame indices restore guest colors. Count each direction inside the sample window.
+      const restores = Math.floor((samples + 1 - (warm % 2)) / 2);
+      expectedUploadBytes = restores * restored.ringdx.uploadBytes +
+        (samples - restores) * repeated.ringdx.uploadBytes;
+      mutation = {
+        changedDraws, firstTransfers: first.ringdx, restoredTransfers: restored.ringdx,
+        transfers: repeated.ringdx, referenceTransfers: repeated.reference,
+      };
     } else if (mode === 7) {
       // The same guest triangle is submitted at two widely separated offsets.
       for (const p of paths) p.set_first_strided_color(0xffabcdef);
@@ -499,9 +511,7 @@ async function run() {
       stats.drawRenderPasses !== samples ||
       stats.drawBatchSubmissions !== samples ||
       stats.readbacks !== 0 ||
-      (transfers &&
-        (transfers.submissions !== 1 ||
-          stats.geometryUploadBytes !== transfers.uploadBytes * samples)) ||
+      (edit && stats.geometryUploadBytes !== expectedUploadBytes) ||
       (!edit?.end && warm > 0 && [3, 4, 7].includes(mode) &&
         (stats.geometryPackedBytes !== 0 || stats.geometryUploadBytes !== 0)) ||
       ([1, 2, 5, 6, 8, 10].includes(mode) &&
@@ -517,7 +527,7 @@ async function run() {
     scenarios.push({
       name,
       ...(sparseEdit && { sparseEdit }),
-      ...(edit && { changedDraws, transfers, referenceTransfers, computeGpu }),
+      ...(edit && { ...mutation, computeGpu }),
       present: false,
       triangles: frameTriangles,
       calls,

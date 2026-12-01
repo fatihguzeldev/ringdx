@@ -402,6 +402,30 @@ fn overlay_and_palette_are_composited_without_rewriting_the_indexed_primary() {
     assert_eq!(before.rgba8().unwrap(), [0, 255, 0, 255, 255, 0, 0, 255]);
     assert_eq!(after.rgba8().unwrap(), [0, 0, 255, 255, 255, 0, 0, 255]);
     assert_eq!(bytes(&primary)[..2], [1, 1]);
+    let second = dd.create_surface(overlay.descriptor()).unwrap();
+    let rect = Rect::new(0, 0, 1, 1);
+    second
+        .update_overlay(&primary, rect, rect, false, false)
+        .unwrap();
+    let mut order = Vec::new();
+    primary
+        .enum_overlay_z_orders(0, PointerWidth::Bits32, |surface, bytes| {
+            assert_eq!(
+                u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize,
+                bytes.len()
+            );
+            order.push(surface.id());
+            true
+        })
+        .unwrap();
+    assert_eq!(order, [overlay.id(), second.id()]);
+    primary
+        .enum_overlay_z_orders(1, PointerWidth::Bits32, |front, _| {
+            assert_eq!(front.id(), second.id());
+            front.hide_overlay().unwrap();
+            false
+        })
+        .unwrap();
     overlay.hide_overlay().unwrap();
     assert_eq!(primary.display_frame().unwrap().overlays.len(), 0);
 }

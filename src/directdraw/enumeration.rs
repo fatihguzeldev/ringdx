@@ -39,18 +39,17 @@ fn matches_filter(l: Layout, request: &[u8], provided: &[u8]) -> bool {
             .is_ok_and(|f| Ok(f) == descriptor::decode_format(&provided[l.pixel..]))
 }
 
-fn with_descriptor(
+pub(super) fn with_descriptor(
     surface: Surface,
     p: PointerWidth,
-    transfer: bool,
-    visit: &mut impl FnMut(Option<Surface>, &[u8]) -> bool,
+    visit: impl FnOnce(Surface, &[u8]) -> bool,
 ) -> Result<bool, Error> {
     let l = Layout::new(surface.version(), p);
     let mut buffer = [0; 136];
     let bytes = &mut buffer[..l.size];
     put(bytes, 0, l.size as u32);
     surface.write_descriptor(p, bytes)?;
-    Ok(visit(transfer.then_some(surface), bytes))
+    Ok(visit(surface, bytes))
 }
 impl DirectDraw {
     /// Existing callbacks own a surface reference. A CANBECREATED callback
@@ -84,7 +83,7 @@ impl DirectDraw {
             let mut input = request.to_vec();
             let base = word(&input, 4);
             if let Ok(s) = self.create_surface_from_bytes(pointers, &input) {
-                with_descriptor(s, pointers, false, &mut visit)?;
+                with_descriptor(s, pointers, |_, bytes| visit(None, bytes))?;
             } else if base & (WIDTH | HEIGHT) != WIDTH | HEIGHT {
                 for m in self.display_modes() {
                     if base & WIDTH != 0 && word(request, 12) != m.width
@@ -96,7 +95,7 @@ impl DirectDraw {
                     put(&mut input, 12, m.width);
                     put(&mut input, 8, m.height);
                     if let Ok(s) = self.create_surface_from_bytes(pointers, &input) {
-                        with_descriptor(s, pointers, false, &mut visit)?;
+                        with_descriptor(s, pointers, |_, bytes| visit(None, bytes))?;
                         break;
                     }
                 }
@@ -104,9 +103,9 @@ impl DirectDraw {
             return Ok(());
         }
         for surface in self.live_surfaces() {
-            let keep = with_descriptor(surface, pointers, true, &mut |surface, bytes| {
+            let keep = with_descriptor(surface, pointers, |surface, bytes| {
                 if mode == ALL || (mode == MATCH) == matches_filter(l, request.unwrap(), bytes) {
-                    visit(surface, bytes)
+                    visit(Some(surface), bytes)
                 } else {
                     true
                 }

@@ -129,6 +129,9 @@ impl From<RenderError> for Error {
 }
 
 impl Surface {
+    pub fn blt_batch(&self, _batch: Option<&[u8]>, _count: u32, _flags: u32) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     fn checked_copy_rects(
         &self,
         dst: Rect,

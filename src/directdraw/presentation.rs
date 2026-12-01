@@ -42,6 +42,41 @@ pub(super) struct Overlay {
     destination_key: bool,
 }
 impl Surface {
+    pub fn add_overlay_dirty_rect(&self, _rect: Option<Rect>) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    pub fn update_overlay_display(&self, _flags: u32) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    pub fn enum_overlay_z_orders(
+        &self,
+        flags: u32,
+        pointers: PointerWidth,
+        mut visit: impl FnMut(Surface, &[u8]) -> bool,
+    ) -> Result<(), Error> {
+        if flags > 1 {
+            return Err(Error::InvalidParams);
+        }
+        let mut overlays: Vec<_> = self
+            .creator()
+            .inner
+            .overlays
+            .borrow()
+            .iter()
+            .filter(|overlay| overlay.target == self.id())
+            .filter_map(|overlay| overlay.surface.upgrade())
+            .collect();
+        if flags == 1 {
+            overlays.reverse();
+        }
+        for record in overlays {
+            let view = Self::from_record(record, self.version());
+            if !enumeration::with_descriptor(view, pointers, &mut visit)? {
+                break;
+            }
+        }
+        Ok(())
+    }
     pub fn update_overlay(
         &self,
         primary: &Surface,

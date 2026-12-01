@@ -82,9 +82,9 @@ pub use factory::{
 };
 pub mod mono;
 pub mod patch;
-mod resources;
 mod private_data;
-pub use private_data::{GuestUnknown,PrivateValue,ResourcePrivateData};
+mod resources;
+pub use private_data::{GuestUnknown, PrivateValue, ResourcePrivateData};
 pub use resources::{
     Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,
 };

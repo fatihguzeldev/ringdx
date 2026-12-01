@@ -74,6 +74,7 @@ pub use memory::{Residency, ResourceRef, TextureCreate, VolumeBox, VolumeLock};
 pub use sharing::{SharedResources, SharedTextureDesc, SharedToken};
 mod query;
 pub use query::{EventQuery, QueryIssue, QueryType, TimerQuery};
+mod depth;
 mod transfers;
 
 mod shader;

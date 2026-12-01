@@ -218,4 +218,91 @@ impl Probe {
         }
         Ok(())
     }
+    pub async fn verify_d3d9_depth_planes(&mut self) -> Result<(), JsValue> {
+        use PixelFormat as F;
+        use d3d::programmed::{
+            Factory, LockFlags, Pool, PresentationParameters, SurfaceKind, Version,
+        };
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, PresentationParameters::windowed(4, 3, F::Argb8888))
+            .map_err(js)?;
+        let live = d
+            .create_surface(4, 3, F::Z24S8, SurfaceKind::Depth, Pool::Default, false)
+            .map_err(js)?;
+        d.set_depth_stencil(Some(&live)).map_err(js)?;
+        d.clear(&mut self.renderer, &[], None, Some(0.25), Some(0xc1))
+            .map_err(js)?;
+        let plane = |d: &mut d3d::programmed::Device, format| {
+            d.create_surface(4, 3, format, SurfaceKind::Plain, Pool::SystemMemory, true)
+                .map_err(js)
+        };
+        let stencil = plane(&mut d, F::Stencil8Lockable)?;
+        let z = plane(&mut d, F::Z32FloatLockable)?;
+        let region = Rect {
+            left: 1,
+            top: 1,
+            right: 3,
+            bottom: 2,
+        };
+        {
+            let mut map = stencil.lock(Some(region), LockFlags(0)).map_err(js)?;
+            map.bytes_mut().map_err(js)?[..2].copy_from_slice(&[0x36, 0x9a]);
+            map.unlock().map_err(js)?;
+            let mut map = z.lock(Some(region), LockFlags(0)).map_err(js)?;
+            for (dst, v) in map
+                .bytes_mut()
+                .map_err(js)?
+                .chunks_exact_mut(4)
+                .zip([0.75f32, 0.5])
+            {
+                dst.copy_from_slice(&v.to_le_bytes());
+            }
+            map.unlock().map_err(js)?;
+        }
+        let before = self.renderer.statistics().readbacks;
+        d.update_surface(&mut self.renderer, &stencil, Some(region), &live, [0, 2])
+            .await
+            .map_err(js)?;
+        d.update_surface(&mut self.renderer, &z, Some(region), &live, [1, 2])
+            .await
+            .map_err(js)?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("component upload read back its destination"));
+        }
+        d.update_surface(&mut self.renderer, &live, None, &stencil, [0, 0])
+            .await
+            .map_err(js)?;
+        d.update_surface(&mut self.renderer, &live, None, &z, [0, 0])
+            .await
+            .map_err(js)?;
+        let sm = stencil
+            .lock(None, LockFlags(LockFlags::READ_ONLY))
+            .map_err(js)?;
+        let zm = z.lock(None, LockFlags(LockFlags::READ_ONLY)).map_err(js)?;
+        for y in 0..3 {
+            for x in 0..4 {
+                let expected_stencil = match (x, y) {
+                    (0, 2) => 0x36,
+                    (1, 2) => 0x9a,
+                    _ => 0xc1,
+                };
+                let expected_depth = match (x, y) {
+                    (1, 2) => 0.75,
+                    (2, 2) => 0.5,
+                    _ => 0.25,
+                };
+                let i = y * zm.pitch() as usize + x * 4;
+                let depth = f32::from_le_bytes(zm.bytes()[i..i + 4].try_into().unwrap());
+                if sm.bytes()[y * sm.pitch() as usize + x] != expected_stencil
+                    || (depth - expected_depth).abs() > 0.00001
+                {
+                    return Err(js(format!(
+                        "incorrect depth/stencil at ({x}, {y}): {depth}, {}",
+                        sm.bytes()[y * sm.pitch() as usize + x]
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
 }

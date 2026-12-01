@@ -342,6 +342,18 @@ pub trait Renderer {
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
+    /// Write one component of a depth/stencil attachment. Each source word holds
+    /// a normalized f32 depth as bits, or a stencil byte in its low eight bits.
+    fn write_depth_plane(
+        &mut self,
+        _target: &Image,
+        _rect: Rect,
+        _stencil: bool,
+        _words: &[u32],
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     /// Replace depth from the matching source coordinates, preserving stencil.
     fn copy_depth_field(
         &mut self,

@@ -17,13 +17,24 @@ fn bounds(s: &Surface, r: Rect) -> bool {
 }
 impl Device {
     fn checked_copy(&self, from: &Surface, rect: Rect, to: &Surface, xy: [u32; 2]) -> Result<Rect> {
+        if from.image.format() != to.image.format() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.checked_regions(from, rect, to, xy)
+    }
+    fn checked_regions(
+        &self,
+        from: &Surface,
+        rect: Rect,
+        to: &Surface,
+        xy: [u32; 2],
+    ) -> Result<Rect> {
         if !self.emulate_loss() {
             self.live()?;
         }
         self.validate(from.life())?;
         self.validate(to.life())?;
         if from.image.id() == to.image.id()
-            || from.image.format() != to.image.format()
             || !bounds(from, rect)
             || from.image.leased()
             || to.image.leased()
@@ -79,7 +90,7 @@ impl Device {
         })??;
         Ok(())
     }
-    pub fn update_surface(
+    pub async fn update_surface(
         &self,
         r: &mut impl Renderer,
         from: &Surface,
@@ -87,6 +98,11 @@ impl Device {
         to: &Surface,
         origin: [u32; 2],
     ) -> Result<()> {
+        let rect = rect.unwrap_or_else(|| full(from));
+        if from.image.format().is_depth() || to.image.format().is_depth() {
+            let target = self.checked_regions(from, rect, to, origin)?;
+            return self.transfer_depth(r, from, rect, to, target).await;
+        }
         if self.version == Version::D3d8
             || from.pool() != Pool::SystemMemory
             || to.pool() != Pool::Default
@@ -94,7 +110,7 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
-        self.copy_surface(r, from, rect.unwrap_or_else(|| full(from)), to, origin)
+        self.copy_surface(r, from, rect, to, origin)
     }
     pub fn copy_rects(
         &self,

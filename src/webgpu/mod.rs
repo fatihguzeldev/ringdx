@@ -7,6 +7,7 @@ mod readback;
 pub(crate) use composite::Layer;
 mod copy;
 mod depth;
+mod depth_plane;
 mod image;
 mod indexed;
 mod packed;
@@ -113,6 +114,7 @@ pub struct Renderer {
     commands: Vec<Command>,
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
+    plane_writer: std::cell::OnceCell<depth_plane::PlaneWriter>,
     compositor: Option<composite::Compositor>,
     key_pipeline: Option<wgpu::RenderPipeline>,
     stretch_pipeline: Option<wgpu::RenderPipeline>,
@@ -207,6 +209,7 @@ impl Renderer {
             commands: Vec::new(),
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
+            plane_writer: Default::default(),
             compositor: None,
             key_pipeline: None,
             stretch_pipeline: None,
@@ -621,6 +624,15 @@ impl Render for Renderer {
         self.live()?;
         self.static_vertices.prune();
         self.prune_images()
+    }
+    fn write_depth_plane(
+        &mut self,
+        target: &Image,
+        rect: Rect,
+        stencil: bool,
+        words: &[u32],
+    ) -> Result<()> {
+        self.upload_depth_plane(target, rect, stencil, words)
     }
     fn copy_depth_field(&mut self, field: &Image, depth: &Image, rects: &[Rect]) -> Result<()> {
         Renderer::copy_depth_field(self, field, depth, rects)

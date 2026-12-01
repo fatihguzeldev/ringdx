@@ -151,7 +151,7 @@ impl PresentWorkload {
                 &mut self.gpu,
                 &back,
                 None,
-                if frame % 2 == 0 {
+                if frame.is_multiple_of(2) {
                     0xff102030
                 } else {
                     0xff304050
@@ -226,7 +226,7 @@ impl PresentWorkload {
     pub async fn verify(&mut self, frame: u32) -> Result<(), JsValue> {
         let image = self.last.as_ref().ok_or_else(|| js("no accepted frame"))?;
         self.gpu.readback(image).await.map_err(js)?;
-        let bg = if frame % 2 == 0 {
+        let bg = if frame.is_multiple_of(2) {
             [48, 32, 16, 255]
         } else {
             [80, 64, 48, 255]

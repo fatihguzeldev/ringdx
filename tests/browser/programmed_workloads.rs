@@ -168,7 +168,7 @@ impl ProgrammedWorkload {
         let stream = matches!(self.mode, 4 | 5 | 7);
         let slot = if stream { frame % 4 } else { 0 };
         if stream {
-            let color = if frame / 4 % 2 == 0 {
+            let color = if (frame / 4).is_multiple_of(2) {
                 [128, 80, 30, 255]
             } else {
                 [3, 74, 190, 255]

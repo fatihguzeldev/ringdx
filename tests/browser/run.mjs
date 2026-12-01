@@ -253,12 +253,13 @@ for (let i = 0; i < sessions; i++) {
     throw error;
   } finally {
     clearTimeout(timer);
-    const stopped =
-      browser.exitCode === null
-        ? once(browser, "exit").catch(() => {})
-        : Promise.resolve();
-    browser.kill("SIGTERM");
-    await stopped;
+    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
+      const stopped = once(browser, "exit");
+      browser.kill("SIGTERM");
+      await stopped;
+    }
+    // A Chromium helper can inherit stderr and outlive the browser.
+    browser.stderr.destroy();
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
     await rm(userDataDir, {

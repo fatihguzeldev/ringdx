@@ -130,7 +130,7 @@ fn texture_container_survives_a_bound_level_and_reexport_after_guest_release() {
             16,
             16,
             1,
-            1,
+            2,
             PixelFormat::Argb8888,
             Usage(Usage::RENDER_TARGET),
             Pool::Default,
@@ -150,6 +150,8 @@ fn texture_container_survives_a_bound_level_and_reexport_after_guest_release() {
     assert_eq!(o.export_surface(d, bound), Ok(level));
     let parent = o.container(level, &Interface::BaseTexture9.iid()).unwrap();
     assert_eq!(parent, id);
+    assert_eq!(o.set_texture_lod(parent, u32::MAX), Ok(0));
+    assert_eq!(o.texture_lod(id), Ok(0));
     o.release(level).unwrap();
     o.release(parent).unwrap();
     o.release(d).unwrap();

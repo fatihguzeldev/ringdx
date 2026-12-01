@@ -233,6 +233,21 @@ impl Objects {
             _ => Err(Error::INVALID_CALL),
         }
     }
+    fn color_texture_for_lod(&self, id: ObjectId) -> Result<Option<&Texture>> {
+        match &self.entry(id)?.object {
+            Object::Texture(t) => Ok(Some(t)),
+            Object::Mono(_) if id.interface == Interface::Texture9 => Ok(None),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+    pub fn texture_lod(&self, id: ObjectId) -> Result<u32> {
+        Ok(self.color_texture_for_lod(id)?.map_or(0, Texture::lod))
+    }
+    pub fn set_texture_lod(&self, id: ObjectId, level: u32) -> Result<u32> {
+        Ok(self
+            .color_texture_for_lod(id)?
+            .map_or(0, |t| t.set_lod(level)))
+    }
     pub fn texture_level(&mut self, id: ObjectId, level: usize, face: usize) -> Result<ObjectId> {
         if let Object::Mono(m) = &self.entry(id)?.object {
             if id.interface != Interface::Texture9 || level != 0 || face != 0 {

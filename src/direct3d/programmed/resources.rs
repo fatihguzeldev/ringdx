@@ -62,6 +62,7 @@ pub(super) struct Life {
     pub generation: u64,
     pub pool: Pool,
     managed_images: RefCell<Vec<crate::graphics::WeakImage>>,
+    texture_lod: Cell<u32>,
     managed_buffer: RefCell<Weak<BufferData>>,
     pub(super) shared: std::cell::OnceCell<Rc<super::sharing::SharedBacking>>,
     pub(super) priority: Cell<u32>,
@@ -92,6 +93,7 @@ impl Handle {
                 priority: Cell::new(0),
                 can_lock: Cell::new(true),
                 managed_images: Default::default(),
+                texture_lod: Cell::new(0),
                 managed_buffer: Default::default(),
                 external: Cell::new(0),
                 leases: Cell::new(0),
@@ -546,6 +548,29 @@ impl Texture {
             kind,
             usage,
         })
+    }
+    pub fn lod(&self) -> u32 {
+        self.handle.life.texture_lod.get()
+    }
+    /// Return the previous clamped level. Only the managed pool has texture-manager state.
+    pub fn set_lod(&self, level: u32) -> u32 {
+        if self.pool() != Pool::Managed {
+            return 0;
+        }
+        self.handle
+            .life
+            .texture_lod
+            .replace(level.min(self.level_count() as u32 - 1))
+    }
+    pub(super) fn sampled_levels(&self, mipmapped: bool, maximum_mip: u32) -> &[Vec<Surface>] {
+        if !mipmapped {
+            return std::slice::from_ref(&self.levels[self.lod() as usize]);
+        }
+        let first = self
+            .lod()
+            .max(maximum_mip)
+            .min(self.level_count() as u32 - 1);
+        &self.levels[first as usize..]
     }
     pub fn level_count(&self) -> usize {
         self.levels.len()

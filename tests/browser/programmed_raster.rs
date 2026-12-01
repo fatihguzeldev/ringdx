@@ -90,8 +90,8 @@ impl Probe {
     }
     pub async fn verify_d3d9_sampler_borders(&mut self) -> Result<(), JsValue> {
         use d3d::programmed::{
-            Factory, Pool, PresentationParameters, Primitive, SurfaceKind, TextureKind, Usage,
-            Version,
+            Factory, LockFlags, Pool, PresentationParameters, Primitive, SurfaceKind, TextureKind,
+            Usage, Version,
         };
         let mut d = Factory::new(Version::D3d9)
             .create_device(
@@ -142,11 +142,18 @@ impl Probe {
             d.set_stage_state(0, k, 2).map_err(js)?;
         }
         d.set_sampler_state(0, 4, 0x40802010).map_err(js)?;
-        for (address, filter, u, first, expected) in [
-            (4, 1, -0.25f32, 0, [16, 32, 128, 64]),
-            (4, 2, 0., 0, [8, 16, 192, 160]),
-            (5, 1, -0.75, 0, [0, 255, 0, 255]),
-            (4, 2, 0.5, 1, [255, 0, 0, 255]),
+        let vb = d
+            .create_vertex_buffer(72, Usage(0), 0, Pool::Managed)
+            .map_err(js)?;
+        d.set_stream(0, Some(&vb), 0, 24).map_err(js)?;
+        let mut previous_u = None;
+        for (address, filter, u, first, resource_lod, expected) in [
+            (4, 1, -0.25f32, 0, 0, [16, 32, 128, 64]),
+            (4, 2, 0., 0, 0, [8, 16, 192, 160]),
+            (5, 1, -0.75, 0, 0, [0, 255, 0, 255]),
+            (5, 1, -0.75, 0, u32::MAX, [255, 0, 0, 255]),
+            (5, 1, -0.75, 0, 0, [0, 255, 0, 255]),
+            (4, 2, 0.5, 1, 0, [255, 0, 0, 255]),
         ] {
             for (k, v) in [
                 (1, address),
@@ -156,15 +163,24 @@ impl Probe {
                 (7, 2),
                 (9, first),
             ] {
-                d.set_sampler_state(0, k, v).map_err(js)?;
+                if d.sampler_state(0, k).map_err(js)? != v {
+                    d.set_sampler_state(0, k, v).map_err(js)?;
+                }
             }
-            let vertices: Vec<u8> = [[-1., -1.], [-1., 6.], [6., -1.]]
-                .into_iter()
-                .flat_map(|[x, y]| [x, y, 0.5, 1., u, 0.5])
-                .flat_map(f32::to_le_bytes)
-                .collect();
+            if previous_u != Some(u) {
+                let vertices: Vec<u8> = [[-1., -1.], [-1., 6.], [6., -1.]]
+                    .into_iter()
+                    .flat_map(|[x, y]| [x, y, 0.5, 1., u, 0.5])
+                    .flat_map(f32::to_le_bytes)
+                    .collect();
+                let mut lock = vb.lock(0, 0, LockFlags(0)).map_err(js)?;
+                lock.bytes_mut().map_err(js)?.copy_from_slice(&vertices);
+                lock.unlock().map_err(js)?;
+                previous_u = Some(u);
+            }
+            t.set_lod(resource_lod);
             d.begin_scene().map_err(js)?;
-            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &vertices, 24)
+            d.draw_primitive(&mut self.renderer, Primitive::Triangles, 0, 1)
                 .map_err(js)?;
             d.end_scene().map_err(js)?;
             d.get_render_target_data(&mut self.renderer, &color, &read)
@@ -176,7 +192,7 @@ impl Probe {
                 .map_err(js)?;
             if !sample.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1) {
                 return Err(js(format!(
-                    "sampler address {address}, filter {filter}, u {u}, mip {first}: {sample:?}, expected {expected:?}"
+                    "sampler address {address}, filter {filter}, u {u}, stage mip {first}, resource LOD {resource_lod}: {sample:?}, expected {expected:?}"
                 )));
             }
         }

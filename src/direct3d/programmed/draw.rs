@@ -547,30 +547,38 @@ impl Device {
                 continue;
             };
             let sampler = self.sampler_for(i, texture, s.dimension)?;
-            let (images, layers) = match texture {
-                TextureBinding::Mono(m) => (vec![self.resolve_mono_texture(m, false)?], 1),
-                TextureBinding::Color(t) => {
-                    if t.levels.iter().flatten().any(|s| s.image.leased()) {
-                        return Err(Error::INVALID_CALL);
-                    }
-                    let images = t
-                        .levels
-                        .iter()
-                        .flatten()
-                        .map(|s| self.state.palettes.resolve(&s.image))
-                        .collect::<Result<Vec<_>>>()?;
-                    (images, t.levels[0].len() as u32)
-                }
-            };
-            if images.iter().any(|image| {
+            let conflicts = |image: &g::Image| {
                 colors.iter().flatten().any(|c| c.id() == image.id())
                     || self
                         .depth
                         .as_ref()
-                        .is_some_and(|s| s.image.id() == image.id())
-            }) {
-                return Err(Error::INVALID_CALL);
-            }
+                        .is_some_and(|d| d.image.id() == image.id())
+            };
+            let (images, layers) = match texture {
+                TextureBinding::Mono(m) => {
+                    let image = self.resolve_mono_texture(m, false)?;
+                    if conflicts(&image) {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    (vec![image], 1)
+                }
+                TextureBinding::Color(t) => {
+                    if t.levels
+                        .iter()
+                        .flatten()
+                        .any(|s| s.image.leased() || conflicts(&s.image))
+                    {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    let levels = t.sampled_levels(sampler.mips, sampler.maximum_mip);
+                    let images = levels
+                        .iter()
+                        .flatten()
+                        .map(|s| self.state.palettes.resolve(&s.image))
+                        .collect::<Result<Vec<_>>>()?;
+                    (images, levels[0].len() as u32)
+                }
+            };
             out.push(sampler.bind(images, layers));
         }
         Ok(out)

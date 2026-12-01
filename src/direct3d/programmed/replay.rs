@@ -82,6 +82,12 @@ impl Replay {
                 }
                 key.first..end
             };
+            if v.managed_lods
+                .iter()
+                .any(|(texture, level)| texture.lod() != *level)
+            {
+                return None;
+            }
             v.buffers
                 .iter()
                 .all(|(buf, version)| buf.matches(version))
@@ -109,6 +115,8 @@ pub(super) struct Record {
     streams: Vec<gpu::Stream>,
     indices: Option<gpu::Elements>,
     textures: Vec<gpu::Samples>,
+    managed_lods: Vec<(Texture, u32)>,
+    sample_images: Vec<g::Image>,
     primitive: gpu::Assembly,
     range: Range<u32>,
     base_vertex: i32,
@@ -122,32 +130,37 @@ pub(super) struct Record {
 }
 impl Record {
     pub(super) fn capture(key: BoundDraw, state: &State, d: &gpu::Draw) -> Option<Self> {
-        if d.shader.textures().iter().any(|s| {
-            let slot = s.register as usize
-                + usize::from(s.stage == crate::shaders::ShaderStage::Vertex) * 16;
-            state
-                .textures
-                .get(slot)
-                .and_then(Option::as_ref)
-                .is_some_and(|t| matches!(t, TextureBinding::Color(t) if t.levels[0][0].image.format() == g::PixelFormat::Index8))
-        }) {
-            return None;
-        }
         let mut buffers = Vec::with_capacity(d.streams.len() + usize::from(key.index.is_some()));
         for s in d.streams {
             let b = &state.streams[s.slot as usize].as_ref()?.buffer;
             buffers.push((b.retained(), b.snapshot().ok()?))
         }
-        for module_slot in d.shader.textures() {
+        let mut managed_lods = Vec::new();
+        let mut sample_images = Vec::new();
+        for (module_slot, samples) in d.shader.textures().iter().zip(d.textures) {
             let i = usize::from(module_slot.register)
                 + if module_slot.stage == crate::shaders::ShaderStage::Vertex {
                     16
                 } else {
                     0
                 };
-            if let Some(TextureBinding::Mono(m)) = &state.textures[i] {
-                buffers.push((m.backing.retained(), m.backing.snapshot().ok()?));
+            match &state.textures[i] {
+                Some(TextureBinding::Mono(m)) => {
+                    buffers.push((m.backing.retained(), m.backing.snapshot().ok()?))
+                }
+                Some(TextureBinding::Color(t)) => {
+                    if t.levels[0][0].image.format() == g::PixelFormat::Index8 {
+                        return None;
+                    }
+                    if t.pool() == Pool::Managed && t.level_count() > 1 {
+                        managed_lods.push((t.reference(false), t.lod()));
+                    }
+                    sample_images.extend(t.levels.iter().flatten().map(|s| s.image.clone()));
+                    continue;
+                }
+                None => (),
             }
+            sample_images.extend_from_slice(&samples.images);
         }
         if key.index.is_some() {
             let b = &state.indices.as_ref()?.0;
@@ -188,6 +201,8 @@ impl Record {
             streams: d.streams.to_vec(),
             indices: d.indices.cloned(),
             textures: d.textures.to_vec(),
+            managed_lods,
+            sample_images,
             primitive: d.primitive,
             range: d.range.clone(),
             base_vertex: d.base_vertex,
@@ -211,7 +226,7 @@ impl Record {
             .iter()
             .flatten()
             .chain(self.depth.iter())
-            .chain(self.textures.iter().flat_map(|t| &t.images))
+            .chain(&self.sample_images)
             .any(g::Image::leased)
         {
             return Err(Error::INVALID_CALL);

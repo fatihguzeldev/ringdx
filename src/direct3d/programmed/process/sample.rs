@@ -1,4 +1,4 @@
-use super::{Device, Error, Member, Result, Texture, TextureBinding, TextureKind, rgba};
+use super::{Device, Error, Member, Result, Surface, TextureBinding, TextureKind, rgba};
 use crate::graphics::{Image, ImageError, PixelFormat};
 use std::collections::HashMap;
 
@@ -70,6 +70,7 @@ fn cube_coordinates([x, y, z, _]: [f32; 4]) -> (usize, [f32; 3]) {
 pub(super) struct Reads {
     pub(super) missing: Option<Image>,
     pub(super) track: bool,
+    pub(super) texture_lods: [Option<u32>; 4],
     pub(super) revisions: HashMap<u64, (Image, u64)>,
 }
 impl Reads {
@@ -88,7 +89,8 @@ impl Reads {
 struct Sampler<'a> {
     reads: &'a mut Reads,
     device: &'a Device,
-    texture: &'a Texture,
+    levels: &'a [Vec<Surface>],
+    kind: TextureKind,
     address: [u32; 3],
     border: Color,
     srgb: bool,
@@ -141,20 +143,20 @@ impl Sampler<'_> {
         Ok(color)
     }
     fn level(&mut self, level: usize, face: usize, p: [f32; 3], linear: bool) -> Result<Color> {
-        let images = &self.texture.levels[level];
+        let images = &self.levels[level];
         let shape = [
             images[0].image.width() as usize,
             images[0].image.height() as usize,
             images.len(),
         ];
-        let (mode_u, mode_v) = if self.texture.kind == TextureKind::Cube {
+        let (mode_u, mode_v) = if self.kind == TextureKind::Cube {
             (3, 3)
         } else {
             (self.address[0], self.address[1])
         };
         let xs = taps(p[0], shape[0], mode_u, linear)?;
         let ys = taps(p[1], shape[1], mode_v, linear)?;
-        let zs = if self.texture.kind == TextureKind::Volume {
+        let zs = if self.kind == TextureKind::Volume {
             taps(p[2], shape[2], self.address[2], linear)?
         } else {
             [
@@ -203,6 +205,12 @@ impl Device {
         let TextureBinding::Color(texture) = binding else {
             return Err(Error::INVALID_CALL);
         };
+        // A caller can change the texture through another reference during a GPU readback.
+        if reads.track
+            && *reads.texture_lods[usize::from(slot)].get_or_insert(texture.lod()) != texture.lod()
+        {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
         let state = |key| self.state.scalar(Member::Sampler(i, key));
         let lod = p[3] + f32::from_bits(state(8));
         let linear = match state(if lod <= 0. { 5 } else { 6 }) {
@@ -210,12 +218,11 @@ impl Device {
             2 => true,
             _ => return Err(Error::NOT_AVAILABLE),
         };
-        let max = (texture.levels.len() - 1) as f32;
-        let min = (state(9) as f32).min(max);
-        let lod = lod.clamp(min, max);
         let mip = state(7);
+        let levels = texture.sampled_levels(mip != 0, state(9));
+        let lod = lod.clamp(0., (levels.len() - 1) as f32);
         let level = match mip {
-            0 => min,
+            0 => 0.,
             1 => lod.round(),
             2 => lod.floor(),
             _ => return Err(Error::NOT_AVAILABLE),
@@ -228,13 +235,14 @@ impl Device {
         let mut sampler = Sampler {
             reads,
             device: self,
-            texture,
+            levels,
+            kind: texture.kind,
             address: [state(1), state(2), state(3)],
             border: rgba(state(4)),
             srgb: state(11) != 0,
         };
         let a = sampler.level(level, face, coords, linear)?;
-        if mip != 2 || level + 1 == texture.levels.len() || lod.fract() == 0. {
+        if mip != 2 || level + 1 == levels.len() || lod.fract() == 0. {
             return Ok(a);
         }
         let b = sampler.level(level + 1, face, coords, linear)?;
@@ -246,7 +254,7 @@ impl Device {
 mod tests {
     use super::*;
     use crate::direct3d::programmed::{
-        Factory, LockFlags, Pool, PresentationParameters, Usage, Version,
+        Factory, LockFlags, Pool, PresentationParameters, Texture, Usage, Version,
     };
     fn fill(t: &Texture, mip: usize, slice: usize, words: &[u32]) {
         let surface = t.surface(mip, slice).unwrap();
@@ -302,24 +310,54 @@ mod tests {
             d.sample_vertex(0, [-0.75, 0., 0., 0.]).unwrap(),
             [0., 0., 1., 1.]
         );
+        let mut reads = Reads {
+            track: true,
+            ..Default::default()
+        };
+        let p = [-0.75, 0., 0., 0.];
+        assert_eq!(d.sample_with(0, p, &mut reads).unwrap(), [0., 0., 1., 1.]);
+        let Some(TextureBinding::Color(alias)) = d.texture(VERTEX).unwrap() else {
+            panic!()
+        };
+        assert_eq!(alias.set_lod(u32::MAX), 0);
+        assert_eq!(tex.lod(), 1);
+        assert_eq!(
+            d.sample_with(0, p, &mut reads),
+            Err(Error::WAS_STILL_DRAWING)
+        );
+        assert_eq!(d.sample_vertex(0, p).unwrap(), [0., 1., 0., 1.]);
+        d.set_sampler_state(VERTEX, 9, 1).unwrap();
+        d.set_sampler_state(VERTEX, 7, 0).unwrap();
+        assert_eq!(tex.set_lod(0), 1);
+        assert_eq!(d.sample_vertex(0, p).unwrap(), [0., 0., 1., 1.]);
+        d.set_sampler_state(VERTEX, 7, 2).unwrap();
+        d.set_sampler_state(VERTEX, 9, 0).unwrap();
         let volume = d
             .create_texture(
                 TextureKind::Volume,
                 1,
                 1,
-                2,
-                1,
+                4,
+                3,
                 PixelFormat::Argb8888,
                 Usage(0),
                 Pool::Managed,
             )
             .unwrap();
-        fill(&volume, 0, 0, &[0xffff0000]);
-        fill(&volume, 0, 1, &[0xff0000ff]);
+        fill(&volume, 0, 1, &[0xffff0000]);
+        fill(&volume, 0, 2, &[0xff0000ff]);
+        fill(&volume, 1, 1, &[0xffffffff]);
+        fill(&volume, 2, 0, &[0xff00ff00]);
         d.set_texture(VERTEX, Some(&volume)).unwrap();
         assert_eq!(
             d.sample_vertex(0, [0., 0., 0.5, 0.]).unwrap(),
             [0.5, 0., 0.5, 1.]
+        );
+        assert_eq!(volume.set_lod(1), 0);
+        assert_eq!(d.sample_vertex(0, [0., 0., 0.75, 0.]).unwrap(), [1.; 4]);
+        assert_eq!(
+            d.sample_vertex(0, [0., 0., 0.75, 1.]).unwrap(),
+            [0., 1., 0., 1.]
         );
         let cube = d
             .create_texture(

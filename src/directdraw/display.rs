@@ -1,4 +1,6 @@
 use super::{DirectDraw, Error, Version};
+#[path = "display_modes.rs"]
+mod modes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CooperativeLevel {
@@ -191,12 +193,9 @@ impl DirectDraw {
         ) {
             return Err(Error::NoExclusiveMode);
         }
-        let mode = self
-            .inner
-            .adapter
-            .modes
-            .iter()
-            .copied()
+        let adapter = &self.inner.adapter;
+        let mode = std::iter::once(adapter.default_mode)
+            .chain(adapter.modes.iter().copied())
             .find(|m| {
                 m.width == width
                     && m.height == height
@@ -207,6 +206,22 @@ impl DirectDraw {
         self.apply_mode(mode)?;
         self.inner.preferred_mode.set(mode);
         Ok(())
+    }
+    pub fn set_display_mode_flags(
+        &self,
+        width: u32,
+        height: u32,
+        bits: u32,
+        refresh: u32,
+        flags: u32,
+    ) -> Result<(), Error> {
+        if flags & !1 != 0 || (self.version() == Version::V1 && (flags != 0 || refresh != 0)) {
+            return Err(Error::InvalidParams);
+        }
+        if flags == 1 && (width, height, bits) != (320, 200, 8) {
+            return Err(Error::InvalidMode);
+        }
+        self.set_display_mode(width, height, bits, refresh)
     }
     fn apply_mode(&self, mode: DisplayMode) -> Result<(), Error> {
         if self.display_mode() == mode {

@@ -10,6 +10,10 @@ pub struct DirectDrawWorkload {
 enum DirectDrawOperation {
     Cycle(dd::Palette),
     Dirty565,
+    DrawAndFlip {
+        device: Box<d3d::Device>,
+        quad: Vec<u8>,
+    },
     Flip {
         back: dd::Surface,
         sprite: Option<dd::Surface>,
@@ -40,7 +44,7 @@ fn dd_scenario(
     let (width, height, format) = match mode {
         0 => (640, 480, PixelFormat::Index8),
         1 => (800, 600, PixelFormat::Rgb565),
-        2 | 3 => (1920, 1080, PixelFormat::Xrgb8888),
+        2 | 3 | 6 => (1920, 1080, PixelFormat::Xrgb8888),
         4 | 5 => (2560, 1440, PixelFormat::Xrgb8888),
         _ => return Err(js("unknown DirectDraw workload")),
     };
@@ -75,6 +79,22 @@ fn dd_scenario(
             DirectDrawOperation::Cycle(palette)
         }
         1 => DirectDrawOperation::Dirty565,
+        6 => {
+            let back = front.back_buffer(0).map_err(js)?;
+            let mut device = d3d::Device::new(d3d::Version::V7, back).map_err(js)?;
+            device.set_render_state(22, 1).map_err(js)?;
+            let mut quad = Vec::new();
+            for (x, y) in [(9.5, 11.5), (41.5, 11.5), (9.5, 27.5), (41.5, 27.5)] {
+                for coordinate in [x, y, 0.5f32, 1.] {
+                    quad.extend(coordinate.to_le_bytes());
+                }
+                quad.extend(u32::MAX.to_le_bytes());
+            }
+            DirectDrawOperation::DrawAndFlip {
+                device: Box::new(device),
+                quad,
+            }
+        }
         _ => {
             let back = front.back_buffer(0).map_err(js)?;
             let keyed = matches!(mode, 3 | 5);
@@ -130,7 +150,7 @@ impl DirectDrawWorkload {
     pub fn frame(&mut self) -> Result<(), JsValue> {
         self.frame_number += 1;
         let odd = self.frame_number % 2 == 1;
-        match &self.operation {
+        match &mut self.operation {
             DirectDrawOperation::Cycle(palette) => {
                 let color = dd::PaletteEntry {
                     red: if odd { 255 } else { 0 },
@@ -153,6 +173,28 @@ impl DirectDrawWorkload {
                     }
                 }
                 lock.unlock().map_err(js)?;
+            }
+            DirectDrawOperation::DrawAndFlip { device, quad } => {
+                let target = device.render_target().backing_image().map_err(js)?;
+                device.begin_scene().map_err(js)?;
+                let color = if odd { 0xffff0000 } else { 0xff00ff00 };
+                device
+                    .clear(&mut self.renderer, &[], Some(color), None, None)
+                    .map_err(js)?;
+                device
+                    .draw_primitive(
+                        &mut self.renderer,
+                        d3d::Primitive::TriangleStrip,
+                        0x44,
+                        quad,
+                        4,
+                        None,
+                    )
+                    .map_err(js)?;
+                device.end_scene().map_err(js)?;
+                if self.front.flip(None).map_err(js)?.id() != target.id() {
+                    return Err(js("DirectDraw did not flip the Direct3D render target"));
+                }
             }
             DirectDrawOperation::Flip { back, sprite } => {
                 let expected = back.backing_image().map_err(js)?;

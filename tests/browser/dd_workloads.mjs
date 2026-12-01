@@ -9,6 +9,7 @@ const names = [
   "dd7-10000-keyed-sprites-1920x1080",
   "dd7-stable-flip-2560x1440",
   "dd7-10000-keyed-sprites-2560x1440",
+  "d3d7-draw-dd7-flip-1920x1080",
 ];
 
 // Compare the entire canvas against the known image, independently of RingDX's
@@ -30,6 +31,8 @@ async function verifyCanvas(canvas, mode, frame) {
       if (mode === 0) rgb = x < w / 2 ? changing : 0x0000ff;
       else if (mode === 1) {
         if (x >= 10 && x < 42 && y >= 12 && y < 28) rgb = changing;
+      } else if (mode === 6) {
+        rgb = x >= 10 && x < 42 && y >= 12 && y < 28 ? 0xffffff : changing;
       } else {
         rgb = odd ? 0x0000ff : 0;
         if (
@@ -129,8 +132,8 @@ export async function runDirectDraw(warm, samples) {
         Number(v - before[i]),
       );
       Object.assign(stats, { uploads, uploadBytes, readbacks });
-      const stable = mode === 2 || mode === 4;
-      const passes = mode === 0 ? 2 : 1;
+      const stable = [2, 4, 6].includes(mode);
+      const passes = mode === 0 || mode === 6 ? 2 : 1;
       const expectedBytes =
         mode === 0 ? 4 : mode === 1 ? 32 * 16 * 4 : stable ? 0 : null;
       const keyed = mode === 3 || mode === 5;

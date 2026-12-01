@@ -148,16 +148,3 @@ impl ExecuteBuffer {
 }
 
 pub type ValidateCallback<'a> = dyn FnMut(&mut ExecuteBuffer, u32) -> bool + 'a;
-
-use super::{Device, Version, Direct3dError};
-impl Device {
-    pub fn create_execute_buffer(&self, size: usize) -> super::Result<ExecuteBuffer> {
-        if self.version == Version::V7 {
-            return Err(Direct3dError::NO_INTERFACE);
-        }
-        let mut b = ExecuteBuffer::new(size)?;
-        b.owner = Some(self.id);
-        b.runtime = self.execute_runtime;
-        Ok(b)
-    }
-}

@@ -1,0 +1,206 @@
+use super::*;
+
+/// Windows memory order of IID_IDirect3DHALDevice.
+pub const HAL_GUID: [u8; 16] = [
+    0xe0, 0x3d, 0xe6, 0x84, 0xaa, 0x46, 0xcf, 0x11, 0x81, 0x6f, 0, 0, 0xc0, 0x20, 0x15, 0x6e,
+];
+const MAX_TEXTURE_SIZE: u32 = 8192;
+
+fn put(bytes: &mut [u8], offset: usize, values: &[u32]) {
+    for (dst, value) in bytes[offset..].chunks_exact_mut(4).zip(values) {
+        dst.copy_from_slice(&value.to_le_bytes());
+    }
+}
+fn word(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+impl Direct3D {
+    /// Search the active HAL profile using D3DFINDDEVICESEARCH and fill exactly
+    /// the caller's revision of D3DFINDDEVICERESULT.
+    pub fn find_device_matching(&self, search: &[u8], output: &mut [u8]) -> Result<()> {
+        let version = self.version();
+        let interface_size = match version {
+            Version::V1 => 172,
+            Version::V2 => 204,
+            Version::V3 => 252,
+            Version::V7 => return Err(Direct3dError::NO_INTERFACE),
+        };
+        if search.len() < 92 || word(search, 0) != 92 || output.len() < 4 {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let result_size = word(output, 0) as usize;
+        if !matches!(result_size, 364 | 428 | 524) || output.len() < result_size {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let flags = word(search, 4);
+        if flags & !0xffff != 0 {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let size = (result_size - 20) / 2;
+        let mut caps = [0; 252];
+        put(&mut caps, 0, &[size as u32]);
+        version.write_device_caps(&mut caps)?;
+        let absent = || Direct3dError::from(directdraw::Error::NotFound);
+        if flags & 1 != 0 && word(search, 12) != word(&caps, 8)
+            || flags & 2 != 0 && search[16..32] != HAL_GUID
+            || flags & 4 != 0 && word(search, 8) == 0
+        {
+            return Err(absent());
+        }
+        // Each D3DFDS field selects a mask inside the requested line/triangle
+        // D3DPRIMCAPS. Alpha comparison precedes blending in the flags only.
+        const FIELDS: [(u32, usize); 11] = [
+            (0x20, 4),
+            (0x40, 8),
+            (0x80, 12),
+            (0x100, 24),
+            (0x200, 16),
+            (0x400, 20),
+            (0x800, 28),
+            (0x1000, 32),
+            (0x2000, 36),
+            (0x4000, 40),
+            (0x8000, 44),
+        ];
+        for (selector, base) in [(8, 100), (16, 44)] {
+            if flags & selector != 0
+                && FIELDS.iter().any(|&(flag, field)| {
+                    flags & flag != 0 && word(search, 36 + field) & !word(&caps, base + field) != 0
+                })
+            {
+                return Err(absent());
+            }
+        }
+        // The outer size sets the storage boundary. Windows identifies the
+        // calling Direct3D interface in the embedded descriptors' size fields.
+        output[4..20].copy_from_slice(&HAL_GUID);
+        output[20..20 + size].copy_from_slice(&caps[..size]);
+        output[20 + size..result_size].fill(0);
+        put(output, 20, &[interface_size]);
+        put(output, 20 + size, &[interface_size]);
+        Ok(())
+    }
+}
+fn prim_caps(bytes: &mut [u8], offset: usize) {
+    // D3DPRIMCAPS fields in SDK order. Width/height remain zero for stippling.
+    put(
+        bytes,
+        offset,
+        &[
+            56,
+            0x70,
+            0x1_00b0,
+            0xff,
+            0x1fff,
+            0x7ff,
+            0xff,
+            0x8520a,
+            5,
+            0x0300_0303,
+            0xcf,
+            0x17,
+            0,
+            0,
+        ],
+    );
+}
+impl Version {
+    /// Write a D3DDEVICEDESC or the size-less D3DDEVICEDESC7 wire layout.
+    /// D3D1-3 callers embed the requested structure revision in dwSize.
+    pub fn write_device_caps(self, output: &mut [u8]) -> Result<usize> {
+        let caps = self.capabilities();
+        let requested = if self == Version::V7 {
+            236
+        } else {
+            u32::from_le_bytes(
+                output
+                    .get(..4)
+                    .ok_or(Direct3dError::INVALID_PARAMETERS)?
+                    .try_into()
+                    .unwrap(),
+            ) as usize
+        };
+        if output.len() < requested
+            || (self != Version::V7 && !matches!(requested, 172 | 204 | 252))
+        {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let dst = &mut output[..requested];
+        dst.fill(0);
+        let dev = 0x80000 | 0x400 | 0x300 | 0x40 | 1 | if self == Version::V7 { 0 } else { 0x10 };
+        let stage_counts = caps.max_texture_stages | (caps.max_texture_stages << 16);
+        let ops = (1..=16)
+            .chain(18..=21)
+            .chain([24])
+            .fold(0u32, |m, n| m | 1 << (n - 1));
+        if self == Version::V7 {
+            put(dst, 0, &[dev]);
+            prim_caps(dst, 4);
+            prim_caps(dst, 60);
+            put(
+                dst,
+                116,
+                &[
+                    0x700,
+                    0x600,
+                    1,
+                    1,
+                    MAX_TEXTURE_SIZE,
+                    MAX_TEXTURE_SIZE,
+                    MAX_TEXTURE_SIZE,
+                    MAX_TEXTURE_SIZE,
+                    1,
+                ],
+            );
+            put(
+                dst,
+                172,
+                &[0xff, 8, ops, stage_counts, 8, f32::MAX.to_bits()],
+            );
+            dst[196..212].copy_from_slice(&HAL_GUID);
+            put(dst, 212, &[caps.user_clip_planes | 4 << 16, 0x3f]);
+        } else {
+            put(
+                dst,
+                0,
+                &[requested as u32, 0x7ff, 2, dev, 8, 1, 1, 16, 15, 2, 8],
+            );
+            prim_caps(dst, 44);
+            prim_caps(dst, 100);
+            put(
+                dst,
+                156,
+                &[
+                    0x700,
+                    0x600,
+                    super::execute::MAX_EXECUTE_BYTES as u32,
+                    u16::MAX.into(),
+                ],
+            );
+            if requested >= 204 {
+                put(dst, 172, &[1, 1, MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE]);
+            }
+            if requested >= 252 {
+                put(dst, 204, &[MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE, 1]);
+                put(dst, 236, &[0xff, 8, ops, stage_counts]);
+            }
+        }
+        Ok(requested)
+    }
+}
+impl Device {
+    /// Retail DirectX 7 returns S_FALSE without writing performance counters.
+    pub fn get_info(&self, id: u32, output: &mut [u8]) -> Result<bool> {
+        self.at_least(Version::V7)?;
+        let minimum = match id {
+            1 | 2 => 44,
+            3 => 40,
+            _ => return Err(Direct3dError::UNSUPPORTED),
+        };
+        if output.len() < minimum {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        Ok(false)
+    }
+}

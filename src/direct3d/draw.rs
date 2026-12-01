@@ -474,7 +474,7 @@ impl Device {
         self.draw_format(
             r,
             p,
-            VertexFormat::new(fvf)?,
+            VertexFormat::for_version(fvf, self.version)?,
             data,
             count,
             indices,
@@ -503,7 +503,7 @@ impl Device {
     ) -> Result<()> {
         self.at_least(Version::V3)?;
         let vertices =
-            VertexFormat::new(fvf)?.decode_strided(streams, count)?;
+            VertexFormat::for_version(fvf, self.version)?.decode_strided(streams, count)?;
         self.input_draw(r, p, vertices.into_iter().map(Ok), indices)
     }
     pub fn draw_vertex_buffer(
@@ -516,6 +516,13 @@ impl Device {
         indices: Option<&[u16]>,
     ) -> Result<()> {
         self.at_least(Version::V3)?;
+        if buffer
+            .owner
+            .is_some_and(|id| id != self.target.creator().id())
+        {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        VertexFormat::for_version(buffer.descriptor().fvf, self.version)?;
         let vertices = buffer.decoded()?;
         let end = first
             .checked_add(count)

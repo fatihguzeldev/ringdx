@@ -17,6 +17,7 @@ pub struct VertexBufferDesc {
     pub vertex_count: u32,
 }
 pub struct VertexBuffer {
+    pub(super) owner: Option<u64>,
     desc: VertexBufferDesc,
     format: VertexFormat,
     bytes: Vec<u8>,
@@ -45,6 +46,7 @@ impl VertexBuffer {
             .map_err(|_| Direct3dError::OUT_OF_MEMORY)?;
         bytes.resize(len, 0);
         Ok(Self {
+            owner: None,
             desc,
             format,
             bytes,
@@ -138,6 +140,12 @@ impl VertexBuffer {
         input: &[InputVertex],
         lighting: bool,
     ) -> Result<()> {
+        if self
+            .owner
+            .is_some_and(|id| id != device.target.creator().id())
+        {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
         if self.locked {
             return Err(Direct3dError::BUFFER_LOCKED);
         }

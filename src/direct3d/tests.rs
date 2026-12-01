@@ -437,6 +437,67 @@ fn original_spans_join_integer_pixels_only_on_the_same_row() {
     assert_eq!(coords, [[2., 2.], [3., 2.], [4., 2.], [5., 2.], [10., 3.]]);
 }
 #[test]
+fn caps_use_native_descriptor_boundaries_and_retail_info_preserves_output() {
+    let mut old = [0xcdu8; 256];
+    for size in [172u32, 204, 252] {
+        old.fill(0xcd);
+        old[..4].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(
+            Version::V3.write_device_caps(&mut old).unwrap(),
+            size as usize
+        );
+        assert_eq!(&old[44..48], &56u32.to_le_bytes());
+        assert_eq!(old[size as usize], 0xcd);
+    }
+    old[..4].copy_from_slice(&200u32.to_le_bytes());
+    let unchanged = old;
+    assert!(Version::V3.write_device_caps(&mut old).is_err());
+    assert_eq!(old, unchanged);
+    assert_eq!(Version::V7.write_device_caps(&mut old).unwrap(), 236);
+    assert_eq!(&old[196..212], &HAL_GUID);
+    assert_eq!(&old[184..188], &[2, 0, 2, 0]);
+    let d = device(&factory(), Version::V7);
+    let mut info = [0xcd; 40];
+    assert_eq!(d.get_info(3, &mut info), Ok(false));
+    assert_eq!(info, [0xcd; 40]);
+}
+
+#[test]
+fn find_device_matches_selected_native_primitive_masks_before_writing_output() {
+    let dd = factory();
+    let d = Direct3D::from_directdraw(&dd, Version::V2).unwrap();
+    let mut s = [0u8; 92];
+    let mut output = [0xcd; 525];
+    s[..4].copy_from_slice(&92u32.to_le_bytes());
+    output[..4].copy_from_slice(&524u32.to_le_bytes());
+    let flags = 1u32 | 2 | 4 | 8 | 16 | 0x100 | 0x200;
+    s[4..8].copy_from_slice(&flags.to_le_bytes());
+    s[8] = 1;
+    s[12] = 2;
+    s[16..32].copy_from_slice(&HAL_GUID);
+    s[52..56].copy_from_slice(&0x1000u32.to_le_bytes()); // BOTHSRCALPHA source blend
+    s[60] = 0x80; // ALWAYS alpha comparison
+    s[68..72].fill(0xff); // ignored texture capability field
+    d.find_device_matching(&s, &mut output).unwrap();
+    assert_eq!(&output[4..20], &HAL_GUID);
+    assert_eq!(&output[20..24], &204u32.to_le_bytes());
+    assert_eq!(&output[272..276], &204u32.to_le_bytes());
+    assert_eq!(output[524], 0xcd);
+    let unchanged = output;
+    s[60..64].copy_from_slice(&0x100u32.to_le_bytes());
+    assert_eq!(
+        d.find_device_matching(&s, &mut output),
+        Err(directdraw::Error::NotFound.into())
+    );
+    s[4..8].copy_from_slice(&0x1_0000u32.to_le_bytes());
+    assert_eq!(
+        d.find_device_matching(&s, &mut output),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    assert_eq!(output, unchanged);
+}
+
+#[test]
 fn original_validate_snapshots_diagnostics_across_reentry_and_honors_cancellation() {
     let dd = factory();
     let target = dd

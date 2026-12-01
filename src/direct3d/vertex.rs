@@ -51,6 +51,12 @@ pub struct VertexFormat {
 }
 
 impl VertexFormat {
+    pub(super) fn for_version(fvf: u32, version: super::Version) -> Result<Self> {
+        if version < super::Version::V7 && (fvf & 0x0e > 4 || fvf >> 16 != 0) {
+            return Err(Direct3dError::INVALID_VERTEX);
+        }
+        Self::new(fvf)
+    }
     pub fn new(fvf: u32) -> Result<Self> {
         let position_words = match fvf & 0x0e {
             2 => 3,

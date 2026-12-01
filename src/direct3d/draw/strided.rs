@@ -17,29 +17,62 @@ struct Layout {
     geometry: GeometryLayout,
     primitive: Primitive,
     flat: bool,
-    strides: [usize; 2],
     indexed: bool,
 }
 
 struct Entry {
     layout: Layout,
-    position: Vec<u8>,
-    diffuse: Vec<u8>,
+    position: Vec<[u8; 16]>,
+    diffuse: Vec<[u8; 4]>,
     order: Vec<u16>,
     vertices: Vec<DrawVertex>,
     indices: Vec<u32>,
     count: u64,
 }
 
+// Stream::span has already checked the last vertex and the minimum stride.
+fn fields<const N: usize>(bytes: &[u8], stride: usize) -> impl ExactSizeIterator<Item = &[u8; N]> {
+    bytes
+        .chunks(stride)
+        .map(|vertex| vertex.first_chunk::<N>().unwrap())
+}
+
+fn same_field<const N: usize>(saved: &[[u8; N]], source: &[u8], stride: usize) -> bool {
+    if stride == N {
+        crate::graphics::same_bytes(saved.as_flattened(), source)
+    } else {
+        same_padded(saved, source, stride)
+    }
+}
+
+// Keep the strided loop out of the common contiguous comparison.
+#[inline(never)]
+fn same_padded<const N: usize>(saved: &[[u8; N]], source: &[u8], stride: usize) -> bool {
+    fields::<N>(source, stride).eq(saved)
+}
+
+fn snapshot<const N: usize>(source: &[u8], stride: usize) -> Vec<[u8; N]> {
+    if stride == N {
+        return source.as_chunks::<N>().0.to_vec();
+    }
+    fields::<N>(source, stride).copied().collect()
+}
+
 impl Entry {
-    fn same_geometry(&self, layout: Layout, positions: &[u8], order: &[u16]) -> bool {
+    fn same_geometry(
+        &self,
+        layout: Layout,
+        positions: &[u8],
+        stride: usize,
+        order: &[u16],
+    ) -> bool {
         self.layout == layout
             && self.order == order
-            && crate::graphics::same_bytes(&self.position, positions)
+            && same_field(&self.position, positions, stride)
     }
 
-    fn refresh_colors(&mut self, colors: &[u8], count: usize) -> bool {
-        if crate::graphics::same_bytes(&self.diffuse, colors) {
+    fn refresh_colors(&mut self, colors: &[u8], stride: usize, count: usize) -> bool {
+        if same_field(&self.diffuse, colors, stride) {
             return true;
         }
         // Flat shading and clipping append derived vertices. Rebuild their colors
@@ -47,20 +80,21 @@ impl Entry {
         if self.vertices.len() != count {
             return false;
         }
-        for (vertex, color) in self
+        for ((vertex, saved), &color) in self
             .vertices
             .iter_mut()
-            .zip(colors.chunks(self.layout.strides[1]))
+            .zip(&mut self.diffuse)
+            .zip(fields::<4>(colors, stride))
         {
-            vertex.color = transform::argb(u32::from_le_bytes(color[..4].try_into().unwrap()));
+            vertex.color = transform::argb(u32::from_le_bytes(color));
+            *saved = color;
         }
-        self.diffuse.copy_from_slice(colors);
         true
     }
 
     fn size(&self) -> usize {
-        self.position.capacity()
-            + self.diffuse.capacity()
+        self.position.capacity() * 16
+            + self.diffuse.capacity() * 4
             + self.order.capacity() * 2
             + self.vertices.capacity() * size_of::<DrawVertex>()
             + self.indices.capacity() * 4
@@ -137,7 +171,6 @@ impl Device {
             geometry,
             primitive,
             flat: self.state.render[9] == 1,
-            strides: [position.stride, diffuse.stride],
             indexed: indices.is_some(),
         };
         let fog = self.state.render[28] != 0;
@@ -154,8 +187,8 @@ impl Device {
                 clipping,
                 ..entry.layout.geometry
             };
-            if entry.same_geometry(layout(geometry), positions, order)
-                && crate::graphics::same_bytes(&entry.diffuse, colors)
+            if entry.same_geometry(layout(geometry), positions, position.stride, order)
+                && same_field(&entry.diffuse, colors, diffuse.stride)
             {
                 // The source bytes already passed vertex validation. Surface leases,
                 // flips, depth attachments and the viewport are live at every draw.
@@ -181,11 +214,7 @@ impl Device {
         }
 
         let format = VertexFormat::for_version(fvf, self.version)?;
-        // Do not retain a large stride's padding or a one-off oversized mesh.
-        let source_size = positions
-            .len()
-            .saturating_add(colors.len())
-            .saturating_add(size_of_val(order));
+        let source_size = (count * (16 + 4)).saturating_add(size_of_val(order));
         let mut packet = match self.resolve_packet(&self.state, viewport, primitive) {
             Ok(packet) => packet,
             Err(error) => {
@@ -196,8 +225,8 @@ impl Device {
         };
         let layout = layout(packet.geometry_layout(viewport, fog, clipping));
         if let Some(entry) = self.strided.entries.get_mut(slot)
-            && entry.same_geometry(layout, positions, order)
-            && entry.refresh_colors(colors, count)
+            && entry.same_geometry(layout, positions, position.stride, order)
+            && entry.refresh_colors(colors, diffuse.stride, count)
         {
             packet.count = entry.count;
             packet.submit_geometry(
@@ -225,8 +254,8 @@ impl Device {
                 slot,
                 Entry {
                     layout,
-                    position: positions.to_vec(),
-                    diffuse: colors.to_vec(),
+                    position: snapshot(positions, position.stride),
+                    diffuse: snapshot(colors, diffuse.stride),
                     order: order.to_vec(),
                     vertices: packet.vertices,
                     indices: packet.indices,
@@ -237,4 +266,18 @@ impl Device {
         self.strided.next += 1;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshots_compare_vertex_fields_across_strides() {
+    let mut padded = [1, 2, 3, 4, 0, 0, 5, 6, 7, 8];
+    let saved = snapshot::<4>(&padded, 6);
+    assert_eq!(saved, [[1, 2, 3, 4], [5, 6, 7, 8]]);
+    assert!(same_field(&saved, saved.as_flattened(), 4));
+    padded[4] = 0xff;
+    assert!(same_field(&saved, &padded, 6));
+    assert!(!same_field(&saved, &padded[..4], 6));
+    padded[9] = 0xff;
+    assert!(!same_field(&saved, &padded, 6));
 }

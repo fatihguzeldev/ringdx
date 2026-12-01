@@ -407,6 +407,84 @@ fn overlay_and_palette_are_composited_without_rewriting_the_indexed_primary() {
 }
 
 #[test]
+fn renderer_blt_uses_clipped_coordinates_and_preserves_retryable_failures() {
+    use crate::graphics::{Clear, Draw, Image, Rect as GpuRect, RenderError, Renderer};
+    struct Backend {
+        copies: Vec<(GpuRect, u32, u32)>,
+        outcome: Result<(), RenderError>,
+    }
+    impl Renderer for Backend {
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            Err(RenderError::Unsupported)
+        }
+        fn copy_rect(
+            &mut self,
+            _: &Image,
+            src: GpuRect,
+            dst: &Image,
+            x: u32,
+            y: u32,
+        ) -> Result<(), RenderError> {
+            self.copies.push((src, x, y));
+            self.outcome?;
+            dst.mark_gpu_write();
+            Ok(())
+        }
+    }
+    let dd = factory();
+    let src = dd
+        .create_surface(SurfaceDesc::render_target(4, 4, Argb8888))
+        .unwrap();
+    let dst = dd
+        .create_surface(SurfaceDesc::offscreen(4, 4, Argb8888))
+        .unwrap();
+    let gpu = src.render_image().unwrap();
+    gpu.mark_gpu_write();
+    let clips = Clipper::new();
+    clips.set_clip_list(Some(&[Rect::new(0, 1, 2, 3)])).unwrap();
+    dst.set_clipper(Some(clips.clone()));
+    let mut backend = Backend {
+        copies: vec![],
+        outcome: Err(RenderError::WouldBlock),
+    };
+    let region = Some(Rect::new(-1, 0, 3, 4));
+    assert_eq!(
+        dst.blt_with_renderer(&mut backend, region, Some(&src), None, Blit::default()),
+        Err(Error::WasStillDrawing)
+    );
+    assert!(dst.read_image().is_ok());
+    backend.outcome = Err(RenderError::Unsupported);
+    assert_eq!(
+        dst.blt_with_renderer(&mut backend, region, Some(&src), None, Blit::default()),
+        Err(Error::ReadbackRequired(gpu.id()))
+    );
+    backend.outcome = Ok(());
+    dst.blt_with_renderer(&mut backend, region, Some(&src), None, Blit::default())
+        .unwrap();
+    assert_eq!(
+        backend.copies[2],
+        (
+            GpuRect {
+                left: 1,
+                top: 1,
+                right: 3,
+                bottom: 3
+            },
+            0,
+            1
+        )
+    );
+    assert!(matches!(dst.read_image(), Err(Error::ReadbackRequired(_))));
+    clips.set_clip_list(Some(&[])).unwrap();
+    dst.blt_with_renderer(&mut backend, region, Some(&src), None, Blit::default())
+        .unwrap();
+    assert_eq!(backend.copies.len(), 3);
+}
+
+#[test]
 fn disjoint_guest_locks_merge_writes_and_reject_wrong_unlock_keys() {
     let dd = factory();
     let s = dd

@@ -125,6 +125,7 @@ pub(super) struct Record {
     backs: RefCell<Vec<Surface>>,
     mip: RefCell<Option<Surface>>,
     next_flip: RefCell<Weak<Record>>,
+    pub(super) flip_timeline: std::cell::OnceCell<Rc<super::timeline::FlipTimeline>>,
     depth: RefCell<Option<Surface>>,
     original_gdi: Cell<u64>,
     pub(super) clipper: RefCell<Option<Clipper>>,
@@ -139,12 +140,14 @@ pub(super) struct Record {
 }
 // All duplicated surfaces follow one allocation across loss and restoration.
 struct Storage {
+    blit: RefCell<Option<crate::graphics::BlitCompletion>>,
     image: RefCell<Option<Image>>,
 }
 impl Storage {
     fn new(image: Image) -> Rc<Self> {
         Rc::new(Self {
             image: RefCell::new(Some(image)),
+            blit: Default::default(),
         })
     }
 }
@@ -196,6 +199,7 @@ impl Surface {
                 backs: RefCell::default(),
                 mip: RefCell::default(),
                 next_flip: RefCell::default(),
+                flip_timeline: Default::default(),
                 depth: RefCell::default(),
                 clipper: RefCell::default(),
                 palette: RefCell::default(),
@@ -265,6 +269,12 @@ impl Surface {
         }
         if desc.back_buffers != 0 {
             *previous.inner.next_flip.borrow_mut() = Rc::downgrade(&root.inner);
+            let timeline = Rc::new(super::timeline::FlipTimeline::new(Rc::downgrade(
+                &root.inner,
+            )));
+            for s in std::iter::once(&root).chain(root.inner.backs.borrow().iter()) {
+                let _ = s.inner.flip_timeline.set(timeline.clone());
+            }
         }
         let mut parent = root.clone();
         for level in 1..desc.mip_levels {
@@ -354,6 +364,7 @@ impl Surface {
         Ok(i)
     }
     pub fn render_image(&self) -> Result<Image, Error> {
+        self.check_flip_access()?;
         let image = self.idle_image()?;
         if !self.descriptor().render_target {
             return Err(Error::InvalidCaps);
@@ -434,7 +445,7 @@ impl Surface {
         }
         Ok(current.query_interface(self.version))
     }
-    pub fn flip(&self, target: Option<&Self>) -> Result<Image, Error> {
+    pub(super) fn flip_index(&self, target: Option<&Self>) -> Result<usize, Error> {
         if self.descriptor().role != Role::Primary || self.inner.backs.borrow().is_empty() {
             return Err(Error::NotFlippable);
         }
@@ -458,6 +469,15 @@ impl Surface {
         for member in std::iter::once(self).chain(backs.iter()) {
             member.idle_image()?;
         }
+        Ok(target)
+    }
+    pub fn flip(&self, target: Option<&Self>) -> Result<Image, Error> {
+        let index = self.flip_index(target)?;
+        self.check_flip_access()?;
+        self.rotate_flip(index)
+    }
+    pub(super) fn rotate_flip(&self, target: usize) -> Result<Image, Error> {
+        let backs = self.inner.backs.borrow();
         // Rotate image references without copying pixels or allocating a command list.
         let n = backs.len() + 1;
         let at = |index: usize| if index == 0 { self } else { &backs[index - 1] };
@@ -496,7 +516,23 @@ impl Surface {
     pub fn is_lost(&self) -> bool {
         self.inner.storage.borrow().image.borrow().is_none()
     }
+    pub(super) fn set_blt_completion(&self, fence: Option<crate::graphics::BlitCompletion>) {
+        *self.inner.storage.borrow().blit.borrow_mut() = fence;
+    }
+    pub(super) fn blt_busy(&self) -> bool {
+        self.inner
+            .storage
+            .borrow()
+            .blit
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| !f.is_complete())
+    }
     pub fn lose(&self) {
+        if let Some(t) = self.inner.flip_timeline.get() {
+            t.invalidate();
+        }
+        self.set_blt_completion(None);
         self.inner.storage.borrow().image.borrow_mut().take();
     }
     pub fn restore(&self) -> Result<(), Error> {

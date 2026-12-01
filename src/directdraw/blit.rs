@@ -23,6 +23,14 @@ pub struct Blit {
     pub mirror_y: bool,
 }
 impl RasterOp {
+    fn fill_value(self) -> Option<u32> {
+        match self {
+            Self::Fill(v) => Some(v),
+            Self::Black => Some(0),
+            Self::White => Some(u32::MAX),
+            _ => None,
+        }
+    }
     fn needs_source(self) -> bool {
         match self {
             Self::Copy => true,
@@ -166,6 +174,37 @@ impl Surface {
         src_key: bool,
         dst_key: bool,
     ) -> Result<(), Error> {
+        self.fast(None, [x, y], source, src, src_key, dst_key)
+    }
+    pub fn blt_fast_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        position: [i32; 2],
+        source: &Surface,
+        src: Option<Rect>,
+        flags: u32,
+    ) -> Result<(), Error> {
+        if flags & !0x33 != 0 || flags & 0x30 == 0x30 {
+            return Err(Error::InvalidParams);
+        }
+        self.fast(
+            Some(renderer),
+            position,
+            source,
+            src,
+            flags & 1 != 0,
+            flags & 2 != 0,
+        )
+    }
+    fn fast(
+        &self,
+        renderer: Option<&mut dyn Renderer>,
+        [x, y]: [i32; 2],
+        source: &Surface,
+        src: Option<Rect>,
+        src_key: bool,
+        dst_key: bool,
+    ) -> Result<(), Error> {
         if self.inner.clipper.borrow().is_some() {
             return Err(Error::CantClip);
         }
@@ -182,7 +221,8 @@ impl Surface {
             y.checked_add(src.bottom - src.top)
                 .ok_or(Error::InvalidRect)?,
         );
-        self.blt(
+        self.blit(
+            renderer,
             Some(dst),
             Some(source),
             Some(src),
@@ -223,6 +263,10 @@ impl Surface {
         src: Option<Rect>,
         options: Blit,
     ) -> Result<(), Error> {
+        self.check_flip_access()?;
+        if let Some(surface) = source {
+            surface.check_flip_access()?;
+        }
         let dest = self.idle_image()?;
         let dst = dst.unwrap_or_else(|| Rect::full(&dest));
         if !dst.valid() {
@@ -299,22 +343,27 @@ impl Surface {
                 && options == Blit::default()
                 && from.format() == dest.format()
                 && size(src) == size(dst)
+                // GPU color views normalize the unused X bits. Preserve the
+                // exact native words supplied by a CPU writer.
+                && !(from.cpu_is_current() && matches!(from.format(), PixelFormat::Rgb555 | PixelFormat::Xrgb8888))
             {
                 let sx = src.left + (c.left - dst.left);
                 let sy = src.top + (c.top - dst.top);
                 let original = Rect::new(sx, sy, sx + (c.right - c.left), sy + (c.bottom - c.top));
                 match r.copy_rect(from, gpu_rect(original), &dest, c.left as u32, c.top as u32) {
                     Err(RenderError::Unsupported) => (),
-                    result => return result.map_err(Error::from),
+                    Ok(()) => {
+                        let fence = r.blit_completion()?;
+                        self.set_blt_completion(fence.clone());
+                        if let Some((s, _)) = &source {
+                            s.set_blt_completion(fence);
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e.into()),
                 }
             }
-            let fill = match options.op {
-                RasterOp::Fill(color) => Some(color),
-                RasterOp::Black => Some(0),
-                RasterOp::White => Some(u32::MAX),
-                _ => None,
-            };
-            if let Some(fill) = fill
+            if let Some(fill) = options.op.fill_value()
                 && !dest.cpu_is_current()
                 && source_key.is_none()
                 && destination_key.is_none()
@@ -341,11 +390,54 @@ impl Surface {
                     stencil: None,
                 }) {
                     Err(RenderError::Unsupported) => (),
-                    result => return result.map_err(Error::from),
+                    Ok(()) => {
+                        self.set_blt_completion(r.blit_completion()?);
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e.into()),
                 }
             }
         }
         if !dest.cpu_is_current() {
+            // When every byte is being replaced, stale destination pixels
+            // cannot affect the result. Padding is outside the blit rectangle.
+            if clips.is_none()
+                && area == Rect::full(&dest)
+                && dst == area
+                && source_key.is_none()
+                && destination_key.is_none()
+                && dest.width() * dest.format().bytes_per_pixel() == dest.pitch()
+            {
+                if let Some(image) = from
+                    && options == Blit::default()
+                    && image.format() == dest.format()
+                    && src == Rect::full(image)
+                    && size(src) == size(dst)
+                    && image.pitch() == dest.pitch()
+                {
+                    return image
+                        .try_read(|bytes| {
+                            dest.replace_bytes(bytes).map_err(|e| image_error(&dest, e))
+                        })
+                        .map_err(|e| image_error(image, e))?;
+                }
+                if let Some(value) = options.op.fill_value() {
+                    let pixel = value.to_le_bytes();
+                    let bpp = dest.format().bytes_per_pixel() as usize;
+                    let len = dest.height() as usize * dest.pitch() as usize;
+                    let mut replacement = Vec::new();
+                    replacement
+                        .try_reserve_exact(len)
+                        .map_err(|_| Error::OutOfVideoMemory)?;
+                    replacement.resize(len, 0);
+                    for p in replacement.chunks_exact_mut(bpp) {
+                        p.copy_from_slice(&pixel[..bpp]);
+                    }
+                    return dest
+                        .replace_bytes(&replacement)
+                        .map_err(|e| image_error(&dest, e));
+                }
+            }
             return Err(Error::ReadbackRequired(dest.id()));
         }
         if let Some(image) = from {
@@ -387,7 +479,7 @@ impl Surface {
         let apply = |source_data: &[u8]| {
             let (w, h) = size(dst);
             let (sw, sh) = size(src);
-            dest.try_write(|data| {
+            dest.write_region(gpu_rect(area), |data| {
                 for y in area.top..area.bottom {
                     for x in area.left..area.right {
                         if clips.as_ref().is_some_and(|v| {
@@ -453,7 +545,7 @@ impl Surface {
             (src.top as usize + row) * source.pitch() as usize + src.left as usize * bpp
         };
         if dest.id() == source.id() {
-            dest.try_write(|bytes| {
+            dest.write_region(gpu_rect(dst), |bytes| {
                 for n in 0..rows {
                     let row = if dst.top > src.top { rows - 1 - n } else { n };
                     let start = src_at(row);
@@ -464,7 +556,7 @@ impl Surface {
         } else {
             source
                 .try_read(|from| {
-                    dest.try_write(|to| {
+                    dest.write_region(gpu_rect(dst), |to| {
                         for row in 0..rows {
                             let s = src_at(row);
                             let d = dst_at(row);

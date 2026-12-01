@@ -169,6 +169,11 @@ pub enum RenderError {
 /// The API supplies validated, resolved state. Implementations can encode it
 /// immediately or retain the necessary allocations until their GPU work retires.
 pub trait Renderer {
+    /// After an accepted copy/fill, supply a fence for this submission. A
+    /// synchronous backend has no outstanding work.
+    fn blit_completion(&mut self) -> Result<Option<BlitCompletion>, RenderError> {
+        Ok(None)
+    }
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
     fn preload(&mut self, _image: &Image) -> Result<(), RenderError> {
@@ -194,5 +199,18 @@ pub trait Renderer {
         _y: u32,
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
+    }
+}
+
+/// Backend completion of an issued blit. Queue retirement is independent of
+/// whether a presentation has reached the display.
+#[derive(Clone, Debug, Default)]
+pub struct BlitCompletion(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl BlitCompletion {
+    pub fn complete(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn is_complete(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
     }
 }

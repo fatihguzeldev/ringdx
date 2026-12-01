@@ -681,6 +681,14 @@ impl Render for Renderer {
     ) -> Result<()> {
         Renderer::copy_rect(self, source, region, dest, x, y)
     }
+    fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
+        self.flush()?;
+        let pending = crate::graphics::BlitCompletion::default();
+        let finished = pending.clone();
+        self.queue
+            .on_submitted_work_done(move || finished.complete());
+        Ok(Some(pending))
+    }
     fn draw(&mut self, draw: Draw<'_>) -> Result<()> {
         if draw
             .stages

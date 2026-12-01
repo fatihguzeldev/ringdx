@@ -1,4 +1,9 @@
 mod adapter;
+mod timeline;
+pub use timeline::{FlipAttempt, Presentation};
+mod caps;
+mod enumeration;
+mod private_data;
 pub use adapter::{
     AdapterSelector, DisplaySession, EnumeratedAdapter, Enumeration, IID_DIRECTDRAW7,
 };
@@ -8,9 +13,6 @@ mod blit;
 mod dc;
 mod display;
 mod flags;
-mod caps;
-mod enumeration;
-mod private_data;
 mod lock;
 mod objects;
 #[cfg(target_arch = "wasm32")]
@@ -22,9 +24,9 @@ pub use blit::{Blit, RasterOp};
 pub use dc::DcLease;
 pub use display::{CooperativeLevel, DisplayMode, ModeTestResult, ModeVote, ScanPosition};
 pub use flags::{BlitEffects, FlipOptions, LockOptions, WaitPolicy};
+pub use lock::{Access, Lock, LockAttempt, PendingLock, UnlockKey};
 pub use objects::{Clipper, Palette, PaletteEntry, PrivateData};
 pub use presentation::{DisplayFrame, DisplayLayer, GammaRamp, OverlayZ};
-pub use lock::{Access, Lock, LockAttempt, PendingLock, UnlockKey};
 pub use surface::{Role, Surface, SurfaceDesc};
 
 use crate::graphics::{Image, PixelFormat};
@@ -116,6 +118,7 @@ pub enum Error {
     CantDuplicate,
     NotFound,
     NotFlippable,
+    InvalidSurfaceType,
     NotLocked,
     NotPageLocked,
     CantClip,
@@ -163,6 +166,7 @@ impl Error {
             Self::CantDuplicate => 583,
             Self::NotFound => 255,
             Self::NotFlippable => 582,
+            Self::InvalidSurfaceType => 592,
             Self::NotLocked => 584,
             Self::NotPageLocked => 680,
             Self::ReadbackRequired(_) => 540,

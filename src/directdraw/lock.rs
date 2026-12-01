@@ -20,6 +20,7 @@ pub struct Lock {
 }
 impl Surface {
     pub fn lock(&self, rect: Option<Rect>, access: Access) -> Result<Lock, Error> {
+        self.check_flip_access()?;
         let requested = rect;
         let image = self.backing_image()?;
         let rect = rect.unwrap_or_else(|| Rect::full(&image));
@@ -111,6 +112,7 @@ pub enum UnlockKey {
 pub enum LockAttempt {
     Ready(Lock),
     Readback(PendingLock),
+    Presentation { serial: u64, wait: WaitPolicy },
 }
 /// A host parks a waiting guest call or schedules the copy and returns
 /// DDERR_WASSTILLDRAWING for a non-waiting call.
@@ -140,6 +142,12 @@ impl Surface {
             return Err(Error::InvalidParams);
         }
         let options = LockOptions::decode(self.version(), flags)?;
+        if let Some(serial) = self.pending_flip() {
+            return Ok(LockAttempt::Presentation {
+                serial,
+                wait: options.wait,
+            });
+        }
         match self.lock(rect, options.access) {
             Ok(lock) => Ok(LockAttempt::Ready(lock)),
             Err(Error::ReadbackRequired(_)) => Ok(LockAttempt::Readback(PendingLock {

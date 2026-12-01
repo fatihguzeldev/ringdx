@@ -223,6 +223,10 @@ impl Device {
         request: PresentRequest,
         submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
     ) -> Result<PresentAttempt> {
+        if self.classic_loss() {
+            self.loss_reported = true;
+            return Err(Error::DEVICE_LOST);
+        }
         self.live()?;
         if let Some(e) = extra {
             self.validate(&e.0.handle.life)?

@@ -161,6 +161,7 @@ pub struct Device {
     pub(super) objects: super::shader::ShaderObjects,
     pub(super) state: super::state::State,
     status: DeviceStatus,
+    pub(super) loss_reported: bool,
     pub(super) scene: bool,
     pub(super) params: PresentationParameters,
     pub(super) chain: Chain,
@@ -215,6 +216,7 @@ impl Device {
             targets,
             depth,
             status: DeviceStatus::Ready,
+            loss_reported: false,
             resetting: false,
             recording: None,
             submitted_presents: VecDeque::new(),
@@ -257,6 +259,13 @@ impl Device {
         }
         self.live()
     }
+    pub(super) fn classic_loss(&self) -> bool {
+        self.version != Version::D3d9Ex
+            && matches!(self.status, DeviceStatus::Lost | DeviceStatus::NotReset)
+    }
+    pub(super) fn emulate_loss(&self) -> bool {
+        self.classic_loss() && !self.loss_reported
+    }
     pub(super) fn live(&self) -> Result<()> {
         match self.status {
             DeviceStatus::Ready => Ok(()),
@@ -280,7 +289,9 @@ impl Device {
         })
     }
     pub fn begin_scene(&mut self) -> Result<()> {
-        self.live()?;
+        if !self.emulate_loss() {
+            self.live()?;
+        }
         if self.scene {
             return Err(Error::INVALID_CALL);
         }
@@ -360,6 +371,7 @@ impl Device {
             self.generation = generation;
             self.scene = false;
             self.status = DeviceStatus::Ready;
+            self.loss_reported = false;
             self.mode_changed = false;
             self.submitted_presents.clear();
             self.last_displayed = None;
@@ -371,7 +383,9 @@ impl Device {
         result
     }
     pub(super) fn new_handle(&mut self, pool: Pool) -> Result<Handle> {
-        self.live()?;
+        if !self.emulate_loss() {
+            self.live()?;
+        }
         if pool == Pool::Managed && self.version == Version::D3d9Ex {
             return Err(Error::INVALID_CALL);
         }
@@ -537,6 +551,9 @@ impl Device {
         z: Option<f32>,
         stencil: Option<u8>,
     ) -> Result<()> {
+        if self.emulate_loss() {
+            return Ok(());
+        }
         self.live()?;
         let target = self.targets[0].as_ref().ok_or(Error::INVALID_CALL)?;
         r.clear(Clear {
@@ -610,5 +627,38 @@ mod tests {
                 d.reset(42, p).unwrap();
             }
         }
+    }
+}
+#[cfg(test)]
+mod lost_tests {
+    use super::*;
+    #[test]
+    fn lost_device_uses_system_memory_and_reports_loss_at_present() {
+        let p = PresentationParameters::windowed(2, 2, PixelFormat::Argb8888);
+        let mut d = Factory::new(Version::D3d9).create_device(1, 1, p).unwrap();
+        d.notify_status(DeviceStatus::Lost);
+        let dummy = d
+            .create_buffer(BufferKind::Vertex, 16, Usage(0), Pool::Default)
+            .unwrap();
+        let mut w = dummy.lock(0, 16, LockFlags(0)).unwrap();
+        w.bytes_mut().unwrap()[0] = 9;
+        w.unlock().unwrap();
+        assert_eq!(dummy.snapshot().unwrap()[0], 9);
+        assert!(matches!(
+            d.present_with(PresentRequest::full(), |_, _, _| panic!()),
+            Err(Error::DEVICE_LOST)
+        ));
+        assert!(matches!(
+            d.create_buffer(BufferKind::Vertex, 16, Usage(0), Pool::Default),
+            Err(Error::DEVICE_LOST)
+        ));
+        d.notify_status(DeviceStatus::NotReset);
+        assert_eq!(d.reset(1, p), Err(Error::INVALID_CALL));
+        drop(dummy);
+        d.reset(1, p).unwrap();
+        assert!(
+            d.create_buffer(BufferKind::Vertex, 16, Usage(0), Pool::Default)
+                .is_ok()
+        );
     }
 }

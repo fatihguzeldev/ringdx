@@ -17,7 +17,9 @@ fn bounds(s: &Surface, r: Rect) -> bool {
 }
 impl Device {
     fn checked_copy(&self, from: &Surface, rect: Rect, to: &Surface, xy: [u32; 2]) -> Result<Rect> {
-        self.live()?;
+        if !self.emulate_loss() {
+            self.live()?;
+        }
         self.validate(from.life())?;
         self.validate(to.life())?;
         if from.image.id() == to.image.id()
@@ -52,6 +54,9 @@ impl Device {
         xy: [u32; 2],
     ) -> Result<()> {
         let out = self.checked_copy(from, rect, to, xy)?;
+        if self.emulate_loss() {
+            return Ok(());
+        }
         if to.pool() == Pool::Default {
             match r.copy_rect(&from.image, rect, &to.image, xy[0], xy[1]) {
                 Ok(()) => return Ok(()),

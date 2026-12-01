@@ -323,6 +323,9 @@ impl Device {
         count: u32,
         source: Geometry,
     ) -> Result<()> {
+        if self.emulate_loss() {
+            return Ok(());
+        }
         self.live()?;
         if !self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);

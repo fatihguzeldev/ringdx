@@ -20,32 +20,81 @@ impl Mirror {
         let start = self.used;
         self.used += next.len();
         let shared = self.used.min(self.bytes.len());
-        let changed = changed_range(&self.bytes[start..shared], next);
-        if !changed.is_empty() {
-            let range = start + changed.start..start + changed.end;
-            let overlap = shared - start;
-            if changed.start < overlap {
-                let copy = changed.start..changed.end.min(overlap);
-                self.bytes[start + copy.start..start + copy.end].copy_from_slice(&next[copy]);
-            }
-            self.bytes.extend_from_slice(&next[overlap..]);
-            // The cursor moves forward. Keep distant edits separate while
-            // bounding queue calls for dense or highly fragmented updates.
-            let at_limit = self.dirty.len() >= 16;
-            if let Some(last) = self.dirty.last_mut()
-                && (range.start - last.end <= 256 || at_limit)
-            {
-                last.end = range.end;
-            } else {
-                self.dirty.push(range);
+        let old = &self.bytes[start..shared];
+        let changed = changed_range(old, next);
+        if changed.is_empty() {
+            return 0;
+        }
+        let first_range = self.dirty.len().saturating_sub(1);
+        let mut run = changed.start;
+        let common = changed.end.min(old.len());
+        // A clean block splits edits within one large draw. On dense input each
+        // sampled window usually differs, so the existing bulk copy wins.
+        const BLOCK: usize = 512;
+        let span = common - run;
+        if span >= 2 * BLOCK
+            && [1, 2, 3].into_iter().any(|quarter| {
+                let at = run + span / 4 * quarter;
+                old[at..at + 32] == next[at..at + 32]
+            })
+        {
+            for at in (run..=common - BLOCK).step_by(BLOCK) {
+                if self.dirty.len() >= 16 {
+                    break;
+                }
+                if old[at..at + BLOCK] == next[at..at + BLOCK] {
+                    if run < at {
+                        let diff = changed_range(&old[run..at], &next[run..at]);
+                        queue_range(
+                            &mut self.dirty,
+                            start + run + diff.start..start + run + diff.end,
+                        );
+                    }
+                    run = at + BLOCK;
+                }
             }
         }
-        changed.len() as u64
+        if run == changed.start {
+            queue_range(&mut self.dirty, start + run..start + changed.end);
+        } else {
+            let diff = changed_range(&old[run..common], &next[run..changed.end]);
+            queue_range(
+                &mut self.dirty,
+                start + run + diff.start..start + run + diff.end,
+            );
+        }
+        let mut packed = self.used - shared;
+        for r in &self.dirty[first_range..] {
+            let lo = r.start.max(start);
+            let hi = r.end.min(shared);
+            if lo < hi {
+                self.bytes[lo..hi].copy_from_slice(&next[lo - start..hi - start]);
+                packed += hi - lo;
+            }
+        }
+        self.bytes.extend_from_slice(&next[shared - start..]);
+        packed as u64
     }
 
     fn finish(&mut self) {
         self.used = 0;
         self.dirty.clear();
+    }
+}
+
+// Appends move forward. Nearby edits share a queue write; after sixteen spans
+// the final write covers any further edits in the batch.
+fn queue_range(dirty: &mut Vec<Range<usize>>, range: Range<usize>) {
+    if range.is_empty() {
+        return;
+    }
+    let at_limit = dirty.len() >= 16;
+    if let Some(last) = dirty.last_mut()
+        && (range.start - last.end <= 256 || at_limit)
+    {
+        last.end = range.end;
+    } else {
+        dirty.push(range);
     }
 }
 
@@ -188,5 +237,31 @@ mod tests {
         assert_eq!(changed_range(&old[..1024], &old), 1024..1536);
         assert_eq!(changed_range(&old[..1024], &new), 516..1536);
         assert_eq!(changed_range(&old, &new[..1024]), 516..520);
+    }
+    #[test]
+    fn splits_sparse_edits_inside_one_draw_and_caps_fragmented_writes() {
+        let mut m = Mirror::default();
+        let mut bytes = vec![0; 1 << 20];
+        let end = bytes.len();
+        m.append(&bytes);
+        m.finish();
+        bytes[1] = 11;
+        bytes[end - 1] = 99;
+        assert_eq!(m.append(&bytes), 8);
+        assert_eq!(m.dirty, [0..4, end - 4..end]);
+        m.finish();
+        for i in (0..end).step_by(4096) {
+            bytes[i] = 37;
+        }
+        assert!(m.append(&bytes) < end as u64);
+        assert_eq!(m.dirty.len(), 16);
+        assert_eq!(m.bytes, bytes);
+        m.finish();
+        assert_eq!(m.append(&bytes), 0);
+        bytes.fill(128);
+        m.finish();
+        assert_eq!(m.append(&bytes), end as u64);
+        assert_eq!(m.dirty.len(), 1);
+        assert_eq!(m.dirty[0], 0..end);
     }
 }

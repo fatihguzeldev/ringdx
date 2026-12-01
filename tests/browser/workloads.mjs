@@ -58,6 +58,7 @@ async function reference(adapter) {
   const bindLayout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ],
   });
@@ -122,6 +123,7 @@ async function reference(adapter) {
     layout: bindLayout,
     entries: [
       { binding: 0, resource: white.createView() },
+      { binding: 2, resource: white.createView() },
       { binding: 1, resource: device.createSampler() },
     ],
   });

@@ -126,10 +126,12 @@ pub struct SamplerState {
 pub struct StageProgram {
     pub rgb: u32,
     pub alpha: u32,
+    pub color_key: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TextureStage<'a> {
     pub image: Option<&'a Image>,
+    pub coverage: Option<&'a Image>,
     pub program: StageProgram,
     pub sampler: SamplerState,
 }

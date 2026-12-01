@@ -10,6 +10,7 @@ use vertex::InputVertex;
 pub(super) struct Stage {
     pub image: Option<Image>,
     palette: Option<Image>,
+    key: Option<Rc<texture::ColorKey>>,
     pub program: StageProgram,
     sampler: SamplerState,
     coordinates: u32,
@@ -41,8 +42,12 @@ impl Packet {
             return Ok(());
         }
         let mut resolved: [Option<Image>; 2] = Default::default();
+        let mut coverage: [Option<Image>; 2] = Default::default();
         for (i, s) in self.stages.iter().enumerate() {
             if let Some(img) = &s.image {
+                if let Some(key) = &s.key {
+                    coverage[i] = Some(key.resolve(img)?);
+                }
                 resolved[i] = Some(match &s.palette {
                     Some(pal) => r.resolve_indexed(img, pal)?,
                     None => img.clone(),
@@ -51,6 +56,7 @@ impl Packet {
         }
         let stages = std::array::from_fn(|i| TextureStage {
             image: resolved[i].as_ref(),
+            coverage: coverage[i].as_ref(),
             program: self.stages[i].program,
             sampler: self.stages[i].sampler,
         });
@@ -204,7 +210,6 @@ impl Device {
                 break;
             }
             if i >= result.len()
-                || state.render[41] != 0
                 || state.render[144] != 0
                 || state.render[4] == 0
                 || state.render[128 + i] != 0
@@ -239,11 +244,31 @@ impl Device {
             } else {
                 None
             };
+            let key = match (state.render[41] != 0, bound, &image) {
+                (true, Some(surface), Some(img)) => match surface.color_key(true) {
+                    Ok(_) if sampler.linear_min || sampler.linear_mag => {
+                        return Err(Direct3dError::UNSUPPORTED);
+                    }
+                    Ok(range) => Some(texture::ColorKey::for_source(
+                        &mut self.color_keys.borrow_mut()[i],
+                        img,
+                        range,
+                    )),
+                    Err(directdraw::Error::NoColorKey) => None,
+                    Err(error) => return Err(error.into()),
+                },
+                _ => None,
+            };
             result[i] = Stage {
                 image,
                 palette,
                 sampler,
-                program: StageProgram { rgb, alpha },
+                program: StageProgram {
+                    rgb,
+                    alpha,
+                    color_key: key.is_some(),
+                },
+                key,
                 coordinates: stage[11],
             };
         }

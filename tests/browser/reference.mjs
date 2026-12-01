@@ -30,6 +30,7 @@ export async function reference(adapter, code, canvas) {
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ],
   });
@@ -70,6 +71,7 @@ export async function reference(adapter, code, canvas) {
       layout,
       entries: [
         { binding: 0, resource: view },
+      { binding: 2, resource: view },
         { binding: 1, resource: sampler },
       ],
     });

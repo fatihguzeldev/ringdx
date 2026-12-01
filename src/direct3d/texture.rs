@@ -182,3 +182,74 @@ impl Device {
         result
     }
 }
+
+/// The key is compared with the native source word, before palette or RGBA
+/// conversion. Keep the resulting coverage independent of the texel's alpha.
+pub(super) struct ColorKey {
+    source: u64,
+    range: (u32, u32),
+    coverage: RefCell<Option<(u64, Image)>>,
+}
+impl ColorKey {
+    pub fn for_source(slot: &mut Option<Rc<Self>>, image: &Image, range: (u32, u32)) -> Rc<Self> {
+        if let Some(key) = slot
+            && key.source == image.id()
+            && key.range == range
+        {
+            return key.clone();
+        }
+        let key = Rc::new(Self {
+            source: image.id(),
+            range,
+            coverage: RefCell::default(),
+        });
+        *slot = Some(key.clone());
+        key
+    }
+
+    pub fn resolve(&self, source: &Image) -> Result<Image> {
+        let mut cache = self.coverage.borrow_mut();
+        if let Some((revision, mask)) = &*cache
+            && *revision == source.revision()
+        {
+            return Ok(mask.clone());
+        }
+        if !source.cpu_is_current() || source.leased() {
+            return Err(RenderError::WouldBlock.into());
+        }
+        let mask = match &*cache {
+            Some((_, image)) => image.clone(),
+            None => Image::new(source.width(), source.height(), PixelFormat::Argb8888)
+                .map_err(|_| Direct3dError::OUT_OF_MEMORY)?,
+        };
+        let bytes = source.format().bytes_per_pixel() as usize;
+        let range = self.range.0..=self.range.1;
+        source
+            .try_read(|src| {
+                mask.try_write(|dest| {
+                    for (row, out) in src
+                        .chunks_exact(source.pitch() as usize)
+                        .zip(dest.chunks_exact_mut(mask.pitch() as usize))
+                    {
+                        for (pixel, out) in row
+                            .chunks_exact(bytes)
+                            .zip(out.chunks_exact_mut(4))
+                            .take(source.width() as usize)
+                        {
+                            let mut native = [0; 4];
+                            native[..bytes].copy_from_slice(pixel);
+                            out.fill(if range.contains(&u32::from_le_bytes(native)) {
+                                0
+                            } else {
+                                255
+                            });
+                        }
+                    }
+                })
+            })
+            .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?
+            .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?;
+        *cache = Some((source.revision(), mask.clone()));
+        Ok(mask)
+    }
+}

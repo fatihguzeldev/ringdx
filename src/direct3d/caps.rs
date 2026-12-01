@@ -108,7 +108,7 @@ fn prim_caps(bytes: &mut [u8], offset: usize) {
             0x7ff,
             0xff,
             0x8520a,
-            5,
+            0xd, // Perspective, alpha, and color-key transparency.
             0x0300_0303,
             0xcf,
             0x17,

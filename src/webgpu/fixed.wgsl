@@ -11,14 +11,18 @@ struct Vertex {
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var sample_state: sampler;
+@group(0) @binding(2) var coverage: texture_2d<f32>;
 @group(1) @binding(0) var image1: texture_2d<f32>;
 @group(1) @binding(1) var sample_state1: sampler;
+@group(1) @binding(2) var coverage1: texture_2d<f32>;
 struct Colors { factor: vec4f, fog: vec4f }
 @group(2) @binding(0) var<uniform> colors: Colors;
 override specular_add:u32=0u;
 override alpha_compare: u32 = 7u;
 override alpha_reference: u32 = 0u;
 override packed_green_bits: u32 = 0u;
+override stage0_key: u32 = 0u;
+override stage1_key: u32 = 0u;
 override stage0_rgb: u32 = 0u;
 override stage0_a: u32 = 0u;
 override stage1_rgb: u32 = 0u;
@@ -79,6 +83,8 @@ fn shade(input: Vertex) -> vec4f {
     if stage1_rgb != 0u {
         color=stage(stage1_rgb,stage1_a,input,color,textureSample(image1,sample_state1,input.uv1));
     }
+    if stage0_key != 0u && textureSampleLevel(coverage,sample_state,input.uv,0.).r < 0.5 {discard;}
+    if stage1_key != 0u && textureSampleLevel(coverage1,sample_state1,input.uv1,0.).r < 0.5 {discard;}
     if specular_add!=0u {color=vec4f(clamp(color.rgb+input.specular_fog.rgb,vec3f(0.),vec3f(1.)),color.a);}
     color=vec4f(mix(colors.fog.rgb,color.rgb,input.specular_fog.a),color.a);
     if !test_alpha(u32(round(clamp(color.a, 0., 1.) * 255.))) { discard; }

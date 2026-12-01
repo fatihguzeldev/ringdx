@@ -107,19 +107,21 @@ pub(super) struct Shaders {
 impl Shaders {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::include_wgsl!("fixed.wgsl"));
+        let sampled = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("legacy texture"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                sampled(0),
+                sampled(2),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -178,13 +180,14 @@ impl Shaders {
     }
 
     pub fn texture(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        self.bind_texture(device, view, &self.sampler)
+        self.bind_texture(device, view, &self.sampler, view)
     }
     pub fn bind_texture(
         &self,
         device: &wgpu::Device,
         view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
+        coverage: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sampled backing"),
@@ -197,6 +200,10 @@ impl Shaders {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(coverage),
                 },
             ],
         })
@@ -259,8 +266,10 @@ impl Shaders {
             ("specular_add", f64::from(state.specular_add)),
             ("stage0_rgb", stages[0].rgb as f64),
             ("stage0_a", stages[0].alpha as f64),
+            ("stage0_key", f64::from(stages[0].color_key)),
             ("stage1_rgb", stages[1].rgb as f64),
             ("stage1_a", stages[1].alpha as f64),
+            ("stage1_key", f64::from(stages[1].color_key)),
             (
                 "alpha_compare",
                 compare(state.alpha_test) as u32 as f64 - 1.0,

@@ -17,6 +17,7 @@ async function run() {
   const candidate = await setup(document.querySelector("#ring"));
   await candidate.verify_depth();
   await candidate.verify_background_depth();
+  await candidate.verify_texture_keys();
   await candidate.verify_packed();
   await candidate.verify_stages();
   await candidate.verify_stencil();

@@ -87,7 +87,7 @@ pub struct Renderer {
     canvas: Option<Canvas>,
     shaders: Shaders,
     white: wgpu::BindGroup,
-    sampler_groups: HashMap<(u64, SamplerState), wgpu::BindGroup>,
+    sampler_groups: HashMap<(u64, Option<u64>, SamplerState), wgpu::BindGroup>,
     samplers: HashMap<SamplerState, wgpu::Sampler>,
     colors: HashMap<(u32, u32), wgpu::BindGroup>,
     images: HashMap<u64, Resident>,
@@ -209,8 +209,9 @@ impl Renderer {
             }
             false
         });
-        self.sampler_groups
-            .retain(|(id, _), _| self.images.contains_key(id));
+        self.sampler_groups.retain(|(id, mask, _), _| {
+            self.images.contains_key(id) && mask.is_none_or(|id| self.images.contains_key(&id))
+        });
         if !reservations.is_empty() {
             self.queue
                 .on_submitted_work_done(move || drop(reservations));
@@ -370,17 +371,22 @@ impl Renderer {
             return Ok(self.white.clone());
         };
         let gpu = self.gpu(img)?;
-        if stage.sampler == SamplerState::default() {
+        if stage.coverage.is_none() && stage.sampler == SamplerState::default() {
             return gpu.sampled.ok_or(RenderError::Unsupported);
         }
+        let mask = stage.coverage.map(|i| self.gpu(i)).transpose()?;
+        let view = mask.as_ref().map_or(&gpu.view, |m| &m.view);
         let sampler = self
             .samplers
             .entry(stage.sampler)
             .or_insert_with(|| Shaders::sampler(&self.device, stage.sampler));
         Ok(self
             .sampler_groups
-            .entry((img.id(), stage.sampler))
-            .or_insert_with(|| self.shaders.bind_texture(&self.device, &gpu.view, sampler))
+            .entry((img.id(), stage.coverage.map(Image::id), stage.sampler))
+            .or_insert_with(|| {
+                self.shaders
+                    .bind_texture(&self.device, &gpu.view, sampler, view)
+            })
             .clone())
     }
     fn colors(&mut self, factor: u32, fog: u32) -> wgpu::BindGroup {
@@ -704,8 +710,13 @@ impl Renderer {
                 full(draw.target),
                 u32::from(draw.stencil_reference),
             )?;
-            self.sampled
-                .extend(draw.stages.iter().filter_map(|s| s.image.map(Image::id)));
+            self.sampled.extend(
+                draw.stages
+                    .iter()
+                    .flat_map(|s| [s.image, s.coverage])
+                    .flatten()
+                    .map(Image::id),
+            );
         }
         self.mark(draw.target);
         if draw.state.depth_write || draw.state.stencil.is_some_and(|s| s.writes()) {

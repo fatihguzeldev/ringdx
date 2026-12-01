@@ -80,15 +80,19 @@ pub struct LossProbe {
 }
 #[wasm_bindgen]
 pub async fn setup_loss_probe() -> Result<LossProbe, JsValue> {
-    use d3d::programmed::{Factory, PresentationParameters, SdkProfile};
+    use d3d::programmed::{AdapterContext, PresentationParameters, direct3d_create9ex};
     let renderer = Renderer::new(None).await.map_err(js)?;
-    let device = Factory::for_renderer(SdkProfile::D3d9Ex, Default::default(), &renderer)
-        .create_device(
-            1,
-            1,
-            PresentationParameters::windowed(1, 1, PixelFormat::Argb8888),
-        )
-        .map_err(js)?;
+    let device = direct3d_create9ex(
+        32,
+        AdapterContext::for_renderer(Default::default(), &renderer),
+    )
+    .map_err(js)?
+    .create_device(
+        1,
+        1,
+        PresentationParameters::windowed(1, 1, PixelFormat::Argb8888),
+    )
+    .map_err(js)?;
     Ok(LossProbe {
         device,
         _renderer: renderer,

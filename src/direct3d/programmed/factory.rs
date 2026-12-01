@@ -41,26 +41,56 @@ struct FactoryInner {
 #[derive(Clone)]
 pub struct Factory(Rc<FactoryInner>);
 
+/// Host adapter inventory and the device that will execute calls on it.
+pub struct AdapterContext {
+    displays: DisplaySession,
+    limits: DeviceLimits,
+    loss: Option<crate::graphics::DeviceLoss>,
+}
+impl AdapterContext {
+    pub fn for_renderer(
+        displays: DisplaySession,
+        renderer: &impl crate::graphics::Renderer,
+    ) -> Self {
+        Self {
+            displays,
+            limits: renderer.device_limits(),
+            loss: renderer.device_loss(),
+        }
+    }
+    fn factory(self, profile: SdkProfile) -> Factory {
+        Factory::with_backend(profile, self.displays, self.limits, self.loss)
+    }
+}
+impl From<DisplaySession> for AdapterContext {
+    fn from(displays: DisplaySession) -> Self {
+        Self {
+            displays,
+            limits: DeviceLimits::default(),
+            loss: None,
+        }
+    }
+}
 pub fn direct3d_create8(
     sdk_version: u32,
     installed: SdkProfile,
-    displays: DisplaySession,
+    adapter: impl Into<AdapterContext>,
 ) -> Option<Factory> {
     match (sdk_version, installed) {
         (120, SdkProfile::D3d8 | SdkProfile::D3d81) | (220, SdkProfile::D3d81) => {
-            Some(Factory::with_display(installed, displays))
+            Some(adapter.into().factory(installed))
         }
         _ => None,
     }
 }
-pub fn direct3d_create9(sdk_version: u32, displays: DisplaySession) -> Option<Factory> {
-    (sdk_version == 32).then(|| Factory::with_display(SdkProfile::D3d9, displays))
+pub fn direct3d_create9(sdk_version: u32, adapter: impl Into<AdapterContext>) -> Option<Factory> {
+    (sdk_version == 32).then(|| adapter.into().factory(SdkProfile::D3d9))
 }
-pub fn direct3d_create9ex(sdk_version: u32, displays: DisplaySession) -> Result<Factory> {
+pub fn direct3d_create9ex(sdk_version: u32, adapter: impl Into<AdapterContext>) -> Result<Factory> {
     if sdk_version != 32 {
         return Err(Error::NOT_AVAILABLE);
     }
-    Ok(Factory::with_display(SdkProfile::D3d9Ex, displays))
+    Ok(adapter.into().factory(SdkProfile::D3d9Ex))
 }
 impl Factory {
     pub fn new(version: Version) -> Self {
@@ -79,12 +109,7 @@ impl Factory {
         displays: DisplaySession,
         renderer: &impl crate::graphics::Renderer,
     ) -> Self {
-        Self::with_backend(
-            profile,
-            displays,
-            renderer.device_limits(),
-            renderer.device_loss(),
-        )
+        AdapterContext::for_renderer(displays, renderer).factory(profile)
     }
     pub fn with_limits(
         profile: SdkProfile,

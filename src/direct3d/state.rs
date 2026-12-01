@@ -1,4 +1,4 @@
-use super::vertex::{IDENTITY, Light, Material, Matrix, Viewport};
+use super::transform::{IDENTITY, Light, Material, Matrix, Viewport};
 use super::{Direct3dError as E, Result};
 use crate::directdraw::Surface;
 use crate::graphics::{

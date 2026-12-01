@@ -634,7 +634,7 @@ impl Device {
                             right,
                         } => self.update_matrix(
                             destination,
-                            super::vertex::multiply(
+                            super::transform::multiply(
                                 self.matrix_value(left)?,
                                 self.matrix_value(right)?,
                             ),

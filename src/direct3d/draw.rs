@@ -2,7 +2,8 @@ use super::*;
 use crate::graphics::{
     AddressMode, Draw, DrawState, DrawVertex, Image, SamplerState, StageProgram, TextureStage,
 };
-use vertex::{InputVertex, Processed, Transform};
+use transform::{Processed, Transform};
+use vertex::InputVertex;
 
 #[derive(Default)]
 pub(super) struct Stage {
@@ -321,9 +322,9 @@ impl Device {
                         1.,
                     ],
                     3 => {
-                        let eye = vertex::normalize(p.view_position).map(|x| -x);
-                        let n = vertex::normalize(p.view_normal);
-                        let d = 2. * vertex::dot(n, eye);
+                        let eye = transform::normalize(p.view_position).map(|x| -x);
+                        let n = transform::normalize(p.view_normal);
+                        let d = 2. * transform::dot(n, eye);
                         [d * n[0] - eye[0], d * n[1] - eye[1], d * n[2] - eye[2], 1.]
                     }
                     _ => return Err(Direct3dError::UNSUPPORTED),
@@ -337,7 +338,7 @@ impl Device {
                             uv[usize::from(n)] = 1.;
                         }
                     }
-                    uv = vertex::transform(uv, state.texture_transform[i]);
+                    uv = transform::transform(uv, state.texture_transform[i]);
                 }
                 if i == 0 {
                     vert.texcoord = [uv[0], uv[1]];
@@ -618,7 +619,7 @@ pub(super) fn transform_for<'a>(
         material_sources: [145, 146, 147, 148].map(|i| r[i]),
         material: s.material,
         lights,
-        ambient: vertex::argb(r[139]),
+        ambient: transform::argb(r[139]),
         fog_mode: r[140],
         fog_start: f32::from_bits(r[36]),
         fog_end: f32::from_bits(r[37]),

@@ -10,6 +10,7 @@ mod texture;
 mod viewport;
 mod views;
 pub use views::{DeviceView, Immediate1, Immediate2, Immediate3, Immediate7};
+mod transform;
 mod vertex;
 use crate::directdraw::{self, Surface};
 use crate::graphics::{Clear, DrawTopology, PixelFormat, Rect, RenderError, Renderer};
@@ -20,10 +21,8 @@ use state::{Block, Key, Values};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{cell::RefCell, rc::Rc};
-pub use vertex::{
-    FVF_LVERTEX, FVF_TLVERTEX, FVF_VERTEX, IDENTITY, Light, LightType, Material, Matrix, Stream,
-    StridedVertices, VertexFormat, Viewport, ViewportProjection,
-};
+pub use transform::{IDENTITY, Light, LightType, Material, Matrix, Viewport, ViewportProjection};
+pub use vertex::{FVF_LVERTEX, FVF_TLVERTEX, FVF_VERTEX, Stream, StridedVertices, VertexFormat};
 
 pub type Result<T> = std::result::Result<T, Direct3dError>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -409,7 +408,7 @@ impl Device {
         Ok(())
     }
     pub fn multiply_transform(&mut self, slot: u32, m: Matrix) -> Result<()> {
-        self.set_transform(slot, vertex::multiply(m, self.transform(slot)?))
+        self.set_transform(slot, transform::multiply(m, self.transform(slot)?))
     }
     pub fn register_matrix(&mut self, m: Matrix) -> Result<u32> {
         if !m.iter().flatten().all(|f| f.is_finite()) {
@@ -702,7 +701,7 @@ impl Device {
                 target: &target,
                 depth: depth.as_ref(),
                 rects: &visible,
-                color: color.map(vertex::argb),
+                color: color.map(transform::argb),
                 z,
                 stencil,
             })?;

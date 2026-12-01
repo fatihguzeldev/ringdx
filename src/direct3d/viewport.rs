@@ -12,8 +12,8 @@ impl Device {
             return Err(Direct3dError::NO_INTERFACE);
         }
         self.at_least(view)?;
-        let m = vertex::multiply(
-            vertex::multiply(self.state.world[0], self.state.view),
+        let m = transform::multiply(
+            transform::multiply(self.state.world[0], self.state.view),
             self.state.projection,
         );
         let [left, right, bottom, top] = self.viewport().viewport_bounds();
@@ -44,7 +44,7 @@ impl Device {
             if enabled & (1 << i) == 0 {
                 continue;
             }
-            let len = vertex::dot([p[0], p[1], p[2]], [p[0], p[1], p[2]]).sqrt();
+            let len = transform::dot([p[0], p[1], p[2]], [p[0], p[1], p[2]]).sqrt();
             if !len.is_finite() || len == 0. {
                 return Err(Direct3dError::INVALID_MATRIX);
             }
@@ -123,7 +123,7 @@ impl Device {
         }
         let rgba = if color {
             Some(match viewport.data.borrow().background {
-                Some(h) => vertex::pack_argb(
+                Some(h) => transform::pack_argb(
                     self.materials
                         .get(&h)
                         .ok_or(Direct3dError::INVALID_PARAMETERS)?

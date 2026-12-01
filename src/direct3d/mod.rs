@@ -1,9 +1,13 @@
 //! Direct3D Immediate Mode. A device keeps the public DirectDraw surface bound;
 //! commands resolve that surface's current allocation when they are accepted.
+mod buffer;
+mod draw;
 mod state;
+mod texture;
 mod vertex;
 use crate::directdraw::{self, Surface};
 use crate::graphics::{Clear, DrawTopology, PixelFormat, Rect, RenderError, Renderer};
+pub use buffer::{BufferCaps, VertexBuffer, VertexBufferDesc};
 pub use state::BlockKind;
 use state::{Block, Key, Values};
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,6 +175,452 @@ impl ViewportObject {
             .position(|x| x.0 == id)
             .ok_or(Direct3dError::INVALID_PARAMETERS)?;
         v.lights.remove(i);
+        Ok(())
+    }
+}
+struct StreamDraw {
+    primitive: Primitive,
+    format: VertexFormat,
+    data: Vec<u8>,
+    indices: Option<Vec<u16>>,
+}
+pub struct Device {
+    id: u32,
+    version: Version,
+    target: Surface,
+    state: Values,
+    scene: bool,
+    pending: Option<StreamDraw>,
+    viewports: Vec<ViewportObject>,
+    current: Option<ViewportObject>,
+    materials: BTreeMap<u32, Material>,
+    textures: BTreeMap<u32, Surface>,
+    matrices: BTreeMap<u32, Matrix>,
+    recording: Option<Block>,
+    blocks: BTreeMap<u32, Block>,
+    stats: Statistics,
+    clip: ClipStatus,
+}
+impl Drop for Device {
+    fn drop(&mut self) {
+        for v in &self.viewports {
+            v.data.borrow_mut().owner = None
+        }
+    }
+}
+impl Device {
+    pub fn new(version: Version, target: Surface) -> Result<Self> {
+        let image = target.render_image()?;
+        let depth = target.depth_image()?.is_some();
+        Ok(Self {
+            id: token()?,
+            version,
+            state: Values::new(Viewport::full(image.width(), image.height()), depth),
+            target,
+            scene: false,
+            pending: None,
+            viewports: Vec::new(),
+            current: None,
+            materials: BTreeMap::new(),
+            textures: BTreeMap::new(),
+            matrices: BTreeMap::new(),
+            recording: None,
+            blocks: BTreeMap::new(),
+            stats: Statistics::default(),
+            clip: ClipStatus::default(),
+        })
+    }
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+    pub fn version(&self) -> Version {
+        self.version
+    }
+    fn at_least(&self, v: Version) -> Result<()> {
+        if self.version >= v {
+            Ok(())
+        } else {
+            Err(Direct3dError::NO_INTERFACE)
+        }
+    }
+    pub fn render_target(&self) -> Surface {
+        self.target.clone()
+    }
+    pub fn set_render_target(&mut self, target: Surface) -> Result<()> {
+        self.at_least(Version::V2)?;
+        if !self.target.same_device(&target) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        target.render_image()?;
+        target.depth_image()?;
+        self.target = target;
+        Ok(())
+    }
+    pub fn begin_scene(&mut self) -> Result<()> {
+        if self.scene {
+            return Err(Direct3dError::IN_SCENE);
+        }
+        self.scene = true;
+        Ok(())
+    }
+    pub fn end_scene(&mut self) -> Result<()> {
+        if !self.scene {
+            return Err(Direct3dError::NOT_IN_SCENE);
+        }
+        if self.pending.is_some() {
+            return Err(Direct3dError::IN_BEGIN);
+        }
+        self.scene = false;
+        Ok(())
+    }
+    pub fn statistics(&self) -> Statistics {
+        self.stats
+    }
+    pub fn clip_status(&self) -> ClipStatus {
+        self.clip
+    }
+    pub fn set_clip_status(&mut self, clip: ClipStatus) -> Result<()> {
+        if clip.flags & !7 != 0 || !clip.extent.into_iter().all(f32::is_finite) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        self.clip = clip;
+        Ok(())
+    }
+    pub fn add_viewport(&mut self, v: &ViewportObject) -> Result<()> {
+        if v.data.borrow().owner.is_some() {
+            return Err(Direct3dError::INVALID_VIEWPORT);
+        }
+        v.data.borrow_mut().owner = Some(self.id);
+        self.viewports.push(v.clone());
+        Ok(())
+    }
+    pub fn delete_viewport(&mut self, v: &ViewportObject) -> Result<()> {
+        let i = self
+            .viewports
+            .iter()
+            .position(|x| x.id == v.id)
+            .ok_or(Direct3dError::INVALID_VIEWPORT)?;
+        if self.current.as_ref().is_some_and(|x| x.id == v.id) {
+            self.current = None;
+        }
+        self.viewports.remove(i);
+        v.data.borrow_mut().owner = None;
+        Ok(())
+    }
+    pub fn viewports(&self) -> &[ViewportObject] {
+        &self.viewports
+    }
+    pub fn set_current_viewport(&mut self, v: &ViewportObject) -> Result<()> {
+        self.at_least(Version::V2)?;
+        if v.data.borrow().owner != Some(self.id) {
+            return Err(Direct3dError::INVALID_VIEWPORT);
+        }
+        self.current = Some(v.clone());
+        Ok(())
+    }
+    pub fn current_viewport(&self) -> Option<ViewportObject> {
+        self.current.clone()
+    }
+    pub fn viewport(&self) -> Viewport {
+        self.current
+            .as_ref()
+            .map_or(self.state.viewport, ViewportObject::get)
+    }
+    fn write(&mut self, key: Key) -> &mut Values {
+        if let Some(block) = &mut self.recording {
+            block.keys.insert(key);
+            &mut block.values
+        } else {
+            &mut self.state
+        }
+    }
+    pub fn set_viewport(&mut self, v: Viewport) -> Result<()> {
+        self.at_least(Version::V7)?;
+        v.validate()?;
+        self.write(Key::Viewport).viewport = v;
+        Ok(())
+    }
+    pub fn transform(&self, slot: u32) -> Result<Matrix> {
+        self.state.get_matrix(slot)
+    }
+    pub fn set_transform(&mut self, slot: u32, m: Matrix) -> Result<()> {
+        self.state.get_matrix(slot)?;
+        if !m.iter().flatten().all(|f| f.is_finite()) {
+            return Err(Direct3dError::INVALID_MATRIX);
+        }
+        *self.write(Key::Matrix(slot)).matrix(slot)? = m;
+        Ok(())
+    }
+    pub fn multiply_transform(&mut self, slot: u32, m: Matrix) -> Result<()> {
+        self.set_transform(slot, vertex::multiply(m, self.transform(slot)?))
+    }
+    pub fn register_matrix(&mut self, m: Matrix) -> Result<u32> {
+        if !m.iter().flatten().all(|f| f.is_finite()) {
+            return Err(Direct3dError::INVALID_MATRIX);
+        }
+        let k = token()?;
+        self.matrices.insert(k, m);
+        Ok(k)
+    }
+    pub fn matrix_value(&self, k: u32) -> Result<Matrix> {
+        self.matrices
+            .get(&k)
+            .copied()
+            .ok_or(Direct3dError::INVALID_MATRIX)
+    }
+    pub fn update_matrix(&mut self, k: u32, m: Matrix) -> Result<()> {
+        if !m.iter().flatten().all(|f| f.is_finite()) {
+            return Err(Direct3dError::INVALID_MATRIX);
+        }
+        *self
+            .matrices
+            .get_mut(&k)
+            .ok_or(Direct3dError::INVALID_MATRIX)? = m;
+        Ok(())
+    }
+    pub fn delete_matrix(&mut self, k: u32) -> Result<()> {
+        self.matrices
+            .remove(&k)
+            .map(|_| ())
+            .ok_or(Direct3dError::INVALID_MATRIX)
+    }
+    pub fn register_material(&mut self, m: Material) -> Result<u32> {
+        m.validate()?;
+        let h = token()?;
+        self.materials.insert(h, m);
+        Ok(h)
+    }
+    pub fn register_texture(&mut self, t: &Surface) -> Result<u32> {
+        self.check_texture(t)?;
+        let h = token()?;
+        self.textures.insert(h, t.clone());
+        Ok(h)
+    }
+    pub fn swap_texture_handles(&mut self, a: u32, b: u32) -> Result<()> {
+        let x = self
+            .textures
+            .get(&a)
+            .cloned()
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        let y = self
+            .textures
+            .get(&b)
+            .cloned()
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        self.textures.insert(a, y);
+        self.textures.insert(b, x);
+        Ok(())
+    }
+    fn check_texture(&self, t: &Surface) -> Result<()> {
+        if !self.target.same_device(t) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        t.texture_image()?;
+        Ok(())
+    }
+    pub fn set_texture(&mut self, n: usize, t: Option<&Surface>) -> Result<()> {
+        self.at_least(Version::V3)?;
+        if n >= 8 {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        if let Some(t) = t {
+            self.check_texture(t)?;
+        }
+        self.write(Key::Texture(n)).textures[n] = t.cloned();
+        Ok(())
+    }
+    pub fn texture(&self, n: usize) -> Result<Option<Surface>> {
+        self.state
+            .textures
+            .get(n)
+            .cloned()
+            .ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
+    pub fn set_material(&mut self, m: Material) -> Result<()> {
+        self.at_least(Version::V7)?;
+        m.validate()?;
+        self.write(Key::Material).material = m;
+        Ok(())
+    }
+    pub fn material(&self) -> Material {
+        self.state.material
+    }
+    pub fn set_light(&mut self, n: u32, l: Light) -> Result<()> {
+        self.at_least(Version::V7)?;
+        l.validate()?;
+        self.write(Key::Light(n)).lights.insert(n, l);
+        Ok(())
+    }
+    pub fn light(&self, n: u32) -> Result<Light> {
+        self.state
+            .lights
+            .get(&n)
+            .copied()
+            .ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
+    pub fn enable_light(&mut self, n: u32, enabled: bool) -> Result<()> {
+        self.at_least(Version::V7)?;
+        if !self.state.lights.contains_key(&n)
+            && self
+                .recording
+                .as_ref()
+                .is_none_or(|b| !b.values.lights.contains_key(&n))
+        {
+            self.set_light(n, Light::default())?;
+        }
+        let active = &mut self.write(Key::LightEnabled(n)).enabled;
+        if enabled {
+            active.insert(n);
+        } else {
+            active.remove(&n);
+        }
+        Ok(())
+    }
+    pub fn light_enabled(&self, n: u32) -> bool {
+        self.state.enabled.contains(&n)
+    }
+    pub fn set_clip_plane(&mut self, n: usize, plane: [f32; 4]) -> Result<()> {
+        self.at_least(Version::V7)?;
+        if n >= 6 || !plane.into_iter().all(f32::is_finite) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        self.write(Key::Plane(n)).planes[n] = plane;
+        Ok(())
+    }
+    pub fn clip_plane(&self, n: usize) -> Result<[f32; 4]> {
+        self.state
+            .planes
+            .get(n)
+            .copied()
+            .ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
+    pub fn begin_state_block(&mut self) -> Result<()> {
+        self.at_least(Version::V7)?;
+        if self.recording.is_some() {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        self.recording = Some(Block::capture(&self.state, BTreeSet::new()));
+        Ok(())
+    }
+    pub fn end_state_block(&mut self) -> Result<u32> {
+        let id = token()?;
+        let b = self
+            .recording
+            .take()
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        self.blocks.insert(id, b);
+        Ok(id)
+    }
+    pub fn create_state_block(&mut self, kind: BlockKind) -> Result<u32> {
+        self.at_least(Version::V7)?;
+        if self.recording.is_some() {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let keys = self.state.keys().filter(|k| k.included(kind)).collect();
+        let id = token()?;
+        self.blocks.insert(id, Block::capture(&self.state, keys));
+        Ok(id)
+    }
+    pub fn capture_state_block(&mut self, id: u32) -> Result<()> {
+        if self.recording.is_some() {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let block = self
+            .blocks
+            .get_mut(&id)
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        for &k in &block.keys {
+            block.values.copy_key(&self.state, k)
+        }
+        Ok(())
+    }
+    pub fn apply_state_block(&mut self, id: u32) -> Result<()> {
+        if self.recording.is_some() {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let b = self
+            .blocks
+            .get(&id)
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        for &k in &b.keys {
+            self.state.copy_key(&b.values, k)
+        }
+        Ok(())
+    }
+    pub fn delete_state_block(&mut self, id: u32) -> Result<()> {
+        self.blocks
+            .remove(&id)
+            .map(|_| ())
+            .ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
+    pub fn clear(
+        &self,
+        renderer: &mut impl Renderer,
+        rects: &[Rect],
+        color: Option<u32>,
+        z: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        let v = self.viewport();
+        self.clear_view(renderer, v, rects, color, z, stencil)
+    }
+    fn clear_view(
+        &self,
+        renderer: &mut impl Renderer,
+        v: Viewport,
+        rects: &[Rect],
+        color: Option<u32>,
+        z: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        let target = self.target.render_image()?;
+        let depth = self.target.depth_image()?;
+        if z.is_some_and(|n| !(0.0..=1.0).contains(&n)) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        if z.is_some() && depth.is_none() {
+            return Err(Direct3dError::DEPTH_MISSING);
+        }
+        if stencil.is_some()
+            && depth
+                .as_ref()
+                .is_none_or(|d| d.format() != PixelFormat::Z24S8)
+        {
+            return Err(Direct3dError::STENCIL_MISSING);
+        }
+        let bound = Rect {
+            left: v.x,
+            top: v.y,
+            right: (v.x + v.width).min(target.width()),
+            bottom: (v.y + v.height).min(target.height()),
+        };
+        let mut visible = Vec::new();
+        let input = if rects.is_empty() {
+            std::slice::from_ref(&bound)
+        } else {
+            rects
+        };
+        for r in input {
+            let part = Rect {
+                left: r.left.max(bound.left),
+                top: r.top.max(bound.top),
+                right: r.right.min(bound.right),
+                bottom: r.bottom.min(bound.bottom),
+            };
+            if part.left < part.right && part.top < part.bottom {
+                visible.push(part)
+            }
+        }
+        if !visible.is_empty() {
+            renderer.clear(Clear {
+                target: &target,
+                depth: depth.as_ref(),
+                rects: &visible,
+                color: color.map(vertex::argb),
+                z,
+                stencil,
+            })?;
+        }
         Ok(())
     }
 }

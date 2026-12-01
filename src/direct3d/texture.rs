@@ -1,0 +1,178 @@
+use super::*;
+use crate::graphics::Image;
+
+struct CopyLevel {
+    source: Image,
+    dest: Image,
+    rect: Rect,
+    point: [u32; 2],
+}
+
+pub(super) struct Load {
+    levels: Vec<CopyLevel>,
+    source: Surface,
+    dest: Surface,
+}
+
+impl Load {
+    pub fn plan(
+        dest: &Surface,
+        source: &Surface,
+        rect: Option<Rect>,
+        mut point: [u32; 2],
+    ) -> Result<Self> {
+        let s = source.descriptor();
+        let d = dest.descriptor();
+        let mut region = rect.unwrap_or(Rect {
+            left: 0,
+            top: 0,
+            right: s.width,
+            bottom: s.height,
+        });
+        let fits = |r: Rect, p: [u32; 2], w: u32, h: u32| {
+            r.left < r.right
+                && r.top < r.bottom
+                && r.right <= w
+                && r.bottom <= h
+                && p[0].checked_add(r.right - r.left).is_some_and(|x| x <= w)
+                && p[1].checked_add(r.bottom - r.top).is_some_and(|y| y <= h)
+        };
+        if !source.same_device(dest)
+            || !fits(region, point, s.width, s.height)
+            || d.format != s.format
+        {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let mut levels = Vec::new();
+        for level in 0..s.mip_levels {
+            if levels.len() == d.mip_levels as usize {
+                break;
+            }
+            let src = source.mip_level(level)?.texture_image()?;
+            let dst = dest.mip_level(levels.len() as u32)?.texture_image()?;
+            if src.width() == dst.width() && src.height() == dst.height() {
+                // Odd sizes saturate to one at the end of a mip chain.
+                region.right = region.right.min(src.width());
+                region.bottom = region.bottom.min(src.height());
+                if !fits(region, point, src.width(), src.height()) {
+                    return Err(Direct3dError::INVALID_PARAMETERS);
+                }
+                levels.push(CopyLevel {
+                    source: src,
+                    dest: dst,
+                    rect: region,
+                    point,
+                });
+            }
+            point = point.map(|x| x / 2);
+            region = Rect {
+                left: region.left / 2,
+                top: region.top / 2,
+                right: region.right.div_ceil(2),
+                bottom: region.bottom.div_ceil(2),
+            };
+        }
+        if levels.len() != d.mip_levels as usize {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        Ok(Self {
+            source: source.clone(),
+            dest: dest.clone(),
+            levels,
+        })
+    }
+
+    pub fn issue(&self, r: &mut impl Renderer) -> Result<()> {
+        for l in &self.levels {
+            match r.copy_rect(&l.source, l.rect, &l.dest, l.point[0], l.point[1]) {
+                Ok(()) => (),
+                Err(RenderError::Unsupported) => l.copy_cpu()?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let (Ok(from), Ok(to)) = (self.source.palette(), self.dest.palette()) {
+            let entries = from.snapshot();
+            if entries.len() == to.snapshot().len() {
+                to.set_entries(0, &entries)?;
+            }
+        }
+        for source in [true, false] {
+            if let Ok(key) = self.source.color_key(source) {
+                self.dest.set_color_key(source, Some(key))?;
+            }
+        }
+        Ok(())
+    }
+}
+impl CopyLevel {
+    fn copy_cpu(&self) -> Result<()> {
+        let r = self.rect;
+        let bpp = self.source.format().bytes_per_pixel() as usize;
+        let len = (r.right - r.left) as usize * bpp;
+        let pitch = self.source.pitch() as usize;
+        let row_count = (r.bottom - r.top) as usize;
+        let failure = |_| Direct3dError::from(RenderError::WouldBlock);
+        let mut data = Vec::new();
+        data.try_reserve_exact(len * row_count)
+            .map_err(|_| Direct3dError::OUT_OF_MEMORY)?;
+        self.source
+            .try_read(|bytes| {
+                for y in r.top as usize..r.bottom as usize {
+                    let offset = y * pitch + r.left as usize * bpp;
+                    data.extend_from_slice(&bytes[offset..offset + len]);
+                }
+            })
+            .map_err(failure)?;
+        self.dest
+            .try_write(|bytes| {
+                for (y, row) in data.chunks_exact(len).enumerate() {
+                    let at = (self.point[1] as usize + y) * self.dest.pitch() as usize
+                        + self.point[0] as usize * bpp;
+                    bytes[at..at + len].copy_from_slice(row);
+                }
+            })
+            .map_err(failure)?;
+        Ok(())
+    }
+}
+impl Device {
+    pub fn load(
+        &self,
+        r: &mut impl Renderer,
+        dest: &Surface,
+        point: Option<[u32; 2]>,
+        src: &Surface,
+        region: Option<Rect>,
+        flags: u32,
+    ) -> Result<()> {
+        self.at_least(Version::V7)?;
+        if flags != 0 {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
+        self.check_texture(dest)?;
+        self.check_texture(src)?;
+        Load::plan(dest, src, region, point.unwrap_or([0, 0]))?.issue(r)
+    }
+    pub fn preload(&self, r: &mut impl Renderer, texture: &Surface) -> Result<()> {
+        self.at_least(Version::V7)?;
+        self.check_texture(texture)?;
+        for n in 0..texture.descriptor().mip_levels {
+            r.preload(&texture.mip_level(n)?.texture_image()?)?;
+        }
+        Ok(())
+    }
+    pub fn evict_managed_textures(&self, r: &mut impl Renderer) -> Result<()> {
+        self.at_least(Version::V3)?;
+        let mut result = Ok(());
+        self.target.creator().enumerate_surfaces(|s| {
+            if s.descriptor().managed && !s.is_lost() {
+                result = s
+                    .texture_image()
+                    .map_err(Direct3dError::from)
+                    .and_then(|image| r.evict(&image).map_err(Direct3dError::from));
+            }
+            result.is_ok()
+        });
+        result
+    }
+}

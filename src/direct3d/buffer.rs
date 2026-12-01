@@ -1,0 +1,167 @@
+use super::*;
+use std::cell::OnceCell;
+use vertex::InputVertex;
+
+pub struct BufferCaps;
+impl BufferCaps {
+    pub const DO_NOT_CLIP: u32 = 1;
+    pub const SYSTEM_MEMORY: u32 = 0x800;
+    pub const WRITE_ONLY: u32 = 0x1_0000;
+    pub const OPTIMIZED: u32 = 0x8000_0000;
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VertexBufferDesc {
+    pub size: u32,
+    pub caps: u32,
+    pub fvf: u32,
+    pub vertex_count: u32,
+}
+pub struct VertexBuffer {
+    desc: VertexBufferDesc,
+    format: VertexFormat,
+    bytes: Vec<u8>,
+    locked: bool,
+    revision: u64,
+    decoded: OnceCell<Rc<[InputVertex]>>,
+}
+impl VertexBuffer {
+    pub fn new(desc: VertexBufferDesc) -> Result<Self> {
+        if desc.size != 16
+            || desc.caps
+                & !(BufferCaps::DO_NOT_CLIP | BufferCaps::SYSTEM_MEMORY | BufferCaps::WRITE_ONLY)
+                != 0
+            || desc.vertex_count == 0
+            || desc.vertex_count > u16::MAX.into()
+        {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        let format = VertexFormat::new(desc.fvf)?;
+        let len = (desc.vertex_count as usize)
+            .checked_mul(format.size())
+            .ok_or(Direct3dError::OUT_OF_MEMORY)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Direct3dError::OUT_OF_MEMORY)?;
+        bytes.resize(len, 0);
+        Ok(Self {
+            desc,
+            format,
+            bytes,
+            locked: false,
+            revision: 0,
+            decoded: OnceCell::new(),
+        })
+    }
+    pub fn descriptor(&self) -> VertexBufferDesc {
+        self.desc
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn lock(&mut self) -> Result<&mut [u8]> {
+        if self.locked {
+            return Err(Direct3dError::BUFFER_LOCKED);
+        }
+        self.locked = true;
+        self.decoded.take();
+        Ok(&mut self.bytes)
+    }
+    pub fn unlock(&mut self) -> Result<()> {
+        if !self.locked {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        self.locked = false;
+        self.revision += 1;
+        Ok(())
+    }
+    pub fn optimize(&mut self) -> Result<()> {
+        self.decoded()?;
+        self.desc.caps |= BufferCaps::OPTIMIZED;
+        Ok(())
+    }
+    pub(super) fn decoded(&self) -> Result<Rc<[InputVertex]>> {
+        if self.locked {
+            return Err(Direct3dError::BUFFER_LOCKED);
+        }
+        if let Some(data) = self.decoded.get() {
+            return Ok(data.clone());
+        }
+        let result: Rc<[InputVertex]> = self
+            .format
+            .decode(
+                &self.bytes,
+                self.desc.vertex_count as usize,
+                self.format.size(),
+            )?
+            .into();
+        let _ = self.decoded.set(result.clone());
+        Ok(result)
+    }
+    pub fn process_vertices(
+        &mut self,
+        device: &Device,
+        destination: usize,
+        source: &VertexBuffer,
+        first: usize,
+        count: usize,
+        lighting: bool,
+    ) -> Result<()> {
+        let src = source.decoded()?;
+        let end = first
+            .checked_add(count)
+            .ok_or(Direct3dError::INVALID_VERTEX)?;
+        self.process(
+            device,
+            destination,
+            src.get(first..end).ok_or(Direct3dError::INVALID_VERTEX)?,
+            lighting,
+        )
+    }
+    pub fn process_strided(
+        &mut self,
+        device: &Device,
+        destination: usize,
+        fvf: u32,
+        streams: &StridedVertices,
+        count: usize,
+        lighting: bool,
+    ) -> Result<()> {
+        device.at_least(Version::V7)?;
+        let input = VertexFormat::new(fvf)?.decode_strided(streams, count)?;
+        self.process(device, destination, &input, lighting)
+    }
+    fn process(
+        &mut self,
+        device: &Device,
+        start: usize,
+        input: &[InputVertex],
+        lighting: bool,
+    ) -> Result<()> {
+        if self.locked {
+            return Err(Direct3dError::BUFFER_LOCKED);
+        }
+        if self.desc.fvf & 0x0e != 4
+            || start
+                .checked_add(input.len())
+                .is_none_or(|n| n > self.desc.vertex_count as usize)
+        {
+            return Err(Direct3dError::INVALID_VERTEX);
+        }
+        let image = device.target.render_image()?;
+        let lights = device.lights_for(&device.state, device.current.as_ref());
+        let mut t = draw::transform_for(&device.state, device.viewport(), &lights, &image);
+        t.lighting = lighting;
+        let stride = self.format.size();
+        let mut output = Vec::with_capacity(input.len() * stride);
+        for &v in input {
+            self.format
+                .encode(&t.process(v)?.transformed()?, &mut output);
+        }
+        let at = start * stride;
+        self.bytes[at..at + output.len()].copy_from_slice(&output);
+        self.revision += 1;
+        self.decoded.take();
+        Ok(())
+    }
+}

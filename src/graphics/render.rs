@@ -337,6 +337,10 @@ pub trait Renderer {
     fn image_resident(&self, _image: &Image) -> bool {
         false
     }
+    /// Bring the complete immutable stream snapshot into the ordinary draw cache.
+    fn preload_buffer(&mut self, _data: &std::rc::Rc<[u8]>) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn evict_buffer(&mut self, _data: &std::rc::Rc<[u8]>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }

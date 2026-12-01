@@ -2,6 +2,52 @@ use super::super::resources::SurfaceParent;
 use super::*;
 
 impl Objects {
+    /// PreLoad is a best-effort hint with no native HRESULT. A valid call can
+    /// leave a busy or unaffordable resource for the draw that actually uses it.
+    pub fn preload(
+        &self,
+        id: ObjectId,
+        renderer: &mut impl crate::graphics::Renderer,
+    ) -> Result<()> {
+        let object = &self.entry(id)?.object;
+        let texture = match object {
+            Object::Texture(t) => t,
+            Object::Mono(_) => return Ok(()),
+            Object::Surface(s) if id.interface == Interface::Surface9 => {
+                if s.pool() != Pool::Managed {
+                    return Ok(());
+                }
+                if let Some(SurfaceParent::Texture(t)) = s.parent.as_deref() {
+                    t
+                } else {
+                    if !s.image().leased() && !renderer.image_resident(s.image()) {
+                        let _ = renderer.preload(s.image());
+                    }
+                    return Ok(());
+                }
+            }
+            Object::Buffer(b) => {
+                if b.pool() == Pool::Managed
+                    && let Ok(bytes) = b.snapshot()
+                {
+                    let _ = renderer.preload_buffer(&bytes);
+                }
+                return Ok(());
+            }
+            _ => return Err(Error::INVALID_CALL),
+        };
+        if texture.pool() == Pool::Managed {
+            for level in texture.levels.iter().skip(texture.lod() as usize).flatten() {
+                let img = level.image();
+                if !img.leased() && !renderer.image_resident(img) && renderer.preload(img).is_err()
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn private_data(&self, id: ObjectId) -> Result<ResourcePrivateData> {
         use super::super::private_data::View;
         let (life, view) = match &self.entry(id)?.object {

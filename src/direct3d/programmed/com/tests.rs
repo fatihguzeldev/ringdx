@@ -344,3 +344,85 @@ fn private_data_keeps_native_references_per_view_and_allows_reentrant_release() 
         assert_eq!(view.free(TAG), Err(Error::INVALID_CALL));
     }
 }
+
+#[test]
+fn managed_preload_reuses_resident_levels_and_skips_locked_or_nonmanaged_resources() {
+    use crate::graphics::{self as g, Image};
+    use std::{collections::HashMap, rc::Rc};
+    #[derive(Default)]
+    struct Cache {
+        images: HashMap<u64, u64>,
+        uploads: usize,
+        streams: Vec<Rc<[u8]>>,
+    }
+    impl g::Renderer for Cache {
+        fn clear(&mut self, _: g::Clear<'_>) -> std::result::Result<(), g::RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: g::Draw<'_>) -> std::result::Result<(), g::RenderError> {
+            unreachable!()
+        }
+        fn preload(&mut self, s: &Image) -> std::result::Result<(), g::RenderError> {
+            self.uploads += 1;
+            self.images.insert(s.id(), s.revision());
+            Ok(())
+        }
+        fn image_resident(&self, s: &Image) -> bool {
+            self.images.get(&s.id()) == Some(&s.revision())
+        }
+        fn preload_buffer(&mut self, b: &Rc<[u8]>) -> std::result::Result<(), g::RenderError> {
+            if !self.streams.iter().any(|old| Rc::ptr_eq(old, b)) {
+                self.streams.push(b.clone());
+            }
+            Ok(())
+        }
+    }
+    let mut objs = Objects::new(1);
+    let (_, device) = create(&mut objs, Version::D3d9, PointerWidth::Bits32);
+    let t = objs
+        .device_mut(device)
+        .unwrap()
+        .create_texture(
+            TextureKind::Texture2D,
+            4,
+            4,
+            1,
+            3,
+            PixelFormat::Argb8888,
+            Usage(0),
+            Pool::Managed,
+        )
+        .unwrap();
+    t.set_lod(1);
+    let texture = objs.export_texture(device, t).unwrap();
+    let level = objs.texture_level(texture, 1, 0).unwrap();
+    let mut cache = Cache::default();
+    objs.preload(level, &mut cache).unwrap();
+    objs.preload(texture, &mut cache).unwrap();
+    assert_eq!(cache.uploads, 2);
+    let mut lock = objs
+        .surface(level)
+        .unwrap()
+        .lock(None, LockFlags(0))
+        .unwrap();
+    lock.bytes_mut().unwrap()[0] = 99;
+    objs.preload(level, &mut cache).unwrap();
+    assert_eq!(cache.uploads, 2);
+    lock.unlock().unwrap();
+    objs.preload(texture, &mut cache).unwrap();
+    assert_eq!(cache.uploads, 3);
+    for pool in [Pool::Default, Pool::Managed] {
+        let b = objs
+            .device_mut(device)
+            .unwrap()
+            .create_buffer(BufferKind::Vertex, 12, Usage(0), pool)
+            .unwrap();
+        let id = objs.export_buffer(device, b).unwrap();
+        let map = objs.buffer(id).unwrap().lock(0, 0, LockFlags(0)).unwrap();
+        objs.preload(id, &mut cache).unwrap();
+        drop(map);
+        objs.preload(id, &mut cache).unwrap();
+        objs.preload(id, &mut cache).unwrap();
+        assert_eq!(cache.streams.len(), usize::from(pool == Pool::Managed));
+    }
+}

@@ -310,3 +310,35 @@ pub(super) fn point_instances(
     }
     Ok((streams, count))
 }
+
+impl super::Renderer {
+    pub(in crate::webgpu) fn preload_program_buffer(
+        &mut self,
+        data: &std::rc::Rc<[u8]>,
+    ) -> Result<()> {
+        self.live()?;
+        let size = data
+            .len()
+            .checked_next_multiple_of(4)
+            .ok_or(RenderError::OutOfMemory)?;
+        if size == 0 || size as u64 > self.limits.max_buffer_size {
+            return Err(RenderError::Unsupported);
+        }
+        let geometry = &mut self.program.geometry;
+        if geometry.0.len() == geometry.0.capacity() && !geometry.resident(data) {
+            geometry.retire();
+            geometry
+                .0
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
+        }
+        geometry.bind(
+            &self.device,
+            &self.queue,
+            data,
+            0..data.len(),
+            &mut self.stats.geometry_bytes_uploaded,
+        );
+        Ok(())
+    }
+}

@@ -29,6 +29,12 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn resident(&self, image: &Image) -> bool {
+        self.inputs
+            .get(&image.id())
+            .is_some_and(|input| input.revision == image.revision())
+    }
+
     pub(super) fn cached_bytes(&self) -> u64 {
         self.outputs
             .values()

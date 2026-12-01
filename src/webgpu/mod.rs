@@ -578,7 +578,13 @@ impl Render for Renderer {
         }
     }
 
+    fn preload_buffer(&mut self, data: &Rc<[u8]>) -> Result<()> {
+        self.preload_program_buffer(data)
+    }
     fn image_resident(&self, image: &Image) -> bool {
+        if image.format() == PixelFormat::Index8 {
+            return self.indexed.resident(image);
+        }
         self.images
             .get(&image.id())
             .is_some_and(|r| r.revision.get() == image.revision())

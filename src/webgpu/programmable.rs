@@ -1,0 +1,362 @@
+mod geometry;
+mod pipeline;
+mod textures;
+mod uniforms;
+
+use super::{Renderer, Result, attachment, image, ops};
+use crate::graphics::{
+    Compare, Image, PixelFormat, Rect, RenderError,
+    programmable::{Backend, Draw, Viewport},
+};
+use std::{cell::OnceCell, collections::HashSet, ops::Range};
+
+#[derive(Default)]
+pub(super) struct State {
+    geometry: geometry::Geometry,
+    pipelines: pipeline::Pipelines,
+    uniforms: OnceCell<uniforms::Uniforms>,
+    textures: textures::Textures,
+    batch: Option<Pass>,
+}
+struct Pass {
+    colors: Vec<Option<(u64, wgpu::TextureView)>>,
+    depth: Option<(u64, wgpu::TextureView, bool)>,
+    srgb: bool,
+    samples: HashSet<u64>,
+    commands: Vec<Command>,
+}
+struct Command {
+    pipeline: wgpu::RenderPipeline,
+    groups: [wgpu::BindGroup; 2],
+    streams: Vec<(u32, wgpu::Buffer, u64)>,
+    index: Option<(wgpu::Buffer, u64, wgpu::IndexFormat)>,
+    range: Range<u32>,
+    base_vertex: i32,
+    instances: u32,
+    viewport: Viewport,
+    scissor: Rect,
+    stencil: u32,
+}
+impl State {
+    pub(super) fn pending_use(&self, id: u64) -> bool {
+        self.batch.as_ref().is_some_and(|p| {
+            p.colors.iter().flatten().any(|(color, _)| *color == id)
+                || p.depth.as_ref().is_some_and(|d| d.0 == id)
+                || p.samples.contains(&id)
+        })
+    }
+}
+impl Pass {
+    fn matches(&self, draw: &Draw) -> bool {
+        self.srgb == draw.raster.srgb_write
+            && self.depth.as_ref().map(|z| z.0) == draw.depth.map(Image::id)
+            && self
+                .colors
+                .iter()
+                .map(|c| c.as_ref().map(|(id, _)| *id))
+                .eq(draw.colors.iter().map(|c| c.as_ref().map(Image::id)))
+    }
+}
+fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
+    let first = draw
+        .colors
+        .first()
+        .and_then(Option::as_ref)
+        .ok_or(RenderError::InvalidCall)?;
+    let (w, h) = (first.width(), first.height());
+    let invalid = || RenderError::InvalidCall;
+    if draw.colors.len() > 4
+        || draw.colors.len() > limits.max_color_attachments as usize
+        || draw.textures.len() != draw.shader.textures().len()
+    {
+        return Err(invalid());
+    }
+    for (i, color) in draw
+        .colors
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.as_ref().map(|c| (i, c)))
+    {
+        if !matches!(
+            color.format(),
+            PixelFormat::Argb8888 | PixelFormat::Xrgb8888 | PixelFormat::Bgr24
+        ) {
+            return Err(RenderError::Unsupported);
+        }
+        if (color.width(), color.height()) != (w, h)
+            || draw.colors[..i]
+                .iter()
+                .flatten()
+                .any(|prev| prev.id() == color.id())
+        {
+            return Err(invalid());
+        }
+        if color.leased() {
+            return Err(RenderError::WouldBlock);
+        }
+    }
+    if draw
+        .depth
+        .is_some_and(|z| !z.format().is_depth() || z.width() != w || z.height() != h)
+        || draw.raster.stencil.is_some()
+            && draw.depth.is_none_or(|z| z.format() != PixelFormat::Z24S8)
+        || draw.depth.is_none()
+            && (draw.raster.depth_write
+                || draw.raster.depth_test != Compare::Always
+                || draw.shader.depth_output())
+    {
+        return Err(invalid());
+    }
+    if draw.depth.is_some_and(Image::leased) {
+        return Err(RenderError::WouldBlock);
+    }
+    for binding in draw.textures {
+        if binding.images.iter().any(|i| {
+            i.format().is_depth() || draw.colors.iter().flatten().any(|c| c.id() == i.id())
+        }) {
+            return Err(invalid());
+        }
+    }
+    let viewport = draw.viewport.unwrap_or(Viewport {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        near: 0.,
+        far: 1.,
+    });
+    if viewport.width == 0
+        || viewport.height == 0
+        || viewport.width > w
+        || viewport.height > h
+        || viewport.x > w - viewport.width
+        || viewport.y > h - viewport.height
+        || !(0.0..=1.0).contains(&viewport.near)
+        || !(viewport.near..=1.0).contains(&viewport.far)
+    {
+        return Err(invalid());
+    }
+    let rect = draw.scissor.unwrap_or(super::full(first));
+    if rect.left > rect.right || rect.top > rect.bottom {
+        return Err(invalid());
+    }
+    let rect = Rect {
+        left: rect.left.min(w),
+        right: rect.right.min(w),
+        top: rect.top.min(h),
+        bottom: rect.bottom.min(h),
+    };
+    Ok((viewport, rect))
+}
+impl Backend for Renderer {
+    fn draw(&mut self, draw: &Draw) -> Result<()> {
+        self.live()?;
+        let (viewport, scissor) = validate(draw, &self.limits)?;
+        let inputs = geometry::layout(draw, &self.limits)?;
+        if draw.range.is_empty()
+            || draw.instances == 0
+            || scissor.left == scissor.right
+            || scissor.top == scissor.bottom
+        {
+            return Ok(());
+        }
+        if self.batch.is_some()
+            || self
+                .program
+                .batch
+                .as_ref()
+                .is_some_and(|p| !p.matches(draw))
+        {
+            self.flush()?;
+        }
+        let color_format = if draw.raster.srgb_write {
+            image::COLOR.add_srgb_suffix()
+        } else {
+            image::COLOR
+        };
+        let colors = draw
+            .colors
+            .iter()
+            .map(|i| i.as_ref().map(|_| color_format))
+            .collect();
+        let depth = draw.depth.map(image::format).transpose()?;
+        self.program
+            .uniforms
+            .get_or_init(|| uniforms::Uniforms::new(&self.device));
+        let uniforms = self.program.uniforms.get_mut().unwrap();
+        let (pipeline, samples_layout) = self.program.pipelines.get(
+            &self.device,
+            &uniforms.layout,
+            draw,
+            inputs.clone(),
+            colors,
+            depth,
+        );
+        let constants = uniforms.bind(&self.device, draw.registers, viewport)?;
+        let samples = self.shader_textures(draw, &samples_layout)?;
+        // Realization orders CPU changes to any color or depth surface after queued draws.
+        let colors = draw
+            .colors
+            .iter()
+            .map(|i| {
+                i.as_ref()
+                    .map(|color| Ok((color.id(), self.gpu(color)?)))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
+        let mut streams = Vec::new();
+        for (slot, _) in inputs.0.iter().enumerate().filter(|(_, s)| s.is_some()) {
+            let source = draw.streams.iter().find(|s| s.slot == slot as u32).unwrap();
+            streams.push((
+                source.slot,
+                self.program.geometry.bind(&self.device, &source.data),
+                u64::from(source.byte_offset),
+            ));
+        }
+        let index = draw.indices.map(|i| {
+            (
+                self.program.geometry.bind(&self.device, &i.data),
+                u64::from(i.byte_offset),
+                pipeline::index(i.format),
+            )
+        });
+        let pass = self.program.batch.get_or_insert_with(|| Pass {
+            colors: colors
+                .into_iter()
+                .map(|c| {
+                    c.map(|(id, gpu)| {
+                        let view = if draw.raster.srgb_write {
+                            gpu.texture.create_view(&wgpu::TextureViewDescriptor {
+                                format: Some(color_format),
+                                ..Default::default()
+                            })
+                        } else {
+                            gpu.view
+                        };
+                        (id, view)
+                    })
+                })
+                .collect(),
+            depth: depth.map(|(id, gpu)| (id, gpu.view, gpu.texture.format().has_stencil_aspect())),
+            srgb: draw.raster.srgb_write,
+            samples: Default::default(),
+            commands: Vec::new(),
+        });
+        pass.samples.extend(
+            draw.textures
+                .iter()
+                .flat_map(|s| s.images.iter().map(Image::id)),
+        );
+        pass.commands.push(Command {
+            pipeline,
+            groups: [constants, samples],
+            streams,
+            index,
+            range: draw.range.clone(),
+            base_vertex: draw.base_vertex,
+            instances: draw.instances,
+            viewport,
+            scissor,
+            stencil: draw.stencil_reference,
+        });
+        for (i, color) in draw.colors.iter().enumerate() {
+            if let Some(color) = color
+                && draw.shader.color_output_mask() & (1 << i) != 0
+                && draw.raster.write_mask[i] != 0
+            {
+                self.mark(color);
+            }
+        }
+        if let Some(depth) = draw.depth
+            && (draw.raster.depth_write || draw.raster.stencil.is_some_and(|s| s.writes()))
+        {
+            self.mark(depth);
+        }
+        Ok(())
+    }
+}
+impl Renderer {
+    pub(super) fn flush_program(&mut self) {
+        let Some(batch) = self.program.batch.take() else {
+            return;
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let colors = batch
+                .colors
+                .iter()
+                .map(|c| c.as_ref().map(|(_, v)| attachment(v, None)))
+                .collect::<Vec<_>>();
+            let depth_stencil_attachment = batch.depth.as_ref().map(|(_, view, stencil)| {
+                wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(ops(None)),
+                    stencil_ops: stencil.then(|| ops(None)),
+                }
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Direct3D shader draws"),
+                color_attachments: &colors,
+                depth_stencil_attachment,
+                ..Default::default()
+            });
+            let mut previous: Option<&Command> = None;
+            for cmd in &batch.commands {
+                if previous.is_none_or(|p| p.pipeline != cmd.pipeline) {
+                    pass.set_pipeline(&cmd.pipeline);
+                }
+                for (i, g) in cmd.groups.iter().enumerate() {
+                    if previous.is_none_or(|p| p.groups[i] != *g) {
+                        pass.set_bind_group(i as u32, g, &[]);
+                    }
+                }
+                for (i, buffer, offset) in &cmd.streams {
+                    if previous.is_none_or(|p| !p.streams.contains(&(*i, buffer.clone(), *offset)))
+                    {
+                        pass.set_vertex_buffer(*i, buffer.slice(*offset..));
+                    }
+                }
+                if previous.is_none_or(|p| p.viewport != cmd.viewport) {
+                    let v = cmd.viewport;
+                    pass.set_viewport(
+                        v.x as f32,
+                        v.y as f32,
+                        v.width as f32,
+                        v.height as f32,
+                        v.near,
+                        v.far,
+                    );
+                }
+                if previous.is_none_or(|p| p.scissor != cmd.scissor) {
+                    let r = cmd.scissor;
+                    pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                }
+                if batch.depth.as_ref().is_some_and(|z| z.2)
+                    && previous.is_none_or(|p| p.stencil != cmd.stencil)
+                {
+                    pass.set_stencil_reference(cmd.stencil);
+                }
+                if let Some((buffer, offset, format)) = &cmd.index {
+                    if previous.is_none_or(|p| p.index != cmd.index) {
+                        pass.set_index_buffer(buffer.slice(*offset..), *format);
+                    }
+                    pass.draw_indexed(cmd.range.clone(), cmd.base_vertex, 0..cmd.instances);
+                } else {
+                    pass.draw(cmd.range.clone(), 0..cmd.instances);
+                }
+                previous = Some(cmd);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        self.stats.batches += 1;
+        self.stats.render_passes += 1;
+        self.stats.draws += batch.commands.len() as u64;
+        self.program.geometry.retire();
+        self.program.pipelines.retire();
+        if let Some(u) = self.program.uniforms.get_mut() {
+            u.retire();
+        }
+        self.retire_images(|_, r| r.owner.upgrade().is_none());
+    }
+}

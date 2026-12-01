@@ -132,6 +132,7 @@ impl Renderer {
 
     pub fn flush(&mut self) -> Result<()> {
         self.live()?;
+        self.flush_program();
         let Some(batch) = self.batch.take() else {
             return Ok(());
         };

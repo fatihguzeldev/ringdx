@@ -2,6 +2,7 @@ mod batch;
 mod canvas;
 mod composite;
 mod mip;
+mod programmable;
 mod readback;
 pub(crate) use composite::Layer;
 mod copy;
@@ -108,6 +109,7 @@ pub struct Renderer {
     pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
     batch: Option<Batch>,
+    program: programmable::State,
     commands: Vec<Command>,
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
@@ -199,6 +201,7 @@ impl Renderer {
             images: HashMap::new(),
             pipelines: Default::default(),
             batch: None,
+            program: Default::default(),
             commands: Vec::new(),
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
@@ -258,6 +261,7 @@ impl Renderer {
             .as_ref()
             .is_some_and(|b| b.target == id || b.depth_id == Some(id))
             || self.sampled.contains(&id)
+            || self.program.pending_use(id)
     }
     fn prune_images(&mut self) -> Result<()> {
         self.indexed.prune(&self.queue);

@@ -22,6 +22,7 @@ impl GpuImage {
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC;
+        let srgb = [COLOR.add_srgb_suffix()];
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("legacy surface"),
             size: extent(width, height),
@@ -30,7 +31,7 @@ impl GpuImage {
             dimension: wgpu::TextureDimension::D2,
             format,
             usage,
-            view_formats: &[],
+            view_formats: if format == COLOR { &srgb } else { &[] },
         });
         let view = texture.create_view(&Default::default());
         let sampled = (!format.is_depth_stencil_format()).then(|| shaders.texture(device, &view));

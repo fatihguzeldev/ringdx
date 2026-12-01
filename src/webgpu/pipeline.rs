@@ -543,7 +543,7 @@ impl Shaders {
     }
 }
 
-fn compare(value: Compare) -> wgpu::CompareFunction {
+pub(super) fn compare(value: Compare) -> wgpu::CompareFunction {
     use wgpu::CompareFunction as F;
     match value {
         Compare::Never => F::Never,
@@ -557,7 +557,7 @@ fn compare(value: Compare) -> wgpu::CompareFunction {
     }
 }
 
-fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
+pub(super) fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
     use wgpu::BlendFactor as F;
     match value {
         BlendFactor::Zero => F::Zero,
@@ -579,7 +579,7 @@ fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
     }
 }
 
-fn stencil_op(op: crate::graphics::StencilOp) -> wgpu::StencilOperation {
+pub(super) fn stencil_op(op: crate::graphics::StencilOp) -> wgpu::StencilOperation {
     use crate::graphics::StencilOp as S;
     use wgpu::StencilOperation as W;
     match op {

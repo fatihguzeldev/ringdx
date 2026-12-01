@@ -1,3 +1,5 @@
+#[cfg(target_arch = "wasm32")]
+mod scatter;
 use std::ops::Range;
 
 // The mirror and GPU buffer use the same offsets, including across shorter batches.
@@ -11,6 +13,11 @@ pub(super) struct Mirror {
 impl Mirror {
     #[cfg(target_arch = "wasm32")]
     pub(super) fn reserve(&mut self, end: usize) -> super::Result<()> {
+        if self.dirty.capacity() == 0 {
+            self.dirty
+                .try_reserve(1)
+                .map_err(|_| super::RenderError::OutOfMemory)?;
+        }
         self.bytes
             .try_reserve(end.saturating_sub(self.bytes.len()))
             .map_err(|_| super::RenderError::OutOfMemory)
@@ -39,9 +46,6 @@ impl Mirror {
             })
         {
             for at in (run..=common - BLOCK).step_by(BLOCK) {
-                if self.dirty.len() >= 16 {
-                    break;
-                }
                 if old[at..at + BLOCK] == next[at..at + BLOCK] {
                     if run < at {
                         let diff = changed_range(&old[run..at], &next[run..at]);
@@ -65,7 +69,7 @@ impl Mirror {
         }
         let mut packed = self.used - shared;
         for r in &self.dirty[first_range..] {
-            let lo = r.start.max(start);
+            let lo = r.start.max(start + changed.start);
             let hi = r.end.min(shared);
             if lo < hi {
                 self.bytes[lo..hi].copy_from_slice(&next[lo - start..hi - start]);
@@ -76,26 +80,113 @@ impl Mirror {
         packed as u64
     }
 
+    // Each workgroup reads a (destination, source, length) descriptor in words.
+    fn pack_patches(&self, layout: PatchLayout, bytes: &mut Vec<u8>) {
+        bytes.resize(layout.workgroups as usize * DESCRIPTOR_BYTES, 0);
+        let mut header = 0;
+        for range in &self.dirty {
+            let source = bytes.len();
+            bytes.extend_from_slice(&self.bytes[range.clone()]);
+            for offset in (0..range.len()).step_by(BYTES_PER_WORKGROUP) {
+                let words = [
+                    ((range.start + offset) / 4) as u32,
+                    ((source + offset) / 4) as u32,
+                    ((range.len() - offset).min(BYTES_PER_WORKGROUP) / 4) as u32,
+                ];
+                for word in words {
+                    bytes[header..header + 4].copy_from_slice(&word.to_le_bytes());
+                    header += 4;
+                }
+            }
+        }
+        debug_assert_eq!(header, layout.workgroups as usize * DESCRIPTOR_BYTES);
+        debug_assert_eq!(bytes.len(), layout.bytes);
+    }
+
     fn finish(&mut self) {
         self.used = 0;
         self.dirty.clear();
     }
 }
 
-// Appends move forward. Nearby edits share a queue write; after sixteen spans
-// the final write covers any further edits in the batch.
+// Adjacent draws append in order. Keep distant edits separate until the whole
+// batch is known so the upload can weigh the number of calls against bandwidth.
 fn queue_range(dirty: &mut Vec<Range<usize>>, range: Range<usize>) {
     if range.is_empty() {
         return;
     }
-    let at_limit = dirty.len() >= 16;
     if let Some(last) = dirty.last_mut()
-        && (range.start - last.end <= 256 || at_limit)
+        && range.start - last.end <= 256
     {
         last.end = range.end;
+    } else if dirty.try_reserve(1).is_err() {
+        // The first slot is reserved before accepting geometry.
+        dirty.last_mut().unwrap().end = range.end;
     } else {
         dirty.push(range);
     }
+}
+
+// In the paired Chrome/Metal benchmark the first consistent scatter win was at
+// 128 distant spans. Small lists avoid the scratch copy and compute pass.
+const MIN_SCATTER_RANGES: usize = 128;
+const DESCRIPTOR_BYTES: usize = 12;
+// Limit the sequential work within one group even when a large range shares
+// its upload with many tiny edits.
+const BYTES_PER_WORKGROUP: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct PatchLayout {
+    bytes: usize,
+    workgroups: u32,
+}
+enum Plan {
+    Direct,
+    Span,
+    Scatter(PatchLayout),
+}
+
+fn upload_plan(
+    ranges: &[Range<usize>],
+    buffer_size: u64,
+    binding_limit: u64,
+    max_groups: u32,
+) -> Plan {
+    if ranges.len() < MIN_SCATTER_RANGES {
+        return Plan::Direct;
+    }
+    let span = ranges.last().unwrap().end - ranges[0].start;
+    let mut payload = 0;
+    let mut groups = 0usize;
+    for range in ranges {
+        payload += range.len();
+        groups += range.len().div_ceil(BYTES_PER_WORKGROUP);
+    }
+    let packed = groups
+        .checked_mul(DESCRIPTOR_BYTES)
+        .and_then(|header| header.checked_add(payload));
+    if let Some(bytes) = packed
+        && bytes < span / 2
+        && bytes as u64 <= binding_limit
+        && buffer_size <= binding_limit
+        && groups <= max_groups as usize
+    {
+        Plan::Scatter(PatchLayout {
+            bytes,
+            workgroups: groups as u32,
+        })
+    } else {
+        Plan::Span
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) struct UploadContext<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub limits: &'a wgpu::Limits,
+    pub pipeline: &'a std::cell::OnceCell<wgpu::ComputePipeline>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -103,6 +194,7 @@ fn queue_range(dirty: &mut Vec<Range<usize>>, range: Range<usize>) {
 pub(super) struct Stream {
     pub(super) buffer: Option<wgpu::Buffer>,
     mirror: Mirror,
+    scatter: scatter::Scatter,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -124,35 +216,54 @@ impl Stream {
 
     pub(super) fn upload(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        upload: &mut UploadContext<'_>,
         usage: wgpu::BufferUsages,
-    ) -> u64 {
+    ) -> (u64, u64) {
         let len = self.mirror.used as u64;
-        if len == 0 {
-            return 0;
+        if len == 0 || self.mirror.dirty.is_empty() {
+            return (0, 0);
         }
         if self.buffer.as_ref().is_none_or(|buf| buf.size() < len) {
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.buffer = Some(upload.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("geometry stream"),
-                size: len.next_power_of_two().min(device.limits().max_buffer_size),
-                usage: usage | wgpu::BufferUsages::COPY_DST,
+                size: len.next_power_of_two().min(upload.limits.max_buffer_size),
+                usage: usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }));
+            self.scatter.invalidate_destination();
             self.mirror.dirty.clear();
             self.mirror.dirty.push(0..self.mirror.used);
         }
         let buffer = self.buffer.as_ref().unwrap();
-        let mut uploaded = 0;
-        for range in &self.mirror.dirty {
-            queue.write_buffer(
+        let dirty = &self.mirror.dirty;
+        let plan = upload_plan(
+            dirty,
+            buffer.size(),
+            upload.limits.max_storage_buffer_binding_size,
+            upload.limits.max_compute_workgroups_per_dimension,
+        );
+        let span;
+        let ranges = match plan {
+            Plan::Direct => &dirty[..],
+            Plan::Scatter(layout) if self.scatter.encode(&self.mirror, layout, buffer, upload) => {
+                return (layout.bytes as u64, layout.bytes as u64);
+            }
+            // If staging is unaffordable or outside device limits, send the mirror once.
+            _ => {
+                span = dirty[0].start..dirty.last().unwrap().end;
+                std::slice::from_ref(&span)
+            }
+        };
+        let mut transferred = 0;
+        for range in ranges {
+            upload.queue.write_buffer(
                 buffer,
                 range.start as u64,
                 &self.mirror.bytes[range.clone()],
             );
-            uploaded += range.len() as u64;
+            transferred += range.len() as u64;
         }
-        uploaded
+        (transferred, 0)
     }
 
     pub(super) fn rewind(&mut self) {
@@ -204,7 +315,9 @@ fn changed_range(previous: &[u8], next: &[u8]) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mirror, changed_range};
+    use super::{
+        BYTES_PER_WORKGROUP, MIN_SCATTER_RANGES, Mirror, Plan, changed_range, upload_plan,
+    };
 
     #[test]
     fn mirror_reuses_draw_offsets_and_keeps_the_gpu_tail_across_short_batches() {
@@ -239,7 +352,7 @@ mod tests {
         assert_eq!(changed_range(&old, &new[..1024]), 516..520);
     }
     #[test]
-    fn splits_sparse_edits_inside_one_draw_and_caps_fragmented_writes() {
+    fn splits_sparse_edits_inside_one_draw_and_preserves_fragmented_writes() {
         let mut m = Mirror::default();
         let mut bytes = vec![0; 1 << 20];
         let end = bytes.len();
@@ -254,7 +367,7 @@ mod tests {
             bytes[i] = 37;
         }
         assert!(m.append(&bytes) < end as u64);
-        assert_eq!(m.dirty.len(), 16);
+        assert!(m.dirty.len() > 16);
         assert_eq!(m.bytes, bytes);
         m.finish();
         assert_eq!(m.append(&bytes), 0);
@@ -263,5 +376,52 @@ mod tests {
         assert_eq!(m.append(&bytes), end as u64);
         assert_eq!(m.dirty.len(), 1);
         assert_eq!(m.dirty[0], 0..end);
+    }
+    #[test]
+    fn sparse_patch_descriptors_reconstruct_the_stream_and_respect_device_limits() {
+        let stride = BYTES_PER_WORKGROUP * 2;
+        let mut gpu_bytes = vec![0; stride * (MIN_SCATTER_RANGES + 4)];
+        let mut source = gpu_bytes.clone();
+        let mut mirror = Mirror::default();
+        mirror.append(&source);
+        mirror.finish();
+        for (i, chunk) in source.chunks_exact_mut(stride).enumerate() {
+            if i == 1 {
+                chunk.fill(0xa7);
+            } else {
+                chunk[0..4].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+            }
+            mirror.append(chunk);
+        }
+        let size = source.len() as u64;
+        let Plan::Scatter(layout) = upload_plan(&mirror.dirty, size, size, u32::MAX) else {
+            panic!("many separated edits should share a compact upload");
+        };
+        assert!(layout.workgroups as usize > mirror.dirty.len());
+        assert!(matches!(
+            upload_plan(&mirror.dirty[..2], size, size, 1),
+            Plan::Direct
+        ));
+        assert!(matches!(
+            upload_plan(&mirror.dirty, size, size - 1, u32::MAX),
+            Plan::Span
+        ));
+        assert!(matches!(
+            upload_plan(&mirror.dirty, size, size, layout.workgroups - 1),
+            Plan::Span
+        ));
+        let mut payload = Vec::new();
+        mirror.pack_patches(layout, &mut payload);
+        for header in payload[..layout.workgroups as usize * 12].chunks_exact(12) {
+            let mut words = header
+                .chunks_exact(4)
+                .map(|v| 4 * u32::from_le_bytes(v.try_into().unwrap()) as usize);
+            let dest = words.next().unwrap();
+            let start = words.next().unwrap();
+            let bytes = words.next().unwrap();
+            assert!(bytes <= BYTES_PER_WORKGROUP);
+            gpu_bytes[dest..dest + bytes].copy_from_slice(&payload[start..start + bytes]);
+        }
+        assert_eq!(gpu_bytes, source);
     }
 }

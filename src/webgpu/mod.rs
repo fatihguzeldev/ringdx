@@ -81,6 +81,8 @@ pub struct Statistics {
     pub geometry_bytes_uploaded: u64,
     /// Vertex and index bytes copied into mutable per-batch geometry streams.
     pub geometry_bytes_packed: u64,
+    /// Extra CPU bytes written to compact patch staging, including destination descriptors.
+    pub geometry_patch_bytes_staged: u64,
     pub static_draws: u64,
     pub cached_pipelines: usize,
     pub cached_indexed_bytes: u64,
@@ -112,6 +114,7 @@ pub struct Renderer {
     static_vertices: static_vertices::Cache,
     vertex_stream: Stream,
     index_stream: Stream,
+    patch_pipeline: std::cell::OnceCell<wgpu::ComputePipeline>,
     stats: Statistics,
 }
 
@@ -201,6 +204,7 @@ impl Renderer {
             static_vertices: Default::default(),
             vertex_stream: Stream::default(),
             index_stream: Stream::default(),
+            patch_pipeline: Default::default(),
             stats: Statistics::default(),
         })
     }

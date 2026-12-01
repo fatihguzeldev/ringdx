@@ -104,13 +104,22 @@ impl Renderer {
         {
             return Ok(());
         }
-        self.stats.geometry_bytes_uploaded +=
-            self.vertex_stream
-                .upload(&self.device, &self.queue, wgpu::BufferUsages::VERTEX);
-        self.stats.geometry_bytes_uploaded +=
-            self.index_stream
-                .upload(&self.device, &self.queue, wgpu::BufferUsages::INDEX);
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut upload = stream::UploadContext {
+            device: &self.device,
+            queue: &self.queue,
+            encoder: &mut encoder,
+            limits: &self.limits,
+            pipeline: &self.patch_pipeline,
+        };
+        for (stream, usage) in [
+            (&mut self.vertex_stream, wgpu::BufferUsages::VERTEX),
+            (&mut self.index_stream, wgpu::BufferUsages::INDEX),
+        ] {
+            let (transferred, staged) = stream.upload(&mut upload, usage);
+            self.stats.geometry_bytes_uploaded += transferred;
+            self.stats.geometry_patch_bytes_staged += staged;
+        }
         {
             let colors = [Some(attachment(&batch.color.gpu.view, batch.color_clear))];
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -1,0 +1,13 @@
+@group(0) @binding(0) var<storage, read> patches: array<u32>;
+@group(0) @binding(1) var<storage, read_write> geometry: array<u32>;
+
+@compute @workgroup_size(64)
+fn scatter(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let descriptor = group.x * 3u;
+    let destination = patches[descriptor];
+    let source = patches[descriptor + 1u];
+    let words = patches[descriptor + 2u];
+    for (var i = lane; i < words; i += 64u) {
+        geometry[destination + i] = patches[source + i];
+    }
+}

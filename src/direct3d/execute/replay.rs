@@ -73,7 +73,8 @@ impl Device {
             {
                 load.issue(r).map(|()| run.next_load += 1)
             } else if let Some(packet) = run.draws.get(run.next_draw) {
-                self.finish_packet(r, packet).map(|()| run.next_draw += 1)
+                self.finish_packet(r, packet, None)
+                    .map(|()| run.next_draw += 1)
             } else {
                 break;
             };

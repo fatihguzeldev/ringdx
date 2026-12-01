@@ -2,15 +2,29 @@ mod immediate_contracts;
 mod texture_load;
 use super::*;
 use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc};
-use crate::graphics::{Clear, Draw, DrawVertex};
+use crate::graphics::{Clear, Draw, DrawVertex, PreparedDraw, PreparedGeometryId};
 #[derive(Default)]
 struct Recorder {
+    prepared: Vec<PreparedGeometryId>,
+    reject_prepared: bool,
     targets: Vec<u64>,
     vertices: Vec<Vec<DrawVertex>>,
     clear_targets: Vec<u64>,
     static_draws: Vec<(std::rc::Weak<[DrawVertex]>, u32)>,
 }
 impl Renderer for Recorder {
+    fn draw_prepared(
+        &mut self,
+        prepared: PreparedDraw<'_>,
+    ) -> std::result::Result<(), RenderError> {
+        let (draw, id) = prepared.into_parts();
+        self.prepared.push(id);
+        if std::mem::take(&mut self.reject_prepared) {
+            return Err(RenderError::WouldBlock);
+        }
+        self.draw(draw)
+    }
+
     fn draw(&mut self, draw: Draw<'_>) -> std::result::Result<(), RenderError> {
         self.targets.push(draw.target.id());
         self.vertices.push(if draw.indices.is_empty() {
@@ -914,6 +928,64 @@ fn repeated_strided_draws_observe_edits_to_vertices_indices_and_viewport() {
     device.set_render_state(8, 3).unwrap();
     draw(&mut device, &mut renderer).unwrap();
     device.end_scene().unwrap();
+}
+
+#[test]
+fn prepared_geometry_ids_survive_retries_and_change_with_the_snapshot() {
+    let dd = factory();
+    let mut first = device(&dd, Version::V7);
+    let mut second = device(&dd, Version::V7);
+    let mut gpu = Recorder::default();
+    let bytes = triangle();
+    let mut streams = StridedVertices {
+        position: Some(Stream {
+            bytes: bytes.clone(),
+            stride: 32,
+        }),
+        diffuse: Some(Stream {
+            bytes: bytes[16..].to_vec(),
+            stride: 32,
+        }),
+        ..Default::default()
+    };
+    let draw = |d: &mut Device, gpu: &mut Recorder, streams: &StridedVertices| {
+        d.draw_strided(
+            gpu,
+            Primitive::Triangles,
+            0x44,
+            streams,
+            3,
+            Some(&[0, 1, 2]),
+        )
+    };
+    let frame = |d: &mut Device, gpu: &mut Recorder, streams: &StridedVertices| {
+        d.begin_scene().unwrap();
+        draw(d, gpu, streams).unwrap();
+        d.end_scene().unwrap();
+        *gpu.prepared.last().unwrap()
+    };
+
+    let original = frame(&mut first, &mut gpu, &streams);
+    assert_eq!(original, frame(&mut first, &mut gpu, &streams));
+    streams.diffuse.as_mut().unwrap().bytes[..4].copy_from_slice(&0xff123456u32.to_le_bytes());
+    first.begin_scene().unwrap();
+    gpu.reject_prepared = true;
+    assert_eq!(
+        draw(&mut first, &mut gpu, &streams),
+        Err(RenderError::WouldBlock.into())
+    );
+    let edited = *gpu.prepared.last().unwrap();
+    assert_ne!(original, edited);
+    draw(&mut first, &mut gpu, &streams).unwrap();
+    assert_eq!(gpu.prepared.last(), Some(&edited));
+    first.end_scene().unwrap();
+
+    // An empty scene drops the cache entry; the same source now gets a fresh identity.
+    first.begin_scene().unwrap();
+    first.end_scene().unwrap();
+    let recreated = frame(&mut first, &mut gpu, &streams);
+    assert_ne!(recreated, edited);
+    assert_ne!(recreated, frame(&mut second, &mut gpu, &streams));
 }
 
 #[test]

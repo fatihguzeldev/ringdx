@@ -6,7 +6,8 @@ pub(super) mod strided;
 mod vertex_buffer;
 use super::*;
 use crate::graphics::{
-    AddressMode, Draw, DrawState, DrawVertex, Image, SamplerState, StageProgram, TextureStage,
+    AddressMode, Draw, DrawState, DrawVertex, Image, PreparedDraw, PreparedGeometryId,
+    SamplerState, StageProgram, TextureStage,
 };
 use transform::{Processed, Transform};
 use vertex::InputVertex;
@@ -52,7 +53,7 @@ pub(super) struct Packet {
     pub clip: Option<ClipStatus>,
 }
 enum Geometry<'a> {
-    Stream(&'a [DrawVertex], &'a [u32]),
+    Stream(&'a [DrawVertex], &'a [u32], Option<PreparedGeometryId>),
     Resident(&'a Rc<[DrawVertex]>, std::ops::Range<usize>),
 }
 
@@ -77,7 +78,7 @@ impl Packet {
         readback: &mut Option<Image>,
     ) -> Result<()> {
         *readback = None;
-        if matches!(geometry, Geometry::Stream(_, [])) {
+        if matches!(geometry, Geometry::Stream(_, [], _)) {
             return Ok(());
         }
         if self.stages[0].program.rgb == 0 {
@@ -173,7 +174,7 @@ impl DrawSettings {
         stages: [TextureStage<'_>; 2],
     ) -> Result<()> {
         let (vertices, indices) = match &geometry {
-            Geometry::Stream(vertices, indices) => (*vertices, *indices),
+            Geometry::Stream(vertices, indices, _) => (*vertices, *indices),
             Geometry::Resident(storage, range) => (&storage[range.clone()], &[][..]),
         };
         let draw = Draw {
@@ -187,11 +188,11 @@ impl DrawSettings {
             indices,
             state: self.state,
         };
-        if let Geometry::Resident(data, range) = geometry {
-            r.draw_static(draw, data, range.start as u32)?;
-        } else {
-            r.draw(draw)?;
-        }
+        match geometry {
+            Geometry::Resident(data, range) => r.draw_static(draw, data, range.start as u32),
+            Geometry::Stream(_, _, Some(id)) => r.draw_prepared(PreparedDraw::new(draw, id)),
+            Geometry::Stream(_, _, None) => r.draw(draw),
+        }?;
         Ok(())
     }
 }
@@ -556,10 +557,15 @@ impl Device {
         packet.clip = clip;
         Ok(())
     }
-    pub(super) fn finish_packet(&mut self, r: &mut impl Renderer, p: &Packet) -> Result<()> {
+    pub(super) fn finish_packet(
+        &mut self,
+        r: &mut impl Renderer,
+        p: &Packet,
+        id: Option<PreparedGeometryId>,
+    ) -> Result<()> {
         p.submit_geometry(
             r,
-            Geometry::Stream(&p.vertices, &p.indices),
+            Geometry::Stream(&p.vertices, &p.indices, id),
             &mut self.texture_readback,
         )?;
         self.record_packet(p);
@@ -600,7 +606,7 @@ impl Device {
             vertices,
             indices,
         )?;
-        self.finish_packet(r, &p)
+        self.finish_packet(r, &p, None)
     }
     pub fn draw_legacy(
         &mut self,

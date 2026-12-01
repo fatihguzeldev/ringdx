@@ -21,6 +21,7 @@ struct Layout {
 }
 
 struct Entry {
+    id: Option<PreparedGeometryId>,
     layout: Layout,
     position: Vec<[u8; 16]>,
     diffuse: Vec<[u8; 4]>,
@@ -89,6 +90,7 @@ impl Entry {
         if self.vertices.len() != count {
             return false;
         }
+        self.id = PreparedGeometryId::allocate();
         for ((vertex, saved), &color) in self
             .vertices
             .iter_mut()
@@ -210,7 +212,7 @@ impl Device {
                             r,
                             &target,
                             depth.as_ref(),
-                            Geometry::Stream(&entry.vertices, &entry.indices),
+                            Geometry::Stream(&entry.vertices, &entry.indices, entry.id),
                             Default::default(),
                         )?;
                     }
@@ -240,7 +242,7 @@ impl Device {
             packet.count = entry.count;
             packet.submit_geometry(
                 r,
-                Geometry::Stream(&entry.vertices, &entry.indices),
+                Geometry::Stream(&entry.vertices, &entry.indices, entry.id),
                 &mut self.texture_readback,
             )?;
             self.record_packet(&packet);
@@ -255,13 +257,20 @@ impl Device {
             format.decode_strided(streams, count)?.into_iter().map(Ok),
             indices,
         )?;
-        self.finish_packet(r, &packet)?;
         let prepared_bytes =
             packet.vertices.capacity() * size_of::<DrawVertex>() + packet.indices.capacity() * 4;
-        if source_size.saturating_add(prepared_bytes) <= self.strided.available(slot) {
+        let cacheable = source_size.saturating_add(prepared_bytes) <= self.strided.available(slot);
+        let id = if cacheable {
+            PreparedGeometryId::allocate()
+        } else {
+            None
+        };
+        self.finish_packet(r, &packet, id)?;
+        if cacheable {
             self.strided.store(
                 slot,
                 Entry {
+                    id,
                     layout,
                     position: snapshot(positions, position.stride),
                     diffuse: snapshot(colors, diffuse.stride),

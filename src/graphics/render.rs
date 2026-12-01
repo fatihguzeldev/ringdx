@@ -191,6 +191,38 @@ pub struct Draw<'a> {
     pub state: DrawState,
 }
 
+/// Identifies one exact snapshot of the prepared vertices and indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PreparedGeometryId(std::num::NonZeroU64);
+
+impl PreparedGeometryId {
+    pub(crate) fn allocate() -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .ok()?;
+        std::num::NonZeroU64::new(id).map(Self)
+    }
+}
+
+/// A draw whose geometry snapshot can be recognized across submissions.
+pub struct PreparedDraw<'a> {
+    draw: Draw<'a>,
+    id: PreparedGeometryId,
+}
+
+impl<'a> PreparedDraw<'a> {
+    pub(crate) fn new(draw: Draw<'a>, id: PreparedGeometryId) -> Self {
+        Self { draw, id }
+    }
+
+    pub fn into_parts(self) -> (Draw<'a>, PreparedGeometryId) {
+        (self.draw, self.id)
+    }
+}
+
 pub struct Clear<'a> {
     pub target: &'a Image,
     pub depth: Option<&'a Image>,
@@ -231,6 +263,10 @@ pub trait Renderer {
         _first: u32,
     ) -> Result<(), RenderError> {
         self.draw(draw)
+    }
+    /// Draw the current state with geometry belonging to this exact snapshot.
+    fn draw_prepared(&mut self, prepared: PreparedDraw<'_>) -> Result<(), RenderError> {
+        self.draw(prepared.draw)
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;

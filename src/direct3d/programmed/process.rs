@@ -4,6 +4,7 @@ use crate::{
     shaders::{VertexField, VertexLayout, VertexValue},
 };
 use std::rc::Rc;
+mod sample;
 
 struct Source {
     offset: usize,
@@ -298,71 +299,6 @@ impl Device {
             }
         }
         dest.unlock()
-    }
-    fn sample_vertex(&self, slot: u8, p: [f32; 4]) -> Result<[f32; 4]> {
-        let i = 16 + slot as usize;
-        let t = self
-            .state
-            .textures
-            .get(i)
-            .and_then(Option::as_ref)
-            .ok_or(Error::INVALID_CALL)?;
-        let TextureBinding::Color(t) = t else {
-            return Err(Error::INVALID_CALL);
-        };
-        let sampler = |key| self.state.scalar(Member::Sampler(i, key));
-        if t.kind != TextureKind::Texture2D
-            || sampler(5) > 1
-            || sampler(6) > 1
-            || sampler(7) > 1
-            || sampler(11) != 0
-        {
-            return Err(Error::NOT_AVAILABLE);
-        }
-        let level = if sampler(7) == 0 {
-            0
-        } else {
-            (p[3].round().max(sampler(9) as f32) as usize).min(t.levels.len() - 1)
-        };
-        let image = &t.levels[level][0].image;
-        let addr = |value: f32, n: u32, mode: u32| -> Result<Option<usize>> {
-            let x = (value * n as f32).floor() as i64;
-            let n = i64::from(n);
-            Ok(Some(match mode {
-                1 => x.rem_euclid(n),
-                2 => {
-                    let t = x.rem_euclid(2 * n);
-                    if t >= n { 2 * n - 1 - t } else { t }
-                }
-                3 => x.clamp(0, n - 1),
-                4 if x < 0 || x >= n => return Ok(None),
-                4 => x,
-                _ => return Err(Error::NOT_AVAILABLE),
-            } as usize))
-        };
-        let Some(x) = addr(p[0], image.width(), sampler(1))? else {
-            return Ok(rgba(sampler(4)));
-        };
-        let Some(y) = addr(p[1], image.height(), sampler(2))? else {
-            return Ok(rgba(sampler(4)));
-        };
-        let off = y * image.pitch() as usize + x * image.format().bytes_per_pixel() as usize;
-        if image.format() == crate::graphics::PixelFormat::Index8 {
-            return Ok(self
-                .state
-                .palettes
-                .color(image.try_read(|b| b[off])?)
-                .map(|b| f32::from(b) / 255.));
-        }
-        let c = image
-            .try_read(|b| {
-                image.format().bgra(
-                    &b[off..off + image.format().bytes_per_pixel() as usize],
-                    &[],
-                )
-            })?
-            .ok_or(Error::NOT_AVAILABLE)?;
-        Ok([c[2], c[1], c[0], c[3]].map(|v| f32::from(v) / 255.))
     }
 }
 #[cfg(test)]

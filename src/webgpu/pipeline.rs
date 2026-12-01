@@ -64,7 +64,7 @@ impl Key {
 }
 #[derive(Default)]
 pub(super) struct PipelineCache {
-    last: Option<(Key, wgpu::RenderPipeline)>,
+    recent: [Option<(Key, wgpu::RenderPipeline)>; 2],
     entries: std::collections::HashMap<Key, (wgpu::RenderPipeline, u64)>,
     tick: u64,
 }
@@ -76,27 +76,27 @@ impl PipelineCache {
         key: Key,
     ) -> wgpu::RenderPipeline {
         const CAPACITY: usize = 128;
-        if let Some((last, pipeline)) = &self.last
-            && *last == key
-        {
+        if let Some((_, pipeline)) = self.recent.iter().flatten().find(|(last, _)| *last == key) {
             return pipeline.clone();
         }
         let request = key;
         let key = key.canonical();
         self.tick = self.tick.wrapping_add(1);
-        if let Some((pipeline, used)) = self.entries.get_mut(&key) {
+        let pipeline = if let Some((pipeline, used)) = self.entries.get_mut(&key) {
             *used = self.tick;
-            self.last = Some((request, pipeline.clone()));
-            return pipeline.clone();
-        }
-        if self.entries.len() >= CAPACITY
-            && let Some((&old, _)) = self.entries.iter().min_by_key(|(_, (_, used))| *used)
-        {
-            self.entries.remove(&old);
-        }
-        let pipeline = shaders.pipeline(device, super::image::COLOR, Some(key));
-        self.entries.insert(key, (pipeline.clone(), self.tick));
-        self.last = Some((request, pipeline.clone()));
+            pipeline.clone()
+        } else {
+            if self.entries.len() >= CAPACITY
+                && let Some((&old, _)) = self.entries.iter().min_by_key(|(_, (_, used))| *used)
+            {
+                self.entries.remove(&old);
+            }
+            let pipeline = shaders.pipeline(device, super::image::COLOR, Some(key));
+            self.entries.insert(key, (pipeline.clone(), self.tick));
+            pipeline
+        };
+        self.recent[1] = self.recent[0].take();
+        self.recent[0] = Some((request, pipeline.clone()));
         pipeline
     }
     pub fn len(&self) -> usize {

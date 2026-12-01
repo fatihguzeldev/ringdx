@@ -249,7 +249,32 @@ pub enum RenderError {
 
 /// The API supplies validated, resolved state. Implementations can encode it
 /// immediately or retain the necessary allocations until their GPU work retires.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceLimits {
+    pub texture_2d: u32,
+    pub texture_3d: u32,
+    pub buffer_bytes: u64,
+    pub streams: u32,
+    pub stride: u32,
+    pub render_targets: u32,
+}
+impl Default for DeviceLimits {
+    fn default() -> Self {
+        Self {
+            texture_2d: 8192,
+            texture_3d: 256,
+            buffer_bytes: 256 << 20,
+            streams: 8,
+            stride: 2048,
+            render_targets: 4,
+        }
+    }
+}
 pub trait Renderer {
+    fn device_limits(&self) -> DeviceLimits {
+        DeviceLimits::default()
+    }
+
     fn image_resident(&self, _image: &Image) -> bool {
         false
     }

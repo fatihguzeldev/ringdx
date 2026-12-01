@@ -73,6 +73,13 @@ impl Factory {
     pub fn with_display(profile: SdkProfile, displays: DisplaySession) -> Self {
         Self::with_limits(profile, displays, DeviceLimits::default())
     }
+    pub fn for_renderer(
+        profile: SdkProfile,
+        displays: DisplaySession,
+        renderer: &impl crate::graphics::Renderer,
+    ) -> Self {
+        Self::with_limits(profile, displays, renderer.device_limits())
+    }
     pub fn with_limits(
         profile: SdkProfile,
         displays: DisplaySession,

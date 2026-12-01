@@ -55,7 +55,9 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
     Ok(match image.format() {
         PixelFormat::Z16 => wgpu::TextureFormat::Depth16Unorm,
         PixelFormat::Z24S8 => wgpu::TextureFormat::Depth24PlusStencil8,
-        PixelFormat::Index8 => return Err(RenderError::Unsupported),
+        f if f == PixelFormat::Index8 || f.lockable_plane() => {
+            return Err(RenderError::Unsupported);
+        }
         _ => COLOR,
     })
 }

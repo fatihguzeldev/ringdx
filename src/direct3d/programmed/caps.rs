@@ -3,27 +3,7 @@ use super::{
 };
 use crate::graphics::PixelFormat;
 
-#[derive(Clone, Copy, Debug)]
-pub struct DeviceLimits {
-    pub texture_2d: u32,
-    pub texture_3d: u32,
-    pub buffer_bytes: u64,
-    pub streams: u32,
-    pub stride: u32,
-    pub render_targets: u32,
-}
-impl Default for DeviceLimits {
-    fn default() -> Self {
-        Self {
-            texture_2d: 8192,
-            texture_3d: 256,
-            buffer_bytes: 256 << 20,
-            streams: 8,
-            stride: 2048,
-            render_targets: 4,
-        }
-    }
-}
+pub use crate::graphics::DeviceLimits;
 impl DeviceLimits {
     pub(super) fn check_extent(self, kind: TextureKind, w: u32, h: u32, d: u32) -> Result<()> {
         let limit = if kind == TextureKind::Volume {
@@ -71,6 +51,7 @@ impl Factory {
             .ok_or(Error::NOT_AVAILABLE)?;
         if !matches!(display, PixelFormat::Xrgb8888 | PixelFormat::Rgb565)
             || !target(back)
+            || self.version() == Version::D3d8 && back == PixelFormat::Abgr8888
             || !windowed
                 && display != back
                 && !(display == PixelFormat::Xrgb8888 && back == PixelFormat::Argb8888)
@@ -88,7 +69,7 @@ impl Factory {
         depth: PixelFormat,
     ) -> Result<()> {
         self.check_device_type(adapter, devtype, display, Some(render), true)?;
-        if !depth.is_depth() {
+        if !depth.attachment_depth() {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(())
@@ -104,7 +85,7 @@ impl Factory {
         if samples > 16 {
             return Err(Error::INVALID_CALL);
         }
-        if samples != 0 || !(target(format) || format.is_depth()) {
+        if samples != 0 || !(target(format) || format.attachment_depth()) {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(1)
@@ -137,6 +118,13 @@ impl Factory {
                 || resource == 7 && matches!(format, 101 | 102))
                 && usage.0 & !(Usage::DYNAMIC | Usage::WRITE_ONLY | 0xf0) == 0
             {
+                Ok(())
+            } else {
+                Err(Error::NOT_AVAILABLE)
+            };
+        }
+        if matches!(format, 70 | 82 | 84 | 85) {
+            return if self.version() == Version::D3d9Ex && resource == 1 && usage.0 == 0 {
                 Ok(())
             } else {
                 Err(Error::NOT_AVAILABLE)

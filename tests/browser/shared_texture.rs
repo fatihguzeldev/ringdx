@@ -3,9 +3,13 @@ impl Probe {
     pub async fn verify_d3d9_shared_texture(&mut self) -> Result<(), JsValue> {
         use d3d::programmed::{
             Factory, Pool, PresentationParameters, SharedResources, SharedTextureDesc, SurfaceKind,
-            Usage, Version, interop::SharedContext11,
+            Usage, interop::SharedContext11,
         };
-        let factory = Factory::new(Version::D3d9Ex);
+        let factory = Factory::for_renderer(
+            d3d::programmed::SdkProfile::D3d9Ex,
+            Default::default(),
+            &self.renderer,
+        );
         let p = PresentationParameters::windowed(4, 4, PixelFormat::Xrgb8888);
         let mut producer = factory.create_device(7, 11, p).map_err(js)?;
         let mut reader = factory.create_device(9, 22, p).map_err(js)?;

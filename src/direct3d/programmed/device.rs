@@ -57,19 +57,14 @@ impl PresentationParameters {
             || self.windowed && self.refresh_hz != 0
             || !matches!(self.interval, 0 | 1 | 2 | 4 | 8 | 0x80000000)
             || self.windowed && matches!(self.interval, 2 | 4 | 8)
-            || self.auto_depth.is_some_and(|f| !f.is_depth())
+            || self.auto_depth.is_some_and(|f| !f.attachment_depth())
         {
             return Err(Error::INVALID_CALL);
         }
         if self.multisample != 0
             || self.quality != 0
-            || !matches!(
-                self.format,
-                PixelFormat::Argb8888
-                    | PixelFormat::Xrgb8888
-                    | PixelFormat::Rgb565
-                    | PixelFormat::Rgb555
-            )
+            || !caps::target(self.format)
+            || version == Version::D3d8 && self.format == PixelFormat::Abgr8888
         {
             return Err(Error::NOT_AVAILABLE);
         }
@@ -442,15 +437,24 @@ impl Device {
             .limits()
             .check_extent(TextureKind::Texture2D, width, height, 1)?;
         let usage = match kind {
-            SurfaceKind::Plain if pool != Pool::Managed && !format.is_depth() => Usage(0),
-            SurfaceKind::RenderTarget if pool == Pool::Default && !format.is_depth() => {
+            SurfaceKind::Plain
+                if pool != Pool::Managed
+                    && (!format.is_depth()
+                        || self.version == Version::D3d9Ex && format.lockable_plane()) =>
+            {
+                Usage(0)
+            }
+            SurfaceKind::RenderTarget if pool == Pool::Default && caps::target(format) => {
                 Usage(Usage::RENDER_TARGET)
             }
-            SurfaceKind::Depth if pool == Pool::Default && format.is_depth() => {
+            SurfaceKind::Depth if pool == Pool::Default && format.attachment_depth() => {
                 Usage(Usage::DEPTH_STENCIL)
             }
             _ => return Err(Error::INVALID_CALL),
         };
+        if self.version == Version::D3d8 && format == PixelFormat::Abgr8888 {
+            return Err(Error::NOT_AVAILABLE);
+        }
         let h = self.new_handle(pool)?;
         Ok(Surface::new(
             h,
@@ -480,7 +484,10 @@ impl Device {
         if self.version == Version::D3d8 && kind == TextureKind::Cube && !width.is_power_of_two() {
             return Err(Error::INVALID_CALL);
         }
-        if usage.0 & !(Usage::RENDER_TARGET | Usage::DEPTH_STENCIL | Usage::DYNAMIC) != 0
+        if format.lockable_plane()
+            || usage.contains(Usage::RENDER_TARGET) && !caps::target(format)
+            || self.version == Version::D3d8 && format == PixelFormat::Abgr8888
+            || usage.0 & !(Usage::RENDER_TARGET | Usage::DEPTH_STENCIL | Usage::DYNAMIC) != 0
             || usage.0 & (Usage::RENDER_TARGET | Usage::DEPTH_STENCIL) != 0
                 && (pool != Pool::Default || kind == TextureKind::Volume)
             || usage.contains(Usage::RENDER_TARGET) && usage.contains(Usage::DEPTH_STENCIL)

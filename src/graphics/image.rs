@@ -19,6 +19,10 @@ pub enum PixelFormat {
     Abgr8888,
     V8U8,
     L6V5U5,
+    Z16Lockable,
+    Z32FloatLockable,
+    Z32Lockable,
+    Stencil8Lockable,
     Z16,
     Z24S8,
 }
@@ -26,10 +30,20 @@ pub enum PixelFormat {
 impl PixelFormat {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Index8 => 1,
-            Self::Rgb555 | Self::Rgb565 | Self::V8U8 | Self::L6V5U5 | Self::Z16 => 2,
+            Self::Index8 | Self::Stencil8Lockable => 1,
+            Self::Rgb555
+            | Self::Rgb565
+            | Self::V8U8
+            | Self::L6V5U5
+            | Self::Z16
+            | Self::Z16Lockable => 2,
             Self::Bgr24 => 3,
-            Self::Xrgb8888 | Self::Argb8888 | Self::Abgr8888 | Self::Z24S8 => 4,
+            Self::Xrgb8888
+            | Self::Argb8888
+            | Self::Abgr8888
+            | Self::Z24S8
+            | Self::Z32FloatLockable
+            | Self::Z32Lockable => 4,
         }
     }
 
@@ -85,6 +99,15 @@ impl PixelFormat {
         }
     }
     pub const fn is_depth(self) -> bool {
+        self.attachment_depth() || self.lockable_plane()
+    }
+    pub const fn lockable_plane(self) -> bool {
+        matches!(
+            self,
+            Self::Z16Lockable | Self::Z32FloatLockable | Self::Z32Lockable | Self::Stencil8Lockable
+        )
+    }
+    pub const fn attachment_depth(self) -> bool {
         matches!(self, Self::Z16 | Self::Z24S8)
     }
 }

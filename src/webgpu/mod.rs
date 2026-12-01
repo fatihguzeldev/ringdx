@@ -563,6 +563,17 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    fn device_limits(&self) -> crate::graphics::DeviceLimits {
+        crate::graphics::DeviceLimits {
+            texture_2d: self.limits.max_texture_dimension_2d,
+            texture_3d: self.limits.max_texture_dimension_3d,
+            streams: self.limits.max_vertex_buffers,
+            stride: self.limits.max_vertex_buffer_array_stride,
+            render_targets: self.limits.max_color_attachments,
+            buffer_bytes: self.limits.max_buffer_size,
+        }
+    }
+
     fn image_resident(&self, image: &Image) -> bool {
         self.images
             .get(&image.id())

@@ -38,6 +38,12 @@ struct Command {
     stencil: u32,
 }
 impl State {
+    pub(super) fn cached_pipelines(&self) -> usize {
+        self.pipelines.len()
+    }
+    pub(super) fn prune_views(&mut self, resident: impl Fn(&u64) -> bool) {
+        self.textures.prune(resident)
+    }
     pub(super) fn pending_use(&self, id: u64) -> bool {
         self.batch.as_ref().is_some_and(|p| {
             p.colors.iter().flatten().any(|(color, _)| *color == id)
@@ -233,13 +239,21 @@ impl Backend for Renderer {
             let source = streams.iter().find(|s| s.slot == slot as u32).unwrap();
             gpu_streams.push((
                 source.slot,
-                self.program.geometry.bind(&self.device, &source.data),
+                self.program.geometry.bind(
+                    &self.device,
+                    &source.data,
+                    &mut self.stats.geometry_bytes_uploaded,
+                ),
                 u64::from(source.byte_offset),
             ));
         }
         let index = draw.indices.filter(|_| expanded.is_none()).map(|i| {
             (
-                self.program.geometry.bind(&self.device, &i.data),
+                self.program.geometry.bind(
+                    &self.device,
+                    &i.data,
+                    &mut self.stats.geometry_bytes_uploaded,
+                ),
                 u64::from(i.byte_offset),
                 pipeline::index(i.format),
             )

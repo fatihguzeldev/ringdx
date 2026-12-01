@@ -31,6 +31,9 @@ struct Compiled {
 #[derive(Default)]
 pub(super) struct Pipelines(HashMap<*const PipelineShader, Compiled>);
 impl Pipelines {
+    pub(super) fn len(&self) -> usize {
+        self.0.values().map(|s| s.variants.len()).sum()
+    }
     pub(super) fn retire(&mut self) {
         self.0.retain(|_, c| c.owner.strong_count() != 0);
     }

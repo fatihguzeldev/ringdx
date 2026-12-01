@@ -233,6 +233,7 @@ impl Renderer {
         });
         if before != self.images.len() {
             self.mip_views.prune(|id| self.images.contains_key(id));
+            self.program.prune_views(|id| self.images.contains_key(id));
             self.sampler_groups.clear();
         }
         if !reservations.is_empty() {
@@ -243,7 +244,7 @@ impl Renderer {
 
     pub fn statistics(&self) -> Statistics {
         Statistics {
-            cached_pipelines: self.pipelines.len(),
+            cached_pipelines: self.pipelines.len() + self.program.cached_pipelines(),
             cached_indexed_bytes: self.indexed.cached_bytes(),
             ..self.stats
         }

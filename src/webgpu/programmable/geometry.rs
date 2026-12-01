@@ -119,10 +119,16 @@ pub(super) fn format(v: AttributeFormat) -> wgpu::VertexFormat {
 #[derive(Default)]
 pub(super) struct Geometry(HashMap<*const u8, (Weak<[u8]>, wgpu::Buffer)>);
 impl Geometry {
-    pub(super) fn bind(&mut self, device: &wgpu::Device, data: &Rc<[u8]>) -> wgpu::Buffer {
+    pub(super) fn bind(
+        &mut self,
+        device: &wgpu::Device,
+        data: &Rc<[u8]>,
+        uploaded: &mut u64,
+    ) -> wgpu::Buffer {
         self.0
             .entry(data.as_ptr())
             .or_insert_with(|| {
+                *uploaded += data.len() as u64;
                 (
                     Rc::downgrade(data),
                     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

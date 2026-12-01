@@ -16,9 +16,16 @@ struct SampleKey {
 type BoundSamples = Vec<(wgpu::TextureView, wgpu::Sampler)>;
 #[derive(Default)]
 pub(super) struct Textures {
-    views: HashMap<SampleKey, wgpu::TextureView>,
+    views: HashMap<SampleKey, (wgpu::TextureView, u64)>,
     samplers: HashMap<(SamplerState, AddressMode, bool), wgpu::Sampler>,
     last: Option<(wgpu::BindGroupLayout, BoundSamples, wgpu::BindGroup)>,
+}
+impl Textures {
+    pub fn prune(&mut self, resident: impl Fn(&u64) -> bool) {
+        self.views
+            .retain(|key, _| key.images.iter().all(|(id, _)| resident(id)));
+        self.last = None;
+    }
 }
 impl Renderer {
     pub(super) fn shader_textures(
@@ -90,6 +97,10 @@ impl Renderer {
             }
             _ => return Err(RenderError::InvalidCall),
         };
+        let standalone = dimension == SamplerDimension::D2 && samples.images.len() == 1;
+        if standalone && !samples.srgb {
+            return Ok(self.gpu(head)?.view);
+        }
         let key = SampleKey {
             dimension: view_dimension,
             images: samples
@@ -100,7 +111,7 @@ impl Renderer {
             layers: depth,
             srgb: samples.srgb,
         };
-        if let Some(view) = self.program.textures.views.get(&key) {
+        if let Some((view, _)) = self.program.textures.views.get(&key) {
             return Ok(view.clone());
         }
         let format = if samples.srgb {
@@ -108,7 +119,7 @@ impl Renderer {
         } else {
             COLOR
         };
-        let view = if dimension == SamplerDimension::D2 && samples.images.len() == 1 {
+        let view = if standalone {
             let gpu = self.gpu(head)?;
             if samples.srgb {
                 gpu.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -189,10 +200,24 @@ impl Renderer {
             })
         };
         let cache = &mut self.program.textures.views;
-        if cache.len() >= 64 {
-            cache.clear();
+        let bytes = if standalone {
+            0
+        } else {
+            samples
+                .images
+                .iter()
+                .map(|i| u64::from(i.width()) * u64::from(i.height()) * 4)
+                .sum()
+        };
+        const CACHE_BYTES: u64 = 64 * 1024 * 1024;
+        if bytes <= CACHE_BYTES {
+            if cache.len() >= 64
+                || bytes + cache.values().map(|(_, bytes)| bytes).sum::<u64>() > CACHE_BYTES
+            {
+                cache.clear();
+            }
+            cache.insert(key, (view.clone(), bytes));
         }
-        cache.insert(key, view.clone());
         Ok(view)
     }
 }

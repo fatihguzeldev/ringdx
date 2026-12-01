@@ -2,7 +2,7 @@
 //! commands resolve that surface's current allocation when they are accepted.
 mod buffer;
 mod caps;
-pub use caps::HAL_GUID;
+pub use caps::{HAL_GUID, RGB_GUID};
 mod draw;
 mod execute;
 mod factory;
@@ -227,6 +227,7 @@ pub struct Device {
     id: u32,
     version: Version,
     execute_runtime: ExecuteRuntime,
+    class: DeviceClass,
     target: Surface,
     state: Values,
     scene: bool,
@@ -259,6 +260,14 @@ impl Device {
         target: Surface,
         execute_runtime: ExecuteRuntime,
     ) -> Result<Self> {
+        Self::create(version, target, DeviceClass::Hal, execute_runtime)
+    }
+    fn create(
+        version: Version,
+        target: Surface,
+        class: DeviceClass,
+        execute_runtime: ExecuteRuntime,
+    ) -> Result<Self> {
         if execute_runtime != ExecuteRuntime::DirectX7 && version != Version::V1 {
             return Err(Direct3dError::NO_INTERFACE);
         }
@@ -273,11 +282,13 @@ impl Device {
         {
             return Err(Direct3dError::UNSUPPORTED);
         }
+        class.check_target(&target)?;
         let depth = target.depth_image()?.is_some();
         Ok(Self {
             id: token()?,
             version,
             execute_runtime,
+            class,
             state: Values::new(Viewport::full(image.width(), image.height()), depth),
             target,
             scene: false,
@@ -332,6 +343,7 @@ impl Device {
             return Err(Direct3dError::UNSUPPORTED);
         }
         target.depth_image()?;
+        self.class.check_target(&target)?;
         self.target = target;
         Ok(())
     }

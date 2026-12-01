@@ -9,6 +9,26 @@ pub enum DeviceClass {
     Rgb,
     Reference,
 }
+const CLASSES: [DeviceClass; 2] = [DeviceClass::Rgb, DeviceClass::Hal];
+impl DeviceClass {
+    pub(super) fn check_target(self, target: &Surface) -> Result<()> {
+        let system = self == Self::Rgb;
+        if target.descriptor().system_memory != system {
+            return Err(if system {
+                Direct3dError::INVALID_PARAMETERS
+            } else {
+                Direct3dError::legacy(747)
+            });
+        }
+        if target
+            .attached_depth()
+            .is_some_and(|z| z.descriptor().system_memory != system)
+        {
+            return Err(Direct3dError::legacy(if system { 745 } else { 746 }));
+        }
+        Ok(())
+    }
+}
 #[derive(Clone)]
 pub struct Direct3D {
     dd: DirectDraw,
@@ -28,10 +48,14 @@ impl Direct3D {
         })
     }
     pub fn enumerate_devices(&self, mut callback: impl FnMut(DeviceClass, Capabilities) -> bool) {
-        callback(DeviceClass::Hal, self.version.capabilities());
+        for class in CLASSES {
+            if !callback(class, self.version.capabilities()) {
+                break;
+            }
+        }
     }
     pub fn find_device(&self, class: DeviceClass) -> Result<Capabilities> {
-        if class != DeviceClass::Hal {
+        if !CLASSES.contains(&class) {
             return Err(Direct3dError::UNSUPPORTED);
         }
         Ok(self.version.capabilities())
@@ -41,7 +65,12 @@ impl Direct3D {
         if target.creator().id() != self.dd.id() {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
-        Device::new(self.version, target.clone())
+        Device::create(
+            self.version,
+            target.clone(),
+            class,
+            ExecuteRuntime::DirectX7,
+        )
     }
     pub fn enumerate_depth_formats(
         &self,
@@ -69,6 +98,12 @@ impl Direct3D {
     }
 }
 impl Device {
+    pub fn class(&self) -> DeviceClass {
+        self.class
+    }
+    pub fn write_device_caps(&self, output: &mut [u8]) -> Result<usize> {
+        self.version.write_class_caps(self.class, output)
+    }
     pub fn get_direct3d(&self) -> Direct3D {
         Direct3D {
             dd: self.target.creator(),

@@ -378,6 +378,9 @@ impl Surface {
         }
         Ok(image)
     }
+    pub fn attached_depth(&self) -> Option<Self> {
+        self.inner.depth.borrow().clone()
+    }
     pub fn depth_image(&self) -> Result<Option<Image>, Error> {
         self.inner
             .depth

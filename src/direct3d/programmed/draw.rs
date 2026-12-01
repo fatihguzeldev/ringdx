@@ -479,13 +479,18 @@ impl Device {
         let samples = self.draw_samples(&shader, &colors)?;
         let [x, y, width, height] = self.state.viewport;
         let [near, far] = self.state.z_range;
-        let raster = if let Some(r) = &self.state.resolved.raster {
+        let mut raster = if let Some(r) = &self.state.resolved.raster {
             r.clone()
         } else {
             let r = self.draw_raster()?;
             self.state.resolved.raster = Some(r.clone());
             r
         };
+        if self.depth.is_none() {
+            raster.depth_test = g::Compare::Always;
+            raster.depth_write = false;
+            raster.depth_bias = 0;
+        }
         let rs = |k| self.state.scalar(Member::Render(k));
         if n == 0 {
             return Ok(());

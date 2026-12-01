@@ -182,6 +182,111 @@ impl Probe {
         }
         Ok(())
     }
+    pub async fn verify_clipped_point_and_mrt_clear(&mut self) -> Result<(), JsValue> {
+        use d3d::programmed::{
+            Factory, LockFlags, Pool, PresentationParameters, Primitive, SdkProfile, SurfaceKind,
+        };
+        let factory = Factory::for_renderer(SdkProfile::D3d9, Default::default(), &self.renderer);
+        let mut d = factory
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(8, 8, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let first = d.back_buffer(0).map_err(js)?;
+        let second = d
+            .create_surface(
+                8,
+                8,
+                PixelFormat::Argb8888,
+                SurfaceKind::RenderTarget,
+                Pool::Default,
+                true,
+            )
+            .map_err(js)?;
+        d.set_render_target(1, Some(&second)).map_err(js)?;
+        d.clear(&mut self.renderer, &[], Some([0.; 4]), None, None)
+            .map_err(js)?;
+        d.set_render_state(174, 1).map_err(js)?;
+        d.set_viewport([1, 1, 6, 5], [0., 1.]).map_err(js)?;
+        d.set_scissor(Rect {
+            left: 0,
+            top: 2,
+            right: 3,
+            bottom: 8,
+        })
+        .map_err(js)?;
+        d.clear(&mut self.renderer, &[], Some([1., 0., 0., 1.]), None, None)
+            .map_err(js)?;
+        let second_pixels = d
+            .lock_surface(
+                &mut self.renderer,
+                &second,
+                None,
+                LockFlags(LockFlags::READ_ONLY),
+            )
+            .await
+            .map_err(js)?;
+        for (i, p) in second_pixels.bytes().chunks_exact(4).enumerate() {
+            let red = (1..3).contains(&(i % 8)) && (2..6).contains(&(i / 8));
+            if p != if red { [0, 0, 255, 255] } else { [0; 4] } {
+                return Err(js(format!("second render target clear mismatch at {i}")));
+            }
+        }
+        second_pixels.unlock().map_err(js)?;
+        d.set_render_target(1, None).map_err(js)?;
+        d.set_viewport([0, 0, 8, 8], [0., 1.]).map_err(js)?;
+        for (k, v) in [
+            (174, 0),
+            (22, 1),
+            (137, 0),
+            (7, 0),
+            (14, 0),
+            (154, 4f32.to_bits()),
+            (152, 1),
+        ] {
+            d.set_render_state(k, v).map_err(js)?;
+        }
+        d.set_clip_plane(0, [1., 0., 0., 0.]).map_err(js)?;
+        d.set_fvf(0x42).map_err(js)?;
+        let mut bytes: Vec<_> = [0f32, 0., 0.5]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        bytes.extend(u32::MAX.to_le_bytes());
+        d.begin_scene().map_err(js)?;
+        d.draw_primitive_up(&mut self.renderer, Primitive::Points, 1, &bytes, 16)
+            .map_err(js)?;
+        d.end_scene().map_err(js)?;
+        let read = d
+            .create_surface(
+                8,
+                8,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.get_render_target_data(&mut self.renderer, &first, &read)
+            .await
+            .map_err(js)?;
+        let colors = read
+            .image()
+            .try_read(|p| {
+                [1, 3, 5, 7]
+                    .map(|x| <[u8; 4]>::try_from(&p[(4 * 8 + x) * 4..(4 * 8 + x + 1) * 4]).unwrap())
+            })
+            .map_err(js)?;
+        if colors != [[0, 0, 255, 255], [0; 4], [255; 4], [0; 4]] {
+            return Err(js(format!(
+                "partial user clip plane or primary MRT clear mismatch: {colors:?}"
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn verify_d3d9_depth_bias(&mut self) -> Result<(), JsValue> {
         use d3d::programmed::{
             Factory, Pool, PresentationParameters, Primitive, SurfaceKind, Version,

@@ -24,6 +24,28 @@ impl DisplayMode {
             refresh,
         }
     }
+    pub(crate) fn scan_position(self, nanos_since_epoch: u64) -> ScanPosition {
+        let phase = (u128::from(nanos_since_epoch) * u128::from(self.refresh)) % 1_000_000_000;
+        let lines = u128::from(self.height) + 1;
+        let line = (phase * lines / 1_000_000_000) as u32;
+        if line >= self.height {
+            ScanPosition::VerticalBlank
+        } else {
+            ScanPosition::Line(line)
+        }
+    }
+    pub(crate) fn blank_wait(self, elapsed: u64, begin: bool) -> u64 {
+        let hz = u128::from(self.refresh);
+        let phase = (u128::from(elapsed) * hz) % 1_000_000_000;
+        let blank = (1_000_000_000 * u128::from(self.height)).div_ceil(u128::from(self.height) + 1);
+        let target = if begin { blank } else { 0 };
+        let delta = if target > phase {
+            target - phase
+        } else {
+            1_000_000_000 + target - phase
+        };
+        delta.div_ceil(hz) as u64
+    }
     pub(super) fn valid(self) -> bool {
         self.width > 0
             && self.height > 0
@@ -274,14 +296,7 @@ impl DirectDraw {
     }
     pub fn scan_position(&self, nanos_since_epoch: u64) -> ScanPosition {
         let mode = self.display_mode();
-        let phase = (u128::from(nanos_since_epoch) * u128::from(mode.refresh)) % 1_000_000_000;
-        let lines = u128::from(mode.height) + 1;
-        let line = (phase * lines / 1_000_000_000) as u32;
-        if line >= mode.height {
-            ScanPosition::VerticalBlank
-        } else {
-            ScanPosition::Line(line)
-        }
+        mode.scan_position(nanos_since_epoch)
     }
     pub fn scan_line(&self, elapsed: u64) -> Result<u32, Error> {
         match self.scan_position(elapsed) {
@@ -310,16 +325,7 @@ impl DirectDraw {
     }
     pub fn vertical_blank_wait_ns(&self, elapsed: u64, begin: bool) -> u64 {
         let mode = self.display_mode();
-        let hz = u128::from(mode.refresh);
-        let phase = (u128::from(elapsed) * hz) % 1_000_000_000;
-        let blank = (1_000_000_000 * u128::from(mode.height)).div_ceil(u128::from(mode.height) + 1);
-        let target = if begin { blank } else { 0 };
-        let delta = if target > phase {
-            target - phase
-        } else {
-            1_000_000_000 + target - phase
-        };
-        delta.div_ceil(hz) as u64
+        mode.blank_wait(elapsed, begin)
     }
     pub fn start_mode_test(
         &self,

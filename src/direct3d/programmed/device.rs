@@ -92,6 +92,7 @@ pub enum PresentStatus {
 }
 pub(super) struct Chain {
     pub(super) visible: usize,
+    pub(super) gamma: Option<std::rc::Rc<crate::directdraw::GammaRamp>>,
     pub(super) buffers: Vec<Surface>,
     depth: Option<Surface>,
     pub(super) cursor: usize,
@@ -126,6 +127,7 @@ impl Chain {
             .transpose()?;
         Ok(Self {
             visible: p.back_buffer_count as usize,
+            gamma: None,
             buffers,
             depth,
             cursor: 0,

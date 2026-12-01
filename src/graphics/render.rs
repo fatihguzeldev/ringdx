@@ -277,6 +277,14 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    fn present_gamma_image(
+        &mut self,
+        _image: &Image,
+        _gamma: &std::rc::Rc<[[u16; 256]; 3]>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     /// Reclaim unused cached resources without changing the contents of live images.
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())

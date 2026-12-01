@@ -103,11 +103,94 @@ impl Device {
             .map(SwapChain)
             .ok_or(Error::INVALID_CALL)
     }
+    fn display_clock(&self, chain: usize) -> Result<crate::directdraw::DisplayMode> {
+        let p = if chain == 0 {
+            self.params
+        } else {
+            self.additional_swap_chain(chain - 1)?.parameters()
+        };
+        let out = self.factory.display_mode(self.creation.adapter)?;
+        let h = if p.windowed { out.height } else { p.height };
+        let hz = if p.refresh_hz == 0 {
+            out.refresh_hz
+        } else {
+            p.refresh_hz
+        };
+        Ok(crate::directdraw::DisplayMode::new(
+            out.width,
+            h,
+            32,
+            hz.max(1),
+        ))
+    }
+    pub fn raster_status(
+        &self,
+        chain: usize,
+        elapsed_ns: u64,
+    ) -> Result<crate::directdraw::ScanPosition> {
+        Ok(self.display_clock(chain)?.scan_position(elapsed_ns))
+    }
+    pub fn wait_for_vblank(&self, chain: usize, elapsed_ns: u64) -> Result<u64> {
+        if self.version != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        self.live()?;
+        Ok(self.display_clock(chain)?.blank_wait(elapsed_ns, true))
+    }
+    pub fn set_gamma_ramp(
+        &mut self,
+        chain: usize,
+        flags: u32,
+        ramp: &crate::directdraw::GammaRamp,
+    ) -> Result<()> {
+        if flags > 1 {
+            return Err(Error::INVALID_CALL);
+        }
+        let extra = if chain == 0 {
+            None
+        } else {
+            Some(self.additional_swap_chain(chain - 1)?)
+        };
+        let p = extra.as_ref().map_or(self.params, SwapChain::parameters);
+        if self.version == Version::D3d8 && p.windowed {
+            return Ok(());
+        }
+        let next = if ramp.iter().all(|channel| {
+            channel
+                .iter()
+                .enumerate()
+                .all(|(i, v)| *v == i as u16 * 257)
+        }) {
+            None
+        } else {
+            Some(Rc::new(*ramp))
+        };
+        if let Some(s) = extra {
+            s.0.chain.borrow_mut().gamma = next
+        } else {
+            self.chain.gamma = next
+        };
+        Ok(())
+    }
+    pub fn gamma_ramp(&self, chain: usize) -> Result<Rc<crate::directdraw::GammaRamp>> {
+        let value = if chain == 0 {
+            self.chain.gamma.clone()
+        } else {
+            self.additional_swap_chain(chain - 1)?
+                .0
+                .chain
+                .borrow()
+                .gamma
+                .clone()
+        };
+        Ok(value.unwrap_or_else(|| Rc::new([std::array::from_fn(|n| n as u16 * 257); 3])))
+    }
     pub fn present(
         &mut self,
         render: &mut impl Renderer,
         request: PresentRequest,
     ) -> Result<Presented> {
+        let gamma = self.chain.gamma.clone();
         self.present_with(request, |image, req, _| {
             if req.source.is_some()
                 || req.destination.is_some()
@@ -116,7 +199,11 @@ impl Device {
             {
                 return Err(Error::NOT_AVAILABLE);
             }
-            render.present_image(image)?;
+            if let Some(gamma) = &gamma {
+                render.present_gamma_image(image, gamma)?
+            } else {
+                render.present_image(image)?
+            }
             Ok(render.blit_completion()?)
         })
     }
@@ -149,6 +236,9 @@ impl Device {
             || request.destination.is_some()
             || request.dirty_region.is_some();
         if self.scene
+            && self.targets[0]
+                .as_ref()
+                .is_some_and(|target| chain.back(0).is_ok_and(|back| back.id() == target.id()))
             || request.flags & !(DONOTWAIT | LINEAR | DONOTFLIP | FORCEIMMEDIATE) != 0
             || self.version != Version::D3d9Ex
                 && (extra.is_none() && request.flags != 0
@@ -271,6 +361,32 @@ impl Device {
 mod tests {
     use super::*;
     use crate::graphics::PixelFormat;
+    #[test]
+    fn virtual_blank_deadline_and_gamma_are_chain_local() {
+        let p = PresentationParameters::windowed(4, 4, PixelFormat::Argb8888);
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, p)
+            .unwrap();
+        let extra = d.create_additional_swap_chain(p).unwrap();
+        let deadline = d.wait_for_vblank(1, 0).unwrap();
+        assert_eq!(
+            d.raster_status(1, deadline).unwrap(),
+            crate::directdraw::ScanPosition::VerticalBlank
+        );
+        let old = d.gamma_ramp(0).unwrap();
+        let mut gamma = *old;
+        gamma[0][3] = 4321;
+        d.set_gamma_ramp(1, 0, &gamma).unwrap();
+        assert_eq!(d.gamma_ramp(1).unwrap()[0][3], 4321);
+        assert_eq!(d.gamma_ramp(0).unwrap()[0][3], 771);
+        d.begin_scene().unwrap();
+        d.attempt_present(Some(&extra), PresentRequest::full(), |_, _, _| Ok(None))
+            .unwrap();
+        assert!(
+            d.attempt_present(None, PresentRequest::full(), |_, _, _| panic!())
+                .is_err()
+        );
+    }
     #[test]
     fn rotating_single_backbuffer_waits_for_exact_backing_and_stats_need_display_confirmation() {
         let mut p = PresentationParameters::windowed(4, 4, PixelFormat::Argb8888);

@@ -575,6 +575,23 @@ impl Render for Renderer {
     fn present_image(&mut self, image: &Image) -> Result<()> {
         self.present(image)
     }
+    fn present_gamma_image(&mut self, image: &Image, gamma: &Rc<[[u16; 256]; 3]>) -> Result<()> {
+        let rect = [0, 0, image.width() as i32, image.height() as i32];
+        let layer = composite::Layer {
+            image,
+            palette: None,
+            source: rect,
+            destination: rect,
+            source_key: None,
+            destination_key: None,
+        };
+        let matrix = [[4096, 0, 0, 0], [0, 4096, 0, 0], [0, 0, 4096, 0]];
+        if self.composite(&layer, &[], gamma, &matrix)? {
+            Ok(())
+        } else {
+            Err(RenderError::Unsupported)
+        }
+    }
     async fn synchronize_image(&mut self, image: &Image) -> Result<()> {
         self.readback(image).await
     }

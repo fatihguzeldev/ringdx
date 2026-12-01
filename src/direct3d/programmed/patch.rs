@@ -79,13 +79,19 @@ impl Shape {
     }
 }
 #[derive(Clone)]
+struct InputStream {
+    bytes: Rc<[u8]>,
+    stride: u32,
+    offset: u32,
+}
+
+#[derive(Clone)]
 struct Controls {
     shape: Shape,
     layout: Declaration,
     shader: Option<u64>,
-    vertices: Rc<[u8]>,
-    stride: u32,
-    offset: u32,
+    streams: [Option<InputStream>; 16],
+    physical: Declaration,
 }
 #[derive(Clone)]
 struct Patch {
@@ -94,12 +100,15 @@ struct Patch {
     mesh: mesh::Mesh,
 }
 #[derive(Default)]
-pub(super) struct PatchCache(HashMap<u32, Patch>);
+pub(super) struct PatchCache {
+    handles: HashMap<u32, Patch>,
+    physical: Option<(u64, Declaration)>,
+}
 
 impl Device {
     pub fn delete_patch(&mut self, handle: u32) -> Result<()> {
         self.patches
-            .0
+            .handles
             .remove(&handle)
             .map(|_| ())
             .ok_or(Error::INVALID_CALL)
@@ -139,7 +148,7 @@ impl Device {
         self.live()?;
         let layout = self.vertex_declaration().ok_or(Error::INVALID_CALL)?;
         let shader = self.state.shaders[0].as_ref().map(|s| s.id());
-        let previous = self.patches.0.get(&handle);
+        let previous = self.patches.handles.get(&handle);
         let edges = if let Some(s) = segments {
             if s.iter().any(|&n| !(1.0..=MAX_SEGMENTS as f32).contains(&n)) {
                 return Err(Error::INVALID_CALL);
@@ -150,15 +159,54 @@ impl Device {
         };
         let controls = match info {
             Some(shape) => {
-                let stream = self.stream(0)?.ok_or(Error::INVALID_CALL)?;
-                self.validate(stream.buffer.life())?;
+                let mut streams: [Option<InputStream>; 16] = std::array::from_fn(|_| None);
+                for f in layout.layout().attributes() {
+                    if triangle
+                        && (matches!(f.method, 1 | 2)
+                            || f.method == 4 && self.version != super::Version::D3d8)
+                        || f.format as u8 > 7
+                        || shader.is_none()
+                            && match f.method {
+                                1..=3 => {
+                                    f.format != crate::shaders::AttributeFormat::Float3
+                                        || !matches!(f.usage, 0 | 1 | 3 | 5)
+                                }
+                                4 => !matches!(f.usage, 1 | 5),
+                                _ => false,
+                            }
+                    {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    if f.method == 4 || streams[usize::from(f.stream)].is_some() {
+                        continue;
+                    }
+                    let slot = usize::from(f.stream);
+                    let stream = self.stream(slot)?.ok_or(Error::INVALID_CALL)?;
+                    self.validate(stream.buffer.life())?;
+                    streams[slot] = Some(InputStream {
+                        bytes: stream.buffer.snapshot()?,
+                        stride: stream.stride,
+                        offset: stream.offset,
+                    });
+                }
+                let physical = match &self.patches.physical {
+                    Some((id, d)) if *id == layout.id() => d.clone(),
+                    _ => {
+                        let d = Declaration {
+                            owner: self.owner,
+                            object: super::new_id()?,
+                            inner: Rc::new(layout.layout().tessellated()),
+                        };
+                        self.patches.physical = Some((layout.id(), d.clone()));
+                        d
+                    }
+                };
                 Controls {
                     shape,
                     layout,
                     shader,
-                    vertices: stream.buffer.snapshot()?,
-                    stride: stream.stride,
-                    offset: stream.offset,
+                    streams,
+                    physical,
                 }
             }
             None => {
@@ -171,33 +219,29 @@ impl Device {
                 }
                 if last.edges == edges {
                     let m = last.mesh.clone();
-                    return self.draw_patch_mesh(backend, m.vertices, m.stride, m.indices);
+                    let physical = last.controls.physical.clone();
+                    return self
+                        .draw_patch_mesh(backend, &physical, m.vertices, m.stride, m.indices);
                 }
                 last.controls.clone()
             }
         };
-        let mesh = mesh::build(
-            controls.shape,
-            controls.layout.layout(),
-            &controls.vertices,
-            controls.stride,
-            controls.offset,
-            edges,
-        )?;
+        let mesh = mesh::build(&controls, edges)?;
         if handle != 0 {
             self.patches
-                .0
+                .handles
                 .try_reserve(1)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
         }
         self.draw_patch_mesh(
             backend,
+            &controls.physical,
             mesh.vertices.clone(),
             mesh.stride,
             mesh.indices.clone(),
         )?;
         if handle != 0 {
-            self.patches.0.insert(
+            self.patches.handles.insert(
                 handle,
                 Patch {
                     controls,

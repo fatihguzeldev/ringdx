@@ -101,6 +101,36 @@ impl VertexLayout {
             .unwrap_or_default()
     }
 
+    /// Internal layout consumed by ordinary vertex fetch after patch tessellation.
+    pub(crate) fn tessellated(&self) -> Self {
+        let mut offset = 0;
+        let fields = self
+            .fields
+            .iter()
+            .map(|field| {
+                let format = match field.method {
+                    1..=3 => AttributeFormat::Float3,
+                    4 => AttributeFormat::Float2,
+                    _ => field.format,
+                };
+                let physical = VertexField {
+                    stream: 0,
+                    offset,
+                    format,
+                    method: 0,
+                    ..*field
+                };
+                offset += format.bytes();
+                physical
+            })
+            .collect();
+        Self {
+            fields,
+            bytecode: Box::default(),
+            constants: Vec::new(),
+        }
+    }
+
     pub fn from_d3d9(bytes: &[u8]) -> Result<Self, ShaderError> {
         let invalid = ShaderError::invalid;
         if !bytes.len().is_multiple_of(8) || !(16..=65 * 8).contains(&bytes.len()) {
@@ -132,6 +162,19 @@ impl VertexLayout {
                     .get(code as usize)
                     .ok_or_else(|| invalid(at, "invalid declaration type"))?
             };
+            if method == 4 && (code != 17 || stream != 0 || offset != 0)
+                || matches!(method, 1..=3)
+                    && !matches!(
+                        format,
+                        AttributeFormat::Float3
+                            | AttributeFormat::Float4
+                            | AttributeFormat::D3dColor
+                            | AttributeFormat::Short4
+                            | AttributeFormat::Ubyte4
+                    )
+            {
+                return Err(invalid(at, "invalid tessellator source"));
+            }
             if method >= 5 {
                 return Err(ShaderError::unsupported(at, "displacement-map declaration"));
             }
@@ -276,7 +319,17 @@ impl VertexLayout {
                                     f.register == Some(source) && f.method == 0
                                 })
                                 .ok_or_else(|| invalid(at, "missing patch source"))?;
-                            (prior.stream, prior.offset, AttributeFormat::Float3, 3)
+                            if !matches!(
+                                prior.format,
+                                AttributeFormat::Float3
+                                    | AttributeFormat::Float4
+                                    | AttributeFormat::D3dColor
+                                    | AttributeFormat::Short4
+                                    | AttributeFormat::Ubyte4
+                            ) {
+                                return Err(invalid(at, "invalid patch normal source"));
+                            }
+                            (prior.stream, prior.offset, prior.format, 3)
                         } else {
                             return Err(invalid(at, "invalid tessellator token"));
                         }

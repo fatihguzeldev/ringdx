@@ -48,6 +48,7 @@ pub(super) enum Geometry<'a> {
         index: Option<IndexedRange>,
     },
     User {
+        declaration: Option<&'a Declaration>,
         vertices: Input<'a>,
         stride: u32,
         index: Option<(IndexedRange, Input<'a>, gpu::IndexWidth)>,
@@ -193,6 +194,7 @@ impl Device {
             kind,
             count,
             Geometry::User {
+                declaration: None,
                 vertices: Input::Borrowed(vertices),
                 stride,
                 index: None,
@@ -219,6 +221,7 @@ impl Device {
             kind,
             count,
             Geometry::User {
+                declaration: None,
                 vertices: Input::Borrowed(vertices),
                 stride,
                 index: Some((
@@ -240,6 +243,7 @@ impl Device {
     pub(super) fn draw_patch_mesh(
         &mut self,
         b: &mut impl gpu::Backend,
+        declaration: &Declaration,
         vertices: Rc<[u8]>,
         stride: u32,
         indices: Rc<[u8]>,
@@ -258,6 +262,7 @@ impl Device {
             Primitive::Triangles,
             count,
             Geometry::User {
+                declaration: Some(declaration),
                 vertices: Input::Owned(vertices),
                 stride,
                 index: Some((
@@ -273,9 +278,15 @@ impl Device {
             },
         )
     }
-    fn program(&mut self, points: Option<bool>) -> Result<Rc<PipelineShader>> {
+    fn program(
+        &mut self,
+        points: Option<bool>,
+        physical: Option<&Declaration>,
+    ) -> Result<Rc<PipelineShader>> {
         let fixed_stages = self.state.stages()?;
-        let decl = self.state.layout.as_ref().ok_or(Error::INVALID_CALL)?;
+        let decl = physical
+            .or(self.state.layout.as_ref())
+            .ok_or(Error::INVALID_CALL)?;
         let stages = &self.state.shaders;
         let key = [
             points.map_or(0, |sprite| 1 + u64::from(sprite)),
@@ -335,6 +346,7 @@ impl Device {
             return record.submit(&self.state, range, b);
         }
         let (primitive, n) = kind.shape(count)?;
+        let mut physical = None;
         let (first, info, mut elements, user) = match source {
             Geometry::Bound { first, index: None } => (first, None, None, None),
             Geometry::Bound {
@@ -365,10 +377,12 @@ impl Device {
                 )
             }
             Geometry::User {
+                declaration,
                 vertices,
                 stride,
                 index,
             } => {
+                physical = declaration;
                 if stride == 0 {
                     return Err(Error::INVALID_CALL);
                 }
@@ -416,7 +430,9 @@ impl Device {
         } else {
             (range.clone(), 0)
         };
-        let decl = self.state.layout.as_ref().ok_or(Error::INVALID_CALL)?;
+        let decl = physical
+            .or(self.state.layout.as_ref())
+            .ok_or(Error::INVALID_CALL)?;
         let frequency = self.state.frequency[0];
         let instances = if frequency >> 30 == 1 {
             if info.is_none() || user.is_some() || self.state.shaders[0].is_none() {
@@ -454,7 +470,7 @@ impl Device {
         let lit_input = self.state.shaders[0].is_none()
             && decl.layout().attributes().iter().any(|f| f.usage == 3);
         let fixed = self.state.fixed_uniforms(lit_input);
-        let shader = self.program(points.map(|_| sprite))?;
+        let shader = self.program(points.map(|_| sprite), physical)?;
         let colors: [Option<g::Image>; 4] =
             std::array::from_fn(|i| self.targets[i].as_ref().map(|s| s.image.clone()));
         let count = colors
@@ -757,6 +773,99 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn cached_patches_materialize_multistream_tangents_without_changing_the_declaration() {
+        use super::super::patch::{Basis, RectPatchInfo, TriPatchInfo};
+        let mut d = Factory::new(Version::D3d9)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+            )
+            .unwrap();
+        let decl = d
+            .create_vertex_declaration(&[
+                0, 0, 0, 0, 2, 0, 0, 0, // position
+                0, 0, 0, 0, 2, 1, 5, 1, // u tangent from position
+                0, 0, 0, 0, 2, 2, 5, 2, // v tangent
+                0, 0, 0, 0, 2, 3, 3, 0, // normal
+                1, 0, 0, 0, 4, 0, 10, 0, // diffuse from second stream
+                0, 0, 0, 0, 17, 4, 5, 0, // parameter coordinates
+                255, 0, 0, 0, 17, 0, 0, 0,
+            ])
+            .unwrap();
+        d.set_vertex_declaration(Some(&decl)).unwrap();
+        let positions = d
+            .create_buffer(BufferKind::Vertex, 48, Usage(0), Pool::Managed)
+            .unwrap();
+        let mut lock = positions.lock(0, 0, LockFlags(0)).unwrap();
+        for (dst, value) in lock
+            .bytes_mut()
+            .unwrap()
+            .chunks_exact_mut(4)
+            .zip([0f32, 0., 0., 2., 0., 0., 0., 3., 0., 2., 3., 0.])
+        {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        lock.unlock().unwrap();
+        let colors = d
+            .create_buffer(BufferKind::Vertex, 16, Usage(0), Pool::Managed)
+            .unwrap();
+        let mut lock = colors.lock(0, 0, LockFlags(0)).unwrap();
+        lock.bytes_mut().unwrap().fill(255);
+        lock.unlock().unwrap();
+        d.set_stream(0, Some(&positions), 0, 12).unwrap();
+        d.set_stream(1, Some(&colors), 0, 4).unwrap();
+        d.begin_scene().unwrap();
+        let info = RectPatchInfo {
+            start: [0, 0],
+            width: 2,
+            height: 2,
+            stride: 2,
+            basis: Basis::Bezier,
+            degree: 1,
+        };
+        let mut rec = Recording::default();
+        d.draw_rect_patch(&mut rec, 3, Some([2.; 4]), Some(info))
+            .unwrap();
+        let bytes = rec.bytes.clone().unwrap();
+        let middle = &bytes[4 * 60..5 * 60];
+        let floats = |start: usize, end: usize| {
+            middle[start..end]
+                .chunks_exact(4)
+                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            floats(0, 48),
+            [1., 1.5, 0., 2., 0., 0., 0., 3., 0., 0., 0., 6.]
+        );
+        assert_eq!(&middle[48..52], &[255; 4]);
+        assert_eq!(floats(52, 60), [0.5, 0.5]);
+        assert_eq!(d.vertex_declaration().unwrap().id(), decl.id());
+        assert_eq!(d.stream(1).unwrap().unwrap().buffer.id(), colors.id());
+        assert_eq!(
+            d.draw_tri_patch(
+                &mut rec,
+                0,
+                Some([2.; 3]),
+                Some(TriPatchInfo {
+                    start: 0,
+                    vertices: 3,
+                    basis: Basis::Bezier,
+                    degree: 1
+                })
+            ),
+            Err(Error::INVALID_CALL)
+        );
+        d.set_stream(0, None, 0, 0).unwrap();
+        d.set_stream(1, None, 0, 0).unwrap();
+        d.draw_rect_patch(&mut rec, 3, None, None).unwrap();
+        assert!(Rc::ptr_eq(&bytes, rec.bytes.as_ref().unwrap()));
+        d.draw_rect_patch(&mut rec, 3, Some([1.; 4]), None).unwrap();
+        assert_eq!(rec.bytes.unwrap().len(), 4 * 60);
+    }
+
     #[test]
     fn indexed_fan_preserves_snapshot_and_invalid_up_preserves_both_bindings() {
         let mut d = Factory::new(Version::D3d9)

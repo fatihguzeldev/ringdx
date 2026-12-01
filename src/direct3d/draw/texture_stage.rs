@@ -161,13 +161,6 @@ impl Device {
             capture(texture)?;
         }
         if keyed {
-            if !stage.blend_key
-                && (stage.sampler.linear_min
-                    || stage.sampler.linear_mag
-                    || stage.sampler.linear_mip)
-            {
-                return Err(Direct3dError::UNSUPPORTED);
-            }
             stage.program.color_key = !stage.blend_key;
             stage.key = Some(texture::ColorKey::for_source(
                 &mut self.color_keys.borrow_mut()[slot],

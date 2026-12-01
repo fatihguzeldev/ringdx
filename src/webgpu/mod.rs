@@ -418,9 +418,14 @@ impl Renderer {
         {
             return self.gpu(img)?.sampled.ok_or(RenderError::Unsupported);
         }
-        let (view, reuse) = self.mip_view(img, stage.mips, stage.cube_faces)?;
+        let (view, reuse) = self.mip_view(img, stage.mips, stage.cube_faces, false)?;
         let (mask, mask_reuse) = match stage.coverage {
-            Some(mask) => self.mip_view(mask, stage.coverage_mips, stage.cube_faces)?,
+            Some(mask) => self.mip_view(
+                mask,
+                stage.coverage_mips,
+                stage.cube_faces,
+                stage.sampler.linear_mag || stage.sampler.linear_min || stage.sampler.linear_mip,
+            )?,
             None => (view.clone(), true),
         };
         let sampler = self

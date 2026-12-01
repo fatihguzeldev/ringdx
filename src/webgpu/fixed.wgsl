@@ -21,6 +21,10 @@ fn coords0(v:Vertex) -> vec2f { return v.uv; }
 fn coords1(v:Vertex) -> vec2f { return v.uv1; }
 fn sample0(t:StageImage0, uv:vec2f, z:f32, border:vec4f)->vec4f { return sample_flat(t,sample_state,uv,stage0_bias,stage0_border,border); }
 fn sample1(t:StageImage1, uv:vec2f, z:f32, border:vec4f)->vec4f { return sample_flat(t,sample_state1,uv,stage1_bias,stage1_border,border); }
+@fragment fn filtered_key_mask(input:Vertex)->@location(0) vec2f {
+    let keyed=textureLoad(image,vec2i(input.position.xy),0).r<0.5;
+    return vec2f(1.,select(0.,-32768.,keyed));
+}
 // END STAGE TYPES
 @group(0) @binding(0) var image: StageImage0;
 @group(0) @binding(1) var sample_state: sampler;
@@ -127,6 +131,9 @@ fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, current_argument:vec4f
     let ops=Operands(input.color,current,current_argument,texel,vec4f(input.specular_fog.rgb,0.));
     return clamp(vec4f(combine(rgb,ops).rgb,combine(alpha,ops).a),vec4f(0.),vec4f(1.));
 }
+// Point masks have zero red on a match. The filtered view stores negative
+// membership in green so even a small contributing key survives interpolation.
+fn hard_key(mask:vec4f)->bool {return mask.r<0.5 || mask.g<0.;}
 fn shade(input: Vertex) -> vec4f {
     var color = input.color;
     var environment_uv = input.uv1;
@@ -151,8 +158,9 @@ fn shade(input: Vertex) -> vec4f {
         let current_argument = select(color,color*texel,premultiply);
         color=stage(stage1_rgb,stage1_a,input,color,current_argument,texel);
     }
-    let killed0 = stage0_key != 0u && sample0(coverage,input.uv,input.coord_z.x,vec4f(1.)).r < 0.5;
-    let killed1 = stage1_key != 0u && sample1(coverage1,environment_uv,input.coord_z.y,vec4f(1.)).r < 0.5;
+    let unkeyed_border=vec4f(1.,0.,0.,1.);
+    let killed0 = stage0_key != 0u && hard_key(sample0(coverage,input.uv,input.coord_z.x,unkeyed_border));
+    let killed1 = stage1_key != 0u && hard_key(sample1(coverage1,environment_uv,input.coord_z.y,unkeyed_border));
     if killed0 || killed1 {discard;}
     if specular_add!=0u {color=vec4f(clamp(color.rgb+input.specular_fog.rgb,vec3f(0.),vec3f(1.)),color.a);}
     color=vec4f(mix(colors.fog.rgb,color.rgb,input.specular_fog.a),color.a);

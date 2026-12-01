@@ -3,7 +3,8 @@ use crate::graphics::{Image, RenderError};
 use std::collections::HashMap;
 
 const CACHE_BYTES: u64 = 64 * 1024 * 1024;
-type Key = (u8, Vec<u64>);
+pub(super) const FILTERED_KEY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+type Key = (u8, Vec<u64>, bool);
 struct Chain {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -14,11 +15,13 @@ struct Chain {
 #[derive(Default)]
 pub(super) struct Cache {
     views: HashMap<Key, Chain>,
+    key_pipeline: Option<wgpu::RenderPipeline>,
     tick: u64,
 }
 impl Cache {
     pub fn prune(&mut self, resident: impl Fn(&u64) -> bool) {
-        self.views.retain(|(_, ids), _| ids.iter().all(&resident));
+        self.views
+            .retain(|(_, ids, _), _| ids.iter().all(&resident));
     }
     pub fn bytes(&self) -> u64 {
         self.views.values().map(|v| v.bytes).sum()
@@ -45,8 +48,9 @@ impl Renderer {
         head: &Image,
         rest: &[Image],
         faces: u8,
+        filtered_key: bool,
     ) -> Result<(wgpu::TextureView, bool)> {
-        if rest.is_empty() && faces == 0 {
+        if rest.is_empty() && faces == 0 && !filtered_key {
             return Ok((self.gpu(head)?.view, true));
         }
         self.live()?;
@@ -54,7 +58,11 @@ impl Renderer {
         if images().any(Image::leased) {
             return Err(RenderError::WouldBlock);
         }
-        let key = (faces, images().map(Image::id).collect::<Vec<_>>());
+        let key = (
+            faces,
+            images().map(Image::id).collect::<Vec<_>>(),
+            filtered_key,
+        );
         let layers = if faces == 0 { 1 } else { 6 };
         let present = faces.count_ones().max(1);
         if faces & !0x3f != 0
@@ -111,7 +119,7 @@ impl Renderer {
                 copies.push((
                     mip,
                     layer,
-                    self.gpu(level)?.texture,
+                    self.gpu(level)?,
                     image::extent(level.width(), level.height()),
                 ));
             }
@@ -127,8 +135,17 @@ impl Renderer {
                 mip_level_count: count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: image::COLOR,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                format: if filtered_key {
+                    FILTERED_KEY_FORMAT
+                } else {
+                    image::COLOR
+                },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | if filtered_key {
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                    } else {
+                        wgpu::TextureUsages::COPY_DST
+                    },
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -148,11 +165,39 @@ impl Renderer {
             }
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (mip, layer, src, extent) in copies {
-            let mut to = chain.texture.as_image_copy();
-            to.mip_level = mip;
-            to.origin.z = layer;
-            encoder.copy_texture_to_texture(src.as_image_copy(), to, extent);
+        if filtered_key {
+            let pipeline = self
+                .mip_views
+                .key_pipeline
+                .get_or_insert_with(|| self.shaders.filtered_key_pipeline(&self.device));
+            // A missing cube face was zero coverage in the original mask. Preserve its
+            // contribution even at a seamless edge adjoining a present face.
+            if chain.revisions.is_empty() && faces != 0 && faces != 0x3f {
+                for layer in (0..6).filter(|n| faces & (1 << n) == 0) {
+                    for mip in 0..count {
+                        key_mask_pass(&mut encoder, &chain.texture, layer, mip, None);
+                    }
+                }
+            }
+            for (mip, layer, src, _) in copies {
+                key_mask_pass(
+                    &mut encoder,
+                    &chain.texture,
+                    layer,
+                    mip,
+                    Some((
+                        pipeline,
+                        src.sampled.as_ref().ok_or(RenderError::Unsupported)?,
+                    )),
+                );
+            }
+        } else {
+            for (mip, layer, src, extent) in copies {
+                let mut to = chain.texture.as_image_copy();
+                to.mip_level = mip;
+                to.origin.z = layer;
+                encoder.copy_texture_to_texture(src.texture.as_image_copy(), to, extent);
+            }
         }
         self.queue.submit([encoder.finish()]);
         let view = chain.view.clone();
@@ -167,5 +212,38 @@ impl Renderer {
             self.mip_views.views.insert(key, chain);
         }
         Ok((view, cacheable))
+    }
+}
+
+fn key_mask_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    dest: &wgpu::Texture,
+    layer: u32,
+    mip: u32,
+    source: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
+) {
+    let view = dest.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_mip_level: mip,
+        mip_level_count: Some(1),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+    });
+    let keyed = wgpu::Color {
+        r: 1.,
+        g: -32768.,
+        b: 0.,
+        a: 1.,
+    };
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("filtered color-key mask"),
+        color_attachments: &[Some(super::attachment(&view, Some(keyed)))],
+        ..Default::default()
+    });
+    if let Some((pipeline, group)) = source {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }

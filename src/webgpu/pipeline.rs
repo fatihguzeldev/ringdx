@@ -364,6 +364,25 @@ impl Shaders {
         format: TextureFormat,
         key: Option<Key>,
     ) -> wgpu::RenderPipeline {
+        self.make_pipeline(device, format, key, "present")
+    }
+
+    pub(super) fn filtered_key_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        self.make_pipeline(
+            device,
+            super::mip::FILTERED_KEY_FORMAT,
+            None,
+            "filtered_key_mask",
+        )
+    }
+
+    fn make_pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: TextureFormat,
+        key: Option<Key>,
+        fullscreen_fragment: &str,
+    ) -> wgpu::RenderPipeline {
         const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2,3=>Float32x2,4=>Float32x4,5=>Float32x2];
         let cube = key.map(|k| k.stages.map(|s| s.cube)).unwrap_or_default();
         let variant = cube
@@ -506,7 +525,7 @@ impl Shaders {
                 } else if key.is_some() {
                     "fs"
                 } else {
-                    "present"
+                    fullscreen_fragment
                 }),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: if key.is_some() { &constants } else { &[] },

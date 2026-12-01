@@ -161,8 +161,54 @@ impl Probe {
         )
         .map_err(js)?;
         d.set_render_state(15, 0).map_err(js)?;
-        d.set_render_state(41, 0).map_err(js)?;
         d.set_render_state(144, 0).map_err(js)?;
+        d.validate_device().map_err(js)?;
+        let mut hard = Vec::new();
+        for (i, u) in [0.25, 0.5, 0.734375, 0.75, 1.5].into_iter().enumerate() {
+            vertex(&mut hard, 4. + i as f32, 0., &[u, 0.5]);
+        }
+        d.set_stage_state(0, 13, 4).map_err(js)?;
+        d.set_stage_state(0, 15, 0xffff00ff).map_err(js)?;
+        d.draw_primitive(
+            &mut self.renderer,
+            d3d::Primitive::Points,
+            0x144,
+            &hard,
+            5,
+            None,
+        )
+        .map_err(js)?;
+        d.set_stage_state(0, 13, 3).map_err(js)?;
+        let corner = owner
+            .create_surface(dd::SurfaceDesc::texture(2, 2, PixelFormat::Argb8888))
+            .map_err(js)?;
+        corner
+            .texture_image()
+            .map_err(js)?
+            .try_write(|b| {
+                b.fill(255);
+                b[..4].fill(0);
+            })
+            .map_err(js)?;
+        corner.set_color_key(true, Some((0, 0))).map_err(js)?;
+        d.set_texture(0, Some(&corner)).map_err(js)?;
+        let mut corner_samples = Vec::new();
+        for (i, uv) in [[0.748046875, 0.748046875], [0.75, 0.748046875]]
+            .into_iter()
+            .enumerate()
+        {
+            vertex(&mut corner_samples, 9. + i as f32, 0., &uv);
+        }
+        d.draw_primitive(
+            &mut self.renderer,
+            d3d::Primitive::Points,
+            0x144,
+            &corner_samples,
+            2,
+            None,
+        )
+        .map_err(js)?;
+        d.set_render_state(41, 0).map_err(js)?;
 
         let mut desc = dd::SurfaceDesc::texture(4, 4, PixelFormat::Argb8888);
         desc.mip_levels = 3;
@@ -190,6 +236,8 @@ impl Probe {
             (2, 0., 2),
             (2, 0., 0),
             (2, 0., 0),
+            (3, 0.875, 0),
+            (3, 1., 0),
         ]
         .into_iter()
         .enumerate()
@@ -200,6 +248,12 @@ impl Probe {
             mip.set_lod(u32::from(i == 4) * 2).map_err(js)?;
             if i == 5 {
                 paint(&mip.mip_level(1).map_err(js)?, 0xffffff00)?;
+            }
+            if i == 6 {
+                paint(&mip.mip_level(2).map_err(js)?, 0xffcc1188)?;
+                mip.set_color_key(true, Some((0xffffff00, 0xffffff00)))
+                    .map_err(js)?;
+                d.set_render_state(41, 1).map_err(js)?;
             }
             let mut quad = Vec::new();
             for (x, y) in [(0., 0.), (4., 0.), (0., 4.), (0., 4.), (4., 0.), (4., 4.)] {
@@ -221,6 +275,8 @@ impl Probe {
             .map_err(js)?;
         }
 
+        d.set_render_state(41, 0).map_err(js)?;
+        d.set_stage_state(0, 19, 0).map_err(js)?;
         let cube = owner
             .create_surface(dd::SurfaceDesc::cube_texture(
                 2,
@@ -312,12 +368,17 @@ impl Probe {
                 };
                 for (x, color) in [0, 0x80008000, 0xff00ff00, 0xff0000ff]
                     .into_iter()
+                    .chain([
+                        0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff00ff00, 0xffff00ff, 0xff0000ff,
+                        0xffffffff,
+                    ])
                     .enumerate()
                 {
                     check(x, 0, color, 1)?;
                 }
                 for (i, color) in [
                     0xffff0000, 0xff00ff00, 0xff008080, 0xff0000ff, 0xff0000ff, 0xffffff00,
+                    0xff0000ff, 0xffcc1188,
                 ]
                 .into_iter()
                 .enumerate()

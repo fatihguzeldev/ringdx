@@ -82,6 +82,7 @@ pub(super) struct Instruction {
     pub control: u8,
     pub condition: Option<Read>,
     pub jump: usize,
+    pub coissue: bool,
     pub at: usize,
 }
 #[derive(Debug, Clone, Copy)]
@@ -405,6 +406,9 @@ impl ShaderModule {
                     return Err(invalid(at, "invalid shader terminator"));
                 }
                 super::flow::resolve(&mut shader)?;
+                if p.major == 1 {
+                    super::model_one::validate(&shader)?;
+                }
                 shader.validate_outputs()?;
                 shader.raw = bytes.into();
                 return Ok(shader);
@@ -428,7 +432,9 @@ impl ShaderModule {
             if token & 0xa000_0000 != 0 || p.major == 1 && token & 0x1f00_0000 != 0 {
                 return Err(invalid(at, "reserved instruction bits"));
             }
-            if token & 0x4000_0000 != 0 {
+            if token & 0x4000_0000 != 0
+                && !(p.stage == ShaderStage::Pixel && p.major == 1 && p.minor < 4)
+            {
                 return Err(ShaderError::unsupported(
                     at,
                     "co-issued shader instructions",
@@ -533,6 +539,7 @@ impl ShaderModule {
                         control,
                         condition,
                         jump: 0,
+                        coissue: token & 0x4000_0000 != 0,
                     };
                     shader.validate_instruction(&ins, at)?;
                     if op == Phase && std::mem::replace(&mut phase, true) {

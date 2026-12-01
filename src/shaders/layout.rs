@@ -229,7 +229,7 @@ impl VertexLayout {
 
     pub fn from_d3d8(bytes: &[u8]) -> Result<Self, ShaderError> {
         let invalid = ShaderError::invalid;
-        if bytes.len() % 4 != 0 || bytes.len() > 65536 {
+        if !bytes.len().is_multiple_of(4) || bytes.len() > 65536 {
             return Err(invalid(0, "invalid declaration length"));
         }
         let mut tokens = bytes
@@ -306,7 +306,7 @@ impl VertexLayout {
                     }
                     registers |= 1 << reg;
                     let (usage, usage_index) = match reg {
-                        0 | 1 | 2 | 3 | 4 => (reg, 0),
+                        0..=4 => (reg, 0),
                         5 | 6 => (10, reg - 5),
                         7..=14 => (5, reg - 7),
                         15 => (0, 1),

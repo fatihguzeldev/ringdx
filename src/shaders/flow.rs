@@ -86,6 +86,7 @@ impl Functions<'_> {
                     condition: None,
                     control: 0,
                     jump: 0,
+                    coissue: false,
                 };
                 if node.op == CallNz {
                     out.push(branch(If, vec![node.inputs[1]]))

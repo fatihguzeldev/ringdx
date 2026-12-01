@@ -402,9 +402,8 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         if let Some(ps) = ps {
             declare_locals(&mut source, ps);
             for (j, v) in vary.iter().enumerate() {
-                for lane in 0..4 {
+                for (lane, ch) in LANES.iter().enumerate() {
                     if v.binding.mask & (1 << lane) != 0 {
-                        let ch = LANES[lane];
                         writeln!(source, "b{}[{}].{ch}=input.v{j}.{ch};", v.reg.0, v.reg.1).unwrap()
                     }
                 }
@@ -563,6 +562,7 @@ fn emit_code(
     use Op::*;
     out.push_str("var remaining=65536u;\n");
     let mut nesting = 0;
+    let mut deferred_writes = String::new();
     for (pc, i) in m.code.iter().enumerate() {
         let args = i
             .inputs
@@ -813,6 +813,9 @@ fn emit_code(
                 }
             )
         }
+        if m.stage() == ShaderStage::Pixel && m.profile.major == 1 && w.reg.0 == 0 && !w.saturate {
+            value = format!("clamp({value},vec4f(-8.),vec4f(8.))");
+        }
         if w.saturate {
             value = format!("clamp({value},vec4f(0),vec4f(1))")
         }
@@ -820,12 +823,21 @@ fn emit_code(
         if let Some(test) = i.condition {
             writeln!(out, "let guard{pc}={}!=vec4f(0);", source_expr(m, test)).unwrap()
         }
+        if i.coissue {
+            out.push_str(&deferred_writes);
+            deferred_writes.clear();
+        }
+        let writes = if m.code.get(pc + 1).is_some_and(|next| next.coissue) {
+            &mut deferred_writes
+        } else {
+            &mut *out
+        };
         for (lane, ch) in LANES.iter().enumerate() {
             if w.mask & (1 << lane) != 0 {
                 if i.condition.is_some() {
-                    writeln!(out, "if guard{pc}.{ch} {{ {dest}.{ch}=val{pc}.{ch}; }}").unwrap()
+                    writeln!(writes, "if guard{pc}.{ch} {{ {dest}.{ch}=val{pc}.{ch}; }}").unwrap()
                 } else {
-                    writeln!(out, "{dest}.{ch}=val{pc}.{ch};").unwrap()
+                    writeln!(writes, "{dest}.{ch}=val{pc}.{ch};").unwrap()
                 }
             }
         }

@@ -5,7 +5,7 @@ fn bytes(tokens: &[u32]) -> Vec<u8> {
 }
 #[test]
 fn phase_and_version_belong_to_installed_runtime() {
-    // ps_1_4: texcrd r0.rgb,t1 / phase / mov r0,r0
+    // ps_1_4: texcrd r0.rgb,t1 / phase / mov r0,r0.x
     let raw = bytes(&[
         0xffff0104,
         64,
@@ -14,7 +14,7 @@ fn phase_and_version_belong_to_installed_runtime() {
         0xfffd,
         1,
         0x800f_0000,
-        0x80e4_0000,
+        0x8000_0000,
         0xffff,
     ]);
     assert_eq!(
@@ -45,4 +45,14 @@ fn rejects_partial_operands_and_unbalanced_flow() {
     for n in 0..valid.len() * 4 {
         assert!(ShaderModule::parse(D3d9, &bytes(&valid)[..n]).is_err())
     }
+}
+#[test]
+fn coissued_arithmetic_reads_preceding_pair_state() {
+    // mov r1.rgb,c0; +mov r0.a,r1.r reads uninitialized r1.r from before the pair
+    let mut program = vec![
+        0xffff0103, 1, 0x80070001, 0xa0e40000, 0x40000001, 0x80080000, 0x80000001, 0xffff,
+    ];
+    assert!(ShaderModule::parse(D3d9, &bytes(&program)).is_err());
+    program.splice(1..1, [1, 0x800f0001, 0x90e40000]);
+    assert!(ShaderModule::parse(D3d9, &bytes(&program)).is_ok());
 }

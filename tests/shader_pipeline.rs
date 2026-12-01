@@ -94,10 +94,7 @@ fn packed_vertex_output_preserves_sentinels_and_unwritten_lanes() {
     Dec3N.pack(&mut packed, [0., -1., 0.5, 0.], 2).unwrap();
     let r = Dec3N.unpack(&packed).unwrap();
     assert_eq!(r[1], -1.);
-    assert_eq!(
-        u32::from_le_bytes(packed) & !(1023 << 10),
-        u32::MAX & !(1023 << 10)
-    );
+    assert_eq!(u32::from_le_bytes(packed) & !(1023 << 10), !(1023 << 10));
 }
 
 #[test]

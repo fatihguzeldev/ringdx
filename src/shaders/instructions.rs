@@ -80,9 +80,9 @@ pub(super) fn emit_subroutines(
         })
         .collect::<Vec<_>>()
         .join(",");
-    for (id, code) in &m.subroutines {
+    for (id, routine) in &m.subroutines {
         writeln!(out, "fn {}_sub{id}({parameters}) {{", stage_id(m.stage())).unwrap();
-        emit_body(out, m, textures, code, None)?;
+        emit_body(out, m, textures, &routine.code, None)?;
         out.push_str("}\n");
     }
     Ok(())
@@ -417,7 +417,7 @@ fn emit_body(
             Dp2Add => format!("vec4f(dot({}.xy,{}.xy)+{}.x)", a(), b(), c()),
             Ddx | Ddy => {
                 let op = if i.op == Ddx { "dpdx" } else { "dpdy" };
-                if m.pixel_flow.gradients.contains(&pc) {
+                if !subroutine && m.pixel_flow.gradients.contains(&pc) {
                     hoist_gradient(&mut gradients, m, pc, i.inputs[0], a(), op)
                 } else {
                     format!("{op}({})", a())
@@ -495,7 +495,7 @@ fn emit_body(
                             ),
                         )
                     }
-                    Tex if m.pixel_flow.gradients.contains(&pc) => {
+                    Tex if !subroutine && m.pixel_flow.gradients.contains(&pc) => {
                         let dx = hoist_gradient(&mut gradients, m, pc, i.inputs[0], &uv, "dpdx");
                         let dy = hoist_gradient(&mut gradients, m, pc, i.inputs[0], &uv, "dpdy");
                         read(

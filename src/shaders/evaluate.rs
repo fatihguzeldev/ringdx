@@ -178,7 +178,7 @@ impl ShaderModule {
                 Nop | EndIf => continue,
                 Call => {
                     callers.push((code, pc));
-                    code = &self.subroutines[&i.inputs[0].reg.1];
+                    code = &self.subroutines[&i.inputs[0].reg.1].code;
                     pc = 0;
                     continue;
                 }

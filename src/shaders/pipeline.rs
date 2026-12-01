@@ -536,15 +536,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             write_varying(&mut source, j, v.binding.mask, &value);
         }
         source.push_str("return out;\n}\n");
-        let color_mask = match ps {
-            Some(ps) if ps.profile.major >= 2 => ps
-                .code
-                .iter()
-                .filter_map(|i| i.output)
-                .filter(|w| w.reg.0 == 8)
-                .fold(0, |mask, w| mask | (1 << w.reg.1)),
-            _ => 1,
-        };
+        let color_mask = ps.map_or(1, |s| s.color_output_mask);
         let depth = !ignore_shader_depth && ps.is_some_and(ShaderModule::writes_depth);
         let raster_depth = depth_bias && !depth;
         source.push_str("struct Fragment {\n");

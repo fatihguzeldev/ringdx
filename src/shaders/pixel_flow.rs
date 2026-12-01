@@ -1,6 +1,6 @@
 use super::{
     ShaderError, ShaderModule, ShaderUniforms,
-    tokens::{Instruction, Op, Reg},
+    tokens::{Instruction, Op},
 };
 use std::collections::BTreeSet;
 
@@ -59,6 +59,22 @@ pub(super) struct PixelFlow {
 }
 fn varying_if(i: &Instruction) -> bool {
     i.op == Op::IfC || i.op == Op::If && i.inputs[0].reg.0 == 19
+}
+// Shared gradient instructions are safe when all call sites are uniform.
+pub(super) fn may_diverge(code: &[Instruction]) -> bool {
+    code.iter().any(|i| {
+        varying_if(i)
+            || matches!(i.op, Op::BreakC | Op::BreakP)
+            || i.op == Op::CallNz && i.inputs[1].reg.0 == 19
+            || i.condition.is_some()
+    })
+}
+fn pixel_writes(m: &ShaderModule, i: &Instruction) -> super::flow::PixelWrites {
+    if i.op == Op::Call {
+        m.subroutines[&i.inputs[0].reg.1].writes
+    } else {
+        super::flow::PixelWrites::instruction(i)
+    }
 }
 fn varying_loops(code: &[Instruction]) -> BTreeSet<usize> {
     use Op::*;
@@ -155,26 +171,25 @@ impl PixelFlow {
                 Break => instructions.push(Step::Jump(*ends.last().unwrap())),
                 _ => {
                     let diverges = varying.contains(&true) || i.condition.is_some();
-                    if let Some(w) = i.output {
-                        if w.reg.0 == 8 {
-                            if diverges {
-                                return Err(ShaderError::invalid(
-                                    i.at,
-                                    "color output in per-pixel flow",
-                                ));
-                            }
-                            has_conditional_writes |= !varying.is_empty();
-                            instructions.push(Step::Write(1 << w.reg.1));
-                        }
-                        if w.reg == Reg(9, 0)
-                            && m.version().0 == 2
-                            && (!varying.is_empty() || i.condition.is_some())
-                        {
+                    let writes = pixel_writes(m, i);
+                    if writes.colors != 0 {
+                        if diverges {
                             return Err(ShaderError::invalid(
                                 i.at,
-                                "shader model 2 depth output inside flow",
+                                "color output in per-pixel flow",
                             ));
                         }
+                        has_conditional_writes |= !varying.is_empty();
+                        instructions.push(Step::Write(writes.colors));
+                    }
+                    if writes.depth != 0
+                        && m.version().0 == 2
+                        && (!varying.is_empty() || i.condition.is_some())
+                    {
+                        return Err(ShaderError::invalid(
+                            i.at,
+                            "shader model 2 depth output inside flow",
+                        ));
                     }
                     if diverges && matches!(i.op, Tex | Ddx | Ddy) {
                         if i.inputs[0].reg.0 == 0 {
@@ -218,7 +233,7 @@ pub(super) fn validate_depth(m: &ShaderModule) -> Result<(), ShaderError> {
     let mut remaining = vec![0u16; m.code.len() + 1];
     remaining[0] = u16::MAX;
     let mut ends = Vec::new();
-    let mut writes = 0;
+    let mut writes = 0usize;
     for (pc, i) in m.code.iter().enumerate() {
         let mut next = remaining[pc];
         let split = |s: super::tokens::Read, paths: u16| {
@@ -294,8 +309,8 @@ pub(super) fn validate_depth(m: &ShaderModule) -> Result<(), ShaderError> {
                     }
                 }
             }
-            _ if i.output.is_some_and(|w| w.reg.0 == 9) => {
-                writes += 1;
+            _ if pixel_writes(m, i).depth != 0 => {
+                writes += usize::from(pixel_writes(m, i).depth);
                 if m.version().0 == 2 && writes > 1 {
                     return Err(invalid(i.at));
                 }

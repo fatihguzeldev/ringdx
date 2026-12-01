@@ -126,10 +126,11 @@ pub(super) struct SemanticBinding {
 pub struct ShaderModule {
     raw: Box<[u8]>,
     writes_depth: bool,
+    pub(super) color_output_mask: u8,
     pub(super) pixel_flow: super::pixel_flow::PixelFlow,
     pub(super) profile: Profile,
     pub(super) code: Vec<Instruction>,
-    pub(super) subroutines: BTreeMap<u16, Vec<Instruction>>,
+    pub(super) subroutines: BTreeMap<u16, super::flow::SharedRoutine>,
     pub(super) loop_costs: Vec<u32>,
     pub(super) semantics: BTreeMap<Reg, Vec<SemanticBinding>>,
     pub(super) dimensions: BTreeMap<u8, SamplerDimension>,
@@ -243,7 +244,9 @@ fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
 
 impl ShaderModule {
     pub(super) fn instructions(&self) -> impl Iterator<Item = &Instruction> {
-        self.code.iter().chain(self.subroutines.values().flatten())
+        self.code
+            .iter()
+            .chain(self.subroutines.values().flat_map(|r| &r.code))
     }
 
     /// Shader model 1 takes the sampler dimension from the bound texture.
@@ -270,6 +273,7 @@ impl ShaderModule {
         let mut shader = Self {
             raw: Box::default(),
             writes_depth: false,
+            color_output_mask: 1,
             pixel_flow: Default::default(),
             profile: p,
             code: vec![],
@@ -296,11 +300,17 @@ impl ShaderModule {
                     super::model_one::validate(&shader)?;
                 }
                 shader.validate_outputs()?;
-                shader.writes_depth = p.stage == ShaderStage::Pixel
-                    && shader.code.iter().any(|i| {
-                        i.output.is_some_and(|w| w.reg.0 == 9)
-                            || matches!(i.op, Op::TexDepth | Op::Depth32)
-                    });
+                if p.stage == ShaderStage::Pixel {
+                    let mut colors = u8::from(p.major == 1);
+                    let mut depth = false;
+                    for i in shader.instructions() {
+                        let writes = super::flow::PixelWrites::instruction(i);
+                        colors |= writes.colors;
+                        depth |= writes.depth != 0 || matches!(i.op, Op::TexDepth | Op::Depth32);
+                    }
+                    shader.color_output_mask = colors;
+                    shader.writes_depth = depth;
+                }
                 super::pixel_flow::validate_depth(&shader)?;
                 shader.pixel_flow = super::pixel_flow::PixelFlow::analyze(&shader)?;
                 shader.raw = bytes.into();

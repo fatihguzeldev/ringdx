@@ -231,6 +231,68 @@ fn shared_subroutines_use_the_execution_budget_of_the_taken_arm() {
 }
 
 #[test]
+fn shared_pixel_calls_keep_branch_outputs_depth_and_uniform_gradients() {
+    use ringdx::shaders::ShaderUniforms;
+    // Each arm executes a different subroutine 256 times. Both write depth and
+    // read derivatives, but b0 selects exactly one of their two color targets.
+    let mut words = vec![
+        0xffff0300, 0x0200001f, 0x8000000a, 0x900f0000, 0x01000028, 0xe0e40800,
+    ];
+    for id in 0..2 {
+        for _ in 0..256 {
+            words.extend([0x01000019, 0xa0e41000 + id]);
+        }
+        words.push(if id == 0 { 42 } else { 43 });
+    }
+    words.push(28);
+    for id in 0..2 {
+        words.extend([
+            0x0100001e,
+            0xa0e41000 + id,
+            0x0200005b,
+            0x800f0000,
+            0x90e40000,
+        ]);
+        for _ in 0..128 {
+            words.extend([0x03000002, 0x800f0000, 0x80e40000, 0xa0e40000]);
+        }
+        words.extend([
+            0x02000001,
+            0x800f0800 + 2 * id,
+            0x80e40000,
+            0x02000001,
+            0x90010800,
+            0x80000000,
+            28,
+        ]);
+    }
+    words.push(0xffff);
+    let ps = module(&words);
+    let layout = VertexLayout::from_fvf(D3d9, 0x44).unwrap();
+    let shader = PipelineShader::assemble(None, Some(&ps), &layout).unwrap();
+    assert_eq!(shader.color_output_mask(), 5);
+    assert!(shader.depth_output());
+    let mut bank = ShaderUniforms::default();
+    assert_eq!(shader.active_color_outputs(&bank), 4);
+    bank.bool_[0][0] = 1;
+    assert_eq!(shader.active_color_outputs(&bank), 1);
+    validate(&shader);
+    // The second arm now writes no depth, even though the first still does.
+    let n = words.len();
+    words.drain(n - 5..n - 2);
+    assert!(
+        ShaderModule::parse(
+            D3d9,
+            &words
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn fixed_vertex_lighting_and_independent_texture_stages_form_a_valid_pipeline() {
     use ringdx::shaders::{FixedStage, SamplerDimension};
     let layout = VertexLayout::from_fvf(D3d9, 0x252).unwrap();

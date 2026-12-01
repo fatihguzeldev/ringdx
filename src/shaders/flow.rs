@@ -55,12 +55,43 @@ fn block_targets(code: &mut [Instruction]) -> Result<(), ShaderError> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct PixelWrites {
+    pub colors: u8,
+    pub depth: u8,
+}
+impl PixelWrites {
+    fn include(&mut self, other: Self) {
+        self.colors |= other.colors;
+        // Shader model 2 distinguishes zero writes, one write and multiple writes.
+        self.depth = self.depth.saturating_add(other.depth);
+    }
+    pub fn instruction(i: &Instruction) -> Self {
+        match i.output.map(|w| w.reg) {
+            Some(super::tokens::Reg(8, slot)) => Self {
+                colors: 1 << slot,
+                depth: 0,
+            },
+            Some(super::tokens::Reg(9, _)) => Self {
+                colors: 0,
+                depth: 1,
+            },
+            _ => Self::default(),
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub(super) struct SharedRoutine {
+    pub code: Vec<Instruction>,
+    pub writes: PixelWrites,
+}
 #[derive(Clone, Copy, Default)]
 struct Expansion {
     visited: usize,
     emitted: usize,
     path: usize,
     needs_inlining: bool,
+    writes: PixelWrites,
     call_depth: usize,
 }
 struct Subroutine {
@@ -73,11 +104,13 @@ struct Subroutine {
 fn expansion(
     code: &[Instruction],
     labels: &mut BTreeMap<u16, Subroutine>,
-    stage: super::ShaderStage,
+    profile: super::profile::Profile,
 ) -> Result<Expansion, ShaderError> {
     use Op::*;
     let mut size = Expansion::default();
     let mut branches = Vec::new();
+    let varying_gradients =
+        profile.stage == super::ShaderStage::Pixel && super::pixel_flow::may_diverge(code);
     for i in code.iter().rev() {
         match i.op {
             Ret => size.path = 1,
@@ -99,6 +132,7 @@ fn expansion(
                     size.emitted = size.emitted.saturating_add(1);
                 }
                 size.needs_inlining |= callee.needs_inlining || i.op == CallNz;
+                size.writes.include(callee.writes);
                 size.call_depth = size.call_depth.max(1 + callee.call_depth);
             }
             _ => {
@@ -113,13 +147,18 @@ fn expansion(
                     _ => (),
                 }
                 size.path = size.path.saturating_add(1);
-                // Keep the instructions which affect gradient uniformity, MRT/depth
-                // writes, predicates, or the caller's flow visible to those analyses.
+                // Straight-line output writes summarize exactly. Leave predicated writes
+                // and mutable gradient inputs visible to the caller's path validation.
+                let writes = PixelWrites::instruction(i);
+                size.writes.include(writes);
                 size.needs_inlining |= i.op != Nop
                     && (i.output.is_none()
-                        || stage == super::ShaderStage::Pixel
-                            && (i.output.is_some_and(|w| w.reg.0 != 0)
-                                || matches!(i.op, Tex | Ddx | Ddy | Kill)));
+                        || profile.stage == super::ShaderStage::Pixel
+                            && (i.op == SetP
+                                || profile.major == 2 && writes.colors != 0
+                                || i.condition.is_some()
+                                    && (writes.colors != 0 || writes.depth != 0)
+                                || varying_gradients && matches!(i.op, Tex | Ddx | Ddy)));
                 size.visited = size.visited.saturating_add(1);
                 size.emitted = size.emitted.saturating_add(1);
             }
@@ -133,7 +172,7 @@ fn emit(
     body: Range<usize>,
     labels: &BTreeMap<u16, Subroutine>,
     out: &mut Vec<Instruction>,
-    shared: &mut BTreeMap<u16, Vec<Instruction>>,
+    shared: &mut BTreeMap<u16, SharedRoutine>,
 ) {
     use Op::*;
     for node in &code[body] {
@@ -159,7 +198,13 @@ fn emit(
                 if !shared.contains_key(&id) {
                     let mut body = Vec::with_capacity(callee.body.len());
                     emit(code, callee.body.clone(), labels, &mut body, shared);
-                    shared.insert(id, body);
+                    shared.insert(
+                        id,
+                        SharedRoutine {
+                            code: body,
+                            writes: callee.size.unwrap().writes,
+                        },
+                    );
                 }
                 let mut call = node.clone();
                 call.op = Call;
@@ -225,19 +270,27 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
     if let Some(i) = shader.code[..first_ret].iter().find(|i| i.op == Label) {
         return Err(ShaderError::invalid(i.at, "label in main program"));
     }
-    let plan = expansion(&shader.code, &mut labels, shader.stage())?;
+    let plan = expansion(&shader.code, &mut labels, shader.profile)?;
     let limit = super::MAX_EXECUTED_INSTRUCTIONS as usize;
     if plan.call_depth > if shader.version() == (2, 0) { 1 } else { 4 } {
         return Err(ShaderError::invalid(0, "invalid subroutine call depth"));
     }
-    if plan.visited > limit || plan.path > limit {
+    if plan.path > limit {
         return Err(ShaderError::unsupported(
             0,
             "subroutine expansion exceeds instruction capacity",
         ));
     }
-    // CALLNZ contributes at most IF, a shared CALL, and ENDIF.
-    debug_assert!(plan.emitted <= 3 * limit);
+    // This separate compilation limit covers the IR and its largest source-operand
+    // allocation (texldd has four). Count first, before expanding any call tree.
+    const MAX_EXPANDED_BYTES: usize = 32 * 1024 * 1024;
+    let node_bytes = size_of::<Instruction>() + 4 * size_of::<super::tokens::Read>();
+    if plan.visited.max(plan.emitted) > MAX_EXPANDED_BYTES / node_bytes {
+        return Err(ShaderError::unsupported(
+            0,
+            "expanded shader exceeds compiler storage",
+        ));
+    }
     let mut flat = Vec::with_capacity(plan.emitted);
     emit(
         &shader.code,

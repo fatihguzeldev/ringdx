@@ -11,16 +11,23 @@ impl Renderer {
         x: u32,
         y: u32,
     ) -> Result<()> {
+        let full_depth = source.format().is_depth()
+            && source.id() != dest.id()
+            && region == super::full(source)
+            && region == super::full(dest)
+            && x == 0
+            && y == 0;
         if source.format() != dest.format()
-            || !matches!(
-                source.format(),
-                PixelFormat::Rgb555
-                    | PixelFormat::Rgb565
-                    | PixelFormat::Bgr24
-                    | PixelFormat::Xrgb8888
-                    | PixelFormat::Argb8888
-                    | PixelFormat::Abgr8888
-            )
+            || !full_depth
+                && !matches!(
+                    source.format(),
+                    PixelFormat::Rgb555
+                        | PixelFormat::Rgb565
+                        | PixelFormat::Bgr24
+                        | PixelFormat::Xrgb8888
+                        | PixelFormat::Argb8888
+                        | PixelFormat::Abgr8888
+                )
         {
             return Err(RenderError::Unsupported);
         }
@@ -85,7 +92,6 @@ impl Renderer {
 
 impl Renderer {
     pub(super) fn copy_keyed(&mut self, blit: crate::graphics::SourceKeyBlit<'_>) -> Result<()> {
-        use wgpu::util::DeviceExt;
         let src = blit.source_rect;
         let [x, y, right, bottom] = blit.destination_rect;
         if blit.source.format() != PixelFormat::Argb8888
@@ -130,12 +136,6 @@ impl Renderer {
         if blit.clips.is_empty() {
             return Ok(());
         }
-        let source = self.gpu(blit.source)?;
-        let dest = self.gpu(blit.destination)?;
-        self.flush()?;
-        let pipeline = self
-            .key_pipeline
-            .get_or_insert_with(|| super::composite::layer_pipeline(&self.device, "keyed_blit"));
         let mut params = [0u32; 28];
         params[..10].copy_from_slice(&[
             src.left,
@@ -149,15 +149,80 @@ impl Renderer {
             blit.key.0,
             blit.key.1,
         ]);
+        self.render_rects(blit.source, blit.destination, blit.clips, &params, false)?;
+        self.stats.source_key_blits += 1;
+        Ok(())
+    }
+
+    pub(super) fn scale_surface(
+        &mut self,
+        src: &Image,
+        from: Rect,
+        dst: &Image,
+        to: Rect,
+        linear: bool,
+    ) -> Result<()> {
+        let inside = |r: Rect, image: &Image| {
+            r.left < r.right
+                && r.top < r.bottom
+                && r.right <= image.width()
+                && r.bottom <= image.height()
+        };
+        if !inside(from, src) || !inside(to, dst) || src.id() == dst.id() {
+            return Err(RenderError::InvalidCall);
+        }
+        if [src, dst].iter().any(|i| {
+            i.format().is_depth() || i.format().is_bump() || i.format() == PixelFormat::Index8
+        }) {
+            return Err(RenderError::Unsupported);
+        }
+        let mut params = [0u32; 28];
+        params[..4].copy_from_slice(&[
+            from.left,
+            from.top,
+            from.right - from.left,
+            from.bottom - from.top,
+        ]);
+        params[4..8].copy_from_slice(&[to.left, to.top, to.right - to.left, to.bottom - to.top]);
+        params[12..15].copy_from_slice(&[
+            u32::from(linear),
+            u32::from(matches!(
+                dst.format(),
+                PixelFormat::Argb8888 | PixelFormat::Abgr8888
+            )),
+            u32::from(image::green_bits(dst.format())),
+        ]);
+        self.render_rects(src, dst, &[to], &params, true)
+    }
+
+    fn render_rects(
+        &mut self,
+        src: &Image,
+        dst: &Image,
+        clips: &[Rect],
+        params: &[u32; 28],
+        stretch: bool,
+    ) -> Result<()> {
+        use wgpu::util::DeviceExt;
+        let source = self.gpu(src)?;
+        let dest = self.gpu(dst)?;
+        self.flush()?;
+        let (slot, entry) = if stretch {
+            (&mut self.stretch_pipeline, "stretch_rect")
+        } else {
+            (&mut self.key_pipeline, "keyed_blit")
+        };
+        let pipeline =
+            slot.get_or_insert_with(|| super::composite::layer_pipeline(&self.device, entry));
         let constants = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("DirectDraw source-key rectangles and bounds"),
-                contents: bytemuck::cast_slice(&params),
+                label: Some("surface blit rectangles"),
+                contents: bytemuck::cast_slice(params),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DirectDraw source-key blit"),
+            label: Some(entry),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
@@ -173,13 +238,13 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("DirectDraw source-key blit"),
+                label: Some(entry),
                 color_attachments: &[Some(super::attachment(&dest.view, None))],
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            for clip in blit.clips {
+            for clip in clips {
                 pass.set_scissor_rect(
                     clip.left,
                     clip.top,
@@ -190,8 +255,7 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
-        self.mark(blit.destination);
-        self.stats.source_key_blits += 1;
+        self.mark(dst);
         Ok(())
     }
 }

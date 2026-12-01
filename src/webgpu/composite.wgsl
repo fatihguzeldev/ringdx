@@ -59,3 +59,26 @@ fn source_at(xy:vec2u)->vec2i {
     let b=textureLoad(ramp,vec2i(adjusted.b,0),0).b;
     return vec4f(vec3f(vec3u(r,g,b))/255.,1.);
 }
+
+@fragment fn stretch_rect(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let coord = vec2f(params.source.xy) + (position.xy - vec2f(params.destination.xy))
+        * vec2f(params.source.zw) / vec2f(params.destination.zw);
+    let lo = vec2i(params.source.xy);
+    let hi = lo + vec2i(params.source.zw) - 1;
+    var value: vec4f;
+    if params.formats.x == 0u {
+        value = textureLoad(layer, clamp(vec2i(floor(coord)), lo, hi), 0);
+    } else {
+        let origin = vec2i(floor(coord - 0.5));
+        let weight = fract(coord - 0.5);
+        let a = clamp(origin, lo, hi);
+        let b = clamp(origin + 1, lo, hi);
+        value = mix(mix(textureLoad(layer, a, 0), textureLoad(layer, vec2i(b.x, a.y), 0), weight.x),
+                    mix(textureLoad(layer, vec2i(a.x, b.y), 0), textureLoad(layer, b, 0), weight.x), weight.y);
+    }
+    if params.formats.z != 0u {
+        let levels = vec3f(31., f32((1u << params.formats.z) - 1u), 31.);
+        value = vec4f(round(value.rgb * levels) / levels, value.a);
+    }
+    return vec4f(value.rgb, select(1., value.a, params.formats.y != 0u));
+}

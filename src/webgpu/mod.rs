@@ -115,6 +115,7 @@ pub struct Renderer {
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
     compositor: Option<composite::Compositor>,
     key_pipeline: Option<wgpu::RenderPipeline>,
+    stretch_pipeline: Option<wgpu::RenderPipeline>,
     packed_snapshot: Option<GpuImage>,
     static_vertices: static_vertices::Cache,
     vertex_stream: Stream,
@@ -207,6 +208,7 @@ impl Renderer {
             depth_transfer: Default::default(),
             compositor: None,
             key_pipeline: None,
+            stretch_pipeline: None,
             packed_snapshot: None,
             static_vertices: Default::default(),
             vertex_stream: Stream::default(),
@@ -618,6 +620,16 @@ impl Render for Renderer {
     }
     fn blit_source_key(&mut self, blit: crate::graphics::SourceKeyBlit<'_>) -> Result<()> {
         self.copy_keyed(blit)
+    }
+    fn stretch_rect(
+        &mut self,
+        src: &Image,
+        source: Rect,
+        dst: &Image,
+        target: Rect,
+        linear: bool,
+    ) -> Result<()> {
+        self.scale_surface(src, source, dst, target, linear)
     }
     fn copy_rect(
         &mut self,

@@ -315,6 +315,16 @@ pub trait Renderer {
     fn blit_source_key(&mut self, _blit: SourceKeyBlit<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn stretch_rect(
+        &mut self,
+        _src: &Image,
+        _source: Rect,
+        _dst: &Image,
+        _target: Rect,
+        _linear: bool,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     /// Copy one native-format rectangle without a CPU visibility boundary.
     fn copy_rect(
         &mut self,

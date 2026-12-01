@@ -149,6 +149,90 @@ impl Device {
         }
         Ok(())
     }
+    pub fn color_fill(
+        &self,
+        renderer: &mut impl Renderer,
+        surface: &Surface,
+        rect: Option<Rect>,
+        argb: u32,
+    ) -> Result<()> {
+        self.live()?;
+        self.validate(surface.life())?;
+        let region = rect.unwrap_or_else(|| full(surface));
+        if self.version == Version::D3d8
+            || surface.pool() != Pool::Default
+            || surface.image.leased()
+            || !bounds(surface, region)
+            || !(surface.kind() == SurfaceKind::Plain
+                || surface.usage.contains(Usage::RENDER_TARGET))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let [a, r, g, b] = argb.to_be_bytes().map(|v| f32::from(v) / 255.0);
+        renderer.clear(crate::graphics::Clear {
+            target: surface.image(),
+            depth: None,
+            rects: &[region],
+            color: Some([r, g, b, a]),
+            z: None,
+            stencil: None,
+        })?;
+        Ok(())
+    }
+
+    pub fn stretch_rect(
+        &self,
+        renderer: &mut impl Renderer,
+        source: &Surface,
+        source_rect: Option<Rect>,
+        dest: &Surface,
+        dest_rect: Option<Rect>,
+        filter: u32,
+    ) -> Result<()> {
+        self.live()?;
+        self.validate(source.life())?;
+        self.validate(dest.life())?;
+        let from = source_rect.unwrap_or_else(|| full(source));
+        let to = dest_rect.unwrap_or_else(|| full(dest));
+        if self.version == Version::D3d8
+            || filter > 2
+            || source.pool() != Pool::Default
+            || dest.pool() != Pool::Default
+            || source.image.id() == dest.image.id()
+            || source.image.leased()
+            || dest.image.leased()
+            || !bounds(source, from)
+            || !bounds(dest, to)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let equal = from.right - from.left == to.right - to.left
+            && from.bottom - from.top == to.bottom - to.top;
+        if source.image.format().is_depth() || dest.image.format().is_depth() {
+            if self.scene
+                || source.kind() != SurfaceKind::Depth
+                || dest.kind() != SurfaceKind::Depth
+                || from != full(source)
+                || to != full(dest)
+                || !equal
+                || source.image.format() != dest.image.format()
+                || filter != 0
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            return self.copy_surface(renderer, source, from, dest, [0, 0]);
+        }
+        let plain =
+            dest.kind() == SurfaceKind::Plain && source.kind() == SurfaceKind::Plain && equal;
+        if !plain && !dest.usage.contains(Usage::RENDER_TARGET) {
+            return Err(Error::INVALID_CALL);
+        }
+        if equal && source.image.format() == dest.image.format() {
+            return self.copy_surface(renderer, source, from, dest, [to.left, to.top]);
+        }
+        renderer.stretch_rect(source.image(), from, dest.image(), to, filter == 2)?;
+        Ok(())
+    }
     pub async fn get_render_target_data(
         &self,
         r: &mut impl Renderer,

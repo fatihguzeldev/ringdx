@@ -70,4 +70,73 @@ impl Probe {
         context.flush(&mut self.renderer).map_err(js)?;
         Ok(())
     }
+    pub async fn verify_d3d9_scaled_copy(&mut self) -> Result<(), JsValue> {
+        use d3d::programmed::{Factory, Pool, PresentationParameters, SurfaceKind, Version};
+        let mut device = Factory::new(Version::D3d9)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(4, 2, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let dst = device.back_buffer(0).map_err(js)?;
+        let source = device
+            .create_surface(
+                2,
+                1,
+                PixelFormat::Argb8888,
+                SurfaceKind::RenderTarget,
+                Pool::Default,
+                false,
+            )
+            .map_err(js)?;
+        let read = device
+            .create_surface(
+                4,
+                2,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        device
+            .color_fill(&mut self.renderer, &source, None, 0xffff0000)
+            .map_err(js)?;
+        device
+            .color_fill(
+                &mut self.renderer,
+                &source,
+                Some(Rect {
+                    left: 1,
+                    top: 0,
+                    right: 2,
+                    bottom: 1,
+                }),
+                0xff0000ff,
+            )
+            .map_err(js)?;
+        for (filter, red) in [(1, [255, 255, 0, 0]), (2, [255, 191, 64, 0])] {
+            device
+                .stretch_rect(&mut self.renderer, &source, None, &dst, None, filter)
+                .map_err(js)?;
+            device
+                .get_render_target_data(&mut self.renderer, &dst, &read)
+                .await
+                .map_err(js)?;
+            let ok = read
+                .image()
+                .try_read(|bytes| {
+                    bytes.chunks_exact(4).enumerate().all(|(i, p)| {
+                        let r = red[i % 4];
+                        p == [255 - r, 0, r, 255]
+                    })
+                })
+                .map_err(js)?;
+            if !ok {
+                return Err(js("incorrect StretchRect filter or ColorFill region"));
+            }
+        }
+        Ok(())
+    }
 }

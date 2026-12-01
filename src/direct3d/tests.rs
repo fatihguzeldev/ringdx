@@ -355,3 +355,39 @@ fn a_blocked_submission_resumes_without_replaying_accepted_primitives() {
     d.end(&mut r).unwrap();
     assert_eq!(r.submitted, 3);
 }
+
+#[test]
+fn flat_strips_and_fans_use_the_d3d_leading_vertex_for_diffuse_and_specular() {
+    let dd = factory();
+    let mut d = device(&dd, Version::V7);
+    d.set_render_state(9, 1).unwrap();
+    d.set_render_state(22, 1).unwrap();
+    d.begin_scene().unwrap();
+    let mut bytes = triangle();
+    let mut fourth = bytes[..32].to_vec();
+    fourth[..4].copy_from_slice(&17f32.to_le_bytes());
+    fourth[4..8].copy_from_slice(&17f32.to_le_bytes());
+    bytes.extend(fourth);
+    for item in bytes.chunks_exact_mut(32) {
+        let diffuse = item[16..20].to_vec();
+        item[20..24].copy_from_slice(&diffuse);
+    }
+    let mut r = Recorder::default();
+    for primitive in [Primitive::TriangleStrip, Primitive::TriangleFan] {
+        d.draw_primitive(&mut r, primitive, FVF_TLVERTEX, &bytes, 4, None)
+            .unwrap();
+    }
+    for (batch, expected) in r
+        .vertices
+        .iter()
+        .zip([[[1., 0., 0.], [0., 1., 0.]], [[0., 1., 0.], [0., 0., 1.]]])
+    {
+        for (triangle, color) in batch.chunks_exact(3).zip(expected) {
+            assert!(
+                triangle
+                    .iter()
+                    .all(|v| v.color[..3] == color && v.specular_fog[..3] == color)
+            );
+        }
+    }
+}

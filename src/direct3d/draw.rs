@@ -265,7 +265,7 @@ impl Device {
         viewport: Viewport,
         object: Option<&ViewportObject>,
         primitive: Primitive,
-        inputs: &[InputVertex],
+        inputs: impl ExactSizeIterator<Item = Result<InputVertex>>,
         indices: Option<&[u16]>,
     ) -> Result<Packet> {
         let target = self.target.render_image()?;
@@ -298,11 +298,12 @@ impl Device {
         let transform = transform_for(state, viewport, &lights, &target);
         let mut vertices = Vec::with_capacity(inputs.len());
         let mut distances = Vec::with_capacity(inputs.len());
-        let mut clip = (self.clip.flags != 0 && !inputs.is_empty()).then_some(self.clip);
+        let mut clip = (self.clip.flags != 0 && inputs.len() != 0).then_some(self.clip);
         let mut union = 0;
         let mut intersection = 0xfff;
         let mut extent = [f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN];
-        for &input in inputs {
+        for input in inputs {
+            let input = input?;
             let p = transform.process(input)?;
             let mut vert = p.vertex.draw(0);
             for (i, stage) in stages
@@ -385,10 +386,11 @@ impl Device {
         }
         if state.render[9] == 1 && per > 1 {
             for primitive in indices.chunks_exact_mut(per) {
-                let color = vertices[primitive[0] as usize].color;
+                let first = vertices[primitive[0] as usize];
                 for idx in primitive {
                     let mut v = vertices[*idx as usize];
-                    v.color = color;
+                    v.color = first.color;
+                    v.specular_fog[..3].copy_from_slice(&first.specular_fog[..3]);
                     distances.push(distances[*idx as usize]);
                     *idx = vertices.len() as u32;
                     vertices.push(v);
@@ -428,7 +430,7 @@ impl Device {
         &mut self,
         r: &mut impl Renderer,
         primitive: Primitive,
-        vertices: &[InputVertex],
+        vertices: impl ExactSizeIterator<Item = Result<InputVertex>>,
         indices: Option<&[u16]>,
     ) -> Result<()> {
         if !self.scene {
@@ -469,7 +471,14 @@ impl Device {
         indices: Option<&[u16]>,
     ) -> Result<()> {
         self.at_least(Version::V3)?;
-        self.draw_format(r, p, VertexFormat::new(fvf)?, data, count, indices)
+        self.draw_format(
+            r,
+            p,
+            VertexFormat::new(fvf)?,
+            data,
+            count,
+            indices,
+        )
     }
     fn draw_format(
         &mut self,
@@ -480,8 +489,8 @@ impl Device {
         count: usize,
         indices: Option<&[u16]>,
     ) -> Result<()> {
-        let vertices = fmt.decode(data, count, fmt.size())?;
-        self.input_draw(r, p, &vertices, indices)
+        let vertices = fmt.vertices(data, count, fmt.size())?;
+        self.input_draw(r, p, vertices, indices)
     }
     pub fn draw_strided(
         &mut self,
@@ -493,8 +502,9 @@ impl Device {
         indices: Option<&[u16]>,
     ) -> Result<()> {
         self.at_least(Version::V3)?;
-        let vertices = VertexFormat::new(fvf)?.decode_strided(streams, count)?;
-        self.input_draw(r, p, &vertices, indices)
+        let vertices =
+            VertexFormat::new(fvf)?.decode_strided(streams, count)?;
+        self.input_draw(r, p, vertices.into_iter().map(Ok), indices)
     }
     pub fn draw_vertex_buffer(
         &mut self,
@@ -515,7 +525,10 @@ impl Device {
             p,
             vertices
                 .get(first..end)
-                .ok_or(Direct3dError::INVALID_VERTEX)?,
+                .ok_or(Direct3dError::INVALID_VERTEX)?
+                .iter()
+                .copied()
+                .map(Ok),
             indices,
         )
     }
@@ -648,7 +661,7 @@ fn primitive_indices(p: Primitive, count: usize, input: Option<&[u16]>) -> Resul
             .get(1..)
             .unwrap_or_default()
             .windows(2)
-            .flat_map(|w| [ids[0], w[0], w[1]])
+            .flat_map(|w| [w[0], w[1], ids[0]])
             .collect(),
         Primitive::TriangleStrip => ids
             .windows(3)
@@ -657,7 +670,7 @@ fn primitive_indices(p: Primitive, count: usize, input: Option<&[u16]>) -> Resul
                 if i % 2 == 0 {
                     [w[0], w[1], w[2]]
                 } else {
-                    [w[1], w[0], w[2]]
+                    [w[0], w[2], w[1]]
                 }
             })
             .collect(),

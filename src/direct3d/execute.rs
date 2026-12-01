@@ -770,7 +770,7 @@ impl Device {
                                 vp.get(),
                                 Some(vp),
                                 primitive,
-                                &verts,
+                                verts.iter().copied().map(Ok),
                                 None,
                             )?;
                             if let Some(rect) = pick {

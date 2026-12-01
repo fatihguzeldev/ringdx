@@ -117,6 +117,15 @@ impl VertexFormat {
         count: usize,
         stride: usize,
     ) -> Result<Vec<InputVertex>> {
+        self.vertices(data, count, stride)?.collect()
+    }
+
+    pub(super) fn vertices(
+        self,
+        data: &[u8],
+        count: usize,
+        stride: usize,
+    ) -> Result<impl ExactSizeIterator<Item = Result<InputVertex>> + '_> {
         let size = self.size();
         if count > MAX_VERTICES {
             return Err(Direct3dError::TOO_MANY_VERTICES);
@@ -130,9 +139,7 @@ impl VertexFormat {
         if count != 0 && end.is_none_or(|end| end > data.len()) {
             return Err(Direct3dError::INVALID_VERTEX);
         }
-        (0..count)
-            .map(|index| self.decode_one(&data[index * stride..][..size]))
-            .collect()
+        Ok((0..count).map(move |index| self.decode_one(&data[index * stride..][..size])))
     }
 
     pub(super) fn decode_one(self, data: &[u8]) -> Result<InputVertex> {

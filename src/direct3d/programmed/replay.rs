@@ -129,7 +129,7 @@ impl Record {
                 .textures
                 .get(slot)
                 .and_then(Option::as_ref)
-                .is_some_and(|t| t.levels[0][0].image.format() == g::PixelFormat::Index8)
+                .is_some_and(|t| matches!(t, TextureBinding::Color(t) if t.levels[0][0].image.format() == g::PixelFormat::Index8))
         }) {
             return None;
         }

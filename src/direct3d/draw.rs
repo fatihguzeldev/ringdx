@@ -598,7 +598,32 @@ impl Device {
         data: &[u8],
         count: usize,
     ) -> Result<()> {
-        let fmt = VertexFormat::new(kind.fvf())?;
+        self.begin_indexed_format(p, VertexFormat::new(kind.fvf())?, data, count)
+    }
+    pub(super) fn begin_fvf(&mut self, p: Primitive, fvf: u32) -> Result<()> {
+        self.begin_stream(
+            p,
+            VertexFormat::for_version(fvf, Version::V3)?,
+            Vec::new(),
+            None,
+        )
+    }
+    pub(super) fn begin_indexed_fvf(
+        &mut self,
+        p: Primitive,
+        fvf: u32,
+        data: &[u8],
+        count: usize,
+    ) -> Result<()> {
+        self.begin_indexed_format(p, VertexFormat::for_version(fvf, Version::V3)?, data, count)
+    }
+    fn begin_indexed_format(
+        &mut self,
+        p: Primitive,
+        fmt: VertexFormat,
+        data: &[u8],
+        count: usize,
+    ) -> Result<()> {
         let len = count
             .checked_mul(fmt.size())
             .ok_or(Direct3dError::INVALID_VERTEX)?;

@@ -88,6 +88,8 @@ static HRESULT draw_v2(IDirectDraw *dd, IDirectDrawSurface *target)
     IDirect3D2 *d3d = NULL;
     IDirect3DDevice2 *device = NULL;
     IDirect3DViewport2 *view = NULL;
+    IDirect3D2 *projected_factory = NULL;
+    D3DVIEWPORT legacy = {.dwSize = sizeof(legacy)};
     HRESULT hr;
     BOOL in_scene = FALSE, in_primitive = FALSE;
     TRY(IDirectDraw_QueryInterface(dd, &IID_IDirect3D2, (void **)&d3d));
@@ -95,6 +97,20 @@ static HRESULT draw_v2(IDirectDraw *dd, IDirectDrawSurface *target)
     TRY(IDirect3D2_CreateViewport(d3d, &view, NULL));
     TRY(IDirect3DDevice2_AddViewport(device, view));
     TRY(IDirect3DViewport2_SetViewport2(view, &viewport2));
+    TRY(IDirect3DViewport2_GetViewport(view, &legacy));
+    if (legacy.dwWidth != WIDTH || legacy.dwHeight != HEIGHT ||
+        legacy.dvScaleX != WIDTH / 2 || legacy.dvScaleY != HEIGHT / 2 ||
+        legacy.dvMaxX != 1 || legacy.dvMaxY != 1 || legacy.dvMinZ != 0 || legacy.dvMaxZ != 1) {
+        fprintf(stderr, "GetViewport returned unexpected scale, maximum or depth range\n");
+        hr = E_FAIL;
+        goto done;
+    }
+    TRY(IDirect3DDevice2_GetDirect3D(device, &projected_factory));
+    if (projected_factory != d3d) {
+        fprintf(stderr, "GetDirect3D returned a different v2 factory\n");
+        hr = E_FAIL;
+        goto done;
+    }
     TRY(IDirect3DDevice2_SetCurrentViewport(device, view));
     TRY(IDirect3DDevice2_SetRenderState(device, D3DRENDERSTATE_CULLMODE, D3DCULL_NONE));
     TRY(IDirect3DDevice2_SetRenderState(device, D3DRENDERSTATE_ZENABLE, FALSE));
@@ -113,6 +129,7 @@ done:
     if (in_scene) IDirect3DDevice2_EndScene(device);
     if (device) IDirect3DDevice2_Release(device);
     if (view) IDirect3DViewport2_Release(view);
+    if (projected_factory) IDirect3D2_Release(projected_factory);
     if (d3d) IDirect3D2_Release(d3d);
     return hr;
 }

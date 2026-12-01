@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 /// A borrowed interface view shares the controlling device, resources, and state.
 pub struct DeviceView<'a, I> {
     device: &'a mut Device,
+    version: Version,
     marker: PhantomData<I>,
 }
 pub struct Immediate1;
@@ -18,6 +19,7 @@ impl Device {
         }
         Ok(DeviceView {
             device: self,
+            version,
             marker: PhantomData,
         })
     }
@@ -35,6 +37,9 @@ impl Device {
     }
 }
 impl<I> DeviceView<'_, I> {
+    pub fn get_direct3d(&self) -> Direct3D {
+        self.device.factory_view(self.version)
+    }
     pub fn identity(&self) -> u32 {
         self.device.id
     }
@@ -67,6 +72,27 @@ impl DeviceView<'_, Immediate1> {
     }
 }
 impl DeviceView<'_, Immediate2> {
+    pub fn begin(&mut self, primitive: Primitive, format: VertexType) -> Result<()> {
+        self.device.begin(primitive, format)
+    }
+    pub fn begin_indexed(
+        &mut self,
+        primitive: Primitive,
+        format: VertexType,
+        input: &[u8],
+        count: usize,
+    ) -> Result<()> {
+        self.device.begin_indexed(primitive, format, input, count)
+    }
+    pub fn vertex(&mut self, bytes: &[u8]) -> Result<()> {
+        self.device.vertex(bytes)
+    }
+    pub fn index(&mut self, index: u16) -> Result<()> {
+        self.device.index(index)
+    }
+    pub fn end(&mut self, renderer: &mut impl Renderer) -> Result<()> {
+        self.device.end(renderer)
+    }
     pub fn draw_primitive(
         &mut self,
         renderer: &mut impl Renderer,
@@ -87,6 +113,28 @@ impl DeviceView<'_, Immediate2> {
     }
 }
 impl DeviceView<'_, Immediate3> {
+    pub fn begin(&mut self, primitive: Primitive, format: u32) -> Result<()> {
+        self.device.begin_fvf(primitive, format)
+    }
+    pub fn begin_indexed(
+        &mut self,
+        primitive: Primitive,
+        format: u32,
+        input: &[u8],
+        count: usize,
+    ) -> Result<()> {
+        self.device
+            .begin_indexed_fvf(primitive, format, input, count)
+    }
+    pub fn vertex(&mut self, bytes: &[u8]) -> Result<()> {
+        self.device.vertex(bytes)
+    }
+    pub fn index(&mut self, index: u16) -> Result<()> {
+        self.device.index(index)
+    }
+    pub fn end(&mut self, renderer: &mut impl Renderer) -> Result<()> {
+        self.device.end(renderer)
+    }
     pub fn draw_primitive(
         &mut self,
         renderer: &mut impl Renderer,
@@ -101,6 +149,17 @@ impl DeviceView<'_, Immediate3> {
     }
     pub fn render_target(&self) -> Surface {
         self.device.target.query_interface(directdraw::Version::V4)
+    }
+    pub fn draw_vertex_buffer(
+        &mut self,
+        r: &mut impl Renderer,
+        primitive: Primitive,
+        buffer: &VertexBuffer,
+        first: usize,
+        count: usize,
+    ) -> Result<()> {
+        self.device
+            .draw_vertex_buffer(r, primitive, buffer, first, count, None)
     }
     pub fn draw_indexed_buffer(
         &mut self,

@@ -89,6 +89,37 @@ fn viewport_enumeration_ownership_and_empty_clears() {
 }
 
 #[test]
+fn typed_immediate_views_share_the_same_triangle_and_project_their_factory() {
+    let mut d = device(&factory(), Version::V3);
+    let mut gpu = Recorder::default();
+    let bytes = triangle();
+    d.begin_scene().unwrap();
+    {
+        let mut v = d.immediate2().unwrap();
+        assert_eq!(v.get_direct3d().version(), Version::V2);
+        v.begin(Primitive::Triangles, VertexType::Transformed)
+            .unwrap();
+        for p in bytes.chunks_exact(32) {
+            v.vertex(p).unwrap();
+        }
+        v.end(&mut gpu).unwrap();
+    }
+    {
+        let mut v = d.immediate3().unwrap();
+        assert_eq!(v.get_direct3d().version(), Version::V3);
+        v.begin_indexed(Primitive::Triangles, FVF_TLVERTEX, &bytes, 3)
+            .unwrap();
+        for i in [0, 1, 2] {
+            v.index(i).unwrap();
+        }
+        v.end(&mut gpu).unwrap();
+    }
+    d.end_scene().unwrap();
+    assert_eq!(gpu.vertices.len(), 2);
+    assert_eq!(gpu.vertices[0], gpu.vertices[1]);
+}
+
+#[test]
 fn process_vertices_work_is_bounded_and_retired_span_has_no_cost() {
     let mut d = device(&factory(), Version::V1);
     let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();

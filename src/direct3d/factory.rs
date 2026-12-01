@@ -111,9 +111,12 @@ impl Device {
         self.version.write_class_caps(self.class, output)
     }
     pub fn get_direct3d(&self) -> Direct3D {
+        self.factory_view(self.version)
+    }
+    pub(super) fn factory_view(&self, version: Version) -> Direct3D {
         Direct3D {
             dd: self.target.creator(),
-            version: self.version,
+            version,
         }
     }
     pub fn enumerate_texture_formats(&self, mut visit: impl FnMut(PixelFormat) -> bool) {

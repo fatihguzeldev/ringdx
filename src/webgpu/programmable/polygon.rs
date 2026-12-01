@@ -124,6 +124,20 @@ impl Faces {
                 let element = bytes
                     .get(..usize::from(attr.field.format.bytes()))
                     .ok_or(RenderError::InvalidCall)?;
+                // Some adapters expose half-float vertex fetch without shader half unpack.
+                if matches!(
+                    attr.field.format,
+                    crate::shaders::AttributeFormat::Float16Two
+                        | crate::shaders::AttributeFormat::Float16Four
+                ) {
+                    let value = attr
+                        .field
+                        .format
+                        .unpack(element)
+                        .map_err(|_| RenderError::InvalidCall)?;
+                    records.push(value.map(f32::to_bits));
+                    continue;
+                }
                 let mut value = [0; 4];
                 for (word, bytes) in value.iter_mut().zip(element.chunks_exact(4)) {
                     *word = u32::from_le_bytes(bytes.try_into().unwrap());

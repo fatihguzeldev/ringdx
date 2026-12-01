@@ -42,9 +42,9 @@ impl PipelineShader {
 fn fetched(format: F) -> &'static str {
     match format {
         F::Float1 => "bitcast<f32>(raw.x)",
-        F::Float2 => "bitcast<vec2f>(raw.xy)",
+        F::Float2 | F::Float16Two => "bitcast<vec2f>(raw.xy)",
         F::Float3 => "bitcast<vec3f>(raw.xyz)",
-        F::Float4 => "bitcast<vec4f>(raw)",
+        F::Float4 | F::Float16Four => "bitcast<vec4f>(raw)",
         F::D3dColor | F::Ubyte4N => "unpack4x8unorm(raw.x)",
         F::Ubyte4 => "(vec4u(raw.x)>>vec4u(0,8,16,24))&vec4u(255)",
         F::Short2 => "short2(raw.x)",
@@ -54,7 +54,5 @@ fn fetched(format: F) -> &'static str {
         F::Ushort2N => "unpack2x16unorm(raw.x)",
         F::Ushort4N => "vec4f(unpack2x16unorm(raw.x),unpack2x16unorm(raw.y))",
         F::Udec3 | F::Dec3N => "raw.x",
-        F::Float16Two => "unpack2x16float(raw.x)",
-        F::Float16Four => "vec4f(unpack2x16float(raw.x),unpack2x16float(raw.y))",
     }
 }

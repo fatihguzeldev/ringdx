@@ -1,0 +1,324 @@
+use crate::graphics::{
+    AddressMode, BlendFactor, Compare, Cull, DrawState, DrawTopology, DrawVertex, SamplerState,
+    StageProgram,
+};
+use wgpu::{BlendComponent, ColorWrites, TextureFormat};
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) struct Key {
+    pub state: DrawState,
+    pub depth: Option<TextureFormat>,
+    pub color_mask: ColorWrites,
+    pub stages: [StageProgram; 2],
+    pub packed_green_bits: u8,
+    pub replace_stencil: bool,
+}
+
+pub(super) struct Shaders {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    pub bindings: wgpu::BindGroupLayout,
+    present_layout: wgpu::PipelineLayout,
+    constants: wgpu::BindGroupLayout,
+    pub sampler: wgpu::Sampler,
+}
+
+impl Shaders {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::include_wgsl!("fixed.wgsl"));
+        let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("legacy texture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let constants = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fixed-function colors"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let present_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("present"),
+            bind_group_layouts: &[Some(&bindings)],
+            immediate_size: 0,
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("legacy draw"),
+            bind_group_layouts: &[Some(&bindings), Some(&bindings), Some(&constants)],
+            immediate_size: 0,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
+        Self {
+            module,
+            layout,
+            bindings,
+            present_layout,
+            constants,
+            sampler,
+        }
+    }
+
+    pub fn texture(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.bind_texture(device, view, &self.sampler)
+    }
+    pub fn bind_texture(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sampled backing"),
+            layout: &self.bindings,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    pub fn sampler(device: &wgpu::Device, state: SamplerState) -> wgpu::Sampler {
+        let address = |v| match v {
+            AddressMode::Wrap => wgpu::AddressMode::Repeat,
+            AddressMode::Mirror => wgpu::AddressMode::MirrorRepeat,
+            AddressMode::Clamp => wgpu::AddressMode::ClampToEdge,
+        };
+        let filter = |linear| {
+            if linear {
+                wgpu::FilterMode::Linear
+            } else {
+                wgpu::FilterMode::Nearest
+            }
+        };
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: address(state.address_u),
+            address_mode_v: address(state.address_v),
+            min_filter: filter(state.linear_min),
+            mag_filter: filter(state.linear_mag),
+            ..Default::default()
+        })
+    }
+    pub fn colors(&self, device: &wgpu::Device, factor: u32, fog: u32) -> wgpu::BindGroup {
+        use wgpu::util::DeviceExt;
+        let rgba = |x: u32| [16, 8, 0, 24].map(|n| ((x >> n) & 255u32) as f32 / 255.);
+        let bytes = [rgba(factor), rgba(fog)];
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fixed-function colors"),
+            contents: bytemuck::cast_slice(&bytes),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fixed-function colors"),
+            layout: &self.constants,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buf.as_entire_binding(),
+            }],
+        })
+    }
+    pub fn pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: TextureFormat,
+        key: Option<Key>,
+    ) -> wgpu::RenderPipeline {
+        const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2,3=>Float32x2,4=>Float32x4];
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<DrawVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRS,
+        })];
+        let state = key.map(|k| k.state).unwrap_or_default();
+        let stages = key.map(|k| k.stages).unwrap_or_default();
+        let constants = [
+            ("specular_add", f64::from(state.specular_add)),
+            ("stage0_rgb", stages[0].rgb as f64),
+            ("stage0_a", stages[0].alpha as f64),
+            ("stage1_rgb", stages[1].rgb as f64),
+            ("stage1_a", stages[1].alpha as f64),
+            (
+                "alpha_compare",
+                compare(state.alpha_test) as u32 as f64 - 1.0,
+            ),
+            ("alpha_reference", state.alpha_ref as f64),
+            (
+                "packed_green_bits",
+                key.map_or(0., |k| f64::from(k.packed_green_bits)),
+            ),
+        ];
+        let blend = state.blend.map(|(src, dst)| wgpu::BlendState {
+            color: BlendComponent {
+                src_factor: factor(src, false),
+                dst_factor: factor(dst, false),
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: factor(src, true),
+                dst_factor: factor(dst, true),
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
+        let mut stencil = state.stencil.map_or_else(wgpu::StencilState::default, |s| {
+            let face = wgpu::StencilFaceState {
+                compare: compare(s.test),
+                fail_op: stencil_op(s.fail),
+                depth_fail_op: stencil_op(s.depth_fail),
+                pass_op: stencil_op(s.pass),
+            };
+            wgpu::StencilState {
+                front: face,
+                back: face,
+                read_mask: u32::from(s.read_mask),
+                write_mask: u32::from(s.write_mask),
+            }
+        });
+        if key.is_some_and(|k| k.replace_stencil) {
+            let replace = wgpu::StencilFaceState {
+                pass_op: wgpu::StencilOperation::Replace,
+                ..Default::default()
+            };
+            stencil = wgpu::StencilState {
+                front: replace,
+                back: replace,
+                read_mask: 255,
+                write_mask: 255,
+            };
+        }
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("legacy pipeline"),
+            layout: Some(if key.is_some() {
+                &self.layout
+            } else {
+                &self.present_layout
+            }),
+            vertex: wgpu::VertexState {
+                module: &self.module,
+                entry_point: Some(if key.is_some() { "vs" } else { "screen" }),
+                compilation_options: Default::default(),
+                buffers: if key.is_some() { &buffers } else { &[] },
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: match state.topology {
+                    DrawTopology::PointList => wgpu::PrimitiveTopology::PointList,
+                    DrawTopology::LineList => wgpu::PrimitiveTopology::LineList,
+                    DrawTopology::TriangleList => wgpu::PrimitiveTopology::TriangleList,
+                },
+                cull_mode: match state.cull {
+                    Cull::None => None,
+                    Cull::Clockwise => Some(wgpu::Face::Back),
+                    Cull::CounterClockwise => Some(wgpu::Face::Front),
+                },
+                ..Default::default()
+            },
+            depth_stencil: key
+                .and_then(|k| k.depth)
+                .map(|format| wgpu::DepthStencilState {
+                    format,
+                    depth_write_enabled: Some(state.depth_write),
+                    depth_compare: Some(compare(state.depth_test)),
+                    stencil,
+                    bias: Default::default(),
+                }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some(if key.is_some() { "fs" } else { "present" }),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if key.is_some() { &constants } else { &[] },
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: key.map_or(ColorWrites::ALL, |k| k.color_mask),
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+fn compare(value: Compare) -> wgpu::CompareFunction {
+    use wgpu::CompareFunction as F;
+    match value {
+        Compare::Never => F::Never,
+        Compare::Less => F::Less,
+        Compare::Equal => F::Equal,
+        Compare::LessEqual => F::LessEqual,
+        Compare::Greater => F::Greater,
+        Compare::NotEqual => F::NotEqual,
+        Compare::GreaterEqual => F::GreaterEqual,
+        Compare::Always => F::Always,
+    }
+}
+
+fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
+    use wgpu::BlendFactor as F;
+    match value {
+        BlendFactor::Zero => F::Zero,
+        BlendFactor::One => F::One,
+        BlendFactor::SrcColor if alpha => F::SrcAlpha,
+        BlendFactor::SrcColor => F::Src,
+        BlendFactor::InvSrcColor if alpha => F::OneMinusSrcAlpha,
+        BlendFactor::InvSrcColor => F::OneMinusSrc,
+        BlendFactor::DstColor if alpha => F::DstAlpha,
+        BlendFactor::DstColor => F::Dst,
+        BlendFactor::InvDstColor if alpha => F::OneMinusDstAlpha,
+        BlendFactor::InvDstColor => F::OneMinusDst,
+        BlendFactor::SrcAlpha => F::SrcAlpha,
+        BlendFactor::InvSrcAlpha => F::OneMinusSrcAlpha,
+        BlendFactor::DstAlpha => F::DstAlpha,
+        BlendFactor::InvDstAlpha => F::OneMinusDstAlpha,
+        BlendFactor::SrcAlphaSat if alpha => F::One,
+        BlendFactor::SrcAlphaSat => F::SrcAlphaSaturated,
+    }
+}
+
+fn stencil_op(op: crate::graphics::StencilOp) -> wgpu::StencilOperation {
+    use crate::graphics::StencilOp as S;
+    use wgpu::StencilOperation as W;
+    match op {
+        S::Keep => W::Keep,
+        S::Zero => W::Zero,
+        S::Replace => W::Replace,
+        S::IncrementClamp => W::IncrementClamp,
+        S::DecrementClamp => W::DecrementClamp,
+        S::Invert => W::Invert,
+        S::IncrementWrap => W::IncrementWrap,
+        S::DecrementWrap => W::DecrementWrap,
+    }
+}

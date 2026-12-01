@@ -13,6 +13,9 @@ pub struct Immediate7;
 impl Device {
     fn view<I>(&mut self, version: Version) -> Result<DeviceView<'_, I>> {
         self.at_least(version)?;
+        if (self.version == Version::V7) != (version == Version::V7) {
+            return Err(Direct3dError::NO_INTERFACE);
+        }
         Ok(DeviceView {
             device: self,
             marker: PhantomData,

@@ -15,7 +15,10 @@ mod vertex;
 use crate::directdraw::{self, Surface};
 use crate::graphics::{Clear, DrawTopology, PixelFormat, Rect, RenderError, Renderer};
 pub use buffer::{BufferCaps, VertexBuffer, VertexBufferDesc};
-pub use execute::{ExecuteBuffer, ExecuteData, ExecuteFault, ExecuteStatus, PickRecord};
+pub use execute::{
+    ExecuteBuffer, ExecuteData, ExecuteFault, ExecuteRuntime, ExecuteStatus, PickRecord,
+    ValidateCallback,
+};
 pub use state::BlockKind;
 use state::{Block, Key, Values};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,10 +94,10 @@ impl Version {
     pub fn capabilities(self) -> Capabilities {
         use PixelFormat::*;
         Capabilities {
-            render_targets: &[Bgr24, Xrgb8888, Argb8888],
+            render_targets: &[Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888],
             textures: &[Index8, Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888],
             depth_formats: &[Z16, Z24S8],
-            max_texture_stages: 2,
+            max_texture_stages: if self >= Version::V3 { 2 } else { 1 },
             user_clip_planes: if self == Version::V7 { 6 } else { 0 },
         }
     }
@@ -193,6 +196,9 @@ impl ViewportObject {
     pub fn attach_light(&self, light: Light) -> Result<u32> {
         light.validate()?;
         let id = token()?;
+        if self.data.borrow().lights.len() >= 8 {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
         self.data.borrow_mut().lights.push((id, light));
         Ok(id)
     }
@@ -216,6 +222,7 @@ struct StreamDraw {
 pub struct Device {
     id: u32,
     version: Version,
+    execute_runtime: ExecuteRuntime,
     target: Surface,
     state: Values,
     scene: bool,
@@ -241,6 +248,16 @@ impl Drop for Device {
 }
 impl Device {
     pub fn new(version: Version, target: Surface) -> Result<Self> {
+        Self::with_execute_runtime(version, target, ExecuteRuntime::DirectX7)
+    }
+    pub fn with_execute_runtime(
+        version: Version,
+        target: Surface,
+        execute_runtime: ExecuteRuntime,
+    ) -> Result<Self> {
+        if execute_runtime != ExecuteRuntime::DirectX7 && version != Version::V1 {
+            return Err(Direct3dError::NO_INTERFACE);
+        }
         if version == Version::V7 && !target.creator().supports_d3d7() {
             return Err(Direct3dError::NO_INTERFACE);
         }
@@ -256,6 +273,7 @@ impl Device {
         Ok(Self {
             id: token()?,
             version,
+            execute_runtime,
             state: Values::new(Viewport::full(image.width(), image.height()), depth),
             target,
             scene: false,
@@ -284,6 +302,13 @@ impl Device {
             Ok(())
         } else {
             Err(Direct3dError::NO_INTERFACE)
+        }
+    }
+    fn legacy(&self) -> Result<()> {
+        if self.version == Version::V7 {
+            Err(Direct3dError::NO_INTERFACE)
+        } else {
+            Ok(())
         }
     }
     pub fn render_target(&self) -> Surface {
@@ -337,6 +362,7 @@ impl Device {
         Ok(())
     }
     pub fn add_viewport(&mut self, v: &ViewportObject) -> Result<()> {
+        self.legacy()?;
         if v.data.borrow().owner.is_some() {
             return Err(Direct3dError::INVALID_VIEWPORT);
         }
@@ -345,6 +371,7 @@ impl Device {
         Ok(())
     }
     pub fn delete_viewport(&mut self, v: &ViewportObject) -> Result<()> {
+        self.legacy()?;
         let i = self
             .viewports
             .iter()
@@ -361,6 +388,7 @@ impl Device {
         &self.viewports
     }
     pub fn set_current_viewport(&mut self, v: &ViewportObject) -> Result<()> {
+        self.legacy()?;
         self.at_least(Version::V2)?;
         if v.data.borrow().owner != Some(self.id) {
             return Err(Direct3dError::INVALID_VIEWPORT);
@@ -404,13 +432,18 @@ impl Device {
         if !m.iter().flatten().all(|f| f.is_finite()) {
             return Err(Direct3dError::INVALID_MATRIX);
         }
-        *self.write(Key::Matrix(slot)).matrix(slot)? = m;
+        let state = self.write(Key::Matrix(slot));
+        *state.matrix(slot)? = m;
+        if (1..=3).contains(&slot) {
+            state.matrix_handles[slot as usize - 1] = None;
+        }
         Ok(())
     }
     pub fn multiply_transform(&mut self, slot: u32, m: Matrix) -> Result<()> {
         self.set_transform(slot, transform::multiply(m, self.transform(slot)?))
     }
     pub fn register_matrix(&mut self, m: Matrix) -> Result<u32> {
+        self.legacy()?;
         if !m.iter().flatten().all(|f| f.is_finite()) {
             return Err(Direct3dError::INVALID_MATRIX);
         }
@@ -432,15 +465,27 @@ impl Device {
             .matrices
             .get_mut(&k)
             .ok_or(Direct3dError::INVALID_MATRIX)? = m;
+        for (slot, handle) in self.state.matrix_handles.into_iter().enumerate() {
+            if handle == Some(k) {
+                let slot = slot as u32 + 1;
+                *self.write(Key::Matrix(slot)).matrix(slot)? = m;
+            }
+        }
         Ok(())
     }
     pub fn delete_matrix(&mut self, k: u32) -> Result<()> {
         self.matrices
             .remove(&k)
-            .map(|_| ())
-            .ok_or(Direct3dError::INVALID_MATRIX)
+            .ok_or(Direct3dError::INVALID_MATRIX)?;
+        for handle in &mut self.state.matrix_handles {
+            if *handle == Some(k) {
+                *handle = None;
+            }
+        }
+        Ok(())
     }
     pub fn register_material(&mut self, m: Material) -> Result<u32> {
+        self.legacy()?;
         m.validate()?;
         let h = token()?;
         self.materials.insert(h, m);
@@ -467,12 +512,14 @@ impl Device {
             .ok_or(Direct3dError::INVALID_PARAMETERS)
     }
     pub fn register_texture(&mut self, t: &Surface) -> Result<u32> {
+        self.legacy()?;
         self.check_texture(t)?;
         let h = token()?;
         self.textures.insert(h, t.clone());
         Ok(h)
     }
     pub fn swap_texture_handles(&mut self, a: u32, b: u32) -> Result<()> {
+        self.legacy()?;
         let x = self
             .textures
             .get(&a)
@@ -542,6 +589,13 @@ impl Device {
     }
     pub fn enable_light(&mut self, n: u32, enabled: bool) -> Result<()> {
         self.at_least(Version::V7)?;
+        if enabled
+            && self.recording.is_none()
+            && !self.state.enabled.contains(&n)
+            && self.state.enabled.len() >= 8
+        {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
         if !self.state.lights.contains_key(&n)
             && self
                 .recording
@@ -624,6 +678,19 @@ impl Device {
             .blocks
             .get(&id)
             .ok_or(Direct3dError::INVALID_STATE_BLOCK)?;
+        let mut active = self.state.enabled.clone();
+        for &key in &b.keys {
+            if let Key::LightEnabled(n) = key {
+                if b.values.enabled.contains(&n) {
+                    active.insert(n);
+                } else {
+                    active.remove(&n);
+                }
+            }
+        }
+        if active.len() > 8 {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
         if b.keys.contains(&Key::Viewport) {
             self.current = None;
         }

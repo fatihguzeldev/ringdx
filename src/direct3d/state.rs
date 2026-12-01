@@ -49,6 +49,7 @@ pub(super) struct Values {
     pub stages: [[u32; 25]; 8],
     pub textures: [Option<Surface>; 8],
     pub world: [Matrix; 6],
+    pub matrix_handles: [Option<u32>; 3],
     pub view: Matrix,
     pub projection: Matrix,
     pub texture_transform: [Matrix; 8],
@@ -128,6 +129,7 @@ impl Values {
             stages,
             textures: Default::default(),
             world: [IDENTITY; 6],
+            matrix_handles: [None; 3],
             view: IDENTITY,
             projection: IDENTITY,
             texture_transform: [IDENTITY; 8],
@@ -178,7 +180,12 @@ impl Values {
             Key::Render(s) => self.render[s as usize] = from.render[s as usize],
             Key::Stage(n, s) => self.stages[n][s as usize] = from.stages[n][s as usize],
             Key::Texture(n) => self.textures[n] = from.textures[n].clone(),
-            Key::Matrix(s) => *self.matrix(s).unwrap() = from.get_matrix(s).unwrap(),
+            Key::Matrix(s) => {
+                *self.matrix(s).unwrap() = from.get_matrix(s).unwrap();
+                if (1..=3).contains(&s) {
+                    self.matrix_handles[s as usize - 1] = from.matrix_handles[s as usize - 1];
+                }
+            }
             Key::Viewport => self.viewport = from.viewport,
             Key::Material => {
                 self.material = from.material;

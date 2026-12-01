@@ -60,7 +60,8 @@ fn legacy_views_and_vertex_buffers_resolve_the_flipped_surface_at_submission() {
         .unwrap();
     let back = front.back_buffer(0).unwrap();
     let before = back.render_image().unwrap();
-    let mut d = Device::new(Version::V7, back.clone()).unwrap();
+    let mut d = Device::new(Version::V3, back.clone()).unwrap();
+    assert!(d.immediate7().is_err());
     let mut gpu = Recorder::default();
     let bytes = triangle();
     assert_eq!(
@@ -96,14 +97,17 @@ fn legacy_views_and_vertex_buffers_resolve_the_flipped_surface_at_submission() {
     );
     vb.unlock().unwrap();
     vb.optimize().unwrap();
-    d.immediate7()
+    d.immediate3()
         .unwrap()
-        .draw_indexed_buffer(&mut gpu, Primitive::Triangles, &vb, 0, 3, &[0, 1, 2])
+        .draw_indexed_buffer(&mut gpu, Primitive::Triangles, &vb, &[0, 1, 2])
         .unwrap();
     d.clear(&mut gpu, &[], Some(0xffabcdef), None, None)
         .unwrap();
     d.end_scene().unwrap();
     assert_eq!(d.render_target().id(), back.id());
+    let mut d7 = Device::new(Version::V7, back).unwrap();
+    assert!(d7.immediate3().is_err());
+    assert!(d7.immediate7().is_ok());
     assert_ne!(before.id(), next.id());
     assert_eq!(gpu.targets, [before.id(), next.id()]);
     assert_eq!(gpu.clear_targets, gpu.targets);
@@ -354,6 +358,176 @@ fn a_blocked_submission_resumes_without_replaying_accepted_primitives() {
     assert_eq!(d.end(&mut r), Err(RenderError::WouldBlock.into()));
     d.end(&mut r).unwrap();
     assert_eq!(r.submitted, 3);
+}
+#[test]
+fn later_runtime_execute_ignores_obsolete_span_and_zero_offset_branch_exits() {
+    let mut d = device(&factory(), Version::V1);
+    let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.add_viewport(&vp).unwrap();
+    let mut ops = vec![13, 4, 1, 0, 1, 0, 0, 0, 12, 16, 1, 0];
+    ops.extend([0; 16]);
+    ops.extend([3, 8, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 11, 0, 0, 0]);
+    let mut buf = execute_buffer(&ops);
+    let mut r = Recorder::default();
+    d.begin_scene().unwrap();
+    d.execute(&mut r, &mut buf, &vp).unwrap();
+    assert_eq!(r.targets.len(), 0);
+    let buf = execute_buffer(&[3, 8, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 11, 0, 0, 0]);
+    assert!(
+        d.pick(
+            &buf,
+            &vp,
+            Rect {
+                left: 0,
+                top: 0,
+                right: 16,
+                bottom: 16
+            }
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+        d.pick(
+            &buf,
+            &vp,
+            Rect {
+                left: 6,
+                top: 6,
+                right: 0,
+                bottom: 0
+            }
+        )
+        .unwrap()
+        .len(),
+        1
+    );
+}
+#[test]
+fn original_spans_join_integer_pixels_only_on_the_same_row() {
+    let dd = factory();
+    let target = dd
+        .create_surface(SurfaceDesc::render_target(32, 32, PixelFormat::Xrgb8888))
+        .unwrap();
+    let mut d =
+        Device::with_execute_runtime(Version::V1, target, ExecuteRuntime::DirectX3).unwrap();
+    let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.add_viewport(&vp).unwrap();
+    let mut b = execute_buffer(&[13, 4, 1, 0, 3, 0, 0, 0, 11, 0, 0, 0]);
+    let data = b.lock().unwrap();
+    for (i, [x, y]) in [[2f32, 2.], [5., 2.], [10., 3.]].into_iter().enumerate() {
+        data[i * 32..i * 32 + 4].copy_from_slice(&x.to_le_bytes());
+        data[i * 32 + 4..i * 32 + 8].copy_from_slice(&y.to_le_bytes());
+    }
+    b.unlock().unwrap();
+    let mut r = Recorder::default();
+    d.begin_scene().unwrap();
+    d.execute(&mut r, &mut b, &vp).unwrap();
+    assert_eq!(r.vertices[0].len(), 5);
+    let coords = r.vertices[0]
+        .iter()
+        .map(|v| {
+            let [x, y, _, w] = v.clip_position;
+            [
+                ((x / w + 1.) * 32. - 1.) / 2.,
+                ((1. - y / w) * 32. - 1.) / 2.,
+            ]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(coords, [[2., 2.], [3., 2.], [4., 2.], [5., 2.], [10., 3.]]);
+}
+#[test]
+fn original_validate_snapshots_diagnostics_across_reentry_and_honors_cancellation() {
+    let dd = factory();
+    let target = dd
+        .create_surface(SurfaceDesc::render_target(8, 8, PixelFormat::Xrgb8888))
+        .unwrap();
+    let d = Device::with_execute_runtime(Version::V1, target.clone(), ExecuteRuntime::DirectX2)
+        .unwrap();
+    let mut b = d.create_execute_buffer(20).unwrap();
+    b.lock().unwrap()[4..].copy_from_slice(&[2, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0]);
+    b.unlock().unwrap();
+    b.set_data(ExecuteData {
+        instruction_offset: 4,
+        instruction_length: 16,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut offset = 123;
+    assert_eq!(
+        b.validate_native(Some(&mut offset), None, 0),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    assert_eq!(offset, 8);
+    offset = 321;
+    let mut visited = vec![];
+    let mut stop = |_: &mut ExecuteBuffer, n| {
+        visited.push(n);
+        false
+    };
+    assert!(
+        b.validate_native(Some(&mut offset), Some(&mut stop), 0)
+            .is_err()
+    );
+    assert_eq!(visited, [8]);
+    visited.clear();
+    let mut repair = |buffer: &mut ExecuteBuffer, n| {
+        if visited.is_empty() {
+            let data = buffer.lock().unwrap();
+            data[4..].fill(0);
+            data[4] = 11;
+            buffer.unlock().unwrap();
+        }
+        visited.push(n);
+        true
+    };
+    assert!(
+        b.validate_native(Some(&mut offset), Some(&mut repair), 0)
+            .is_err()
+    );
+    assert_eq!(visited, [8, 12]);
+    assert_eq!(offset, 321);
+    assert_eq!(b.validate_native(Some(&mut offset), None, 0), Ok(()));
+    assert_eq!(offset, 321);
+    let mut modern = Device::new(Version::V1, target)
+        .unwrap()
+        .create_execute_buffer(20)
+        .unwrap();
+    assert_eq!(
+        modern.validate_native(Some(&mut offset), None, 0),
+        Err(Direct3dError::UNSUPPORTED)
+    );
+}
+
+#[test]
+fn execute_matrix_handles_remain_bound_until_a_value_transform_replaces_them() {
+    let dd = factory();
+    let mut d = device(&dd, Version::V3);
+    let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.add_viewport(&vp).unwrap();
+    let h = d.register_matrix(IDENTITY).unwrap();
+    let mut bind = vec![6, 8, 2, 0];
+    for state in [1u32, 2] {
+        bind.extend(state.to_le_bytes());
+        bind.extend(h.to_le_bytes());
+    }
+    bind.extend([11, 0, 0, 0]);
+    let mut b = execute_buffer(&bind);
+    d.begin_scene().unwrap();
+    d.execute(&mut Recorder::default(), &mut b, &vp).unwrap();
+    let mut m = IDENTITY;
+    m[3][0] = 7.;
+    d.update_matrix(h, m).unwrap();
+    assert_eq!(d.transform(1).unwrap(), m);
+    assert_eq!(d.transform(2).unwrap(), m);
+    d.set_transform(1, IDENTITY).unwrap();
+    m[3][0] = 8.;
+    d.update_matrix(h, m).unwrap();
+    assert_eq!(d.transform(1).unwrap(), IDENTITY);
+    assert_eq!(d.transform(2).unwrap(), m);
+    d.delete_matrix(h).unwrap();
+    assert_eq!(d.transform(2).unwrap(), m);
+    assert!(d.execute(&mut Recorder::default(), &mut b, &vp).is_err());
 }
 
 #[test]

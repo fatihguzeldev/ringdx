@@ -76,3 +76,7 @@ mod transfers;
 
 mod shader;
 pub use shader::{Declaration, Shader};
+
+mod draw;
+mod raster;
+pub use draw::{IndexedRange, Primitive};

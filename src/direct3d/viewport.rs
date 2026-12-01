@@ -1,3 +1,5 @@
+mod vertices;
+pub use vertices::TransformData;
 use super::*;
 
 impl Device {

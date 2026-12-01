@@ -12,6 +12,7 @@ mod state;
 mod tests;
 mod texture;
 mod viewport;
+pub use viewport::TransformData;
 mod views;
 pub use views::{DeviceView, Immediate1, Immediate2, Immediate3, Immediate7};
 mod transform;

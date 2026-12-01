@@ -677,3 +677,64 @@ fn optimized_vertex_ranges_keep_storage_until_a_write_or_layout_change() {
     assert!(r.static_draws[2].0.upgrade().is_none());
     assert_eq!(r.static_draws.len(), 4);
 }
+
+#[test]
+fn viewport_native_transform_honors_strides_clip_intersection_and_failure_atomicity() {
+    let dd = factory();
+    let mut d = device(&dd, Version::V2);
+    let vp = ViewportObject::new(Viewport {
+        projection: ViewportProjection::Scale {
+            x: 2.,
+            y: 2.,
+            max_x: 100.,
+            max_y: 100.,
+        },
+        ..Viewport::full(8, 8)
+    })
+    .unwrap();
+    d.add_viewport(&vp).unwrap();
+    let mut input = [0u8; 68];
+    input[16..32].fill(0x62);
+    input[36..40].copy_from_slice(&3f32.to_le_bytes());
+    input[44..48].copy_from_slice(&(-1f32).to_le_bytes());
+    let mut out = [0x55; 72];
+    let mut h = [0x66; 36];
+    let mut data = TransformData {
+        size: 52,
+        input: &input,
+        input_stride: 36,
+        output: &mut out,
+        output_stride: 40,
+        homogeneous: Some(&mut h),
+        clip_intersection: 0,
+        clip_union: 0,
+        extent: [10, 10, -1, -1],
+    };
+    assert_eq!(
+        d.transform_vertices_native(&vp, 2, 1, &mut data).unwrap(),
+        0
+    );
+    assert_eq!(data.clip_union, 2 | 16);
+    assert_eq!(data.extent, [4, 4, 4, 4]);
+    assert_eq!(&data.output[16..32], &[0x62; 16]);
+    assert_eq!(&data.output[32..40], &[0x55; 8]);
+    let homogeneous = data.homogeneous.as_deref().unwrap();
+    assert_eq!(&homogeneous[16..20], &18u32.to_le_bytes());
+    assert_eq!(&homogeneous[20..24], &3f32.to_le_bytes());
+    assert_eq!(&homogeneous[32..], &[0x66; 4]);
+    data.input = &input[36..];
+    data.input_stride = 0;
+    data.output_stride = 4;
+    assert_eq!(
+        d.transform_vertices_native(&vp, 2, 1, &mut data).unwrap(),
+        18
+    );
+    assert_eq!(data.clip_intersection, 18 << 12);
+    let last = data.output.to_vec();
+    data.input = &input[37..];
+    assert_eq!(
+        d.transform_vertices_native(&vp, 2, 1, &mut data),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    assert_eq!(data.output, last);
+}

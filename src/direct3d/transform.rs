@@ -107,7 +107,7 @@ impl Viewport {
         Ok(())
     }
 
-    fn project_xy(self, x: f32, y: f32, w: f32) -> [f32; 2] {
+    pub(super) fn project_xy(self, x: f32, y: f32, w: f32) -> [f32; 2] {
         let viewport_x = self.x as f32;
         let viewport_y = self.y as f32;
         let viewport_width = self.width as f32;

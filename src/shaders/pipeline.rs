@@ -32,6 +32,7 @@ pub struct PipelineShader {
     points: bool,
     vertex_inputs: std::ops::Range<usize>,
     flat_varyings: u16,
+    varying_count: usize,
     fragment_fields: usize,
     fragment_return: usize,
 }
@@ -615,6 +616,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             depth: depth || raster_depth,
             points: points.is_some(),
             vertex_inputs,
+            varying_count: locations.iter().max().map_or(0, |j| j + 1),
             flat_varyings: vary
                 .iter()
                 .zip(locations)

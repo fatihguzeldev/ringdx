@@ -81,6 +81,7 @@ impl Device {
                 3 => p::FillMode::Solid,
                 _ => return Err(Error::INVALID_CALL),
             },
+            last_pixel: rs(8) != 2 || rs(16) != 0,
             cull: match rs(22) {
                 1 => g::Cull::None,
                 2 => g::Cull::Clockwise,

@@ -40,7 +40,7 @@ impl Faces {
             .try_reserve_exact(len)
             .map_err(|_| RenderError::OutOfMemory)?;
         records.resize(len, [0; 4]);
-        records[0][0] = faces;
+        records[0] = [faces, u32::from(draw.raster.last_pixel), 0, 0];
 
         let mut remap = HashMap::new();
         let mut vertices = Vec::new();

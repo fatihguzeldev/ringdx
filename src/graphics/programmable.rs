@@ -105,6 +105,7 @@ pub enum FillMode {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Raster {
     pub fill: FillMode,
+    pub last_pixel: bool,
     pub cull: Cull,
     pub depth_test: Compare,
     pub depth_write: bool,
@@ -120,6 +121,7 @@ impl Default for Raster {
     fn default() -> Self {
         Self {
             fill: FillMode::Solid,
+            last_pixel: true,
             cull: Cull::None,
             depth_test: Compare::Always,
             depth_write: false,

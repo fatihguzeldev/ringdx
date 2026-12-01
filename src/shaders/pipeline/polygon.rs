@@ -21,6 +21,11 @@ impl PipelineShader {
             1 + self.inputs.len()
         )
         .unwrap();
+        source.push_str("fn edge_at(a:Interpolants,b:Interpolants,t:f32)->Interpolants {var v=a;v.position=mix(a.position,b.position,t);v.clip=mix(a.clip,b.clip,t);v.fog=mix(a.fog,b.fog,t);\n");
+        for j in 0..self.varying_count {
+            writeln!(source, "v.v{j}=mix(a.v{j},b.v{j},t);").unwrap();
+        }
+        source.push_str("return v;}\n");
         source.push_str(include_str!("polygon.wgsl"));
         for j in 0..u16::BITS {
             if self.flat_varyings & (1 << j) != 0 {

@@ -37,7 +37,7 @@ impl Probe {
             {
                 word.copy_from_slice(&v.to_le_bytes());
             }
-            record[16..].fill(255);
+            record[16..].copy_from_slice(&0xff404040u32.to_le_bytes());
         }
         vertices.unlock().map_err(js)?;
         let ib = device
@@ -63,7 +63,23 @@ impl Probe {
             vertex_count: 4,
             start_index: 1,
         };
-        for (fill, cull) in [(3, 3), (2, 3), (1, 3), (2, 2), (1, 2)] {
+        for (fill, cull, endpoints) in [
+            (3, 3, None),
+            (2, 3, None),
+            (1, 3, None),
+            (2, 2, None),
+            (1, 2, None),
+            (2, 3, Some(true)),
+            (2, 3, Some(false)),
+        ] {
+            device
+                .set_render_state(27, u32::from(endpoints.is_some()))
+                .map_err(js)?;
+            device.set_render_state(19, 2).map_err(js)?;
+            device.set_render_state(20, 2).map_err(js)?;
+            device
+                .set_render_state(16, u32::from(endpoints.unwrap_or(true)))
+                .map_err(js)?;
             device.set_render_state(8, fill).map_err(js)?;
             device.set_render_state(22, cull).map_err(js)?;
             device
@@ -71,7 +87,16 @@ impl Probe {
                 .map_err(js)?;
             device.begin_scene().map_err(js)?;
             device
-                .draw_indexed_primitive(&mut self.renderer, Primitive::TriangleStrip, range, 2)
+                .draw_indexed_primitive(
+                    &mut self.renderer,
+                    if endpoints.is_some() {
+                        Primitive::Triangles
+                    } else {
+                        Primitive::TriangleStrip
+                    },
+                    range,
+                    if endpoints.is_some() { 1 } else { 2 },
+                )
                 .map_err(js)?;
             device.end_scene().map_err(js)?;
             device
@@ -82,6 +107,12 @@ impl Probe {
             read.image()
                 .try_read(|bytes| {
                     let lit = |x: usize, y: usize| bytes[y * pitch + x * 4] != 0;
+                    if let Some(last) = endpoints {
+                        let hits = if last { 128 } else { 64 };
+                        return [(2, 2), (7, 2), (2, 7)]
+                            .into_iter()
+                            .all(|(x, y): (usize, usize)| bytes[y * pitch + x * 4] == hits);
+                    }
                     if cull == 2 {
                         return !bytes.chunks_exact(4).any(|p| p[0] != 0);
                     }
@@ -104,7 +135,11 @@ impl Probe {
                 })
                 .map_err(js)?
                 .then_some(())
-                .ok_or_else(|| js(format!("polygon fill {fill}, culling {cull}")))?;
+                .ok_or_else(|| {
+                    js(format!(
+                        "polygon fill {fill}, culling {cull}, last pixel {endpoints:?}"
+                    ))
+                })?;
         }
         Ok(())
     }

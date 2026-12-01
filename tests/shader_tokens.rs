@@ -81,3 +81,13 @@ fn rejects_malformed_typed_operands_before_linkage() {
         assert!(ShaderModule::parse(D3d9, &bytes(&tokens)).is_err())
     }
 }
+
+#[test]
+fn conditional_shader_depth_is_defined_on_all_paths() {
+    let mut shader = vec![
+        0xffff0300, 0x01000028, 0xe0e40800, 0x02000001, 0x90010800, 0xa0000000, 43, 0xffff,
+    ];
+    assert!(ShaderModule::parse(D3d9, &bytes(&shader)).is_err());
+    shader.splice(6..6, [42, 0x02000001, 0x90010800, 0xa0000001]);
+    assert!(ShaderModule::parse(D3d9, &bytes(&shader)).is_ok());
+}

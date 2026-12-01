@@ -206,3 +206,114 @@ impl PixelFlow {
         })
     }
 }
+
+// A ps_3_0 shader which selects its own depth must write it on every surviving
+// path. Track the sixteen possible p0 truth vectors on paths still lacking it.
+pub(super) fn validate_depth(m: &ShaderModule) -> Result<(), ShaderError> {
+    use Op::*;
+    if m.stage() != super::ShaderStage::Pixel
+        || m.version().0 < 2
+        || !m
+            .code
+            .iter()
+            .any(|i| i.output.is_some_and(|w| w.reg.0 == 9))
+    {
+        return Ok(());
+    }
+    let invalid = |at| ShaderError::invalid(at, "depth is not assigned on every shader path");
+    let mut remaining = vec![0u16; m.code.len() + 1];
+    remaining[0] = u16::MAX;
+    let mut ends = Vec::new();
+    let mut writes = 0;
+    for (pc, i) in m.code.iter().enumerate() {
+        let mut next = remaining[pc];
+        let split = |s: super::tokens::Read, paths: u16| {
+            let bit = 1u8 << s.lanes[0];
+            let mut result = 0;
+            for pred in 0..16u8 {
+                if ((pred & bit) != 0) ^ (s.modifier == 13) {
+                    result |= 1u16 << pred;
+                }
+            }
+            result & paths
+        };
+        match i.op {
+            Loop | Rep => {
+                ends.push(i.jump);
+                let literal = m
+                    .literals
+                    .get(&i.inputs.last().unwrap().reg)
+                    .map(|v| v[0] as i32);
+                if literal.is_none_or(|n| n <= 0) {
+                    remaining[i.jump] |= next;
+                }
+                if literal.is_some_and(|n| n <= 0) {
+                    next = 0;
+                }
+            }
+            EndLoop | EndRep => {
+                ends.pop();
+            }
+            If if i.inputs[0].reg.0 == 19 => {
+                let yes = split(i.inputs[0], next);
+                remaining[i.jump] |= next & !yes;
+                next = yes;
+            }
+            If => {
+                let test = m
+                    .literals
+                    .get(&i.inputs[0].reg)
+                    .map(|v| (v[0] != 0) ^ (i.inputs[0].modifier == 13));
+                if test != Some(true) {
+                    remaining[i.jump] |= next;
+                }
+                if test == Some(false) {
+                    next = 0;
+                }
+            }
+            IfC => remaining[i.jump] |= next,
+            Else => {
+                remaining[i.jump] |= next;
+                next = 0;
+            }
+            Break | BreakC | BreakP => {
+                let taken = if i.op == BreakP {
+                    split(i.inputs[0], next)
+                } else {
+                    next
+                };
+                remaining[*ends.last().unwrap()] |= taken;
+                if i.op != BreakC {
+                    next &= !taken;
+                }
+            }
+            SetP if next != 0 => {
+                // Only rewritten predicate lanes become unknown.
+                let mask = i.output.unwrap().mask;
+                for old in 0..16u8 {
+                    if remaining[pc] & (1 << old) != 0 {
+                        for new in 0..16u8 {
+                            if old & !mask == new & !mask {
+                                next |= 1 << new;
+                            }
+                        }
+                    }
+                }
+            }
+            _ if i.output.is_some_and(|w| w.reg.0 == 9) => {
+                writes += 1;
+                if m.version().0 == 2 && writes > 1 {
+                    return Err(invalid(i.at));
+                }
+                next = i.condition.map_or(0, |pred| next & !split(pred, next));
+            }
+            _ => {}
+        }
+        remaining[pc + 1] |= next;
+    }
+    if remaining[m.code.len()] == 0 {
+        Ok(())
+    } else {
+        Err(invalid(0))
+    }
+}

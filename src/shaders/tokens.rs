@@ -484,6 +484,7 @@ impl ShaderModule {
                     super::model_one::validate(&shader)?;
                 }
                 shader.validate_outputs()?;
+                super::pixel_flow::validate_depth(&shader)?;
                 shader.pixel_flow = super::pixel_flow::PixelFlow::analyze(&shader)?;
                 shader.raw = bytes.into();
                 return Ok(shader);
@@ -703,6 +704,38 @@ impl ShaderModule {
         let p = self.profile;
         let bad = || ShaderError::invalid(at, "invalid instruction operand");
         use Op::*;
+        if let Some(w) = i.output {
+            if i.op == TexLod && w.reg.0 != 0 {
+                return Err(bad());
+            }
+            if p.major == 2 && p.stage == ShaderStage::Pixel && i.op == Tex {
+                let uv = i.inputs[0];
+                if w.reg.0 != 0
+                    || w.mask != 15
+                    || !matches!(uv.reg.0, 0 | 3)
+                    || uv.lanes != [0, 1, 2, 3]
+                    || uv.modifier != 0
+                    || i.inputs[1].lanes != [0, 1, 2, 3]
+                {
+                    return Err(bad());
+                }
+            }
+            if matches!(i.op, Tex | TexGrad | TexLod) && p.major >= 2 && i.inputs[1].modifier != 0 {
+                return Err(bad());
+            }
+            if w.reg.0 == 9
+                && p.stage == ShaderStage::Pixel
+                && (w.mask & 1 == 0
+                    || p.major == 2
+                        && (i.op != Mov
+                            || w.saturate
+                            || w.precision
+                            || i.inputs[0].modifier != 0
+                            || i.inputs[0].lanes != [i.inputs[0].lanes[0]; 4]))
+            {
+                return Err(bad());
+            }
+        }
         if matches!(i.op, If | CallNz | BreakP) {
             let branch = i.inputs.last().unwrap();
             if !matches!(branch.reg.0, 14 | 19) || i.op == BreakP && branch.reg.0 != 19 {

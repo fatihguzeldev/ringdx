@@ -3,6 +3,7 @@ mod pipeline;
 mod reuse;
 mod textures;
 mod uniforms;
+mod upload;
 
 use super::{Renderer, Result, attachment, image, ops};
 use crate::graphics::{
@@ -33,6 +34,7 @@ struct Pass {
 struct Command {
     pipeline: wgpu::RenderPipeline,
     groups: [wgpu::BindGroup; 2],
+    constant_offsets: [u32; 3],
     streams: Vec<(u32, wgpu::Buffer, u64)>,
     index: Option<(wgpu::Buffer, u64, wgpu::IndexFormat)>,
     range: Range<u32>,
@@ -258,7 +260,7 @@ impl Backend for Renderer {
             colors,
             depth,
         );
-        let constants = uniforms.bind(
+        let (constants, constant_offsets) = uniforms.bind(
             &self.device,
             draw.registers,
             viewport,
@@ -383,6 +385,7 @@ impl Backend for Renderer {
         pass.commands.push(Command {
             pipeline,
             groups: [constants, samples],
+            constant_offsets,
             streams: gpu_streams,
             index,
             range,
@@ -458,8 +461,12 @@ impl Renderer {
                         pass.set_pipeline(&cmd.pipeline);
                     }
                     for (i, g) in cmd.groups.iter().enumerate() {
-                        if previous.is_none_or(|p| p.groups[i] != *g) {
-                            pass.set_bind_group(i as u32, g, &[]);
+                        if previous.is_none_or(|p| {
+                            p.groups[i] != *g
+                                || (i == 0 && p.constant_offsets != cmd.constant_offsets)
+                        }) {
+                            let offsets: &[u32] = if i == 0 { &cmd.constant_offsets } else { &[] };
+                            pass.set_bind_group(i as u32, g, offsets);
                         }
                     }
                     for (i, buffer, offset) in &cmd.streams {
@@ -514,6 +521,7 @@ impl Renderer {
                 target.size(),
             );
         }
+        self.program.uniforms.get_mut().unwrap().flush(&self.queue);
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;
         self.stats.render_passes += 1;

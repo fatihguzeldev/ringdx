@@ -6,7 +6,8 @@ async function capture(mode) {
   const hooks = [],
     resources = [],
     ids = new Map(),
-    byDraw = [];
+    byDraw = [],
+    offsets = new Map();
   let targetPass,
     device,
     pending = [],
@@ -62,9 +63,16 @@ async function capture(mode) {
         if (this === targetPass) {
           let captured = args;
           if (name === "setBindGroup" && args.length > 2) {
-            if ((args.length === 5 ? args[4] : args[2].length) !== 0)
-              throw Error("dynamic offset");
+            const start = args.length === 5 ? args[3] : 0;
+            const end = start + (args.length === 5 ? args[4] : args[2].length);
             captured = args.slice(0, 2);
+            if (end > start) {
+              const values = Uint32Array.from(args[2].subarray
+                ? args[2].subarray(start, end) : args[2].slice(start, end));
+              const key = values.join(",");
+              if (!offsets.has(key)) offsets.set(key, values);
+              captured.push(offsets.get(key));
+            }
           }
           pending.push("p." + name + "(" + captured.map(arg).join(",") + ");");
           if (name === "draw" || name === "drawIndexed") {

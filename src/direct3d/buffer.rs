@@ -1,3 +1,4 @@
+use super::draw::GeometryLayout;
 use super::*;
 use std::{borrow::Cow, cell::OnceCell};
 use vertex::InputVertex;
@@ -16,15 +17,6 @@ pub struct VertexBufferDesc {
     pub fvf: u32,
     pub vertex_count: u32,
 }
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct GeometryLayout {
-    pub viewport: Viewport,
-    pub target_size: [u32; 2],
-    pub texcoords: [Option<u32>; 2],
-    pub fog: bool,
-    pub clipping: bool,
-}
-
 type ReadyVertices = Rc<[crate::graphics::DrawVertex]>;
 struct Prepared {
     layout: GeometryLayout,

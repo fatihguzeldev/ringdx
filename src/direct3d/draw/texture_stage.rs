@@ -1,6 +1,95 @@
 use super::*;
 
 impl Device {
+    pub(super) fn texture_stages(&self, state: &Values, target: &Image) -> Result<[Stage; 2]> {
+        let mut result: [Stage; 2] = Default::default();
+        for (i, stage) in state.stages.iter().enumerate() {
+            if stage[1] == 1 {
+                break;
+            }
+            let rgb = stage_channel(stage[1], stage[2], stage[3])?;
+            if matches!(stage[4], 18..=23) {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
+            let alpha = stage_channel(stage[4], stage[5], stage[6])?;
+            let bound = state.textures[i].as_ref();
+            let bump = matches!(stage[1], 22 | 23);
+            if bump
+                && (i != 0
+                    || bound.is_none()
+                    || state.stages[1][1] == 1
+                    || state.textures[1].is_none())
+            {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
+            let premodulated =
+                i > 0 && (state.stages[i - 1][1] == 17 || state.stages[i - 1][4] == 17);
+            let needs_texture = uses_texture(rgb)
+                || uses_texture(alpha)
+                || (premodulated && bound.is_some())
+                || (i == 1 && matches!(state.stages[0][1], 22 | 23));
+            if needs_texture && bound.is_none() {
+                break;
+            }
+            if i >= result.len()
+                || state.render[4] == 0
+                || state.render[128 + i] != 0
+                || state.render[5] != 0
+                || state.render[6] != 0
+                || !matches!(stage[24], 0 | 2 | 3)
+                || !matches!(stage[16], 1 | 2)
+                || !matches!(stage[17], 1 | 2)
+                || !(1..=3).contains(&stage[18])
+            {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
+            if let Some(texture) = bound.filter(|_| needs_texture) {
+                let format = texture.descriptor().format;
+                if bump != format.is_bump()
+                    || (stage[1] == 23 && format != PixelFormat::L6V5U5)
+                    || (bump
+                        && (texture.cube_face_kind().is_some()
+                            || state.render[41] != 0 && texture.color_key(true).is_ok()))
+                {
+                    return Err(Direct3dError::UNSUPPORTED);
+                }
+            }
+            let sampler = SamplerState {
+                address_u: address_mode(stage[13])?,
+                address_v: address_mode(stage[14])?,
+                linear_min: stage[17] == 2,
+                linear_mag: stage[16] == 2,
+                linear_mip: stage[18] == 3,
+            };
+            let mut active = Stage {
+                bump: bump.then(|| crate::graphics::BumpMapping {
+                    matrix: [stage[7], stage[8], stage[9], stage[10]].map(f32::from_bits),
+                    luminance_scale: f32::from_bits(stage[22]),
+                    luminance_offset: f32::from_bits(stage[23]),
+                }),
+                sampler,
+                border_color: if sampler.border_filter() != 0 {
+                    stage[15]
+                } else {
+                    0
+                },
+                coordinates: stage[11],
+                blend_key: state.render[144] != 0,
+                program: StageProgram {
+                    rgb,
+                    alpha,
+                    border_filter: sampler.border_filter(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            if let Some(texture) = bound.filter(|_| needs_texture) {
+                self.capture_texture(&mut active, texture, target, state, i)?;
+            }
+            result[i] = active;
+        }
+        Ok(result)
+    }
     pub(super) fn capture_texture(
         &self,
         stage: &mut Stage,
@@ -79,5 +168,35 @@ impl Device {
             ));
         }
         Ok(())
+    }
+}
+
+fn stage_channel(op: u32, a: u32, b: u32) -> Result<u32> {
+    if op == 1 {
+        return Ok(0);
+    }
+    if matches!(op, 22 | 23) {
+        return Ok(op);
+    }
+    if !matches!(op, 2..=21 | 24) || [a, b].into_iter().any(|arg| arg & 15 > 4) {
+        return Err(Direct3dError::UNSUPPORTED);
+    }
+    Ok(op | a << 8 | b << 16)
+}
+fn uses_texture(program: u32) -> bool {
+    let op = program & 255;
+    (op != 0
+        && ((op != 3 && program >> 8 & 15 == 2)
+            || (!matches!(op, 2 | 17) && program >> 16 & 15 == 2)))
+        || op == 13
+        || matches!(op, 15 | 22 | 23)
+}
+fn address_mode(value: u32) -> Result<AddressMode> {
+    match value {
+        1 => Ok(AddressMode::Wrap),
+        2 => Ok(AddressMode::Mirror),
+        3 => Ok(AddressMode::Clamp),
+        4 => Ok(AddressMode::Border),
+        _ => Err(Direct3dError::UNSUPPORTED),
     }
 }

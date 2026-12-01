@@ -14,7 +14,7 @@ pub(in crate::direct3d) struct Cache {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Layout {
-    geometry: buffer::GeometryLayout,
+    geometry: GeometryLayout,
     primitive: Primitive,
     flat: bool,
     strides: [usize; 2],

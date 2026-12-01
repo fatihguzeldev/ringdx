@@ -1,0 +1,130 @@
+import init, { setup_directdraw_workload } from "./generated/browser_fixture.js";
+
+const names = [
+  "dd1-palette-640x480",
+  "dd1-dirty-rgb565-800x600",
+  "dd1-stable-flip-1920x1080",
+  "dd7-10000-keyed-sprites-1920x1080",
+  "dd7-stable-flip-2560x1440",
+  "dd7-10000-keyed-sprites-2560x1440",
+];
+
+// Compare the entire canvas against the known image, independently of RingDX's
+// surface storage. Keep canvas transfer, hashing and reference work outside timing.
+async function verifyCanvas(canvas, mode, frame) {
+  const copy = document.createElement("canvas");
+  const w = (copy.width = canvas.width), h = (copy.height = canvas.height);
+  const ctx = copy.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(canvas, 0, 0);
+  const actual = ctx.getImageData(0, 0, w, h).data;
+  const odd = frame % 2 === 1;
+  const dx = Math.floor(w / 100), dy = Math.floor(h / 100);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i += 4) {
+      let rgb = 0;
+      const changing = odd ? 0xff0000 : 0x00ff00;
+      if (mode === 0) rgb = x < w / 2 ? changing : 0x0000ff;
+      else if (mode === 1) {
+        if (x >= 10 && x < 42 && y >= 12 && y < 28) rgb = changing;
+      } else {
+        rgb = odd ? 0x0000ff : 0;
+        if (
+          (mode === 3 || mode === 5) &&
+          x < 100 * dx && y < 100 * dy &&
+          x % dx < 4 && y % dy < 4 && ((x % dx) + (y % dy)) % 2 === 0
+        ) rgb = changing;
+      }
+      if (actual[i] !== (rgb >> 16) || actual[i + 1] !== ((rgb >> 8) & 255) ||
+          actual[i + 2] !== (rgb & 255) || actual[i + 3] !== 255) {
+        throw Error(names[mode] + " frame " + frame + " at " + [x, y] +
+          ": got " + actual.slice(i, i + 4) + " expected rgb " + rgb.toString(16));
+      }
+    }
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", actual));
+  return Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
+}
+
+export async function runDirectDraw(warm, samples) {
+  const scenarios = [];
+  const canvas = document.createElement("canvas");
+  const p = await setup_directdraw_workload(canvas, 0);
+  try {
+    for (const [mode, name] of names.entries()) {
+      if (mode) p.configure(mode);
+      await p.wait();
+      const pixels = [];
+      for (let frame = 1; frame <= 2; frame++) {
+        p.frame();
+        await p.present();
+        pixels.push(await verifyCanvas(canvas, mode, frame));
+        await p.wait();
+      }
+      const submit = GPUQueue.prototype.submit;
+      const beginPass = GPUCommandEncoder.prototype.beginRenderPass;
+      const stats = { queueSubmissions: 0, renderPasses: 0 };
+      const ringdx = [];
+      for (let i = 0; i < warm; i++) {
+        p.frame();
+        await p.present();
+        await p.wait();
+      }
+      const before = p.stats();
+      GPUQueue.prototype.submit = function (...args) {
+        stats.queueSubmissions++;
+        return submit.apply(this, args);
+      };
+      GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
+        stats.renderPasses++;
+        return beginPass.apply(this, args);
+      };
+      try {
+        for (let i = 0; i < samples; i++) {
+          const start = performance.now();
+          p.frame();
+          const prepared = performance.now();
+          await p.present();
+          const presented = performance.now();
+          await p.wait();
+          const done = performance.now();
+          ringdx.push([prepared - start, presented - prepared, done - presented, done - start]);
+        }
+      } finally {
+        GPUQueue.prototype.submit = submit;
+        GPUCommandEncoder.prototype.beginRenderPass = beginPass;
+      }
+      const [uploads, uploadBytes, readbacks] = Array.from(p.stats(), (v,i) => Number(v - before[i]));
+      Object.assign(stats, { uploads, uploadBytes, readbacks });
+      const stable = mode === 2 || mode === 4;
+      const passes = mode === 0 ? 2 : 1;
+      const expectedBytes = mode === 0 ? 4 : mode === 1 ? 32 * 16 * 4 : stable ? 0 : null;
+      if (stats.queueSubmissions !== samples * passes || stats.renderPasses !== samples * passes ||
+          readbacks !== 0 || uploads !== (stable ? 0 : samples) ||
+          (expectedBytes !== null && uploadBytes !== samples * expectedBytes)) {
+        throw Error(name + " counters: " + JSON.stringify(stats));
+      }
+      scenarios.push({ name, pixels, stats, ringdx });
+    }
+  } finally {
+    p.free();
+  }
+  return {
+    workload: "dd", warm, samples,
+    timingFields: ["prepareMs", "presentCallMs", "queueWaitMs", "throughQueueDoneMs"],
+    scenarios,
+  };
+}
+
+const params = new URLSearchParams(location.search);
+try {
+  await init();
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw Error("no WebGPU adapter");
+  const data = await runDirectDraw(Number(params.get("warm")), Number(params.get("samples")));
+  const { vendor, architecture, device, description } = adapter.info;
+  data.browser = navigator.userAgent;
+  data.adapter = { vendor, architecture, device, description };
+  await fetch("/result", {method: "POST", body: JSON.stringify({data})});
+} catch (error) {
+  await fetch("/result", {method: "POST", body: JSON.stringify({error: String(error), stack: error?.stack})});
+}

@@ -11,6 +11,7 @@ mod browser {
     include!("viewport_checks.rs");
     include!("execute_workload.rs");
     include!("workloads.rs");
+    include!("dd_workloads.rs");
 
     fn js(e: impl std::fmt::Debug) -> JsValue {
         JsValue::from_str(&format!("{e:?}"))

@@ -203,11 +203,23 @@ impl Factory {
         if creation.device_type != 1 || flags & (0x200 | 0x10) != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
+        self.check_fullscreen(creation.adapter, params, fullscreen)?;
+        Device::new(self.clone(), creation, thread, process, params)
+    }
+    pub(super) fn check_fullscreen(
+        &self,
+        adapter: u32,
+        params: PresentationParameters,
+        fullscreen: Option<DisplayModeEx>,
+    ) -> Result<()> {
+        if fullscreen.is_some() && (self.version() != Version::D3d9Ex || params.windowed) {
+            return Err(Error::INVALID_CALL);
+        }
         if !params.windowed {
             let found = self
                 .0
                 .displays
-                .with_output(creation.adapter, |o| {
+                .with_output(adapter, |o| {
                     modes(o.modes, None).any(|m| {
                         m.width == params.width
                             && m.height == params.height
@@ -227,7 +239,7 @@ impl Factory {
                 return Err(Error::NOT_AVAILABLE);
             }
         }
-        Device::new(self.clone(), creation, thread, process, params)
+        Ok(())
     }
 }
 

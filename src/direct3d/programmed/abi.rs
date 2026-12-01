@@ -1,4 +1,4 @@
-use super::{Device, Error, Factory, PresentationParameters, SwapEffect, Version};
+use super::{Device, DeviceCreation, Error, Factory, PresentationParameters, SwapEffect, Version};
 use crate::graphics::{PixelFormat, PointerWidth};
 
 /// Layout of the caller's D3DPRESENT_PARAMETERS, including native HWND alignment.
@@ -209,16 +209,137 @@ impl Factory {
         &self,
         thread: u64,
         process: u64,
+        creation: DeviceCreation,
         pointers: PointerWidth,
         bytes: &mut [u8],
         client_size: [u32; 2],
-        desktop_format: PixelFormat,
+        fullscreen: Option<&[u8]>,
     ) -> Result<Device, Error> {
         let layout = PresentLayout::new(self.version(), pointers);
-        let params = layout.decode(bytes, client_size, desktop_format)?;
-        let device = self.create_device(thread, process, params)?;
+        let desktop = self.display_mode(creation.adapter)?;
+        let params = layout.decode(bytes, client_size, desktop.format)?;
+        let mode = fullscreen.map(DisplayModeEx::decode).transpose()?;
+        let device = self.create_device_on(thread, process, creation, params, mode)?;
         layout.write_created(bytes, &device.presentation_parameters())?;
         Ok(device)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ResetNotice {
+    pub thread: u64,
+    pub window: u64,
+    pub old: PresentationParameters,
+    pub requested: PresentationParameters,
+}
+impl Device {
+    /// The host delivers its synchronous window notifications while no resource is borrowed.
+    pub fn reset_from_parameters(
+        &mut self,
+        thread: u64,
+        pointers: PointerWidth,
+        bytes: &mut [u8],
+        client_size: [u32; 2],
+        fullscreen: Option<&[u8]>,
+        notify: impl FnOnce(&mut Device, ResetNotice),
+    ) -> Result<(), Error> {
+        if self.thread != thread || self.resetting || self.scene || self.recording.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        let layout = PresentLayout::new(self.version(), pointers);
+        let adapter = self.creation_parameters().adapter;
+        let desktop = self.factory().display_mode(adapter)?;
+        let params = layout.decode(bytes, client_size, desktop.format)?;
+        let mode = fullscreen.map(DisplayModeEx::decode).transpose()?;
+        if self.version() == Version::D3d9Ex && !params.windowed && mode.is_none() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.factory().check_fullscreen(adapter, params, mode)?;
+        let window = if params.window != 0 {
+            params.window
+        } else {
+            self.creation_parameters().focus_window
+        };
+        let notice = ResetNotice {
+            thread,
+            window,
+            old: self.presentation_parameters(),
+            requested: params,
+        };
+        {
+            struct ResetNotification<'a>(&'a mut Device);
+            impl Drop for ResetNotification<'_> {
+                fn drop(&mut self) {
+                    self.0.resetting = false;
+                }
+            }
+            self.resetting = true;
+            let guard = ResetNotification(self);
+            notify(guard.0, notice);
+        }
+        // Reentry can release or acquire a default-pool reference. Reset checks the live set here.
+        let result = self.reset(thread, params);
+        if self.version() == Version::D3d8 {
+            if result.is_ok() {
+                layout.write_created(bytes, &params)?;
+            }
+        } else {
+            layout.write_reset9(bytes)?;
+        }
+        result
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DisplayModeFilter {
+    format: PixelFormat,
+    ordering: u32,
+}
+impl DisplayModeFilter {
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() < 12 || word(bytes, 0) != 12 || word(bytes, 8) > 2 {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(Self {
+            format: pixel_format(word(bytes, 4)).ok_or(Error::INVALID_CALL)?,
+            ordering: word(bytes, 8),
+        })
+    }
+}
+impl Factory {
+    pub fn adapter_mode_count_ex(&self, adapter: u32, filter: DisplayModeFilter) -> u32 {
+        if self.version() != Version::D3d9Ex || filter.ordering == 2 {
+            return 0;
+        }
+        self.adapter_mode_count(adapter, Some(filter.format))
+    }
+    pub fn enum_adapter_mode_ex(
+        &self,
+        adapter: u32,
+        filter: DisplayModeFilter,
+        index: u32,
+        bytes: &mut [u8],
+    ) -> Result<(), Error> {
+        if index >= self.adapter_mode_count_ex(adapter, filter) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.enum_adapter_mode(adapter, Some(filter.format), index)?
+            .write(bytes)
+    }
+    pub fn get_display_mode_ex(
+        &self,
+        adapter: u32,
+        bytes: &mut [u8],
+        rotation: Option<&mut u32>,
+    ) -> Result<(), Error> {
+        if self.version() != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        self.display_mode(adapter)?.write(bytes)?;
+        if let Some(rotation) = rotation {
+            *rotation = 1;
+        } // D3DDISPLAYROTATION_IDENTITY
+        Ok(())
     }
 }
 
@@ -275,5 +396,61 @@ mod tests {
             }
             assert_eq!(&original[16..], &bytes[16..]);
         }
+    }
+    #[test]
+    fn reset_delivers_messages_on_the_creator_and_revalidates_released_surfaces() {
+        let f = Factory::new(Version::D3d9);
+        let create = DeviceCreation {
+            adapter: 0,
+            device_type: 1,
+            focus_window: 85,
+            behavior: 0x20,
+        };
+        let mut bytes = [0u8; 56];
+        bytes[24] = 1;
+        bytes[32] = 1;
+        let mut device = f
+            .create_device_from_parameters(
+                7,
+                2,
+                create,
+                PointerWidth::Bits32,
+                &mut bytes,
+                [30, 20],
+                None,
+            )
+            .unwrap();
+        assert_eq!(word(&bytes, 0), 30);
+        bytes[0] = 40;
+        let before = bytes;
+        assert_eq!(
+            device.reset_from_parameters(
+                8,
+                PointerWidth::Bits32,
+                &mut bytes,
+                [40, 20],
+                None,
+                |_, _| panic!("wrong thread")
+            ),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(bytes, before);
+        let back = device.back_buffer(0).unwrap();
+        device
+            .reset_from_parameters(
+                7,
+                PointerWidth::Bits32,
+                &mut bytes,
+                [40, 20],
+                None,
+                |d, notice| {
+                    assert_eq!((notice.thread, notice.window), (7, 85));
+                    assert_eq!(d.reset(7, notice.requested), Err(Error::INVALID_CALL));
+                    drop(back);
+                },
+            )
+            .unwrap();
+        assert_eq!(device.back_buffer(0).unwrap().image().width(), 40);
+        assert_eq!(bytes[..16], [0; 16]);
     }
 }

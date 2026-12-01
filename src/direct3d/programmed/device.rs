@@ -183,6 +183,7 @@ pub struct Device {
     chain: Chain,
     targets: [Option<Surface>; 4],
     depth: Option<Surface>,
+    pub(super) resetting: bool,
     pub(super) recording: Option<super::state::Capture>,
     submitted_presents: VecDeque<(u64, crate::graphics::BlitCompletion)>,
     pub(super) present_count: u64,
@@ -223,6 +224,7 @@ impl Device {
             targets,
             depth,
             status: DeviceStatus::Ready,
+            resetting: false,
             recording: None,
             submitted_presents: VecDeque::new(),
             present_count: 0,
@@ -311,7 +313,7 @@ impl Device {
         Ok(())
     }
     pub fn reset(&mut self, thread: u64, params: PresentationParameters) -> Result<()> {
-        if thread != self.thread || self.scene || self.recording.is_some() {
+        if thread != self.thread || self.resetting || self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);
         }
         if self.status == DeviceStatus::Removed {

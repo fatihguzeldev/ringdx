@@ -49,6 +49,10 @@ fn new_id() -> Result<u64> {
 }
 
 pub mod abi;
+mod factory;
+pub use factory::{
+    DeviceCreation, Factory, SdkProfile, direct3d_create8, direct3d_create9, direct3d_create9ex,
+};
 pub mod mono;
 mod resources;
 pub use resources::{
@@ -57,8 +61,8 @@ pub use resources::{
 mod device;
 mod state;
 pub use device::{
-    Device, DeviceStatus, Factory, PresentRequest, PresentStatus, PresentationParameters,
-    Presented, SwapEffect,
+    Device, DeviceStatus, PresentRequest, PresentStatus, PresentationParameters, Presented,
+    SwapEffect,
 };
 
 pub use state::{StateBlock, StateBlockKind, StreamBinding};

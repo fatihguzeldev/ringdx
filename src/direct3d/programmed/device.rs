@@ -76,28 +76,6 @@ impl PresentationParameters {
         Ok(self)
     }
 }
-pub struct Factory {
-    version: Version,
-}
-impl Factory {
-    pub fn new(version: Version) -> Self {
-        Self { version }
-    }
-    pub fn version(&self) -> Version {
-        self.version
-    }
-    pub fn adapter_count(&self) -> u32 {
-        1
-    }
-    pub fn create_device(
-        &self,
-        thread: u64,
-        process: u64,
-        params: PresentationParameters,
-    ) -> Result<Device> {
-        Device::new(self.version, thread, process, params.checked(self.version)?)
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceStatus {
     Ready,
@@ -190,6 +168,8 @@ impl Chain {
 
 pub struct Device {
     pub(super) owner: u64,
+    pub(super) factory: Factory,
+    pub(super) creation: DeviceCreation,
     pub(super) version: Version,
     pub(super) generation: u64,
     pub(super) thread: u64,
@@ -211,12 +191,15 @@ pub struct Device {
     mode_changed: bool,
 }
 impl Device {
-    fn new(
-        version: Version,
+    pub(super) fn new(
+        factory: Factory,
+        creation: DeviceCreation,
         thread: u64,
         process: u64,
         params: PresentationParameters,
     ) -> Result<Self> {
+        let version = factory.version();
+        let params = params.checked(version)?;
         let owner = new_id()?;
         let chain = Chain::new(owner, 1, params)?;
         let mut targets: [Option<Surface>; 4] = Default::default();
@@ -224,6 +207,8 @@ impl Device {
         let depth = chain.depth.clone();
         Ok(Self {
             owner,
+            factory,
+            creation,
             version,
             generation: 1,
             thread,

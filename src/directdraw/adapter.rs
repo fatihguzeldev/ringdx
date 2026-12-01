@@ -127,7 +127,36 @@ impl Default for DisplaySession {
         .expect("valid built-in DirectDraw modes")
     }
 }
+/// Read-only adapter inventory shared with the later Direct3D factories.
+pub(crate) struct OutputInfo<'a> {
+    pub guid: [u8; 16],
+    pub name: &'a str,
+    pub description: &'a str,
+    pub monitor: Option<u64>,
+    pub current: DisplayMode,
+    pub modes: &'a [DisplayMode],
+}
+
 impl DisplaySession {
+    pub(crate) fn output_count(&self) -> u32 {
+        self.adapters.borrow().len() as u32
+    }
+    pub(crate) fn with_output<T>(
+        &self,
+        ordinal: u32,
+        read: impl FnOnce(OutputInfo<'_>) -> T,
+    ) -> Option<T> {
+        let adapters = self.adapters.borrow();
+        let adapter = adapters.get(ordinal as usize)?;
+        Some(read(OutputInfo {
+            guid: adapter.guid,
+            name: &adapter.name,
+            description: &adapter.description,
+            monitor: adapter.monitor,
+            current: adapter.mode.get(),
+            modes: &adapter.modes,
+        }))
+    }
     pub fn with_modes(
         default_mode: DisplayMode,
         modes: Vec<DisplayMode>,

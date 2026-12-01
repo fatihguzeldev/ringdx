@@ -1,9 +1,9 @@
 //! Direct3D Immediate Mode. A device keeps the public DirectDraw surface bound;
 //! commands resolve that surface's current allocation when they are accepted.
-pub mod programmed;
 mod buffer;
 mod caps;
 mod clear;
+pub mod programmed;
 pub use caps::{HAL_GUID, RGB_GUID};
 mod draw;
 mod execute;

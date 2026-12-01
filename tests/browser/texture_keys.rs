@@ -192,22 +192,33 @@ impl Probe {
             .map_err(js)?;
         corner.set_color_key(true, Some((0, 0))).map_err(js)?;
         d.set_texture(0, Some(&corner)).map_err(js)?;
-        let mut corner_samples = Vec::new();
-        for (i, uv) in [[0.748046875, 0.748046875], [0.75, 0.748046875]]
-            .into_iter()
-            .enumerate()
-        {
-            vertex(&mut corner_samples, 9. + i as f32, 0., &uv);
+        let near_center = 0.75 - 1. / 512.; // One 1/256-texel step on each axis.
+        for pass in 0..2 {
+            if pass == 1 {
+                // The first draw still references the old key mask.
+                corner
+                    .texture_image()
+                    .map_err(js)?
+                    .try_write(|bytes| bytes.fill(255))
+                    .map_err(js)?;
+            }
+            let mut corner_samples = Vec::new();
+            for (i, uv) in [[near_center, near_center], [0.75, near_center]]
+                .into_iter()
+                .enumerate()
+            {
+                vertex(&mut corner_samples, (9 + 2 * pass + i) as f32, 0., &uv);
+            }
+            d.draw_primitive(
+                &mut self.renderer,
+                d3d::Primitive::Points,
+                0x144,
+                &corner_samples,
+                2,
+                None,
+            )
+            .map_err(js)?;
         }
-        d.draw_primitive(
-            &mut self.renderer,
-            d3d::Primitive::Points,
-            0x144,
-            &corner_samples,
-            2,
-            None,
-        )
-        .map_err(js)?;
         d.set_render_state(41, 0).map_err(js)?;
 
         let mut desc = dd::SurfaceDesc::texture(4, 4, PixelFormat::Argb8888);
@@ -370,7 +381,7 @@ impl Probe {
                     .into_iter()
                     .chain([
                         0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff00ff00, 0xffff00ff, 0xff0000ff,
-                        0xffffffff,
+                        0xffffffff, 0xffffffff, 0xffffffff,
                     ])
                     .enumerate()
                 {

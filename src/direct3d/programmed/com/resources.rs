@@ -2,6 +2,29 @@ use super::super::resources::SurfaceParent;
 use super::*;
 
 impl Objects {
+    pub fn private_data(&self, id: ObjectId) -> Result<ResourcePrivateData> {
+        use super::super::private_data::View;
+        let (life, view) = match &self.entry(id)?.object {
+            Object::Texture(t) => (t.life(), View::Resource),
+            Object::Buffer(b) => (b.life(), View::Resource),
+            Object::Surface(s) => (s.life(), View::Surface(s.id())),
+            Object::Volume(level) => (self.volume(id)?.0.life(), View::Volume(*level)),
+            Object::Mono(m) => (
+                m.backing.life(),
+                if id.interface == Interface::Surface9 {
+                    View::Surface(id.instance)
+                } else {
+                    View::Resource
+                },
+            ),
+            _ => return Err(Error::INVALID_CALL),
+        };
+        Ok(ResourcePrivateData::new(
+            life.private.get_or_init(Default::default),
+            view,
+        ))
+    }
+
     fn priority_cell(&self, id: ObjectId) -> Result<Option<&std::cell::Cell<u32>>> {
         let life = match &self.entry(id)?.object {
             Object::Texture(t) => t.life(),

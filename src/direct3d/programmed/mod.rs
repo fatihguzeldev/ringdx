@@ -21,6 +21,8 @@ impl Error {
     pub const CONFLICTING_TEXTURE_FILTER: Self = Self(0x8876081e);
     pub const CONFLICTING_RENDER_STATE: Self = Self(0x88760821);
     pub const UNSUPPORTED_TEXTURE_FILTER: Self = Self(0x88760822);
+    pub const NOT_FOUND: Self = Self(0x88760866);
+    pub const MORE_DATA: Self = Self(0x88760867);
     pub const INVALID_CALL: Self = Self(0x8876086c);
     pub const NOT_AVAILABLE: Self = Self(0x8876086a);
     pub const DEVICE_LOST: Self = Self(0x88760868);
@@ -81,6 +83,8 @@ pub use factory::{
 pub mod mono;
 pub mod patch;
 mod resources;
+mod private_data;
+pub use private_data::{GuestUnknown,PrivateValue,ResourcePrivateData};
 pub use resources::{
     Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,
 };

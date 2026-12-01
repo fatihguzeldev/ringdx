@@ -245,3 +245,100 @@ fn pending_query_flushes_only_when_requested_and_preserves_result_until_ready() 
     assert_eq!(out, 1u32.to_le_bytes());
     assert_eq!(queue.submits, 1);
 }
+
+#[test]
+fn private_data_keeps_native_references_per_view_and_allows_reentrant_release() {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+    const TAG: [u8; 16] = [29; 16];
+    #[derive(Default)]
+    struct Unknown {
+        count: Cell<u32>,
+        remove_on_add: RefCell<Option<ResourcePrivateData>>,
+    }
+    impl GuestUnknown for Unknown {
+        fn add_ref(&self) {
+            self.count.set(self.count.get() + 1);
+            if let Some(data) = self.remove_on_add.take() {
+                data.free(TAG).unwrap();
+            }
+        }
+        fn release(&self) {
+            self.count.set(self.count.get() - 1);
+        }
+    }
+    for (version, width, n) in [
+        (Version::D3d8, PointerWidth::Bits32, 4),
+        (Version::D3d9, PointerWidth::Bits64, 8),
+    ] {
+        let mut objects = Objects::new(1);
+        let (_, device) = create(&mut objects, version, width);
+        let texture = objects
+            .device_mut(device)
+            .unwrap()
+            .create_texture(
+                TextureKind::Texture2D,
+                2,
+                2,
+                1,
+                2,
+                PixelFormat::Argb8888,
+                Usage(0),
+                Pool::Managed,
+            )
+            .unwrap();
+        let tex = objects.export_texture(device, texture).unwrap();
+        let level = objects.texture_level(tex, 0, 0).unwrap();
+        let parent = objects.private_data(tex).unwrap();
+        let view = objects.private_data(level).unwrap();
+        parent
+            .set(TAG, width, 0, 3, PrivateValue::Bytes(b"abc"))
+            .unwrap();
+        assert_eq!(view.get(TAG, None, None), Err(Error::NOT_FOUND));
+        let unknown = Rc::new(Unknown::default());
+        let input = || PrivateValue::Unknown {
+            pointer: 0x1234,
+            object: unknown.clone(),
+        };
+        view.set(TAG, width, 1, n, input()).unwrap();
+        assert_eq!(unknown.count.get(), 1);
+        assert_eq!(
+            view.set(TAG, width, 1, n + 1, input()),
+            Err(Error::INVALID_CALL)
+        );
+        let mut size = 0;
+        view.get(TAG, Some(&mut size), None).unwrap();
+        assert_eq!(size, n);
+        let mut guarded = [0xa5; 10];
+        size = 1;
+        assert_eq!(
+            view.get(TAG, Some(&mut size), Some(&mut guarded)),
+            Err(Error::MORE_DATA)
+        );
+        assert_eq!((size, guarded, unknown.count.get()), (n, [0xa5; 10], 1));
+        objects.release(level).unwrap();
+        let same = objects.texture_level(tex, 0, 0).unwrap();
+        assert_eq!(same, level);
+        unknown
+            .remove_on_add
+            .replace(Some(objects.private_data(same).unwrap()));
+        view.get(TAG, Some(&mut size), Some(&mut guarded)).unwrap();
+        assert_eq!(
+            &guarded[..n as usize],
+            &0x1234u64.to_le_bytes()[..n as usize]
+        );
+        assert_eq!((guarded[n as usize], unknown.count.get()), (0xa5, 1));
+        unknown.release(); // the guest-owned successful GetPrivateData result
+        view.set(TAG, width, 1, n, input()).unwrap();
+        let mut out = [0; 3];
+        size = 3;
+        parent.get(TAG, Some(&mut size), Some(&mut out)).unwrap();
+        assert_eq!(&out, b"abc");
+        objects.release(same).unwrap();
+        objects.release(tex).unwrap();
+        assert_eq!(unknown.count.get(), 0);
+        assert_eq!(view.free(TAG), Err(Error::INVALID_CALL));
+    }
+}

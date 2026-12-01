@@ -57,6 +57,7 @@ impl LockFlags {
 
 // Reset counts guest-visible references independently of the device's own bindings.
 pub(super) struct Life {
+    pub(super) private: std::cell::OnceCell<Rc<super::private_data::Store>>,
     pub owner: u64,
     pub generation: u64,
     pub pool: Pool,
@@ -83,6 +84,7 @@ impl Handle {
     pub fn new(owner: u64, generation: u64, pool: Pool) -> Result<Self> {
         Ok(Self {
             life: Rc::new(Life {
+                private: Default::default(),
                 owner,
                 generation,
                 pool,

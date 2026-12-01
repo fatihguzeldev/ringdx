@@ -246,18 +246,29 @@ impl Renderer {
         let fill = polygon::mode(draw);
         // WebKit silently drops indexed draws with a negative GPU base vertex.
         // Expanded faces and point sprites already fetch their guest indices on the CPU.
-        let normalized;
-        let indices;
-        let draw = if draw.base_vertex < 0 && fill.is_none() && draw.points.is_none() {
-            let source = draw.indices.ok_or(RenderError::InvalidCall)?;
-            indices = self.program.rebased_indices.normalize(
+        use crate::graphics::programmable::{Assembly, IndexWidth};
+        let strip = matches!(
+            draw.primitive,
+            Assembly::TriangleStrip | Assembly::LineStrip
+        );
+        let indices = if let Some(source) = draw.indices
+            && fill.is_none()
+            && draw.points.is_none()
+            && (draw.base_vertex < 0 || strip && source.format == IndexWidth::U16)
+        {
+            self.program.rebased_indices.normalize(
                 source,
                 draw.range.clone(),
                 draw.base_vertex,
                 self.limits.max_buffer_size,
-            )?;
+            )?
+        } else {
+            None
+        };
+        let normalized;
+        let draw = if let Some(indices) = &indices {
             normalized = Draw {
-                indices: Some(&indices),
+                indices: Some(indices),
                 base_vertex: 0,
                 range: 0..(draw.range.end - draw.range.start),
                 raster: draw.raster.clone(),

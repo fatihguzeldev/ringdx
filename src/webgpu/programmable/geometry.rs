@@ -40,7 +40,9 @@ pub(super) fn layout(draw: &Draw, limits: &wgpu::Limits) -> Result<Inputs> {
                 u32::from_le_bytes(bytes.try_into().unwrap())
             };
             let vertex = i64::from(index) + i64::from(draw.base_vertex);
-            if vertex < 0 {
+            // D3D9 caps never advertise vertex u32::MAX. Reject it before a
+            // WebGPU strip can silently treat it as a primitive restart.
+            if vertex < 0 || vertex >= i64::from(u32::MAX) {
                 return Err(RenderError::InvalidCall);
             }
             largest = Some(largest.map_or(vertex as u64, |prior: u64| prior.max(vertex as u64)));

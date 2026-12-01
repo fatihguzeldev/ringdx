@@ -141,6 +141,61 @@ impl Probe {
                     ))
                 })?;
         }
+        // A 16-bit D3D9 strip may address vertex 65535. The two bases draw
+        // opposite halves of the square so dropping base +1 also fails.
+        let sparse = device
+            .create_vertex_buffer(65537 * 20, Usage(0), 0, Pool::Managed)
+            .map_err(js)?;
+        let source = vb.snapshot().map_err(js)?;
+        let mut lock = sparse.lock(0, 0, LockFlags(0)).map_err(js)?;
+        let bytes = lock.bytes_mut().map_err(js)?;
+        for (dest, src) in [(0, 0), (65535, 1), (2, 2), (1, 3), (65536, 2), (3, 1)] {
+            bytes[dest * 20..(dest + 1) * 20].copy_from_slice(&source[src * 20..(src + 1) * 20]);
+        }
+        lock.unlock().map_err(js)?;
+        let mut lock = ib.lock(2, 6, LockFlags(0)).map_err(js)?;
+        lock.bytes_mut()
+            .map_err(js)?
+            .copy_from_slice(&[0, 0, 255, 255, 2, 0]);
+        lock.unlock().map_err(js)?;
+        device.set_stream(0, Some(&sparse), 0, 20).map_err(js)?;
+        device.set_render_state(8, 3).map_err(js)?;
+        device.set_render_state(22, 1).map_err(js)?;
+        device.set_render_state(27, 0).map_err(js)?;
+        for base in [0, 1] {
+            device
+                .clear(&mut self.renderer, &[], Some([0.; 4]), None, None)
+                .map_err(js)?;
+            device.begin_scene().map_err(js)?;
+            device
+                .draw_indexed_primitive(
+                    &mut self.renderer,
+                    Primitive::TriangleStrip,
+                    IndexedRange {
+                        base_vertex: base,
+                        min_vertex: 0,
+                        vertex_count: 65536,
+                        start_index: 1,
+                    },
+                    1,
+                )
+                .map_err(js)?;
+            device.end_scene().map_err(js)?;
+            device
+                .get_render_target_data(&mut self.renderer, &target, &read)
+                .await
+                .map_err(js)?;
+            let pitch = read.image().pitch() as usize;
+            let sides = read
+                .image()
+                .try_read(|bytes| [3usize, 6].map(|n| bytes[n * pitch + n * 4] != 0))
+                .map_err(js)?;
+            if sides != [base == 0, base == 1] {
+                return Err(js(format!(
+                    "u16 strip vertex 65535 with base {base}: {sides:?}"
+                )));
+            }
+        }
         Ok(())
     }
 }

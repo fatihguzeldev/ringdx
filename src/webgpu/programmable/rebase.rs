@@ -14,7 +14,8 @@ struct Entry {
     source: Weak<[u8]>,
     range: Range<usize>,
     base: i32,
-    result: Elements,
+    format: IndexWidth,
+    result: Option<Elements>,
 }
 
 impl IndexCache {
@@ -22,7 +23,8 @@ impl IndexCache {
         self.0
             .as_ref()
             .filter(|entry| std::ptr::eq(entry.source.as_ptr(), Rc::as_ptr(source)))
-            .map(|entry| &entry.result.data)
+            .and_then(|entry| entry.result.as_ref())
+            .map(|elements| &elements.data)
     }
 
     pub(super) fn retire(&mut self) {
@@ -41,8 +43,7 @@ impl IndexCache {
         range: Range<u32>,
         base: i32,
         limit: u64,
-    ) -> Result<Elements, RenderError> {
-        debug_assert!(base < 0);
+    ) -> Result<Option<Elements>, RenderError> {
         let width = match elements.format {
             IndexWidth::U16 => 2,
             IndexWidth::U32 => 4,
@@ -57,41 +58,85 @@ impl IndexCache {
         }
         let span = at(range.start) as usize..at(range.end) as usize;
         if let Some(entry) = &self.0
-            && entry.result.format == elements.format
+            && entry.format == elements.format
             && entry.base == base
             && entry.range == span
-            && self.derived(&elements.data).is_some()
+            && std::ptr::eq(entry.source.as_ptr(), Rc::as_ptr(&elements.data))
         {
             return Ok(entry.result.clone());
         }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(span.len())
-            .map_err(|_| RenderError::OutOfMemory)?;
-        for value in elements.data[span.clone()].chunks_exact(width as usize) {
-            let i = match elements.format {
-                IndexWidth::U16 => u32::from(u16::from_le_bytes(value.try_into().unwrap())),
-                IndexWidth::U32 => u32::from_le_bytes(value.try_into().unwrap()),
-            };
-            // Subtract before the GPU interprets an all-ones strip index as primitive restart.
-            let index = i
-                .checked_sub(base.unsigned_abs())
-                .ok_or(RenderError::InvalidCall)?;
-            bytes.extend_from_slice(&index.to_le_bytes()[..width as usize]);
-        }
-        let result = Elements {
-            data: bytes.into(),
-            format: elements.format,
-            byte_offset: 0,
+        let source = &elements.data[span.clone()];
+        let result = if base < 0 {
+            Some(convert(
+                source,
+                elements.format,
+                elements.format,
+                base,
+                limit,
+            )?)
+        } else {
+            debug_assert_eq!(elements.format, IndexWidth::U16);
+            // D3D9 treats 0xffff as vertex 65535, even in strips. Only widen
+            // spans which contain it, and remember the no-conversion case too.
+            if source.chunks_exact(2).any(|v| v == [0xff, 0xff]) {
+                Some(convert(
+                    source,
+                    IndexWidth::U16,
+                    IndexWidth::U32,
+                    base,
+                    limit,
+                )?)
+            } else {
+                None
+            }
         };
         self.0 = Some(Entry {
             source: Rc::downgrade(&elements.data),
             range: span,
             base,
+            format: elements.format,
             result: result.clone(),
         });
         Ok(result)
     }
+}
+
+fn convert(
+    source: &[u8],
+    format: IndexWidth,
+    output: IndexWidth,
+    base: i32,
+    limit: u64,
+) -> Result<Elements, RenderError> {
+    let width = |format| match format {
+        IndexWidth::U16 => 2,
+        IndexWidth::U32 => 4,
+    };
+    let input = source.chunks_exact(width(format));
+    let len = input
+        .len()
+        .checked_mul(width(output))
+        .ok_or(RenderError::OutOfMemory)?;
+    if len as u64 > limit {
+        return Err(RenderError::OutOfMemory);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| RenderError::OutOfMemory)?;
+    for value in input {
+        let i = match format {
+            IndexWidth::U16 => u32::from(u16::from_le_bytes(value.try_into().unwrap())),
+            IndexWidth::U32 => u32::from_le_bytes(value.try_into().unwrap()),
+        };
+        let index = i.checked_add_signed(base).ok_or(RenderError::InvalidCall)?;
+        bytes.extend_from_slice(&index.to_le_bytes()[..width(output)]);
+    }
+    Ok(Elements {
+        data: bytes.into(),
+        byte_offset: 0,
+        format: output,
+    })
 }
 
 #[cfg(test)]
@@ -106,11 +151,11 @@ mod tests {
             format: IndexWidth::U16,
         };
         let mut cache = IndexCache::default();
-        let first = cache.normalize(&idx, 1..3, -2, 32).unwrap();
+        let first = cache.normalize(&idx, 1..3, -2, 32).unwrap().unwrap();
         assert_eq!(&*first.data, &[0, 0, 0xfd, 0xff]);
         assert!(Rc::ptr_eq(
             &first.data,
-            &cache.normalize(&idx, 1..3, -2, 32).unwrap().data
+            &cache.normalize(&idx, 1..3, -2, 32).unwrap().unwrap().data
         ));
         assert!(matches!(
             cache.normalize(&idx, 0..2, -2, 32),
@@ -120,8 +165,18 @@ mod tests {
             cache.normalize(&idx, 1..5, -2, 32),
             Err(RenderError::InvalidCall)
         ));
-        let shifted = cache.normalize(&idx, 1..3, -1, 32).unwrap();
+        let shifted = cache.normalize(&idx, 1..3, -1, 32).unwrap().unwrap();
         assert_eq!(&*shifted.data, &[1, 0, 0xfe, 0xff]);
+        assert!(cache.normalize(&idx, 0..2, 0, 32).unwrap().is_none());
+        assert!(cache.normalize(&idx, 0..2, 0, 32).unwrap().is_none());
+        let wide = cache.normalize(&idx, 1..3, 3, 32).unwrap().unwrap();
+        assert_eq!(wide.format, IndexWidth::U32);
+        assert!(Rc::ptr_eq(cache.derived(&idx.data).unwrap(), &wide.data));
+        assert_eq!(&*wide.data, &[5, 0, 0, 0, 2, 0, 1, 0]);
+        assert!(Rc::ptr_eq(
+            &wide.data,
+            &cache.normalize(&idx, 1..3, 3, 32).unwrap().unwrap().data
+        ));
         idx.byte_offset = 1;
         assert!(matches!(
             cache.normalize(&idx, 1..3, -1, 32),
@@ -129,7 +184,7 @@ mod tests {
         ));
         idx.byte_offset = 2;
         idx.data = Rc::from([0, 0, 0, 0, 4, 0, 7, 0, 0, 0]);
-        let changed = cache.normalize(&idx, 1..3, -2, 32).unwrap();
+        let changed = cache.normalize(&idx, 1..3, -2, 32).unwrap().unwrap();
         assert_eq!(&*changed.data, &[2, 0, 5, 0]);
         let large = Elements {
             data: Rc::from(u32::MAX.to_le_bytes()),
@@ -137,7 +192,11 @@ mod tests {
             format: IndexWidth::U32,
         };
         assert_eq!(
-            &*cache.normalize(&large, 0..1, i32::MIN, 32).unwrap().data,
+            &*cache
+                .normalize(&large, 0..1, i32::MIN, 32)
+                .unwrap()
+                .unwrap()
+                .data,
             &i32::MAX.to_le_bytes()
         );
         drop(large);

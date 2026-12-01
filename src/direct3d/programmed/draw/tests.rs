@@ -123,6 +123,14 @@ fn switching_mixed_processing_rechecks_the_shader_model_pair_on_cached_draws() {
     d.begin_scene().unwrap();
     let mut backend = Recording::default();
     d.set_software_vertex_processing(true).unwrap();
+    assert_eq!(
+        d.draw_primitive(&mut backend, Primitive::Triangles, 0, 1),
+        Err(Error::INVALID_CALL)
+    );
+    let both = d
+        .create_vertex_buffer(36, Usage(Usage::SOFTWARE_PROCESSING), 0, Pool::Default)
+        .unwrap();
+    d.set_stream(0, Some(&both), 0, 12).unwrap();
     d.draw_primitive(&mut backend, Primitive::Triangles, 0, 1)
         .unwrap();
     d.set_software_vertex_processing(false).unwrap();

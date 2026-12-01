@@ -20,6 +20,7 @@ impl Usage {
     pub const RENDER_TARGET: u32 = 1;
     pub const DEPTH_STENCIL: u32 = 2;
     pub const WRITE_ONLY: u32 = 8;
+    pub const SOFTWARE_PROCESSING: u32 = 0x10;
     pub const DYNAMIC: u32 = 0x200;
     pub const TEXT_API: u32 = 0x1000_0000;
     pub fn contains(self, bit: u32) -> bool {

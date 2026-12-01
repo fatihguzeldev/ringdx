@@ -281,9 +281,12 @@ fn pixel_render(key: u32) -> bool {
     matches!(key,7..=9|14..=16|19|20|23..=29|36..=38|47|52..=60|128..=135|142|145..=148|168|171|174..=176|185..=195|198..=209)
 }
 fn vertex_render(key: u32) -> bool {
-    matches!(key,22|28|34..=38|48|136|137|139..=143|145..=148|151|152|154..=163|165..=167|170|172|173|178..=184)
+    matches!(key,22|28|34..=38|48|136|137|139..=143|145..=148|151..=163|165..=167|170|172|173|178..=184)
 }
 fn known_render(version: Version, key: u32) -> bool {
+    if key == 153 {
+        return version == Version::D3d8;
+    }
     if version == Version::D3d8 && (key == 47 || key >= 175) {
         return key == 47;
     }
@@ -316,6 +319,9 @@ impl Device {
         self.assign(Member::Kernel, Value::Kernel(k))
     }
     pub fn set_render_state(&mut self, key: u32, value: u32) -> Result<()> {
+        if key == 153 && self.creation.behavior & 0x80 == 0 {
+            return Err(Error::INVALID_CALL);
+        }
         if !known_render(self.version, key) {
             return Err(Error::INVALID_CALL);
         }
@@ -325,6 +331,9 @@ impl Device {
     pub fn render_state(&self, key: u32) -> Result<u32> {
         if !known_render(self.version, key) {
             return Err(Error::INVALID_CALL);
+        }
+        if key == 153 {
+            return Ok(u32::from(self.software_vertex_processing()));
         }
         Ok(self.state.scalar(Member::Render(key)))
     }

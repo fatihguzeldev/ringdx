@@ -163,7 +163,24 @@ impl Device {
         Ok(token)
     }
     pub fn create_vertex_shader8(&mut self, decl: &[u8], code: Option<&[u8]>) -> Result<u32> {
-        if self.version != Version::D3d8 {
+        let usage = if self.software_vertex_processing() {
+            Usage::SOFTWARE_PROCESSING
+        } else {
+            0
+        };
+        self.create_vertex_shader8_with_usage(decl, code, Usage(usage))
+    }
+    pub fn create_vertex_shader8_with_usage(
+        &mut self,
+        decl: &[u8],
+        code: Option<&[u8]>,
+        usage: Usage,
+    ) -> Result<u32> {
+        if self.version != Version::D3d8
+            || usage.0 & !Usage::SOFTWARE_PROCESSING != 0
+            || self.creation.behavior & 0x80 == 0
+                && usage.contains(Usage::SOFTWARE_PROCESSING) != self.software_vertex_processing()
+        {
             return Err(Error::INVALID_CALL);
         }
         let decl = Declaration {

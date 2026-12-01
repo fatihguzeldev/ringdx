@@ -53,6 +53,7 @@ impl Device {
     ) -> Result<()> {
         self.live()?;
         self.validate(dest.life())?;
+        self.check_processing_buffer(dest)?;
         let src = self.state.layout.as_ref().ok_or(Error::INVALID_CALL)?;
         if self.recording.is_some()
             || dest.kind() != BufferKind::Vertex
@@ -119,6 +120,7 @@ impl Device {
                 let b = self.state.streams[slot]
                     .as_ref()
                     .ok_or(Error::INVALID_CALL)?;
+                self.check_processing_buffer(&b.buffer)?;
                 streams[slot] = Some(Source {
                     offset: b.offset as usize,
                     stride: b.stride as usize,

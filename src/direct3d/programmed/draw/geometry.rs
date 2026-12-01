@@ -140,6 +140,7 @@ impl Device {
                 let s = self.state.streams[slot]
                     .as_ref()
                     .ok_or(Error::INVALID_CALL)?;
+                self.check_processing_buffer(&s.buffer)?;
                 (s.buffer.snapshot()?, s.offset, s.stride)
             };
             let f = self.state.frequency[slot];

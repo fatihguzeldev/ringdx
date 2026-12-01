@@ -264,13 +264,23 @@ impl Device {
         })
     }
     pub fn software_vertex_processing(&self) -> bool {
-        self.software_vp
+        if self.version == Version::D3d8 && self.creation.behavior & 0x80 != 0 {
+            self.state.scalar(super::state::Member::Render(153)) != 0
+        } else {
+            self.software_vp
+        }
+    }
+    pub(super) fn check_processing_buffer(&self, b: &Buffer) -> Result<()> {
+        if self.creation.behavior & 0x80 != 0
+            && self.software_vertex_processing()
+            && !b.usage().contains(Usage::SOFTWARE_PROCESSING)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
     }
     pub fn set_software_vertex_processing(&mut self, enable: bool) -> Result<()> {
-        if self.version == Version::D3d8
-            || self.creation.behavior & 0x80 == 0
-            || self.recording.is_some()
-        {
+        if self.version == Version::D3d8 || self.creation.behavior & 0x80 == 0 {
             return Err(Error::INVALID_CALL);
         }
         self.software_vp = enable;
@@ -532,13 +542,14 @@ impl Device {
             && (self.version != Version::D3d9Ex
                 || kind != BufferKind::Vertex
                 || pool != Pool::Default)
+            || usage.contains(Usage::SOFTWARE_PROCESSING) && self.creation.behavior & 0x40 != 0
             || pool == Pool::Scratch
             || pool == Pool::Managed && usage.contains(Usage::DYNAMIC)
             || usage.0
                 & !(Usage::DYNAMIC
                     | Usage::WRITE_ONLY
                     | Usage::TEXT_API
-                    | 0x10
+                    | Usage::SOFTWARE_PROCESSING
                     | 0x20
                     | 0x40
                     | 0x80)

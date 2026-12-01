@@ -324,6 +324,7 @@ impl Device {
                     }
                     i.base_vertex = i32::try_from(*base).map_err(|_| Error::INVALID_CALL)?;
                 }
+                self.check_processing_buffer(buffer)?;
                 let format = match buffer.kind() {
                     BufferKind::Index16 => gpu::IndexWidth::U16,
                     BufferKind::Index32 => gpu::IndexWidth::U32,

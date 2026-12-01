@@ -210,8 +210,10 @@ impl PresentWorkload {
         Ok(())
     }
     pub fn check_occluded(&self, window: u32, host_occluded: bool) -> Result<bool, JsValue> {
-        self.device.check_device_state_on(&self.gpu, u64::from(window), host_occluded)
-            .map(|status| status == ex::PresentStatus::Occluded).map_err(js)
+        self.device
+            .check_device_state_on(&self.gpu, u64::from(window), host_occluded)
+            .map(|status| status == ex::PresentStatus::Occluded)
+            .map_err(js)
     }
     pub fn try_present(&mut self, flags: u32) -> Result<bool, JsValue> {
         match self.device.present(
@@ -318,6 +320,59 @@ pub async fn verify_copy_rectangles(
             None,
         )
         .map_err(js)?;
+    // Read back before presenting. Waiting on a GPU mapping after present can cross
+    // the compositor boundary and expire the canvas image before JS captures it.
+    if eight {
+        let dest = device
+            .create_surface(
+                4,
+                2,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        let rects = [
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 1,
+            },
+            Rect {
+                left: 2,
+                top: 1,
+                right: 3,
+                bottom: 2,
+            },
+        ];
+        let before = gpu.statistics().readbacks;
+        device
+            .copy_rects(&mut gpu, &back, &dest, &rects, None)
+            .await
+            .map_err(js)?;
+        let lock = dest
+            .lock(None, LockFlags(LockFlags::READ_ONLY))
+            .map_err(js)?;
+        for (y, row) in lock.bytes().chunks_exact(lock.pitch() as usize).enumerate() {
+            for (x, pixel) in row[..16].chunks_exact(4).enumerate() {
+                let expected = match (x, y) {
+                    (0, 0) => [64, 176, 48, 255],
+                    (2, 1) => [176, 64, 48, 255],
+                    _ => [0; 4],
+                };
+                if pixel != expected {
+                    return Err(js("CopyRects copied the wrong native pixels"));
+                }
+            }
+        }
+        if gpu.statistics().readbacks - before != 1 {
+            return Err(js(
+                "CopyRects must synchronize the source once for both rectangles",
+            ));
+        }
+    }
     let region = PresentRequest {
         source: Some(SignedRect::new(-1, 0, 3, 2)),
         destination: Some(SignedRect::new(-2, 1, 6, 3)),
@@ -331,28 +386,6 @@ pub async fn verify_copy_rectangles(
         .map_err(js)?;
     if device.back_buffer(0).map_err(js)?.id() != back.id() || device.last_present_count() != 2 {
         return Err(js("copy effect rotated back buffer or lost receipt"));
-    }
-    if eight {
-        let dest = device.create_surface(4, 2, PixelFormat::Argb8888, SurfaceKind::Plain, Pool::SystemMemory, true).map_err(js)?;
-        let rects = [Rect { left: 0, top: 0, right: 1, bottom: 1 }, Rect { left: 2, top: 1, right: 3, bottom: 2 }];
-        let before = gpu.statistics().readbacks;
-        device.copy_rects(&mut gpu, &back, &dest, &rects, None).await.map_err(js)?;
-        let lock = dest.lock(None, LockFlags(LockFlags::READ_ONLY)).map_err(js)?;
-        for (y, row) in lock.bytes().chunks_exact(lock.pitch() as usize).enumerate() {
-            for (x, pixel) in row[..16].chunks_exact(4).enumerate() {
-                let expected = match (x,y) {
-                    (0,0) => [64,176,48,255],
-                    (2,1) => [176,64,48,255],
-                    _ => [0;4],
-                };
-                if pixel != expected {
-                    return Err(js("CopyRects copied the wrong native pixels"));
-                }
-            }
-        }
-        if gpu.statistics().readbacks - before != 1 {
-            return Err(js("CopyRects must synchronize the source once for both rectangles"));
-        }
     }
     Ok(())
 }

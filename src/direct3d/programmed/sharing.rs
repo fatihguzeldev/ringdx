@@ -131,6 +131,13 @@ impl SharedResources {
         token: SharedToken,
         d: SharedTextureCreate,
     ) -> Result<Texture> {
+        device.check_texture(
+            d.kind,
+            [d.width, d.height, d.depth],
+            d.format,
+            d.usage,
+            Pool::Default,
+        )?;
         let (h, b) = self.open(device, token, Desc::Texture(d))?;
         let Storage::Texture(images) = &b.storage else {
             return Err(Error::INVALID_CALL);
@@ -333,9 +340,7 @@ impl Device {
         if let Some(token) = handle.as_deref()
             && *token != 0
         {
-            if d.bytes as u64 > self.factory().limits().buffer_bytes {
-                return Err(Error::OUT_OF_VIDEO_MEMORY);
-            }
+            self.check_buffer(d.kind, d.bytes, d.usage, d.pool)?;
             let (h, b) = registry.open(self, SharedToken(*token), Desc::Buffer(d))?;
             let Storage::Buffer(data) = &b.storage else {
                 return Err(Error::INVALID_CALL);
@@ -426,6 +431,50 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imports_obey_the_receiving_devices_limits_and_api_version() {
+        let p = PresentationParameters::windowed(2, 2, PixelFormat::Argb8888);
+        let mut creator = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, p)
+            .unwrap();
+        let mut restricted = Factory::with_limits(
+            SdkProfile::D3d9,
+            Default::default(),
+            DeviceLimits {
+                texture_2d: 2,
+                ..Default::default()
+            },
+        )
+        .create_device(1, 2, p)
+        .unwrap();
+        let mut registry = SharedResources::new();
+        let desc = SharedTextureDesc {
+            width: 4,
+            height: 4,
+            format: PixelFormat::Argb8888,
+            usage: Usage(0),
+        };
+        let (_surface, token) = registry.export_texture(&mut creator, desc).unwrap();
+        assert!(matches!(
+            registry.open_texture(&mut restricted, token, desc),
+            Err(Error::NOT_AVAILABLE)
+        ));
+        let mut token = 0;
+        let desc = BufferCreate {
+            kind: BufferKind::Vertex,
+            bytes: 8,
+            usage: Usage(Usage::TEXT_API),
+            fvf: 0,
+            pool: Pool::Default,
+        };
+        let _buffer = creator
+            .create_buffer_with_handle(&mut registry, desc, Some(&mut token))
+            .unwrap();
+        assert!(matches!(
+            restricted.create_buffer_with_handle(&mut registry, desc, Some(&mut token)),
+            Err(Error::INVALID_CALL)
+        ));
+    }
     #[test]
     fn tokens_follow_resource_objects_across_clients_and_outlive_neither() {
         let make = |p| {

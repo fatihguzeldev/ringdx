@@ -443,6 +443,16 @@ impl Device {
         usage: Usage,
         pool: Pool,
     ) -> Result<Buffer> {
+        self.check_buffer(kind, len, usage, pool)?;
+        Buffer::new(self.new_handle(pool)?, kind, len, usage)
+    }
+    pub(super) fn check_buffer(
+        &self,
+        kind: BufferKind,
+        len: usize,
+        usage: Usage,
+        pool: Pool,
+    ) -> Result<()> {
         if len > u32::MAX as usize || len as u64 > self.factory.limits().buffer_bytes {
             return Err(Error::OUT_OF_VIDEO_MEMORY);
         }
@@ -464,7 +474,7 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
-        Buffer::new(self.new_handle(pool)?, kind, len, usage)
+        Ok(())
     }
     pub fn create_surface(
         &mut self,
@@ -521,6 +531,26 @@ impl Device {
         usage: Usage,
         pool: Pool,
     ) -> Result<Texture> {
+        self.check_texture(kind, [width, height, depth], format, usage, pool)?;
+        Texture::new(
+            self.new_handle(pool)?,
+            kind,
+            width,
+            height,
+            depth,
+            levels,
+            format,
+            usage,
+        )
+    }
+    pub(super) fn check_texture(
+        &self,
+        kind: TextureKind,
+        [width, height, depth]: [u32; 3],
+        format: PixelFormat,
+        usage: Usage,
+        pool: Pool,
+    ) -> Result<()> {
         self.factory
             .limits()
             .check_extent(kind, width, height, depth)?;
@@ -546,16 +576,6 @@ impl Device {
             usage,
             resource,
             abi::native_format(format),
-        )?;
-        Texture::new(
-            self.new_handle(pool)?,
-            kind,
-            width,
-            height,
-            depth,
-            levels,
-            format,
-            usage,
         )
     }
     pub fn set_maximum_frame_latency(&mut self, value: u32) -> Result<()> {

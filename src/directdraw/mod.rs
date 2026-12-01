@@ -8,6 +8,9 @@ mod blit;
 mod dc;
 mod display;
 mod flags;
+mod caps;
+mod enumeration;
+mod private_data;
 mod lock;
 mod objects;
 #[cfg(target_arch = "wasm32")]

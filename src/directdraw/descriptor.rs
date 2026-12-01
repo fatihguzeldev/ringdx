@@ -8,14 +8,14 @@ pub enum PointerWidth {
 }
 
 #[derive(Clone, Copy)]
-struct Layout {
-    size: usize,
-    pixel: usize,
-    extended: bool,
+pub(super) struct Layout {
+    pub(super) size: usize,
+    pub(super) pixel: usize,
+    pub(super) extended: bool,
 }
 
 impl Layout {
-    fn new(version: Version, pointers: PointerWidth) -> Self {
+    pub(super) fn new(version: Version, pointers: PointerWidth) -> Self {
         let extended = version >= Version::V4;
         let (size, pixel) = match (pointers, extended) {
             (PointerWidth::Bits32, false) => (108, 72),
@@ -29,7 +29,7 @@ impl Layout {
             extended,
         }
     }
-    fn checked<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
+    pub(super) fn checked<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
         let span = bytes.get(..self.size).ok_or(Error::InvalidParams)?;
         if word(span, 0) != self.size as u32 {
             return Err(Error::InvalidParams);
@@ -38,24 +38,24 @@ impl Layout {
     }
 }
 
-fn word(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
-fn put(bytes: &mut [u8], at: usize, n: u32) {
+pub(super) fn put(bytes: &mut [u8], at: usize, n: u32) {
     bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
-const CAPS: u32 = 1;
-const HEIGHT: u32 = 2;
-const WIDTH: u32 = 4;
-const PITCH: u32 = 8;
-const BACKS: u32 = 0x20;
-const LEGACY_Z: u32 = 0x40;
-const LPSURFACE: u32 = 0x800;
-const FORMAT: u32 = 0x1000;
-const DEST_KEY: u32 = 0x4000;
-const SRC_KEY: u32 = 0x10000;
-const MIPS: u32 = 0x20000;
+pub(super) const CAPS: u32 = 1;
+pub(super) const HEIGHT: u32 = 2;
+pub(super) const WIDTH: u32 = 4;
+pub(super) const PITCH: u32 = 8;
+pub(super) const BACKS: u32 = 0x20;
+pub(super) const LEGACY_Z: u32 = 0x40;
+pub(super) const LPSURFACE: u32 = 0x800;
+pub(super) const FORMAT: u32 = 0x1000;
+pub(super) const DEST_KEY: u32 = 0x4000;
+pub(super) const SRC_KEY: u32 = 0x10000;
+pub(super) const MIPS: u32 = 0x20000;
 
 const BACK: u32 = 4;
 const COMPLEX: u32 = 8;
@@ -85,7 +85,7 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         PixelFormat::Z24S8 => [0x4400, 32, 8, 0xffffff00, 0xff, 0],
     }
 }
-fn decode_format(bytes: &[u8]) -> Result<PixelFormat, Error> {
+pub(super) fn decode_format(bytes: &[u8]) -> Result<PixelFormat, Error> {
     if word(bytes, 0) != 32 {
         return Err(Error::InvalidFormat);
     }
@@ -440,10 +440,16 @@ impl Surface {
         if desc.render_target {
             caps |= DEVICE;
         }
-        if desc.back_buffers != 0 {
+        if desc.role == Role::BackBuffer {
             caps |= FLIP | COMPLEX;
+        }
+        if desc.back_buffers != 0 {
+            caps |= FLIP | COMPLEX | 0x20; // DDSCAPS_FRONTBUFFER
             flags |= BACKS;
             put(data, 20, desc.back_buffers);
+        }
+        if self.is_mip_sublevel() {
+            caps |= MIPMAP;
         }
         if desc.mip_levels > 1 {
             caps |= COMPLEX | MIPMAP;
@@ -460,8 +466,10 @@ impl Surface {
             put(data, layout.pixel + offset, v);
         }
         put(data, layout.pixel + 32, caps);
-        if layout.extended && desc.managed {
-            put(data, layout.pixel + 36, MANAGE);
+        if layout.extended {
+            let caps2 = if desc.managed { MANAGE } else { 0 }
+                | if self.is_mip_sublevel() { 0x10000 } else { 0 };
+            put(data, layout.pixel + 36, caps2);
         }
         for (source, flag, offset) in [
             (true, SRC_KEY, layout.pixel - 8),

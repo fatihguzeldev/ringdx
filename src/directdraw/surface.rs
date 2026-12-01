@@ -124,6 +124,7 @@ pub(super) struct Record {
     implicit: bool,
     backs: RefCell<Vec<Surface>>,
     mip: RefCell<Option<Surface>>,
+    next_flip: RefCell<Weak<Record>>,
     depth: RefCell<Option<Surface>>,
     original_gdi: Cell<u64>,
     pub(super) clipper: RefCell<Option<Clipper>>,
@@ -194,6 +195,7 @@ impl Surface {
                 implicit,
                 backs: RefCell::default(),
                 mip: RefCell::default(),
+                next_flip: RefCell::default(),
                 depth: RefCell::default(),
                 clipper: RefCell::default(),
                 palette: RefCell::default(),
@@ -248,6 +250,7 @@ impl Surface {
         };
         let root = Self::record(dd, desc, Storage::new(image), false)?;
         let mut created = vec![Rc::downgrade(&root.inner)];
+        let mut previous = root.clone();
         for _ in 0..desc.back_buffers {
             let d = SurfaceDesc {
                 role: Role::BackBuffer,
@@ -256,7 +259,12 @@ impl Surface {
             };
             let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), true)?;
             created.push(Rc::downgrade(&child.inner));
+            *previous.inner.next_flip.borrow_mut() = Rc::downgrade(&child.inner);
+            previous = child.clone();
             root.inner.backs.borrow_mut().push(child);
+        }
+        if desc.back_buffers != 0 {
+            *previous.inner.next_flip.borrow_mut() = Rc::downgrade(&root.inner);
         }
         let mut parent = root.clone();
         for level in 1..desc.mip_levels {
@@ -385,6 +393,27 @@ impl Surface {
     }
     pub fn detach_depth(&self) -> Result<Self, Error> {
         self.inner.depth.borrow_mut().take().ok_or(Error::NotFound)
+    }
+    pub fn enumerate_attachments(
+        &self,
+        mut visit: impl FnMut(Surface) -> bool,
+    ) -> Result<(), Error> {
+        self.backing_image()?;
+        let flip = self.inner.next_flip.borrow().upgrade().map(|inner| Self {
+            inner,
+            version: self.version,
+        });
+        let attached = [
+            flip,
+            self.inner.mip.borrow().clone(),
+            self.inner.depth.borrow().clone(),
+        ];
+        for surface in attached.into_iter().flatten() {
+            if !visit(surface.query_interface(self.version)) {
+                break;
+            }
+        }
+        Ok(())
     }
     pub fn back_buffer(&self, index: usize) -> Result<Self, Error> {
         self.inner

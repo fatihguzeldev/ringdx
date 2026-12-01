@@ -1,0 +1,106 @@
+use super::{Renderer, Result, depth, image};
+use crate::graphics::{Image, PixelFormat, RenderError};
+
+impl Renderer {
+    pub async fn readback(&mut self, image: &Image) -> Result<()> {
+        self.live()?;
+        if image.leased() {
+            return Err(RenderError::WouldBlock);
+        }
+        if image.cpu_is_current() {
+            return Ok(());
+        }
+        let gpu = self.gpu(image)?;
+        self.flush()?;
+        let revision = image.revision();
+        let depth = image.format() == PixelFormat::Z16;
+
+        let row = image.width() * if depth { 2 } else { 4 };
+        let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let size = u64::from(pitch) * u64::from(image.height());
+        if size > self.device.limits().max_buffer_size {
+            return Err(RenderError::OutOfMemory);
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("explicit surface readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let packed = (image.format() == PixelFormat::Z24S8).then(|| {
+            self.depth_transfer
+                .get_or_init(|| depth::Transfer::new(&self.device))
+                .pack(&self.device, &mut encoder, &gpu)
+        });
+        let mut source = packed.as_ref().unwrap_or(&gpu.texture).as_image_copy();
+        if depth {
+            source.aspect = wgpu::TextureAspect::DepthOnly
+        }
+        encoder.copy_texture_to_buffer(
+            source,
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            image::extent(image.width(), image.height()),
+        );
+        self.queue.submit([encoder.finish()]);
+        let (done, wait) = futures_channel::oneshot::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = done.send(result);
+            });
+        wait.await
+            .map_err(|_| RenderError::DeviceLost)?
+            .map_err(|_| RenderError::DeviceLost)?;
+        let bytes = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|_| RenderError::DeviceLost)?;
+        let mut native = vec![0; image.pitch() as usize * image.height() as usize];
+        for (src, dst) in bytes
+            .chunks_exact(pitch as usize)
+            .zip(native.chunks_exact_mut(image.pitch() as usize))
+        {
+            let green = image::green_bits(image.format());
+            if green != 0 {
+                for (p, q) in src
+                    .chunks_exact(4)
+                    .take(image.width() as usize)
+                    .zip(dst.chunks_exact_mut(2))
+                {
+                    let channel =
+                        |c: u8, bits: u8| (u16::from(c) * ((1u16 << bits) - 1) + 127) / 255;
+                    let word = channel(p[0], 5)
+                        | (channel(p[1], green) << 5)
+                        | (channel(p[2], 5) << (5 + green));
+                    q.copy_from_slice(&word.to_le_bytes());
+                }
+            } else if image.format() == PixelFormat::Bgr24 {
+                for (p, q) in src
+                    .chunks_exact(4)
+                    .take(image.width() as usize)
+                    .zip(dst.chunks_exact_mut(3))
+                {
+                    q.copy_from_slice(&p[..3])
+                }
+            } else {
+                dst[..row as usize].copy_from_slice(&src[..row as usize]);
+            }
+        }
+        drop(bytes);
+        buffer.unmap();
+        self.live()?;
+        if !image.accept_readback(revision, native) {
+            return Err(RenderError::WouldBlock);
+        }
+        self.stats.readbacks += 1;
+        Ok(())
+    }
+}

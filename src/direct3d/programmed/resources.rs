@@ -117,6 +117,7 @@ pub enum BufferKind {
 }
 #[derive(Debug)]
 struct BufferData {
+    fvf: Cell<u32>,
     bytes: RefCell<Rc<[u8]>>,
     locked: Cell<bool>,
     usage: Usage,
@@ -143,6 +144,7 @@ impl Buffer {
         Ok(Self {
             handle: handle.reference(true),
             data: Rc::new(BufferData {
+                fvf: Cell::new(0),
                 bytes: RefCell::new(bytes.into()),
                 locked: Cell::new(false),
                 usage,
@@ -170,6 +172,12 @@ impl Buffer {
     }
     pub fn usage(&self) -> Usage {
         self.data.usage
+    }
+    pub fn fvf(&self) -> u32 {
+        self.data.fvf.get()
+    }
+    pub(super) fn declare_fvf(&self, fvf: u32) {
+        self.data.fvf.set(fvf)
     }
     pub fn owner_id(&self) -> u64 {
         self.handle.life.owner

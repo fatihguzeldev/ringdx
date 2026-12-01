@@ -38,7 +38,7 @@ macro_rules! opcodes {
 opcodes! {
     Nop=0,Mov=1,Add=2,Sub=3,Mad=4,Mul=5,Rcp=6,Rsq=7,Dp3=8,Dp4=9,Min=10,Max=11,Slt=12,Sge=13,
     Exp=14,Log=15,Lit=16,Dst=17,Lrp=18,Frc=19,M44=20,M43=21,M34=22,M33=23,M32=24,
-    Loop=27,EndLoop=29,Dcl=31,Pow=32,Crs=33,Sgn=34,Abs=35,Nrm=36,SinCos=37,Rep=38,EndRep=39,
+    Call=25,CallNz=26,Loop=27,Ret=28,EndLoop=29,Label=30,Dcl=31,Pow=32,Crs=33,Sgn=34,Abs=35,Nrm=36,SinCos=37,Rep=38,EndRep=39,
     If=40,IfC=41,Else=42,EndIf=43,Break=44,BreakC=45,Mova=46,DefB=47,DefI=48,
     TexCoord=64,Kill=65,Tex=66,TexRegAr=69,TexRegGb=70,ExpP=78,LogP=79,Cnd=80,Def=81,TexRegRgb=82,
     Cmp=88,Dp2Add=90,Ddx=91,Ddy=92,TexGrad=93,SetP=94,TexLod=95,BreakP=96,Phase=0xfffd
@@ -48,9 +48,9 @@ impl Op {
     fn shape(self, profile: Profile) -> (bool, usize) {
         use Op::*;
         match self {
-            Nop | EndLoop | EndRep | Else | EndIf | Break | Phase => (false, 0),
-            If | Rep | BreakP => (false, 1),
-            IfC | BreakC | Loop => (false, 2),
+            Nop | Ret | EndLoop | EndRep | Else | EndIf | Break | Phase => (false, 0),
+            If | Rep | BreakP | Call | Label => (false, 1),
+            IfC | BreakC | Loop | CallNz => (false, 2),
             Kill => (true, 0),
             Def | DefI | DefB | Dcl => unreachable!(),
             Tex | TexCoord if profile.major == 1 => (true, usize::from(profile.minor == 4)),
@@ -82,6 +82,7 @@ pub(super) struct Instruction {
     pub control: u8,
     pub condition: Option<Read>,
     pub jump: usize,
+    pub at: usize,
 }
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Profile {
@@ -159,6 +160,13 @@ impl Profile {
             9 if !v && self.major >= 2 => 1,
             10 if v && self.major == 3 => 4,
             10 if !v && self.major >= 2 => 16,
+            18 if self.major >= 2 => {
+                if self.major == 2 {
+                    16
+                } else {
+                    2048
+                }
+            }
             15 if self.major >= 2 => 1,
             17 if !v && self.major == 3 => 2,
             19 if self.major == 3 || self.major == 2 && self.minor == 1 => 1,
@@ -237,7 +245,11 @@ impl Profile {
                     && self.minor == 0
                     && matches!(
                         op,
-                        If | IfC
+                        Call | CallNz
+                            | Ret
+                            | Label
+                            | If
+                            | IfC
                             | Else
                             | EndIf
                             | Rep
@@ -381,7 +393,7 @@ impl ShaderModule {
             dimensions: BTreeMap::new(),
             literals: BTreeMap::new(),
         };
-        let mut blocks: Vec<(Op, usize)> = vec![];
+
         let mut phase = false;
         let mut instructions = 0;
         while c.at < bytes.len() {
@@ -389,13 +401,10 @@ impl ShaderModule {
             let token = c.word()?;
             let opcode = token as u16;
             if opcode == 0xffff {
-                if token != 0xffff
-                    || c.at != bytes.len()
-                    || !blocks.is_empty()
-                    || shader.code.is_empty()
-                {
+                if token != 0xffff || c.at != bytes.len() || shader.code.is_empty() {
                     return Err(invalid(at, "invalid shader terminator"));
                 }
+                super::flow::resolve(&mut shader)?;
                 shader.validate_outputs()?;
                 shader.raw = bytes.into();
                 return Ok(shader);
@@ -515,8 +524,9 @@ impl ShaderModule {
                     for _ in 0..n {
                         inputs.push(read(&mut c, p)?)
                     }
-                    let pc = shader.code.len();
-                    let mut ins = Instruction {
+
+                    let ins = Instruction {
+                        at,
                         op,
                         output,
                         inputs,
@@ -525,38 +535,8 @@ impl ShaderModule {
                         jump: 0,
                     };
                     shader.validate_instruction(&ins, at)?;
-                    match op {
-                        If | IfC | Loop | Rep => blocks.push((op, pc)),
-                        Else | EndIf | EndLoop | EndRep => {
-                            let Some((open, begin)) = blocks.pop() else {
-                                return Err(invalid(at, "unmatched control instruction"));
-                            };
-                            if !matches!(
-                                (open, op),
-                                (If | IfC, Else | EndIf)
-                                    | (Else, EndIf)
-                                    | (Loop, EndLoop)
-                                    | (Rep, EndRep)
-                            ) {
-                                return Err(invalid(at, "mismatched control instructions"));
-                            }
-                            shader.code[begin].jump = pc + 1;
-                            ins.jump = begin;
-                            if op == Else {
-                                blocks.push((Else, pc))
-                            }
-                        }
-                        Break | BreakC | BreakP
-                            if !blocks.iter().any(|b| matches!(b.0, Loop | Rep)) =>
-                        {
-                            return Err(invalid(at, "break outside a loop"));
-                        }
-                        Phase if phase => return Err(invalid(at, "repeated phase marker")),
-                        Phase => phase = true,
-                        _ => (),
-                    }
-                    if blocks.len() > 24 {
-                        return Err(invalid(at, "control nesting limit"));
+                    if op == Phase && std::mem::replace(&mut phase, true) {
+                        return Err(invalid(at, "duplicate phase marker"));
                     }
                     shader.code.push(ins);
                 }
@@ -596,7 +576,15 @@ impl ShaderModule {
                 return Err(bad());
             }
         }
+        if matches!(i.op, Op::Call | Op::CallNz | Op::Label) && i.inputs[0].reg.0 != 18
+            || i.op == Op::CallNz && !matches!(i.inputs[1].reg.0, 14 | 19)
+        {
+            return Err(bad());
+        }
         for (n, s) in i.inputs.iter().enumerate() {
+            if s.reg.0 == 18 && !(n == 0 && matches!(i.op, Op::Call | Op::CallNz | Op::Label)) {
+                return Err(bad());
+            }
             if s.reg.0 == 10 {
                 if !matches!(i.op, Op::Tex | Op::TexGrad | Op::TexLod)
                     || n != 1

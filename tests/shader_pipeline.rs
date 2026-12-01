@@ -106,3 +106,28 @@ fn point_sprite_supplies_missing_texture_coordinates_to_pixel_stage() {
     assert!(expanded.point_expansion());
     validate(&expanded);
 }
+#[test]
+fn conditional_forward_call_updates_the_callers_registers() {
+    use ringdx::shaders::ShaderUniforms;
+    // vs_2_0: mov r1,c2; callnz l3,b1; mov oPos,r1; ret; label l3; mul r1,r1,c3; ret
+    let vs = module(&[
+        0xfffe0200, 0x02000001, 0x800f0001, 0xa0e40002, 0x0200001a, 0xa0e41003, 0xe0e40801,
+        0x02000001, 0xc00f0000, 0x80e40001, 28, 0x0100001e, 0xa0e41003, 0x03000005, 0x800f0001,
+        0x80e40001, 0xa0e40003, 28, 0xffff,
+    ]);
+    let mut u = ShaderUniforms::default();
+    u.float[2] = [1., 3., 5., 7.];
+    u.float[3] = [2., 4., 6., 8.];
+    let run = |u: &ShaderUniforms| {
+        vs.execute_vertex(&[[0.; 4]; 16], u, |_, _| unreachable!())
+            .unwrap()[0]
+            .value
+    };
+    assert_eq!(run(&u), [1., 3., 5., 7.]);
+    u.bool_[1][0] = 1;
+    assert_eq!(run(&u), [2., 12., 30., 56.]);
+    validate(
+        &PipelineShader::assemble(Some(&vs), None, &VertexLayout::from_fvf(D3d9, 2).unwrap())
+            .unwrap(),
+    );
+}

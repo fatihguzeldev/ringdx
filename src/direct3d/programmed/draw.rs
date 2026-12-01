@@ -67,7 +67,15 @@ impl Input<'_> {
     }
 }
 #[derive(Default)]
-pub(super) struct Programs(HashMap<[u64; 4], Rc<PipelineShader>>);
+pub(super) struct Programs {
+    variants: HashMap<([u64; 4], Rc<[crate::shaders::FixedStage; 8]>), Rc<PipelineShader>>,
+    last: Option<(
+        [u64; 4],
+        Rc<[crate::shaders::FixedStage; 8]>,
+        Rc<PipelineShader>,
+    )>,
+    source_bytes: usize,
+}
 fn owned(bytes: &[u8]) -> Result<Rc<[u8]>> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(bytes.len())
@@ -266,6 +274,7 @@ impl Device {
         )
     }
     fn program(&mut self, points: Option<bool>) -> Result<Rc<PipelineShader>> {
+        let fixed_stages = self.state.stages()?;
         let decl = self.state.layout.as_ref().ok_or(Error::INVALID_CALL)?;
         let stages = &self.state.shaders;
         let key = [
@@ -274,19 +283,37 @@ impl Device {
             stages[0].as_ref().map_or(0, Shader::id),
             stages[1].as_ref().map_or(0, Shader::id),
         ];
-        if let Some(p) = self.programs.0.get(&key) {
+        if let Some((old, stages, p)) = &self.programs.last
+            && *old == key
+            && Rc::ptr_eq(stages, &fixed_stages)
+        {
             return Ok(p.clone());
         }
-        let vs = stages[0].as_ref().map(|s| s.inner.as_ref());
-        let ps = stages[1].as_ref().map(|s| s.inner.as_ref());
-        let made = Rc::new(match points {
-            Some(sprite) => PipelineShader::assemble_with_points(vs, ps, &decl.inner, sprite)?,
-            None => PipelineShader::assemble(vs, ps, &decl.inner)?,
-        });
-        if self.programs.0.len() >= 128 {
-            self.programs.0.clear()
-        }
-        self.programs.0.insert(key, made.clone());
+        let lookup = (key, fixed_stages.clone());
+        let made = if let Some(p) = self.programs.variants.get(&lookup) {
+            p.clone()
+        } else {
+            let vs = stages[0].as_ref().map(|s| s.inner.as_ref());
+            let ps = stages[1].as_ref().map(|s| s.inner.as_ref());
+            let p = Rc::new(PipelineShader::assemble_with_state(
+                vs,
+                ps,
+                &decl.inner,
+                points,
+                &fixed_stages,
+            )?);
+            // Budget translated source separately from the backend's compiled pipeline residency.
+            if self.programs.variants.len() >= 8192
+                || self.programs.source_bytes.saturating_add(p.source().len()) > 128 * 1024 * 1024
+            {
+                self.programs.variants.clear();
+                self.programs.source_bytes = 0;
+            }
+            self.programs.source_bytes += p.source().len();
+            self.programs.variants.insert(lookup, p.clone());
+            p
+        };
+        self.programs.last = Some((key, fixed_stages, made.clone()));
         Ok(made)
     }
     fn emit(
@@ -417,6 +444,9 @@ impl Device {
         } else {
             None
         };
+        let lit_input = self.state.shaders[0].is_none()
+            && decl.layout().attributes().iter().any(|f| f.usage == 3);
+        let fixed = self.state.fixed_uniforms(lit_input);
         let shader = self.program(points.map(|_| sprite))?;
         let colors: [Option<g::Image>; 4] =
             std::array::from_fn(|i| self.targets[i].as_ref().map(|s| s.image.clone()));
@@ -449,13 +479,20 @@ impl Device {
         let samples = self.draw_samples(&shader, &colors)?;
         let [x, y, width, height] = self.state.viewport;
         let [near, far] = self.state.z_range;
+        let raster = if let Some(r) = &self.state.resolved.raster {
+            r.clone()
+        } else {
+            let r = self.draw_raster()?;
+            self.state.resolved.raster = Some(r.clone());
+            r
+        };
         let rs = |k| self.state.scalar(Member::Render(k));
-        let raster = self.draw_raster()?;
         b.draw(&gpu::Draw {
             colors: &colors[..count],
             depth: self.depth.as_ref().map(|s| &s.image),
             shader: &shader,
             registers: [&self.state.banks[0], &self.state.banks[1]],
+            fixed: Some(&fixed),
             streams: &streams,
             indices: elements.as_ref(),
             primitive,

@@ -65,6 +65,7 @@ pub(super) enum Value {
 }
 #[derive(Clone)]
 pub(super) struct State {
+    pub(super) resolved: super::fixed::Resolved,
     pub(super) material: Material,
     pub(super) lights: BTreeMap<u32, Light>,
     pub(super) enabled_lights: BTreeSet<u32>,
@@ -81,12 +82,13 @@ pub(super) struct State {
     pub(super) textures: [Option<Texture>; SAMPLERS],
     pub(super) indices: Option<(Buffer, u32)>,
     scalars: BTreeMap<Member, u32>,
-    matrices: BTreeMap<u32, [[f32; 4]; 4]>,
-    planes: [[f32; 4]; 6],
+    pub(super) matrices: BTreeMap<u32, [[f32; 4]; 4]>,
+    pub(super) planes: [[f32; 4]; 6],
 }
 impl State {
     pub(super) fn new(_v: Version, p: PresentationParameters) -> Self {
         Self {
+            resolved: Default::default(),
             material: Material::default(),
             lights: BTreeMap::new(),
             enabled_lights: BTreeSet::new(),
@@ -183,6 +185,17 @@ impl State {
         })
     }
     fn write(&mut self, m: Member, v: Value) {
+        if let Value::U32(value) = v
+            && matches!(
+                m,
+                Member::Render(_) | Member::Stage(..) | Member::Sampler(..)
+            )
+            && self.scalar(m) == value
+        {
+            return;
+        }
+        self.resolved.invalidate(m);
+
         match (m, v) {
             (Member::Material, Value::Material(v)) => self.material = v,
             (Member::Light(i), Value::Light(v)) => {

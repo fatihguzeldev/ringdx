@@ -51,6 +51,9 @@ static int finish_query(IDirect3DQuery9 *query, void *result, DWORD size) {
 #endif
 
 #include "reset_trace.h"
+#if D3D_VERSION == 8
+#include "programmed8.h"
+#endif
 
 static int shader_and_surfaces(DEVICE *device) {
     // ps_1_1: mov r0,v0
@@ -65,6 +68,7 @@ static int shader_and_surfaces(DEVICE *device) {
     D3DCAPS8 caps;
     DWORD shader = 0, size = 0;
     CHECK(SUCCEEDED(IDirect3DDevice8_GetDeviceCaps(device, &caps)));
+    CHECK(patch_and_profile8(device, caps) == 0);
     if (caps.PixelShaderVersion < D3DPS_VERSION(1,1)) { puts("no ps_1_1"); return 0; }
     CHECK(SUCCEEDED(IDirect3DDevice8_CreatePixelShader(device, code, &shader)));
     CHECK(SUCCEEDED(IDirect3DDevice8_GetPixelShaderFunction(device, shader, NULL, &size)) && size == sizeof(code));
@@ -140,6 +144,9 @@ static int shader_and_surfaces(DEVICE *device) {
     CHECK(SUCCEEDED(read->lpVtbl->UnlockRect(read)));
 #if D3D_VERSION != 8
     read->lpVtbl->Release(read);
+#endif
+#if D3D_VERSION == 8
+    CHECK(dependent_sample8(device,target,original)==0);
 #endif
     target->lpVtbl->Release(target);
     original->lpVtbl->Release(original);
@@ -316,7 +323,11 @@ int main(void) {
     typedef IDirect3D8 *(WINAPI *Create8)(UINT);
     Create8 create8 = (Create8)(void *)GetProcAddress(module, "Direct3DCreate8");
     CHECK(create8 != NULL);
-    IDirect3D8 *api = create8(D3D_SDK_VERSION);
+    IDirect3D8 *baseline = create8(120);
+    IDirect3D8 *api = create8(220);
+    printf("Direct3DCreate8 accepted SDK 120=%u 220=%u\n", baseline != NULL, api != NULL);
+    if (!api) api = baseline;
+    else if (baseline) IDirect3D8_Release(baseline);
     CHECK(api && SUCCEEDED(IDirect3D8_GetAdapterDisplayMode(api, 0, &mode)));
     params.BackBufferFormat = mode.Format;
     hr = IDirect3D8_CreateDevice(api, 0, D3DDEVTYPE_HAL, window,

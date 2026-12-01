@@ -283,6 +283,31 @@ impl DirectDraw {
             ScanPosition::Line(line)
         }
     }
+    pub fn scan_line(&self, elapsed: u64) -> Result<u32, Error> {
+        match self.scan_position(elapsed) {
+            ScanPosition::Line(line) => Ok(line),
+            ScanPosition::VerticalBlank => Err(Error::VerticalBlank),
+        }
+    }
+    pub fn vertical_blank_status(&self, elapsed: u64) -> bool {
+        self.scan_position(elapsed) == ScanPosition::VerticalBlank
+    }
+    pub fn monitor_frequency(&self) -> u32 {
+        self.display_mode().refresh
+    }
+    /// The host suspends the caller for the returned number of nanoseconds.
+    pub fn wait_for_vertical_blank(
+        &self,
+        flags: u32,
+        _event: u64,
+        elapsed: u64,
+    ) -> Result<u64, Error> {
+        match flags {
+            1 | 4 => Ok(self.vertical_blank_wait_ns(elapsed, flags == 1)),
+            2 => Err(Error::Unsupported),
+            _ => Err(Error::InvalidParams),
+        }
+    }
     pub fn vertical_blank_wait_ns(&self, elapsed: u64, begin: bool) -> u64 {
         let mode = self.display_mode();
         let hz = u128::from(mode.refresh);

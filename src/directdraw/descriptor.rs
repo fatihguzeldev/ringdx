@@ -515,6 +515,15 @@ impl Surface {
         })?;
         found.ok_or(Error::NotFound)
     }
+    pub fn write_pixel_format(&self, bytes: &mut [u8]) -> Result<(), Error> {
+        let out = bytes.get_mut(..32).ok_or(Error::InvalidParams)?;
+        if word(out, 0) != 32 {
+            return Err(Error::InvalidParams);
+        }
+        out.fill(0);
+        write_format(out, 0, self.descriptor().format);
+        Ok(())
+    }
     /// Write only this view's structure. The caller supplies dwSize.
     pub fn write_descriptor(&self, pointers: PointerWidth, bytes: &mut [u8]) -> Result<(), Error> {
         let layout = Layout::new(self.version(), pointers);
@@ -643,6 +652,15 @@ mod tests {
             s.query_interface(v)
                 .write_descriptor(p, &mut bytes)
                 .unwrap();
+            let mut format = [0xdd; 36];
+            assert_eq!(s.write_pixel_format(&mut format), Err(Error::InvalidParams));
+            assert_eq!(format, [0xdd; 36]);
+            put(&mut format, 0, 32);
+            s.query_interface(v)
+                .write_pixel_format(&mut format)
+                .unwrap();
+            assert_eq!(&format[..32], &bytes[pixel..pixel + 32]);
+            assert_eq!(&format[32..], &[0xdd; 4]);
             assert_eq!(&bytes[len..], &[0xdd; 8]);
             assert_eq!(word(&bytes, pixel + 16), 0xf800);
             let owner = dd.query_interface(v);

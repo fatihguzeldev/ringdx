@@ -185,6 +185,25 @@ mod tests {
         dd
     }
     #[test]
+    fn scanline_status_and_guest_waits_use_the_same_retrace() {
+        let dd = DirectDraw::new(Version::V2);
+        assert_eq!(dd.scan_line(0), Ok(0));
+        let begin = dd.wait_for_vertical_blank(1, 0, 0).unwrap();
+        assert_eq!(dd.scan_line(begin), Err(Error::VerticalBlank));
+        assert!(dd.vertical_blank_status(begin));
+        let next = begin + dd.wait_for_vertical_blank(4, 0, begin).unwrap();
+        assert_eq!(dd.scan_line(next), Ok(0));
+        assert_eq!(
+            next,
+            1_000_000_000u64.div_ceil(u64::from(dd.monitor_frequency()))
+        );
+        assert_eq!(
+            dd.wait_for_vertical_blank(2, 42, 0),
+            Err(Error::Unsupported)
+        );
+    }
+
+    #[test]
     fn retraces_gate_a_chain_until_host_display_completion() {
         let dd = factory();
         let front = dd

@@ -592,6 +592,16 @@ impl Image {
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn mark_gpu_write(&self) -> u64 {
+        // A nested draw may run during try_read. Retry discarding its shadow
+        // on the next write after the reader releases the bytes.
+        if self.0.gpu_preferred
+            && let Ok(mut bytes) = self.0.bytes.try_borrow_mut()
+            && !bytes.is_empty()
+            && self.unused_bits().is_none()
+            && self.pitch() == self.width() * self.format().bytes_per_pixel()
+        {
+            *bytes = Vec::new();
+        }
         // Consecutive GPU writes have no new CPU dirt to clear. Each still
         // invalidates older readbacks and other renderers' partial uploads.
         if !self.cpu_is_current() && self.0.caller.is_none() {
@@ -600,13 +610,6 @@ impl Image {
             return revision;
         }
         self.0.cpu_current.set(false);
-        if self.0.gpu_preferred
-            && self.unused_bits().is_none()
-            && self.pitch() == self.width() * self.format().bytes_per_pixel()
-            && let Ok(mut bytes) = self.0.bytes.try_borrow_mut()
-        {
-            *bytes = Vec::new();
-        }
         let revision = self.advance_revision();
         self.uploaded();
         revision
@@ -775,6 +778,14 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(collect(Some(previous)), [rect(8, 0, 12, 385)]);
+    }
+    #[test]
+    fn a_gpu_write_releases_the_shadow_after_a_nested_cpu_read() {
+        let image = Image::gpu_surface(8, 8, PixelFormat::Argb8888).unwrap();
+        image.try_read(|_| image.mark_gpu_write()).unwrap();
+        assert!(!image.0.bytes.borrow().is_empty());
+        image.mark_gpu_write();
+        assert!(image.0.bytes.borrow().is_empty());
     }
     #[test]
     fn stale_readbacks_never_overwrite_a_newer_producer() {

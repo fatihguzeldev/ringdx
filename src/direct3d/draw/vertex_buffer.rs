@@ -45,11 +45,11 @@ impl Device {
                 Primitive::Lines => 2,
                 _ => 1,
             };
+            let viewport = self.viewport();
+            let mut packet = self.resolve_packet(&self.state, viewport, p)?;
             if !count.is_multiple_of(arity) {
                 return Err(Direct3dError::INVALID_PRIMITIVE);
             }
-            let viewport = self.viewport();
-            let mut packet = self.resolve_packet(&self.state, viewport, p)?;
             let layout = buffer::GeometryLayout {
                 viewport,
                 target_size: [packet.target.width(), packet.target.height()],

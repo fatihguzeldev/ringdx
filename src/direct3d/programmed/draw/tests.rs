@@ -229,6 +229,17 @@ fn cached_patches_materialize_multistream_tangents_without_changing_the_declarat
     d.set_stream(1, None, 0, 0).unwrap();
     d.draw_rect_patch(&mut rec, 3, None, None).unwrap();
     assert!(Rc::ptr_eq(&bytes, rec.bytes.as_ref().unwrap()));
+    assert_eq!(d.render_state(164), Err(Error::INVALID_CALL));
+    d.set_render_state(163, 1).unwrap();
+    d.draw_rect_patch(&mut rec, 3, Some([2.25; 4]), None)
+        .unwrap();
+    let fractional = rec.bytes.clone().unwrap();
+    d.draw_rect_patch(&mut rec, 3, Some([2.75; 4]), None)
+        .unwrap();
+    assert_ne!(rec.bytes.as_ref().unwrap(), &fractional);
+    d.set_render_state(163, 0).unwrap();
+    d.draw_rect_patch(&mut rec, 3, None, None).unwrap();
+    assert_eq!(rec.bytes.as_ref().unwrap(), &bytes);
     d.draw_rect_patch(&mut rec, 3, Some([1.; 4]), None).unwrap();
     assert_eq!(rec.bytes.unwrap().len(), 4 * 60);
 }
@@ -319,4 +330,38 @@ fn indexed_fan_preserves_snapshot_and_invalid_up_preserves_both_bindings() {
     .unwrap();
     assert!(d.indices().is_none() && d.stream(0).unwrap().is_none());
     assert_eq!(rec.calls, 4)
+}
+
+#[test]
+fn d3d8_patches_resolve_null_segment_counts_from_render_state() {
+    use super::super::patch::{Basis, TriPatchInfo};
+    let mut d = Factory::new(Version::D3d8)
+        .create_device(
+            1,
+            1,
+            PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+        )
+        .unwrap();
+    d.set_vertex_shader8(2).unwrap();
+    let v = d
+        .create_buffer(BufferKind::Vertex, 36, Usage(0), Pool::Managed)
+        .unwrap();
+    d.set_stream(0, Some(&v), 0, 12).unwrap();
+    d.begin_scene().unwrap();
+    let mut rec = Recording::default();
+    let info = TriPatchInfo {
+        start: 0,
+        vertices: 3,
+        basis: Basis::Bezier,
+        degree: 1,
+    };
+    assert_eq!(d.render_state(164), Ok(1f32.to_bits()));
+    d.draw_tri_patch(&mut rec, 4, None, Some(info)).unwrap();
+    assert_eq!(rec.bytes.as_ref().unwrap().len(), 3 * 12);
+    d.set_render_state(164, 3f32.to_bits()).unwrap();
+    d.draw_tri_patch(&mut rec, 4, None, None).unwrap();
+    assert_eq!(rec.bytes.as_ref().unwrap().len(), 10 * 12);
+    d.draw_tri_patch(&mut rec, 4, Some([2.; 3]), None).unwrap();
+    d.draw_tri_patch(&mut rec, 4, None, None).unwrap();
+    assert_eq!(rec.bytes.as_ref().unwrap().len(), 6 * 12);
 }

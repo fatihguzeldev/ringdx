@@ -1,3 +1,4 @@
+mod lattice;
 mod mesh;
 use super::{Declaration, Device, Error, Result};
 use crate::graphics::programmable::Backend;
@@ -96,7 +97,9 @@ struct Controls {
 #[derive(Clone)]
 struct Patch {
     controls: Controls,
-    edges: [u32; 4],
+    edges: [f32; 4],
+    state_segments: bool,
+    continuous: bool,
     mesh: mesh::Mesh,
 }
 #[derive(Default)]
@@ -149,13 +152,31 @@ impl Device {
         let layout = self.vertex_declaration().ok_or(Error::INVALID_CALL)?;
         let shader = self.state.shaders[0].as_ref().map(|s| s.id());
         let previous = self.patches.handles.get(&handle);
-        let edges = if let Some(s) = segments {
-            if s.iter().any(|&n| !(1.0..=MAX_SEGMENTS as f32).contains(&n)) {
-                return Err(Error::INVALID_CALL);
+        let segments = segments.or_else(|| {
+            previous
+                .filter(|patch| {
+                    !patch.state_segments
+                        && (info.is_none() || self.version != super::Version::D3d8)
+                })
+                .map(|patch| patch.edges)
+        });
+        let edges = match segments {
+            Some(edges) => edges,
+            None if self.version == super::Version::D3d8 => {
+                [f32::from_bits(self.render_state(164)?); 4]
             }
-            s.map(|n| n as u32)
-        } else {
-            previous.ok_or(Error::INVALID_CALL)?.edges
+            None => return Err(Error::INVALID_CALL),
+        };
+        if edges
+            .iter()
+            .any(|&n| !(1.0..=MAX_SEGMENTS as f32).contains(&n))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let continuous = match self.render_state(163)? {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::INVALID_CALL),
         };
         let controls = match info {
             Some(shape) => {
@@ -217,7 +238,10 @@ impl Device {
                 {
                     return Err(Error::INVALID_CALL);
                 }
-                if last.edges == edges {
+                if last.edges == edges
+                    && last.continuous == continuous
+                    && last.state_segments == segments.is_none()
+                {
                     let m = last.mesh.clone();
                     let physical = last.controls.physical.clone();
                     return self
@@ -226,7 +250,7 @@ impl Device {
                 last.controls.clone()
             }
         };
-        let mesh = mesh::build(&controls, edges)?;
+        let mesh = mesh::build(&controls, edges, continuous)?;
         if handle != 0 {
             self.patches
                 .handles
@@ -246,6 +270,8 @@ impl Device {
                 Patch {
                     controls,
                     edges,
+                    state_segments: segments.is_none(),
+                    continuous,
                     mesh,
                 },
             );

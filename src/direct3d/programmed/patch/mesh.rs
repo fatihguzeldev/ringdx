@@ -8,7 +8,7 @@ pub(super) struct Mesh {
     pub indices: Rc<[u8]>,
     pub stride: u32,
 }
-pub(super) fn build(input: &Controls, edges: [u32; 4]) -> Result<Mesh> {
+pub(super) fn build(input: &Controls, edges: [f32; 4], continuous: bool) -> Result<Mesh> {
     let attrs = input.layout.layout().attributes();
     let physical = input.physical.layout();
     let out_stride = physical.stride(0);
@@ -37,7 +37,11 @@ pub(super) fn build(input: &Controls, edges: [u32; 4]) -> Result<Mesh> {
             return Err(Error::INVALID_CALL);
         }
     }
-    let (uv, indices) = lattice(edges, triangle);
+    let (uv, indices) = if continuous {
+        super::lattice::continuous(edges, triangle)
+    } else {
+        super::lattice::discrete(edges.map(|n| n as u32), triangle)
+    };
     let size = uv
         .len()
         .checked_mul(out_stride as usize)
@@ -213,86 +217,16 @@ fn basis_weights(
     (start, w, dw)
 }
 
-fn lattice(edges: [u32; 4], tri: bool) -> (Vec<[f32; 2]>, Vec<u8>) {
-    let (nx, ny) = if tri {
-        let m = *edges[..3].iter().max().unwrap();
-        (m, m)
-    } else {
-        (edges[0].max(edges[2]), edges[1].max(edges[3]))
-    };
-    let mut uv = Vec::with_capacity(((ny + 1) * (nx + 1)) as usize);
-    let mut indices = Vec::with_capacity((nx * ny * 24) as usize);
-    let quantize = |i: u32, total: u32, n: u32| ((i * n + total / 2) / total) as f32 / n as f32;
-    let mut prev = 0;
-    for y in 0..=ny {
-        let start = uv.len() as u32;
-        let xmax = if tri { nx - y } else { nx };
-        for x in 0..=xmax {
-            let mut u = x as f32 / nx as f32;
-            let mut v = y as f32 / ny as f32;
-            if tri {
-                if x == 0 {
-                    v = quantize(y, ny, edges[0]);
-                } else if x + y == nx {
-                    v = quantize(y, ny, edges[1]);
-                    u = 1. - v;
-                } else if y == 0 {
-                    u = quantize(x, nx, edges[2]);
-                }
-            } else {
-                if y == 0 || y == ny {
-                    u = quantize(x, nx, edges[if y == 0 { 0 } else { 2 }]);
-                }
-                if x == 0 || x == nx {
-                    v = quantize(y, ny, edges[if x == 0 { 3 } else { 1 }]);
-                }
-            }
-            uv.push([u, v]);
-        }
-        if y != 0 {
-            for x in 0..=xmax {
-                let a = prev + x;
-                let b = start + x;
-                let mut emit = |i: u32, j: u32, k: u32| {
-                    let [a, b, c] = [i, j, k].map(|n| uv[n as usize]);
-                    if (b[0] - a[0]) * (c[1] - a[1]) != (c[0] - a[0]) * (b[1] - a[1]) {
-                        for n in [i, j, k] {
-                            indices.extend_from_slice(&n.to_le_bytes());
-                        }
-                    }
-                };
-                if x < xmax || tri {
-                    emit(a, a + 1, b);
-                }
-                if x < xmax {
-                    emit(a + 1, b + 1, b);
-                }
-            }
-        }
-        prev = start;
-    }
-    (uv, indices)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn surfaces_preserve_constant_attributes_and_exact_edge_segment_counts() {
+    fn surface_bases_preserve_constant_attributes() {
         for basis in [Basis::Bezier, Basis::BSpline, Basis::Interpolate] {
             for t in [0., 0.2, 0.5, 1.] {
                 let (_, w, _) = basis_weights(basis, 3, 4, t);
                 assert!((w.iter().sum::<f32>() - 1.).abs() < 1e-6);
             }
         }
-        let (uv, indices) = lattice([4, 3, 2, 1], false);
-        let edge = uv
-            .iter()
-            .filter(|p| p[1] == 1.)
-            .map(|p| p[0].to_bits())
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(edge.len(), 3);
-        assert!(indices.len().is_multiple_of(12));
-        assert_eq!(lattice([3; 4], true).1.len(), 9 * 12);
     }
 }

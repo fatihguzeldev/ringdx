@@ -1,6 +1,7 @@
 mod clip;
 use clip::clip_indices;
 pub(super) use clip::{clip_distances, clip_mask};
+pub(super) mod strided;
 mod vertex_buffer;
 use super::*;
 use crate::graphics::{
@@ -32,17 +33,33 @@ pub(super) struct Packet {
     pub primitive: Primitive,
     pub clip: Option<ClipStatus>,
 }
+enum Geometry<'a> {
+    Stream(&'a [DrawVertex], &'a [u32]),
+    Resident(&'a Rc<[DrawVertex]>, std::ops::Range<usize>),
+}
+
 impl Packet {
+    fn geometry_layout(&self, viewport: Viewport, fog: bool) -> buffer::GeometryLayout {
+        buffer::GeometryLayout {
+            viewport,
+            target_size: [self.target.width(), self.target.height()],
+            texcoords: self.stages.each_ref().map(|s| (s.program.rgb != 0).then_some(s.coordinates)),
+            fog,
+        }
+    }
+
     fn submit_geometry(
         &self,
         r: &mut impl Renderer,
-        storage: Option<(&Rc<[DrawVertex]>, std::ops::Range<usize>)>,
+        geometry: Geometry<'_>,
         readback: &mut Option<Image>,
     ) -> Result<()> {
         *readback = None;
-        if self.indices.is_empty() && storage.is_none() {
-            return Ok(());
-        }
+        let (vertices, indices) = match &geometry {
+            Geometry::Stream(_, []) => return Ok(()),
+            Geometry::Stream(vertices, indices) => (*vertices, *indices),
+            Geometry::Resident(storage, range) => (&storage[range.clone()], &[][..]),
+        };
         let mut resolved: [Option<Image>; 2] = Default::default();
         let mut coverage: [Option<Image>; 2] = Default::default();
         for (i, s) in self.stages.iter().enumerate() {
@@ -69,15 +86,11 @@ impl Packet {
             texture_factor: self.texture_factor,
             fog_color: self.fog_color,
             stencil_reference: self.stencil_reference,
-            vertices: storage
-                .as_ref()
-                .map_or(self.vertices.as_slice(), |(data, range)| {
-                    &data[range.clone()]
-                }),
-            indices: &self.indices,
+            vertices,
+            indices,
             state: self.state,
         };
-        if let Some((data, range)) = storage {
+        if let Geometry::Resident(data, range) = geometry {
             r.draw_static(draw, data, range.start as u32)?;
         } else {
             r.draw(draw)?;
@@ -358,6 +371,20 @@ impl Device {
         indices: Option<&[u16]>,
     ) -> Result<Packet> {
         let mut packet = self.resolve_packet(state, viewport, primitive)?;
+        self.prepare_geometry(&mut packet, state, viewport, object, inputs, indices)?;
+        Ok(packet)
+    }
+
+    fn prepare_geometry(
+        &self,
+        packet: &mut Packet,
+        state: &Values,
+        viewport: Viewport,
+        object: Option<&ViewportObject>,
+        inputs: impl ExactSizeIterator<Item = Result<InputVertex>>,
+        indices: Option<&[u16]>,
+    ) -> Result<()> {
+        let primitive = packet.primitive;
         let target = &packet.target;
         let stages = &packet.stages;
         let mut indices = primitive_indices(primitive, inputs.len(), indices)?;
@@ -475,10 +502,10 @@ impl Device {
         packet.indices = indices;
         packet.count = count;
         packet.clip = clip;
-        Ok(packet)
+        Ok(())
     }
     pub(super) fn finish_packet(&mut self, r: &mut impl Renderer, p: &Packet) -> Result<()> {
-        p.submit_geometry(r, None, &mut self.texture_readback)?;
+        p.submit_geometry(r, Geometry::Stream(&p.vertices, &p.indices), &mut self.texture_readback)?;
         self.record_packet(p);
         Ok(())
     }
@@ -558,20 +585,6 @@ impl Device {
     ) -> Result<()> {
         let vertices = fmt.vertices(data, count, fmt.size())?;
         self.input_draw(r, p, vertices, indices)
-    }
-    pub fn draw_strided(
-        &mut self,
-        r: &mut impl Renderer,
-        p: Primitive,
-        fvf: u32,
-        streams: &StridedVertices,
-        count: usize,
-        indices: Option<&[u16]>,
-    ) -> Result<()> {
-        self.at_least(Version::V3)?;
-        let vertices =
-            VertexFormat::for_version(fvf, self.version)?.decode_strided(streams, count)?;
-        self.input_draw(r, p, vertices.into_iter().map(Ok), indices)
     }
     pub fn begin(&mut self, p: Primitive, kind: VertexType) -> Result<()> {
         self.begin_stream(p, VertexFormat::new(kind.fvf())?, Vec::new(), None)

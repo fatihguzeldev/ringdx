@@ -13,6 +13,12 @@ pub struct Stream {
 }
 
 impl Stream {
+    pub(super) fn span(&self, count: usize, width: usize) -> Result<&[u8]> {
+        let last = count.checked_sub(1).ok_or(Direct3dError::INVALID_VERTEX)?;
+        self.vertex(last, width)?;
+        Ok(&self.bytes[..last * self.stride + width])
+    }
+
     fn vertex(&self, index: usize, width: usize) -> Result<&[u8]> {
         if self.stride < width {
             return Err(Direct3dError::INVALID_VERTEX);

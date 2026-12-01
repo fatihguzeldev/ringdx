@@ -45,15 +45,7 @@ impl Device {
             if !count.is_multiple_of(arity) {
                 return Err(Direct3dError::INVALID_PRIMITIVE);
             }
-            let layout = buffer::GeometryLayout {
-                viewport,
-                target_size: [packet.target.width(), packet.target.height()],
-                texcoords: packet
-                    .stages
-                    .each_ref()
-                    .map(|s| (s.program.rgb != 0).then_some(s.coordinates)),
-                fog: self.state.render[28] != 0,
-            };
+            let layout = packet.geometry_layout(viewport, self.state.render[28] != 0);
             let storage = buffer.prepared_vertices(layout, || {
                 let all = self
                     .prepare(
@@ -71,7 +63,7 @@ impl Device {
                 packet.count = (count / arity) as u64;
                 packet.submit_geometry(
                     r,
-                    Some((&storage, first..first + count)),
+                    Geometry::Resident(&storage, first..first + count),
                     &mut self.texture_readback,
                 )?;
                 self.record_packet(&packet);

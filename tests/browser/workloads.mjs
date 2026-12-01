@@ -386,6 +386,8 @@ async function run() {
       stats.drawRenderPasses !== samples ||
       stats.drawBatchSubmissions !== samples ||
       stats.readbacks !== 0 ||
+      (warm > 0 && [3, 4, 7].includes(mode) &&
+        (stats.geometryPackedBytes !== 0 || stats.geometryUploadBytes !== 0)) ||
       ([1, 2, 5, 6, 8, 10].includes(mode) &&
         (stats.staticDrawCalls !== calls * samples ||
           stats.geometryPackedBytes !== 0 ||

@@ -241,6 +241,7 @@ pub struct Device {
     state: Values,
     scene: bool,
     pending: Option<StreamDraw>,
+    strided: draw::strided::Cache,
     viewports: Vec<ViewportObject>,
     current: Option<ViewportObject>,
     materials: BTreeMap<u32, Material>,
@@ -304,6 +305,7 @@ impl Device {
             target,
             scene: false,
             pending: None,
+            strided: Default::default(),
             viewports: Vec::new(),
             current: None,
             materials: BTreeMap::new(),
@@ -374,6 +376,7 @@ impl Device {
         if self.pending.is_some() {
             return Err(Direct3dError::IN_BEGIN);
         }
+        self.strided.end_scene();
         self.scene = false;
         Ok(())
     }

@@ -830,3 +830,52 @@ fn drawing_and_processing_validate_only_the_selected_vertex_buffer_range() {
     assert_eq!(previous, dest.revision());
     assert_eq!(gpu.vertices.len(), 3);
 }
+
+#[test]
+fn repeated_strided_draws_observe_edits_to_vertices_indices_and_viewport() {
+    let mut device = device(&factory(), Version::V7);
+    let mut renderer = Recorder::default();
+    let triangle = triangle();
+    let mut streams = StridedVertices {
+        position: Some(Stream {
+            stride: 32,
+            bytes: triangle.clone(),
+        }),
+        diffuse: Some(Stream {
+            stride: 32,
+            bytes: triangle[16..].to_vec(),
+        }),
+        ..Default::default()
+    };
+    let mut frame = |device: &mut Device, streams: &StridedVertices, indices: &[u16]| {
+        device.begin_scene().unwrap();
+        let result = device.draw_strided(
+            &mut renderer,
+            Primitive::Triangles,
+            0x44,
+            streams,
+            3,
+            Some(indices),
+        );
+        device.end_scene().unwrap();
+        result
+    };
+    frame(&mut device, &streams, &[0, 1, 2]).unwrap();
+    frame(&mut device, &streams, &[0, 1, 2]).unwrap();
+    frame(&mut device, &streams, &[2, 1, 0]).unwrap();
+    streams.diffuse.as_mut().unwrap().bytes[..4].copy_from_slice(&0xffffffffu32.to_le_bytes());
+    frame(&mut device, &streams, &[2, 1, 0]).unwrap();
+    let mut viewport = device.viewport();
+    viewport.width = 1;
+    device.set_viewport(viewport).unwrap();
+    frame(&mut device, &streams, &[2, 1, 0]).unwrap();
+    streams.position.as_mut().unwrap().bytes[12..16].fill(0);
+    assert_eq!(
+        frame(&mut device, &streams, &[2, 1, 0]),
+        Err(Direct3dError::INVALID_VERTEX)
+    );
+    assert_eq!(renderer.vertices.len(), 4);
+    assert_eq!(renderer.vertices[0], renderer.vertices[1]);
+    assert_eq!(renderer.vertices[2][2], renderer.vertices[0][0]);
+    assert_eq!(renderer.vertices[3][2].color, [1.; 4]);
+}

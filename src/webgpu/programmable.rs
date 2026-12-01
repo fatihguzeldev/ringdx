@@ -64,7 +64,7 @@ impl Pass {
     }
 }
 impl State {
-    pub(super) fn buffer_resident(&self, data: &Rc<[u8]>) -> bool {
+    pub(super) fn buffer_resident(&self, data: &std::rc::Rc<[u8]>) -> bool {
         self.geometry.resident(data)
     }
 }

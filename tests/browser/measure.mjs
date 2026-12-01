@@ -6,6 +6,29 @@ const errors = [];
 addEventListener("error", (e) => errors.push(e.message));
 addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
 
+async function measureDrawUploads(probe) {
+  const counts = { buffers: 0, bindGroups: 0, writes: 0 };
+  const methods = [
+    [GPUDevice.prototype, "createBuffer", "buffers"],
+    [GPUDevice.prototype, "createBindGroup", "bindGroups"],
+    [GPUQueue.prototype, "writeBuffer", "writes"],
+  ];
+  const restore = methods.map(([owner, method, key]) => {
+    const original = owner[method];
+    owner[method] = function (...args) {
+      counts[key]++;
+      return original.apply(this, args);
+    };
+    return () => { owner[method] = original; };
+  });
+  try {
+    await probe.verify_draw_uploads();
+    return counts;
+  } finally {
+    for (const undo of restore) undo();
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe } = await import(
     "./generated/browser_fixture.js"
@@ -53,7 +76,6 @@ async function run() {
     "verify_d3d9_sampler_borders",
     "verify_vertex_blending",
     "verify_process_readback",
-    "verify_draw_uploads",
     "verify_conditional_shader_outputs",
     "verify_native_copy",
     "verify_cull",
@@ -66,6 +88,7 @@ async function run() {
       throw Error(check + " failed: " + cause);
     }
   }
+  const drawUploads = await measureDrawUploads(candidate);
   const keyedFlipBlitGpuMs = await timeGpu(
     () => candidate.verify_flips(),
     "DirectDraw source-key blit",
@@ -209,6 +232,7 @@ async function run() {
       "cpuThroughSubmitMs",
     ],
     keyedFlipBlitGpuMs,
+    drawUploads,
     gpuTiming: "sumOfRenderPassDurationsMs",
     scenarios,
   };

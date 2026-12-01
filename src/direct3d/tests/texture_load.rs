@@ -109,3 +109,77 @@ fn execute_forwards_keys_across_loads_and_retries_the_exact_gpu_backing() {
     d.set_render_state(1, 0).unwrap();
     assert!(mask.upgrade().is_none());
 }
+
+#[test]
+fn device7_load_selects_cube_faces_and_validates_before_the_first_copy() {
+    use crate::directdraw::CubeFace::{NegativeY, PositiveX};
+
+    #[derive(Default)]
+    struct Uploads(Vec<u64>);
+    impl Renderer for Uploads {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn preload(&mut self, image: &Image) -> std::result::Result<(), RenderError> {
+            self.0.push(image.id());
+            Ok(())
+        }
+    }
+    let dd = factory();
+    let d = device(&dd, Version::V7);
+    let cube = |faces| {
+        let mut desc = SurfaceDesc::cube_texture(4, PixelFormat::Argb8888, faces);
+        desc.mip_levels = 3;
+        dd.create_surface(desc).unwrap()
+    };
+    let mask = PositiveX.caps() | NegativeY.caps();
+    let src = cube(mask);
+    let dst = cube(mask);
+    let partial = cube(PositiveX.caps());
+    let mut r = Uploads::default();
+    let mut expected_uploads = Vec::new();
+    for (f, face) in src.cube_faces() {
+        for n in 0..3 {
+            let image = face.mip_level(n).unwrap().texture_image().unwrap();
+            expected_uploads.push(image.id());
+            let color = if f == PositiveX { 1 } else { 11 } + n as u8;
+            image.try_write(|pixels| pixels.fill(color)).unwrap();
+        }
+    }
+    d.preload(&mut r, &src.cube_face(NegativeY).unwrap())
+        .unwrap();
+    assert_eq!(r.0, expected_uploads);
+    d.load(&mut r, &dst, None, &src, None, 0).unwrap();
+    let word = |surface: &Surface, face, level| {
+        surface
+            .cube_face(face)
+            .unwrap()
+            .mip_level(level)
+            .unwrap()
+            .texture_image()
+            .unwrap()
+            .try_read(|bytes| bytes[0])
+            .unwrap()
+    };
+    assert_eq!(word(&dst, NegativeY, 2), 0);
+    d.load(&mut r, &dst, None, &src, None, NegativeY.caps())
+        .unwrap();
+    for n in 0..3 {
+        assert_eq!(word(&dst, NegativeY, n), 11 + n as u8);
+        assert_eq!(word(&dst, PositiveX, n), 0);
+    }
+    assert_eq!(
+        d.load(&mut r, &partial, None, &src, None, mask),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    assert_eq!(word(&partial, PositiveX, 0), 0);
+    assert_eq!(
+        d.load(&mut r, &dst.mip_level(1).unwrap(), None, &src, None, mask),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    d.load(&mut r, &dst, None, &partial, None, mask).unwrap();
+    assert_eq!(word(&dst, NegativeY, 2), 13);
+}

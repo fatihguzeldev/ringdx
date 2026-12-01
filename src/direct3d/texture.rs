@@ -195,21 +195,53 @@ impl Device {
         flags: u32,
     ) -> Result<()> {
         self.at_least(Version::V7)?;
-        if flags != 0 {
-            return Err(Direct3dError::UNSUPPORTED);
-        }
         if src.is_mip_sublevel() || dest.is_mip_sublevel() {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
         self.check_texture(dest)?;
         self.check_texture(src)?;
-        Load::plan(dest, src, region, point.unwrap_or([0, 0]))?.issue(r)
+        let point = point.unwrap_or([0, 0]);
+        match (src.cube_face_kind(), dest.cube_face_kind()) {
+            (None, None) => Load::plan(dest, src, region, point)?.issue(r),
+            (Some(_), Some(_)) => {
+                // Validate every source face and mip subset before the first copy.
+                let mut copies = Vec::new();
+                for (face, source) in src.cube_faces() {
+                    let target = dest
+                        .cube_face(face)
+                        .map_err(|_| Direct3dError::INVALID_PARAMETERS)?;
+                    let copy = Load::plan(&target, &source, region, point)?;
+                    if face.caps() & flags != 0 {
+                        copies.push(copy);
+                    }
+                }
+                for mut copy in copies {
+                    copy.issue(r)?;
+                }
+                Ok(())
+            }
+            _ => Err(Direct3dError::INVALID_PARAMETERS),
+        }
     }
     pub fn preload(&self, r: &mut impl Renderer, texture: &Surface) -> Result<()> {
         self.at_least(Version::V7)?;
         self.check_texture(texture)?;
-        for n in 0..texture.descriptor().mip_levels {
-            r.preload(&texture.mip_level(n)?.texture_image()?)?;
+        let mut images = Vec::new();
+        let mut collect = |face: &Surface| -> Result<()> {
+            for n in face.lod().unwrap_or(0)..face.descriptor().mip_levels {
+                images.push(face.mip_level(n)?.texture_image()?);
+            }
+            Ok(())
+        };
+        if texture.cube_face_kind().is_some() {
+            for (_, face) in texture.cube_faces() {
+                collect(&face)?;
+            }
+        } else {
+            collect(texture)?;
+        }
+        for image in images {
+            r.preload(&image)?;
         }
         Ok(())
     }

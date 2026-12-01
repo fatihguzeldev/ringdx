@@ -87,6 +87,14 @@ impl Renderer {
                         | (channel(p[2], 5) << (5 + green));
                     q.copy_from_slice(&word.to_le_bytes());
                 }
+            } else if image.format() == PixelFormat::Abgr8888 {
+                for (p, q) in src
+                    .chunks_exact(4)
+                    .take(image.width() as usize)
+                    .zip(dst.chunks_exact_mut(4))
+                {
+                    q.copy_from_slice(&[p[2], p[1], p[0], p[3]]);
+                }
             } else if image.format() == PixelFormat::Bgr24 {
                 for (p, q) in src
                     .chunks_exact(4)

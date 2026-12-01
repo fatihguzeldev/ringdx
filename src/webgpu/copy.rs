@@ -19,6 +19,7 @@ impl Renderer {
                     | PixelFormat::Bgr24
                     | PixelFormat::Xrgb8888
                     | PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
             )
         {
             return Err(RenderError::Unsupported);

@@ -390,6 +390,7 @@ impl Renderer {
                 | PixelFormat::Bgr24
                 | PixelFormat::Xrgb8888
                 | PixelFormat::Argb8888
+                | PixelFormat::Abgr8888
         ) {
             return Err(RenderError::Unsupported);
         }
@@ -536,7 +537,10 @@ fn attachment(
     }
 }
 fn color_mask(target: &Image) -> wgpu::ColorWrites {
-    if target.format() == PixelFormat::Argb8888 {
+    if matches!(
+        target.format(),
+        PixelFormat::Argb8888 | PixelFormat::Abgr8888
+    ) {
         wgpu::ColorWrites::ALL
     } else {
         wgpu::ColorWrites::COLOR
@@ -678,7 +682,10 @@ impl Render for Renderer {
                     *channel = (channel.clamp(0., 1.) * levels).round_ties_even() / levels;
                 }
             }
-            if clear.target.format() != PixelFormat::Argb8888 {
+            if !matches!(
+                clear.target.format(),
+                PixelFormat::Argb8888 | PixelFormat::Abgr8888
+            ) {
                 c[3] = 1.0
             }
             c

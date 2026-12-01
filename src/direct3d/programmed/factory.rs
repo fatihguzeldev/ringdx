@@ -86,6 +86,12 @@ impl Factory {
     pub fn adapter_count(&self) -> u32 {
         self.0.displays.output_count()
     }
+    pub fn adapter_guid(&self, adapter: u32) -> Result<[u8; 16]> {
+        self.0
+            .displays
+            .with_output(adapter, |o| o.guid)
+            .ok_or(Error::INVALID_CALL)
+    }
     pub fn adapter_luid(&self, adapter: u32) -> Result<u64> {
         if self.version() != Version::D3d9Ex || adapter >= self.adapter_count() {
             return Err(Error::INVALID_CALL);

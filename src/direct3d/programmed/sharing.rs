@@ -16,9 +16,10 @@ pub struct SharedTextureDesc {
 }
 #[derive(Debug)]
 pub(super) struct SharedBacking {
-    desc: SharedTextureDesc,
+    pub(super) desc: SharedTextureDesc,
+    pub(super) adapter: [u8; 16],
     creator: u64,
-    image: Image,
+    pub(super) image: Image,
 }
 
 /// One host sharing namespace for the virtual adapter. Tokens hold no resource reference.
@@ -36,7 +37,10 @@ impl SharedResources {
         desc: SharedTextureDesc,
     ) -> Result<(Texture, SharedToken)> {
         if device.version() == Version::D3d8
-            || !matches!(desc.format, PixelFormat::Argb8888 | PixelFormat::Xrgb8888)
+            || !matches!(
+                desc.format,
+                PixelFormat::Argb8888 | PixelFormat::Xrgb8888 | PixelFormat::Abgr8888
+            )
             || desc.usage.0 & !(Usage::RENDER_TARGET | Usage::DYNAMIC) != 0
             || desc.usage.contains(Usage::DYNAMIC) && desc.usage.contains(Usage::RENDER_TARGET)
         {
@@ -45,6 +49,9 @@ impl SharedResources {
         let h = device.new_handle(Pool::Default)?;
         let backing = Rc::new(SharedBacking {
             desc,
+            adapter: device
+                .factory()
+                .adapter_guid(device.creation_parameters().adapter)?,
             creator: device.process_id(),
             image: Image::new(desc.width, desc.height, desc.format)?,
         });
@@ -67,11 +74,12 @@ impl SharedResources {
         if device.version() == Version::D3d8 {
             return Err(Error::INVALID_CALL);
         }
-        let backing = self
-            .tokens
-            .get(&token)
-            .and_then(Weak::upgrade)
-            .ok_or(Error::INVALID_CALL)?;
+        let backing = self.lookup(
+            token,
+            device
+                .factory()
+                .adapter_guid(device.creation_parameters().adapter)?,
+        )?;
         if backing.desc != desc {
             return Err(Error::INVALID_CALL);
         }
@@ -80,6 +88,17 @@ impl SharedResources {
             device.process_id(),
             backing,
         ))
+    }
+    pub(super) fn lookup(
+        &self,
+        token: SharedToken,
+        adapter: [u8; 16],
+    ) -> Result<Rc<SharedBacking>> {
+        self.tokens
+            .get(&token)
+            .and_then(Weak::upgrade)
+            .filter(|b| b.adapter == adapter)
+            .ok_or(Error::INVALID_CALL)
     }
     fn view(h: resources::Handle, process: u64, b: Rc<SharedBacking>) -> Texture {
         let usage = b.desc.usage;

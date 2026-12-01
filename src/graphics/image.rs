@@ -16,6 +16,7 @@ pub enum PixelFormat {
     Bgr24,
     Xrgb8888,
     Argb8888,
+    Abgr8888,
     V8U8,
     L6V5U5,
     Z16,
@@ -28,7 +29,7 @@ impl PixelFormat {
             Self::Index8 => 1,
             Self::Rgb555 | Self::Rgb565 | Self::V8U8 | Self::L6V5U5 | Self::Z16 => 2,
             Self::Bgr24 => 3,
-            Self::Xrgb8888 | Self::Argb8888 | Self::Z24S8 => 4,
+            Self::Xrgb8888 | Self::Argb8888 | Self::Abgr8888 | Self::Z24S8 => 4,
         }
     }
 
@@ -49,6 +50,7 @@ impl PixelFormat {
             }
             Self::Bgr24 | Self::Xrgb8888 => [pixel[0], pixel[1], pixel[2], 255],
             Self::Argb8888 => pixel.try_into().ok()?,
+            Self::Abgr8888 => [pixel[2], pixel[1], pixel[0], pixel[3]],
             _ => return None,
         })
     }

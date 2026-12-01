@@ -67,6 +67,7 @@ pub use device::{
 
 pub use state::{StateBlock, StateBlockKind, StreamBinding};
 
+pub mod interop;
 mod sharing;
 pub use sharing::{SharedResources, SharedTextureDesc, SharedToken};
 mod query;

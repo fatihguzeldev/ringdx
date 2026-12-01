@@ -78,6 +78,7 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         PixelFormat::Rgb565 => [0x40, 16, 0xf800, 0x07e0, 0x001f, 0],
         PixelFormat::Bgr24 => [0x40, 24, 0xff0000, 0xff00, 0xff, 0],
         PixelFormat::Xrgb8888 => [0x40, 32, 0xff0000, 0xff00, 0xff, 0],
+        PixelFormat::Abgr8888 => [0x41, 32, 0xff, 0xff00, 0xff0000, 0xff000000],
         PixelFormat::Argb8888 => [0x41, 32, 0xff0000, 0xff00, 0xff, 0xff000000],
         PixelFormat::V8U8 => [0x80000, 16, 0x00ff, 0xff00, 0, 0],
         PixelFormat::L6V5U5 => [0xc0000, 16, 0x001f, 0x03e0, 0xfc00, 0],

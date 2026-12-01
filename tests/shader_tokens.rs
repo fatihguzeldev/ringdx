@@ -70,6 +70,13 @@ fn rejects_malformed_typed_operands_before_linkage() {
             0xffff,
         ], // late DEF
     ];
+    assert!(
+        ShaderModule::parse(
+            D3d9,
+            &bytes(&[0xffff0200, 0x02000001, 0x800f0802, 0xa0e40000, 0xffff])
+        )
+        .is_err()
+    );
     for tokens in bad {
         assert!(ShaderModule::parse(D3d9, &bytes(&tokens)).is_err())
     }

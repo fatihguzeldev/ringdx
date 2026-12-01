@@ -25,10 +25,10 @@ fn validate_source(source: &str) {
 #[test]
 fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
     let layout = VertexLayout::from_fvf(D3d9, 0x0104).unwrap();
-    // ps_2_0: dcl t0; dcl_2d s4; texld r3,t0,s4; mov oC2,r3
+    // ps_3_0: dcl_texcoord0 v0; dcl_2d s4; texld r3,v0,s4; mov oC2,r3
     let ps = module(&[
-        0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000, 0x0200001f, 0x90000000, 0xa00f0804,
-        0x03000042, 0x800f0003, 0xb0e40000, 0xa0e40804, 0x02000001, 0x800f0802, 0x80e40003, 0xffff,
+        0xffff0300, 0x0200001f, 0x80000005, 0x900f0000, 0x0200001f, 0x90000000, 0xa00f0804,
+        0x03000042, 0x800f0003, 0x90e40000, 0xa0e40804, 0x02000001, 0x800f0802, 0x80e40003, 0xffff,
     ]);
     let shader = PipelineShader::assemble(None, Some(&ps), &layout).unwrap();
     validate(&shader);

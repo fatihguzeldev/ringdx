@@ -164,6 +164,13 @@ impl PipelineShader {
         {
             return Err(invalid("stage mismatch during linkage"));
         }
+        // POSITIONT bypasses the vertex processor, including the bound shader.
+        let vs = vs.filter(|_| {
+            !layout
+                .attributes()
+                .iter()
+                .any(|f| (f.usage, f.usage_index) == (9, 0))
+        });
         if layout.attributes().iter().any(|f| f.method != 0) {
             return Err(ShaderError::unsupported(
                 0,
@@ -328,7 +335,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 field,
             });
         }
-        if vs.is_some() {
+        if vs.is_some_and(|m| m.profile.major == 1) {
             for &r in active.iter().filter(|r| r.0 == 1) {
                 if !bound_regs.contains(&r) {
                     return Err(invalid("vertex input unavailable in declaration"));

@@ -148,7 +148,7 @@ impl Profile {
                 (1, true, _) => 12,
                 (1, false, 4) => 6,
                 (1, false, _) => 2,
-                (2, true, 0) | (2, false, 0) => 12,
+                (2, true, 0) => 12,
                 _ => 32,
             },
             1 => {
@@ -569,6 +569,9 @@ impl ShaderModule {
                             ((tag & 15) as u8, ((tag >> 16) & 15) as u8)
                         };
                         if tag & !0x800f_000f != 0
+                            || p.major == 3
+                                && matches!((bank, usage), (6, 0 | 4) | (1, 4))
+                                && dest.mask != 15
                             || p.stage == ShaderStage::Vertex
                                 && bank == 1
                                 && shader.semantics.contains_key(&dest.reg)
@@ -719,6 +722,19 @@ impl ShaderModule {
             }
         }
         if let Some(w) = i.output {
+            if p.stage == ShaderStage::Pixel
+                && p.major == 2
+                && w.reg.0 == 8
+                && (i.op != Mov
+                    || i.condition.is_some()
+                    || w.mask != 15
+                    || w.saturate
+                    || w.precision
+                    || i.inputs[0].lanes != [0, 1, 2, 3]
+                    || i.inputs[0].modifier != 0)
+            {
+                return Err(bad());
+            }
             let allowed = match (p.stage, i.op) {
                 (_, Op::SetP) => w.reg.0 == 19,
                 (ShaderStage::Vertex, Op::Mova) => w.reg.0 == 3,
@@ -814,6 +830,25 @@ impl ShaderModule {
             }),
             (ShaderStage::Vertex, _) => written(Reg(4, 0)) == 15,
             (ShaderStage::Pixel, 1) => written(Reg(0, 0)) != 0,
+            (ShaderStage::Pixel, 2) => {
+                let mut mask = 0u8;
+                for w in self
+                    .code
+                    .iter()
+                    .filter_map(|i| i.output)
+                    .filter(|w| w.reg.0 == 8)
+                {
+                    let bit = 1 << w.reg.1;
+                    if mask & bit != 0 {
+                        return Err(ShaderError::invalid(
+                            0,
+                            "repeated shader model 2 color output",
+                        ));
+                    }
+                    mask |= bit;
+                }
+                mask != 0 && mask & (mask + 1) == 0
+            }
             (ShaderStage::Pixel, _) => self
                 .code
                 .iter()
@@ -824,6 +859,22 @@ impl ShaderModule {
             return Err(ShaderError::invalid(0, "shader has no required output"));
         }
         Ok(())
+    }
+    /// Software vertex processing can feed these output semantics into legacy pixel stages.
+    pub fn legacy_outputs(&self) -> bool {
+        self.stage() == ShaderStage::Vertex
+            && self
+                .semantics
+                .iter()
+                .filter(|(reg, _)| reg.0 == 6)
+                .all(|(_, bindings)| {
+                    bindings.iter().all(|s| {
+                        matches!(
+                            (s.usage, s.index),
+                            (0 | 4 | 11, 0) | (5, 0..=7) | (10, 0..=1)
+                        )
+                    })
+                })
     }
     pub fn version(&self) -> (u8, u8) {
         (self.profile.major, self.profile.minor)

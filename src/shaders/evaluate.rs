@@ -115,6 +115,7 @@ impl ShaderModule {
                     .map(|(_, a)| a)
             };
             if found.is_none()
+                && self.profile.major == 1
                 && self
                     .code
                     .iter()

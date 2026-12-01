@@ -51,9 +51,8 @@ impl std::fmt::Display for ShaderError {
 impl std::error::Error for ShaderError {}
 
 #[repr(C, align(16))]
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
-#[derive(Copy)]
 pub struct ShaderUniforms {
     pub float: [[f32; 4]; 256],
     pub int: [[i32; 4]; 16],

@@ -106,6 +106,15 @@ fn point_sprite_supplies_missing_texture_coordinates_to_pixel_stage() {
     assert!(PipelineShader::assemble(None, Some(&ps), &layout).is_err());
     let expanded = PipelineShader::assemble_with_points(None, Some(&ps), &layout, true).unwrap();
     assert!(expanded.point_expansion());
+    validate(
+        &PipelineShader::assemble_with_points(
+            None,
+            None,
+            &VertexLayout::from_fvf(D3d9, 2).unwrap(),
+            true,
+        )
+        .unwrap(),
+    );
     validate(&expanded);
 }
 #[test]

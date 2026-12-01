@@ -395,7 +395,11 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             "let clip={pos}; out.position=clip+vec4f(clip.w/vp.rect.z,-clip.w/vp.rect.w,0.,0.);"
         )
         .unwrap();
-        source.push_str("out.clip=clip;\n");
+        if fixed_space {
+            writeln!(source, "out.clip=ff.world*{};", attr_by_semantic[&(0, 0)]).unwrap();
+        } else {
+            source.push_str("out.clip=clip;\n");
+        }
         if fixed_space {
             source.push_str("out.fog=visibility(ff.modes.z,select(abs(eye.z),length(eye),(ff.modes.y&16u)!=0u));\n");
         } else {
@@ -408,12 +412,16 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         if points.is_some() {
             let size = get_vertex((4, 0))
                 .map_or_else(|| "point_raster.x".to_string(), |s| format!("({s}).x"));
-            writeln!(
-                source,
-                "let extent=clamp({size},point_raster.y,point_raster.z);"
-            )
-            .unwrap();
-            source.push_str("let uv=array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(0,1),vec2f(1,0),vec2f(1,1))[corner%6u];\nlet delta=(uv*2.-1.)*vec2f(1,-1)*extent*clip.w/vp.rect.zw; out.position+=vec4f(delta,0,0);\n");
+            writeln!(source, "var screen_size={size};").unwrap();
+            if fixed_space {
+                source.push_str("if ff.point_scale.x!=0. { let dist=length(eye); let attenuation=dot(ff.point_scale.yzw,vec3f(1.,dist,dist*dist)); screen_size*=vp.rect.w*inverseSqrt(max(attenuation,1e-30)); }\n");
+            }
+            source.push_str("let extent=clamp(screen_size,point_raster.y,point_raster.z);\nlet uv=array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(0,1),vec2f(1,0),vec2f(1,1))[corner%6u];\nlet delta=(uv*2.-1.)*vec2f(1,-1)*extent*clip.w/vp.rect.zw; out.position+=vec4f(delta,0,0);\n");
+            if fixed_space {
+                source.push_str("out.clip+=ff.clip_axes[0]*delta.x+ff.clip_axes[1]*delta.y;\n");
+            } else {
+                source.push_str("out.clip+=vec4f(delta,0,0);\n");
+            }
         }
         for (&j, v) in locations.iter().zip(&vary) {
             let id = (v.binding.usage, v.binding.index);

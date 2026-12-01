@@ -167,7 +167,7 @@ impl Factory {
         caps[3] = 0x20000000; // DYNAMICTEXTURES
         caps[5] = 0x8000000f; // IMMEDIATE and refresh intervals one through four
         caps[7] = 0x00010000 | 0x00200000 | 0x00400000; // HWTRANSFORMANDLIGHT and RT patches
-        caps[8] = 0x02 | 0x70 | 0x80 | 0x200 | 0x400 | 0x800; // depth/color masks, transformed clipping, temp combiner and blending
+        caps[8] = 0x02 | 0x70 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800; // depth/color masks, transformed clipping, temp combiner and blending
         caps[9] = 0x10 | 0x80 | 0x100 | 0x2000 | 0x10000 | 0x20000 | 0x200000 | 0x400000;
         if !eight {
             caps[9] |= 0x01000000 | 0x02000000 | 0x04000000;

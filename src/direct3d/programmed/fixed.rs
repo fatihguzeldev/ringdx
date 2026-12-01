@@ -179,11 +179,23 @@ impl State {
                 [0; 4]
             },
             raster: [
-                rs(152) & 63,
+                if rs(136) != 0 { rs(152) & 63 } else { 0 },
                 if rs(15) != 0 { rs(25) } else { 0 },
                 rs(24) & 255,
                 rs(28),
             ],
+            world: matrix(256),
+            point_scale: [
+                f32::from(rs(157) != 0),
+                f32::from_bits(rs(158)),
+                f32::from_bits(rs(159)),
+                f32::from_bits(rs(160)),
+            ],
+            clip_axes: if rs(152) & 63 != 0 {
+                clip_axes(multiply(view, matrix(3)))
+            } else {
+                [[0.; 4]; 2]
+            },
             depth_bias: [f32::from_bits(rs(195)), f32::from_bits(rs(175)), 0., 0.],
             mono: [
                 self.textures[..16]
@@ -215,9 +227,55 @@ impl State {
         uniforms
     }
 }
+// Solve x * view_projection = clip axis for the two screen-aligned offsets.
+fn clip_axes(matrix: d::Matrix) -> [[f32; 4]; 2] {
+    let mut rows: [[f64; 6]; 4] = std::array::from_fn(|r| {
+        std::array::from_fn(|c| match c {
+            0..=3 => f64::from(matrix[c][r]),
+            _ => f64::from(r == c - 4),
+        })
+    });
+    for c in 0..4 {
+        let pivot = (c..4)
+            .max_by(|&a, &b| rows[a][c].abs().total_cmp(&rows[b][c].abs()))
+            .unwrap();
+        rows.swap(c, pivot);
+        let scale = rows[c][c];
+        if !scale.is_finite() || scale == 0. {
+            return [[0.; 4]; 2];
+        }
+        for q in &mut rows[c] {
+            *q /= scale;
+        }
+        let normalized = rows[c];
+        for (i, row) in rows.iter_mut().enumerate() {
+            if i == c {
+                continue;
+            }
+            let scale = row[c];
+            for (a, b) in row.iter_mut().zip(normalized) {
+                *a -= scale * b;
+            }
+        }
+    }
+    std::array::from_fn(|i| std::array::from_fn(|j| rows[j][4 + i] as f32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expanded_point_axes_transform_back_to_unit_clip_offsets() {
+        let m = [
+            [0., 2., 0., 0.],
+            [-4., 0., 0., 0.],
+            [0., 0., 1., 1.],
+            [1., 2., 3., 1.],
+        ];
+        let axes = clip_axes(m);
+        assert_eq!(transform(axes[0], m), [1., 0., 0., 0.]);
+        assert_eq!(transform(axes[1], m), [0., 1., 0., 0.]);
+    }
     #[test]
     fn constants_refresh_independently_of_stage_linkage_and_repeated_values() {
         let mut d = Factory::new(Version::D3d9)

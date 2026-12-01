@@ -55,6 +55,10 @@ pub struct FixedUniforms {
     pub bump_matrix: [[f32; 4]; 8],
     pub bump_luminance: [[f32; 4]; 8],
     pub depth_bias: [f32; 4],
+    pub world: [[f32; 4]; 4],
+    /// World displacement for unit clip-space X/Y offsets of an expanded point.
+    pub clip_axes: [[f32; 4]; 2],
+    pub point_scale: [f32; 4],
 }
 impl Default for FixedUniforms {
     fn default() -> Self {
@@ -81,6 +85,9 @@ impl Default for FixedUniforms {
             bump_matrix: [[0.; 4]; 8],
             bump_luminance: [[0.; 4]; 8],
             depth_bias: [0.; 4],
+            world: ID,
+            clip_axes: [ID[0], ID[1]],
+            point_scale: [0., 1., 0., 0.],
         }
     }
 }

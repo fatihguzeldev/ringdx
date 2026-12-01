@@ -473,6 +473,7 @@ impl Device {
         let max = f32::from_bits(rs(166));
         let points = if kind == Primitive::Points
             && (sprite
+                || rs(157) != 0
                 || size != 1.
                 || min > 1.
                 || max < 1.
@@ -482,7 +483,12 @@ impl Device {
             if !size.is_finite() || !min.is_finite() || !max.is_finite() || min < 0. || min > max {
                 return Err(Error::INVALID_CALL);
             }
-            Some(gpu::PointSize { size, min, max })
+            let max = max.min(64.);
+            Some(gpu::PointSize {
+                size,
+                min: min.min(max),
+                max,
+            })
         } else {
             None
         };

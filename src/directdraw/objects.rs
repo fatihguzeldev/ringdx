@@ -1,4 +1,5 @@
 use super::{Error, Rect, next_id};
+use crate::graphics::{Image, PixelFormat};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,7 +15,8 @@ pub struct PaletteEntry {
 pub struct Palette(Rc<PaletteData>);
 struct PaletteData {
     id: u64,
-    entries: RefCell<Vec<PaletteEntry>>,
+    entries: RefCell<Rc<[PaletteEntry]>>,
+    colors: Image,
     caps: u32,
     revision: Cell<u64>,
 }
@@ -30,9 +32,13 @@ impl Palette {
         if entries.len() != size {
             return Err(Error::InvalidParams);
         }
+        let colors =
+            Image::new(256, 1, PixelFormat::Argb8888).map_err(|_| Error::OutOfVideoMemory)?;
+        Self::write_colors(&colors, 0, entries)?;
         Ok(Self(Rc::new(PaletteData {
+            colors,
             id: next_id(),
-            entries: RefCell::new(entries.to_vec()),
+            entries: RefCell::new(Rc::from(entries)),
             caps,
             revision: Cell::new(0),
         })))
@@ -58,17 +64,32 @@ impl Palette {
     }
     pub fn set_entries(&self, start: usize, new: &[PaletteEntry]) -> Result<(), Error> {
         let end = start.checked_add(new.len()).ok_or(Error::InvalidParams)?;
-        self.0
-            .entries
-            .borrow_mut()
-            .get_mut(start..end)
-            .ok_or(Error::InvalidParams)?
-            .copy_from_slice(new);
+        let mut table = self.0.entries.borrow_mut();
+        if end > table.len() {
+            return Err(Error::InvalidParams);
+        }
+        if table[start..end] == *new {
+            return Ok(());
+        }
+        Self::write_colors(&self.0.colors, start, new)?;
+        Rc::make_mut(&mut table)[start..end].copy_from_slice(new);
         self.0.revision.set(self.revision().wrapping_add(1));
         Ok(())
     }
-    pub(super) fn table(&self) -> std::cell::Ref<'_, Vec<PaletteEntry>> {
-        self.0.entries.borrow()
+    pub(crate) fn image(&self) -> &Image {
+        &self.0.colors
+    }
+    fn write_colors(image: &Image, start: usize, entries: &[PaletteEntry]) -> Result<(), Error> {
+        image
+            .try_write(|pixels| {
+                for (pixel, entry) in pixels[start * 4..].chunks_exact_mut(4).zip(entries) {
+                    pixel.copy_from_slice(&[entry.blue, entry.green, entry.red, 255]);
+                }
+            })
+            .map_err(|e| super::image_error(image, e))
+    }
+    pub fn snapshot(&self) -> Rc<[PaletteEntry]> {
+        self.0.entries.borrow().clone()
     }
 }
 #[derive(Clone)]

@@ -50,12 +50,12 @@ impl RasterOp {
         }
     }
 }
-fn raw(bytes: &[u8], offset: usize, bpp: usize) -> u32 {
+pub(super) fn raw(bytes: &[u8], offset: usize, bpp: usize) -> u32 {
     let mut value = [0; 4];
     value[..bpp].copy_from_slice(&bytes[offset..offset + bpp]);
     u32::from_le_bytes(value)
 }
-fn unpack(value: u32, f: PixelFormat, palette: Option<&[PaletteEntry]>) -> u32 {
+pub(super) fn unpack(value: u32, f: PixelFormat, palette: Option<&[PaletteEntry]>) -> u32 {
     let expand = |v: u32, max: u32| (v * 255 + max / 2) / max;
     match f {
         PixelFormat::Rgb555 => {
@@ -121,7 +121,7 @@ impl Surface {
         Ok((dst_image, src_image))
     }
     /// Encode an equal-format, unscaled copy through a backend that can access both images.
-    /// An attached clipper and overlapping aliases require the general blit path.
+    /// The encoder must preserve original source pixels for overlapping aliases.
     pub fn copy_with<E>(
         &self,
         dst: Rect,
@@ -130,8 +130,7 @@ impl Surface {
         encode: impl FnOnce(&Image, Rect, &Image, Rect) -> Result<(), E>,
     ) -> Result<Result<(), E>, Error> {
         let (dest, from) = self.checked_copy_rects(dst, source, src)?;
-        if self.inner.clipper.borrow().is_some() || (dest.id() == from.id() && dst.intersects(src))
-        {
+        if self.inner.clipper.borrow().is_some() {
             return Err(Error::Unsupported);
         }
         Ok(encode(&from, src, &dest, dst))
@@ -279,7 +278,7 @@ impl Surface {
         } else {
             None
         };
-        let palette = palette.as_ref().map(|p| p.table());
+        let palette = palette.as_ref().map(|p| p.snapshot());
         let apply = |source_data: &[u8]| {
             let (w, h) = size(dst);
             let (sw, sh) = size(src);
@@ -319,11 +318,7 @@ impl Surface {
                             }
                             if image.format() != dest.format() {
                                 color = pack(
-                                    unpack(
-                                        color,
-                                        image.format(),
-                                        palette.as_ref().map(|p| p.as_slice()),
-                                    ),
+                                    unpack(color, image.format(), palette.as_deref()),
                                     dest.format(),
                                 );
                             }

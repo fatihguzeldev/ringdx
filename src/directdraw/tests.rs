@@ -359,3 +359,48 @@ fn reentry_on_a_borrowed_image_returns_busy_without_mutation() {
     .unwrap();
     assert_eq!(bytes(&s), [0; 4]);
 }
+
+#[test]
+fn overlay_and_palette_are_composited_without_rewriting_the_indexed_primary() {
+    let dd = factory();
+    let primary = dd
+        .create_surface(SurfaceDesc::primary(2, 1, Index8))
+        .unwrap();
+    let mut entries = [PaletteEntry::default(); 256];
+    entries[1].green = 255;
+    let palette = Palette::new(4, &entries).unwrap();
+    primary.set_palette(Some(palette.clone())).unwrap();
+    fill(&primary, 1);
+    let overlay = dd
+        .create_surface(SurfaceDesc {
+            role: Role::Overlay,
+            ..SurfaceDesc::offscreen(1, 1, Rgb565)
+        })
+        .unwrap();
+    fill(&overlay, 0xf800);
+    overlay
+        .update_overlay(
+            &primary,
+            Rect::new(0, 0, 1, 1),
+            Rect::new(1, 0, 2, 1),
+            false,
+            false,
+        )
+        .unwrap();
+    let before = primary.display_frame().unwrap();
+    palette
+        .set_entries(
+            1,
+            &[PaletteEntry {
+                blue: 255,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    let after = primary.display_frame().unwrap();
+    assert_eq!(before.rgba8().unwrap(), [0, 255, 0, 255, 255, 0, 0, 255]);
+    assert_eq!(after.rgba8().unwrap(), [0, 0, 255, 255, 255, 0, 0, 255]);
+    assert_eq!(bytes(&primary)[..2], [1, 1]);
+    overlay.hide_overlay().unwrap();
+    assert_eq!(primary.display_frame().unwrap().overlays.len(), 0);
+}

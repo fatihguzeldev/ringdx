@@ -5,13 +5,15 @@ mod dc;
 mod display;
 mod flags;
 mod objects;
+mod presentation;
 mod surface;
 
 pub use blit::{Blit, RasterOp};
 pub use dc::DcLease;
 pub use display::{CooperativeLevel, DisplayMode, ModeTestResult, ModeVote, ScanPosition};
-pub use flags::{BlitEffects,FlipOptions,LockOptions,WaitPolicy};
+pub use flags::{BlitEffects, FlipOptions, LockOptions, WaitPolicy};
 pub use objects::{Clipper, Palette, PaletteEntry, PrivateData};
+pub use presentation::{DisplayFrame, DisplayLayer, GammaRamp, OverlayZ};
 pub use surface::{Access, Lock, Role, Surface, SurfaceDesc};
 
 use crate::graphics::{Image, PixelFormat};
@@ -55,9 +57,6 @@ impl Rect {
     }
     fn valid(self) -> bool {
         self.left < self.right && self.top < self.bottom
-    }
-    fn intersects(self, b: Self) -> bool {
-        self.left < b.right && b.left < self.right && self.top < b.bottom && b.top < self.bottom
     }
     fn intersection(self, b: Self) -> Option<Self> {
         let r = Self::new(
@@ -178,8 +177,10 @@ struct Factory {
     mode_test: RefCell<Option<display::ModeTest>>,
     budget: u64,
     allocations: RefCell<Vec<(crate::graphics::WeakImage, u64)>>,
+    overlays: RefCell<Vec<presentation::Overlay>>,
+    gamma: RefCell<Rc<GammaRamp>>,
     present_count: Cell<u64>,
-    dcs: RefCell<std::collections::HashMap<u64,dc::RegisteredDc>>,
+    dcs: RefCell<std::collections::HashMap<u64, dc::RegisteredDc>>,
 }
 
 impl DirectDraw {
@@ -226,7 +227,9 @@ impl DirectDraw {
                 budget,
                 allocations: RefCell::default(),
                 present_count: Cell::new(0),
-                dcs:RefCell::default(),
+                overlays: RefCell::default(),
+                gamma: RefCell::new(Rc::new(presentation::identity_gamma())),
+                dcs: RefCell::default(),
             }),
         })
     }

@@ -56,46 +56,7 @@ pub enum Version {
     V7,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-impl Rect {
-    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
-        Self {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-    fn full(image: &Image) -> Self {
-        Self::new(0, 0, image.width() as i32, image.height() as i32)
-    }
-    fn valid(self) -> bool {
-        self.left < self.right && self.top < self.bottom
-    }
-    fn intersection(self, b: Self) -> Option<Self> {
-        let r = Self::new(
-            self.left.max(b.left),
-            self.top.max(b.top),
-            self.right.min(b.right),
-            self.bottom.min(b.bottom),
-        );
-        r.valid().then_some(r)
-    }
-    fn inside(self, b: Self) -> bool {
-        self.valid()
-            && self.left >= b.left
-            && self.top >= b.top
-            && self.right <= b.right
-            && self.bottom <= b.bottom
-    }
-}
+pub use crate::graphics::SignedRect as Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

@@ -176,14 +176,33 @@ impl Renderer {
         }) {
             return Err(RenderError::Unsupported);
         }
+        let signed = |r: Rect| {
+            crate::graphics::SignedRect::new(
+                r.left as i32,
+                r.top as i32,
+                r.right as i32,
+                r.bottom as i32,
+            )
+        };
+        self.stretch_clips((src, signed(from)), (dst, signed(to)), &[to], linear)
+    }
+
+    pub(super) fn stretch_clips(
+        &mut self,
+        (src, from): (&Image, crate::graphics::SignedRect),
+        (dst, to): (&Image, crate::graphics::SignedRect),
+        clips: &[Rect],
+        linear: bool,
+    ) -> Result<()> {
         let mut params = [0u32; 28];
-        params[..4].copy_from_slice(&[
-            from.left,
-            from.top,
-            from.right - from.left,
-            from.bottom - from.top,
-        ]);
-        params[4..8].copy_from_slice(&[to.left, to.top, to.right - to.left, to.bottom - to.top]);
+        for (fields, r) in params[..8].chunks_exact_mut(4).zip([from, to]) {
+            fields.copy_from_slice(&[
+                r.left as u32,
+                r.top as u32,
+                r.right.abs_diff(r.left),
+                r.bottom.abs_diff(r.top),
+            ]);
+        }
         params[12..15].copy_from_slice(&[
             u32::from(linear),
             u32::from(matches!(
@@ -192,7 +211,7 @@ impl Renderer {
             )),
             u32::from(image::green_bits(dst.format())),
         ]);
-        self.render_rects(src, dst, &[to], &params, true)
+        self.render_rects(src, dst, clips, &params, true)
     }
 
     fn render_rects(

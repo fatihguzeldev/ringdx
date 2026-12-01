@@ -1,4 +1,4 @@
-import init, { setup_present_workload } from "./generated/browser_fixture.js";
+import init, { setup_present_workload, verify_copy_rectangles } from "./generated/browser_fixture.js";
 
 async function scenario(width, height, latency, copy, overlay, warm, samples) {
   const canvas = document.querySelector("#ring");
@@ -80,6 +80,9 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
         "incorrect present counters " +
           JSON.stringify({ stats, maxBacklog, latency }),
       );
+    const expectedCopy = samples * ((copy ? 4 * width * height : 0) + (overlay ? 256 : 0));
+    if (copied !== expectedCopy || (warm >= 4 && stats[0] !== samples * (overlay ? 256 : 0)))
+      throw Error("unexpected present bandwidth " + JSON.stringify({ copied, expectedCopy, uploaded: stats[0] }));
     await fixture.verify(warm + samples - 1);
     return {
       name: [
@@ -90,6 +93,7 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
       ].join("-"),
       ringdx: rows,
       stats: {
+        presentationInterval: "immediate",
         accepted: stats[4],
         peakQueueBacklog: maxBacklog,
         blockedAttempts: waits,
@@ -141,9 +145,33 @@ async function synchronizedFlips() {
     fixture.free();
   }
 }
+async function copyRectangles() {
+  const canvas = document.querySelector("#ring");
+  canvas.width = 8;
+  canvas.height = 4;
+  for (const eight of [false, true]) {
+    await verify_copy_rectangles(canvas, eight);
+    const bitmap = await createImageBitmap(canvas);
+    const ctx = new OffscreenCanvas(8, 4).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const rgba = ctx.getImageData(0, 0, 8, 4).data;
+    for (let y=0; y<4; y++) for (let x=0; x<8; x++) {
+      let expected = [176,32,48,255];
+      if (y===1 || y===2) {
+        if (x < 2) expected = [48,176,64,255];
+        if (x === 4 || x===5) expected = [48,64,176,255];
+      }
+      const i=(8*y+x)*4;
+      if (expected.some((byte,n) => rgba[i+n] !== byte))
+        throw Error("copy rectangle pixel " + [eight,x,y,...rgba.slice(i,i+4)]);
+    }
+  }
+}
 try {
   await init();
   await synchronizedFlips();
+  await copyRectangles();
   const adapter = await navigator.gpu.requestAdapter(),
     q = new URLSearchParams(location.search),
     scenarios = [];

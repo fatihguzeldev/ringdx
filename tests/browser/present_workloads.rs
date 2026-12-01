@@ -259,3 +259,69 @@ impl PresentWorkload {
         ]
     }
 }
+
+#[wasm_bindgen]
+pub async fn verify_copy_rectangles(
+    canvas: web_sys::HtmlCanvasElement,
+    eight: bool,
+) -> Result<(), JsValue> {
+    use ex::*;
+    use ringdx::graphics::SignedRect;
+    let version = if eight { Version::D3d8 } else { Version::D3d9 };
+    let params = PresentationParameters {
+        swap_effect: if eight {
+            SwapEffect::CopyVsync
+        } else {
+            SwapEffect::Copy
+        },
+        interval: if eight { 0 } else { 0x8000_0000 },
+        ..PresentationParameters::windowed(4, 2, PixelFormat::Argb8888)
+    };
+    let mut device = Factory::new(version)
+        .create_device(1, 1, params)
+        .map_err(js)?;
+    let back = device.back_buffer(0).map_err(js)?;
+    let mut gpu = Renderer::new(Some(canvas)).await.map_err(js)?;
+    let rgba = |rgb: [u8; 3]| Some([rgb[0], rgb[1], rgb[2], 255].map(|v| f32::from(v) / 255.));
+    device
+        .clear(&mut gpu, &[], rgba([176, 32, 48]), None, None)
+        .map_err(js)?;
+    device
+        .present_when_ready(&mut gpu, PresentRequest::full())
+        .await
+        .map_err(js)?;
+    device
+        .clear(&mut gpu, &[], rgba([48, 64, 176]), None, None)
+        .map_err(js)?;
+    device
+        .clear(
+            &mut gpu,
+            &[Rect {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 2,
+            }],
+            rgba([48, 176, 64]),
+            None,
+            None,
+        )
+        .map_err(js)?;
+    let region = PresentRequest {
+        source: Some(SignedRect::new(-1, 0, 3, 2)),
+        destination: Some(SignedRect::new(-2, 1, 6, 3)),
+        dirty_region: Some(vec![
+            SignedRect::new(0, 0, 1, 2),
+            SignedRect::new(2, 0, 3, 2),
+        ]),
+        ..Default::default()
+    };
+    device
+        .present_when_ready(&mut gpu, region)
+        .await
+        .map_err(js)?;
+    if device.back_buffer(0).map_err(js)?.id() != back.id() || device.last_present_count() != 2 {
+        return Err(js("copy effect rotated back buffer or lost receipt"));
+    }
+    Ok(())
+}

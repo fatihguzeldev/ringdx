@@ -1,5 +1,5 @@
 use super::{device::Chain, resources::Handle, *};
-use crate::graphics::{BlitCompletion, Image, Rect, Renderer};
+use crate::graphics::{BlitCompletion, Image, Renderer, SignedRect};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -7,10 +7,10 @@ use std::{
 
 #[derive(Clone, Debug, Default)]
 pub struct PresentRequest {
-    pub source: Option<Rect>,
-    pub destination: Option<Rect>,
+    pub source: Option<SignedRect>,
+    pub destination: Option<SignedRect>,
     pub window_override: Option<u64>,
-    pub dirty_region: Option<Vec<Rect>>,
+    pub dirty_region: Option<Vec<SignedRect>>,
     pub flags: u32,
 }
 impl PresentRequest {
@@ -116,23 +116,22 @@ fn output_frame(
     image: &Image,
     req: &PresentRequest,
     gamma: Option<&Rc<crate::directdraw::GammaRamp>>,
+    copies: bool,
 ) -> Result<Option<BlitCompletion>> {
-    if req.source.is_some()
-        || req.destination.is_some()
-        || req.dirty_region.is_some()
-        || req.window_override.is_some()
-    {
-        return Err(Error::NOT_AVAILABLE);
-    }
-    if let Some(gamma) = gamma {
+    if copies {
+        render.present_copy_image(
+            image,
+            req.source,
+            req.destination,
+            req.dirty_region.as_deref(),
+            gamma,
+        )?
+    } else if let Some(gamma) = gamma {
         render.present_gamma_image(image, gamma)?
     } else {
         render.present_image(image)?
     }
     Ok(render.blit_completion()?)
-}
-fn valid_rect(r: Rect) -> bool {
-    r.left < r.right && r.top < r.bottom
 }
 impl Device {
     pub fn create_additional_swap_chain(
@@ -279,6 +278,12 @@ impl Device {
     ) -> Result<PresentAttempt> {
         let gamma = self.chain.gamma.clone();
         let periods = self.params.refresh_periods(self.version);
+        let copies = self.params.swap_effect.copies();
+        let default_window = if self.params.window != 0 {
+            self.params.window
+        } else {
+            self.creation.focus_window
+        };
         let pending_tick = self
             .chain
             .next_refresh
@@ -286,7 +291,10 @@ impl Device {
             .filter(|f| !f.is_complete())
             .cloned();
         let mut next_tick = None;
-        let frame = self.attempt_with(None, request, |image, req, _| {
+        let frame = self.attempt_with(None, request, |image, req, window| {
+            if window != default_window {
+                return Err(Error::NOT_AVAILABLE);
+            }
             if periods > 0
                 && req.flags & FORCEIMMEDIATE == 0
                 && let Some(tick) = &pending_tick
@@ -299,7 +307,7 @@ impl Device {
                     None => render.next_display_refresh(periods)?,
                 };
             }
-            output_frame(render, image, req, gamma.as_ref()).map(Submission::Sent)
+            output_frame(render, image, req, gamma.as_ref(), copies).map(Submission::Sent)
         })?;
         if let PresentAttempt::Accepted(ref p) = frame
             && p.status == PresentStatus::Presented
@@ -387,19 +395,18 @@ impl Device {
                 && (extra.is_none() && request.flags != 0
                     || request.flags & !(DONOTWAIT | LINEAR) != 0)
             || !copy && touches_rects
-            || flip_ex && request.window_override.is_some()
+            || flip_ex && request.window_override.is_some_and(|window| window != 0)
             || request.flags & FORCEIMMEDIATE != 0 && !flip_ex
             || request.flags & DONOTFLIP != 0 && p.windowed && !flip_ex
         {
             return Err(Error::INVALID_CALL);
         }
-        let within = |r: Rect| valid_rect(r) && r.right <= p.width && r.bottom <= p.height;
-        if request.source.is_some_and(|r| !within(r))
-            || request.destination.is_some_and(|r| !valid_rect(r))
+        if request.source.is_some_and(|r| !r.valid())
+            || request.destination.is_some_and(|r| !r.valid())
             || request
                 .dirty_region
                 .as_ref()
-                .is_some_and(|rs| rs.iter().any(|r| !within(*r)))
+                .is_some_and(|rects| rects.iter().any(|r| !r.valid()))
         {
             return Err(Error::INVALID_CALL);
         }

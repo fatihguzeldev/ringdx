@@ -8,6 +8,47 @@ pub struct Rect {
     pub bottom: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignedRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl SignedRect {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+    pub(crate) fn full(image: &Image) -> Self {
+        Self::new(0, 0, image.width() as i32, image.height() as i32)
+    }
+    pub(crate) fn valid(self) -> bool {
+        self.left < self.right && self.top < self.bottom
+    }
+    pub(crate) fn intersection(self, b: Self) -> Option<Self> {
+        let r = Self::new(
+            self.left.max(b.left),
+            self.top.max(b.top),
+            self.right.min(b.right),
+            self.bottom.min(b.bottom),
+        );
+        r.valid().then_some(r)
+    }
+    pub(crate) fn inside(self, b: Self) -> bool {
+        self.valid()
+            && self.left >= b.left
+            && self.top >= b.top
+            && self.right <= b.right
+            && self.bottom <= b.bottom
+    }
+}
+
 /// Copy source texels outside the inclusive native key range, preserving their alpha.
 /// Destination coordinates are signed so clipping does not change stretch sampling.
 pub struct SourceKeyBlit<'a> {
@@ -305,6 +346,25 @@ pub trait Renderer {
     /// Present this image to the configured full-window output in command order.
     fn present_image(&mut self, _image: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
+    }
+
+    /// Copy the requested back-buffer region into the retained client-area contents.
+    fn present_copy_image(
+        &mut self,
+        image: &Image,
+        source: Option<SignedRect>,
+        destination: Option<SignedRect>,
+        dirty: Option<&[SignedRect]>,
+        gamma: Option<&std::rc::Rc<[[u16; 256]; 3]>>,
+    ) -> Result<(), RenderError> {
+        if source.is_some() || destination.is_some() || dirty.is_some() {
+            return Err(RenderError::Unsupported);
+        }
+        if let Some(gamma) = gamma {
+            self.present_gamma_image(image, gamma)
+        } else {
+            self.present_image(image)
+        }
     }
 
     /// A canvas rendering opportunity. This receipt cannot confirm physical scanout.

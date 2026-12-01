@@ -61,18 +61,19 @@ fn source_at(xy:vec2u)->vec2i {
 }
 
 @fragment fn stretch_rect(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let coord = vec2f(params.source.xy) + (position.xy - vec2f(params.destination.xy))
+    let coord = vec2f(bitcast<vec2i>(params.source.xy)) + (position.xy - vec2f(bitcast<vec2i>(params.destination.xy)))
         * vec2f(params.source.zw) / vec2f(params.destination.zw);
-    let lo = vec2i(params.source.xy);
-    let hi = lo + vec2i(params.source.zw) - 1;
+    let origin = bitcast<vec2i>(params.source.xy);
+    let lo = max(origin, vec2i(0));
+    let hi = min(bitcast<vec2i>(params.source.xy + params.source.zw) - 1, vec2i(textureDimensions(layer)) - 1);
     var value: vec4f;
     if params.formats.x == 0u {
         value = textureLoad(layer, clamp(vec2i(floor(coord)), lo, hi), 0);
     } else {
-        let origin = vec2i(floor(coord - 0.5));
+        let base = vec2i(floor(coord - 0.5));
         let weight = fract(coord - 0.5);
-        let a = clamp(origin, lo, hi);
-        let b = clamp(origin + 1, lo, hi);
+        let a = clamp(base, lo, hi);
+        let b = clamp(base + 1, lo, hi);
         value = mix(mix(textureLoad(layer, a, 0), textureLoad(layer, vec2i(b.x, a.y), 0), weight.x),
                     mix(textureLoad(layer, vec2i(a.x, b.y), 0), textureLoad(layer, b, 0), weight.x), weight.y);
     }

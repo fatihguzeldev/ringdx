@@ -43,6 +43,7 @@ struct Resident {
     revision: Cell<u64>,
 }
 struct Canvas {
+    copy_front: Option<Image>,
     html: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -180,6 +181,7 @@ impl Renderer {
             surface.configure(&device, &config);
             let pipeline = shaders.pipeline(&device, config.format, None);
             Some(Canvas {
+                copy_front: None,
                 html,
                 surface,
                 config,
@@ -608,6 +610,16 @@ impl Render for Renderer {
     fn present_image(&mut self, image: &Image) -> Result<()> {
         self.present(image)
     }
+    fn present_copy_image(
+        &mut self,
+        image: &Image,
+        source: Option<crate::graphics::SignedRect>,
+        destination: Option<crate::graphics::SignedRect>,
+        dirty: Option<&[crate::graphics::SignedRect]>,
+        gamma: Option<&Rc<[[u16; 256]; 3]>>,
+    ) -> Result<()> {
+        self.present_copy(image, source, destination, dirty, gamma)
+    }
     fn next_display_refresh(
         &mut self,
         periods: u8,
@@ -620,6 +632,14 @@ impl Render for Renderer {
         Ok(Some(tick))
     }
     fn present_gamma_image(&mut self, image: &Image, gamma: &Rc<[[u16; 256]; 3]>) -> Result<()> {
+        if self
+            .canvas
+            .as_ref()
+            .and_then(|c| c.copy_front.as_ref())
+            .is_some_and(|front| front.id() != image.id())
+        {
+            return self.present_copy(image, None, None, None, Some(gamma));
+        }
         let rect = [0, 0, image.width() as i32, image.height() as i32];
         let layer = composite::Layer {
             image,

@@ -169,7 +169,10 @@ impl State {
                 14 | 16 | 53 | 54 | 55 | 136 | 137 | 141 | 142 | 145 | 161 => 1,
                 19 | 146 | 207 => 2,
                 23 => 4,
-                8 => 3,
+                8 | 172 => 3,
+                173 | 186..=188 => 1,
+                189 => 8,
+                193 => u32::MAX,
                 9 => 2,
                 20 | 208 => 1,
                 22 => 3,
@@ -198,7 +201,7 @@ impl State {
                     }
                 }
                 2 | 5 => 2,
-                3 | 6 | 28 => 1,
+                3 | 6 | 26..=28 => 1,
                 11 => stage,
                 _ => 0,
             },
@@ -278,7 +281,10 @@ pub struct StateBlock {
     changes: BTreeMap<Member, Value>,
 }
 fn pixel_render(key: u32) -> bool {
-    matches!(key,7|14|15|19|20|23..=29|34..=38|52..=60|161|162|168|171|174..=176|185..=195|206..=209)
+    matches!(key,7..=9|14..=16|19|20|23..=29|36..=38|52..=60|128..=135|142|145..=148|168|171|174..=176|185..=195|198..=209)
+}
+fn vertex_render(key: u32) -> bool {
+    matches!(key,22|28|34..=38|48|136|137|139..=143|145..=148|151|152|154..=163|165..=167|170|172|173|178..=184)
 }
 fn known_render(key: u32) -> bool {
     matches!(key,7..=9|14..=16|19|20|22..=29|34..=38|48|52..=60|128..=137|139..=143|145..=148|151|152|154..=163|165..=168|170..=176|178..=185|186..=195|198..=209)
@@ -609,10 +615,9 @@ impl Device {
         }
         let mut members = BTreeSet::new();
         if kind != StateBlockKind::Vertex {
-            members.extend([Member::Kernel, Member::Palette]);
+            members.insert(Member::Kernel);
             for i in 0..16 {
-                members.insert(Member::Texture(i));
-                for k in 1..=13 {
+                for k in 1..=12 {
                     members.insert(Member::Sampler(i, k));
                 }
             }
@@ -625,11 +630,33 @@ impl Device {
             }
         }
         if kind != StateBlockKind::Pixel {
-            members.insert(Member::Material);
+            for slot in 0..STREAMS {
+                members.insert(Member::Frequency(slot));
+            }
+            for i in 0..SAMPLERS {
+                members.insert(Member::Sampler(i, 13));
+            }
+            for i in 0..8 {
+                members.extend([Member::Stage(i, 11), Member::Stage(i, 24)]);
+            }
             for &i in self.state.lights.keys() {
                 members.extend([Member::Light(i), Member::LightEnable(i)]);
             }
-            members.extend([Member::Viewport, Member::Indices, Member::Scissor]);
+        }
+        if kind == StateBlockKind::All {
+            members.extend([
+                Member::Material,
+                Member::Palette,
+                Member::Viewport,
+                Member::Indices,
+                Member::Scissor,
+            ]);
+            for i in 0..SAMPLERS {
+                members.insert(Member::Texture(i));
+                for key in 1..=13 {
+                    members.insert(Member::Sampler(i, key));
+                }
+            }
             for slot in 0..STREAMS {
                 members.insert(Member::Stream(slot));
                 members.insert(Member::Frequency(slot));
@@ -642,7 +669,10 @@ impl Device {
             }
         }
         for key in (0..=209).filter(|k| known_render(*k)) {
-            if kind == StateBlockKind::All || (kind == StateBlockKind::Pixel) == pixel_render(key) {
+            if kind == StateBlockKind::All
+                || kind == StateBlockKind::Pixel && pixel_render(key)
+                || kind == StateBlockKind::Vertex && vertex_render(key)
+            {
                 members.insert(Member::Render(key));
             }
         }

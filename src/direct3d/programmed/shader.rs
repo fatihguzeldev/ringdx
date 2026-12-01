@@ -269,6 +269,78 @@ impl Device {
     ) -> Result<&[[f32; 4]]> {
         Ok(&self.state.banks[stage_slot(stage)].float[self.float_range(stage, start, count)?])
     }
+    pub fn int_constants(
+        &self,
+        stage: ShaderStage,
+        start: usize,
+        count: usize,
+    ) -> Result<&[[i32; 4]]> {
+        if self.version == Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        self.state.banks[stage_slot(stage)]
+            .int
+            .get(start..start.checked_add(count).ok_or(Error::INVALID_CALL)?)
+            .ok_or(Error::INVALID_CALL)
+    }
+    pub fn bool_constants(
+        &self,
+        stage: ShaderStage,
+        start: usize,
+        output: &mut [bool],
+    ) -> Result<()> {
+        if self.version == Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        let vals = self.state.banks[stage_slot(stage)]
+            .bool_
+            .get(start..start.checked_add(output.len()).ok_or(Error::INVALID_CALL)?)
+            .ok_or(Error::INVALID_CALL)?;
+        for (o, v) in output.iter_mut().zip(vals) {
+            *o = v[0] != 0
+        }
+        Ok(())
+    }
+    pub fn shader8(&self, stage: ShaderStage) -> Result<u32> {
+        if self.version != Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(match stage {
+            ShaderStage::Vertex if self.state.fvf != 0 => self.state.fvf,
+            ShaderStage::Vertex => self
+                .state
+                .layout
+                .as_ref()
+                .and_then(|l| {
+                    self.objects.tokens.iter().find_map(|(token, v)| {
+                        matches!(v,Token::Vertex(d,_)if d.id()==l.id()).then_some(*token)
+                    })
+                })
+                .unwrap_or(0),
+            ShaderStage::Pixel => self.state.shaders[1]
+                .as_ref()
+                .and_then(|p| {
+                    self.objects.tokens.iter().find_map(|(token, v)| {
+                        matches!(v,Token::Pixel(s)if s.id()==p.id()).then_some(*token)
+                    })
+                })
+                .unwrap_or(0),
+        })
+    }
+    pub fn shader_function8(&self, stage: ShaderStage, token: u32) -> Result<&[u8]> {
+        match (stage, self.objects.tokens.get(&token)) {
+            (ShaderStage::Vertex, Some(Token::Vertex(_, Some(s))))
+            | (ShaderStage::Pixel, Some(Token::Pixel(s))) => Ok(s.bytecode()),
+            (ShaderStage::Vertex, Some(Token::Vertex(_, None))) => Ok(&[]),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+    pub fn shader_declaration8(&self, token: u32) -> Result<&[u8]> {
+        match self.objects.tokens.get(&token) {
+            Some(Token::Vertex(d, _)) => Ok(d.inner.bytecode()),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
     pub fn set_int_constants(
         &mut self,
         stage: ShaderStage,

@@ -1,0 +1,161 @@
+use super::{GpuImage, image};
+
+/// Depth24PlusStencil8 has no portable linear depth representation. Convert between
+/// native D24S8 words and the browser's depth representation on the GPU.
+pub(super) struct Transfer {
+    pack: wgpu::RenderPipeline,
+    unpack: wgpu::RenderPipeline,
+}
+impl Transfer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::include_wgsl!("depth.wgsl"));
+        let pipeline = |unpack: bool| {
+            let colors = [Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::R32Uint,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("D24S8 conversion"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("screen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                primitive: Default::default(),
+                depth_stencil: unpack.then(|| wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24PlusStencil8,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(if unpack { "unpack" } else { "pack" }),
+                    targets: if unpack { &[] } else { &colors },
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            pack: pipeline(false),
+            unpack: pipeline(true),
+        }
+    }
+    fn words(device: &wgpu::Device, gpu: &GpuImage, usage: wgpu::TextureUsages) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("native packed D24S8"),
+            size: gpu.texture.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Uint,
+            usage,
+            view_formats: &[],
+        })
+    }
+    pub fn upload(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpu: &GpuImage,
+        bytes: &[u8],
+        pitch: u32,
+    ) {
+        let (w, h) = (gpu.texture.width(), gpu.texture.height());
+        let packed = Self::words(
+            device,
+            gpu,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let mut words = Vec::with_capacity((w * h * 4) as usize);
+        let mut stencil = Vec::with_capacity((w * h) as usize);
+        for row in bytes.chunks_exact(pitch as usize) {
+            let row = &row[..w as usize * 4];
+            words.extend_from_slice(row);
+            stencil.extend(row.iter().step_by(4));
+        }
+        image::write(queue, packed.as_image_copy(), &words, w * 4, w, h);
+        let mut dest = gpu.texture.as_image_copy();
+        dest.aspect = wgpu::TextureAspect::StencilOnly;
+        image::write(queue, dest, &stencil, w, w, h);
+        let view = packed.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.unpack.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &gpu.view,
+                    depth_ops: Some(super::ops(Some(1.))),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.unpack);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+    }
+
+    pub fn pack(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        gpu: &GpuImage,
+    ) -> wgpu::Texture {
+        let tex = Self::words(
+            device,
+            gpu,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let view = tex.create_view(&Default::default());
+        let aspect = |aspect| {
+            gpu.texture.create_view(&wgpu::TextureViewDescriptor {
+                aspect,
+                ..Default::default()
+            })
+        };
+        let depth = aspect(wgpu::TextureAspect::DepthOnly);
+        let stencil = aspect(wgpu::TextureAspect::StencilOnly);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pack.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&stencil),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(super::attachment(
+                &view,
+                Some(wgpu::Color::TRANSPARENT),
+            ))],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pack);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        tex
+    }
+}

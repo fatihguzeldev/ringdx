@@ -311,3 +311,51 @@ fn full_write_lock_can_replace_gpu_authority_without_readback() {
     assert!(!image.accept_readback(rev, &[11; 8]));
     assert_eq!(bytes(&s), [0, 1, 2, 0, 3, 4, 5, 0]);
 }
+
+#[test]
+fn duplicate_surfaces_share_the_restored_allocation() {
+    let dd = factory();
+    let s = dd
+        .create_surface(SurfaceDesc::offscreen(1, 1, Xrgb8888))
+        .unwrap();
+    let alias = dd.duplicate_surface(&s).unwrap();
+    let retired = s.backing_image().unwrap();
+    s.lose();
+    assert!(alias.is_lost());
+    alias.restore().unwrap();
+    let restored = alias.backing_image().unwrap();
+    assert_ne!(retired.id(), restored.id());
+    assert_eq!(restored.id(), s.backing_image().unwrap().id());
+}
+
+#[test]
+fn reentry_on_a_borrowed_image_returns_busy_without_mutation() {
+    let dd = factory();
+    let s = dd
+        .create_surface(SurfaceDesc::offscreen(4, 1, Index8))
+        .unwrap();
+    let img = s.read_image().unwrap();
+    img.try_read(|_| {
+        assert_eq!(
+            s.blt(
+                None,
+                None,
+                None,
+                Blit {
+                    op: RasterOp::White,
+                    ..Default::default()
+                }
+            ),
+            Err(Error::SurfaceBusy)
+        )
+    })
+    .unwrap();
+    img.try_write(|_| {
+        assert!(matches!(
+            s.lock(None, Access::Read),
+            Err(Error::SurfaceBusy)
+        ))
+    })
+    .unwrap();
+    assert_eq!(bytes(&s), [0; 4]);
+}

@@ -118,7 +118,7 @@ pub(super) struct Record {
     id: u64,
     creator: DirectDraw,
     desc: Cell<SurfaceDesc>,
-    image: RefCell<Option<Image>>,
+    storage: RefCell<Rc<Storage>>,
     implicit: bool,
     backs: RefCell<Vec<Surface>>,
     mip: RefCell<Option<Surface>>,
@@ -134,6 +134,18 @@ pub(super) struct Record {
     unique: Cell<u32>,
     private: RefCell<HashMap<[u8; 16], PrivateEntry>>,
 }
+// All duplicated surfaces follow one allocation across loss and restoration.
+struct Storage {
+    image: RefCell<Option<Image>>,
+}
+impl Storage {
+    fn new(image: Image) -> Rc<Self> {
+        Rc::new(Self {
+            image: RefCell::new(Some(image)),
+        })
+    }
+}
+
 struct PrivateEntry {
     value: PrivateData,
     stamp: Option<(u32, u64, u64)>,
@@ -155,15 +167,26 @@ impl Surface {
         }
         Ok(image)
     }
-    fn record(dd: &DirectDraw, desc: SurfaceDesc, image: Image, implicit: bool) -> Self {
-        Self {
+    fn record(
+        dd: &DirectDraw,
+        desc: SurfaceDesc,
+        storage: Rc<Storage>,
+        implicit: bool,
+    ) -> Result<Self, Error> {
+        let image_id = storage
+            .image
+            .borrow()
+            .as_ref()
+            .ok_or(Error::SurfaceLost)?
+            .id();
+        Ok(Self {
             version: dd.surface_version(),
             inner: Rc::new(Record {
                 id: next_id(),
                 creator: dd.clone(),
                 desc: Cell::new(desc),
-                original_gdi: Cell::new(image.id()),
-                image: RefCell::new(Some(image)),
+                original_gdi: Cell::new(image_id),
+                storage: RefCell::new(storage),
                 implicit,
                 backs: RefCell::default(),
                 mip: RefCell::default(),
@@ -178,7 +201,7 @@ impl Surface {
                 unique: Cell::new(1),
                 private: RefCell::default(),
             }),
-        }
+        })
     }
     pub(super) fn create(dd: &DirectDraw, desc: SurfaceDesc) -> Result<Self, Error> {
         dd.test_cooperative_level()?;
@@ -206,7 +229,7 @@ impl Surface {
         {
             return Err(Error::OutOfVideoMemory);
         }
-        let root = Self::record(dd, desc, Self::allocate(dd, desc)?, false);
+        let root = Self::record(dd, desc, Storage::new(Self::allocate(dd, desc)?), false)?;
         let mut created = vec![Rc::downgrade(&root.inner)];
         for _ in 0..desc.back_buffers {
             let d = SurfaceDesc {
@@ -214,7 +237,7 @@ impl Surface {
                 back_buffers: 0,
                 ..desc
             };
-            let child = Self::record(dd, d, Self::allocate(dd, d)?, true);
+            let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), true)?;
             created.push(Rc::downgrade(&child.inner));
             root.inner.backs.borrow_mut().push(child);
         }
@@ -227,7 +250,7 @@ impl Surface {
                 mip_levels: desc.mip_levels - level,
                 ..desc
             };
-            let child = Self::record(dd, d, Self::allocate(dd, d)?, true);
+            let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), true)?;
             created.push(Rc::downgrade(&child.inner));
             *parent.inner.mip.borrow_mut() = Some(child.clone());
             parent = child;
@@ -243,7 +266,7 @@ impl Surface {
         if source.inner.implicit || d.render_target || d.role == Role::Primary || d.mip_levels > 1 {
             return Err(Error::CantDuplicate);
         }
-        let surface = Self::record(dd, d, source.backing_image()?, false);
+        let surface = Self::record(dd, d, source.inner.storage.borrow().clone(), false)?;
         dd.inner
             .surfaces
             .borrow_mut()
@@ -272,7 +295,13 @@ impl Surface {
         self.inner.desc.get()
     }
     pub fn backing_image(&self) -> Result<Image, Error> {
-        self.inner.image.borrow().clone().ok_or(Error::SurfaceLost)
+        self.inner
+            .storage
+            .borrow()
+            .image
+            .borrow()
+            .clone()
+            .ok_or(Error::SurfaceLost)
     }
     pub(super) fn idle_image(&self) -> Result<Image, Error> {
         let i = self.backing_image()?;
@@ -337,6 +366,9 @@ impl Surface {
             .map(|s| s.query_interface(self.version))
             .ok_or(Error::NotFound)
     }
+    pub fn is_mip_sublevel(&self) -> bool {
+        self.inner.implicit && self.descriptor().role == Role::Texture
+    }
     pub fn mip_level(&self, level: u32) -> Result<Self, Error> {
         let mut current = self.clone();
         for _ in 0..level {
@@ -375,7 +407,7 @@ impl Surface {
         fn reverse<F: Fn(usize) -> S, S: AsRef<Record>>(get: F, mut first: usize, mut end: usize) {
             while first + 1 < end {
                 end -= 1;
-                get(first).as_ref().image.swap(&get(end).as_ref().image);
+                get(first).as_ref().storage.swap(&get(end).as_ref().storage);
                 first += 1;
             }
         }
@@ -405,17 +437,17 @@ impl Surface {
         }
     }
     pub fn is_lost(&self) -> bool {
-        self.inner.image.borrow().is_none()
+        self.inner.storage.borrow().image.borrow().is_none()
     }
     pub fn lose(&self) {
-        self.inner.image.borrow_mut().take();
+        self.inner.storage.borrow().image.borrow_mut().take();
     }
     pub fn restore(&self) -> Result<(), Error> {
         self.inner.creator.test_cooperative_level()?;
         if self.is_lost() {
             let image = Self::allocate(&self.inner.creator, self.descriptor())?;
             self.inner.original_gdi.set(image.id());
-            *self.inner.image.borrow_mut() = Some(image);
+            *self.inner.storage.borrow().image.borrow_mut() = Some(image);
         }
         Ok(())
     }
@@ -438,7 +470,7 @@ impl Surface {
             pitch: Some(image.pitch()),
             ..d
         });
-        *self.inner.image.borrow_mut() = Some(image);
+        *self.inner.storage.borrow_mut() = Storage::new(image);
         Ok(())
     }
     pub fn page_lock(&self) -> Result<(), Error> {
@@ -504,8 +536,10 @@ impl Surface {
         .ok_or(Error::NoColorKey)
     }
     fn stamp(&self) -> (u32, u64, u64) {
-        let image = self.inner.image.borrow();
-        let (id, rev) = image
+        let storage = self.inner.storage.borrow();
+        let (id, rev) = storage
+            .image
+            .borrow()
             .as_ref()
             .map(|i| (i.id(), i.revision()))
             .unwrap_or_default();
@@ -584,6 +618,7 @@ pub struct Lock {
     rect: Rect,
     access: Access,
     bytes: Vec<u8>,
+    leased: bool,
 }
 impl Surface {
     pub fn lock(&self, rect: Option<Rect>, access: Access) -> Result<Lock, Error> {
@@ -623,6 +658,7 @@ impl Surface {
             rect,
             access,
             bytes,
+            leased: true,
         })
     }
 }
@@ -642,12 +678,19 @@ impl Lock {
         }
         Ok(&mut self.bytes)
     }
-    pub fn unlock(self) -> Result<(), Error> {
+    fn release_lease(&mut self) {
+        if self.leased {
+            self.image.release_lease();
+            self.leased = false;
+        }
+    }
+    pub fn unlock(mut self) -> Result<(), Error> {
         if self.surface.backing_image()?.id() != self.image.id() {
             return Err(Error::SurfaceLost);
         }
+        // No host callback runs between releasing the exclusive lease and publishing its bytes.
+        self.release_lease();
         if self.access == Access::Write && self.rect == Rect::full(&self.image) {
-            self.image.release_lease();
             return self
                 .image
                 .replace_bytes(&self.bytes)
@@ -672,6 +715,6 @@ impl Lock {
 }
 impl Drop for Lock {
     fn drop(&mut self) {
-        self.image.release_lease();
+        self.release_lease();
     }
 }

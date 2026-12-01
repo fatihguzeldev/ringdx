@@ -34,6 +34,7 @@ mod browser {
     include!("programmed_raster.rs");
     include!("vertex_blending.rs");
     include!("process_readback.rs");
+    include!("draw_uploads.rs");
     include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");

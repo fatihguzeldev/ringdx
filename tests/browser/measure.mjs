@@ -53,6 +53,7 @@ async function run() {
     "verify_d3d9_sampler_borders",
     "verify_vertex_blending",
     "verify_process_readback",
+    "verify_draw_uploads",
     "verify_conditional_shader_outputs",
     "verify_native_copy",
     "verify_cull",

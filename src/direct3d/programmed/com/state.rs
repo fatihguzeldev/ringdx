@@ -104,7 +104,24 @@ impl Objects {
             _ => Err(Error::INVALID_CALL),
         }
     }
-    pub fn query_data(&mut self, id: ObjectId, out: Option<&mut [u8]>) -> Result<bool> {
+    pub fn query_type(&self, id: ObjectId) -> Result<QueryType> {
+        match &self.entry(id)?.object {
+            Object::Event(_) => Ok(QueryType::Event),
+            Object::Timer(q) => Ok(q.kind()),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+    pub fn query_data(
+        &mut self,
+        id: ObjectId,
+        renderer: &mut impl Renderer,
+        out: Option<&mut [u8]>,
+        flags: u32,
+    ) -> Result<bool> {
+        if flags & !1 != 0 {
+            return Err(Error::INVALID_CALL);
+        }
+
         let owner = self.entry(id)?.parent.ok_or(Error::INVALID_CALL)?;
         let [Some(q), Some(owner)] = self.entries.get_disjoint_mut([&id, &owner]) else {
             return Err(Error::INVALID_CALL);
@@ -112,11 +129,15 @@ impl Objects {
         let Object::Device(d) = &owner.object else {
             return Err(Error::INVALID_CALL);
         };
-        match &mut q.object {
+        let ready = match &mut q.object {
             Object::Event(q) => d.event_data(q, out),
             Object::Timer(q) => d.timer_data(q, out),
             _ => Err(Error::INVALID_CALL),
+        }?;
+        if !ready && flags == 1 {
+            renderer.submit_pending()?;
         }
+        Ok(ready)
     }
 }
 

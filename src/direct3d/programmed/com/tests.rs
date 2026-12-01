@@ -173,3 +173,47 @@ fn internal_chain_bindings_allow_reset_after_all_guest_chain_and_back_buffer_ref
     o.release(buf).unwrap();
     assert!(o.device_mut(d).unwrap().reset(9, params).is_ok());
 }
+
+#[test]
+fn pending_query_flushes_only_when_requested_and_preserves_result_until_ready() {
+    use crate::graphics::{BlitCompletion, Clear, Draw, RenderError, Renderer};
+    #[derive(Default)]
+    struct Queue {
+        receipt: BlitCompletion,
+        submits: u32,
+    }
+    impl Renderer for Queue {
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+            Ok(Some(self.receipt.clone()))
+        }
+        fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
+            self.submits += 1;
+            Ok(())
+        }
+    }
+    let mut queue = Queue::default();
+    let mut o = Objects::new(6);
+    let (_, d) = create(&mut o, Version::D3d9, PointerWidth::Bits64);
+    let q = o.create_query(d, &queue, QueryType::Event).unwrap();
+    assert_eq!(o.query_type(q).unwrap().result_bytes(), 4);
+    o.issue(q, &mut queue, QueryIssue::End).unwrap();
+    let mut out = [0xdd; 4];
+    assert_eq!(o.query_data(q, &mut queue, Some(&mut out), 0), Ok(false));
+    assert_eq!(
+        o.query_data(q, &mut queue, Some(&mut out), 2),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(queue.submits, 0);
+    assert_eq!(o.query_data(q, &mut queue, Some(&mut out), 1), Ok(false));
+    assert_eq!(out, [0xdd; 4]);
+    queue.receipt.complete();
+    assert_eq!(o.query_data(q, &mut queue, Some(&mut out), 1), Ok(true));
+    assert_eq!(out, 1u32.to_le_bytes());
+    assert_eq!(queue.submits, 1);
+}

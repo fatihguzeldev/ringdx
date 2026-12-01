@@ -2,12 +2,21 @@ use super::*;
 use crate::graphics::{BlitCompletion, Renderer};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
 pub enum QueryType {
-    Event,
-    Occlusion,
-    Timestamp,
-    TimestampFrequency,
-    TimestampDisjoint,
+    Event = 8,
+    Occlusion = 9,
+    Timestamp = 10,
+    TimestampDisjoint = 11,
+    TimestampFrequency = 12,
+}
+impl QueryType {
+    pub fn result_bytes(self) -> u32 {
+        match self {
+            Self::Timestamp | Self::TimestampFrequency => 8,
+            _ => 4,
+        }
+    }
 }
 pub struct EventQuery {
     owner: u64,
@@ -100,15 +109,21 @@ mod tests {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
 pub enum QueryIssue {
-    Begin,
-    End,
+    Begin = 2,
+    End = 1,
 }
 pub struct TimerQuery {
     owner: u64,
     generation: u64,
     kind: QueryType,
     state: TimerState,
+}
+impl TimerQuery {
+    pub fn kind(&self) -> QueryType {
+        self.kind
+    }
 }
 enum TimerState {
     Signaled,
@@ -184,11 +199,7 @@ impl Device {
     }
     pub fn timer_data(&self, q: &TimerQuery, output: Option<&mut [u8]>) -> Result<bool> {
         self.live()?;
-        let size = if q.kind == QueryType::TimestampDisjoint {
-            4
-        } else {
-            8
-        };
+        let size = q.kind.result_bytes() as usize;
         if q.owner != self.owner
             || q.generation != self.generation
             || output.as_ref().is_some_and(|v| v.len() != size)

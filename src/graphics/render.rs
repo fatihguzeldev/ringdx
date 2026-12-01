@@ -421,6 +421,10 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    /// Submit pending work without waiting for completion or manufacturing another fence.
+    fn submit_pending(&mut self) -> Result<(), RenderError> {
+        Ok(())
+    }
     /// Reclaim unused cached resources without changing the contents of live images.
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())

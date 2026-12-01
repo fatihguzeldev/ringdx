@@ -15,7 +15,7 @@ use std::rc::Rc;
 #[derive(Clone, Default)]
 pub(super) struct Resolved {
     uniforms: [Option<Rc<FixedUniforms>>; 2],
-    pub(super) stages: Option<Rc<[FixedStage; 8]>>,
+    stages: [Option<Rc<[FixedStage; 8]>>; 6],
     pub(super) raster: Option<Raster>,
 }
 impl Resolved {
@@ -31,19 +31,24 @@ impl Resolved {
             | Member::Light(_)
             | Member::LightEnable(_) => self.uniforms = Default::default(),
             Member::Texture(_) => {
-                self.stages = None;
+                self.stages = Default::default();
                 self.uniforms = Default::default();
             }
             Member::Kernel | Member::Sampler(_, 5 | 6) => self.uniforms = Default::default(),
             Member::Stage(_, 7..=10 | 22 | 23 | 32) => self.uniforms = Default::default(),
-            Member::Stage(..) => self.stages = None,
+            Member::Stage(..) => self.stages = Default::default(),
             _ => {}
         }
     }
 }
 impl State {
     pub(super) fn stages(&mut self) -> Result<Rc<[FixedStage; 8]>> {
-        if let Some(s) = &self.resolved.stages {
+        let fixed_vertex = self.shaders[0].is_none();
+        let pixel_model = self.shaders[1]
+            .as_ref()
+            .map_or(0, |s| usize::from(s.inner.version().0.min(2)));
+        let key = usize::from(fixed_vertex) * 3 + pixel_model;
+        if let Some(s) = &self.resolved.stages[key] {
             return Ok(s.clone());
         }
         let mut stages = [FixedStage::default(); 8];
@@ -52,7 +57,19 @@ impl State {
             let command = |op, a, b, c| -> Result<u32> {
                 let alpha = op == 4;
                 let op = k(op);
-                let args = [k(a), k(b), k(c)];
+                let args = [
+                    if matches!(op, 1 | 3 | 22 | 23) {
+                        0
+                    } else {
+                        k(a)
+                    },
+                    if matches!(op, 1 | 2 | 17 | 22 | 23) {
+                        0
+                    } else {
+                        k(b)
+                    },
+                    if op >= 25 { k(c) } else { 0 },
+                ];
                 if !(1..=26).contains(&op) {
                     return Err(if alpha {
                         Error::UNSUPPORTED_ALPHA_OPERATION
@@ -74,27 +91,36 @@ impl State {
                 TextureKind::Cube => SamplerDimension::Cube,
                 TextureKind::Volume => SamplerDimension::Volume,
             });
-            let rgb = command(1, 2, 3, 26)?;
-            let alpha = command(4, 5, 6, 27)?;
-            let t = k(24);
+            if pixel_model == 0 && (k(1) == 1 || texture.is_none() && k(2) & 15 == 2) {
+                break;
+            }
+            let t = if fixed_vertex || pixel_model == 0 {
+                k(24)
+            } else {
+                0
+            };
             if t & !0x107 != 0 || (t & 7) > 4 || t & 0x100 != 0 && t & 7 == 0 {
                 return Err(Error::INVALID_CALL);
             }
             *stage = FixedStage {
-                rgb: if texture.is_none() && k(2) & 15 == 2 {
-                    1
+                rgb: if pixel_model == 0 {
+                    command(1, 2, 3, 26)?
                 } else {
-                    rgb
+                    1
                 },
-                alpha,
-                write_temp: k(28) == 5,
-                coordinates: k(11),
+                alpha: if pixel_model == 0 {
+                    command(4, 5, 6, 27)?
+                } else {
+                    0
+                },
+                write_temp: pixel_model == 0 && k(28) == 5,
+                coordinates: if fixed_vertex { k(11) } else { 0 },
                 transform: t as u16,
-                texture,
+                texture: if pixel_model < 2 { texture } else { None },
             }
         }
         let stages = Rc::new(stages);
-        self.resolved.stages = Some(stages.clone());
+        self.resolved.stages[key] = Some(stages.clone());
         Ok(stages)
     }
     pub(super) fn fixed_uniforms(&mut self, lit_input: bool) -> Rc<FixedUniforms> {

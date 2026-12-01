@@ -106,6 +106,8 @@ mod tests {
             )
             .unwrap();
         d.set_texture(0, Some(&texture)).unwrap();
+        d.set_stage_state(2, 4, 99).unwrap();
+        assert_eq!(d.validate_device(), Ok(1));
         d.set_stage_state(0, 4, 99).unwrap();
         assert_eq!(d.validate_device(), Err(Error::UNSUPPORTED_ALPHA_OPERATION));
         d.set_stage_state(0, 4, 2).unwrap();

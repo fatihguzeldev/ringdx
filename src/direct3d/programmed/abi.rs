@@ -213,6 +213,7 @@ impl DisplayModeEx {
 }
 
 impl Factory {
+    #[allow(clippy::too_many_arguments)]
     pub fn create_device_from_parameters(
         &self,
         thread: u64,

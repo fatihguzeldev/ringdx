@@ -67,7 +67,8 @@ impl Replay {
         self.slots.iter().flatten().find_map(|v| {
             let range = if v.key == key {
                 v.range.clone()
-            } else if let Some(limit) = v.vertex_limit {
+            } else {
+                let limit = v.vertex_limit?;
                 if key.index.is_some()
                     || (key.layout, key.primitive, key.shaders)
                         != (v.key.layout, v.key.primitive, v.key.shaders)
@@ -80,8 +81,6 @@ impl Replay {
                     return None;
                 }
                 key.first..end
-            } else {
-                return None;
             };
             v.buffers
                 .iter()

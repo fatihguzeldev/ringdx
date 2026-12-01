@@ -72,7 +72,7 @@ impl std::fmt::Debug for Life {
     }
 }
 impl Handle {
-    pub fn new(owner: u64, generation: u64, pool: Pool, _implicit: bool) -> Result<Self> {
+    pub fn new(owner: u64, generation: u64, pool: Pool) -> Result<Self> {
         Ok(Self {
             life: Rc::new(Life {
                 owner,
@@ -435,6 +435,7 @@ pub struct Texture {
     pub usage: Usage,
 }
 impl Texture {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         handle: Handle,
         kind: TextureKind,
@@ -517,27 +518,6 @@ impl Texture {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn discard_renames_the_buffer_while_a_submitted_draw_keeps_its_bytes() {
-        let h = Handle::new(1, 1, Pool::Default, false).unwrap();
-        let b = Buffer::new(h, BufferKind::Vertex, 8, Usage(Usage::DYNAMIC)).unwrap();
-        let mut lock = b.lock(0, 0, LockFlags(0)).unwrap();
-        lock.bytes_mut().unwrap().fill(9);
-        assert!(b.snapshot().is_err());
-        lock.unlock().unwrap();
-        let before = b.snapshot().unwrap();
-        let mut lock = b.lock(4, 4, LockFlags(LockFlags::DISCARD)).unwrap();
-        lock.bytes_mut().unwrap().fill(3);
-        lock.unlock().unwrap();
-        assert_eq!(&*before, &[9; 8]);
-        assert_eq!(&*b.snapshot().unwrap(), &[0, 0, 0, 0, 3, 3, 3, 3]);
-        assert!(b.lock(5, usize::MAX, LockFlags::default()).is_err());
-    }
-}
-
 impl super::Device {
     pub fn evict_managed_resources(
         &self,
@@ -571,5 +551,25 @@ impl super::Device {
             }
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discard_renames_the_buffer_while_a_submitted_draw_keeps_its_bytes() {
+        let h = Handle::new(1, 1, Pool::Default).unwrap();
+        let b = Buffer::new(h, BufferKind::Vertex, 8, Usage(Usage::DYNAMIC)).unwrap();
+        let mut lock = b.lock(0, 0, LockFlags(0)).unwrap();
+        lock.bytes_mut().unwrap().fill(9);
+        assert!(b.snapshot().is_err());
+        lock.unlock().unwrap();
+        let before = b.snapshot().unwrap();
+        let mut lock = b.lock(4, 4, LockFlags(LockFlags::DISCARD)).unwrap();
+        lock.bytes_mut().unwrap().fill(3);
+        lock.unlock().unwrap();
+        assert_eq!(&*before, &[9; 8]);
+        assert_eq!(&*b.snapshot().unwrap(), &[0, 0, 0, 0, 3, 3, 3, 3]);
+        assert!(b.lock(5, usize::MAX, LockFlags::default()).is_err());
     }
 }

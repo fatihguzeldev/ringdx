@@ -205,10 +205,7 @@ impl State {
                 11 => stage,
                 _ => 0,
             },
-            Member::Sampler(_, key) => match key {
-                1..=3 | 5 | 6 | 10 => 1,
-                _ => 0,
-            },
+            Member::Sampler(_, 1..=3 | 5 | 6 | 10) => 1,
             _ => 0,
         })
     }

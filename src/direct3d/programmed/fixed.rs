@@ -35,9 +35,7 @@ impl Resolved {
                 self.uniforms = Default::default();
             }
             Member::Kernel | Member::Sampler(_, 5 | 6) => self.uniforms = Default::default(),
-            Member::Stage(_, key) if matches!(key, 7..=10 | 22 | 23 | 32) => {
-                self.uniforms = Default::default()
-            }
+            Member::Stage(_, 7..=10 | 22 | 23 | 32) => self.uniforms = Default::default(),
             Member::Stage(..) => self.stages = None,
             _ => {}
         }

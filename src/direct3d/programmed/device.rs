@@ -97,7 +97,7 @@ impl Chain {
         let mut buffers = Vec::new();
         for _ in 0..p.back_buffer_count + u32::from(p.swap_effect != SwapEffect::Copy) {
             buffers.push(Surface::new(
-                Handle::new(id, generation, Pool::Default, true)?,
+                Handle::new(id, generation, Pool::Default)?,
                 p.width,
                 p.height,
                 p.format,
@@ -110,7 +110,7 @@ impl Chain {
             .auto_depth
             .map(|f| {
                 Surface::new(
-                    Handle::new(id, generation, Pool::Default, true)?,
+                    Handle::new(id, generation, Pool::Default)?,
                     p.width,
                     p.height,
                     f,
@@ -400,7 +400,7 @@ impl Device {
         if pool == Pool::Managed && self.version == Version::D3d9Ex {
             return Err(Error::INVALID_CALL);
         }
-        let h = Handle::new(self.owner, self.generation, pool, false)?;
+        let h = Handle::new(self.owner, self.generation, pool)?;
         if self.resources.len() == self.resources.capacity() {
             self.resources.retain(|w| w.strong_count() != 0)
         }
@@ -483,6 +483,7 @@ impl Device {
         )?
         .reference(true))
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn create_texture(
         &mut self,
         kind: TextureKind,

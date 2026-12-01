@@ -157,21 +157,21 @@ impl Device {
         let divisor = i16::from(kw) * i16::from(kh);
         image.try_write(|out| {
             for y in 0..surface.height as i32 {
-                let mut left = -i32::from(kw) / 2;
-                let mut right = left + i32::from(kw);
+                let origin = -i32::from(kw) / 2;
+                let right = origin + i32::from(kw);
                 let mut sum: i16 = columns.iter().take(right as usize).sum();
-                for pixel in
-                    out[y as usize * pitch..][..surface.width as usize * 4].chunks_exact_mut(4)
+                for (x, pixel) in out[y as usize * pitch..][..surface.width as usize * 4]
+                    .chunks_exact_mut(4)
+                    .enumerate()
                 {
+                    let left = x as i32 + origin;
                     pixel.fill(((sum * 255 + divisor / 2) / divisor) as u8);
                     if left >= 0 {
                         sum -= columns[left as usize];
                     }
-                    if let Some(col) = columns.get(right as usize) {
+                    if let Some(col) = columns.get((x as i32 + right) as usize) {
                         sum += *col;
                     }
-                    left += 1;
-                    right += 1;
                 }
                 update(&mut columns, y + y_origin, -1);
                 update(&mut columns, y + y_origin + i32::from(kh), 1);

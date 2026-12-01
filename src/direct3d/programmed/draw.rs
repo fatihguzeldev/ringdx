@@ -67,14 +67,11 @@ impl Input<'_> {
         }
     }
 }
+type VariantKey = ([u64; 4], Rc<[crate::shaders::FixedStage; 8]>);
 #[derive(Default)]
 pub(super) struct Programs {
-    variants: HashMap<([u64; 4], Rc<[crate::shaders::FixedStage; 8]>), Rc<PipelineShader>>,
-    last: Option<(
-        [u64; 4],
-        Rc<[crate::shaders::FixedStage; 8]>,
-        Rc<PipelineShader>,
-    )>,
+    variants: HashMap<VariantKey, Rc<PipelineShader>>,
+    last: Option<(VariantKey, Rc<PipelineShader>)>,
     source_bytes: usize,
 }
 fn owned(bytes: &[u8]) -> Result<Rc<[u8]>> {
@@ -298,7 +295,7 @@ impl Device {
             stages[0].as_ref().map_or(0, Shader::id),
             stages[1].as_ref().map_or(0, Shader::id),
         ];
-        if let Some((old, stages, p)) = &self.programs.last
+        if let Some(((old, stages), p)) = &self.programs.last
             && *old == key
             && Rc::ptr_eq(stages, &fixed_stages)
         {
@@ -332,7 +329,7 @@ impl Device {
             self.programs.variants.insert(lookup, p.clone());
             p
         };
-        self.programs.last = Some((key, fixed_stages, made.clone()));
+        self.programs.last = Some(((key, fixed_stages), made.clone()));
         Ok(made)
     }
     fn emit(

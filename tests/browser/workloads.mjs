@@ -441,6 +441,7 @@ async function run() {
     "geometryPackedBytes",
     "staticDrawCalls",
     "geometryPatchBytesStaged",
+    "geometryBytesReused",
   ];
   await candidate.verify_static_order();
   const profiles = { heavy: heavyCases, mutation: mutationCases };
@@ -505,12 +506,15 @@ async function run() {
       counterNames: counterKeys,
     };
     const { rows, stats } = await pairedFrames(pair);
+    // Each single-triangle draw streams three 18-float vertices and three u32 indices.
+    const reuseBytes = (calls - (mutation?.changedDraws ?? 0)) * samples * 3 * (72 + 4);
     if (
       stats.triangles !== frameTriangles * samples ||
       stats.drawCalls !== calls * samples ||
       stats.drawRenderPasses !== samples ||
       stats.drawBatchSubmissions !== samples ||
       stats.readbacks !== 0 ||
+      (mode === 7 && stats.geometryBytesReused !== reuseBytes) ||
       (edit && stats.geometryUploadBytes !== expectedUploadBytes) ||
       (!edit?.end && warm > 0 && [3, 4, 7].includes(mode) &&
         (stats.geometryPackedBytes !== 0 || stats.geometryUploadBytes !== 0)) ||

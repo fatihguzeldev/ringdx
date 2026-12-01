@@ -279,6 +279,7 @@ impl VolumeWorkload {
             s.geometry_bytes_packed,
             s.static_draws,
             s.geometry_patch_bytes_staged,
+            s.geometry_bytes_reused,
         ]
     }
     pub async fn pixels(&mut self) -> Result<Vec<u8>, JsValue> {

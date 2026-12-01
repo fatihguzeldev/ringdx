@@ -45,7 +45,14 @@ pub async fn setup_present_workload(
             .create_mono_surface(8, 8, Pool::Default, false, true)
             .map_err(js)?;
         let mut lock = src.lock(LockFlags(0)).map_err(js)?;
-        lock.bytes_mut().map_err(js)?.fill(255);
+        for (y, row) in lock
+            .bytes_mut()
+            .map_err(js)?
+            .chunks_exact_mut(src.pitch())
+            .enumerate()
+        {
+            row[0] = if y % 2 == 0 { 0xaa } else { 0x55 };
+        }
         lock.unlock().map_err(js)?;
         let mut descriptors = |bytes: [u8; 8]| -> std::result::Result<_, JsValue> {
             let b = device
@@ -81,6 +88,38 @@ pub async fn setup_present_workload(
         if produced.image().id() != shared.image().id() {
             return Err(js("shared view allocated duplicate storage"));
         }
+        device.set_fvf(0x104).map_err(js)?;
+        for (k, v) in [
+            (22, 1),
+            (7, 0),
+            (14, 0),
+            (137, 0),
+            (27, 1),
+            (19, 5),
+            (20, 6),
+        ] {
+            device.set_render_state(k, v).map_err(js)?;
+        }
+        device.set_mono_texture(0, Some(&glyph)).map_err(js)?;
+        device.set_stage_state(0, 1, 2).map_err(js)?;
+        device.set_stage_state(0, 4, 2).map_err(js)?;
+        let vertices = [
+            [-0.5f32, -0.5, 0., 0.],
+            [7.5, -0.5, 1., 0.],
+            [-0.5, 7.5, 0., 1.],
+            [7.5, 7.5, 1., 1.],
+        ]
+        .into_iter()
+        .flat_map(|[x, y, u, v]| [x + 8., y, 0., 1., u, v])
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+        let quad = device
+            .create_buffer(BufferKind::Vertex, vertices.len(), Usage(0), Pool::Default)
+            .map_err(js)?;
+        let mut lock = quad.lock(0, vertices.len(), LockFlags(0)).map_err(js)?;
+        lock.bytes_mut().map_err(js)?.copy_from_slice(&vertices);
+        lock.unlock().map_err(js)?;
+        device.set_stream(0, Some(&quad), 0, 24).map_err(js)?;
         Some(OverlayWork {
             source: src,
             glyph,
@@ -141,13 +180,11 @@ impl PresentWorkload {
                     [0, 0],
                 )
                 .map_err(js)?;
-            let glyph = self
-                .device
-                .resolve_mono_texture(&o.glyph, false)
+            self.device.begin_scene().map_err(js)?;
+            self.device
+                .draw_primitive(&mut self.gpu, ex::Primitive::TriangleStrip, 0, 2)
                 .map_err(js)?;
-            self.gpu
-                .copy_rect(&glyph, rect, back.image(), 8, 0)
-                .map_err(js)?;
+            self.device.end_scene().map_err(js)?;
         }
         Ok(())
     }
@@ -184,7 +221,7 @@ impl PresentWorkload {
                 let pixel = |x: usize| &bytes[4 * x..4 * x + 4];
                 pixel(25) == bg
                     && if self.overlay.is_some() {
-                        pixel(0) == [32, 128, 64, 255] && pixel(8) == [255; 4]
+                        pixel(0) == [32, 128, 64, 255] && pixel(8) == [255; 4] && pixel(9) == bg
                     } else {
                         pixel(0) == bg
                     }

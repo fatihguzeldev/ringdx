@@ -73,3 +73,6 @@ pub use sharing::{SharedResources, SharedTextureDesc, SharedToken};
 mod query;
 pub use query::{EventQuery, QueryType};
 mod transfers;
+
+mod shader;
+pub use shader::{Declaration, Shader};

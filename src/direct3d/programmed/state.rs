@@ -1,6 +1,8 @@
 use super::*;
 use crate::graphics::Rect;
+use crate::shaders::ShaderUniforms;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 const STREAMS: usize = 16;
 const SAMPLERS: usize = 20;
@@ -20,6 +22,11 @@ pub enum StateBlockKind {
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum Member {
     Kernel,
+    Layout,
+    Shader(usize),
+    Float(usize, usize),
+    Int(usize, usize),
+    Bool(usize, usize),
     Viewport,
     Scissor,
     Indices,
@@ -33,7 +40,11 @@ pub(super) enum Member {
     ClipPlane(u32),
 }
 #[derive(Clone, Debug)]
-enum Value {
+pub(super) enum Value {
+    Layout(Option<Declaration>, u32),
+    Shader(Option<Shader>),
+    Float([f32; 4]),
+    Int([i32; 4]),
     U32(u32),
     Kernel([u8; 2]),
     Viewport([u32; 4], [f32; 2]),
@@ -46,6 +57,10 @@ enum Value {
 }
 #[derive(Clone)]
 pub(super) struct State {
+    pub(super) layout: Option<Declaration>,
+    pub(super) fvf: u32,
+    pub(super) shaders: [Option<Shader>; 2],
+    pub(super) banks: [Rc<ShaderUniforms>; 2],
     pub(super) viewport: [u32; 4],
     pub(super) z_range: [f32; 2],
     pub(super) scissor: Rect,
@@ -61,6 +76,10 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(_v: Version, p: PresentationParameters) -> Self {
         Self {
+            layout: None,
+            fvf: 0,
+            shaders: Default::default(),
+            banks: Default::default(),
             viewport: [0, 0, p.width, p.height],
             z_range: [0., 1.],
             scissor: Rect {
@@ -81,6 +100,11 @@ impl State {
     }
     fn read(&self, m: Member) -> Value {
         match m {
+            Member::Layout => Value::Layout(self.layout.clone(), self.fvf),
+            Member::Shader(s) => Value::Shader(self.shaders[s].clone()),
+            Member::Float(s, r) => Value::Float(self.banks[s].float[r]),
+            Member::Int(s, r) => Value::Int(self.banks[s].int[r]),
+            Member::Bool(s, r) => Value::U32(self.banks[s].bool_[r][0]),
             Member::Kernel => Value::Kernel(self.mono_kernel),
             Member::Viewport => Value::Viewport(self.viewport, self.z_range),
             Member::Scissor => Value::Scissor(self.scissor),
@@ -141,6 +165,16 @@ impl State {
     }
     fn write(&mut self, m: Member, v: Value) {
         match (m, v) {
+            (Member::Layout, Value::Layout(d, f)) => {
+                self.layout = d;
+                self.fvf = f;
+            }
+            (Member::Shader(s), Value::Shader(v)) => self.shaders[s] = v,
+            (Member::Float(s, r), Value::Float(v)) => Rc::make_mut(&mut self.banks[s]).float[r] = v,
+            (Member::Int(s, r), Value::Int(v)) => Rc::make_mut(&mut self.banks[s]).int[r] = v,
+            (Member::Bool(s, r), Value::U32(v)) => {
+                Rc::make_mut(&mut self.banks[s]).bool_[r] = [v, 0, 0, 0]
+            }
             (Member::Kernel, Value::Kernel(k)) => self.mono_kernel = k,
             (Member::Viewport, Value::Viewport(v, z)) => {
                 self.viewport = v;
@@ -184,7 +218,7 @@ fn sampler_slot(slot: u32, version: Version) -> Result<usize> {
     }
 }
 impl Device {
-    fn assign(&mut self, m: Member, v: Value) {
+    pub(super) fn assign(&mut self, m: Member, v: Value) {
         if let Some(capture) = &mut self.recording {
             capture.changes.insert(m, v);
         } else {
@@ -447,6 +481,21 @@ impl Device {
         for key in (0..=209).filter(|k| known_render(*k)) {
             if kind == StateBlockKind::All || (kind == StateBlockKind::Pixel) == pixel_render(key) {
                 members.insert(Member::Render(key));
+            }
+        }
+        for stage in 0..2 {
+            if kind == StateBlockKind::All || (kind == StateBlockKind::Vertex) == (stage == 0) {
+                if stage == 0 {
+                    members.insert(Member::Layout);
+                }
+                members.insert(Member::Shader(stage));
+                for i in 0..if stage == 0 { 256 } else { 224 } {
+                    members.insert(Member::Float(stage, i));
+                }
+                for i in 0..16 {
+                    members.insert(Member::Int(stage, i));
+                    members.insert(Member::Bool(stage, i));
+                }
             }
         }
         let h = self.new_handle(Pool::Default)?;

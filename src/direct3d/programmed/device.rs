@@ -175,6 +175,7 @@ pub struct Device {
     pub(super) thread: u64,
     pub(super) process: u64,
     pub(super) resources: Vec<Weak<Life>>,
+    pub(super) objects: super::shader::ShaderObjects,
     pub(super) state: super::state::State,
     status: DeviceStatus,
     pub(super) scene: bool,
@@ -215,6 +216,7 @@ impl Device {
             process,
             scene: false,
             resources: Vec::new(),
+            objects: Default::default(),
             state: super::state::State::new(version, params),
             params,
             chain,
@@ -340,6 +342,7 @@ impl Device {
                 .as_ref()
                 .is_none_or(|s| self.chain.depth.as_ref().is_some_and(|d| d.id() == s.id()));
             if !preserve {
+                self.objects.reset_tokens();
                 self.state = super::state::State::new(self.version, params);
                 self.targets = Default::default();
             }

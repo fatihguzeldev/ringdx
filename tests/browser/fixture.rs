@@ -7,6 +7,7 @@ mod browser {
     };
     use wasm_bindgen::prelude::*;
 
+    include!("bump_stages.rs");
     include!("checks.rs");
     include!("viewport_checks.rs");
     include!("texture_keys.rs");
@@ -580,7 +581,7 @@ mod browser {
                     )));
                 }
             }
-            Ok(())
+            self.verify_premodulate().await
         }
         pub async fn verify_packed(&mut self) -> Result<(), JsValue> {
             use ringdx::graphics::{Draw, DrawVertex};

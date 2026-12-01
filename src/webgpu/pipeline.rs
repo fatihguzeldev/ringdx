@@ -40,7 +40,7 @@ impl Key {
         }
         fn operands(bits: u32) -> u32 {
             match bits & 255 {
-                2 => bits & 0x3fff,
+                2 | 17 => bits & 0x3fff,
                 3 => bits & 0x3f00ff,
                 _ => bits,
             }

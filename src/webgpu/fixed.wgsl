@@ -53,9 +53,9 @@ fn test_alpha(v: u32) -> bool {
         default: { return true; }
     }
 }
-struct Operands { diffuse:vec4f, current:vec4f, sampled:vec4f, specular:vec4f }
+struct Operands { diffuse:vec4f, current:vec4f, current_argument:vec4f, sampled:vec4f, specular:vec4f }
 fn argument(key:u32, operands:Operands)->vec4f {
-    var c=operands.current;
+    var c=operands.current_argument;
     switch key & 15u {
         case 0u: { c=operands.diffuse; }
         case 2u: { c=operands.sampled; }
@@ -71,7 +71,7 @@ fn combine(program:u32, operands:Operands)->vec4f {
     let a=argument(program>>8u,operands);
     let b=argument(program>>16u,operands);
     switch program & 255u {
-        case 2u:{return a;} case 3u:{return b;}
+        case 2u,17u:{return a;} case 3u:{return b;}
         case 4u:{return a*b;} case 5u:{return 2.*a*b;} case 6u:{return 4.*a*b;}
         case 7u:{return a+b;} case 8u:{return a+b-vec4f(0.5);} case 9u:{return 2.*(a+b-vec4f(0.5));}
         case 10u:{return a-b;} case 11u:{return a+(vec4f(1.)-a)*b;}
@@ -84,17 +84,20 @@ fn combine(program:u32, operands:Operands)->vec4f {
         default:{return operands.current;}
     }
 }
-fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, texel:vec4f)->vec4f{
-    let ops=Operands(input.color,current,texel,vec4f(input.specular_fog.rgb,0.));
+fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, current_argument:vec4f, texel:vec4f)->vec4f{
+    let ops=Operands(input.color,current,current_argument,texel,vec4f(input.specular_fog.rgb,0.));
     return clamp(vec4f(combine(rgb,ops).rgb,combine(alpha,ops).a),vec4f(0.),vec4f(1.));
 }
 fn shade(input: Vertex) -> vec4f {
     var color = input.color;
     if stage0_rgb != 0u {
-        color=stage(stage0_rgb,stage0_a,input,color,textureSampleBias(image,sample_state,coords0(input),stage0_bias));
+        color=stage(stage0_rgb,stage0_a,input,color,color,textureSampleBias(image,sample_state,coords0(input),stage0_bias));
     }
     if stage1_rgb != 0u {
-        color=stage(stage1_rgb,stage1_a,input,color,textureSampleBias(image1,sample_state1,coords1(input),stage1_bias));
+        let texel = textureSampleBias(image1,sample_state1,coords1(input),stage1_bias);
+        let premultiply = vec4<bool>(vec3<bool>((stage0_rgb & 255u) == 17u), (stage0_a & 255u) == 17u);
+        let current_argument = select(color,color*texel,premultiply);
+        color=stage(stage1_rgb,stage1_a,input,color,current_argument,texel);
     }
     let killed0 = stage0_key != 0u && textureSampleBias(coverage,sample_state,coords0(input),stage0_bias).r < 0.5;
     let killed1 = stage1_key != 0u && textureSampleBias(coverage1,sample_state1,coords1(input),stage1_bias).r < 0.5;

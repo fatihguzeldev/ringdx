@@ -271,8 +271,11 @@ impl Device {
                 return Err(Direct3dError::UNSUPPORTED);
             }
             let alpha = stage_channel(stage[4], stage[5], stage[6])?;
-            let needs_texture = uses_texture(rgb) || uses_texture(alpha);
             let bound = state.textures[i].as_ref();
+            let premodulated =
+                i > 0 && (state.stages[i - 1][1] == 17 || state.stages[i - 1][4] == 17);
+            let needs_texture =
+                uses_texture(rgb) || uses_texture(alpha) || (premodulated && bound.is_some());
             if needs_texture && bound.is_none() {
                 break;
             }
@@ -539,7 +542,11 @@ impl Device {
         Ok(())
     }
     pub(super) fn finish_packet(&mut self, r: &mut impl Renderer, p: &Packet) -> Result<()> {
-        p.submit_geometry(r, Geometry::Stream(&p.vertices, &p.indices), &mut self.texture_readback)?;
+        p.submit_geometry(
+            r,
+            Geometry::Stream(&p.vertices, &p.indices),
+            &mut self.texture_readback,
+        )?;
         self.record_packet(p);
         Ok(())
     }
@@ -794,14 +801,16 @@ fn stage_channel(op: u32, a: u32, b: u32) -> Result<u32> {
     if op == 1 {
         return Ok(0);
     }
-    if !matches!(op,2..=16|18..=21|24) || [a, b].into_iter().any(|arg| arg & 15 > 4) {
+    if !matches!(op, 2..=21 | 24) || [a, b].into_iter().any(|arg| arg & 15 > 4) {
         return Err(Direct3dError::UNSUPPORTED);
     }
     Ok(op | a << 8 | b << 16)
 }
 fn uses_texture(program: u32) -> bool {
     let op = program & 255;
-    (op != 0 && ((op != 3 && program >> 8 & 15 == 2) || (op != 2 && program >> 16 & 15 == 2)))
+    (op != 0
+        && ((op != 3 && program >> 8 & 15 == 2)
+            || (!matches!(op, 2 | 17) && program >> 16 & 15 == 2)))
         || op == 13
         || op == 15
 }

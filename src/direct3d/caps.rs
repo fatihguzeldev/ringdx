@@ -150,10 +150,7 @@ impl Version {
         dst.fill(0);
         let dev = hw_flags | 0x400 | 0x100 | 0x40 | 1 | if self == Version::V7 { 0 } else { 0x10 };
         let stage_counts = caps.max_texture_stages | (caps.max_texture_stages << 16);
-        let ops = (1..=16)
-            .chain(18..=21)
-            .chain([24])
-            .fold(0u32, |m, n| m | 1 << (n - 1));
+        let ops = (1..=21).chain([24]).fold(0u32, |m, n| m | 1 << (n - 1));
         if self == Version::V7 {
             put(dst, 0, &[dev]);
             prim_caps(dst, 4, self);

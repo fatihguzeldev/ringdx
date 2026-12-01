@@ -1,6 +1,9 @@
 use super::*;
-use crate::graphics::Rect;
 use crate::shaders::ShaderUniforms;
+use crate::{
+    direct3d::{Light, LightType, Material},
+    graphics::Rect,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -21,6 +24,9 @@ pub enum StateBlockKind {
 }
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum Member {
+    Material,
+    Light(u32),
+    LightEnable(u32),
     Kernel,
     Layout,
     Shader(usize),
@@ -41,6 +47,8 @@ pub(super) enum Member {
 }
 #[derive(Clone, Debug)]
 pub(super) enum Value {
+    Material(Material),
+    Light(Option<Light>),
     Layout(Option<Declaration>, u32),
     Shader(Option<Shader>),
     Float([f32; 4]),
@@ -57,6 +65,9 @@ pub(super) enum Value {
 }
 #[derive(Clone)]
 pub(super) struct State {
+    pub(super) material: Material,
+    pub(super) lights: BTreeMap<u32, Light>,
+    pub(super) enabled_lights: BTreeSet<u32>,
     pub(super) layout: Option<Declaration>,
     pub(super) fvf: u32,
     pub(super) shaders: [Option<Shader>; 2],
@@ -76,6 +87,9 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(_v: Version, p: PresentationParameters) -> Self {
         Self {
+            material: Material::default(),
+            lights: BTreeMap::new(),
+            enabled_lights: BTreeSet::new(),
             layout: None,
             fvf: 0,
             shaders: Default::default(),
@@ -100,6 +114,9 @@ impl State {
     }
     fn read(&self, m: Member) -> Value {
         match m {
+            Member::Material => Value::Material(self.material),
+            Member::Light(i) => Value::Light(self.lights.get(&i).copied()),
+            Member::LightEnable(i) => Value::U32(u32::from(self.enabled_lights.contains(&i))),
             Member::Layout => Value::Layout(self.layout.clone(), self.fvf),
             Member::Shader(s) => Value::Shader(self.shaders[s].clone()),
             Member::Float(s, r) => Value::Float(self.banks[s].float[r]),
@@ -132,6 +149,7 @@ impl State {
                 25 | 56 => 8,
                 58 | 59 | 60 | 162 => u32::MAX,
                 37 | 38 | 154 | 155 | 158 | 178 => 1.0f32.to_bits(),
+                156 => 0,
                 166 => 64.0f32.to_bits(),
                 168 | 190..=192 => 15,
                 171 | 209 => 1,
@@ -166,6 +184,21 @@ impl State {
     }
     fn write(&mut self, m: Member, v: Value) {
         match (m, v) {
+            (Member::Material, Value::Material(v)) => self.material = v,
+            (Member::Light(i), Value::Light(v)) => {
+                if let Some(l) = v {
+                    self.lights.insert(i, l);
+                } else {
+                    self.lights.remove(&i);
+                }
+            }
+            (Member::LightEnable(i), Value::U32(v)) => {
+                if v != 0 {
+                    self.enabled_lights.insert(i);
+                } else {
+                    self.enabled_lights.remove(&i);
+                }
+            }
             (Member::Layout, Value::Layout(d, f)) => {
                 self.layout = d;
                 self.fvf = f;
@@ -210,6 +243,13 @@ fn pixel_render(key: u32) -> bool {
 fn known_render(key: u32) -> bool {
     matches!(key,7..=9|14..=16|19|20|22..=29|34..=38|48|52..=60|128..=137|139..=143|145..=148|151|152|154..=163|165..=168|170..=176|178..=185|186..=195|198..=209)
 }
+fn texture8_sampler(key: u32) -> Option<u32> {
+    match key {
+        13..=21 => Some(key - 12 + u32::from(key >= 15)),
+        25 => Some(3),
+        _ => None,
+    }
+}
 fn sampler_slot(slot: u32, version: Version) -> Result<usize> {
     match slot {
         0..=7 => Ok(slot as usize),
@@ -242,7 +282,58 @@ impl Device {
         }
         Ok(self.state.scalar(Member::Render(key)))
     }
+    pub fn set_material(&mut self, material: Material) -> Result<()> {
+        material.validate().map_err(|_| Error::INVALID_CALL)?;
+        self.assign(Member::Material, Value::Material(material));
+        Ok(())
+    }
+    pub fn material(&self) -> Material {
+        self.state.material
+    }
+    pub fn set_light(&mut self, index: u32, light: Light) -> Result<()> {
+        if light.kind == LightType::ParallelPoint {
+            return Err(Error::INVALID_CALL);
+        }
+        light.validate().map_err(|_| Error::INVALID_CALL)?;
+        self.assign(Member::Light(index), Value::Light(Some(light)));
+        Ok(())
+    }
+    pub fn light(&self, index: u32) -> Result<Light> {
+        self.state
+            .lights
+            .get(&index)
+            .copied()
+            .ok_or(Error::INVALID_CALL)
+    }
+    pub fn enable_light(&mut self, index: u32, enable: bool) -> Result<()> {
+        if enable
+            && !self.state.enabled_lights.contains(&index)
+            && self.state.enabled_lights.len() >= 8
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let recorded = self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.changes.contains_key(&Member::Light(index)));
+        if !self.state.lights.contains_key(&index) && !recorded {
+            self.assign(Member::Light(index), Value::Light(Some(Light::default())))
+        }
+        self.assign(Member::LightEnable(index), Value::U32(u32::from(enable)));
+        Ok(())
+    }
+    pub fn light_enabled(&self, index: u32) -> Result<bool> {
+        self.light(index)?;
+        Ok(self.state.enabled_lights.contains(&index))
+    }
     pub fn set_stage_state(&mut self, stage: u32, key: u32, value: u32) -> Result<()> {
+        if self.version == Version::D3d8
+            && stage < 8
+            && let Some(k) = texture8_sampler(key)
+        {
+            self.assign(Member::Sampler(stage as usize, k), Value::U32(value));
+            return Ok(());
+        }
         if stage >= 8 || !matches!(key,1..=11|22..=24|26..=28|32) {
             return Err(Error::INVALID_CALL);
         }
@@ -250,6 +341,12 @@ impl Device {
         Ok(())
     }
     pub fn stage_state(&self, stage: u32, key: u32) -> Result<u32> {
+        if self.version == Version::D3d8
+            && stage < 8
+            && let Some(k) = texture8_sampler(key)
+        {
+            return Ok(self.state.scalar(Member::Sampler(stage as usize, k)));
+        }
         if stage >= 8 || !matches!(key,1..=11|22..=24|26..=28|32) {
             return Err(Error::INVALID_CALL);
         }
@@ -467,6 +564,10 @@ impl Device {
             }
         }
         if kind != StateBlockKind::Pixel {
+            members.insert(Member::Material);
+            for &i in self.state.lights.keys() {
+                members.extend([Member::Light(i), Member::LightEnable(i)]);
+            }
             members.extend([Member::Viewport, Member::Indices, Member::Scissor]);
             for slot in 0..STREAMS {
                 members.insert(Member::Stream(slot));

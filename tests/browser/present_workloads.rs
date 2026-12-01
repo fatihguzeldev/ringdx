@@ -22,6 +22,7 @@ pub async fn setup_present_workload(
     latency: u32,
     copy: bool,
     overlay: bool,
+    synchronized: bool,
 ) -> Result<PresentWorkload, JsValue> {
     use ex::*;
     let (width, height) = (canvas.width(), canvas.height());
@@ -33,6 +34,7 @@ pub async fn setup_present_workload(
             SwapEffect::FlipEx
         },
         back_buffer_count: if copy { 1 } else { 3 },
+        interval: if synchronized { 1 } else { 0x8000_0000 },
         ..PresentationParameters::windowed(width, height, PixelFormat::Argb8888)
     };
     let mut device = factory.create_device(1, 1, params).map_err(js)?;
@@ -188,11 +190,11 @@ impl PresentWorkload {
         }
         Ok(())
     }
-    pub fn try_present(&mut self) -> Result<bool, JsValue> {
+    pub fn try_present(&mut self, flags: u32) -> Result<bool, JsValue> {
         match self.device.present(
             &mut self.gpu,
             ex::PresentRequest {
-                flags: 1,
+                flags,
                 ..Default::default()
             },
         ) {
@@ -207,6 +209,19 @@ impl PresentWorkload {
             Err(ex::Error::WAS_STILL_DRAWING) => Ok(false),
             Err(e) => Err(js(e)),
         }
+    }
+    pub async fn wait_present(&mut self) -> Result<(), JsValue> {
+        let frame = self
+            .device
+            .present_when_ready(&mut self.gpu, ex::PresentRequest::full())
+            .await
+            .map_err(js)?;
+        self.accepted += 1;
+        if frame.count != u64::from(self.accepted) {
+            return Err(js("blocking present serial skipped"));
+        }
+        self.last = Some(frame.image);
+        Ok(())
     }
     pub async fn verify(&mut self, frame: u32) -> Result<(), JsValue> {
         let image = self.last.as_ref().ok_or_else(|| js("no accepted frame"))?;

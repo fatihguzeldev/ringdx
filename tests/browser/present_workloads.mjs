@@ -4,7 +4,7 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
   const canvas = document.querySelector("#ring");
   canvas.width = width;
   canvas.height = height;
-  const fixture = await setup_present_workload(canvas, latency, copy, overlay);
+  const fixture = await setup_present_workload(canvas, latency, copy, overlay, false);
   const fences = [];
   let retire = null,
     copied = 0,
@@ -48,7 +48,7 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
       for (let attempt = 0; ; attempt++) {
         retire = null;
         const start = performance.now(),
-          accepted = fixture.try_present(),
+          accepted = fixture.try_present(1),
           end = performance.now();
         preparation += end - start;
         while (fences.length && fences[0].complete) fences.shift();
@@ -107,8 +107,43 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
     fixture.free();
   }
 }
+// All three admissions happen in the same browser turn. The synchronized retry must
+// reach a rendering opportunity while consecutive forced submissions replace the canvas image.
+async function synchronizedFlips() {
+  const canvas = document.querySelector("#ring");
+  canvas.width = 32;
+  canvas.height = 8;
+  const fixture = await setup_present_workload(canvas, 3, false, false, true);
+  try {
+    let refreshed = false;
+    requestAnimationFrame(() => { refreshed = true; });
+    fixture.render(0);
+    if (!fixture.try_present(1)) throw Error("first synchronized flip blocked");
+    fixture.render(0);
+    if (fixture.try_present(1) || !fixture.try_present(0x101))
+      throw Error("forced flip did not bypass the pending refresh");
+    fixture.render(1);
+    if (!fixture.try_present(0x101) || refreshed || fixture.counters()[4] !== 3n)
+      throw Error("consecutive forced flip was not accepted");
+    const snapshot = createImageBitmap(canvas);
+    fixture.render(0);
+    await fixture.wait_present();
+    if (!refreshed || fixture.counters()[4] !== 4n)
+      throw Error("blocking flip returned before the host rendering opportunity");
+    const bitmap = await snapshot, context = new OffscreenCanvas(32, 8).getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const rgba = context.getImageData(25, 0, 1, 1).data;
+    if (rgba.join() !== "48,64,80,255")
+      throw Error("last forced frame canvas pixel " + rgba);
+    await fixture.verify(0);
+  } finally {
+    fixture.free();
+  }
+}
 try {
   await init();
+  await synchronizedFlips();
   const adapter = await navigator.gpu.requestAdapter(),
     q = new URLSearchParams(location.search),
     scenarios = [];

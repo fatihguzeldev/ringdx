@@ -307,6 +307,11 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    /// A canvas rendering opportunity. This receipt cannot confirm physical scanout.
+    fn next_display_refresh(&mut self) -> Result<Option<BlitCompletion>, RenderError> {
+        Ok(None)
+    }
+
     fn present_gamma_image(
         &mut self,
         _image: &Image,

@@ -23,6 +23,10 @@ pub struct Presented {
     pub count: u64,
     pub status: PresentStatus,
 }
+enum Submission {
+    Sent(Option<BlitCompletion>),
+    Wait(BlitCompletion),
+}
 pub enum PresentAttempt {
     Accepted(Presented),
     Wait(BlitCompletion),
@@ -224,23 +228,62 @@ impl Device {
         render: &mut impl Renderer,
         request: PresentRequest,
     ) -> Result<Presented> {
-        let gamma = self.chain.gamma.clone();
-        self.present_with(request, |image, req, _| {
-            output_frame(render, image, req, gamma.as_ref())
-        })
+        match self.present_to_output(render, &request)? {
+            PresentAttempt::Accepted(p) => Ok(p),
+            PresentAttempt::Wait(_) => Err(Error::WAS_STILL_DRAWING),
+        }
     }
-    /// The host can suspend a blocking native Present on its named backing. DONOTWAIT keeps
-    /// its immediate error return, and a failed or occluded attempt never rotates the chain.
+    fn present_to_output(
+        &mut self,
+        render: &mut impl Renderer,
+        request: &PresentRequest,
+    ) -> Result<PresentAttempt> {
+        let gamma = self.chain.gamma.clone();
+        // Windowed FlipEx permits DEFAULT, ONE, and IMMEDIATE. Forced frames can replace the
+        // last canvas image before the compositor consumes it, even during an outstanding tick.
+        let paced =
+            self.params.swap_effect == SwapEffect::FlipEx && self.params.interval != 0x8000_0000;
+        let pending_tick = self
+            .chain
+            .next_refresh
+            .as_ref()
+            .filter(|f| !f.is_complete())
+            .cloned();
+        let mut next_tick = None;
+        let frame = self.attempt_with(None, request, |image, req, _| {
+            if paced
+                && req.flags & FORCEIMMEDIATE == 0
+                && let Some(tick) = &pending_tick
+            {
+                return Ok(Submission::Wait(tick.clone()));
+            }
+            if paced {
+                next_tick = match pending_tick {
+                    Some(ref tick) => Some(tick.clone()),
+                    None => render.next_display_refresh()?,
+                };
+            }
+            output_frame(render, image, req, gamma.as_ref()).map(Submission::Sent)
+        })?;
+        if let PresentAttempt::Accepted(ref p) = frame
+            && p.status == PresentStatus::Presented
+        {
+            self.chain.next_refresh = next_tick;
+        }
+        Ok(frame)
+    }
+    /// The host can suspend the guest's native call while the named backing or canvas is busy.
     pub async fn present_when_ready(
         &mut self,
         render: &mut impl Renderer,
         request: PresentRequest,
     ) -> Result<Presented> {
-        let gamma = self.chain.gamma.clone();
-        self.present_with_wait(None, request, |img, req, _| {
-            output_frame(render, img, req, gamma.as_ref())
-        })
-        .await
+        loop {
+            match self.present_to_output(render, &request)? {
+                PresentAttempt::Accepted(frame) => return Ok(frame),
+                PresentAttempt::Wait(fence) => fence.wait().await,
+            }
+        }
     }
     pub async fn present_with_wait(
         &mut self,
@@ -249,7 +292,9 @@ impl Device {
         mut submit: impl FnMut(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
     ) -> Result<Presented> {
         loop {
-            match self.attempt_present(extra, request.clone(), &mut submit)? {
+            match self.attempt_with(extra, &request, |image, req, window| {
+                submit(image, req, window).map(Submission::Sent)
+            })? {
                 PresentAttempt::Accepted(frame) => return Ok(frame),
                 PresentAttempt::Wait(fence) => fence.wait().await,
             }
@@ -270,6 +315,16 @@ impl Device {
         extra: Option<&SwapChain>,
         request: PresentRequest,
         submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
+    ) -> Result<PresentAttempt> {
+        self.attempt_with(extra, &request, |image, req, window| {
+            submit(image, req, window).map(Submission::Sent)
+        })
+    }
+    fn attempt_with(
+        &mut self,
+        extra: Option<&SwapChain>,
+        request: &PresentRequest,
+        submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Submission>,
     ) -> Result<PresentAttempt> {
         if self.classic_loss() {
             self.loss_reported = true;
@@ -370,9 +425,16 @@ impl Device {
             } else {
                 self.creation.focus_window
             });
-        if let Some(fence) = submit(&image, &request, window)? {
-            self.submitted_presents
-                .push_back((count, fence, image.clone()));
+        match submit(&image, request, window)? {
+            Submission::Sent(Some(fence)) => {
+                self.submitted_presents
+                    .push_back((count, fence, image.clone()))
+            }
+            Submission::Sent(None) => (),
+            Submission::Wait(_) if request.flags & DONOTWAIT != 0 => {
+                return Err(Error::WAS_STILL_DRAWING);
+            }
+            Submission::Wait(fence) => return Ok(PresentAttempt::Wait(fence)),
         }
         self.present_count = count;
         if !copy && request.flags & DONOTFLIP == 0 {

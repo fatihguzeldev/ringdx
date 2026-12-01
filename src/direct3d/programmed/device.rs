@@ -87,6 +87,7 @@ pub enum PresentStatus {
 }
 pub(super) struct Chain {
     pub(super) visible: usize,
+    pub(super) next_refresh: Option<crate::graphics::BlitCompletion>,
     pub(super) gamma: Option<std::rc::Rc<crate::directdraw::GammaRamp>>,
     pub(super) buffers: Vec<Surface>,
     depth: Option<Surface>,
@@ -126,6 +127,7 @@ impl Chain {
             buffers,
             depth,
             cursor: 0,
+            next_refresh: None,
         })
     }
     pub(super) fn back(&self, index: usize) -> Result<&Surface> {

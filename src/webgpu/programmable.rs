@@ -1,6 +1,7 @@
 mod geometry;
 mod pipeline;
 mod polygon;
+mod rebase;
 mod reuse;
 mod textures;
 mod uniforms;
@@ -17,6 +18,7 @@ use wgpu::util::DeviceExt;
 #[derive(Default)]
 pub(super) struct State {
     geometry: geometry::Geometry,
+    rebased_indices: rebase::IndexCache,
     transient: Option<upload::UploadPages>,
     pipelines: pipeline::Pipelines,
     uniforms: OnceCell<uniforms::Uniforms>,
@@ -77,10 +79,17 @@ impl Pass {
 }
 impl State {
     pub(super) fn evict_buffer(&mut self, data: &std::rc::Rc<[u8]>) {
+        if let Some(derived) = self.rebased_indices.derived(data) {
+            self.geometry.evict(derived);
+        }
         self.geometry.evict(data)
     }
     pub(super) fn buffer_resident(&self, data: &std::rc::Rc<[u8]>) -> bool {
         self.geometry.resident(data)
+            || self
+                .rebased_indices
+                .derived(data)
+                .is_some_and(|derived| self.geometry.resident(derived))
     }
 }
 fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
@@ -232,6 +241,29 @@ impl Renderer {
             return Ok(());
         }
         let fill = polygon::mode(draw);
+        // WebKit silently drops indexed draws with a negative GPU base vertex.
+        // Expanded faces and point sprites already fetch their guest indices on the CPU.
+        let normalized;
+        let indices;
+        let draw = if draw.base_vertex < 0 && fill.is_none() && draw.points.is_none() {
+            let source = draw.indices.ok_or(RenderError::InvalidCall)?;
+            indices = self.program.rebased_indices.normalize(
+                source,
+                draw.range.clone(),
+                draw.base_vertex,
+                self.limits.max_buffer_size,
+            )?;
+            normalized = Draw {
+                indices: Some(&indices),
+                base_vertex: 0,
+                range: 0..(draw.range.end - draw.range.start),
+                raster: draw.raster.clone(),
+                ..*draw
+            };
+            &normalized
+        } else {
+            draw
+        };
         let reusable =
             !transient && fill.is_none() && draw.points.is_none() && draw.textures.is_empty();
         if reusable
@@ -629,6 +661,7 @@ impl Renderer {
         self.stats.batches += 1;
         self.stats.render_passes += 1;
         self.stats.draws += batch.calls.len() as u64;
+        self.program.rebased_indices.retire();
         self.program.geometry.retire();
         self.program.pipelines.retire();
         if let Some(u) = self.program.uniforms.get_mut() {

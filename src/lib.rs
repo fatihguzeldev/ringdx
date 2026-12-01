@@ -9,5 +9,7 @@ pub mod webgpu;
 mod webgpu {
     #[path = "programmable/polygon.rs"]
     mod polygon;
+    #[path = "programmable/rebase.rs"]
+    mod rebase;
     mod stream;
 }

@@ -119,7 +119,15 @@ static int shader_and_surfaces(DEVICE *device) {
     CHECK(SUCCEEDED(IDirect3DDevice8_SetPixelShader(device, 0)));
     CHECK(SUCCEEDED(IDirect3DDevice8_DeletePixelShader(device, shader)));
     CHECK(SUCCEEDED(IDirect3DDevice8_SetRenderTarget(device, original, NULL)));
-    read = target;
+    CHECK(SUCCEEDED(IDirect3DDevice8_CreateImageSurface(device, 8, 8, D3DFMT_A8R8G8B8, &read)));
+    D3DLOCKED_RECT initial;
+    CHECK(SUCCEEDED(IDirect3DSurface8_LockRect(read, &initial, NULL, 0)));
+    for (int y = 0; y < 8; y++) memset((BYTE *)initial.pBits + y * initial.Pitch, 0xcd, 8 * sizeof(DWORD));
+    CHECK(SUCCEEDED(IDirect3DSurface8_UnlockRect(read)));
+    const RECT regions[] = {{1, 1, 4, 4}, {7, 7, 8, 8}};
+    hr = IDirect3DDevice8_CopyRects(device, target, regions, COUNT(regions), read, NULL);
+    trace_hr("CopyRects(render target to image, same offsets)", hr);
+    CHECK(SUCCEEDED(hr));
 #else
     if (occlusion) {
         DWORD passed = 0;
@@ -141,10 +149,13 @@ static int shader_and_surfaces(DEVICE *device) {
     memcpy(&outside, (BYTE *)map.pBits + 7 * map.Pitch + 7 * sizeof(DWORD), sizeof(outside));
     printf("pixel (2,2) = %08lx, (7,7) = %08lx\n", (unsigned long)inside, (unsigned long)outside);
     CHECK(inside == 0xff2060b0 && outside == 0xff000000);
-    CHECK(SUCCEEDED(read->lpVtbl->UnlockRect(read)));
-#if D3D_VERSION != 8
-    read->lpVtbl->Release(read);
+#if D3D_VERSION == 8
+    DWORD untouched;
+    memcpy(&untouched, map.pBits, sizeof(untouched));
+    CHECK(untouched == 0xcdcdcdcd);
 #endif
+    CHECK(SUCCEEDED(read->lpVtbl->UnlockRect(read)));
+    read->lpVtbl->Release(read);
 #if D3D_VERSION == 8
     CHECK(dependent_sample8(device,target,original)==0);
 #endif

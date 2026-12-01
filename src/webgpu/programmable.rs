@@ -1,5 +1,6 @@
 mod geometry;
 mod pipeline;
+mod reuse;
 mod textures;
 mod uniforms;
 
@@ -24,6 +25,8 @@ struct Pass {
     srgb: bool,
     samples: HashSet<u64>,
     commands: Vec<Command>,
+    calls: Vec<(usize, Range<u32>)>,
+    recent: [Option<reuse::Reuse>; 2],
 }
 struct Command {
     pipeline: wgpu::RenderPipeline,
@@ -166,7 +169,7 @@ impl Backend for Renderer {
     fn draw(&mut self, draw: &Draw) -> Result<()> {
         self.live()?;
         let (viewport, scissor) = validate(draw, &self.limits)?;
-        let mut inputs = geometry::layout(draw, &self.limits)?;
+
         if draw.shader.point_expansion() != draw.points.is_some()
             || draw.points.is_some_and(|p| {
                 draw.primitive != crate::graphics::programmable::Assembly::Points
@@ -185,8 +188,28 @@ impl Backend for Renderer {
             || scissor.left == scissor.right
             || scissor.top == scissor.bottom
         {
+            geometry::layout(draw, &self.limits)?;
             return Ok(());
         }
+        let reusable = draw.points.is_none() && draw.textures.is_empty();
+        if reusable
+            && let Some(p) = self.program.batch.as_mut()
+            && p.matches(draw)
+            && let Some(entry) = p.recent.iter().flatten().find(|entry| {
+                let cmd = &p.commands[entry.command];
+                cmd.viewport == viewport && cmd.scissor == scissor && entry.matches(draw, cmd)
+            })
+            && draw.colors.iter().flatten().chain(draw.depth).all(|img| {
+                self.images
+                    .get(&img.id())
+                    .is_some_and(|r| r.revision.get() == img.revision())
+            })
+        {
+            p.calls.push((entry.command, draw.range.clone()));
+            self.mark_program_targets(draw);
+            return Ok(());
+        }
+        let mut inputs = geometry::layout(draw, &self.limits)?;
         if self.batch.is_some()
             || self
                 .program
@@ -293,28 +316,43 @@ impl Backend for Renderer {
             srgb: draw.raster.srgb_write,
             samples: Default::default(),
             commands: Vec::new(),
+            calls: Vec::new(),
+            recent: Default::default(),
         });
         pass.samples.extend(
             draw.textures
                 .iter()
                 .flat_map(|s| s.images.iter().map(Image::id)),
         );
+        let command = pass.commands.len();
+        let range = if expanded.is_some() {
+            0..6
+        } else {
+            draw.range.clone()
+        };
+        pass.calls.push((command, range.clone()));
+        if reusable {
+            pass.recent.rotate_right(1);
+            pass.recent[0] = Some(reuse::Reuse::new(draw, command));
+        }
         pass.commands.push(Command {
             pipeline,
             groups: [constants, samples],
             streams: gpu_streams,
             index,
-            range: if expanded.is_some() {
-                0..6
-            } else {
-                draw.range.clone()
-            },
+            range,
             base_vertex: draw.base_vertex,
             instances: count,
             viewport,
             scissor,
             stencil: draw.stencil_reference,
         });
+        self.mark_program_targets(draw);
+        Ok(())
+    }
+}
+impl Renderer {
+    fn mark_program_targets(&mut self, draw: &Draw) {
         for (i, color) in draw.colors.iter().enumerate() {
             if let Some(color) = color
                 && draw.shader.color_output_mask() & (1 << i) != 0
@@ -328,7 +366,6 @@ impl Backend for Renderer {
         {
             self.mark(depth);
         }
-        Ok(())
     }
 }
 impl Renderer {
@@ -357,48 +394,53 @@ impl Renderer {
                 ..Default::default()
             });
             let mut previous: Option<&Command> = None;
-            for cmd in &batch.commands {
-                if previous.is_none_or(|p| p.pipeline != cmd.pipeline) {
-                    pass.set_pipeline(&cmd.pipeline);
-                }
-                for (i, g) in cmd.groups.iter().enumerate() {
-                    if previous.is_none_or(|p| p.groups[i] != *g) {
-                        pass.set_bind_group(i as u32, g, &[]);
+            for (index, range) in &batch.calls {
+                let cmd = &batch.commands[*index];
+                let changed = previous.is_none_or(|p| !std::ptr::eq(p, cmd));
+                if changed {
+                    if previous.is_none_or(|p| p.pipeline != cmd.pipeline) {
+                        pass.set_pipeline(&cmd.pipeline);
                     }
-                }
-                for (i, buffer, offset) in &cmd.streams {
-                    if previous.is_none_or(|p| !p.streams.contains(&(*i, buffer.clone(), *offset)))
+                    for (i, g) in cmd.groups.iter().enumerate() {
+                        if previous.is_none_or(|p| p.groups[i] != *g) {
+                            pass.set_bind_group(i as u32, g, &[]);
+                        }
+                    }
+                    for (i, buffer, offset) in &cmd.streams {
+                        if previous
+                            .is_none_or(|p| !p.streams.contains(&(*i, buffer.clone(), *offset)))
+                        {
+                            pass.set_vertex_buffer(*i, buffer.slice(*offset..));
+                        }
+                    }
+                    if previous.is_none_or(|p| p.viewport != cmd.viewport) {
+                        let v = cmd.viewport;
+                        pass.set_viewport(
+                            v.x as f32,
+                            v.y as f32,
+                            v.width as f32,
+                            v.height as f32,
+                            v.near,
+                            v.far,
+                        );
+                    }
+                    if previous.is_none_or(|p| p.scissor != cmd.scissor) {
+                        let r = cmd.scissor;
+                        pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                    }
+                    if batch.depth.as_ref().is_some_and(|z| z.2)
+                        && previous.is_none_or(|p| p.stencil != cmd.stencil)
                     {
-                        pass.set_vertex_buffer(*i, buffer.slice(*offset..));
+                        pass.set_stencil_reference(cmd.stencil);
                     }
-                }
-                if previous.is_none_or(|p| p.viewport != cmd.viewport) {
-                    let v = cmd.viewport;
-                    pass.set_viewport(
-                        v.x as f32,
-                        v.y as f32,
-                        v.width as f32,
-                        v.height as f32,
-                        v.near,
-                        v.far,
-                    );
-                }
-                if previous.is_none_or(|p| p.scissor != cmd.scissor) {
-                    let r = cmd.scissor;
-                    pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
-                }
-                if batch.depth.as_ref().is_some_and(|z| z.2)
-                    && previous.is_none_or(|p| p.stencil != cmd.stencil)
-                {
-                    pass.set_stencil_reference(cmd.stencil);
                 }
                 if let Some((buffer, offset, format)) = &cmd.index {
-                    if previous.is_none_or(|p| p.index != cmd.index) {
+                    if changed && previous.is_none_or(|p| p.index != cmd.index) {
                         pass.set_index_buffer(buffer.slice(*offset..), *format);
                     }
-                    pass.draw_indexed(cmd.range.clone(), cmd.base_vertex, 0..cmd.instances);
+                    pass.draw_indexed(range.clone(), cmd.base_vertex, 0..cmd.instances);
                 } else {
-                    pass.draw(cmd.range.clone(), 0..cmd.instances);
+                    pass.draw(range.clone(), 0..cmd.instances);
                 }
                 previous = Some(cmd);
             }
@@ -406,7 +448,7 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;
         self.stats.render_passes += 1;
-        self.stats.draws += batch.commands.len() as u64;
+        self.stats.draws += batch.calls.len() as u64;
         self.program.geometry.retire();
         self.program.pipelines.retire();
         if let Some(u) = self.program.uniforms.get_mut() {

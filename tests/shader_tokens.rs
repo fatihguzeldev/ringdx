@@ -1,0 +1,48 @@
+use ringdx::shaders::{ShaderFault, ShaderModule, ShaderStage, ShaderVersionPolicy::*};
+
+fn bytes(tokens: &[u32]) -> Vec<u8> {
+    tokens.iter().flat_map(|t| t.to_le_bytes()).collect()
+}
+#[test]
+fn phase_and_version_belong_to_installed_runtime() {
+    // ps_1_4: texcrd r0.rgb,t1 / phase / mov r0,r0
+    let raw = bytes(&[
+        0xffff0104,
+        64,
+        0x8007_0000,
+        0xb0e4_0001,
+        0xfffd,
+        1,
+        0x800f_0000,
+        0x80e4_0000,
+        0xffff,
+    ]);
+    assert_eq!(
+        ShaderModule::parse(D3d8, &raw).unwrap_err().fault,
+        ShaderFault::Unsupported
+    );
+    let parsed = ShaderModule::parse(D3d81, &raw).unwrap();
+    assert_eq!(
+        (parsed.stage(), parsed.version()),
+        (ShaderStage::Pixel, (1, 4))
+    );
+    assert_eq!(parsed.bytecode(), raw);
+}
+#[test]
+fn rejects_partial_operands_and_unbalanced_flow() {
+    let valid = [0xffff0300, 0x0200_0001, 0x800f_0802, 0xa0e4_001c, 0xffff]; // mov oC2,c28
+    assert!(ShaderModule::parse(D3d9, &bytes(&valid)).is_ok());
+    let mut invalid = valid;
+    invalid[1] |= 0x0100_0000;
+    assert!(ShaderModule::parse(D3d9, &bytes(&invalid)).is_err());
+    assert!(
+        ShaderModule::parse(
+            D3d9,
+            &bytes(&[valid[0], 43, valid[1], valid[2], valid[3], valid[4]])
+        )
+        .is_err()
+    );
+    for n in 0..valid.len() * 4 {
+        assert!(ShaderModule::parse(D3d9, &bytes(&valid)[..n]).is_err())
+    }
+}

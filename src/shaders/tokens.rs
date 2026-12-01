@@ -1,0 +1,667 @@
+use super::{ShaderError, ShaderStage, ShaderVersionPolicy};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub enum SamplerDimension {
+    D2,
+    Cube,
+    Volume,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) struct Reg(pub u8, pub u16);
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Read {
+    pub reg: Reg,
+    pub lanes: [u8; 4],
+    pub modifier: u8,
+    pub relative: Option<(Reg, u8)>,
+}
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Write {
+    pub reg: Reg,
+    pub mask: u8,
+    pub scale: i8,
+    pub saturate: bool,
+}
+
+macro_rules! opcodes {
+    ($($name:ident=$code:expr),+ $(,)?) => {
+        #[derive(Debug,Clone,Copy,Eq,PartialEq)]
+        pub(super) enum Op { $($name),+ }
+        impl Op {
+            fn decode(code:u16)->Option<Self> { match code {$($code=>Some(Self::$name)),+, _=>None} }
+        }
+    }
+}
+opcodes! {
+    Nop=0,Mov=1,Add=2,Sub=3,Mad=4,Mul=5,Rcp=6,Rsq=7,Dp3=8,Dp4=9,Min=10,Max=11,Slt=12,Sge=13,
+    Exp=14,Log=15,Lit=16,Dst=17,Lrp=18,Frc=19,M44=20,M43=21,M34=22,M33=23,M32=24,
+    Loop=27,EndLoop=29,Dcl=31,Pow=32,Crs=33,Sgn=34,Abs=35,Nrm=36,SinCos=37,Rep=38,EndRep=39,
+    If=40,IfC=41,Else=42,EndIf=43,Break=44,BreakC=45,Mova=46,DefB=47,DefI=48,
+    TexCoord=64,Kill=65,Tex=66,TexRegAr=69,TexRegGb=70,ExpP=78,LogP=79,Cnd=80,Def=81,TexRegRgb=82,
+    Cmp=88,Dp2Add=90,Ddx=91,Ddy=92,TexGrad=93,SetP=94,TexLod=95,BreakP=96,Phase=0xfffd
+}
+
+impl Op {
+    fn shape(self, profile: Profile) -> (bool, usize) {
+        use Op::*;
+        match self {
+            Nop | EndLoop | EndRep | Else | EndIf | Break | Phase => (false, 0),
+            If | Rep | BreakP => (false, 1),
+            IfC | BreakC | Loop => (false, 2),
+            Kill => (true, 0),
+            Def | DefI | DefB | Dcl => unreachable!(),
+            Tex | TexCoord if profile.major == 1 => (true, usize::from(profile.minor == 4)),
+            Mad | Lrp | Cmp | Cnd | Dp2Add | Sgn => (true, 3),
+            SinCos => (true, if profile.major >= 3 { 1 } else { 3 }),
+            TexGrad => (true, 4),
+            Mov | Mova | Rcp | Rsq | Exp | ExpP | Log | LogP | Lit | Frc | Abs | Nrm | Ddx
+            | Ddy | TexRegAr | TexRegGb | TexRegRgb => (true, 1),
+            _ => (true, 2),
+        }
+    }
+    pub fn matrix(self) -> Option<(usize, usize)> {
+        use Op::*;
+        match self {
+            M44 => Some((4, 4)),
+            M43 => Some((4, 3)),
+            M34 => Some((3, 4)),
+            M33 => Some((3, 3)),
+            M32 => Some((3, 2)),
+            _ => None,
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub(super) struct Instruction {
+    pub op: Op,
+    pub output: Option<Write>,
+    pub inputs: Vec<Read>,
+    pub control: u8,
+    pub condition: Option<Read>,
+    pub jump: usize,
+}
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Profile {
+    pub stage: ShaderStage,
+    pub major: u8,
+    pub minor: u8,
+}
+impl Profile {
+    fn parse(t: u32, policy: ShaderVersionPolicy) -> Option<Self> {
+        let stage = match t >> 16 {
+            0xfffe => ShaderStage::Vertex,
+            0xffff => ShaderStage::Pixel,
+            _ => return None,
+        };
+        let major = (t >> 8) as u8;
+        let minor = t as u8;
+        let legal = match (stage, major, minor) {
+            (ShaderStage::Vertex, 1, 1) | (ShaderStage::Pixel, 1, 1..=3) => true,
+            (ShaderStage::Pixel, 1, 4) => policy != ShaderVersionPolicy::D3d8,
+            (_, 2, 0 | 1) | (_, 3, 0) => policy == ShaderVersionPolicy::D3d9,
+            _ => false,
+        };
+        legal.then_some(Self {
+            stage,
+            major,
+            minor,
+        })
+    }
+    pub fn limit(self, bank: u8) -> u16 {
+        let v = self.stage == ShaderStage::Vertex;
+        match bank {
+            0 => match (self.major, v, self.minor) {
+                (1, true, _) => 12,
+                (1, false, 4) => 6,
+                (1, false, _) => 2,
+                (2, true, 0) | (2, false, 0) => 12,
+                _ => 32,
+            },
+            1 => {
+                if v {
+                    16
+                } else if self.major == 3 {
+                    10
+                } else {
+                    2
+                }
+            }
+            2 => match (self.major, v) {
+                (1, true) => 96,
+                (1, false) => 8,
+                (2, false) => 32,
+                (3, false) => 224,
+                _ => 256,
+            },
+            3 if v => 1,
+            3 if self.major == 1 => {
+                if self.minor == 4 {
+                    6
+                } else {
+                    4
+                }
+            }
+            3 if self.major == 2 => 8,
+            4 if v && self.major < 3 => 3,
+            5 if v && self.major < 3 => 2,
+            6 if v => {
+                if self.major == 3 {
+                    12
+                } else {
+                    8
+                }
+            }
+            7 | 14 if self.major >= 2 => 16,
+            8 if !v && self.major >= 2 => 4,
+            9 if !v && self.major >= 2 => 1,
+            10 if v && self.major == 3 => 4,
+            10 if !v && self.major >= 2 => 16,
+            15 if self.major >= 2 => 1,
+            17 if !v && self.major == 3 => 2,
+            19 if self.major == 3 || self.major == 2 && self.minor == 1 => 1,
+            _ => 0,
+        }
+    }
+    fn permits(self, op: Op) -> bool {
+        use Op::*;
+        let vertex = self.stage == ShaderStage::Vertex;
+        if self.major == 1 {
+            return if vertex {
+                matches!(
+                    op,
+                    Nop | Mov
+                        | Add
+                        | Sub
+                        | Mad
+                        | Mul
+                        | Rcp
+                        | Rsq
+                        | Dp3
+                        | Dp4
+                        | Min
+                        | Max
+                        | Slt
+                        | Sge
+                        | Exp
+                        | Log
+                        | Lit
+                        | Dst
+                        | Frc
+                        | M44
+                        | M43
+                        | M34
+                        | M33
+                        | M32
+                        | ExpP
+                        | LogP
+                        | Def
+                        | Dcl
+                )
+            } else {
+                matches!(
+                    op,
+                    Nop | Mov
+                        | Add
+                        | Sub
+                        | Mad
+                        | Mul
+                        | Dp3
+                        | Lrp
+                        | Cnd
+                        | Def
+                        | Tex
+                        | TexCoord
+                        | Kill
+                ) || self.minor >= 2 && matches!(op, Dp4 | Cmp)
+                    || self.minor < 4 && matches!(op, TexRegAr | TexRegGb)
+                    || (2..4).contains(&self.minor) && op == TexRegRgb
+                    || self.minor == 4 && op == Phase
+            };
+        }
+        if matches!(op, Phase | Cnd | TexCoord | TexRegAr | TexRegGb | TexRegRgb) {
+            return false;
+        }
+        if vertex && matches!(op, Kill | Ddx | Ddy | Tex | TexGrad | Cmp | Dp2Add) {
+            return false;
+        }
+        if !vertex && matches!(op, Mova | Lit | Dst | Slt | Sge | Sgn | ExpP | LogP) {
+            return false;
+        }
+        if self.major == 2
+            && (matches!(op, TexLod)
+                || self.minor == 0 && matches!(op, SetP | BreakP | TexGrad | Ddx | Ddy)
+                || !vertex
+                    && self.minor == 0
+                    && matches!(
+                        op,
+                        If | IfC
+                            | Else
+                            | EndIf
+                            | Rep
+                            | EndRep
+                            | Loop
+                            | EndLoop
+                            | Break
+                            | BreakC
+                            | DefI
+                            | DefB
+                    ))
+        {
+            return false;
+        }
+        true
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SemanticBinding {
+    pub usage: u8,
+    pub index: u8,
+    pub mask: u8,
+    pub centroid: bool,
+}
+#[derive(Debug, Clone)]
+pub struct ShaderModule {
+    raw: Box<[u8]>,
+    pub(super) profile: Profile,
+    pub(super) code: Vec<Instruction>,
+    pub(super) semantics: BTreeMap<Reg, Vec<SemanticBinding>>,
+    pub(super) dimensions: BTreeMap<u8, SamplerDimension>,
+    pub(super) literals: BTreeMap<Reg, [u32; 4]>,
+}
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+impl Cursor<'_> {
+    fn word(&mut self) -> Result<u32, ShaderError> {
+        let raw = self
+            .bytes
+            .get(self.at..self.at + 4)
+            .ok_or_else(|| ShaderError::invalid(self.at, "truncated shader token"))?;
+        self.at += 4;
+        Ok(u32::from_le_bytes(raw.try_into().unwrap()))
+    }
+}
+fn reg(t: u32, p: Profile, at: usize) -> Result<Reg, ShaderError> {
+    let bank = (((t >> 28) & 7) | ((t >> 8) & 24)) as u8;
+    let slot = (t & 2047) as u16;
+    if t >> 31 == 0 || t & 0xc000 != 0 || slot >= p.limit(bank) {
+        return Err(ShaderError::invalid(at, "invalid register operand"));
+    }
+    Ok(Reg(bank, slot))
+}
+fn read(c: &mut Cursor<'_>, p: Profile) -> Result<Read, ShaderError> {
+    let at = c.at;
+    let word = c.word()?;
+    let register = reg(word, p, at)?;
+    let modifier = ((word >> 24) & 15) as u8;
+    let valid = if p.major == 1 && p.stage == ShaderStage::Pixel {
+        modifier <= 10
+    } else {
+        matches!(modifier, 0 | 1) || p.major >= 2 && matches!(modifier, 11..=13)
+    };
+    if !valid {
+        return Err(ShaderError::invalid(
+            at,
+            "unsupported source modifier for profile",
+        ));
+    }
+    let relative = if word & 0x2000 != 0 {
+        if !matches!(register.0, 1 | 2)
+            || register.0 == 1 && (p.major != 3 || p.stage != ShaderStage::Vertex)
+        {
+            return Err(ShaderError::invalid(at, "invalid relative register file"));
+        }
+        if p.major == 1 {
+            Some((Reg(3, 0), 0))
+        } else {
+            let at = c.at;
+            let addr = c.word()?;
+            let r = reg(addr, p, at)?;
+            if !(r == Reg(15, 0) || r == Reg(3, 0) && p.stage == ShaderStage::Vertex)
+                || addr & 0x0f00_2000 != 0
+            {
+                return Err(ShaderError::invalid(at, "invalid relative index"));
+            }
+            Some((r, ((addr >> 16) & 3) as u8))
+        }
+    } else {
+        None
+    };
+    Ok(Read {
+        reg: register,
+        lanes: std::array::from_fn(|i| ((word >> (16 + i * 2)) & 3) as u8),
+        modifier,
+        relative,
+    })
+}
+fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
+    let at = c.at;
+    let t = c.word()?;
+    let r = reg(t, p, at)?;
+    let mask = ((t >> 16) & 15) as u8;
+    let shift = ((t >> 24) & 15) as i8;
+    if t & 0x2000 != 0 {
+        return Err(ShaderError::unsupported(at, "relative destination"));
+    }
+    if mask == 0
+        || t & 0x0080_0000 != 0
+        || shift != 0 && (p.stage != ShaderStage::Pixel || p.major != 1 || (4..13).contains(&shift))
+    {
+        return Err(ShaderError::invalid(at, "invalid destination modifiers"));
+    }
+    Ok((
+        Write {
+            reg: r,
+            mask,
+            scale: if shift > 7 { shift - 16 } else { shift },
+            saturate: t & 0x0010_0000 != 0,
+        },
+        t,
+    ))
+}
+
+impl ShaderModule {
+    pub fn parse(policy: ShaderVersionPolicy, bytes: &[u8]) -> Result<Self, ShaderError> {
+        let invalid = ShaderError::invalid;
+        if !bytes.len().is_multiple_of(4) || bytes.len() > 262144 {
+            return Err(invalid(0, "invalid shader size"));
+        }
+        let mut c = Cursor { bytes, at: 0 };
+        let p = Profile::parse(c.word()?, policy)
+            .ok_or_else(|| ShaderError::unsupported(0, "shader version outside device profile"))?;
+        let mut shader = Self {
+            raw: Box::default(),
+            profile: p,
+            code: vec![],
+            semantics: BTreeMap::new(),
+            dimensions: BTreeMap::new(),
+            literals: BTreeMap::new(),
+        };
+        let mut blocks: Vec<(Op, usize)> = vec![];
+        let mut phase = false;
+        let mut instructions = 0;
+        while c.at < bytes.len() {
+            let at = c.at;
+            let token = c.word()?;
+            let opcode = token as u16;
+            if opcode == 0xffff {
+                if token != 0xffff
+                    || c.at != bytes.len()
+                    || !blocks.is_empty()
+                    || shader.code.is_empty()
+                {
+                    return Err(invalid(at, "invalid shader terminator"));
+                }
+                shader.validate_outputs()?;
+                shader.raw = bytes.into();
+                return Ok(shader);
+            }
+            if opcode == 0xfffe {
+                let n = ((token >> 16) & 0x7fff) as usize;
+                if token >> 31 != 0 || c.at + n * 4 > bytes.len() {
+                    return Err(invalid(at, "invalid shader comment"));
+                }
+                c.at += 4 * n;
+                continue;
+            }
+            let op = Op::decode(opcode)
+                .filter(|op| p.permits(*op))
+                .ok_or_else(|| {
+                    ShaderError::unsupported(at, "instruction unavailable in this profile")
+                })?;
+            if op == Op::Dcl && policy != ShaderVersionPolicy::D3d9 {
+                return Err(invalid(at, "D3D8 vertex declarations are separate"));
+            }
+            if token & 0xa000_0000 != 0 || p.major == 1 && token & 0x1f00_0000 != 0 {
+                return Err(invalid(at, "reserved instruction bits"));
+            }
+            if token & 0x4000_0000 != 0 {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "co-issued shader instructions",
+                ));
+            }
+            let control = (token >> 16) as u8;
+            if !(control == 0
+                || op == Op::Tex && p.major >= 2 && control <= 2
+                || matches!(op, Op::IfC | Op::BreakC | Op::SetP) && (1..=6).contains(&control))
+            {
+                return Err(invalid(at, "invalid instruction controls"));
+            }
+            if matches!(op, Op::IfC | Op::BreakC | Op::SetP) && control == 0 {
+                return Err(invalid(at, "missing comparison control"));
+            }
+            let start = c.at;
+            use Op::*;
+            match op {
+                Dcl => {
+                    let tag = c.word()?;
+                    let (dest, flags) = write(&mut c, p)?;
+                    let Reg(bank, slot) = dest.reg;
+                    if tag >> 31 == 0 || !shader.code.is_empty() {
+                        return Err(invalid(at, "malformed or late declaration"));
+                    }
+                    if bank == 10 {
+                        let dim = match (tag >> 27) & 15 {
+                            2 => SamplerDimension::D2,
+                            3 => SamplerDimension::Cube,
+                            4 => SamplerDimension::Volume,
+                            _ => return Err(invalid(at, "invalid sampler dimension")),
+                        };
+                        if shader.dimensions.insert(slot as u8, dim).is_some() {
+                            return Err(invalid(at, "duplicate sampler declaration"));
+                        }
+                    } else {
+                        if !(bank == 1
+                            || bank == 3 && p.stage == ShaderStage::Pixel
+                            || bank == 6 && p.stage == ShaderStage::Vertex && p.major == 3
+                            || bank == 17)
+                        {
+                            return Err(invalid(at, "invalid declaration register file"));
+                        }
+                        let (usage, index) = if p.stage == ShaderStage::Pixel && p.major == 2 {
+                            (if bank == 3 { 5 } else { 10 }, slot as u8)
+                        } else {
+                            ((tag & 15) as u8, ((tag >> 16) & 15) as u8)
+                        };
+                        let entry = shader.semantics.entry(dest.reg).or_default();
+                        if usage > 13 || entry.iter().any(|s| s.mask & dest.mask != 0) {
+                            return Err(invalid(at, "invalid or overlapping declared lanes"));
+                        }
+                        entry.push(SemanticBinding {
+                            usage,
+                            index,
+                            mask: dest.mask,
+                            centroid: flags & 0x0040_0000 != 0,
+                        });
+                    }
+                }
+                Def | DefI | DefB => {
+                    let (dest, _) = write(&mut c, p)?;
+                    if dest.reg.0
+                        != match op {
+                            Def => 2,
+                            DefI => 7,
+                            _ => 14,
+                        }
+                    {
+                        return Err(invalid(at, "literal register has wrong type"));
+                    }
+                    let mut bits = [0; 4];
+                    for x in &mut bits[..if op == DefB { 1 } else { 4 }] {
+                        *x = c.word()?
+                    }
+                    shader.literals.insert(dest.reg, bits);
+                }
+                _ => {
+                    let (has_dest, n) = op.shape(p);
+                    let output = has_dest
+                        .then(|| write(&mut c, p).map(|(w, _)| w))
+                        .transpose()?;
+                    let condition = if token & 0x1000_0000 != 0 {
+                        let pred = read(&mut c, p)?;
+                        if pred.reg.0 != 19 {
+                            return Err(invalid(at, "invalid predicate"));
+                        }
+                        Some(pred)
+                    } else {
+                        None
+                    };
+                    let mut inputs = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        inputs.push(read(&mut c, p)?)
+                    }
+                    let pc = shader.code.len();
+                    let mut ins = Instruction {
+                        op,
+                        output,
+                        inputs,
+                        control,
+                        condition,
+                        jump: 0,
+                    };
+                    shader.validate_instruction(&ins, at)?;
+                    match op {
+                        If | IfC | Loop | Rep => blocks.push((op, pc)),
+                        Else | EndIf | EndLoop | EndRep => {
+                            let Some((open, begin)) = blocks.pop() else {
+                                return Err(invalid(at, "unmatched control instruction"));
+                            };
+                            if !matches!(
+                                (open, op),
+                                (If | IfC, Else | EndIf)
+                                    | (Else, EndIf)
+                                    | (Loop, EndLoop)
+                                    | (Rep, EndRep)
+                            ) {
+                                return Err(invalid(at, "mismatched control instructions"));
+                            }
+                            shader.code[begin].jump = pc + 1;
+                            ins.jump = begin;
+                            if op == Else {
+                                blocks.push((Else, pc))
+                            }
+                        }
+                        Break | BreakC | BreakP
+                            if !blocks.iter().any(|b| matches!(b.0, Loop | Rep)) =>
+                        {
+                            return Err(invalid(at, "break outside a loop"));
+                        }
+                        Phase if phase => return Err(invalid(at, "repeated phase marker")),
+                        Phase => phase = true,
+                        _ => (),
+                    }
+                    if blocks.len() > 24 {
+                        return Err(invalid(at, "control nesting limit"));
+                    }
+                    shader.code.push(ins);
+                }
+            }
+            instructions += 1;
+            if instructions > 4096
+                || p.major >= 2 && (c.at - start) / 4 != ((token >> 24) & 15) as usize
+            {
+                return Err(invalid(at, "instruction count or size exceeds profile"));
+            }
+        }
+        Err(invalid(bytes.len(), "unterminated shader"))
+    }
+    fn validate_instruction(&self, i: &Instruction, at: usize) -> Result<(), ShaderError> {
+        let p = self.profile;
+        let bad = || ShaderError::invalid(at, "invalid instruction operand");
+        if let Some(w) = i.output {
+            let allowed = match (p.stage, i.op) {
+                (_, Op::SetP) => w.reg.0 == 19,
+                (ShaderStage::Vertex, Op::Mova) => w.reg.0 == 3,
+                (ShaderStage::Vertex, Op::Mov) if p.major == 1 && w.reg == Reg(3, 0) => true,
+                (ShaderStage::Vertex, _) => matches!(w.reg.0, 0 | 4 | 5 | 6),
+                (
+                    ShaderStage::Pixel,
+                    Op::Tex | Op::TexCoord | Op::Kill | Op::TexRegAr | Op::TexRegGb | Op::TexRegRgb,
+                ) if p.major == 1 => {
+                    if p.minor == 4 {
+                        w.reg.0 == 0 || i.op == Op::Kill && w.reg.0 == 3
+                    } else {
+                        w.reg.0 == 3
+                    }
+                }
+                (ShaderStage::Pixel, Op::Kill) => matches!(w.reg.0, 0 | 1 | 3),
+                (ShaderStage::Pixel, _) => matches!(w.reg.0, 0 | 8 | 9),
+            };
+            if !allowed {
+                return Err(bad());
+            }
+        }
+        for (n, s) in i.inputs.iter().enumerate() {
+            if s.reg.0 == 10 {
+                if !matches!(i.op, Op::Tex | Op::TexGrad | Op::TexLod)
+                    || n != 1
+                    || !self.dimensions.contains_key(&(s.reg.1 as u8))
+                {
+                    return Err(bad());
+                }
+            } else if matches!(s.reg.0, 4 | 5 | 6 | 8 | 9) {
+                return Err(bad());
+            }
+        }
+        if p.major >= 2
+            && matches!(i.op, Op::Tex | Op::TexGrad | Op::TexLod)
+            && i.inputs[1].reg.0 != 10
+        {
+            return Err(bad());
+        }
+        if let Some((_, rows)) = i.op.matrix() {
+            let r = i.inputs[1].reg;
+            if r.1 as usize + rows > p.limit(r.0) as usize {
+                return Err(bad());
+            }
+        }
+        if i.op == Op::Loop && (i.inputs[0].reg.0 != 15 || i.inputs[1].reg.0 != 7)
+            || i.op == Op::Rep && i.inputs[0].reg.0 != 7
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+    fn validate_outputs(&self) -> Result<(), ShaderError> {
+        let p = self.profile;
+        let written = |reg| {
+            self.code
+                .iter()
+                .filter_map(|i| i.output)
+                .filter(|s| s.reg == reg)
+                .fold(0, |bits, s| bits | s.mask)
+        };
+        let valid = match (p.stage, p.major) {
+            (ShaderStage::Vertex, 3) => self.semantics.iter().any(|(reg, values)| {
+                reg.0 == 6
+                    && values.iter().any(|s| s.usage == 0 && s.index == 0)
+                    && written(*reg) == 15
+            }),
+            (ShaderStage::Vertex, _) => written(Reg(4, 0)) == 15,
+            (ShaderStage::Pixel, 1) => written(Reg(0, 0)) != 0,
+            (ShaderStage::Pixel, _) => self
+                .code
+                .iter()
+                .filter_map(|i| i.output)
+                .any(|w| matches!(w.reg.0, 8 | 9)),
+        };
+        if !valid {
+            return Err(ShaderError::invalid(0, "shader has no required output"));
+        }
+        Ok(())
+    }
+    pub fn version(&self) -> (u8, u8) {
+        (self.profile.major, self.profile.minor)
+    }
+    pub fn stage(&self) -> ShaderStage {
+        self.profile.stage
+    }
+    pub fn bytecode(&self) -> &[u8] {
+        &self.raw
+    }
+}

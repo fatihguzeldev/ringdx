@@ -1,11 +1,7 @@
 use super::{CubeFace, DirectDraw, DisplayMode, Error, Role, Surface, SurfaceDesc, Version};
 use crate::graphics::{Image, PixelFormat};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PointerWidth {
-    Bits32,
-    Bits64,
-}
+use crate::graphics::PointerWidth;
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {

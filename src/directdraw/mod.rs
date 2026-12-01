@@ -14,7 +14,8 @@ pub use adapter::{
     AdapterSelector, DisplaySession, EnumeratedAdapter, Enumeration, IID_DIRECTDRAW7,
 };
 mod descriptor;
-pub use descriptor::{PointerWidth, SurfaceMemory};
+pub use crate::graphics::PointerWidth;
+pub use descriptor::SurfaceMemory;
 mod blit;
 mod color;
 mod dc;

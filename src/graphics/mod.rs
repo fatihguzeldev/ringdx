@@ -5,6 +5,13 @@ pub use memory::{VideoMemory, VideoReservation};
 pub(crate) use image::ImageMapping;
 pub use image::{Image, ImageError, PixelFormat, WeakImage};
 
+/// Pointer width of the Windows caller, independent of the Rust target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerWidth {
+    Bits32,
+    Bits64,
+}
+
 mod render;
 pub use render::*;
 

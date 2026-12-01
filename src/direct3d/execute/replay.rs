@@ -20,13 +20,13 @@ pub struct PickRecord {
     pub instruction_offset: u32,
     pub depth: f32,
 }
-enum Work {
-    Draw(Packet),
-    Load(d3d::texture::Load),
-}
+// Draw packets stay contiguous. A texture load records the number of draws
+// that must precede it, including when a blocked load resumes on a later call.
 pub(super) struct Execution {
-    work: Vec<Work>,
-    next: usize,
+    draws: Vec<Packet>,
+    loads: Vec<(usize, d3d::texture::Load)>,
+    next_draw: usize,
+    next_load: usize,
     writes: std::collections::BTreeSet<d3d::Key>,
     picks: Vec<PickRecord>,
     status: ExecuteStatus,
@@ -52,10 +52,15 @@ impl Device {
             }
             None => self.plan_execute(buffer, viewport, None)?,
         };
-        while let Some(w) = run.work.get_mut(run.next) {
-            let result = match w {
-                Work::Draw(packet) => self.finish_packet(r, packet),
-                Work::Load(load) => load.issue(r),
+        loop {
+            let result = if let Some((at, load)) = run.loads.get_mut(run.next_load)
+                && *at == run.next_draw
+            {
+                load.issue(r).map(|()| run.next_load += 1)
+            } else if let Some(packet) = run.draws.get(run.next_draw) {
+                self.finish_packet(r, packet).map(|()| run.next_draw += 1)
+            } else {
+                break;
             };
             if let Err(e) = result {
                 if e == E::from(crate::graphics::RenderError::WouldBlock) {
@@ -63,7 +68,6 @@ impl Device {
                 }
                 return Err(e);
             }
-            run.next += 1;
         }
         for k in run.writes {
             self.state.copy_key(&run.values, k);
@@ -137,7 +141,8 @@ impl Device {
         let mut output = vec![None; buffer.data.vertex_count as usize];
         let bytes = &buffer.bytes[plan.vertices.clone()];
         let target = self.target.render_image()?;
-        let mut work = Vec::new();
+        let mut draws = Vec::new();
+        let mut loads = Vec::new();
         let mut picks = Vec::new();
         let mut processed = 0;
         let mut prepared = 0usize;
@@ -187,14 +192,14 @@ impl Device {
                             None => fmt.decode_one(&bytes[n * 32..n * 32 + 32]),
                         }
                     });
-                    work.push(Work::Draw(self.prepare(
+                    draws.push(self.prepare(
                         &self.state,
                         viewport,
                         Some(vp),
                         run.primitive,
                         vertices,
                         Some(&run.indices),
-                    )?));
+                    )?);
                     continue;
                 }
                 let mut flat_group: Option<(u16, bool)> = None;
@@ -266,7 +271,7 @@ impl Device {
                             }
                             let mut load = d3d::texture::Load::plan(d, s, None, [0, 0])?;
                             load.plan_keys(&mut self.execute_edits.as_mut().unwrap().texture_keys);
-                            work.push(Work::Load(load));
+                            loads.push((draws.len(), load));
                         }
                         Operation::ProcessVertices {
                             flags,
@@ -371,7 +376,7 @@ impl Device {
                                         });
                                     }
                                 } else {
-                                    work.push(Work::Draw(packet));
+                                    draws.push(packet);
                                 }
                             }
                         }
@@ -438,7 +443,7 @@ impl Device {
                                     });
                                 }
                             } else {
-                                work.push(Work::Draw(packet))
+                                draws.push(packet)
                             }
                         }
                     }
@@ -453,9 +458,11 @@ impl Device {
         self.prune_color_keys();
         outcome?;
         Ok(Execution {
-            next: 0,
+            draws,
+            loads,
+            next_draw: 0,
+            next_load: 0,
             writes,
-            work,
             picks,
             status,
             processed,

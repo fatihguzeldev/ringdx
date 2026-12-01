@@ -288,24 +288,30 @@ impl BufferLock {
         }
         Ok(&mut self.bytes)
     }
-    pub fn unlock(self) -> Result<()> {
-        if self.flags.0 & LockFlags::READ_ONLY == 0 {
-            let mut data = self.buffer.data.bytes.borrow_mut();
-            if self.flags.0 & LockFlags::DISCARD != 0 || Rc::get_mut(&mut data).is_none() {
-                let mut next = Vec::new();
-                next.try_reserve_exact(data.len())
-                    .map_err(|_| Error::OUT_OF_MEMORY)?;
-                if self.flags.0 & LockFlags::DISCARD != 0 {
-                    next.resize(data.len(), 0)
-                } else {
-                    next.extend_from_slice(&data)
-                }
-                next[self.range.clone()].copy_from_slice(&self.bytes);
-                *data = next.into();
-            } else {
-                Rc::get_mut(&mut data).unwrap()[self.range.clone()].copy_from_slice(&self.bytes)
-            }
+    pub fn unlock(mut self) -> Result<()> {
+        if self.flags.0 & LockFlags::READ_ONLY != 0 {
+            return Ok(());
         }
+        let mut data = self.buffer.data.bytes.borrow_mut();
+        let discard = self.flags.0 & LockFlags::DISCARD != 0;
+        if !discard && let Some(current) = Rc::get_mut(&mut data) {
+            current[self.range.clone()].copy_from_slice(&self.bytes);
+            return Ok(());
+        }
+        if self.bytes.len() == data.len() {
+            *data = std::mem::take(&mut self.bytes).into();
+            return Ok(());
+        }
+        let mut next = Vec::new();
+        next.try_reserve_exact(data.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if discard {
+            next.resize(data.len(), 0)
+        } else {
+            next.extend_from_slice(&data)
+        }
+        next[self.range.clone()].copy_from_slice(&self.bytes);
+        *data = next.into();
         Ok(())
     }
 }

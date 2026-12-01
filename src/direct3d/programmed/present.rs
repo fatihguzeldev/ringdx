@@ -1,0 +1,321 @@
+use super::{device::Chain, resources::Handle, *};
+use crate::graphics::{BlitCompletion, Image, Rect, Renderer};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct PresentRequest {
+    pub source: Option<Rect>,
+    pub destination: Option<Rect>,
+    pub window_override: Option<u64>,
+    pub dirty_region: Option<Vec<Rect>>,
+    pub flags: u32,
+}
+impl PresentRequest {
+    pub fn full() -> Self {
+        Self::default()
+    }
+}
+pub struct Presented {
+    pub image: Image,
+    pub count: u64,
+    pub status: PresentStatus,
+}
+pub enum PresentAttempt {
+    Accepted(Presented),
+    Wait(BlitCompletion),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DisplayStats {
+    pub present_count: u64,
+    pub present_refresh: u32,
+    pub sync_refresh: u32,
+    pub sync_qpc: u64,
+    pub sync_gpu: u64,
+}
+pub(super) struct Additional {
+    handle: Handle,
+    params: PresentationParameters,
+    chain: RefCell<Chain>,
+}
+#[derive(Clone)]
+pub struct SwapChain(Rc<Additional>);
+impl SwapChain {
+    pub fn back_buffer(&self, index: u32) -> Result<Surface> {
+        Ok(self.0.chain.borrow().back(index as usize)?.reference(true))
+    }
+    pub fn parameters(&self) -> PresentationParameters {
+        self.0.params
+    }
+}
+const DONOTWAIT: u32 = 1;
+const LINEAR: u32 = 2;
+const DONOTFLIP: u32 = 4;
+const FORCEIMMEDIATE: u32 = 0x100;
+fn valid_rect(r: Rect) -> bool {
+    r.left < r.right && r.top < r.bottom
+}
+impl Device {
+    pub fn create_additional_swap_chain(
+        &mut self,
+        params: PresentationParameters,
+    ) -> Result<SwapChain> {
+        self.live()?;
+        if !params.windowed {
+            return Err(Error::INVALID_CALL);
+        }
+        let params = params.checked(self.version)?;
+        let chain = Chain::new(self.owner, self.generation, params)?;
+        let handle = self.new_handle(Pool::Default)?.reference(true);
+        // Exported subresources also keep their own reset blockers if the chain object is released.
+        for s in chain.buffers.iter() {
+            self.resources.push(Rc::downgrade(&s.handle.life))
+        }
+        self.extra_chains.retain(|x| x.strong_count() != 0);
+        let extra = Rc::new(Additional {
+            handle,
+            params,
+            chain: RefCell::new(chain),
+        });
+        self.extra_chains.push(Rc::downgrade(&extra));
+        Ok(SwapChain(extra))
+    }
+    pub fn swap_chain_count(&self) -> usize {
+        1 + self
+            .extra_chains
+            .iter()
+            .filter(|x| x.strong_count() != 0)
+            .count()
+    }
+    pub fn additional_swap_chain(&self, index: usize) -> Result<SwapChain> {
+        self.extra_chains
+            .iter()
+            .filter_map(Weak::upgrade)
+            .nth(index)
+            .map(SwapChain)
+            .ok_or(Error::INVALID_CALL)
+    }
+    pub fn present(
+        &mut self,
+        render: &mut impl Renderer,
+        request: PresentRequest,
+    ) -> Result<Presented> {
+        self.present_with(request, |image, req, _| {
+            if req.source.is_some()
+                || req.destination.is_some()
+                || req.dirty_region.is_some()
+                || req.window_override.is_some()
+            {
+                return Err(Error::NOT_AVAILABLE);
+            }
+            render.present_image(image)?;
+            Ok(render.blit_completion()?)
+        })
+    }
+    pub fn present_with(
+        &mut self,
+        request: PresentRequest,
+        submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
+    ) -> Result<Presented> {
+        match self.attempt_present(None, request, submit)? {
+            PresentAttempt::Accepted(p) => Ok(p),
+            PresentAttempt::Wait(_) => Err(Error::WAS_STILL_DRAWING),
+        }
+    }
+    pub fn attempt_present(
+        &mut self,
+        extra: Option<&SwapChain>,
+        request: PresentRequest,
+        submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
+    ) -> Result<PresentAttempt> {
+        self.live()?;
+        if let Some(e) = extra {
+            self.validate(&e.0.handle.life)?
+        }
+        let p = extra.map_or(self.params, SwapChain::parameters);
+        let mut external = extra.map(|e| e.0.chain.borrow_mut());
+        let chain = external.as_deref_mut().unwrap_or(&mut self.chain);
+        let flip_ex = p.swap_effect == SwapEffect::FlipEx;
+        let copy = p.swap_effect == SwapEffect::Copy;
+        let touches_rects = request.source.is_some()
+            || request.destination.is_some()
+            || request.dirty_region.is_some();
+        if self.scene
+            || request.flags & !(DONOTWAIT | LINEAR | DONOTFLIP | FORCEIMMEDIATE) != 0
+            || self.version != Version::D3d9Ex
+                && (extra.is_none() && request.flags != 0
+                    || request.flags & !(DONOTWAIT | LINEAR) != 0)
+            || !copy && touches_rects
+            || flip_ex && request.window_override.is_some()
+            || request.flags & FORCEIMMEDIATE != 0 && !flip_ex
+            || request.flags & DONOTFLIP != 0 && p.windowed && !flip_ex
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let within = |r: Rect| valid_rect(r) && r.right <= p.width && r.bottom <= p.height;
+        if request.source.is_some_and(|r| !within(r))
+            || request.destination.is_some_and(|r| !valid_rect(r))
+            || request
+                .dirty_region
+                .as_ref()
+                .is_some_and(|rs| rs.iter().any(|r| !within(*r)))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        if request.flags & LINEAR != 0 {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        let back = chain.back(0)?;
+        if back.image.leased() {
+            return Err(Error::INVALID_CALL);
+        }
+        let image = if request.flags & DONOTFLIP != 0 && chain.buffers.len() > chain.visible {
+            chain.buffers[(chain.cursor + chain.buffers.len() - 1) % chain.buffers.len()]
+                .image
+                .clone()
+        } else {
+            back.image.clone()
+        };
+        if self.version == Version::D3d9Ex && (self.occluded || self.mode_changed) {
+            return Ok(PresentAttempt::Accepted(Presented {
+                image,
+                count: self.present_count,
+                status: if self.occluded {
+                    PresentStatus::Occluded
+                } else {
+                    PresentStatus::ModeChanged
+                },
+            }));
+        }
+        self.submitted_presents.retain(|(_, f, _)| !f.is_complete());
+        let next_back = &chain.buffers[(chain.cursor + 1) % chain.buffers.len()];
+        let busy = if self.submitted_presents.len() >= self.frame_latency as usize {
+            self.submitted_presents.front()
+        } else if !copy && request.flags & DONOTFLIP == 0 {
+            self.submitted_presents
+                .iter()
+                .find(|(_, _, held)| held.id() == next_back.image.id())
+        } else {
+            None
+        };
+        if let Some((_, fence, _)) = busy {
+            return if request.flags & DONOTWAIT != 0 {
+                Err(Error::WAS_STILL_DRAWING)
+            } else {
+                Ok(PresentAttempt::Wait(fence.clone()))
+            };
+        }
+        let count = self
+            .present_count
+            .checked_add(1)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        self.submitted_presents
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let window = request
+            .window_override
+            .filter(|w| *w != 0)
+            .unwrap_or(if p.window != 0 {
+                p.window
+            } else {
+                self.creation.focus_window
+            });
+        if let Some(fence) = submit(&image, &request, window)? {
+            self.submitted_presents
+                .push_back((count, fence, image.clone()));
+        }
+        self.present_count = count;
+        if !copy && request.flags & DONOTFLIP == 0 {
+            let old = back.id();
+            chain.cursor = (chain.cursor + 1) % chain.buffers.len();
+            if self.targets[0].as_ref().is_some_and(|s| s.id() == old) {
+                self.targets[0] = Some(chain.back(0)?.reference(false))
+            }
+        }
+        Ok(PresentAttempt::Accepted(Presented {
+            image,
+            count,
+            status: PresentStatus::Presented,
+        }))
+    }
+    pub fn report_display(&mut self, stats: DisplayStats) -> Result<()> {
+        if self.version != Version::D3d9Ex
+            || stats.present_count == 0
+            || stats.present_count > self.present_count
+            || self.last_displayed.is_some_and(|s| {
+                stats.present_count <= s.present_count || stats.sync_qpc < s.sync_qpc
+            })
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.last_displayed = Some(stats);
+        Ok(())
+    }
+    pub fn present_stats(&self) -> Result<DisplayStats> {
+        if self.version != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        self.last_displayed.ok_or(Error::NOT_AVAILABLE)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::PixelFormat;
+    #[test]
+    fn rotating_single_backbuffer_waits_for_exact_backing_and_stats_need_display_confirmation() {
+        let mut p = PresentationParameters::windowed(4, 4, PixelFormat::Argb8888);
+        p.swap_effect = SwapEffect::FlipEx;
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, p)
+            .unwrap();
+        let first = d.back_buffer(0).unwrap();
+        assert!(d.back_buffer(1).is_err());
+        let fence = BlitCompletion::default();
+        let mut issued = 0;
+        let result = d
+            .present_with(PresentRequest::full(), |image, _, _| {
+                assert_eq!(image.id(), first.id());
+                issued += 1;
+                Ok(Some(fence.clone()))
+            })
+            .unwrap();
+        assert_eq!(result.count, 1);
+        let next = d.back_buffer(0).unwrap();
+        assert_ne!(next.id(), first.id());
+        assert_eq!(issued, 1);
+        assert_eq!(d.present_stats(), Err(Error::NOT_AVAILABLE));
+        let mut now = PresentRequest::full();
+        now.flags = DONOTWAIT;
+        assert!(matches!(
+            d.attempt_present(None, now, |_, _, _| panic!()),
+            Err(Error::WAS_STILL_DRAWING)
+        ));
+        assert!(matches!(
+            d.attempt_present(None, PresentRequest::full(), |_, _, _| panic!()),
+            Ok(PresentAttempt::Wait(_))
+        ));
+        assert_eq!(d.last_present_count(), 1);
+        fence.complete();
+        assert!(
+            d.present_with(PresentRequest::full(), |_, _, _| Err(Error::DEVICE_LOST))
+                .is_err()
+        );
+        assert_eq!(d.last_present_count(), 1);
+        assert_eq!(d.back_buffer(0).unwrap().id(), next.id());
+        d.present_with(PresentRequest::full(), |_, _, _| Ok(None))
+            .unwrap();
+        assert_eq!(d.back_buffer(0).unwrap().id(), first.id());
+        let stats = DisplayStats {
+            present_count: 2,
+            present_refresh: 7,
+            sync_refresh: 8,
+            sync_qpc: 99,
+            sync_gpu: 0,
+        };
+        d.report_display(stats).unwrap();
+        assert_eq!(d.present_stats(), Ok(stats))
+    }
+}

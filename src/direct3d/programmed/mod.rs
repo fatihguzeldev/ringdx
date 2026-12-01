@@ -61,10 +61,7 @@ pub use resources::{
 };
 mod device;
 mod state;
-pub use device::{
-    Device, DeviceStatus, PresentRequest, PresentStatus, PresentationParameters, Presented,
-    SwapEffect,
-};
+pub use device::{Device, DeviceStatus, PresentStatus, PresentationParameters, SwapEffect};
 
 pub use state::{StateBlock, StateBlockKind, StreamBinding};
 
@@ -81,3 +78,6 @@ pub use shader::{Declaration, Shader};
 mod draw;
 mod raster;
 pub use draw::{IndexedRange, Primitive};
+
+mod present;
+pub use present::{DisplayStats, PresentAttempt, PresentRequest, Presented, SwapChain};

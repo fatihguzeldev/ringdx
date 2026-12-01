@@ -46,7 +46,7 @@ impl PresentationParameters {
             quality: 0,
         }
     }
-    fn checked(mut self, version: Version) -> Result<Self> {
+    pub(super) fn checked(mut self, version: Version) -> Result<Self> {
         self.back_buffer_count = self.back_buffer_count.max(1);
         if self.width == 0
             || self.height == 0
@@ -90,38 +90,16 @@ pub enum PresentStatus {
     Occluded,
     ModeChanged,
 }
-pub struct PresentRequest {
-    pub source: Option<Rect>,
-    pub destination: Option<Rect>,
-    pub window_override: Option<u64>,
-    pub dirty_region: bool,
-    pub flags: u32,
-}
-impl PresentRequest {
-    pub fn full() -> Self {
-        Self {
-            source: None,
-            destination: None,
-            window_override: None,
-            dirty_region: false,
-            flags: 0,
-        }
-    }
-}
-pub struct Presented {
-    pub image: Image,
-    pub count: u64,
-    pub status: PresentStatus,
-}
-struct Chain {
-    buffers: Vec<Surface>,
+pub(super) struct Chain {
+    pub(super) visible: usize,
+    pub(super) buffers: Vec<Surface>,
     depth: Option<Surface>,
-    cursor: usize,
+    pub(super) cursor: usize,
 }
 impl Chain {
-    fn new(id: u64, generation: u64, p: PresentationParameters) -> Result<Self> {
+    pub(super) fn new(id: u64, generation: u64, p: PresentationParameters) -> Result<Self> {
         let mut buffers = Vec::new();
-        for _ in 0..p.back_buffer_count {
+        for _ in 0..p.back_buffer_count + u32::from(p.swap_effect != SwapEffect::Copy) {
             buffers.push(Surface::new(
                 Handle::new(id, generation, Pool::Default, true)?,
                 p.width,
@@ -147,13 +125,14 @@ impl Chain {
             })
             .transpose()?;
         Ok(Self {
+            visible: p.back_buffer_count as usize,
             buffers,
             depth,
             cursor: 0,
         })
     }
-    fn back(&self, index: usize) -> Result<&Surface> {
-        if index >= self.buffers.len() {
+    pub(super) fn back(&self, index: usize) -> Result<&Surface> {
+        if index >= self.visible {
             return Err(Error::INVALID_CALL);
         }
         Ok(&self.buffers[(self.cursor + index) % self.buffers.len()])
@@ -181,18 +160,21 @@ pub struct Device {
     pub(super) state: super::state::State,
     status: DeviceStatus,
     pub(super) scene: bool,
-    params: PresentationParameters,
-    chain: Chain,
+    pub(super) params: PresentationParameters,
+    pub(super) chain: Chain,
     pub(super) targets: [Option<Surface>; 4],
     pub(super) depth: Option<Surface>,
     pub(super) resetting: bool,
     pub(super) recording: Option<super::state::Capture>,
-    submitted_presents: VecDeque<(u64, crate::graphics::BlitCompletion)>,
+    pub(super) submitted_presents: VecDeque<(u64, crate::graphics::BlitCompletion, Image)>,
+    pub(super) last_displayed: Option<super::present::DisplayStats>,
+    pub(super) extra_chains: Vec<Weak<super::present::Additional>>,
+
     pub(super) present_count: u64,
-    frame_latency: u32,
+    pub(super) frame_latency: u32,
     priority: i32,
-    occluded: bool,
-    mode_changed: bool,
+    pub(super) occluded: bool,
+    pub(super) mode_changed: bool,
 }
 impl Device {
     pub(super) fn new(
@@ -231,6 +213,8 @@ impl Device {
             resetting: false,
             recording: None,
             submitted_presents: VecDeque::new(),
+            last_displayed: None,
+            extra_chains: Vec::new(),
             present_count: 0,
             frame_latency: 3,
             priority: 0,
@@ -366,6 +350,7 @@ impl Device {
             self.status = DeviceStatus::Ready;
             self.mode_changed = false;
             self.submitted_presents.clear();
+            self.last_displayed = None;
             Ok(())
         })();
         if result.is_err() && self.status != DeviceStatus::NotReset {
@@ -563,78 +548,6 @@ impl Device {
     }
     pub fn last_present_count(&self) -> u64 {
         self.present_count
-    }
-    pub fn present(&mut self, r: &mut impl Renderer, request: PresentRequest) -> Result<Presented> {
-        const DO_NOT_WAIT: u32 = 1;
-        const DO_NOT_FLIP: u32 = 4;
-        const LINEAR: u32 = 2;
-        const FORCE_IMMEDIATE: u32 = 0x100;
-        self.live()?;
-        if self.scene
-            || request.flags & !(DO_NOT_WAIT | DO_NOT_FLIP | LINEAR | FORCE_IMMEDIATE) != 0
-        {
-            return Err(Error::INVALID_CALL);
-        }
-        let p = self.params;
-        if p.swap_effect == SwapEffect::FlipEx
-            && (request.source.is_some()
-                || request.destination.is_some()
-                || request.window_override.is_some()
-                || request.dirty_region)
-            || p.swap_effect != SwapEffect::FlipEx && request.flags & FORCE_IMMEDIATE != 0
-            || p.swap_effect != SwapEffect::Copy
-                && (request.source.is_some()
-                    || request.destination.is_some()
-                    || request.dirty_region)
-            || request.flags & DO_NOT_FLIP != 0 && p.swap_effect != SwapEffect::FlipEx
-        {
-            return Err(Error::INVALID_CALL);
-        }
-        if request.flags & LINEAR != 0 {
-            return Err(Error::NOT_AVAILABLE);
-        }
-        if let Some(s) = request.source
-            && (s.left >= s.right || s.top >= s.bottom || s.right > p.width || s.bottom > p.height)
-        {
-            return Err(Error::INVALID_CALL);
-        }
-        if self.version == Version::D3d9Ex && (self.occluded || self.mode_changed) {
-            return Ok(Presented {
-                image: self.chain.back(0)?.image.clone(),
-                count: self.present_count,
-                status: self.check_device_state()?,
-            });
-        }
-        self.submitted_presents.retain(|(_, f)| !f.is_complete());
-        if self.submitted_presents.len() >= self.frame_latency as usize {
-            return Err(Error::WAS_STILL_DRAWING);
-        }
-        let image = self.chain.back(0)?.image.clone();
-        let count = self
-            .present_count
-            .checked_add(1)
-            .ok_or(Error::OUT_OF_MEMORY)?;
-        let fence = r.blit_completion()?;
-        if let Some(fence) = fence {
-            self.submitted_presents.push_back((count, fence))
-        }
-        self.present_count = count;
-        if matches!(
-            p.swap_effect,
-            SwapEffect::Flip | SwapEffect::FlipEx | SwapEffect::Discard
-        ) && request.flags & DO_NOT_FLIP == 0
-        {
-            let old = self.chain.back(0)?.id();
-            self.chain.cursor = (self.chain.cursor + 1) % self.chain.buffers.len();
-            if self.targets[0].as_ref().is_some_and(|s| s.id() == old) {
-                self.targets[0] = Some(self.chain.back(0)?.reference(false))
-            }
-        }
-        Ok(Presented {
-            image,
-            count,
-            status: PresentStatus::Presented,
-        })
     }
 }
 

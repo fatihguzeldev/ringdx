@@ -563,6 +563,9 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    fn present_image(&mut self, image: &Image) -> Result<()> {
+        self.present(image)
+    }
     async fn synchronize_image(&mut self, image: &Image) -> Result<()> {
         self.readback(image).await
     }

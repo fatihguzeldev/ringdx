@@ -265,6 +265,11 @@ pub trait Renderer {
         })
     }
 
+    /// Present this image to the configured full-window output in command order.
+    fn present_image(&mut self, _image: &Image) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     /// Reclaim unused cached resources without changing the contents of live images.
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())

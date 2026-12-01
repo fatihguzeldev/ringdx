@@ -304,7 +304,7 @@ fn full_write_lock_can_replace_gpu_authority_without_readback() {
         .unwrap();
     let image = s.render_image().unwrap();
     let rev = image.mark_gpu_write();
-    let mut lock = s.lock(None, Access::Write).unwrap();
+    let mut lock = s.lock(None, Access::DiscardWrite).unwrap();
     lock.bytes_mut()
         .unwrap()
         .copy_from_slice(&[0, 1, 2, 0, 3, 4, 5, 0]);
@@ -404,4 +404,97 @@ fn overlay_and_palette_are_composited_without_rewriting_the_indexed_primary() {
     assert_eq!(bytes(&primary)[..2], [1, 1]);
     overlay.hide_overlay().unwrap();
     assert_eq!(primary.display_frame().unwrap().overlays.len(), 0);
+}
+
+#[test]
+fn disjoint_guest_locks_merge_writes_and_reject_wrong_unlock_keys() {
+    let dd = factory();
+    let s = dd
+        .create_surface(SurfaceDesc {
+            pitch: Some(8),
+            ..SurfaceDesc::offscreen(5, 2, Index8)
+        })
+        .unwrap();
+    let alias = dd.duplicate_surface(&s).unwrap();
+    let image = s.backing_image().unwrap();
+    image.try_write(|bytes| bytes.fill(13)).unwrap();
+    let a = Some(Rect::new(0, 0, 2, 2));
+    let b = Some(Rect::new(2, 0, 5, 2));
+    let mut first = s.lock(a, Access::Write).unwrap();
+    let mut second = alias.lock(b, Access::Write).unwrap();
+    assert!(matches!(
+        s.lock(Some(Rect::new(1, 0, 3, 1)), Access::Read),
+        Err(Error::SurfaceBusy)
+    ));
+    assert!(matches!(s.read_image(), Err(Error::SurfaceBusy)));
+    assert!(matches!(
+        image.replace_bytes(&[7; 16]),
+        Err(crate::graphics::ImageError::Busy)
+    ));
+    first.bytes_mut().unwrap()[0] = 24;
+    second.bytes_mut().unwrap()[8] = 53;
+    assert_eq!(
+        first.unlock_as(&alias, UnlockKey::Rect(a)),
+        Err(Error::NotLocked)
+    );
+    assert_eq!(
+        first.unlock_as(&s, UnlockKey::Rect(None)),
+        Err(Error::InvalidRect)
+    );
+    second.unlock_as(&alias, UnlockKey::Rect(b)).unwrap();
+    assert!(image.leased());
+    first.bind_guest_address(0x4000).unwrap();
+    let old = s.query_interface(Version::V2);
+    assert_eq!(
+        first.unlock_as(&old, UnlockKey::Pointer(0x4001)),
+        Err(Error::InvalidParams)
+    );
+    first.unlock_as(&old, UnlockKey::Pointer(0x4000)).unwrap();
+    assert_eq!(
+        first.unlock_as(&old, UnlockKey::Pointer(0x4000)),
+        Err(Error::NotLocked)
+    );
+    assert_eq!(
+        bytes(&s),
+        [
+            24, 13, 13, 13, 13, 13, 13, 13, 13, 13, 53, 13, 13, 13, 13, 13
+        ]
+    );
+    let full = Some(Rect::new(0, 0, 5, 2));
+    let mut exact = s.lock(full, Access::Read).unwrap();
+    assert_eq!(
+        exact.unlock_as(&s, UnlockKey::Rect(None)),
+        Err(Error::InvalidRect)
+    );
+    exact.unlock_as(&s, UnlockKey::Rect(full)).unwrap();
+}
+
+#[test]
+fn lock_waits_retain_original_backing_and_writeonly_preserves_native_bytes() {
+    let dd = factory();
+    let surface = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 1, Argb8888, 1))
+        .unwrap();
+    let back = surface.back_buffer(0).unwrap();
+    let image = back.backing_image().unwrap();
+    let rev = image.mark_gpu_write();
+    let LockAttempt::Readback(wait) = back.lock_native(None, 0x20, 0).unwrap() else {
+        panic!("expected pending write-only lock")
+    };
+    assert_eq!(wait.wait, WaitPolicy::Wait);
+    let LockAttempt::Readback(poll) = back.lock_native(None, 0x4000, 0).unwrap() else {
+        panic!("expected non-waiting readback")
+    };
+    assert_eq!(poll.wait, WaitPolicy::Poll);
+    assert!(matches!(
+        back.lock_native(None, 0, 17),
+        Err(Error::InvalidParams)
+    ));
+    assert!(image.accept_readback(rev, vec![5; 8]));
+    let mut lease = wait.retry().unwrap();
+    lease.bytes_mut().unwrap()[1] = 9;
+    lease.unlock_as(&back, UnlockKey::Rect(None)).unwrap();
+    assert_eq!(bytes(&back), [5, 9, 5, 5, 5, 5, 5, 5]);
+    surface.flip(None).unwrap();
+    assert!(matches!(poll.retry(), Err(Error::SurfaceLost)));
 }

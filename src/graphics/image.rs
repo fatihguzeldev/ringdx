@@ -1,4 +1,7 @@
-use super::{VideoMemory, VideoReservation, memory::ImageBudget};
+#[path = "image_lock.rs"]
+mod image_lock;
+use super::{Rect, VideoMemory, VideoReservation, memory::ImageBudget};
+pub(crate) use image_lock::ImageMapping;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -62,8 +65,11 @@ struct Storage {
     pitch: u32,
     format: PixelFormat,
     revision: Cell<u64>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    dirty_since: Cell<u64>,
+    dirty: Cell<Option<Rect>>,
     cpu_current: Cell<bool>,
-    leased: Cell<bool>,
+    leases: RefCell<Vec<super::Rect>>,
     bytes: RefCell<Vec<u8>>,
 }
 
@@ -158,6 +164,26 @@ impl Image {
         Self::from_parts(width, height, format, pitch, bytes, None)
     }
 
+    /// Temporary palette resolutions start on the GPU and acquire CPU bytes on demand.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn gpu_color(width: u32, height: u32) -> Result<Self, ImageError> {
+        let pitch = width.checked_mul(4).ok_or(ImageError::InvalidLayout)?;
+        Self::byte_len(width, height, PixelFormat::Argb8888, pitch)?;
+        let image = Self::from_parts(
+            width,
+            height,
+            PixelFormat::Argb8888,
+            pitch,
+            Vec::new(),
+            None,
+        )?;
+        image.0.cpu_current.set(false);
+        Ok(image)
+    }
+    fn storage_len(&self) -> usize {
+        self.pitch() as usize * self.height() as usize
+    }
+
     fn from_parts(
         width: u32,
         height: u32,
@@ -178,8 +204,11 @@ impl Image {
             pitch,
             format,
             revision: Cell::new(0),
+            #[cfg(any(target_arch = "wasm32", test))]
+            dirty_since: Cell::new(0),
+            dirty: Cell::new(None),
             cpu_current: Cell::new(true),
-            leased: Cell::new(false),
+            leases: RefCell::default(),
             bytes: RefCell::new(bytes),
         })))
     }
@@ -209,14 +238,8 @@ impl Image {
         WeakImage(Rc::downgrade(&self.0))
     }
 
-    pub(crate) fn try_lease(&self) -> bool {
-        self.0.bytes.try_borrow_mut().is_ok() && !self.0.leased.replace(true)
-    }
-    pub(crate) fn release_lease(&self) {
-        self.0.leased.set(false);
-    }
     pub fn leased(&self) -> bool {
-        self.0.leased.get()
+        !self.0.leases.borrow().is_empty()
     }
 
     pub fn try_read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Result<R, ImageError> {
@@ -231,6 +254,14 @@ impl Image {
     }
 
     pub fn try_write<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> Result<R, ImageError> {
+        self.write_region(self.bounds(), f)
+    }
+
+    pub(crate) fn write_region<R>(
+        &self,
+        region: Rect,
+        f: impl FnOnce(&mut [u8]) -> R,
+    ) -> Result<R, ImageError> {
         if self.leased() {
             return Err(ImageError::Busy);
         }
@@ -242,7 +273,7 @@ impl Image {
             .bytes
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
-        self.advance_revision();
+        self.cpu_write(region);
         Ok(f(&mut bytes))
     }
 
@@ -256,11 +287,17 @@ impl Image {
             .bytes
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
-        if dst.len() != bytes.len() {
+        if self.storage_len() != bytes.len() {
             return Err(ImageError::InvalidLayout);
         }
-        dst.copy_from_slice(bytes);
-        self.advance_revision();
+        if dst.is_empty() {
+            dst.try_reserve_exact(bytes.len())
+                .map_err(|_| ImageError::OutOfMemory)?;
+            dst.extend_from_slice(bytes);
+        } else {
+            dst.copy_from_slice(bytes);
+        }
+        self.cpu_write(self.bounds());
         self.0.cpu_current.set(true);
         Ok(())
     }
@@ -277,6 +314,40 @@ impl Image {
             .expect("image CPU write must be synchronized")
     }
 
+    pub(crate) fn bounds(&self) -> Rect {
+        Rect {
+            left: 0,
+            top: 0,
+            right: self.width(),
+            bottom: self.height(),
+        }
+    }
+    fn cpu_write(&self, rect: Rect) {
+        self.0.dirty.set(Some(match self.0.dirty.get() {
+            None => rect,
+            Some(old) => Rect {
+                left: old.left.min(rect.left),
+                top: old.top.min(rect.top),
+                right: old.right.max(rect.right),
+                bottom: old.bottom.max(rect.bottom),
+            },
+        }));
+        self.advance_revision();
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn changed_region(&self, previous: Option<u64>) -> Rect {
+        if previous.is_some_and(|r| r >= self.0.dirty_since.get()) {
+            self.0.dirty.get().unwrap_or_else(|| self.bounds())
+        } else {
+            self.bounds()
+        }
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn uploaded(&self) {
+        self.0.dirty_since.set(self.revision());
+        self.0.dirty.set(None);
+    }
     fn advance_revision(&self) -> u64 {
         let revision = self
             .revision()
@@ -286,27 +357,90 @@ impl Image {
         revision
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn mark_gpu_write(&self) -> u64 {
         self.0.cpu_current.set(false);
-        self.advance_revision()
+        let revision = self.advance_revision();
+        self.uploaded();
+        revision
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn unused_bits(&self) -> Option<(usize, u8)> {
+        match self.format() {
+            PixelFormat::Xrgb8888 => Some((3, 255)),
+            PixelFormat::Rgb555 => Some((1, 128)),
+            _ => None,
+        }
+    }
+    /// The RGB GPU allocation omits X bits. Preserve them alongside GPU-only
+    /// color data so an exact native color key or later lock can observe them.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn copy_unused_bits(
+        &self,
+        source: &Image,
+        region: super::Rect,
+        x: u32,
+        y: u32,
+    ) -> Result<(), ImageError> {
+        let Some((offset, mask)) = self.unused_bits() else {
+            return Ok(());
+        };
+        let bpp = self.format().bytes_per_pixel() as usize;
+        let w = (region.right - region.left) as usize;
+        let h = (region.bottom - region.top) as usize;
+        let from =
+            region.top as usize * source.pitch() as usize + region.left as usize * bpp + offset;
+        let to = y as usize * self.pitch() as usize + x as usize * bpp + offset;
+        let mut dest = self
+            .0
+            .bytes
+            .try_borrow_mut()
+            .map_err(|_| ImageError::Busy)?;
+        if self.id() == source.id() {
+            for r in 0..h {
+                let row = if y > region.top { h - r - 1 } else { r };
+                for c in 0..w {
+                    let col = if x > region.left { w - c - 1 } else { c };
+                    let i = row * self.pitch() as usize + col * bpp;
+                    dest[to + i] = (dest[to + i] & !mask) | (dest[from + i] & mask);
+                }
+            }
+        } else {
+            let src = source.0.bytes.try_borrow().map_err(|_| ImageError::Busy)?;
+            for r in 0..h {
+                let start = from + r * source.pitch() as usize;
+                let dst = to + r * self.pitch() as usize;
+                for i in (0..w * bpp).step_by(bpp) {
+                    dest[dst + i] = (dest[dst + i] & !mask) | (src[start + i] & mask);
+                }
+            }
+        }
+        Ok(())
+    }
     /// Install a completed transfer only while its original contents are current.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn accept_readback(&self, revision: u64, mut bytes: Vec<u8>) -> bool {
-        if self.revision() != revision || self.cpu_is_current() {
+        if self.revision() != revision || self.cpu_is_current() || self.leased() {
             return false;
         }
         let Ok(mut data) = self.0.bytes.try_borrow_mut() else {
             return false;
         };
-        if bytes.len() != data.len() {
+        if bytes.len() != self.storage_len() {
             return false;
         }
         let pitch = self.pitch() as usize;
         let used = (self.width() * self.format().bytes_per_pixel()) as usize;
-        if used < pitch {
+        let unused = self.unused_bits();
+        if used < pitch || unused.is_some() {
             for (dest, old) in bytes.chunks_exact_mut(pitch).zip(data.chunks_exact(pitch)) {
                 dest[used..].copy_from_slice(&old[used..]);
+                if let Some((offset, mask)) = unused {
+                    for i in (offset..used).step_by(self.format().bytes_per_pixel() as usize) {
+                        dest[i] = (dest[i] & !mask) | (old[i] & mask);
+                    }
+                }
             }
         }
         *data = bytes;
@@ -319,15 +453,45 @@ impl Image {
 mod tests {
     use super::*;
     #[test]
+    fn a_renderer_that_missed_a_partial_upload_refreshes_the_whole_image() {
+        let image = Image::gpu_color(8, 8).unwrap();
+        assert!(image.0.bytes.borrow().is_empty());
+        assert!(image.accept_readback(image.revision(), vec![0; 8 * 8 * 4]));
+        let r = Rect {
+            left: 2,
+            top: 1,
+            right: 4,
+            bottom: 3,
+        };
+        let initial = image.revision();
+        image.uploaded();
+        image.lock_region(r, false).unwrap().commit().unwrap();
+        assert_eq!(image.changed_region(Some(initial)), r);
+        let last = image.revision();
+        image.uploaded();
+        image.lock_region(r, false).unwrap().commit().unwrap();
+        assert_eq!(image.changed_region(Some(initial)), image.bounds());
+        assert_eq!(image.changed_region(Some(last)), r);
+    }
+    #[test]
     fn stale_readbacks_never_overwrite_a_newer_producer() {
         let image = Image::new(1, 1, PixelFormat::Bgr24).unwrap();
         let alias = image.clone();
         assert_eq!(image.pitch(), 4);
-        assert!(image.try_lease());
-        assert!(!alias.try_lease());
+        let full = crate::graphics::Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+        let lease = image.lock_region(full, false).unwrap();
+        assert!(matches!(
+            alias.lock_region(full, false),
+            Err(ImageError::Busy)
+        ));
         assert_eq!(alias.try_read(|_| ()), Err(ImageError::Busy));
         assert_eq!(alias.try_write(|_| ()), Err(ImageError::Busy));
-        alias.release_lease();
+        drop(lease);
         let first = image.mark_gpu_write();
         let next = alias.mark_gpu_write();
         assert_eq!(image.try_read(|_| ()), Err(ImageError::ReadbackRequired));

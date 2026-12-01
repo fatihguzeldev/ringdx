@@ -8,6 +8,7 @@ mod blit;
 mod dc;
 mod display;
 mod flags;
+mod lock;
 mod objects;
 #[cfg(target_arch = "wasm32")]
 mod output;
@@ -20,7 +21,8 @@ pub use display::{CooperativeLevel, DisplayMode, ModeTestResult, ModeVote, ScanP
 pub use flags::{BlitEffects, FlipOptions, LockOptions, WaitPolicy};
 pub use objects::{Clipper, Palette, PaletteEntry, PrivateData};
 pub use presentation::{DisplayFrame, DisplayLayer, GammaRamp, OverlayZ};
-pub use surface::{Access, Lock, Role, Surface, SurfaceDesc};
+pub use lock::{Access, Lock, LockAttempt, PendingLock, UnlockKey};
+pub use surface::{Role, Surface, SurfaceDesc};
 
 use crate::graphics::{Image, PixelFormat};
 use std::cell::{Cell, RefCell};

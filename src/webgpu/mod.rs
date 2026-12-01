@@ -5,6 +5,7 @@ mod composite;
 mod mip;
 mod programmable;
 mod readback;
+mod refresh;
 pub(crate) use composite::Layer;
 mod copy;
 mod depth;
@@ -624,19 +625,23 @@ impl Render for Renderer {
     ) -> Result<()> {
         self.present_copy(image, source, destination, dirty, gamma)
     }
+    fn output_hidden(&self, window: u64, primary: u64) -> Option<crate::graphics::BlitCompletion> {
+        self.outputs
+            .for_window(window, primary)?
+            .clock
+            .as_ref()
+            .map(refresh::Clock::hidden)
+    }
     fn next_display_refresh(
         &mut self,
         periods: u8,
     ) -> Result<Option<crate::graphics::BlitCompletion>> {
-        let window = self
-            .outputs
+        self.outputs
             .current()
-            .and_then(|c| c.html.owner_document())
-            .and_then(|document| document.default_view())
-            .ok_or(RenderError::Unsupported)?;
-        let tick = crate::graphics::BlitCompletion::default();
-        canvas::request_refresh(window, periods, tick.clone(), self.fault.clone())?;
-        Ok(Some(tick))
+            .and_then(|canvas| canvas.clock.as_ref())
+            .ok_or(RenderError::Unsupported)?
+            .next(periods)
+            .map(Some)
     }
     fn present_gamma_image(&mut self, image: &Image, gamma: &Rc<[[u16; 256]; 3]>) -> Result<()> {
         if self

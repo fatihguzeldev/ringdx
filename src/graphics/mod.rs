@@ -1,3 +1,5 @@
+mod completion;
+pub use completion::BlitCompletion;
 mod image;
 mod memory;
 pub mod programmable;

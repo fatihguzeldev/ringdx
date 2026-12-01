@@ -14,6 +14,15 @@ pub struct PresentRequest {
     pub flags: u32,
 }
 impl PresentRequest {
+    fn window(&self, params: PresentationParameters, focus: u64) -> u64 {
+        self.window_override
+            .filter(|w| *w != 0)
+            .unwrap_or(if params.window != 0 {
+                params.window
+            } else {
+                focus
+            })
+    }
     pub fn full() -> Self {
         Self::default()
     }
@@ -29,7 +38,29 @@ enum Submission {
 }
 pub enum PresentAttempt {
     Accepted(Presented),
-    Wait(BlitCompletion),
+    Wait(PresentWait),
+}
+/// A reason to retry. Hiding the output never retires an in-flight GPU backing.
+#[derive(Clone, Debug)]
+pub struct PresentWait {
+    blocked: BlitCompletion,
+    hidden: Option<BlitCompletion>,
+}
+impl PresentWait {
+    pub fn is_complete(&self) -> bool {
+        self.blocked.is_complete()
+            || self
+                .hidden
+                .as_ref()
+                .is_some_and(BlitCompletion::is_complete)
+    }
+    pub async fn wait(&self) {
+        if let Some(hidden) = &self.hidden {
+            self.blocked.wait_or(hidden).await;
+        } else {
+            self.blocked.wait().await;
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DisplayStats {
@@ -301,8 +332,16 @@ impl Device {
             self.creation.focus_window
         };
         let pending_tick = pending_tick.filter(|tick| !tick.is_complete());
+        let hidden = if self.version == Version::D3d9Ex {
+            render.output_hidden(
+                request.window(params, self.creation.focus_window),
+                primary_window,
+            )
+        } else {
+            None
+        };
         let mut next_tick = None;
-        let frame = self.attempt_with(extra, request, |image, req, window| {
+        let frame = self.attempt_with(extra, request, hidden, |image, req, window| {
             render
                 .with_present_window(window, primary_window, |render| {
                     if periods > 0
@@ -360,7 +399,7 @@ impl Device {
         mut submit: impl FnMut(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
     ) -> Result<Presented> {
         loop {
-            match self.attempt_with(extra, &request, |image, req, window| {
+            match self.attempt_with(extra, &request, None, |image, req, window| {
                 submit(image, req, window).map(Submission::Sent)
             })? {
                 PresentAttempt::Accepted(frame) => return Ok(frame),
@@ -384,7 +423,7 @@ impl Device {
         request: PresentRequest,
         submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
     ) -> Result<PresentAttempt> {
-        self.attempt_with(extra, &request, |image, req, window| {
+        self.attempt_with(extra, &request, None, |image, req, window| {
             submit(image, req, window).map(Submission::Sent)
         })
     }
@@ -392,6 +431,7 @@ impl Device {
         &mut self,
         extra: Option<&SwapChain>,
         request: &PresentRequest,
+        hidden: Option<BlitCompletion>,
         submit: impl FnOnce(&Image, &PresentRequest, u64) -> Result<Submission>,
     ) -> Result<PresentAttempt> {
         if self.classic_loss() {
@@ -448,11 +488,12 @@ impl Device {
         } else {
             back.image.clone()
         };
-        if self.version == Version::D3d9Ex && (self.occluded || self.mode_changed) {
+        let occluded = self.occluded || hidden.as_ref().is_some_and(BlitCompletion::is_complete);
+        if self.version == Version::D3d9Ex && (occluded || self.mode_changed) {
             return Ok(PresentAttempt::Accepted(Presented {
                 image,
                 count: chain.history.accepted,
-                status: if self.occluded {
+                status: if occluded {
                     PresentStatus::Occluded
                 } else {
                     PresentStatus::ModeChanged
@@ -474,7 +515,10 @@ impl Device {
             return if request.flags & DONOTWAIT != 0 {
                 Err(Error::WAS_STILL_DRAWING)
             } else {
-                Ok(PresentAttempt::Wait(fence.clone()))
+                Ok(PresentAttempt::Wait(PresentWait {
+                    blocked: fence.clone(),
+                    hidden,
+                }))
             };
         }
         let count = chain
@@ -485,14 +529,7 @@ impl Device {
         self.submitted_presents
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let window = request
-            .window_override
-            .filter(|w| *w != 0)
-            .unwrap_or(if p.window != 0 {
-                p.window
-            } else {
-                self.creation.focus_window
-            });
+        let window = request.window(p, self.creation.focus_window);
         match submit(&image, request, window)? {
             Submission::Sent(Some(fence)) => {
                 self.submitted_presents
@@ -502,7 +539,12 @@ impl Device {
             Submission::Wait(_) if request.flags & DONOTWAIT != 0 => {
                 return Err(Error::WAS_STILL_DRAWING);
             }
-            Submission::Wait(fence) => return Ok(PresentAttempt::Wait(fence)),
+            Submission::Wait(fence) => {
+                return Ok(PresentAttempt::Wait(PresentWait {
+                    blocked: fence,
+                    hidden,
+                }));
+            }
         }
         if !copy && request.flags & DONOTFLIP == 0 {
             let old = back.id();

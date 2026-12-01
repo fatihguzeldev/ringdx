@@ -171,6 +171,117 @@ async function synchronizedFlips() {
     fixture.free();
   }
 }
+// Hold the browser's rendering opportunity and (at latency one) the outstanding GPU
+// receipt. Lifecycle transitions must wake a suspended call without retiring that GPU work.
+async function visibilityWait(teardown) {
+  const canvas = document.querySelector("#ring");
+  canvas.width = 32;
+  canvas.height = 8;
+  const fixture = await setup_present_workload(
+      canvas,
+      teardown ? 3 : 1,
+      false,
+      false,
+      true,
+    ),
+    raf = window.requestAnimationFrame,
+    cancel = window.cancelAnimationFrame,
+    done = GPUQueue.prototype.onSubmittedWorkDone,
+    frames = new Map(),
+    gate = Promise.withResolvers(),
+    hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden");
+  let serial = 0,
+    hidden = false,
+    pending;
+  let timeout,
+    borrowed = false;
+  const deadline = new Promise((_, fail) => {
+    timeout = setTimeout(
+      () => fail(Error("occlusion did not wake pending present")),
+      2000,
+    );
+  });
+  const wait = () => {
+    borrowed = true;
+    return Promise.race([
+      fixture.wait_present().finally(() => {
+        borrowed = false;
+      }),
+      deadline,
+    ]);
+  };
+  window.requestAnimationFrame = (cb) => {
+    frames.set(++serial, cb);
+    return serial;
+  };
+  window.cancelAnimationFrame = (id) => frames.delete(id);
+  if (!teardown)
+    GPUQueue.prototype.onSubmittedWorkDone = function (...args) {
+      return done.apply(this, args).then(() => gate.promise);
+    };
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => hidden,
+  });
+  try {
+    fixture.render(0);
+    if (!fixture.try_present(1) || frames.size !== 1 || fixture.try_present(1))
+      throw Error("missing busy synchronized flip");
+    let settled = false;
+    pending = wait().then((ok) => {
+      settled = true;
+      return ok;
+    });
+    await scheduler.yield();
+    if (settled) throw Error("pending flip accepted before host or GPU");
+    if (teardown)
+      window.dispatchEvent(
+        new PageTransitionEvent("pagehide", { persisted: true }),
+      );
+    else {
+      hidden = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    if (
+      (await pending) ||
+      frames.size !== 0 ||
+      fixture.counters()[4] !== 1n ||
+      fixture.try_present(0x101)
+    )
+      throw Error(
+        "hidden window submitted work or retained a scheduled refresh",
+      );
+    if (teardown)
+      window.dispatchEvent(
+        new PageTransitionEvent("pageshow", { persisted: true }),
+      );
+    else {
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      if (fixture.try_present(1))
+        throw Error("hiding the window retired unsignalled GPU work");
+    }
+    gate.resolve();
+    pending = wait();
+    if (!(await pending) || frames.size !== 1 || fixture.counters()[4] !== 2n)
+      throw Error("visible output did not resume");
+  } finally {
+    clearTimeout(timeout);
+    gate.resolve();
+    try {
+      if (!borrowed) fixture.free();
+      if (!borrowed && frames.size)
+        throw Error("destroyed window retained a scheduled refresh");
+    } finally {
+      window.requestAnimationFrame = raf;
+      window.cancelAnimationFrame = cancel;
+      GPUQueue.prototype.onSubmittedWorkDone = done;
+      if (hiddenDescriptor)
+        Object.defineProperty(document, "hidden", hiddenDescriptor);
+      else delete document.hidden;
+    }
+  }
+}
 async function copyRectangles() {
   const canvas = document.querySelector("#ring");
   canvas.width = 8;
@@ -245,6 +356,8 @@ async function presentWindows() {
 try {
   await init();
   await synchronizedFlips();
+  await visibilityWait(false);
+  await visibilityWait(true);
   await copyRectangles();
   await presentWindows();
   const adapter = await navigator.gpu.requestAdapter(),

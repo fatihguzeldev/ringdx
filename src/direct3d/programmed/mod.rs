@@ -116,7 +116,9 @@ mod raster;
 pub use draw::{IndexedRange, Primitive};
 
 mod present;
-pub use present::{DisplayStats, PresentAttempt, PresentRequest, Presented, SwapChain};
+pub use present::{
+    DisplayStats, PresentAttempt, PresentRequest, PresentWait, Presented, SwapChain,
+};
 
 mod process;
 

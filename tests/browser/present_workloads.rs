@@ -142,6 +142,24 @@ pub async fn setup_present_workload(
         accepted: 0,
     })
 }
+impl PresentWorkload {
+    fn record(&mut self, frame: ex::Presented) -> Result<bool, JsValue> {
+        if frame.status == ex::PresentStatus::Occluded {
+            if frame.count != u64::from(self.accepted) {
+                return Err(js("occlusion consumed a present serial"));
+            }
+            return Ok(false);
+        }
+        if frame.status != ex::PresentStatus::Presented
+            || frame.count != u64::from(self.accepted) + 1
+        {
+            return Err(js("present serial skipped"));
+        }
+        self.accepted += 1;
+        self.last = Some(frame.image);
+        Ok(true)
+    }
+}
 #[wasm_bindgen]
 impl PresentWorkload {
     pub fn render(&mut self, frame: u32) -> Result<(), JsValue> {
@@ -198,30 +216,18 @@ impl PresentWorkload {
                 ..Default::default()
             },
         ) {
-            Ok(frame) => {
-                self.accepted += 1;
-                if frame.count != u64::from(self.accepted) {
-                    return Err(js("present serial skipped"));
-                }
-                self.last = Some(frame.image);
-                Ok(true)
-            }
+            Ok(frame) => self.record(frame),
             Err(ex::Error::WAS_STILL_DRAWING) => Ok(false),
             Err(e) => Err(js(e)),
         }
     }
-    pub async fn wait_present(&mut self) -> Result<(), JsValue> {
+    pub async fn wait_present(&mut self) -> Result<bool, JsValue> {
         let frame = self
             .device
             .present_when_ready(&mut self.gpu, ex::PresentRequest::full())
             .await
             .map_err(js)?;
-        self.accepted += 1;
-        if frame.count != u64::from(self.accepted) {
-            return Err(js("blocking present serial skipped"));
-        }
-        self.last = Some(frame.image);
-        Ok(())
+        self.record(frame)
     }
     pub async fn verify(&mut self, frame: u32) -> Result<(), JsValue> {
         let image = self.last.as_ref().ok_or_else(|| js("no accepted frame"))?;

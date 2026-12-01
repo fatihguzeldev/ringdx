@@ -2,6 +2,7 @@ use super::{Renderer, Result, attachment};
 use crate::graphics::{Image, RenderError};
 
 pub(super) struct Canvas {
+    pub(super) clock: Option<super::refresh::Clock>,
     pub(super) copy_front: Option<Image>,
     pub(super) html: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
@@ -68,30 +69,6 @@ impl Renderer {
     }
 }
 
-pub(super) fn request_refresh(
-    window: web_sys::Window,
-    periods: u8,
-    tick: crate::graphics::BlitCompletion,
-    fault: std::sync::Arc<std::sync::atomic::AtomicU8>,
-) -> Result<()> {
-    use wasm_bindgen::{JsCast, closure::Closure};
-    let next_window = window.clone();
-    let callback = Closure::once(move |_: f64| {
-        if periods > 1 {
-            if request_refresh(next_window, periods - 1, tick.clone(), fault.clone()).is_ok() {
-                return;
-            }
-            fault.fetch_max(1, std::sync::atomic::Ordering::Release);
-        }
-        tick.complete();
-    });
-    window
-        .request_animation_frame(callback.as_ref().unchecked_ref())
-        .map_err(|_| RenderError::Unsupported)?;
-    callback.forget();
-    Ok(())
-}
-
 pub(super) struct Outputs {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -125,6 +102,14 @@ impl Outputs {
             None => self.primary.as_mut(),
         }
     }
+    pub(super) fn for_window(&self, window: u64, primary: u64) -> Option<&Canvas> {
+        let fallback = if window == primary {
+            self.primary.as_ref()
+        } else {
+            None
+        };
+        self.windows.get(&window).or(fallback)
+    }
     pub(super) fn select(&mut self, window: u64, primary: u64) -> Result<Option<u64>> {
         let output = if self.windows.contains_key(&window) {
             Some(window)
@@ -154,7 +139,13 @@ impl Canvas {
             .ok_or(RenderError::Unsupported)?;
         surface.configure(device, &config);
         let pipeline = shaders.pipeline(device, config.format, None);
+        let clock = html
+            .owner_document()
+            .and_then(|document| document.default_view().map(|window| (document, window)))
+            .map(|(document, window)| super::refresh::Clock::new(document, window))
+            .transpose()?;
         Ok(Self {
+            clock,
             html,
             surface,
             config,

@@ -1,3 +1,4 @@
+import { pairedFrames, pairedGpu } from "./paired.mjs";
 import init, { setup_execute } from "./generated/browser_fixture.js";
 import { gpuTimers } from "./gpu-time.mjs";
 
@@ -172,24 +173,6 @@ async function run() {
         (n) => n.toString(16).padStart(2, "0"),
       ).join("");
     }
-    const rows = [[], []],
-      gpu = [[], []];
-    let before;
-    for (let i = 0; i < warm + samples; i++) {
-      if (i === warm) before = candidate.stats();
-      for (const j of [i % 2, 1 - (i % 2)]) {
-        const p = paths[j],
-          t0 = performance.now();
-        p.frame(dirty, !!(i % 2));
-        const t1 = performance.now();
-        p.submit();
-        const t2 = performance.now();
-        await p.wait();
-        const t3 = performance.now();
-        if (i >= warm)
-          rows[j].push([t1 - t0, t2 - t1, t3 - t2, t3 - t0, t2 - t0]);
-      }
-    }
     const names = [
       "triangles",
       "drawCalls",
@@ -200,12 +183,15 @@ async function run() {
       "decodeHits",
       "decodes",
     ];
-    const stats = Object.fromEntries(
-      Array.from(candidate.stats(), (n, i) => [
-        names[i],
-        Number(n - before[i]),
-      ]),
-    );
+    const pair = {
+      paths,
+      warm,
+      samples,
+      frame: (p, i) => p.frame(dirty, !!(i % 2)),
+      submit: (p) => p.submit(),
+      counterNames: names,
+    };
+    const { rows, stats } = await pairedFrames(pair);
     if (
       stats.triangles !== 10000 * samples ||
       stats.drawCalls !== 100 * samples ||
@@ -215,18 +201,10 @@ async function run() {
       stats[dirty ? "decodeHits" : "decodes"] !== 0
     )
       throw Error("execute counters " + JSON.stringify(stats));
-    if (adapter.features.has("timestamp-query")) {
-      for (let i = 0; i < warm + samples; i++)
-        for (const j of [i % 2, 1 - (i % 2)]) {
-          const p = paths[j],
-            ms = await timedGpu(() => {
-              p.frame(dirty, !!(i % 2));
-              p.submit();
-            });
-          if (ms === null) throw Error("missing execute timestamp");
-          if (i >= warm) gpu[j].push(ms);
-        }
-    }
+    const gpu = await pairedGpu(
+      pair,
+      adapter.features.has("timestamp-query") ? timedGpu : null,
+    );
     scenarios.push({
       name: dirty ? "d3d1-dirty-execute" : "d3d1-unchanged-execute",
       hash,

@@ -1,3 +1,4 @@
+import { pairedFrames, pairedGpu } from "./paired.mjs";
 import init, { setup_volume } from "./generated/browser_fixture.js";
 import { gpuTimers } from "./gpu-time.mjs";
 
@@ -370,40 +371,15 @@ async function run() {
   for (const [name, mode, calls] of tests) {
     const frameTriangles = singleTriangle(mode) ? calls : triangles;
     const hash = await witness(candidate, baseline, mode, calls);
-    const rows = [[], []],
-      gpu = [[], []];
-    let before, pipelineCount;
-    for (let i = 0; i < warm + samples; i++) {
-      if (i === warm) {
-        before = candidate.stats();
-        pipelineCount = candidate.cached_pipelines();
-      }
-      for (const j of [i % 2, 1 - (i % 2)]) {
-        const p = paths[j],
-          t0 = performance.now();
-        p.frame(mode, calls);
-        const t1 = performance.now();
-        p.submit();
-        const t2 = performance.now();
-        await p.wait();
-        const t3 = performance.now();
-        if (i >= warm)
-          rows[j].push([t1 - t0, t2 - t1, t3 - t2, t3 - t0, t2 - t0]);
-      }
-    }
-    const stats = Object.fromEntries(
-      Array.from(candidate.stats(), (n, i) => {
-        const delta = n - before[i];
-        return [
-          counterKeys[i],
-          delta <= BigInt(Number.MAX_SAFE_INTEGER)
-            ? Number(delta)
-            : delta.toString(),
-        ];
-      }),
-    );
-    stats.cachedPipelinesBefore = pipelineCount;
-    stats.cachedPipelinesAfter = candidate.cached_pipelines();
+    const pair = {
+      paths,
+      warm,
+      samples,
+      frame: (p) => p.frame(mode, calls),
+      submit: (p) => p.submit(),
+      counterNames: counterKeys,
+    };
+    const { rows, stats } = await pairedFrames(pair);
     if (
       stats.triangles !== frameTriangles * samples ||
       stats.drawCalls !== calls * samples ||
@@ -416,19 +392,10 @@ async function run() {
           stats.geometryUploadBytes !== 0))
     )
       throw Error(name + " " + JSON.stringify(stats));
-    if (adapter.features.has("timestamp-query")) {
-      for (let i = 0; i < warm + samples; i++) {
-        for (const j of [i % 2, 1 - (i % 2)]) {
-          const p = paths[j],
-            ms = await timedGpu(() => {
-              p.frame(mode, calls);
-              p.submit();
-            });
-          if (ms === null) throw Error("expected timestamp for " + name);
-          if (i >= warm) gpu[j].push(ms);
-        }
-      }
-    }
+    const gpu = await pairedGpu(
+      pair,
+      adapter.features.has("timestamp-query") ? timedGpu : null,
+    );
     scenarios.push({
       name,
       present: false,

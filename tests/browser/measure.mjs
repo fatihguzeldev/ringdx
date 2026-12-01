@@ -1,3 +1,4 @@
+import { pairedFrames, pairedGpu } from "./paired.mjs";
 import { gpuTimers } from "./gpu-time.mjs";
 import { reference } from "./reference.mjs";
 
@@ -104,24 +105,6 @@ async function run() {
   for (const ordered of [false, true]) {
     const hash = await check(ordered);
     for (const present of [false, true]) {
-      const runs = [[], []];
-      let before;
-      for (let i = 0; i < warm + samples; i++) {
-        if (i === warm) before = candidate.stats();
-        for (const j of [i % 2, 1 - (i % 2)]) {
-          const p = [baseline, candidate][j],
-            t0 = performance.now();
-          p.frame(ordered);
-          const t1 = performance.now();
-          p.submit();
-          if (present) p.present();
-          const t2 = performance.now();
-          await p.wait();
-          const t3 = performance.now();
-          if (i >= warm)
-            runs[j].push([t1 - t0, t2 - t1, t3 - t2, t3 - t0, t2 - t0]);
-        }
-      }
       const counterNames = [
         "drawBatchSubmissions",
         "drawRenderPasses",
@@ -131,18 +114,18 @@ async function run() {
         "readbacks",
         "geometryUploadBytes",
       ];
-      const stats = Object.fromEntries(
-        Array.from(candidate.stats(), (n, i) => {
-          const delta = n - before[i];
-          // Preserve exact integers if a larger workload exceeds JSON number precision.
-          return [
-            counterNames[i],
-            delta <= BigInt(Number.MAX_SAFE_INTEGER)
-              ? Number(delta)
-              : delta.toString(),
-          ];
-        }),
-      );
+      const pair = {
+        paths: [baseline, candidate],
+        warm,
+        samples,
+        counterNames,
+        frame: (p) => p.frame(ordered),
+        submit: (p) => {
+          p.submit();
+          if (present) p.present();
+        },
+      };
+      const { rows: runs, stats } = await pairedFrames(pair);
       const passes = samples * (ordered ? 2 : 1);
       if (
         stats.drawCalls !== samples * 100 ||
@@ -151,21 +134,10 @@ async function run() {
         stats.readbacks !== 0
       )
         throw Error("unexpected measured counters " + JSON.stringify(stats));
-      const gpu = [[], []];
-      if (adapter.features.has("timestamp-query")) {
-        for (let i = 0; i < warm + samples; i++) {
-          for (const j of [i % 2, 1 - (i % 2)]) {
-            const p = [baseline, candidate][j];
-            const ms = await timeGpu(() => {
-              p.frame(ordered);
-              p.submit();
-              if (present) p.present();
-            });
-            if (ms === null) throw Error("expected render pass timestamp");
-            if (i >= warm) gpu[j].push(ms);
-          }
-        }
-      }
+      const gpu = await pairedGpu(
+        pair,
+        adapter.features.has("timestamp-query") ? timeGpu : null,
+      );
       scenarios.push({
         ordered,
         present,

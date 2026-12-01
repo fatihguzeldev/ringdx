@@ -60,7 +60,7 @@ if (!Object.hasOwn(profiles, profile))
 const [entry, filename, defaultWarm, defaultSamples] = profiles[profile];
 const files = [
   ["/", [join(here, "fixture.html"), "text/html"]],
-  ...["measure.mjs", "reference.mjs", "gpu-time.mjs"].map((n) => [
+  ...["measure.mjs", "reference.mjs", "gpu-time.mjs", "paired.mjs"].map((n) => [
     "/" + n,
     [join(here, n === "measure.mjs" ? entry : n), "text/javascript"],
   ]),

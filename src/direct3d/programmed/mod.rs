@@ -69,3 +69,6 @@ pub use state::{StateBlock, StateBlockKind, StreamBinding};
 
 mod sharing;
 pub use sharing::{SharedResources, SharedTextureDesc, SharedToken};
+mod query;
+pub use query::{EventQuery, QueryType};
+mod transfers;

@@ -98,6 +98,48 @@ impl DirectDraw {
 mod tests {
     use super::*;
     #[test]
+    fn failed_mode_reservation_preserves_both_backings_and_pending_charges() {
+        use crate::directdraw::{CooperativeLevel, SurfaceDesc};
+        let old = DisplayMode::new(2, 2, 32, 60);
+        let new = DisplayMode::new(4, 2, 32, 60);
+        let d = DirectDraw::with_modes(Version::V2, old, vec![old, new], 96).unwrap();
+        d.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })
+            .unwrap();
+        let front = d
+            .create_surface(SurfaceDesc::flip_chain(2, 2, PixelFormat::Xrgb8888, 1))
+            .unwrap();
+        let back = front.back_buffer(0).unwrap();
+        let a = front.backing_image().unwrap();
+        let b = back.backing_image().unwrap();
+        let unrelated = d
+            .create_surface(SurfaceDesc::offscreen(1, 1, PixelFormat::Xrgb8888))
+            .unwrap();
+        let pending = unrelated.backing_image().unwrap();
+        drop(unrelated);
+        a.try_write(|v| v[0] = 42).unwrap();
+        b.try_write(|v| v[0] = 85).unwrap();
+        assert_eq!(
+            d.set_display_mode(4, 2, 32, 60),
+            Err(Error::OutOfVideoMemory)
+        );
+        assert_eq!(d.display_mode(), old);
+        assert_eq!(front.backing_image().unwrap().id(), a.id());
+        assert_eq!(back.backing_image().unwrap().id(), b.id());
+        assert_eq!(front.flip(None).unwrap().try_read(|v| v[0]).unwrap(), 85);
+        assert_eq!(
+            back.backing_image().unwrap().try_read(|v| v[0]).unwrap(),
+            42
+        );
+        assert_eq!(d.available_video_memory(), (96, 60));
+        drop(pending);
+        d.set_display_mode(4, 2, 32, 60).unwrap();
+        assert_eq!(d.display_mode(), new);
+        assert!(front.is_lost() && back.is_lost());
+        assert_eq!(d.available_video_memory(), (96, 64));
+        drop((a, b));
+        assert_eq!(d.available_video_memory(), (96, 96));
+    }
+    #[test]
     fn mode_filters_refresh_defaults_and_callback_sizes_follow_the_invoked_view() {
         let base = DisplayMode::new(640, 480, 16, 75);
         let low = DisplayMode::new(640, 480, 16, 60);

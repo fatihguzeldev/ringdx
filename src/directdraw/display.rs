@@ -228,17 +228,36 @@ impl DirectDraw {
             return Ok(());
         }
         let adapter = &self.inner.adapter;
-        if adapter
+        let mut buffers = 0u64;
+        for surface in adapter
             .live_factories()
             .iter()
             .flat_map(DirectDraw::live_surfaces)
-            .any(|s| {
-                let d = s.descriptor();
-                !d.system_memory && !d.managed && s.backing_image().is_ok_and(|i| i.leased())
-            })
         {
-            return Err(Error::SurfaceBusy);
+            let d = surface.descriptor();
+            if d.system_memory || d.managed || surface.is_lost() {
+                continue;
+            }
+            if surface.backing_image()?.leased() {
+                return Err(Error::SurfaceBusy);
+            }
+            if d.role == super::Role::Primary {
+                buffers = buffers
+                    .checked_add(1 + u64::from(d.back_buffers))
+                    .ok_or(Error::OutOfVideoMemory)?;
+            }
         }
+        // Admission overlaps the old chain and queued GPU charges with the
+        // replacement extent. CreateSurface/Restore then owns the actual images.
+        let pitch = (u64::from(mode.width) * u64::from(mode.bits / 8)).next_multiple_of(4);
+        let bytes = pitch
+            .checked_mul(u64::from(mode.height))
+            .and_then(|frame| frame.checked_mul(buffers))
+            .ok_or(Error::OutOfVideoMemory)?;
+        let _replacement = (bytes != 0)
+            .then(|| adapter.memory.reserve(bytes))
+            .transpose()
+            .map_err(|_| Error::OutOfVideoMemory)?;
         adapter.publish_mode(mode);
         Ok(())
     }

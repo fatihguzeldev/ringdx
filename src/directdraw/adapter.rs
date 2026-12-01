@@ -505,6 +505,15 @@ mod tests {
             .reserve_video_memory()
             .unwrap()
             .unwrap();
+        assert_eq!(
+            dd.set_display_mode(800, 600, 16, 60),
+            Err(Error::OutOfVideoMemory)
+        );
+        assert!(!front.is_lost() && !back.is_lost());
+        // A host activation loss can release the active chain even when a
+        // larger mode could not have replaced it atomically.
+        dd.set_active(false);
+        dd.set_active(true);
         dd.set_display_mode(800, 600, 16, 60).unwrap();
         assert_eq!(back.restore(), Err(Error::ImplicitlyCreated));
         assert_eq!(front.restore(), Err(Error::WrongMode));

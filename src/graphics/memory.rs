@@ -43,7 +43,7 @@ impl VideoMemory {
             self.0.total - self.0.used.load(Ordering::Relaxed),
         )
     }
-    fn reserve(&self, bytes: u64) -> Result<VideoReservation, ImageError> {
+    pub(crate) fn reserve(&self, bytes: u64) -> Result<VideoReservation, ImageError> {
         self.0
             .used
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {

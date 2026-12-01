@@ -70,7 +70,7 @@ impl PresentationParameters {
             || self.height == 0
             || self.back_buffer_count > if version == Version::D3d9Ex { 30 } else { 3 }
             || self.swap_effect == SwapEffect::FlipEx
-                && (version != Version::D3d9Ex || !self.windowed || self.flags & 1 != 0)
+                && (version != Version::D3d9Ex || self.flags & 1 != 0)
             || self.swap_effect.copies() && self.back_buffer_count != 1
             || self.swap_effect == SwapEffect::CopyVsync && version != Version::D3d8
             || version == Version::D3d8 && self.windowed && self.interval != 0
@@ -106,6 +106,7 @@ pub enum PresentStatus {
     ModeChanged,
 }
 pub(super) struct Chain {
+    pub(super) history: super::present::PresentHistory,
     pub(super) visible: usize,
     pub(super) next_refresh: Option<crate::graphics::BlitCompletion>,
     pub(super) gamma: Option<std::rc::Rc<crate::directdraw::GammaRamp>>,
@@ -143,6 +144,7 @@ impl Chain {
             .transpose()?;
         Ok(Self {
             visible: p.back_buffer_count as usize,
+            history: Default::default(),
             gamma: None,
             buffers,
             depth,
@@ -189,10 +191,8 @@ pub struct Device {
     pub(super) recording: Option<super::state::Capture>,
     pub(super) block_tokens: std::collections::HashMap<u32, StateBlock>,
     pub(super) submitted_presents: VecDeque<(u64, crate::graphics::BlitCompletion, Image)>,
-    pub(super) last_displayed: Option<super::present::DisplayStats>,
     pub(super) extra_chains: Vec<Weak<super::present::Additional>>,
 
-    pub(super) present_count: u64,
     pub(super) frame_latency: u32,
     priority: i32,
     pub(super) occluded: bool,
@@ -241,9 +241,7 @@ impl Device {
             recording: None,
             block_tokens: Default::default(),
             submitted_presents: VecDeque::new(),
-            last_displayed: None,
             extra_chains: Vec::new(),
-            present_count: 0,
             frame_latency: 3,
             priority: 0,
             occluded: false,
@@ -286,6 +284,9 @@ impl Device {
     }
     pub fn set_window_state(&mut self, occluded: bool, mode_changed: bool) {
         self.occluded = occluded;
+        if mode_changed && !self.mode_changed {
+            self.display_discontinuity();
+        }
         self.mode_changed = mode_changed
     }
     pub fn test_cooperative_level(&self) -> Result<()> {
@@ -380,7 +381,8 @@ impl Device {
             } else {
                 self.generation.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?
             };
-            let chain = Chain::new(self.owner, generation, params)?;
+            let mut chain = Chain::new(self.owner, generation, params)?;
+            chain.history.discontinue(self.chain.history.accepted);
             let replaces_target = self.targets[0]
                 .as_ref()
                 .is_some_and(|s| self.chain.buffers.iter().any(|b| b.id() == s.id()));
@@ -409,7 +411,7 @@ impl Device {
             self.loss_reported = false;
             self.mode_changed = false;
             self.submitted_presents.clear();
-            self.last_displayed = None;
+            self.display_discontinuity();
             Ok(())
         })();
         if result.is_err() && self.status != DeviceStatus::NotReset {
@@ -569,7 +571,7 @@ impl Device {
         self.priority
     }
     pub fn last_present_count(&self) -> u64 {
-        self.present_count
+        self.chain.history.accepted
     }
 }
 

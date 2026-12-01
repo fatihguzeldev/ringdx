@@ -29,6 +29,7 @@ impl Error {
     pub const DEVICE_HUNG: Self = Self(0x88760874);
     pub const OUT_OF_VIDEO_MEMORY: Self = Self(0x8876017c);
     pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+    pub const PRESENT_STATISTICS_DISJOINT: Self = Self(0x88760884);
     pub const WAS_STILL_DRAWING: Self = Self(0x8876021c);
 }
 impl From<ImageError> for Error {

@@ -31,13 +31,49 @@ pub enum PresentAttempt {
     Accepted(Presented),
     Wait(BlitCompletion),
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DisplayStats {
     pub present_count: u64,
     pub present_refresh: u32,
     pub sync_refresh: u32,
     pub sync_qpc: u64,
     pub sync_gpu: u64,
+}
+#[derive(Default)]
+pub(super) struct PresentHistory {
+    pub(super) accepted: u64,
+    discarded_through: u64,
+    displayed: Option<DisplayStats>,
+    started: std::cell::Cell<bool>,
+}
+impl PresentHistory {
+    pub(super) fn discontinue(&mut self, accepted: u64) {
+        self.accepted = accepted;
+        self.discarded_through = accepted;
+        self.displayed = None;
+        self.started.set(false);
+    }
+    fn report(&mut self, stats: DisplayStats) -> Result<()> {
+        if stats.present_count <= self.discarded_through
+            || stats.present_count > self.accepted
+            || self.displayed.is_some_and(|s| {
+                stats.present_count <= s.present_count || stats.sync_qpc < s.sync_qpc
+            })
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.displayed = Some(stats);
+        Ok(())
+    }
+    fn statistics(&self, p: PresentationParameters) -> Result<DisplayStats> {
+        if p.windowed && p.swap_effect != SwapEffect::FlipEx {
+            return Ok(DisplayStats::default());
+        }
+        if !self.started.replace(true) {
+            return Err(Error::PRESENT_STATISTICS_DISJOINT);
+        }
+        self.displayed.ok_or(Error::NOT_AVAILABLE)
+    }
 }
 pub(super) struct Additional {
     handle: Handle,
@@ -63,6 +99,9 @@ impl SwapChain {
             self.reference(false),
         )));
         Ok(surface)
+    }
+    pub fn last_present_count(&self) -> u64 {
+        self.0.chain.borrow().history.accepted
     }
     pub fn parameters(&self) -> PresentationParameters {
         self.0.params
@@ -381,7 +420,7 @@ impl Device {
         if self.version == Version::D3d9Ex && (self.occluded || self.mode_changed) {
             return Ok(PresentAttempt::Accepted(Presented {
                 image,
-                count: self.present_count,
+                count: chain.history.accepted,
                 status: if self.occluded {
                     PresentStatus::Occluded
                 } else {
@@ -407,8 +446,9 @@ impl Device {
                 Ok(PresentAttempt::Wait(fence.clone()))
             };
         }
-        let count = self
-            .present_count
+        let count = chain
+            .history
+            .accepted
             .checked_add(1)
             .ok_or(Error::OUT_OF_MEMORY)?;
         self.submitted_presents
@@ -433,7 +473,6 @@ impl Device {
             }
             Submission::Wait(fence) => return Ok(PresentAttempt::Wait(fence)),
         }
-        self.present_count = count;
         if !copy && request.flags & DONOTFLIP == 0 {
             let old = back.id();
             chain.cursor = (chain.cursor + 1) % chain.buffers.len();
@@ -442,36 +481,121 @@ impl Device {
                 self.targets[0] = Some(chain.back(0)?.reference(false))
             }
         }
+        chain.history.accepted = count;
         Ok(PresentAttempt::Accepted(Presented {
             image,
             count,
             status: PresentStatus::Presented,
         }))
     }
-    pub fn report_display(&mut self, stats: DisplayStats) -> Result<()> {
-        if self.version != Version::D3d9Ex
-            || stats.present_count == 0
-            || stats.present_count > self.present_count
-            || self.last_displayed.is_some_and(|s| {
-                stats.present_count <= s.present_count || stats.sync_qpc < s.sync_qpc
-            })
-        {
-            return Err(Error::INVALID_CALL);
+    /// Begin a new display-observation sequence after a compositor or mode transition.
+    pub fn display_discontinuity(&mut self) {
+        self.chain.history.discontinue(self.chain.history.accepted);
+        for extra in self.extra_chains.iter().filter_map(Weak::upgrade) {
+            let mut chain = extra.chain.borrow_mut();
+            let accepted = chain.history.accepted;
+            chain.history.discontinue(accepted);
         }
-        self.last_displayed = Some(stats);
-        Ok(())
     }
-    pub fn present_stats(&self) -> Result<DisplayStats> {
+    pub fn report_display(&mut self, stats: DisplayStats) -> Result<()> {
+        self.report_chain_display(None, stats)
+    }
+    pub fn report_chain_display(
+        &mut self,
+        extra: Option<&SwapChain>,
+        stats: DisplayStats,
+    ) -> Result<()> {
         if self.version != Version::D3d9Ex {
             return Err(Error::INVALID_CALL);
         }
-        self.last_displayed.ok_or(Error::NOT_AVAILABLE)
+        if let Some(c) = extra {
+            self.validate(&c.0.handle.life)?;
+            c.0.chain.borrow_mut().history.report(stats)
+        } else {
+            self.chain.history.report(stats)
+        }
+    }
+    pub fn present_stats(&self) -> Result<DisplayStats> {
+        self.chain_present_stats(None)
+    }
+    pub fn chain_present_stats(&self, extra: Option<&SwapChain>) -> Result<DisplayStats> {
+        if self.version != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        if self.creation.behavior & 0x4000 == 0 {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        if let Some(c) = extra {
+            self.validate(&c.0.handle.life)?;
+            c.0.chain.borrow().history.statistics(c.parameters())
+        } else {
+            self.chain.history.statistics(self.params)
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graphics::PixelFormat;
+    #[test]
+    fn each_swap_chain_starts_its_own_display_sequence_and_rejects_stale_reset_observations() {
+        let mut p = PresentationParameters::windowed(8, 8, PixelFormat::Argb8888);
+        p.swap_effect = SwapEffect::FlipEx;
+        let mut fullscreen = p;
+        fullscreen.windowed = false;
+        assert!(fullscreen.checked(Version::D3d9Ex).is_ok());
+        let f = Factory::new(Version::D3d9Ex);
+        let mut d = f
+            .create_device_on(
+                1,
+                1,
+                DeviceCreation {
+                    adapter: 0,
+                    device_type: 1,
+                    focus_window: 1,
+                    behavior: 0x4040,
+                },
+                p,
+                None,
+            )
+            .unwrap();
+        let extra = d.create_additional_swap_chain(p).unwrap();
+        d.present_with(PresentRequest::full(), |_, _, _| Ok(None))
+            .unwrap();
+        for _ in 0..2 {
+            d.attempt_present(Some(&extra), PresentRequest::full(), |_, _, _| Ok(None))
+                .unwrap();
+        }
+        assert_eq!((d.last_present_count(), extra.last_present_count()), (1, 2));
+        let primary = DisplayStats {
+            present_count: 1,
+            sync_qpc: 100,
+            ..DisplayStats::default()
+        };
+        let other = DisplayStats {
+            present_count: 2,
+            sync_qpc: 200,
+            ..DisplayStats::default()
+        };
+        assert_eq!(d.report_display(other), Err(Error::INVALID_CALL));
+        d.report_display(primary).unwrap();
+        d.report_chain_display(Some(&extra), other).unwrap();
+        assert_eq!(d.present_stats(), Err(Error::PRESENT_STATISTICS_DISJOINT));
+        assert_eq!(d.present_stats(), Ok(primary));
+        assert_eq!(
+            d.chain_present_stats(Some(&extra)),
+            Err(Error::PRESENT_STATISTICS_DISJOINT)
+        );
+        assert_eq!(d.chain_present_stats(Some(&extra)), Ok(other));
+        d.reset(1, p).unwrap();
+        assert_eq!(d.report_display(primary), Err(Error::INVALID_CALL));
+        assert_eq!(
+            d.report_chain_display(Some(&extra), other),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(d.present_stats(), Err(Error::PRESENT_STATISTICS_DISJOINT));
+        assert_eq!(d.present_stats(), Err(Error::NOT_AVAILABLE));
+    }
     #[test]
     fn virtual_blank_deadline_and_gamma_are_chain_local() {
         let p = PresentationParameters::windowed(4, 4, PixelFormat::Argb8888);
@@ -570,6 +694,9 @@ mod tests {
         let next = d.back_buffer(0).unwrap();
         assert_ne!(next.id(), first.id());
         assert_eq!(issued, 1);
+        assert_eq!(d.present_stats(), Err(Error::NOT_AVAILABLE));
+        d.creation.behavior |= 0x4000;
+        assert_eq!(d.present_stats(), Err(Error::PRESENT_STATISTICS_DISJOINT));
         assert_eq!(d.present_stats(), Err(Error::NOT_AVAILABLE));
         let mut now = PresentRequest::full();
         now.flags = DONOTWAIT;

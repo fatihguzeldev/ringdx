@@ -37,9 +37,18 @@ fn fields<const N: usize>(bytes: &[u8], stride: usize) -> impl ExactSizeIterator
         .map(|vertex| vertex.first_chunk::<N>().unwrap())
 }
 
+// Compare the three fields or indices of a single triangle at their native widths.
+fn compare_three<T: PartialEq>(saved: &[T], source: &[T]) -> Option<bool> {
+    match (saved, source) {
+        ([a, b, c], [x, y, z]) => Some(a == x && b == y && c == z),
+        _ => None,
+    }
+}
+
 fn same_field<const N: usize>(saved: &[[u8; N]], source: &[u8], stride: usize) -> bool {
     if stride == N {
-        crate::graphics::same_bytes(saved.as_flattened(), source)
+        compare_three(saved, source.as_chunks::<N>().0)
+            .unwrap_or_else(|| crate::graphics::same_bytes(saved.as_flattened(), source))
     } else {
         same_padded(saved, source, stride)
     }
@@ -67,7 +76,7 @@ impl Entry {
         order: &[u16],
     ) -> bool {
         self.layout == layout
-            && self.order == order
+            && compare_three(&self.order, order).unwrap_or_else(|| self.order == order)
             && same_field(&self.position, positions, stride)
     }
 

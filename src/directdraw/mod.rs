@@ -1,3 +1,5 @@
+mod descriptor;
+pub use descriptor::PointerWidth;
 mod blit;
 mod dc;
 mod display;

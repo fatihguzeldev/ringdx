@@ -293,6 +293,7 @@ pub struct Surface {
     pub(super) kind: SurfaceKind,
     pub(super) usage: Usage,
     pub(super) lockable: bool,
+    pub(super) shared: Option<Rc<super::sharing::SharedBacking>>,
 }
 impl Surface {
     pub(super) fn new(
@@ -310,6 +311,7 @@ impl Surface {
             kind,
             usage,
             lockable,
+            shared: None,
         })
     }
     pub fn image(&self) -> &Image {
@@ -334,6 +336,7 @@ impl Surface {
             kind: self.kind,
             usage: self.usage,
             lockable: self.lockable,
+            shared: self.shared.clone(),
         }
     }
     pub fn lock(&self, rect: Option<Rect>, flags: LockFlags) -> Result<SurfaceLock> {
@@ -395,7 +398,7 @@ impl Drop for SurfaceLock {
 
 #[derive(Clone, Debug)]
 pub struct Texture {
-    handle: Handle,
+    pub(super) handle: Handle,
     pub(super) levels: Rc<[Vec<Surface>]>,
     pub kind: TextureKind,
     pub usage: Usage,

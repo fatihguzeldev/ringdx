@@ -86,13 +86,14 @@ fn unpack(field: VertexField, name: &str) -> (String, String) {
 pub struct Rasterization {
     pub points: Option<bool>,
     pub flat_colors: bool,
+    pub depth_bias: bool,
 }
 
 impl From<Option<bool>> for Rasterization {
     fn from(points: Option<bool>) -> Self {
         Self {
             points,
-            flat_colors: false,
+            ..Self::default()
         }
     }
 }
@@ -157,6 +158,7 @@ impl PipelineShader {
         let Rasterization {
             points,
             flat_colors,
+            depth_bias,
         } = raster.into();
         let invalid = |msg| ShaderError::invalid(0, msg);
         if vs.is_some_and(|s| s.stage() != ShaderStage::Vertex)
@@ -503,6 +505,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         } else {
             color_mask = 1;
         }
+        let raster_depth = depth_bias && !depth;
         source.push_str("struct Fragment {\n");
         let fragment_fields = source.len();
         for slot in 0..4 {
@@ -510,10 +513,13 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 writeln!(source, "@location({slot}) c{slot}:vec4f,").unwrap()
             }
         }
-        if depth {
+        if depth || raster_depth {
             source.push_str("@builtin(frag_depth) depth:f32,\n")
         }
         source.push_str("}\n@fragment fn pixel_main(input:Interpolants,@builtin(front_facing) face:bool)->Fragment {\nvar out:Fragment;\n");
+        if raster_depth {
+            source.push_str("let z=input.position.z;let slope=max(abs(dpdx(z)),abs(dpdy(z)));out.depth=clamp(z+ff.depth_bias.x+slope*ff.depth_bias.y,0.,1.);\n");
+        }
         if let Some(ps) = ps {
             declare_locals(&mut source, ps);
             for (&j, v) in locations.iter().zip(&vary) {
@@ -560,7 +566,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             inputs,
             textures,
             color_mask,
-            depth,
+            depth: depth || raster_depth,
             points: points.is_some(),
             fragment_fields,
             fragment_return,

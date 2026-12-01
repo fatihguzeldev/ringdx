@@ -54,6 +54,7 @@ pub struct FixedUniforms {
     pub stage_constants: [[f32; 4]; 8],
     pub bump_matrix: [[f32; 4]; 8],
     pub bump_luminance: [[f32; 4]; 8],
+    pub depth_bias: [f32; 4],
 }
 impl Default for FixedUniforms {
     fn default() -> Self {
@@ -79,6 +80,7 @@ impl Default for FixedUniforms {
             stage_constants: [[0.; 4]; 8],
             bump_matrix: [[0.; 4]; 8],
             bump_luminance: [[0.; 4]; 8],
+            depth_bias: [0.; 4],
         }
     }
 }

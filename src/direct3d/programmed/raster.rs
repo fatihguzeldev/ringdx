@@ -90,7 +90,11 @@ impl Device {
                 g::Compare::Always
             },
             depth_write: rs(7) != 0 && rs(14) != 0,
-            depth_bias: 0,
+            depth_bias: if self.version == Version::D3d8 {
+                -i32::try_from(rs(47)).map_err(|_| Error::INVALID_CALL)?
+            } else {
+                0
+            },
             stencil: if rs(52) != 0 {
                 Some(g::StencilState {
                     test: cmp(rs(56))?,

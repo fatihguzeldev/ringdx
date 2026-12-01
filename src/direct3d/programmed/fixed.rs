@@ -175,6 +175,7 @@ impl State {
                 rs(24) & 255,
                 rs(28),
             ],
+            depth_bias: [f32::from_bits(rs(195)), f32::from_bits(rs(175)), 0., 0.],
             mono: [
                 self.textures[..16]
                     .iter()

@@ -281,6 +281,7 @@ impl Device {
     fn program(
         &mut self,
         points: Option<bool>,
+        depth_bias: bool,
         physical: Option<&Declaration>,
     ) -> Result<Rc<PipelineShader>> {
         let fixed_stages = self.state.stages()?;
@@ -290,7 +291,9 @@ impl Device {
         let stages = &self.state.shaders;
         let flat_colors = self.state.scalar(Member::Render(9)) == 1;
         let key = [
-            points.map_or(0, |sprite| 1 + u64::from(sprite)) | (u64::from(flat_colors) << 2),
+            points.map_or(0, |sprite| 1 + u64::from(sprite))
+                | (u64::from(flat_colors) << 2)
+                | (u64::from(depth_bias) << 3),
             decl.id(),
             stages[0].as_ref().map_or(0, Shader::id),
             stages[1].as_ref().map_or(0, Shader::id),
@@ -314,6 +317,7 @@ impl Device {
                 crate::shaders::Rasterization {
                     points,
                     flat_colors,
+                    depth_bias,
                 },
                 &fixed_stages,
             )?);
@@ -473,8 +477,20 @@ impl Device {
         };
         let lit_input = self.state.shaders[0].is_none()
             && decl.layout().attributes().iter().any(|f| f.usage == 3);
+        let depth_bias = self.depth.is_some()
+            && self.version != Version::D3d8
+            && matches!(
+                kind,
+                Primitive::Triangles | Primitive::TriangleStrip | Primitive::TriangleFan
+            )
+            && (f32::from_bits(rs(195)) != 0. || f32::from_bits(rs(175)) != 0.);
+        if depth_bias
+            && (!f32::from_bits(rs(195)).is_finite() || !f32::from_bits(rs(175)).is_finite())
+        {
+            return Err(Error::INVALID_CALL);
+        }
         let fixed = self.state.fixed_uniforms(lit_input);
-        let shader = self.program(points.map(|_| sprite), physical)?;
+        let shader = self.program(points.map(|_| sprite), depth_bias, physical)?;
         let colors: [Option<g::Image>; 4] =
             std::array::from_fn(|i| self.targets[i].as_ref().map(|s| s.image.clone()));
         let count = colors

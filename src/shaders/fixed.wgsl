@@ -8,7 +8,7 @@ struct FixedState {
     material_diffuse:vec4f, material_ambient:vec4f, material_specular:vec4f, material_emissive:vec4f,
     scene_ambient:vec4f, factor:vec4f, fog_color:vec4f, fog_params:vec4f,
     modes:vec4u, sources:vec4u, raster:vec4u, mono:vec4u,
-    stage_constants:array<vec4f,8>, bump_matrix:array<vec4f,8>, bump_luminance:array<vec4f,8>,
+    stage_constants:array<vec4f,8>, bump_matrix:array<vec4f,8>, bump_luminance:array<vec4f,8>, depth_bias:vec4f,
 }
 @group(0) @binding(4) var<uniform> ff:FixedState;
 fn unit_or_zero(v:vec3f)->vec3f {

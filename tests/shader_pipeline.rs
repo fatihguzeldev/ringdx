@@ -263,6 +263,7 @@ fn packed_shader_interpolators_preserve_masks_and_flat_color() {
             Rasterization {
                 points: None,
                 flat_colors: true,
+                depth_bias: true,
             },
             &[FixedStage::default(); 8],
         )

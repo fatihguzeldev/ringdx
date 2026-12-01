@@ -239,10 +239,7 @@ async function run() {
     };
     const { rows, stats } = await pairedFrames(pair);
     const gpu = timers
-      ? await pairedGpu(
-          { ...pair, warm: 1, samples: Math.min(10, samples) },
-          timers,
-        )
+      ? await pairedGpu(pair, timers)
       : [[], []];
     for (const p of paths) await p.verify();
     if (

@@ -180,6 +180,12 @@ async function capture(mode) {
   return {
     bridge,
     raw,
+    features: [...device.features],
+    limits: {
+      maxBufferSize: device.limits.maxBufferSize,
+      maxBindGroups: device.limits.maxBindGroups,
+      minUniformBufferOffsetAlignment: device.limits.minUniformBufferOffsetAlignment,
+    },
     trace: {
       first: byDraw.slice(0, 4),
       cycle: byDraw.slice(4, 8),
@@ -203,8 +209,11 @@ try {
       "d3d9-two-4096",
       "d3d9-instanced-1000",
     ];
+  let features, limits;
   for (let mode = 0; mode < names.length; mode++) {
-    const { bridge, raw, trace } = await capture(mode),
+    const captured = await capture(mode);
+    ({ features, limits } = captured);
+    const { bridge, raw, trace } = captured,
       paths = [raw, bridge],
       params = {
         paths,
@@ -223,10 +232,7 @@ try {
       };
     const { rows, stats } = await pairedFrames(params),
       gpu = timer
-        ? await pairedGpu(
-            { ...params, warm: 1, samples: Math.min(samples, 10) },
-            timer,
-          )
+        ? await pairedGpu(params, timer)
         : [[], []];
     await raw.verify();
     await bridge.verify();
@@ -246,7 +252,7 @@ try {
     method: "POST",
     body: JSON.stringify({
       data: {
-        browser: navigator.userAgent,
+        browser: navigator.userAgent, features, limits, warm, samples,
         adapter: { vendor: ad.info.vendor, architecture: ad.info.architecture },
         timingFields: [
           "frameCallMs",

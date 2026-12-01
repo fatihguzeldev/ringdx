@@ -36,11 +36,7 @@ impl Device {
                 desc.pool,
             );
         };
-        if self.version() == Version::D3d8
-            || desc.levels != 1
-            || desc.width == 0
-            || desc.height == 0
-        {
+        if self.version() == Version::D3d8 || desc.width == 0 || desc.height == 0 {
             return Err(Error::INVALID_CALL);
         }
         let max_address = if pointers == PointerWidth::Bits32 {
@@ -56,7 +52,7 @@ impl Device {
             .check_extent(TextureKind::Texture2D, desc.width, desc.height, 1)?;
         match desc.pool {
             Pool::SystemMemory => {
-                if desc.usage.0 != 0 || desc.format.is_depth() {
+                if desc.levels != 1 || desc.usage.0 != 0 || desc.format.is_depth() {
                     return Err(Error::INVALID_CALL);
                 }
                 let pitch = desc
@@ -88,20 +84,21 @@ impl Device {
                 Ok(texture_for_image(h, image, true, desc.usage))
             }
             Pool::Default => {
-                let shared = SharedTextureDesc {
+                let s = SharedTextureCreate {
+                    kind: TextureKind::Texture2D,
                     width: desc.width,
                     height: desc.height,
+                    depth: 1,
+                    levels: desc.levels,
                     format: desc.format,
                     usage: desc.usage,
                 };
-                if *handle != 0 {
-                    return registry.open_texture(self, SharedToken(*handle), shared);
-                }
-                let (texture, token) = registry.export_texture(self, shared)?;
-                if token.0 > max_address {
+                let mut value = *handle;
+                let texture = self.create_shared_texture(registry, s, Some(&mut value))?;
+                if value > max_address {
                     return Err(Error::OUT_OF_MEMORY);
                 }
-                *handle = token.0;
+                *handle = value;
                 Ok(texture)
             }
             _ => Err(Error::INVALID_CALL),
@@ -120,7 +117,6 @@ pub(super) fn texture_for_image(
         kind: SurfaceKind::Texture,
         usage,
         lockable,
-        shared: None,
     };
     Texture {
         handle: handle.reference(true),

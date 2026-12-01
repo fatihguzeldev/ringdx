@@ -55,6 +55,8 @@ pub(super) struct Life {
     pub pool: Pool,
     managed_images: RefCell<Vec<crate::graphics::WeakImage>>,
     managed_buffer: RefCell<Weak<BufferData>>,
+    pub(super) shared: std::cell::OnceCell<Rc<super::sharing::SharedBacking>>,
+    pub(super) can_lock: Cell<bool>,
     pub external: Cell<usize>,
     pub leases: Cell<usize>,
     pub id: u64,
@@ -76,6 +78,8 @@ impl Handle {
                 owner,
                 generation,
                 pool,
+                shared: Default::default(),
+                can_lock: Cell::new(true),
                 managed_images: Default::default(),
                 managed_buffer: Default::default(),
                 external: Cell::new(0),
@@ -118,7 +122,7 @@ pub enum BufferKind {
     Index32,
 }
 #[derive(Debug)]
-struct BufferData {
+pub(super) struct BufferData {
     fvf: Cell<u32>,
     bytes: RefCell<Rc<[u8]>>,
     locked: Cell<bool>,
@@ -127,14 +131,14 @@ struct BufferData {
 }
 #[derive(Clone, Debug)]
 pub struct Buffer {
-    handle: Handle,
-    data: Rc<BufferData>,
+    pub(super) handle: Handle,
+    pub(super) data: Rc<BufferData>,
 }
 impl Buffer {
     pub(super) fn new(handle: Handle, kind: BufferKind, len: usize, usage: Usage) -> Result<Self> {
         if len == 0
-            || kind == BufferKind::Index16 && len % 2 != 0
-            || kind == BufferKind::Index32 && len % 4 != 0
+            || kind == BufferKind::Index16 && !len.is_multiple_of(2)
+            || kind == BufferKind::Index32 && !len.is_multiple_of(4)
         {
             return Err(Error::INVALID_CALL);
         }
@@ -213,6 +217,9 @@ impl Buffer {
         Ok(self.data.bytes.borrow().clone())
     }
     pub fn lock(&self, offset: usize, size: usize, flags: LockFlags) -> Result<BufferLock> {
+        if !self.life().can_lock.get() {
+            return Err(Error::INVALID_CALL);
+        }
         flags.check(self.data.usage, true)?;
         let old = self.data.bytes.borrow();
         let end = if size == 0 {
@@ -310,7 +317,6 @@ pub struct Surface {
     pub(super) kind: SurfaceKind,
     pub(super) usage: Usage,
     pub(super) lockable: bool,
-    pub(super) shared: Option<Rc<super::sharing::SharedBacking>>,
 }
 impl Surface {
     pub(super) fn new(
@@ -338,7 +344,6 @@ impl Surface {
             kind,
             usage,
             lockable,
-            shared: None,
         })
     }
     pub fn image(&self) -> &Image {
@@ -363,12 +368,11 @@ impl Surface {
             kind: self.kind,
             usage: self.usage,
             lockable: self.lockable,
-            shared: self.shared.clone(),
         }
     }
     pub fn lock(&self, rect: Option<Rect>, flags: LockFlags) -> Result<SurfaceLock> {
         flags.check(self.usage, false)?;
-        if !self.lockable {
+        if !self.lockable || !self.life().can_lock.get() {
             return Err(Error::INVALID_CALL);
         }
         let map = self.image.lock_region(

@@ -1,17 +1,18 @@
 //! The D3D11 side of a legacy D3D9 shared texture, on the same WebGPU queue.
-use super::{Error, Result, SharedResources, SharedToken, Usage, sharing::SharedBacking};
-use crate::graphics::{BlitCompletion, Clear, Image, PixelFormat, Renderer};
+use super::{Error, Result, SharedResources, SharedToken, sharing::SharedBacking};
+use crate::graphics::{BlitCompletion, Clear, Image, Renderer};
 use std::{collections::VecDeque, rc::Rc};
 
 #[derive(Clone)]
 pub struct Texture2D11 {
-    backing: Rc<SharedBacking>,
+    _backing: Rc<SharedBacking>,
+    image: Image,
     device: Rc<()>,
 }
 
 impl Texture2D11 {
     pub fn image(&self) -> &Image {
-        &self.backing.image
+        &self.image
     }
     pub fn format(&self) -> u32 {
         const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
@@ -38,13 +39,10 @@ impl SharedContext11 {
         token: SharedToken,
     ) -> Result<Texture2D11> {
         let backing = resources.lookup(token, self.adapter)?;
-        if backing.desc.usage.0 != Usage::RENDER_TARGET
-            || backing.desc.format != PixelFormat::Abgr8888
-        {
-            return Err(Error::NOT_AVAILABLE);
-        }
+        let image = backing.interop_image()?;
         Ok(Texture2D11 {
-            backing,
+            _backing: backing,
+            image,
             device: self.device.clone(),
         })
     }

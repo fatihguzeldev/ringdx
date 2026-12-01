@@ -71,7 +71,10 @@ pub mod interop;
 mod memory;
 mod sharing;
 pub use memory::{Residency, ResourceRef, TextureCreate, VolumeBox, VolumeLock};
-pub use sharing::{SharedResources, SharedTextureDesc, SharedToken};
+pub use sharing::{
+    BufferCreate, SharedResources, SharedTextureCreate, SharedTextureDesc, SharedToken,
+    SurfaceCreate,
+};
 mod query;
 pub use query::{EventQuery, QueryIssue, QueryType, TimerQuery};
 mod depth;

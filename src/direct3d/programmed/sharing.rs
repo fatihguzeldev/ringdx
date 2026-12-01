@@ -14,15 +14,85 @@ pub struct SharedTextureDesc {
     pub format: PixelFormat,
     pub usage: Usage,
 }
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharedTextureCreate {
+    pub kind: TextureKind,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub levels: u32,
+    pub format: PixelFormat,
+    pub usage: Usage,
+}
+impl From<SharedTextureDesc> for SharedTextureCreate {
+    fn from(d: SharedTextureDesc) -> Self {
+        Self {
+            kind: TextureKind::Texture2D,
+            width: d.width,
+            height: d.height,
+            depth: 1,
+            levels: 1,
+            format: d.format,
+            usage: d.usage,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BufferCreate {
+    pub kind: BufferKind,
+    pub bytes: usize,
+    pub usage: Usage,
+    pub fvf: u32,
+    pub pool: Pool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SurfaceCreate {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub kind: SurfaceKind,
+    pub pool: Pool,
+    pub samples: u32,
+    pub quality: u32,
+    pub lockable: bool,
+    pub discard: bool,
+    pub usage: Usage,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Desc {
+    Texture(SharedTextureCreate),
+    Buffer(BufferCreate),
+    Surface {
+        options: SurfaceCreate,
+        extended: bool,
+    },
+}
+enum Storage {
+    Texture(Vec<Vec<Image>>),
+    Surface(Image),
+    Buffer(Rc<resources::BufferData>),
+}
 pub(super) struct SharedBacking {
-    pub(super) desc: SharedTextureDesc,
-    pub(super) adapter: [u8; 16],
+    desc: Desc,
+    adapter: [u8; 16],
     creator: u64,
-    pub(super) image: Image,
+    storage: Storage,
+}
+impl SharedBacking {
+    pub(super) fn interop_image(&self) -> Result<Image> {
+        if let (Desc::Texture(d), Storage::Texture(levels)) = (&self.desc, &self.storage)
+            && d.kind == TextureKind::Texture2D
+            && levels.len() == 1
+            && d.usage.0 == Usage::RENDER_TARGET
+            && d.format == PixelFormat::Abgr8888
+        {
+            return Ok(levels[0][0].clone());
+        }
+        Err(Error::NOT_AVAILABLE)
+    }
 }
 
-/// One host sharing namespace for the virtual adapter. Tokens hold no resource reference.
+/// Submitted GPU work retains allocations; only exposed resource objects keep a token open.
 #[derive(Default)]
 pub struct SharedResources {
     tokens: HashMap<SharedToken, Weak<SharedBacking>>,
@@ -36,40 +106,9 @@ impl SharedResources {
         device: &mut Device,
         desc: SharedTextureDesc,
     ) -> Result<(Texture, SharedToken)> {
-        if device.version() == Version::D3d8
-            || !matches!(
-                desc.format,
-                PixelFormat::Argb8888 | PixelFormat::Xrgb8888 | PixelFormat::Abgr8888
-            )
-            || desc.usage.0 & !(Usage::RENDER_TARGET | Usage::DYNAMIC) != 0
-            || desc.usage.contains(Usage::DYNAMIC) && desc.usage.contains(Usage::RENDER_TARGET)
-        {
-            return Err(Error::INVALID_CALL);
-        }
-        device.factory().limits().check_extent(
-            TextureKind::Texture2D,
-            desc.width,
-            desc.height,
-            1,
-        )?;
-        let h = device.new_handle(Pool::Default)?;
-        let backing = Rc::new(SharedBacking {
-            desc,
-            adapter: device
-                .factory()
-                .adapter_guid(device.creation_parameters().adapter)?,
-            creator: device.process_id(),
-            image: Image::gpu_surface(desc.width, desc.height, desc.format)?,
-        });
-        let token = SharedToken(new_id()?);
-        if self.tokens.len() == self.tokens.capacity() {
-            self.tokens.retain(|_, v| v.strong_count() != 0)
-        }
-        self.tokens
-            .try_reserve(1)
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
-        self.tokens.insert(token, Rc::downgrade(&backing));
-        Ok((Self::view(h, device.process_id(), backing), token))
+        let mut value = 0;
+        let view = device.create_shared_texture(self, desc.into(), Some(&mut value))?;
+        Ok((view, SharedToken(value)))
     }
     pub fn open_texture(
         &self,
@@ -77,23 +116,39 @@ impl SharedResources {
         token: SharedToken,
         desc: SharedTextureDesc,
     ) -> Result<Texture> {
-        if device.version() == Version::D3d8 {
+        self.texture_view(device, token, desc.into())
+    }
+    fn texture_view(
+        &self,
+        device: &mut Device,
+        token: SharedToken,
+        d: SharedTextureCreate,
+    ) -> Result<Texture> {
+        let (h, b) = self.open(device, token, Desc::Texture(d))?;
+        let Storage::Texture(images) = &b.storage else {
             return Err(Error::INVALID_CALL);
-        }
-        let backing = self.lookup(
-            token,
-            device
-                .factory()
-                .adapter_guid(device.creation_parameters().adapter)?,
-        )?;
-        if backing.desc != desc {
-            return Err(Error::INVALID_CALL);
-        }
-        Ok(Self::view(
-            device.new_handle(Pool::Default)?,
-            device.process_id(),
-            backing,
-        ))
+        };
+        let levels = images
+            .iter()
+            .map(|level| {
+                level
+                    .iter()
+                    .map(|image| Surface {
+                        handle: h.reference(false),
+                        image: image.clone(),
+                        kind: SurfaceKind::Texture,
+                        usage: d.usage,
+                        lockable: d.usage.contains(Usage::DYNAMIC),
+                    })
+                    .collect()
+            })
+            .collect::<Vec<_>>();
+        Ok(Texture {
+            handle: h.reference(true),
+            kind: d.kind,
+            usage: d.usage,
+            levels: levels.into(),
+        })
     }
     pub(super) fn lookup(
         &self,
@@ -106,22 +161,200 @@ impl SharedResources {
             .filter(|b| b.adapter == adapter)
             .ok_or(Error::INVALID_CALL)
     }
-    fn view(h: resources::Handle, process: u64, b: Rc<SharedBacking>) -> Texture {
-        let usage = b.desc.usage;
-        let surface = Surface {
-            handle: h.reference(false),
-            image: b.image.clone(),
-            kind: SurfaceKind::Texture,
-            usage,
-            lockable: process == b.creator && usage.contains(Usage::DYNAMIC),
-            shared: Some(b),
-        };
-        Texture {
-            handle: h.reference(true),
-            kind: TextureKind::Texture2D,
-            usage,
-            levels: Rc::from([vec![surface]]),
+    fn publish(
+        &mut self,
+        device: &Device,
+        desc: Desc,
+        storage: Storage,
+        life: &resources::Life,
+    ) -> Result<SharedToken> {
+        let b = Rc::new(SharedBacking {
+            desc,
+            storage,
+            adapter: device
+                .factory()
+                .adapter_guid(device.creation_parameters().adapter)?,
+            creator: device.process_id(),
+        });
+        if self.tokens.len() == self.tokens.capacity() {
+            self.tokens.retain(|_, v| v.strong_count() != 0);
         }
+        self.tokens
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let token = SharedToken(new_id()?);
+        self.tokens.insert(token, Rc::downgrade(&b));
+        life.shared.set(b).map_err(|_| Error::INVALID_CALL)?;
+        Ok(token)
+    }
+    fn open(
+        &self,
+        device: &mut Device,
+        token: SharedToken,
+        desc: Desc,
+    ) -> Result<(resources::Handle, Rc<SharedBacking>)> {
+        if device.version() == Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        let b = self.lookup(
+            token,
+            device
+                .factory()
+                .adapter_guid(device.creation_parameters().adapter)?,
+        )?;
+        if b.desc != desc {
+            return Err(Error::INVALID_CALL);
+        }
+        let h = device.new_handle(Pool::Default)?;
+        h.life.can_lock.set(b.creator == device.process_id());
+        h.life
+            .shared
+            .set(b.clone())
+            .map_err(|_| Error::INVALID_CALL)?;
+        Ok((h, b))
+    }
+}
+impl Device {
+    pub fn create_shared_texture(
+        &mut self,
+        registry: &mut SharedResources,
+        mut d: SharedTextureCreate,
+        handle: Option<&mut u64>,
+    ) -> Result<Texture> {
+        self.factory()
+            .limits()
+            .check_extent(d.kind, d.width, d.height, d.depth)?;
+        if d.levels == 0 {
+            d.levels = d.width.max(d.height).max(d.depth).ilog2() + 1;
+        }
+        if handle.is_some() && self.version() == Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        if let Some(token) = handle.as_deref()
+            && *token != 0
+        {
+            return registry.texture_view(self, SharedToken(*token), d);
+        }
+        let t = self.create_texture(
+            d.kind,
+            d.width,
+            d.height,
+            d.depth,
+            d.levels,
+            d.format,
+            d.usage,
+            Pool::Default,
+        )?;
+        if let Some(handle) = handle {
+            let images = t
+                .levels
+                .iter()
+                .map(|l| l.iter().map(|s| s.image.clone()).collect())
+                .collect();
+            *handle = registry
+                .publish(self, Desc::Texture(d), Storage::Texture(images), t.life())?
+                .0;
+        }
+        Ok(t)
+    }
+    pub fn create_buffer_with_handle(
+        &mut self,
+        registry: &mut SharedResources,
+        d: BufferCreate,
+        handle: Option<&mut u64>,
+    ) -> Result<Buffer> {
+        if d.kind != BufferKind::Vertex && d.fvf != 0
+            || handle.is_some() && (self.version() == Version::D3d8 || d.pool != Pool::Default)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        if let Some(token) = handle.as_deref()
+            && *token != 0
+        {
+            if d.bytes as u64 > self.factory().limits().buffer_bytes {
+                return Err(Error::OUT_OF_VIDEO_MEMORY);
+            }
+            let (h, b) = registry.open(self, SharedToken(*token), Desc::Buffer(d))?;
+            let Storage::Buffer(data) = &b.storage else {
+                return Err(Error::INVALID_CALL);
+            };
+            return Ok(Buffer {
+                handle: h.reference(true),
+                data: data.clone(),
+            });
+        }
+        let b = if d.kind == BufferKind::Vertex {
+            self.create_vertex_buffer(d.bytes, d.usage, d.fvf, d.pool)?
+        } else {
+            self.create_buffer(d.kind, d.bytes, d.usage, d.pool)?
+        };
+        if let Some(handle) = handle {
+            *handle = registry
+                .publish(
+                    self,
+                    Desc::Buffer(d),
+                    Storage::Buffer(b.data.clone()),
+                    b.life(),
+                )?
+                .0;
+        }
+        Ok(b)
+    }
+    pub fn create_surface_with_handle(
+        &mut self,
+        registry: &mut SharedResources,
+        d: SurfaceCreate,
+        extended: bool,
+        handle: Option<&mut u64>,
+    ) -> Result<Surface> {
+        if extended && self.version() != Version::D3d9Ex
+            || handle.is_some() && (self.version() == Version::D3d8 || d.pool != Pool::Default)
+            || d.usage.0 != 0
+            || d.kind == SurfaceKind::Texture
+            || d.discard && d.kind != SurfaceKind::Depth
+            || d.quality != 0
+            || d.kind == SurfaceKind::Depth && d.lockable
+            || d.kind == SurfaceKind::Plain && d.samples != 0
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        if d.samples != 0 {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        self.factory()
+            .limits()
+            .check_extent(TextureKind::Texture2D, d.width, d.height, 1)?;
+        let desc = Desc::Surface {
+            options: d,
+            extended,
+        };
+        let usage = Usage(match d.kind {
+            SurfaceKind::Depth => Usage::DEPTH_STENCIL,
+            SurfaceKind::RenderTarget => Usage::RENDER_TARGET,
+            _ => 0,
+        });
+        if let Some(token) = handle.as_deref()
+            && *token != 0
+        {
+            let (h, b) = registry.open(self, SharedToken(*token), desc)?;
+            let Storage::Surface(image) = &b.storage else {
+                return Err(Error::INVALID_CALL);
+            };
+            return Ok(Surface {
+                handle: h.reference(true),
+                image: image.clone(),
+                kind: d.kind,
+                usage,
+                lockable: d.lockable || d.kind == SurfaceKind::Plain,
+            });
+        }
+        let s = self.create_surface(d.width, d.height, d.format, d.kind, d.pool, d.lockable)?;
+        if let Some(handle) = handle {
+            *handle = registry
+                .publish(self, desc, Storage::Surface(s.image.clone()), s.life())?
+                .0;
+        }
+        Ok(s)
     }
 }
 #[cfg(test)]
@@ -169,6 +402,87 @@ mod tests {
             submitted
                 .try_read(|v| v.iter().all(|&b| b == 0xa5))
                 .unwrap()
+        );
+    }
+    #[test]
+    fn sharing_keeps_the_creation_family_and_creator_lock_rights() {
+        let make = |process| {
+            Factory::new(Version::D3d9Ex)
+                .create_device(
+                    1,
+                    process,
+                    PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
+                )
+                .unwrap()
+        };
+        let (mut a, mut b) = (make(3), make(4));
+        let mut registry = SharedResources::new();
+        let mut token = 0;
+        let d = BufferCreate {
+            kind: BufferKind::Index16,
+            bytes: 4,
+            usage: Usage(Usage::DYNAMIC),
+            fvf: 0,
+            pool: Pool::Default,
+        };
+        let buffer = a
+            .create_buffer_with_handle(&mut registry, d, Some(&mut token))
+            .unwrap();
+        let alias = b
+            .create_buffer_with_handle(&mut registry, d, Some(&mut token))
+            .unwrap();
+        assert!(alias.lock(0, 0, LockFlags(0)).is_err());
+        let mut lock = buffer.lock(0, 0, LockFlags(0)).unwrap();
+        lock.bytes_mut().unwrap().copy_from_slice(&[1, 2, 3, 4]);
+        lock.unlock().unwrap();
+        assert_eq!(&*alias.snapshot().unwrap(), &[1, 2, 3, 4]);
+        let surface = SurfaceCreate {
+            width: 2,
+            height: 2,
+            format: PixelFormat::Argb8888,
+            kind: SurfaceKind::RenderTarget,
+            pool: Pool::Default,
+            samples: 0,
+            quality: 0,
+            lockable: false,
+            discard: false,
+            usage: Usage(0),
+        };
+        assert!(
+            b.create_surface_with_handle(&mut registry, surface, true, Some(&mut token))
+                .is_err()
+        );
+        token = 0;
+        let rt = a
+            .create_surface_with_handle(&mut registry, surface, true, Some(&mut token))
+            .unwrap();
+        assert!(
+            b.create_surface_with_handle(&mut registry, surface, false, Some(&mut token))
+                .is_err()
+        );
+        let rt2 = b
+            .create_surface_with_handle(&mut registry, surface, true, Some(&mut token))
+            .unwrap();
+        assert_eq!(rt.id(), rt2.id());
+        token = 0;
+        let cube = SharedTextureCreate {
+            kind: TextureKind::Cube,
+            width: 4,
+            height: 4,
+            depth: 1,
+            levels: 0,
+            format: PixelFormat::Argb8888,
+            usage: Usage(Usage::DYNAMIC),
+        };
+        let t = a
+            .create_shared_texture(&mut registry, cube, Some(&mut token))
+            .unwrap();
+        let t2 = b
+            .create_shared_texture(&mut registry, cube, Some(&mut token))
+            .unwrap();
+        assert_eq!(
+            t.surface(2, 5).unwrap().id(),
+            t2.surface(2, 5).unwrap().id()
         );
     }
 }

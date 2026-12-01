@@ -10,6 +10,7 @@ pub use adapter::{
 mod descriptor;
 pub use descriptor::{PointerWidth, SurfaceMemory};
 mod blit;
+mod color;
 mod dc;
 mod display;
 mod flags;
@@ -205,6 +206,9 @@ struct Factory {
 
     overlays: RefCell<Vec<presentation::Overlay>>,
     gamma: RefCell<Rc<GammaRamp>>,
+    color: Cell<color::ColorControl>,
+    color_matrix: Cell<[[i32; 4]; 3]>,
+    display_ramp: RefCell<Rc<GammaRamp>>,
     identity_gamma: Cell<bool>,
     present_count: Cell<u64>,
     dcs: RefCell<std::collections::HashMap<u64, dc::RegisteredDc>>,
@@ -239,6 +243,9 @@ impl DirectDraw {
             present_count: Cell::new(0),
             overlays: RefCell::default(),
             identity_gamma: Cell::new(true),
+            color: Cell::default(),
+            color_matrix: Cell::new(color::ColorControl::default().matrix()),
+            display_ramp: RefCell::new(Rc::new(presentation::identity_gamma())),
             gamma: RefCell::new(Rc::new(presentation::identity_gamma())),
             dcs: RefCell::default(),
         });

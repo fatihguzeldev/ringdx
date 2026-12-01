@@ -8,13 +8,16 @@ impl Renderer {
         }
         let gpu = self.gpu(image)?;
         let sampled = gpu.sampled.as_ref().ok_or(RenderError::Unsupported)?;
+        self.show(sampled)
+    }
+    pub(super) fn show(&mut self, sampled: &wgpu::BindGroup) -> Result<()> {
         self.flush()?;
-        let canvas = self.canvas.as_mut().unwrap();
+        let canvas = self.canvas.as_mut().ok_or(RenderError::Unsupported)?;
         let (w, h) = (canvas.html.width(), canvas.html.height());
         if w == 0 || h == 0 {
             return Err(RenderError::WouldBlock);
         }
-        let limit = self.device.limits().max_texture_dimension_2d;
+        let limit = self.limits.max_texture_dimension_2d;
         if w > limit || h > limit {
             return Err(RenderError::InvalidCall);
         }

@@ -12,6 +12,8 @@ pub struct DisplayLayer {
     pub source: Rect,
     pub destination: Rect,
     pub palette: Option<Rc<[PaletteEntry]>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) palette_image: Option<Image>,
     pub source_key: Option<(u32, u32)>,
     pub destination_key: Option<(u32, u32)>,
 }
@@ -21,6 +23,7 @@ pub struct DisplayFrame {
     pub primary: DisplayLayer,
     pub overlays: Vec<DisplayLayer>,
     pub gamma: Rc<GammaRamp>,
+    pub(crate) color_matrix: [[i32; 4]; 3],
 }
 #[derive(Clone, Copy)]
 pub enum OverlayZ {
@@ -150,7 +153,10 @@ impl Surface {
             .inner
             .identity_gamma
             .set(ramp == identity_gamma());
-        *self.creator().inner.gamma.borrow_mut() = Rc::new(ramp);
+        let dd = self.creator();
+        let ramp = Rc::new(ramp);
+        *dd.inner.display_ramp.borrow_mut() = dd.inner.color.get().ramp(&ramp);
+        *dd.inner.gamma.borrow_mut() = ramp;
         Ok(())
     }
     pub fn gamma(&self) -> Result<Rc<GammaRamp>, Error> {
@@ -159,8 +165,25 @@ impl Surface {
         }
         Ok(self.creator().inner.gamma.borrow().clone())
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn requires_composition(&self) -> Result<bool, Error> {
+        if self.descriptor().role != Role::Primary {
+            return Err(Error::InvalidCaps);
+        }
+        let dd = self.creator();
+        Ok(dd.inner.color.get() != Default::default()
+            || !dd.inner.identity_gamma.get()
+            || dd
+                .inner
+                .overlays
+                .borrow()
+                .iter()
+                .any(|o| o.target == self.id() && o.surface.strong_count() != 0))
+    }
     pub fn display_frame(&self) -> Result<DisplayFrame, Error> {
-        let gamma = self.gamma()?;
+        self.gamma()?;
+        let dd = self.creator();
+        let gamma = dd.inner.display_ramp.borrow().clone();
         let primary = self.idle_image()?;
         let full = Rect::full(&primary);
         let dd = self.creator();
@@ -175,11 +198,14 @@ impl Surface {
                 inner,
                 version: self.version,
             };
+            let palette = s.display_palette()?;
             overlays.push(DisplayLayer {
                 image: s.idle_image()?,
                 source: o.src,
                 destination: o.dst,
-                palette: s.presentation_palette()?,
+                palette: palette.as_ref().map(Palette::snapshot),
+                #[cfg(target_arch = "wasm32")]
+                palette_image: palette.as_ref().map(|p| p.image().clone()),
                 source_key: if o.source_key {
                     Some(s.color_key(true)?)
                 } else {
@@ -192,22 +218,26 @@ impl Surface {
                 },
             });
         }
+        let palette = self.display_palette()?;
         Ok(DisplayFrame {
             primary: DisplayLayer {
                 image: primary,
                 source: full,
                 destination: full,
-                palette: self.presentation_palette()?,
+                palette: palette.as_ref().map(Palette::snapshot),
+                #[cfg(target_arch = "wasm32")]
+                palette_image: palette.as_ref().map(|p| p.image().clone()),
                 source_key: None,
                 destination_key: None,
             },
             overlays,
             gamma,
+            color_matrix: dd.inner.color_matrix.get(),
         })
     }
-    fn presentation_palette(&self) -> Result<Option<Rc<[PaletteEntry]>>, Error> {
+    fn display_palette(&self) -> Result<Option<Palette>, Error> {
         if self.descriptor().format == PixelFormat::Index8 {
-            Ok(Some(self.palette()?.snapshot()))
+            Ok(Some(self.palette()?))
         } else {
             Ok(None)
         }
@@ -275,9 +305,20 @@ impl DisplayFrame {
                                 let c =
                                     unpack(pixel, layer.image.format(), layer.palette.as_deref());
                                 let at = (y as usize * width + x as usize) * 4;
-                                for (channel, shift) in [16, 8, 0].into_iter().enumerate() {
+                                let rgb = [
+                                    ((c >> 16) & 255) as i32,
+                                    ((c >> 8) & 255) as i32,
+                                    (c & 255) as i32,
+                                ];
+                                for (channel, m) in self.color_matrix.iter().enumerate() {
+                                    let value = (m[0] * rgb[0]
+                                        + m[1] * rgb[1]
+                                        + m[2] * rgb[2]
+                                        + m[3]
+                                        + 2048)
+                                        >> 12;
                                     out[at + channel] =
-                                        (self.gamma[channel][((c >> shift) & 255) as usize] >> 8)
+                                        (self.gamma[channel][value.clamp(0, 255) as usize] >> 8)
                                             as u8;
                                 }
                                 out[at + 3] = 255;

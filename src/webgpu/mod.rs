@@ -1,6 +1,8 @@
 mod batch;
 mod canvas;
+mod composite;
 mod readback;
+pub(crate) use composite::Layer;
 mod copy;
 mod depth;
 mod image;
@@ -91,6 +93,7 @@ pub struct Renderer {
     vertices: Vec<DrawVertex>,
     indices: Vec<u32>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
+    compositor: Option<composite::Compositor>,
     packed_snapshot: Option<GpuImage>,
     vertex_stream: Stream<DrawVertex>,
     index_stream: Stream<u32>,
@@ -177,6 +180,7 @@ impl Renderer {
             vertices: Vec::new(),
             indices: Vec::new(),
             depth_transfer: Default::default(),
+            compositor: None,
             packed_snapshot: None,
             vertex_stream: Stream::default(),
             index_stream: Stream::default(),

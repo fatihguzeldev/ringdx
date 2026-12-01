@@ -121,7 +121,11 @@ impl Device {
             }
         };
         let layout = Layout {
-            geometry: packet.geometry_layout(viewport, self.state.render[28] != 0),
+            geometry: packet.geometry_layout(
+                viewport,
+                self.state.render[28] != 0,
+                self.clipping_enabled(&self.state),
+            ),
             primitive,
             flat: self.state.render[9] == 1,
             strides: [position.stride, diffuse.stride],

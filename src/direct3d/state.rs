@@ -27,19 +27,20 @@ pub(super) enum Key {
 }
 impl Key {
     pub fn included(self, kind: BlockKind) -> bool {
-        if kind == BlockKind::All {
-            return true;
+        match (kind, self) {
+            (BlockKind::All, _) => true,
+            (BlockKind::Vertex, Self::Render(s)) => {
+                matches!(s, 9 | 22 | 28 | 29 | 34..=38 | 48 | 136..=143 | 145..=148 | 151 | 152)
+            }
+            (BlockKind::Pixel, Self::Render(s)) => matches!(
+                s, 2 | 4 | 7..=10 | 14..=16 | 19 | 20 | 23..=27 | 33 | 36..=38
+                    | 40 | 41 | 47 | 52..=60 | 128..=135
+            ),
+            (BlockKind::Vertex, Self::Stage(_, s)) => matches!(s, 11 | 24),
+            (BlockKind::Pixel, Self::Stage(..) | Self::Texture(_)) => true,
+            (BlockKind::Vertex, Self::Matrix(_) | Self::Plane(_) | Self::LightEnabled(_)) => true,
+            _ => false,
         }
-        let vertex = match self {
-            Self::Render(s) => matches!(s,9|22|28|29|34|48|136|137|139..=143|145..=148|151|152),
-            Self::Stage(_, s) => matches!(s, 11 | 24),
-            Self::Texture(_) => false,
-            _ => true,
-        };
-        if matches!(self, Self::Render(28 | 34)) {
-            return true;
-        }
-        vertex == (kind == BlockKind::Vertex)
     }
 }
 

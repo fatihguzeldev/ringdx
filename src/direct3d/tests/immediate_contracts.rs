@@ -120,6 +120,150 @@ fn typed_immediate_views_share_the_same_triangle_and_project_their_factory() {
 }
 
 #[test]
+fn predefined_state_blocks_restore_overlapping_and_disjoint_state() {
+    let mut d = device(&factory(), Version::V7);
+    let pixel = d.create_state_block(BlockKind::Pixel).unwrap();
+    let vertex = d.create_state_block(BlockKind::Vertex).unwrap();
+    for block in [pixel, vertex] {
+        d.set_render_state(9, 1).unwrap(); // SHADEMODE belongs to both.
+        d.set_render_state(137, 0).unwrap(); // LIGHTING belongs to vertex.
+        d.set_render_state(27, 1).unwrap(); // ALPHABLENDENABLE belongs to pixel.
+        d.set_render_state(36, 4f32.to_bits()).unwrap(); // FOGSTART belongs to both.
+        d.set_stage_state(0, 11, 1).unwrap();
+        d.set_stage_state(0, 24, 2).unwrap();
+        d.apply_state_block(block).unwrap();
+        assert_eq!(d.render_state(9).unwrap(), 2);
+        assert_eq!(d.render_state(36).unwrap(), 0);
+        assert_eq!(d.stage_state(0, 11).unwrap(), 0);
+        assert_eq!(d.stage_state(0, 24).unwrap(), 0);
+        assert_eq!(d.render_state(137).unwrap(), u32::from(block == vertex));
+        assert_eq!(d.render_state(27).unwrap(), u32::from(block == vertex));
+    }
+}
+
+#[test]
+fn disabled_clipping_bypasses_a_user_plane_without_rewriting_the_clip_status() {
+    let mut d = device(&factory(), Version::V7);
+    d.begin_scene().unwrap();
+    d.set_clip_plane(0, [1., 0., 0., -0.25]).unwrap();
+    d.set_render_state(152, 1).unwrap();
+    d.set_render_state(137, 0).unwrap();
+    let vertex = [0.0f32, 0., 0.5].map(f32::to_le_bytes).concat();
+    let mut gpu = Recorder::default();
+    let status = ClipStatus {
+        flags: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        d.set_clip_status(ClipStatus { flags: 6, ..status }),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    d.set_clip_status(status).unwrap();
+    d.draw_primitive(&mut gpu, Primitive::Points, 2, &vertex, 1, None)
+        .unwrap();
+    assert!(gpu.vertices.is_empty());
+    assert_eq!(d.clip_status().status, (1 << 6) | (1 << 18));
+    d.set_render_state(136, 0).unwrap();
+    d.set_clip_status(status).unwrap();
+    d.draw_primitive(&mut gpu, Primitive::Points, 2, &vertex, 1, None)
+        .unwrap();
+    assert_eq!(gpu.vertices.len(), 1);
+    assert_eq!(d.clip_status(), status);
+}
+
+#[test]
+fn clipping_toggles_invalidate_strided_and_static_geometry_crossing_the_viewport() {
+    let mut d = device(&factory(), Version::V7);
+    d.set_viewport(Viewport::full(16, 16)).unwrap();
+    let mut bytes = triangle();
+    bytes[..4].copy_from_slice(&24f32.to_le_bytes());
+    let streams = StridedVertices {
+        position: Some(Stream {
+            stride: 16,
+            bytes: bytes
+                .chunks_exact(32)
+                .flat_map(|b| b[..16].iter().copied())
+                .collect(),
+        }),
+        diffuse: Some(Stream {
+            stride: 4,
+            bytes: bytes
+                .chunks_exact(32)
+                .flat_map(|b| b[16..20].iter().copied())
+                .collect(),
+        }),
+        ..Default::default()
+    };
+    let mut vb = VertexBuffer::new(VertexBufferDesc {
+        size: 16,
+        caps: 0,
+        fvf: FVF_TLVERTEX,
+        vertex_count: 3,
+    })
+    .unwrap();
+    vb.lock().unwrap().copy_from_slice(&bytes);
+    vb.unlock().unwrap();
+    vb.optimize().unwrap();
+    let mut r = Recorder::default();
+    for clipping in [false, true, false] {
+        d.begin_scene().unwrap();
+        d.set_render_state(136, u32::from(clipping)).unwrap();
+        let start = r.vertices.len();
+        d.draw_strided(&mut r, Primitive::Points, 0x44, &streams, 3, Some(&[0]))
+            .unwrap();
+        d.draw_vertex_buffer(&mut r, Primitive::Points, &vb, 0, 1, None)
+            .unwrap();
+        assert_eq!(r.vertices.len() - start, if clipping { 0 } else { 2 });
+        d.end_scene().unwrap();
+    }
+}
+
+#[test]
+fn extents_require_the_render_state_and_use_referenced_visible_vertices() {
+    let mut d = device(&factory(), Version::V7);
+    let mut r = Recorder::default();
+    d.begin_scene().unwrap();
+    let seed = ClipStatus {
+        flags: 2,
+        status: 0,
+        extent: [100., -100., 100., -100., 41., 42.],
+    };
+    d.set_clip_status(seed).unwrap();
+    let bytes = triangle();
+    d.draw_primitive(
+        &mut r,
+        Primitive::Points,
+        FVF_TLVERTEX,
+        &bytes,
+        3,
+        Some(&[1]),
+    )
+    .unwrap();
+    assert_eq!(d.clip_status(), seed);
+    d.set_render_state(138, 1).unwrap();
+    d.draw_primitive(
+        &mut r,
+        Primitive::Points,
+        FVF_TLVERTEX,
+        &bytes,
+        3,
+        Some(&[1]),
+    )
+    .unwrap();
+    assert_eq!(d.clip_status().extent, [17., 17., 3., 3., 41., 42.]);
+    d.draw_primitive(
+        &mut r,
+        Primitive::Points,
+        FVF_TLVERTEX,
+        &bytes,
+        3,
+        Some(&[0]),
+    )
+    .unwrap();
+    assert_eq!(d.clip_status().extent, [2., 17., 2., 3., 41., 42.]);
+}
+
+#[test]
 fn process_vertices_work_is_bounded_and_retired_span_has_no_cost() {
     let mut d = device(&factory(), Version::V1);
     let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();

@@ -328,7 +328,10 @@ impl Device {
             recording: None,
             blocks: BTreeMap::new(),
             stats: Statistics::default(),
-            clip: ClipStatus::default(),
+            clip: ClipStatus {
+                status: 0x01ff_f000,
+                ..Default::default()
+            },
             picks: Vec::new(),
             execute_edits: None,
         })
@@ -399,7 +402,17 @@ impl Device {
         self.clip
     }
     pub fn set_clip_status(&mut self, clip: ClipStatus) -> Result<()> {
-        if clip.flags & !7 != 0 || !clip.extent.into_iter().all(f32::is_finite) {
+        let n = if clip.flags & 4 != 0 {
+            6
+        } else if clip.flags & 2 != 0 {
+            4
+        } else {
+            0
+        };
+        if clip.flags & !7 != 0
+            || clip.flags & 6 == 6
+            || !clip.extent[..n].iter().all(|v| v.is_finite())
+        {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
         self.clip = clip;

@@ -39,12 +39,21 @@ enum Geometry<'a> {
 }
 
 impl Packet {
-    fn geometry_layout(&self, viewport: Viewport, fog: bool) -> buffer::GeometryLayout {
+    fn geometry_layout(
+        &self,
+        viewport: Viewport,
+        fog: bool,
+        clipping: bool,
+    ) -> buffer::GeometryLayout {
         buffer::GeometryLayout {
             viewport,
             target_size: [self.target.width(), self.target.height()],
-            texcoords: self.stages.each_ref().map(|s| (s.program.rgb != 0).then_some(s.coordinates)),
+            texcoords: self
+                .stages
+                .each_ref()
+                .map(|s| (s.program.rgb != 0).then_some(s.coordinates)),
             fog,
+            clipping,
         }
     }
 
@@ -377,6 +386,10 @@ impl Device {
         Ok(packet)
     }
 
+    fn clipping_enabled(&self, state: &Values) -> bool {
+        self.version != Version::V7 || state.render[136] != 0
+    }
+
     fn prepare_geometry(
         &self,
         packet: &mut Packet,
@@ -399,11 +412,13 @@ impl Device {
         let lights = self.lights_for(state, object);
         let transform = transform_for(state, viewport, &lights, target);
         let mut vertices = Vec::with_capacity(inputs.len());
-        let mut distances = Vec::with_capacity(inputs.len());
-        let mut clip = (self.clip.flags != 0 && inputs.len() != 0).then_some(self.clip);
-        let mut union = 0;
-        let mut intersection = 0xfff;
-        let mut extent = [f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+        let clipping = self.clipping_enabled(state);
+        let mut distances = Vec::with_capacity(if clipping { inputs.len() } else { 0 });
+        let update_status = clipping && self.clip.flags & 1 != 0;
+        let update_extents =
+            self.clip.flags & 6 != 0 && (self.version != Version::V7 || state.render[138] != 0);
+        let mut clip =
+            ((update_status || update_extents) && !indices.is_empty()).then_some(self.clip);
         for input in inputs {
             let input = input?;
             let p = transform.process(input)?;
@@ -456,35 +471,19 @@ impl Device {
                 1.
             };
             vertices.push(vert);
-            let d = clip_distances(state, &p, viewport, input.transformed);
-            if clip.is_some() {
-                let mask = clip_mask(&d);
+            if clipping {
+                distances.push(clip_distances(state, &p, viewport, input.transformed));
+            }
+        }
+        if update_status && let Some(c) = &mut clip {
+            let mut union = 0;
+            let mut intersection = 0xfff;
+            for &index in &indices {
+                let mask = clip_mask(&distances[index as usize]);
                 union |= mask;
                 intersection &= mask;
-                let [x, y, z, w] = p.screen;
-                if w != 0. {
-                    for (i, f) in [x / w, y / w, z / w].into_iter().enumerate() {
-                        extent[i * 2] = extent[i * 2].min(f);
-                        extent[i * 2 + 1] = extent[i * 2 + 1].max(f);
-                    }
-                }
             }
-            distances.push(d);
-        }
-        if let Some(c) = &mut clip {
-            if c.flags & 1 != 0 {
-                c.status = union | (intersection << 12);
-            }
-            let n = if c.flags & 4 != 0 {
-                6
-            } else if c.flags & 2 != 0 {
-                4
-            } else {
-                0
-            };
-            if extent[0] <= extent[1] {
-                c.extent[..n].copy_from_slice(&extent[..n]);
-            }
+            c.status = (c.status & !0x00ff_ffff) | union | (intersection << 12);
         }
         if state.render[9] == 1 && per > 1 {
             for primitive in indices.chunks_exact_mut(per) {
@@ -493,13 +492,35 @@ impl Device {
                     let mut v = vertices[*idx as usize];
                     v.color = first.color;
                     v.specular_fog[..3].copy_from_slice(&first.specular_fog[..3]);
-                    distances.push(distances[*idx as usize]);
+                    if clipping {
+                        distances.push(distances[*idx as usize]);
+                    }
                     *idx = vertices.len() as u32;
                     vertices.push(v);
                 }
             }
         }
-        let indices = clip_indices(&mut vertices, &distances, indices, per);
+        if clipping {
+            indices = clip_indices(&mut vertices, &distances, indices, per);
+        }
+        if update_extents && let Some(c) = &mut clip {
+            // Undo the renderer's half-pixel offset to return legacy screen coordinates.
+            let axes = if c.flags & 4 != 0 { 3 } else { 2 };
+            for &index in &indices {
+                let [x, y, z, w] = vertices[index as usize].clip_position;
+                if w != 0. {
+                    let screen = [
+                        (x / w + 1.) * (target.width() as f32 * 0.5) - 0.5,
+                        (1. - y / w) * (target.height() as f32 * 0.5) - 0.5,
+                        z / w,
+                    ];
+                    for (i, &value) in screen[..axes].iter().enumerate() {
+                        c.extent[2 * i] = c.extent[2 * i].min(value);
+                        c.extent[2 * i + 1] = c.extent[2 * i + 1].max(value);
+                    }
+                }
+            }
+        }
         packet.vertices = vertices;
         packet.indices = indices;
         packet.count = count;

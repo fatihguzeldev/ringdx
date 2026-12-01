@@ -22,6 +22,7 @@ pub(super) struct GeometryLayout {
     pub target_size: [u32; 2],
     pub texcoords: [Option<u32>; 2],
     pub fog: bool,
+    pub clipping: bool,
 }
 
 type ReadyVertices = Rc<[crate::graphics::DrawVertex]>;

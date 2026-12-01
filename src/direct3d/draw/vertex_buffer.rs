@@ -45,7 +45,11 @@ impl Device {
             if !count.is_multiple_of(arity) {
                 return Err(Direct3dError::INVALID_PRIMITIVE);
             }
-            let layout = packet.geometry_layout(viewport, self.state.render[28] != 0);
+            let layout = packet.geometry_layout(
+                viewport,
+                self.state.render[28] != 0,
+                self.clipping_enabled(&self.state),
+            );
             let storage = buffer.prepared_vertices(layout, || {
                 let all = self
                     .prepare(

@@ -1,3 +1,4 @@
+use super::SwapChain;
 use super::{Error, Result, new_id};
 use crate::graphics::{Image, ImageMapping, PixelFormat, Rect};
 use std::{
@@ -315,9 +316,23 @@ pub enum TextureKind {
     Cube,
     Volume,
 }
+#[derive(Clone)]
+pub(super) enum SurfaceParent {
+    Texture(Texture),
+    Additional(SwapChain),
+}
+impl std::fmt::Debug for SurfaceParent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Texture(t) => f.debug_tuple("Texture").field(&t.life().id).finish(),
+            Self::Additional(c) => f.debug_tuple("SwapChain").field(&c.id()).finish(),
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Surface {
     pub(super) dirty: super::dirty::DirtyRegion,
+    pub(super) parent: Option<Rc<SurfaceParent>>,
     pub(super) handle: Handle,
     pub(super) image: Image,
     pub(super) kind: SurfaceKind,
@@ -346,6 +361,7 @@ impl Surface {
         }
         Ok(Self {
             dirty: Default::default(),
+            parent: None,
             handle,
             image,
             kind,
@@ -370,6 +386,7 @@ impl Surface {
     }
     pub(super) fn reference(&self, external: bool) -> Self {
         Self {
+            parent: self.parent.clone(),
             handle: self.handle.reference(external),
             image: self.image.clone(),
             dirty: self.dirty.clone(),
@@ -512,12 +529,14 @@ impl Texture {
         self.levels.len()
     }
     pub fn surface(&self, level: usize, slice: usize) -> Result<Surface> {
-        Ok(self
+        let mut surface = self
             .levels
             .get(level)
             .and_then(|s| s.get(slice))
             .ok_or(Error::INVALID_CALL)?
-            .reference(true))
+            .reference(true);
+        surface.parent = Some(Rc::new(SurfaceParent::Texture(self.reference(false))));
+        Ok(surface)
     }
     pub fn pool(&self) -> Pool {
         self.handle.life.pool

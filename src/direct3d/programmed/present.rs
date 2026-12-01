@@ -41,10 +41,24 @@ pub(super) struct Additional {
     chain: RefCell<Chain>,
 }
 #[derive(Clone)]
-pub struct SwapChain(Rc<Additional>);
+pub struct SwapChain(Rc<Additional>, Handle);
 impl SwapChain {
+    fn exposed(core: Rc<Additional>) -> Self {
+        let handle = core.handle.reference(true);
+        Self(core, handle)
+    }
+    pub(super) fn reference(&self, external: bool) -> Self {
+        Self(self.0.clone(), self.1.reference(external))
+    }
+    pub(super) fn id(&self) -> u64 {
+        self.0.handle.life.id
+    }
     pub fn back_buffer(&self, index: u32) -> Result<Surface> {
-        Ok(self.0.chain.borrow().back(index as usize)?.reference(true))
+        let mut surface = self.0.chain.borrow().back(index as usize)?.reference(true);
+        surface.parent = Some(Rc::new(resources::SurfaceParent::Additional(
+            self.reference(false),
+        )));
+        Ok(surface)
     }
     pub fn parameters(&self) -> PresentationParameters {
         self.0.params
@@ -74,7 +88,7 @@ impl Device {
             1,
         )?;
         let chain = Chain::new(self.owner, self.generation, params)?;
-        let handle = self.new_handle(Pool::Default)?.reference(true);
+        let handle = self.new_handle(Pool::Default)?;
         // Exported subresources also keep their own reset blockers if the chain object is released.
         for s in chain.buffers.iter() {
             self.resources.push(Rc::downgrade(&s.handle.life))
@@ -86,7 +100,7 @@ impl Device {
             chain: RefCell::new(chain),
         });
         self.extra_chains.push(Rc::downgrade(&extra));
-        Ok(SwapChain(extra))
+        Ok(SwapChain::exposed(extra))
     }
     pub fn swap_chain_count(&self) -> usize {
         1 + self
@@ -100,7 +114,7 @@ impl Device {
             .iter()
             .filter_map(Weak::upgrade)
             .nth(index)
-            .map(SwapChain)
+            .map(SwapChain::exposed)
             .ok_or(Error::INVALID_CALL)
     }
     fn display_clock(&self, chain: usize) -> Result<crate::directdraw::DisplayMode> {

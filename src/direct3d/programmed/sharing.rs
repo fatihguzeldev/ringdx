@@ -135,6 +135,7 @@ impl SharedResources {
                     .iter()
                     .map(|image| Surface {
                         dirty: Default::default(),
+                        parent: None,
                         handle: h.reference(false),
                         image: image.clone(),
                         kind: SurfaceKind::Texture,
@@ -343,6 +344,7 @@ impl Device {
             };
             return Ok(Surface {
                 dirty: Default::default(),
+                parent: None,
                 handle: h.reference(true),
                 image: image.clone(),
                 kind: d.kind,

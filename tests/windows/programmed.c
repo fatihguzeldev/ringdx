@@ -11,6 +11,7 @@
 #define BUFFER IDirect3DVertexBuffer8
 #else
 #include <d3d9.h>
+#include <d3d11.h>
 #define DEVICE IDirect3DDevice9
 #define BUFFER IDirect3DVertexBuffer9
 #endif
@@ -144,6 +145,67 @@ static int shader_and_surfaces(DEVICE *device) {
 }
 
 #if D3D_VERSION != 8
+// The 9 and 11 devices use the default hardware adapter. The guest observes native RGBA bytes.
+static int shared_target11(DEVICE *device) {
+    static const IID texture_iid = {0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
+    HMODULE module = LoadLibraryW(L"d3d11.dll");
+    if (!module) { puts("D3D11 runtime unavailable"); return 0; }
+    PFN_D3D11_CREATE_DEVICE create = (PFN_D3D11_CREATE_DEVICE)(void *)GetProcAddress(module, "D3D11CreateDevice");
+    CHECK(create != NULL);
+    HANDLE handle = NULL;
+    IDirect3DTexture9 *source = NULL;
+    HRESULT hr = IDirect3DDevice9_CreateTexture(device, 4, 4, 1, D3DUSAGE_RENDERTARGET,
+        D3DFMT_A8B8G8R8, D3DPOOL_DEFAULT, &source, &handle);
+    trace_hr("CreateTexture(shared RGBA for D3D11)", hr);
+    if (FAILED(hr) || !handle) {
+        if (source) IDirect3DTexture9_Release(source);
+        FreeLibrary(module); return 0;
+    }
+    ID3D11Device *consumer = NULL;
+    ID3D11DeviceContext *context = NULL;
+    D3D_FEATURE_LEVEL level;
+    CHECK(SUCCEEDED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+        &consumer, &level, &context)));
+    ID3D11Texture2D *opened = NULL;
+    ID3D11RenderTargetView *view = NULL;
+    CHECK(SUCCEEDED(ID3D11Device_OpenSharedResource(consumer, handle, &texture_iid, (void **)&opened)));
+    CHECK(SUCCEEDED(ID3D11Device_CreateRenderTargetView(consumer, (ID3D11Resource *)opened, NULL, &view)));
+    ID3D11Query *done = NULL;
+    D3D11_QUERY_DESC marker = { D3D11_QUERY_EVENT, 0 };
+    CHECK(SUCCEEDED(ID3D11Device_CreateQuery(consumer, &marker, &done)));
+    const FLOAT color[4] = { 1, .25f, 0, .5f };
+    ID3D11DeviceContext_ClearRenderTargetView(context, view, color);
+    ID3D11DeviceContext_End(context, (ID3D11Asynchronous *)done);
+    ID3D11DeviceContext_Flush(context);
+    DWORD start = GetTickCount();
+    do {
+        hr = ID3D11DeviceContext_GetData(context, (ID3D11Asynchronous *)done, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE) Sleep(1);
+    } while (hr == S_FALSE && GetTickCount() - start < 5000);
+    CHECK(hr == S_OK);
+    IDirect3DSurface9 *surface = NULL, *read = NULL;
+    CHECK(SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(source, 0, &surface)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(device, 4, 4, D3DFMT_A8B8G8R8, D3DPOOL_SYSTEMMEM, &read, NULL)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(device, surface, read)));
+    D3DLOCKED_RECT lock;
+    CHECK(SUCCEEDED(IDirect3DSurface9_LockRect(read, &lock, NULL, D3DLOCK_READONLY)));
+    const BYTE expected[4] = {255, 64, 0, 128};
+    for (int row = 0; row < 4; row++)
+        for (int col = 0; col < 4; col++)
+            CHECK(memcmp((BYTE *)lock.pBits + row * lock.Pitch + col * 4, expected, 4) == 0);
+    CHECK(SUCCEEDED(IDirect3DSurface9_UnlockRect(read)));
+    IDirect3DSurface9_Release(read); IDirect3DSurface9_Release(surface);
+    ID3D11Query_Release(done); ID3D11RenderTargetView_Release(view); ID3D11Texture2D_Release(opened);
+    IDirect3DTexture9_Release(source);
+    ID3D11DeviceContext_Flush(context);
+    opened = NULL;
+    hr = ID3D11Device_OpenSharedResource(consumer, handle, &texture_iid, (void **)&opened);
+    trace_hr("OpenSharedResource(after last release)", hr);
+    CHECK(FAILED(hr) && !opened);
+    ID3D11DeviceContext_Release(context); ID3D11Device_Release(consumer);
+    FreeLibrary(module);
+    return 0;
+}
 static int shared_target(DEVICE *producer, DEVICE *consumer) {
     HANDLE handle = NULL;
     IDirect3DTexture9 *source = NULL, *opened = NULL;
@@ -221,6 +283,9 @@ int main(void) {
 #endif
     CHECK(SUCCEEDED(hr) && device);
     CHECK(shader_and_surfaces(device) == 0);
+#if D3D_VERSION != 8
+    CHECK(shared_target11(device) == 0);
+#endif
     hr = device->lpVtbl->Present(device, NULL, NULL, NULL, NULL);
     trace_hr("Present", hr); CHECK(SUCCEEDED(hr));
 #if D3D_VERSION == 90

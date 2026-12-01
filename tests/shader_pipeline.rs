@@ -10,14 +10,17 @@ fn module(tokens: &[u32]) -> ShaderModule {
     .unwrap()
 }
 fn validate(shader: &PipelineShader) {
-    let ir = naga::front::wgsl::parse_str(shader.source())
-        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(shader.source())));
+    validate_source(shader.source())
+}
+fn validate_source(source: &str) {
+    let ir = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
     )
     .validate(&ir)
-    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(shader.source())));
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
 }
 #[test]
 fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
@@ -30,6 +33,8 @@ fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
     let shader = PipelineShader::assemble(None, Some(&ps), &layout).unwrap();
     validate(&shader);
     assert_eq!(shader.color_output_mask(), 4);
+    assert!(shader.coverage_source(2).is_err());
+    validate_source(&shader.coverage_source(0).unwrap());
     assert_eq!(shader.textures()[0].register, 4);
 }
 #[test]

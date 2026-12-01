@@ -28,6 +28,8 @@ pub struct PipelineShader {
     color_mask: u8,
     depth: bool,
     points: bool,
+    fragment_fields: usize,
+    fragment_return: usize,
 }
 type Semantic = (u8, u8);
 #[derive(Clone, Copy)]
@@ -83,6 +85,22 @@ fn unpack(field: VertexField, name: &str) -> (String, String) {
 impl PipelineShader {
     pub fn source(&self) -> &str {
         &self.source
+    }
+    /// Add an additive query target to the fragment outputs of this exact program variant.
+    pub fn coverage_source(&self, location: u32) -> Result<String, ShaderError> {
+        if location >= 8 || self.color_mask & (1 << location) != 0 {
+            return Err(ShaderError::invalid(
+                0,
+                "query attachment location is unavailable",
+            ));
+        }
+        let mut text = String::with_capacity(self.source.len() + 64);
+        text.push_str(&self.source[..self.fragment_fields]);
+        writeln!(text, "@location({location}) coverage:f32,").unwrap();
+        text.push_str(&self.source[self.fragment_fields..self.fragment_return]);
+        text.push_str("out.coverage=1.;\n");
+        text.push_str(&self.source[self.fragment_return..]);
+        Ok(text)
     }
     pub fn inputs(&self) -> &[InputSlot] {
         &self.inputs
@@ -371,6 +389,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             color_mask = 1;
         }
         source.push_str("struct Fragment {\n");
+        let fragment_fields = source.len();
         for slot in 0..4 {
             if color_mask & (1 << slot) != 0 {
                 writeln!(source, "@location({slot}) c{slot}:vec4f,").unwrap()
@@ -410,6 +429,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         } else {
             source.push_str("out.c0=input.v0;\n")
         }
+        let fragment_return = source.len();
         source.push_str("return out;\n}\n");
         Ok(Self {
             source,
@@ -418,6 +438,8 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             color_mask,
             depth,
             points: points.is_some(),
+            fragment_fields,
+            fragment_return,
         })
     }
 }

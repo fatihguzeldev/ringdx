@@ -1,27 +1,82 @@
 use std::ops::Range;
 
-#[cfg(target_arch = "wasm32")]
+// The mirror and GPU buffer use the same offsets, including across shorter batches.
 #[derive(Default)]
-pub(super) struct Stream<T> {
-    pub(super) buffer: Option<wgpu::Buffer>,
-    // Swap scratch after encoding so the last submitted bytes need no extra copy.
-    previous: Vec<T>,
+pub(super) struct Mirror {
+    bytes: Vec<u8>,
+    used: usize,
+    dirty: Option<Range<usize>>,
+}
+
+impl Mirror {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn reserve(&mut self, end: usize) -> super::Result<()> {
+        self.bytes
+            .try_reserve(end.saturating_sub(self.bytes.len()))
+            .map_err(|_| super::RenderError::OutOfMemory)
+    }
+
+    fn append(&mut self, next: &[u8]) -> u64 {
+        let start = self.used;
+        self.used += next.len();
+        let shared = self.used.min(self.bytes.len());
+        let changed = changed_range(&self.bytes[start..shared], next);
+        if !changed.is_empty() {
+            let range = start + changed.start..start + changed.end;
+            let overlap = shared - start;
+            if changed.start < overlap {
+                let copy = changed.start..changed.end.min(overlap);
+                self.bytes[start + copy.start..start + copy.end].copy_from_slice(&next[copy]);
+            }
+            self.bytes.extend_from_slice(&next[overlap..]);
+            self.dirty = Some(match self.dirty.take() {
+                Some(old) => old.start.min(range.start)..old.end.max(range.end),
+                None => range,
+            });
+        }
+        changed.len() as u64
+    }
+
+    fn finish(&mut self) {
+        self.used = 0;
+        self.dirty = None;
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-impl<T: bytemuck::Pod> Stream<T> {
+#[derive(Default)]
+pub(super) struct Stream {
+    pub(super) buffer: Option<wgpu::Buffer>,
+    mirror: Mirror,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Stream {
+    pub(super) fn len<T>(&self) -> usize {
+        self.mirror.used / size_of::<T>()
+    }
+
+    pub(super) fn reserve<T>(&mut self, end: u32) -> super::Result<()> {
+        let bytes = (end as usize)
+            .checked_mul(size_of::<T>())
+            .ok_or(super::RenderError::OutOfMemory)?;
+        self.mirror.reserve(bytes)
+    }
+
+    pub(super) fn append<T: bytemuck::Pod>(&mut self, values: &[T]) -> u64 {
+        self.mirror.append(bytemuck::cast_slice(values))
+    }
+
     pub(super) fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        values: &[T],
         usage: wgpu::BufferUsages,
     ) -> u64 {
-        let data: &[u8] = bytemuck::cast_slice(values);
-        if data.is_empty() {
+        let len = self.mirror.used as u64;
+        if len == 0 {
             return 0;
         }
-        let len = data.len() as u64;
         let changed = if self.buffer.as_ref().is_none_or(|buf| buf.size() < len) {
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("geometry stream"),
@@ -29,25 +84,22 @@ impl<T: bytemuck::Pod> Stream<T> {
                 usage: usage | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
-            0..data.len()
+            0..self.mirror.used
         } else {
-            changed_range(bytemuck::cast_slice(&self.previous), data)
+            self.mirror.dirty.clone().unwrap_or_default()
         };
         if !changed.is_empty() {
             queue.write_buffer(
                 self.buffer.as_ref().unwrap(),
                 changed.start as u64,
-                &data[changed.clone()],
+                &self.mirror.bytes[changed.clone()],
             );
         }
         changed.len() as u64
     }
 
-    pub(super) fn recycle(&mut self, values: &mut Vec<T>) {
-        if !values.is_empty() {
-            std::mem::swap(&mut self.previous, values);
-            values.clear();
-        }
+    pub(super) fn rewind(&mut self) {
+        self.mirror.finish();
     }
 }
 
@@ -95,7 +147,25 @@ fn changed_range(previous: &[u8], next: &[u8]) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_range;
+    use super::{Mirror, changed_range};
+
+    #[test]
+    fn mirror_reuses_draw_offsets_and_keeps_the_gpu_tail_across_short_batches() {
+        let mut mirror = Mirror::default();
+        assert_eq!(mirror.append(&[1; 16]), 16);
+        assert_eq!(mirror.append(&[2; 8]), 8);
+        mirror.finish();
+        assert_eq!(mirror.append(&[1; 8]), 0);
+        assert!(mirror.dirty.is_none());
+        mirror.finish();
+        assert_eq!(mirror.append(&[1; 16]), 0);
+        assert_eq!(mirror.append(&[3; 4]), 4);
+        assert_eq!(mirror.append(&[2; 4]), 0);
+        assert_eq!(mirror.dirty, Some(16..20));
+        assert_eq!(mirror.append(&[4; 4]), 4);
+        assert_eq!(mirror.dirty, Some(16..28));
+        assert_eq!(&mirror.bytes[20..24], &[2; 4]);
+    }
 
     #[test]
     fn updates_only_changed_native_words_at_their_existing_offset() {

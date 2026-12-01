@@ -19,15 +19,15 @@ impl Renderer {
             .map_err(|_| RenderError::OutOfMemory)?;
         let (static_buffer, vertices, indices) = match geometry {
             Geometry::Stream(vertices, indices) => {
-                let start =
-                    u32::try_from(self.vertices.len()).map_err(|_| RenderError::OutOfMemory)?;
+                let start = u32::try_from(self.vertex_stream.len::<DrawVertex>())
+                    .map_err(|_| RenderError::OutOfMemory)?;
                 let end = start
                     .checked_add(
                         u32::try_from(vertices.len()).map_err(|_| RenderError::OutOfMemory)?,
                     )
                     .ok_or(RenderError::OutOfMemory)?;
-                let first =
-                    u32::try_from(self.indices.len()).map_err(|_| RenderError::OutOfMemory)?;
+                let first = u32::try_from(self.index_stream.len::<u32>())
+                    .map_err(|_| RenderError::OutOfMemory)?;
                 let last = first
                     .checked_add(
                         u32::try_from(indices.len()).map_err(|_| RenderError::OutOfMemory)?,
@@ -40,16 +40,10 @@ impl Renderer {
                 {
                     return Err(RenderError::OutOfMemory);
                 }
-                self.vertices
-                    .try_reserve(vertices.len())
-                    .map_err(|_| RenderError::OutOfMemory)?;
-                self.indices
-                    .try_reserve(indices.len())
-                    .map_err(|_| RenderError::OutOfMemory)?;
-                self.vertices.extend_from_slice(vertices);
-                self.indices.extend_from_slice(indices);
-                self.stats.geometry_bytes_packed +=
-                    (size_of_val(vertices) + size_of_val(indices)) as u64;
+                self.vertex_stream.reserve::<DrawVertex>(end)?;
+                self.index_stream.reserve::<u32>(last)?;
+                self.stats.geometry_bytes_packed += self.vertex_stream.append(vertices);
+                self.stats.geometry_bytes_packed += self.index_stream.append(indices);
                 (None, start..end, first..last)
             }
             Geometry::Resident(buffer, range) => {
@@ -82,18 +76,12 @@ impl Renderer {
         {
             return Ok(());
         }
-        self.stats.geometry_bytes_uploaded += self.vertex_stream.upload(
-            &self.device,
-            &self.queue,
-            &self.vertices,
-            wgpu::BufferUsages::VERTEX,
-        );
-        self.stats.geometry_bytes_uploaded += self.index_stream.upload(
-            &self.device,
-            &self.queue,
-            &self.indices,
-            wgpu::BufferUsages::INDEX,
-        );
+        self.stats.geometry_bytes_uploaded +=
+            self.vertex_stream
+                .upload(&self.device, &self.queue, wgpu::BufferUsages::VERTEX);
+        self.stats.geometry_bytes_uploaded +=
+            self.index_stream
+                .upload(&self.device, &self.queue, wgpu::BufferUsages::INDEX);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let colors = [Some(attachment(&batch.color.view, batch.color_clear))];
@@ -114,7 +102,7 @@ impl Renderer {
                 ..Default::default()
             });
             let mut last_vertex_buffer = None;
-            if !self.indices.is_empty() {
+            if self.index_stream.len::<u32>() != 0 {
                 pass.set_index_buffer(
                     self.index_stream.buffer.as_ref().unwrap().slice(..),
                     wgpu::IndexFormat::Uint32,
@@ -167,8 +155,8 @@ impl Renderer {
         self.stats.batches += 1;
         self.stats.render_passes += 1;
         self.stats.draws += self.commands.len() as u64;
-        self.vertex_stream.recycle(&mut self.vertices);
-        self.index_stream.recycle(&mut self.indices);
+        self.vertex_stream.rewind();
+        self.index_stream.rewind();
         self.commands.clear();
         self.static_vertices.prune();
         self.sampled.clear();

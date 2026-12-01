@@ -3,7 +3,7 @@ pub use adapter::{
     AdapterSelector, DisplaySession, EnumeratedAdapter, Enumeration, IID_DIRECTDRAW7,
 };
 mod descriptor;
-pub use descriptor::PointerWidth;
+pub use descriptor::{PointerWidth,SurfaceMemory};
 mod blit;
 mod dc;
 mod display;

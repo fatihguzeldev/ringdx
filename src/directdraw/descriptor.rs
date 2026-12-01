@@ -1,5 +1,5 @@
 use super::{DirectDraw, DisplayMode, Error, Role, Surface, SurfaceDesc, Version};
-use crate::graphics::PixelFormat;
+use crate::graphics::{Image, PixelFormat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerWidth {
@@ -7,6 +7,7 @@ pub enum PointerWidth {
     Bits64,
 }
 
+#[derive(Clone, Copy)]
 struct Layout {
     size: usize,
     pixel: usize,
@@ -50,6 +51,7 @@ const WIDTH: u32 = 4;
 const PITCH: u32 = 8;
 const BACKS: u32 = 0x20;
 const LEGACY_Z: u32 = 0x40;
+const LPSURFACE: u32 = 0x800;
 const FORMAT: u32 = 0x1000;
 const DEST_KEY: u32 = 0x4000;
 const SRC_KEY: u32 = 0x10000;
@@ -140,6 +142,7 @@ impl Creation {
                 | PITCH
                 | BACKS
                 | LEGACY_Z
+                | LPSURFACE
                 | FORMAT
                 | DEST_KEY
                 | SRC_KEY
@@ -270,18 +273,88 @@ impl Creation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceMemory {
+    pub address: u64,
+    pub byte_len: usize,
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub pitch: u32,
+}
+impl SurfaceMemory {
+    fn decode(pointers: PointerWidth, bytes: &[u8], desc: SurfaceDesc) -> Result<Self, Error> {
+        let (address, max) = match pointers {
+            PointerWidth::Bits32 => (u64::from(word(bytes, 36)), u64::from(u32::MAX)),
+            PointerWidth::Bits64 => (
+                u64::from_le_bytes(bytes[40..48].try_into().unwrap()),
+                u64::MAX,
+            ),
+        };
+        let pitch = desc.checked_pitch()?;
+        let len = u64::from(pitch) * u64::from(desc.height);
+        if address == 0 || len == 0 || len - 1 > max - address {
+            return Err(Error::InvalidParams);
+        }
+        Ok(Self {
+            address,
+            byte_len: len.try_into().map_err(|_| Error::InvalidParams)?,
+            width: desc.width,
+            height: desc.height,
+            format: desc.format,
+            pitch,
+        })
+    }
+    fn resolve(self, map: impl FnOnce(Self) -> Result<Image, Error>) -> Result<Image, Error> {
+        let image = map(self)?;
+        if image.width() != self.width
+            || image.height() != self.height
+            || image.format() != self.format
+            || image.pitch() != self.pitch
+        {
+            return Err(Error::InvalidParams);
+        }
+        if image.leased() {
+            return Err(Error::SurfaceBusy);
+        }
+        Ok(image)
+    }
+}
+
 impl DirectDraw {
     pub fn create_surface_from_bytes(
         &self,
         pointers: PointerWidth,
         bytes: &[u8],
     ) -> Result<Surface, Error> {
-        let creation = Creation::decode(
-            Layout::new(self.version(), pointers),
-            bytes,
-            self.display_mode(),
-        )?;
-        let surface = self.create_surface(creation.desc)?;
+        self.create_surface_with_memory(pointers, bytes, |_| Err(Error::InvalidParams))
+    }
+
+    /// The host resolves application-allocated pixels in the calling process.
+    pub fn create_surface_with_memory(
+        &self,
+        pointers: PointerWidth,
+        bytes: &[u8],
+        map: impl FnOnce(SurfaceMemory) -> Result<Image, Error>,
+    ) -> Result<Surface, Error> {
+        let layout = Layout::new(self.version(), pointers);
+        let creation = Creation::decode(layout, bytes, self.display_mode())?;
+        let request = if word(bytes, 4) & LPSURFACE != 0 {
+            let desc = creation.desc;
+            if !desc.system_memory
+                || desc.back_buffers != 0
+                || desc.mip_levels != 1
+                || !matches!(desc.role, Role::Offscreen | Role::Texture)
+            {
+                return Err(Error::InvalidCaps);
+            }
+            Some(SurfaceMemory::decode(pointers, bytes, desc)?)
+        } else {
+            None
+        };
+        let image = request.map(|request| request.resolve(map)).transpose()?;
+        let surface = Surface::create_with_image(self, creation.desc, image)?;
+        surface.inner.mapped_address.set(request.map(|r| r.address));
         surface.set_color_key(true, creation.src_key)?;
         surface.set_color_key(false, creation.dest_key)?;
         Ok(surface)
@@ -289,12 +362,69 @@ impl DirectDraw {
 }
 
 impl Surface {
+    pub fn set_descriptor_memory(
+        &self,
+        pointers: PointerWidth,
+        bytes: &[u8],
+        flags: u32,
+        map: impl FnOnce(SurfaceMemory) -> Result<Image, Error>,
+    ) -> Result<(), Error> {
+        if flags != 0 || self.version() < Version::V3 {
+            return Err(Error::InvalidParams);
+        }
+        let layout = Layout::new(self.version(), pointers);
+        let data = layout.checked(bytes)?;
+        let fields = word(data, 4);
+        if fields & LPSURFACE == 0 || fields & !(LPSURFACE | PITCH | FORMAT | WIDTH | HEIGHT) != 0 {
+            return Err(Error::InvalidParams);
+        }
+        let mut desc = self.descriptor();
+        if !desc.system_memory
+            || !matches!(desc.role, Role::Offscreen | Role::Texture)
+            || desc.mip_levels != 1
+        {
+            return Err(Error::InvalidCaps);
+        }
+        if fields & WIDTH != 0 && word(data, 12) != desc.width
+            || fields & HEIGHT != 0 && word(data, 8) != desc.height
+        {
+            return Err(Error::InvalidParams);
+        }
+        if fields & FORMAT != 0 {
+            desc.format = decode_format(&data[layout.pixel..])?;
+        }
+        if fields & PITCH != 0 {
+            let n = word(data, 16);
+            if n as i32 <= 0 {
+                return Err(Error::InvalidParams);
+            }
+            desc.pitch = Some(n);
+        }
+        let original = self.idle_image()?;
+        let request = SurfaceMemory::decode(pointers, data, desc)?;
+        let image = request.resolve(map)?;
+        if self.backing_image()?.id() != original.id() {
+            return Err(Error::SurfaceBusy);
+        }
+        self.set_surface_image(image)?;
+        self.inner.mapped_address.set(Some(request.address));
+        Ok(())
+    }
     /// Write only this view's structure. The caller supplies dwSize.
     pub fn write_descriptor(&self, pointers: PointerWidth, bytes: &mut [u8]) -> Result<(), Error> {
         let layout = Layout::new(self.version(), pointers);
         layout.checked(bytes)?;
         let desc = self.descriptor();
         let pitch = desc.checked_pitch()?;
+        if pointers == PointerWidth::Bits32
+            && self
+                .inner
+                .mapped_address
+                .get()
+                .is_some_and(|p| p > u64::from(u32::MAX))
+        {
+            return Err(Error::InvalidParams);
+        }
         let data = &mut bytes[..layout.size];
         data.fill(0);
         let mut flags = CAPS | HEIGHT | WIDTH | PITCH | FORMAT;
@@ -343,6 +473,15 @@ impl Surface {
                 put(data, offset + 4, hi);
             }
         }
+        if let Some(address) = self.inner.mapped_address.get() {
+            match pointers {
+                PointerWidth::Bits32 => {
+                    put(data, 36, address as u32);
+                }
+                PointerWidth::Bits64 => data[40..48].copy_from_slice(&address.to_le_bytes()),
+            }
+            flags |= LPSURFACE;
+        }
         put(data, 4, flags);
         Ok(())
     }
@@ -352,6 +491,51 @@ impl Surface {
 mod tests {
     use super::*;
     use crate::directdraw::CooperativeLevel;
+    #[test]
+    fn caller_memory_follows_its_view_and_relocation_preserves_the_previous_allocation() {
+        let dd = DirectDraw::new(Version::V7);
+        dd.set_cooperative_level(CooperativeLevel::Normal { window: None })
+            .unwrap();
+        let mut desc = [0u8; 136];
+        for (at, val) in [
+            (0, 136),
+            (4, CAPS | WIDTH | HEIGHT | PITCH | LPSURFACE),
+            (8, 2),
+            (12, 3),
+            (16, 16),
+            (112, SYSTEM | OFFSCREEN),
+        ] {
+            put(&mut desc, at, val);
+        }
+        let base = 0x1_1234_0000u64;
+        desc[40..48].copy_from_slice(&base.to_le_bytes());
+        let original = Image::with_pitch(3, 2, PixelFormat::Xrgb8888, 16).unwrap();
+        let s = dd
+            .create_surface_with_memory(PointerWidth::Bits64, &desc, |span| {
+                assert_eq!((span.address, span.byte_len), (base, 32));
+                Ok(original.clone())
+            })
+            .unwrap();
+        let alias = dd.duplicate_surface(&s).unwrap();
+        let replacement = Image::with_pitch(3, 2, PixelFormat::Xrgb8888, 16).unwrap();
+        put(&mut desc, 4, LPSURFACE);
+        desc[40..48].copy_from_slice(&(base + 32).to_le_bytes());
+        s.set_descriptor_memory(PointerWidth::Bits64, &desc, 0, |_| Ok(replacement.clone()))
+            .unwrap();
+        assert_eq!(s.read_image().unwrap().id(), replacement.id());
+        assert_eq!(alias.read_image().unwrap().id(), original.id());
+        alias
+            .write_descriptor(PointerWidth::Bits64, &mut desc)
+            .unwrap();
+        assert_eq!(u64::from_le_bytes(desc[40..48].try_into().unwrap()), base);
+        put(&mut desc, 4, LPSURFACE);
+        desc[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(matches!(
+            s.set_descriptor_memory(PointerWidth::Bits64, &desc, 0, |_| unreachable!()),
+            Err(Error::InvalidParams)
+        ));
+        assert_eq!(s.read_image().unwrap().id(), replacement.id());
+    }
     #[test]
     fn descriptor_views_respect_native_field_offsets_and_preserve_guards() {
         let dd = DirectDraw::new(Version::V7);

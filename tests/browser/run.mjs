@@ -49,6 +49,7 @@ const chrome =
     : "google-chrome");
 const profiles = {
   standard: ["measure.mjs", "samples.json", 120, 600],
+  exact: ["exact-pipeline.mjs", "exact-samples.json", 120, 600],
   corpus: ["shader_corpus.mjs", "shader-corpus.json", 0, 4096],
   1: ["workloads.mjs", "workload-samples.json", 10, 30],
   heavy: ["workloads.mjs", "heavy-samples.json", 3, 30],

@@ -9,13 +9,15 @@ async function run() {
   if (!Number.isInteger(count) || count < 1 || count > 4096)
     throw Error("invalid shader corpus size");
   const rows = [];
-  const buffers = [{
-    arrayStride: 16,
-    attributes: [
-      { shaderLocation: 0, offset: 0, format: "float32x3" },
-      { shaderLocation: 1, offset: 12, format: "unorm8x4" },
-    ],
-  }];
+  const buffers = [
+    {
+      arrayStride: 16,
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: "float32x3" },
+        { shaderLocation: 1, offset: 12, format: "unorm8x4" },
+      ],
+    },
+  ];
   try {
     for (let i = 0; i < count; i++) {
       const start = performance.now();
@@ -25,16 +27,27 @@ async function run() {
       const desc = {
         layout: "auto",
         vertex: { module, entryPoint: "vertex_main", buffers },
-        fragment: { module, entryPoint: "pixel_main", targets: [{ format: "bgra8unorm" }] },
+        fragment: {
+          module,
+          entryPoint: "pixel_main",
+          targets: [{ format: "bgra8unorm" }],
+        },
       };
       await device.createRenderPipelineAsync(desc);
       const cold = performance.now();
       await device.createRenderPipelineAsync(desc);
-      rows.push([translated - start, cold - translated, performance.now() - cold]);
+      rows.push([
+        translated - start,
+        cold - translated,
+        performance.now() - cold,
+      ]);
     }
     return {
       browser: navigator.userAgent,
-      adapter: { vendor: adapter.info.vendor, architecture: adapter.info.architecture },
+      adapter: {
+        vendor: adapter.info.vendor,
+        architecture: adapter.info.architecture,
+      },
       features: [...adapter.features],
       timingFields: ["translateMs", "firstPipelineMs", "repeatPipelineMs"],
       scenarios: [{ name: "d3d8-executable-shader-corpus", ringdx: rows }],
@@ -47,5 +60,8 @@ try {
   const data = await run();
   await fetch("/result", { method: "POST", body: JSON.stringify({ data }) });
 } catch (e) {
-  await fetch("/result", { method: "POST", body: JSON.stringify({ error: String(e), stack: e.stack }) });
+  await fetch("/result", {
+    method: "POST",
+    body: JSON.stringify({ error: String(e), stack: e.stack }),
+  });
 }

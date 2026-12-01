@@ -1,0 +1,262 @@
+use super::{DirectDraw, Error, Version};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CooperativeLevel {
+    Normal { window: Option<u64> },
+    Exclusive { window: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayMode {
+    pub width: u32,
+    pub height: u32,
+    pub bits: u32,
+    pub refresh: u32,
+}
+impl DisplayMode {
+    pub const fn new(width: u32, height: u32, bits: u32, refresh: u32) -> Self {
+        Self {
+            width,
+            height,
+            bits,
+            refresh,
+        }
+    }
+    pub(super) fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width <= i32::MAX as u32
+            && self.height <= i32::MAX as u32
+            && self.refresh > 0
+            && matches!(self.bits, 8 | 16 | 32)
+    }
+}
+pub(super) fn default_modes() -> Vec<DisplayMode> {
+    let mut modes = Vec::new();
+    for (width, height) in [
+        (320, 200),
+        (320, 240),
+        (640, 480),
+        (800, 600),
+        (1024, 768),
+        (1280, 720),
+        (1920, 1080),
+    ] {
+        for bits in [8, 16, 32] {
+            modes.push(DisplayMode::new(width, height, bits, 60))
+        }
+    }
+    modes
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanPosition {
+    Line(u32),
+    VerticalBlank,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeVote {
+    Poll,
+    Passed,
+    Failed,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeTestResult {
+    NewMode(DisplayMode),
+    Waiting(u32),
+    Finished,
+}
+pub(super) struct ModeTest {
+    pending: Vec<DisplayMode>,
+    index: usize,
+    deadline: u64,
+}
+
+impl DirectDraw {
+    pub fn display_modes(&self) -> &[DisplayMode] {
+        &self.inner.modes
+    }
+    pub fn display_mode(&self) -> DisplayMode {
+        self.inner.mode.get()
+    }
+    pub fn set_cooperative_level(&self, level: CooperativeLevel) -> Result<(), Error> {
+        if matches!(
+            level,
+            CooperativeLevel::Exclusive { window: 0 }
+                | CooperativeLevel::Normal { window: Some(0) }
+        ) {
+            return Err(Error::InvalidParams);
+        }
+        self.inner.cooperative.set(Some(level));
+        Ok(())
+    }
+    pub fn cooperative_level(&self) -> Option<CooperativeLevel> {
+        self.inner.cooperative.get()
+    }
+    pub fn set_active(&self, active: bool) {
+        if self.inner.active.replace(active)
+            && !active
+            && matches!(
+                self.cooperative_level(),
+                Some(CooperativeLevel::Exclusive { .. })
+            )
+        {
+            self.invalidate_video_surfaces();
+            *self.inner.mode_test.borrow_mut() = None;
+        }
+    }
+    pub fn test_cooperative_level(&self) -> Result<(), Error> {
+        match self.cooperative_level() {
+            None => Err(Error::NoCooperativeLevel),
+            Some(CooperativeLevel::Exclusive { .. }) if !self.inner.active.get() => {
+                Err(Error::NoExclusiveMode)
+            }
+            _ => Ok(()),
+        }
+    }
+    fn invalidate_video_surfaces(&self) {
+        for s in self.live_surfaces() {
+            if !s.descriptor().system_memory {
+                s.lose()
+            }
+        }
+    }
+    pub fn set_display_mode(
+        &self,
+        width: u32,
+        height: u32,
+        bits: u32,
+        refresh: u32,
+    ) -> Result<(), Error> {
+        self.test_cooperative_level()?;
+        if !matches!(
+            self.cooperative_level(),
+            Some(CooperativeLevel::Exclusive { .. })
+        ) {
+            return Err(Error::NoExclusiveMode);
+        }
+        let mode = self
+            .inner
+            .modes
+            .iter()
+            .copied()
+            .find(|m| {
+                m.width == width
+                    && m.height == height
+                    && m.bits == bits
+                    && (refresh == 0 || m.refresh == refresh)
+            })
+            .ok_or(Error::InvalidMode)?;
+        self.apply_mode(mode)
+    }
+    fn apply_mode(&self, mode: DisplayMode) -> Result<(), Error> {
+        if self.display_mode() == mode {
+            return Ok(());
+        }
+        if self
+            .live_surfaces()
+            .iter()
+            .any(|s| !s.descriptor().system_memory && s.backing_image().is_ok_and(|i| i.leased()))
+        {
+            return Err(Error::SurfaceBusy);
+        }
+        self.invalidate_video_surfaces();
+        self.inner.mode.set(mode);
+        *self.inner.mode_test.borrow_mut() = None;
+        Ok(())
+    }
+    pub fn restore_display_mode(&self) -> Result<(), Error> {
+        self.test_cooperative_level()?;
+        self.apply_mode(self.inner.default_mode)
+    }
+    pub fn scan_position(&self, nanos_since_epoch: u64) -> ScanPosition {
+        let mode = self.display_mode();
+        let phase = (u128::from(nanos_since_epoch) * u128::from(mode.refresh)) % 1_000_000_000;
+        let lines = u128::from(mode.height) + 1;
+        let line = (phase * lines / 1_000_000_000) as u32;
+        if line >= mode.height {
+            ScanPosition::VerticalBlank
+        } else {
+            ScanPosition::Line(line)
+        }
+    }
+    pub fn vertical_blank_wait_ns(&self, elapsed: u64, begin: bool) -> u64 {
+        let mode = self.display_mode();
+        let hz = u128::from(mode.refresh);
+        let phase = (u128::from(elapsed) * hz) % 1_000_000_000;
+        let blank = (1_000_000_000 * u128::from(mode.height)).div_ceil(u128::from(mode.height) + 1);
+        let target = if begin { blank } else { 0 };
+        let delta = if target > phase {
+            target - phase
+        } else {
+            1_000_000_000 + target - phase
+        };
+        delta.div_ceil(hz) as u64
+    }
+    pub fn start_mode_test(
+        &self,
+        sizes: &[(u32, u32)],
+        now_ms: u64,
+    ) -> Result<ModeTestResult, Error> {
+        if self.version != Version::V7 {
+            return Err(Error::Unsupported);
+        }
+        if sizes.is_empty() {
+            return Err(Error::InvalidParams);
+        }
+        let depth = self.display_mode().bits;
+        let mut pending = Vec::new();
+        for &(w, h) in sizes {
+            if w == 0 || h == 0 {
+                return Err(Error::InvalidParams);
+            }
+            for &mode in self
+                .inner
+                .modes
+                .iter()
+                .rev()
+                .filter(|m| m.width == w && m.height == h && m.bits == depth)
+            {
+                if !pending.contains(&mode) {
+                    pending.push(mode)
+                }
+            }
+        }
+        let Some(&first) = pending.first() else {
+            *self.inner.mode_test.borrow_mut() = None;
+            return Ok(ModeTestResult::Finished);
+        };
+        *self.inner.mode_test.borrow_mut() = Some(ModeTest {
+            pending,
+            index: 0,
+            deadline: now_ms.saturating_add(15_000),
+        });
+        Ok(ModeTestResult::NewMode(first))
+    }
+    pub fn evaluate_mode(&self, vote: ModeVote, now_ms: u64) -> Result<ModeTestResult, Error> {
+        let mut slot = self.inner.mode_test.borrow_mut();
+        let test = slot.as_mut().ok_or(Error::InvalidParams)?;
+        let current = test.pending[test.index];
+        if vote == ModeVote::Poll && now_ms < test.deadline {
+            return Ok(ModeTestResult::Waiting(
+                (test.deadline - now_ms).div_ceil(1000) as u32,
+            ));
+        }
+        test.index += 1;
+        if vote == ModeVote::Passed {
+            while test
+                .pending
+                .get(test.index)
+                .is_some_and(|m| m.width == current.width && m.height == current.height)
+            {
+                test.index += 1
+            }
+        }
+        if let Some(&next) = test.pending.get(test.index) {
+            test.deadline = now_ms.saturating_add(15_000);
+            Ok(ModeTestResult::NewMode(next))
+        } else {
+            *slot = None;
+            Ok(ModeTestResult::Finished)
+        }
+    }
+}

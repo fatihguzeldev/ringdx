@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum Geometry<'a> {
-    Stream(&'a [DrawVertex], &'a [u32]),
+    Stream(&'a [DrawVertex], &'a [u32], Option<PreparedGeometryId>),
     Resident(wgpu::Buffer, Range<u32>),
 }
 
@@ -32,7 +32,7 @@ impl Renderer {
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
         let (static_buffer, vertices, indices) = match geometry {
-            Geometry::Stream(vertices, indices) => {
+            Geometry::Stream(vertices, indices, id) => {
                 let start = u32::try_from(self.vertex_stream.len::<DrawVertex>())
                     .map_err(|_| RenderError::OutOfMemory)?;
                 let end = start
@@ -54,10 +54,26 @@ impl Renderer {
                 {
                     return Err(RenderError::OutOfMemory);
                 }
-                self.vertex_stream.reserve::<DrawVertex>(end)?;
-                self.index_stream.reserve::<u32>(last)?;
-                self.stats.geometry_bytes_packed += self.vertex_stream.append(vertices);
-                self.stats.geometry_bytes_packed += self.index_stream.append(indices);
+                let slot = id.map(|id| stream::PreparedSlot {
+                    id,
+                    first_vertex: start,
+                    first_index: first,
+                });
+                if slot.is_some_and(|slot| self.prepared_slots.reuse(slot)) {
+                    let vbytes = size_of_val(vertices);
+                    let ibytes = size_of_val(indices);
+                    self.vertex_stream.reuse(vbytes);
+                    self.index_stream.reuse(ibytes);
+                    self.stats.geometry_bytes_reused += vbytes as u64 + ibytes as u64;
+                } else {
+                    self.vertex_stream.reserve::<DrawVertex>(end)?;
+                    self.index_stream.reserve::<u32>(last)?;
+                    self.stats.geometry_bytes_packed += self.vertex_stream.append(vertices);
+                    self.stats.geometry_bytes_packed += self.index_stream.append(indices);
+                    if let Some(slot) = slot {
+                        self.prepared_slots.record(slot);
+                    }
+                }
                 (None, start..end, first..last)
             }
             Geometry::Resident(buffer, range) => {
@@ -198,6 +214,7 @@ impl Renderer {
         self.stats.draws += self.commands.len() as u64;
         self.vertex_stream.rewind();
         self.index_stream.rewind();
+        self.prepared_slots.finish();
         self.commands.clear();
         self.static_vertices.prune();
         self.sampled.clear();

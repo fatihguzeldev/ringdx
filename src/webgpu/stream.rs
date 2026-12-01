@@ -1,3 +1,6 @@
+mod prepared;
+#[cfg(target_arch = "wasm32")]
+pub(super) use prepared::{PreparedSlot, PreparedSlots};
 #[cfg(target_arch = "wasm32")]
 mod scatter;
 mod words;
@@ -106,6 +109,16 @@ impl Mirror {
         }
         self.bytes.extend_from_slice(&next[shared - start..]);
         packed as u64
+    }
+
+    fn reuse(&mut self, bytes: usize) {
+        self.used += bytes;
+        debug_assert!(self.used <= self.bytes.len());
+    }
+
+    fn upload_all(&mut self) {
+        self.dirty.clear();
+        self.dirty.push(0..self.used);
     }
 
     fn pack_patches(&self, layout: PatchLayout, bytes: &mut Vec<u8>) {
@@ -258,6 +271,10 @@ impl Stream {
         self.mirror.append(bytemuck::cast_slice(values))
     }
 
+    pub(super) fn reuse(&mut self, bytes: usize) {
+        self.mirror.reuse(bytes);
+    }
+
     pub(super) fn upload(
         &mut self,
         upload: &mut UploadContext<'_>,
@@ -276,8 +293,7 @@ impl Stream {
                 mapped_at_creation: false,
             }));
             self.scatter.invalidate_destination();
-            self.mirror.dirty.clear();
-            self.mirror.dirty.push(0..self.mirror.used);
+            self.mirror.upload_all();
         }
         let buffer = self.buffer.as_ref().unwrap();
         let dirty = &self.mirror.dirty;

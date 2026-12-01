@@ -15,8 +15,9 @@ mod stream;
 use stream::Stream;
 
 use crate::graphics::{
-    Clear, Compare, Cull, Draw, DrawState, DrawVertex, Image, PixelFormat, Rect, RenderError,
-    Renderer as Render, SamplerState, TextureStage, WeakImage,
+    Clear, Compare, Cull, Draw, DrawState, DrawVertex, Image, PixelFormat, PreparedDraw,
+    PreparedGeometryId, Rect, RenderError, Renderer as Render, SamplerState, TextureStage,
+    WeakImage,
 };
 use image::{COLOR, GpuImage};
 use pipeline::{Key, Shaders};
@@ -83,6 +84,8 @@ pub struct Statistics {
     pub geometry_bytes_packed: u64,
     /// Extra CPU bytes written to compact patch staging, including destination descriptors.
     pub geometry_patch_bytes_staged: u64,
+    /// Vertex and index bytes reused at their prior stream offsets without a mirror comparison.
+    pub geometry_bytes_reused: u64,
     pub static_draws: u64,
     pub cached_pipelines: usize,
     pub cached_indexed_bytes: u64,
@@ -114,6 +117,7 @@ pub struct Renderer {
     static_vertices: static_vertices::Cache,
     vertex_stream: Stream,
     index_stream: Stream,
+    prepared_slots: stream::PreparedSlots,
     patch_pipeline: std::cell::OnceCell<wgpu::ComputePipeline>,
     stats: Statistics,
 }
@@ -204,6 +208,7 @@ impl Renderer {
             static_vertices: Default::default(),
             vertex_stream: Stream::default(),
             index_stream: Stream::default(),
+            prepared_slots: Default::default(),
             patch_pipeline: Default::default(),
             stats: Statistics::default(),
         })
@@ -600,7 +605,12 @@ impl Render for Renderer {
         Renderer::copy_rect(self, source, region, dest, x, y)
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<()> {
-        self.render_draw(draw, None)
+        self.render_draw(draw, VertexSource::Stream(None))
+    }
+
+    fn draw_prepared(&mut self, prepared: PreparedDraw<'_>) -> Result<()> {
+        let (draw, id) = prepared.into_parts();
+        self.render_draw(draw, VertexSource::Stream(Some(id)))
     }
 
     fn draw_static(
@@ -620,7 +630,7 @@ impl Render for Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        self.render_draw(draw, Some((storage, first)))
+        self.render_draw(draw, VertexSource::Static(storage, first))
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<()> {
@@ -714,7 +724,7 @@ impl Render for Renderer {
                 self.command(
                     key,
                     batch::Groups::Untextured([u32::MAX, 0, 0, 0]),
-                    batch::Geometry::Stream(&vertices, &[]),
+                    batch::Geometry::Stream(&vertices, &[], None),
                     rect,
                     u32::from(clear.stencil.unwrap_or(0)),
                 )?;
@@ -730,12 +740,13 @@ impl Render for Renderer {
     }
 }
 
+enum VertexSource<'a> {
+    Stream(Option<PreparedGeometryId>),
+    Static(&'a Rc<[DrawVertex]>, u32),
+}
+
 impl Renderer {
-    fn render_draw(
-        &mut self,
-        draw: Draw<'_>,
-        immutable: Option<(&Rc<[DrawVertex]>, u32)>,
-    ) -> Result<()> {
+    fn render_draw(&mut self, draw: Draw<'_>, source: VertexSource<'_>) -> Result<()> {
         if draw
             .stages
             .iter()
@@ -798,21 +809,27 @@ impl Renderer {
             let groups = groups.resolve(self);
             self.packed_draw(&draw, key, groups)?;
         } else {
-            let mut geometry = batch::Geometry::Stream(draw.vertices, draw.indices);
-            if let Some((storage, first)) = immutable
-                && let Some((buffer, uploaded)) = self.static_vertices.get(
-                    &self.device,
-                    &self.queue,
-                    storage,
-                    self.limits.max_buffer_size,
-                )?
-            {
-                let length =
-                    u32::try_from(draw.vertices.len()).map_err(|_| RenderError::InvalidCall)?;
-                let end = first.checked_add(length).ok_or(RenderError::InvalidCall)?;
-                self.stats.geometry_bytes_uploaded += uploaded;
-                geometry = batch::Geometry::Resident(buffer, first..end);
-            }
+            let geometry = match source {
+                VertexSource::Stream(id) => {
+                    batch::Geometry::Stream(draw.vertices, draw.indices, id)
+                }
+                VertexSource::Static(storage, first) => {
+                    if let Some((buffer, uploaded)) = self.static_vertices.get(
+                        &self.device,
+                        &self.queue,
+                        storage,
+                        self.limits.max_buffer_size,
+                    )? {
+                        let length = u32::try_from(draw.vertices.len())
+                            .map_err(|_| RenderError::InvalidCall)?;
+                        let end = first.checked_add(length).ok_or(RenderError::InvalidCall)?;
+                        self.stats.geometry_bytes_uploaded += uploaded;
+                        batch::Geometry::Resident(buffer, first..end)
+                    } else {
+                        batch::Geometry::Stream(draw.vertices, draw.indices, None)
+                    }
+                }
+            };
             self.command(
                 key,
                 groups,

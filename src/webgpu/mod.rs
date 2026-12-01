@@ -124,6 +124,7 @@ pub struct Renderer {
     vertex_stream: Stream,
     index_stream: Stream,
     prepared_slots: stream::PreparedSlots,
+    timestamps: std::cell::OnceCell<timestamp::Storage>,
     patch_pipeline: std::cell::OnceCell<wgpu::ComputePipeline>,
     stats: Statistics,
 }
@@ -220,6 +221,7 @@ impl Renderer {
             vertex_stream: Stream::default(),
             index_stream: Stream::default(),
             prepared_slots: Default::default(),
+            timestamps: Default::default(),
             patch_pipeline: Default::default(),
             stats: Statistics::default(),
         })

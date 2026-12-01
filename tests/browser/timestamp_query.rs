@@ -44,11 +44,28 @@ impl Probe {
                 *dst = u64::from_le_bytes(value);
             }
             if ready {
-                return if ticks[0] <= ticks[2] && ticks[1] > 0 && valid == [0; 4] {
-                    Ok(())
-                } else {
-                    Err(js(("invalid GPU clock", ticks, valid)))
-                };
+                if ticks[0] > ticks[2] || ticks[1] == 0 || valid != [0; 4] {
+                    return Err(js(("invalid GPU clock", ticks, valid)));
+                }
+                // Issue again after all mappings have retired, keeping the first query alive.
+                d.issue_timer(backend, &mut end, QueryIssue::End)
+                    .map_err(js)?;
+                for _ in 0..32 {
+                    backend.wait().await.map_err(js)?;
+                    let mut later = [0; 8];
+                    if d.timer_data(&end, Some(&mut later)).map_err(js)? {
+                        let mut earlier = [0; 8];
+                        d.timer_data(&begin, Some(&mut earlier)).map_err(js)?;
+                        return if u64::from_le_bytes(earlier) == ticks[0]
+                            && u64::from_le_bytes(later) >= ticks[2]
+                        {
+                            Ok(())
+                        } else {
+                            Err(js("reused timestamp slot changed an earlier result"))
+                        };
+                    }
+                }
+                return Err(js("reissued timestamp did not retire"));
             }
         }
         Err(js("GPU timestamp readback did not retire"))

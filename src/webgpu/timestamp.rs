@@ -34,7 +34,6 @@ impl Renderer {
                     beginning_of_pass_write_index: Some(0),
                     end_of_pass_write_index: None,
                 }),
-                ..Default::default()
             });
         }
         encoder.resolve_query_set(&query, 0..1, &resolved, 0);

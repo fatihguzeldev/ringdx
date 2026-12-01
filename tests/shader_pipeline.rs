@@ -94,3 +94,15 @@ fn packed_vertex_output_preserves_sentinels_and_unwritten_lanes() {
         u32::MAX & !(1023 << 10)
     );
 }
+
+#[test]
+fn point_sprite_supplies_missing_texture_coordinates_to_pixel_stage() {
+    let layout = VertexLayout::from_fvf(D3d9, 0x24).unwrap(); // XYZRHW | PSIZE, no UV stream
+    let ps = module(&[
+        0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000, 0x02000001, 0x800f0800, 0xb0e40000, 0xffff,
+    ]);
+    assert!(PipelineShader::assemble(None, Some(&ps), &layout).is_err());
+    let expanded = PipelineShader::assemble_with_points(None, Some(&ps), &layout, true).unwrap();
+    assert!(expanded.point_expansion());
+    validate(&expanded);
+}

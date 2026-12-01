@@ -27,6 +27,7 @@ pub struct PipelineShader {
     textures: Vec<TextureSlot>,
     color_mask: u8,
     depth: bool,
+    points: bool,
 }
 type Semantic = (u8, u8);
 #[derive(Clone, Copy)]
@@ -100,6 +101,25 @@ impl PipelineShader {
         ps: Option<&ShaderModule>,
         layout: &VertexLayout,
     ) -> Result<Self, ShaderError> {
+        Self::build(vs, ps, layout, None)
+    }
+    pub fn assemble_with_points(
+        vs: Option<&ShaderModule>,
+        ps: Option<&ShaderModule>,
+        layout: &VertexLayout,
+        sprite: bool,
+    ) -> Result<Self, ShaderError> {
+        Self::build(vs, ps, layout, Some(sprite))
+    }
+    pub fn point_expansion(&self) -> bool {
+        self.points
+    }
+    fn build(
+        vs: Option<&ShaderModule>,
+        ps: Option<&ShaderModule>,
+        layout: &VertexLayout,
+        points: Option<bool>,
+    ) -> Result<Self, ShaderError> {
         let invalid = |msg| ShaderError::invalid(0, msg);
         if vs.is_some_and(|s| s.stage() != ShaderStage::Vertex)
             || ps.is_some_and(|s| s.stage() != ShaderStage::Pixel)
@@ -123,6 +143,9 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
 @group(0) @binding(2) var<uniform> vp:RasterViewport;
 ",
         );
+        if points.is_some() {
+            source.push_str("@group(0) @binding(3) var<uniform> point_raster:vec4f;\n");
+        }
         for module in [vs, ps].into_iter().flatten() {
             let mut used = BTreeMap::new();
             for i in &module.code {
@@ -206,7 +229,8 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         }
         source.push_str("}\n");
         let mut attr_by_semantic = BTreeMap::new();
-        let mut stage_inputs = String::new();
+        let mut stage_inputs =
+            points.map_or_else(String::new, |_| "@builtin(vertex_index) corner:u32".into());
         let active = vs.map(accessed).unwrap_or_default();
         let mut vertex_regs = String::new();
         let mut bound_regs = BTreeSet::new();
@@ -237,7 +261,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             let j = inputs.len();
             let name = format!("a{j}");
             let (ty, value) = unpack(field, &name);
-            if j != 0 {
+            if !stage_inputs.is_empty() {
                 stage_inputs.push(',')
             }
             write!(stage_inputs, "@location({j}) {name}:{ty}").unwrap();
@@ -305,8 +329,22 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             "let clip={pos}; out.position=clip+vec4f(clip.w/vp.rect.z,-clip.w/vp.rect.w,0.,0.);"
         )
         .unwrap();
+        if points.is_some() {
+            let size = get_vertex((4, 0))
+                .map_or_else(|| "point_raster.x".to_string(), |s| format!("({s}).x"));
+            writeln!(
+                source,
+                "let extent=clamp({size},point_raster.y,point_raster.z);"
+            )
+            .unwrap();
+            source.push_str("let uv=array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(0,1),vec2f(1,0),vec2f(1,1))[corner%6u];\nlet delta=(uv*2.-1.)*vec2f(1,-1)*extent*clip.w/vp.rect.zw; out.position+=vec4f(delta,0,0);\n");
+        }
         for (j, v) in vary.iter().enumerate() {
             let id = (v.binding.usage, v.binding.index);
+            if points == Some(true) && id == (5, 0) {
+                writeln!(source, "out.v{j}=vec4f(uv,0,1);").unwrap();
+                continue;
+            }
             let value = match get_vertex(id) {
                 Some(value) => value,
                 None if vs.is_none() && id == (10, 0) => "vec4f(1)".into(),
@@ -379,6 +417,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             textures,
             color_mask,
             depth,
+            points: points.is_some(),
         })
     }
 }

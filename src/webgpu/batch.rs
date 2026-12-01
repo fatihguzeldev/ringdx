@@ -110,15 +110,16 @@ impl Renderer {
                 .upload(&self.device, &self.queue, wgpu::BufferUsages::INDEX);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let colors = [Some(attachment(&batch.color.view, batch.color_clear))];
+            let colors = [Some(attachment(&batch.color.gpu.view, batch.color_clear))];
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("legacy draws"),
                 color_attachments: &colors,
                 depth_stencil_attachment: batch.depth.as_ref().map(|z| {
                     wgpu::RenderPassDepthStencilAttachment {
-                        view: &z.view,
+                        view: &z.gpu.view,
                         depth_ops: Some(ops(batch.depth_clear)),
                         stencil_ops: z
+                            .gpu
                             .texture
                             .format()
                             .has_stencil_aspect()
@@ -169,7 +170,7 @@ impl Renderer {
                 if batch
                     .depth
                     .as_ref()
-                    .is_some_and(|d| d.texture.format().has_stencil_aspect())
+                    .is_some_and(|d| d.gpu.texture.format().has_stencil_aspect())
                 {
                     pass.set_stencil_reference(cmd.stencil)
                 }

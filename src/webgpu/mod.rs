@@ -21,6 +21,7 @@ use crate::graphics::{
 use image::{COLOR, GpuImage};
 use pipeline::{Key, Shaders};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -36,7 +37,7 @@ struct Resident {
     reservation: Option<crate::graphics::VideoReservation>,
     owner: WeakImage,
     gpu: GpuImage,
-    revision: u64,
+    revision: Cell<u64>,
 }
 struct Canvas {
     html: web_sys::HtmlCanvasElement,
@@ -47,8 +48,8 @@ struct Canvas {
 struct Batch {
     target: u64,
     depth_id: Option<u64>,
-    color: GpuImage,
-    depth: Option<GpuImage>,
+    color: Rc<Resident>,
+    depth: Option<Rc<Resident>>,
     color_clear: Option<wgpu::Color>,
     depth_clear: Option<f32>,
     stencil_clear: Option<u32>,
@@ -97,7 +98,7 @@ pub struct Renderer {
     samplers: HashMap<SamplerState, wgpu::Sampler>,
     colors: HashMap<[u32; 4], wgpu::BindGroup>,
     bump_colors: HashMap<([u32; 4], [u32; 8]), wgpu::BindGroup>,
-    images: HashMap<u64, Resident>,
+    images: HashMap<u64, Rc<Resident>>,
     pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
     batch: Option<Batch>,
@@ -214,7 +215,7 @@ impl Renderer {
             if !remove(id, record) {
                 return true;
             }
-            if let Some(reservation) = record.reservation.take() {
+            if let Some(reservation) = record.reservation.clone() {
                 reservations.push(reservation);
             }
             false
@@ -264,17 +265,17 @@ impl Renderer {
         Ok(())
     }
     fn gpu(&mut self, img: &Image) -> Result<GpuImage> {
-        self.realize(img, false)
+        Ok(self.realize(img, false)?.gpu.clone())
     }
-    fn realize(&mut self, img: &Image, overwrite: bool) -> Result<GpuImage> {
+    fn realize(&mut self, img: &Image, overwrite: bool) -> Result<Rc<Resident>> {
         self.live()?;
         if img.leased() {
             return Err(RenderError::WouldBlock);
         }
         if let Some(record) = self.images.get(&img.id())
-            && record.revision == img.revision()
+            && record.revision.get() == img.revision()
         {
-            return Ok(record.gpu.clone());
+            return Ok(Rc::clone(record));
         }
         if !overwrite && !img.cpu_is_current() {
             return Err(RenderError::WouldBlock);
@@ -312,7 +313,7 @@ impl Renderer {
             .images
             .get(&img.id())
             .filter(|_| !img.format().is_depth())
-            .map(|r| r.revision);
+            .map(|r| r.revision.get());
         let bytes = if overwrite {
             0
         } else {
@@ -329,17 +330,15 @@ impl Renderer {
         };
         self.stats.texture_bytes_uploaded += bytes;
         img.uploaded();
-        self.images.insert(
-            img.id(),
-            Resident {
-                reservation,
-                owner: img.downgrade(),
-                gpu: gpu.clone(),
-                revision: img.revision(),
-            },
-        );
+        let record = Rc::new(Resident {
+            reservation,
+            owner: img.downgrade(),
+            gpu,
+            revision: Cell::new(img.revision()),
+        });
+        self.images.insert(img.id(), Rc::clone(&record));
         self.stats.texture_uploads += u64::from(bytes != 0);
-        Ok(gpu)
+        Ok(record)
     }
 
     fn attachments(
@@ -364,25 +363,24 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         let depth_id = depth.map(Image::id);
-        if self
-            .batch
-            .as_ref()
-            .is_some_and(|batch| batch.target == target.id() && batch.depth_id == depth_id)
+        if let Some(batch) = &self.batch
+            && batch.target == target.id()
+            && batch.depth_id == depth_id
         {
             self.live()?;
-            let current = |img: &Image| {
-                !img.leased()
-                    && self
-                        .images
-                        .get(&img.id())
-                        .is_some_and(|entry| entry.revision == img.revision())
+            let current = |img: &Image, record: &Resident| {
+                !img.leased() && record.revision.get() == img.revision()
             };
-            if current(target) && depth.is_none_or(current) {
+            if current(target, &batch.color)
+                && depth
+                    .zip(batch.depth.as_deref())
+                    .is_none_or(|(z, r)| current(z, r))
+            {
                 return Ok(());
             }
         }
         self.flush()?;
-        let gpu_depth = depth.map(|z| self.gpu(z)).transpose()?;
+        let gpu_depth = depth.map(|z| self.realize(z, false)).transpose()?;
         let color = self.realize(target, overwrite_color)?;
         self.batch = Some(Batch {
             target: target.id(),
@@ -397,7 +395,17 @@ impl Renderer {
     }
 
     fn mark(&mut self, img: &Image) {
-        self.images.get_mut(&img.id()).unwrap().revision = img.mark_gpu_write();
+        let active = self.batch.as_ref().and_then(|batch| {
+            if batch.target == img.id() {
+                Some(&*batch.color)
+            } else if batch.depth_id == Some(img.id()) {
+                batch.depth.as_deref()
+            } else {
+                None
+            }
+        });
+        let record = active.unwrap_or_else(|| &self.images[&img.id()]);
+        record.revision.set(img.mark_gpu_write());
     }
     fn stage_group(&mut self, stage: TextureStage<'_>) -> Result<wgpu::BindGroup> {
         let Some(img) = stage.image else {

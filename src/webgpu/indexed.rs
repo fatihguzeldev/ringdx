@@ -296,17 +296,19 @@ impl Renderer {
         };
         output.used = tick;
         let image = &output.image;
-        let record = self.images.entry(image.id()).or_insert_with(|| Resident {
-            reservation: None,
-            owner: image.downgrade(),
-            gpu: image::GpuImage::new(
-                &self.device,
-                &self.shaders,
-                image.width(),
-                image.height(),
-                image::COLOR,
-            ),
-            revision: image.revision(),
+        let record = self.images.entry(image.id()).or_insert_with(|| {
+            std::rc::Rc::new(Resident {
+                reservation: None,
+                owner: image.downgrade(),
+                gpu: image::GpuImage::new(
+                    &self.device,
+                    &self.shaders,
+                    image.width(),
+                    image.height(),
+                    image::COLOR,
+                ),
+                revision: std::cell::Cell::new(image.revision()),
+            })
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -322,8 +324,12 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
-        record.revision = image.mark_gpu_write();
-        output.revisions = (indices.revision(), palette.revision(), record.revision);
+        record.revision.set(image.mark_gpu_write());
+        output.revisions = (
+            indices.revision(),
+            palette.revision(),
+            record.revision.get(),
+        );
         let result = image.clone();
         if bytes > RESOLVED_BYTE_LIMIT {
             self.indexed.outputs.remove(&key);

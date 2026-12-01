@@ -7,12 +7,12 @@ mod textures;
 mod uniforms;
 mod upload;
 
-use super::{Renderer, Result, attachment, image, ops};
+use super::{Renderer, Resident, Result, attachment, image, ops};
 use crate::graphics::{
     Compare, Image, PixelFormat, Rect, RenderError,
     programmable::{Backend, Draw, Viewport},
 };
-use std::{cell::OnceCell, collections::HashSet, ops::Range};
+use std::{cell::OnceCell, collections::HashSet, ops::Range, rc::Rc};
 use wgpu::util::DeviceExt;
 
 #[derive(Default)]
@@ -26,9 +26,14 @@ pub(super) struct State {
     batch: Option<Pass>,
     pub(super) clear_surface: Option<Image>,
 }
+struct Target {
+    id: u64,
+    resident: Rc<Resident>,
+    view: wgpu::TextureView,
+}
 struct Pass {
-    colors: Vec<Option<(u64, wgpu::TextureView)>>,
-    depth: Option<(u64, wgpu::TextureView, bool)>,
+    colors: Vec<Option<Target>>,
+    depth: Option<(Target, bool)>,
     srgb: bool,
     padded: Vec<(wgpu::Texture, wgpu::Texture)>,
     samples: HashSet<u64>,
@@ -37,6 +42,7 @@ struct Pass {
     recent: [Option<reuse::Reuse>; 2],
 }
 struct Command {
+    writes: TargetWrites,
     pipeline: wgpu::RenderPipeline,
     groups: [wgpu::BindGroup; 2],
     constant_offsets: [u32; 3],
@@ -63,8 +69,8 @@ impl State {
     }
     pub(super) fn pending_use(&self, id: u64) -> bool {
         self.batch.as_ref().is_some_and(|p| {
-            p.colors.iter().flatten().any(|(color, _)| *color == id)
-                || p.depth.as_ref().is_some_and(|d| d.0 == id)
+            p.colors.iter().flatten().any(|color| color.id == id)
+                || p.depth.as_ref().is_some_and(|(depth, _)| depth.id == id)
                 || p.samples.contains(&id)
         })
     }
@@ -72,12 +78,51 @@ impl State {
 impl Pass {
     fn matches(&self, draw: &Draw) -> bool {
         self.srgb == draw.raster.srgb_write
-            && self.depth.as_ref().map(|z| z.0) == draw.depth.map(Image::id)
+            && self.depth.as_ref().map(|(z, _)| z.id) == draw.depth.map(Image::id)
             && self
                 .colors
                 .iter()
-                .map(|c| c.as_ref().map(|(id, _)| *id))
+                .map(|c| c.as_ref().map(|target| target.id))
                 .eq(draw.colors.iter().map(|c| c.as_ref().map(Image::id)))
+    }
+    // The pass holds resident GPU allocations. The caller still owns the logical images.
+    fn targets_current(&self, colors: &[Option<Image>], depth: Option<&Image>) -> bool {
+        let current = |image: &Image, target: &Target| {
+            !image.leased() && target.resident.revision.get() == image.revision()
+        };
+        self.colors.iter().zip(colors).all(|(target, image)| {
+            target
+                .as_ref()
+                .zip(image.as_ref())
+                .is_none_or(|(t, i)| current(i, t))
+        }) && self
+            .depth
+            .as_ref()
+            .zip(depth)
+            .is_none_or(|((t, _), i)| current(i, t))
+    }
+
+    fn record_call(
+        &mut self,
+        command: usize,
+        range: Range<u32>,
+        colors: &[Option<Image>],
+        depth: Option<&Image>,
+    ) {
+        self.calls.push((command, range));
+        let writes = &self.commands[command].writes;
+        for (i, (target, image)) in self.colors.iter().zip(colors).enumerate() {
+            if writes.colors & (1 << i) != 0
+                && let Some((target, image)) = target.as_ref().zip(image.as_ref())
+            {
+                target.resident.revision.set(image.mark_gpu_write());
+            }
+        }
+        if writes.depth
+            && let Some(((target, _), image)) = self.depth.as_ref().zip(depth)
+        {
+            target.resident.revision.set(image.mark_gpu_write());
+        }
     }
 }
 impl State {
@@ -287,14 +332,9 @@ impl Renderer {
                 let cmd = &p.commands[entry.command];
                 cmd.viewport == viewport && cmd.scissor == scissor && entry.matches(draw, cmd)
             })
-            && draw.colors.iter().flatten().chain(draw.depth).all(|img| {
-                self.images
-                    .get(&img.id())
-                    .is_some_and(|r| r.revision.get() == img.revision())
-            })
+            && p.targets_current(draw.colors, draw.depth)
         {
-            p.calls.push((entry.command, draw.range.clone()));
-            self.mark_program_targets(draw);
+            p.record_call(entry.command, draw.range.clone(), draw.colors, draw.depth);
             return Ok(());
         }
         let mut inputs = geometry::layout(draw, &self.limits)?;
@@ -368,11 +408,14 @@ impl Renderer {
             .iter()
             .map(|i| {
                 i.as_ref()
-                    .map(|color| Ok((color.id(), self.gpu(color)?)))
+                    .map(|color| Ok((color.id(), self.realize(color, false)?)))
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;
-        let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
+        let depth = draw
+            .depth
+            .map(|z| Ok((z.id(), self.realize(z, false)?)))
+            .transpose()?;
         let (constants, constant_offsets) = self.program.uniforms.get_mut().unwrap().bind(
             &self.device,
             draw.registers,
@@ -449,15 +492,16 @@ impl Renderer {
             let colors = colors
                 .into_iter()
                 .map(|c| {
-                    c.map(|(id, gpu)| {
+                    c.map(|(id, resident)| {
+                        let gpu = &resident.gpu;
                         let texture = if let Some((_, z)) = &depth
-                            && z.texture.size() != gpu.texture.size()
+                            && z.gpu.texture.size() != gpu.texture.size()
                         {
                             // WebGPU requires identically sized attachments. D3D accepts a larger depth
                             // surface. Keep its texels in place and stage only the logical color rectangle.
                             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                                 label: Some("color with larger depth attachment"),
-                                size: z.texture.size(),
+                                size: z.gpu.texture.size(),
                                 mip_level_count: 1,
                                 sample_count: 1,
                                 dimension: wgpu::TextureDimension::D2,
@@ -483,16 +527,19 @@ impl Renderer {
                                 ..Default::default()
                             })
                         } else {
-                            gpu.view
+                            gpu.view.clone()
                         };
-                        (id, view)
+                        Target { id, resident, view }
                     })
                 })
                 .collect();
             Pass {
                 colors,
-                depth: depth
-                    .map(|(id, gpu)| (id, gpu.view, gpu.texture.format().has_stencil_aspect())),
+                depth: depth.map(|(id, resident)| {
+                    let stencil = resident.gpu.texture.format().has_stencil_aspect();
+                    let view = resident.gpu.view.clone();
+                    (Target { id, resident, view }, stencil)
+                }),
                 padded,
                 srgb: draw.raster.srgb_write,
                 samples: Default::default(),
@@ -514,19 +561,19 @@ impl Renderer {
         } else {
             draw.range.clone()
         };
-        pass.calls.push((command, range.clone()));
         if reusable {
             pass.recent.rotate_right(1);
             pass.recent[0] = Some(reuse::Reuse::new(draw, command, all_resident));
         }
         pass.commands.push(Command {
+            writes: TargetWrites::new(draw),
             pipeline,
             groups: [constants, samples],
             constant_offsets,
             polygon,
             streams: gpu_streams,
             index,
-            range,
+            range: range.clone(),
             base_vertex: draw.base_vertex,
             instances: faces.as_ref().map_or(count, |f| f.instances),
             viewport,
@@ -534,27 +581,27 @@ impl Renderer {
             stencil: draw.stencil_reference,
             blend_constant: draw.blend_constant,
         });
-        self.mark_program_targets(draw);
+        pass.record_call(command, range, draw.colors, draw.depth);
         Ok(())
     }
 }
-impl Renderer {
-    fn mark_program_targets(&mut self, draw: &Draw) {
-        let writes = draw.shader.active_color_outputs(draw.registers[1]);
-        for (i, color) in draw.colors.iter().enumerate() {
-            if let Some(color) = color
-                && writes & (1 << i) != 0
-                && draw.raster.write_mask[i] != 0
-            {
-                self.mark(color);
+struct TargetWrites {
+    colors: u8,
+    depth: bool,
+}
+impl TargetWrites {
+    fn new(draw: &Draw) -> Self {
+        let mut colors = draw.shader.active_color_outputs(draw.registers[1]);
+        for (i, mask) in draw.raster.write_mask.iter().enumerate() {
+            if *mask == 0 {
+                colors &= !(1 << i);
             }
         }
-        if let Some(depth) = draw.depth
-            && (draw.raster.depth_write
+        Self {
+            colors,
+            depth: draw.raster.depth_write
                 || draw.raster.stencil.is_some_and(|s| s.writes())
-                || draw.raster.ccw_stencil.is_some_and(|s| s.writes()))
-        {
-            self.mark(depth);
+                || draw.raster.ccw_stencil.is_some_and(|s| s.writes()),
         }
     }
 }
@@ -575,11 +622,11 @@ impl Renderer {
             let colors = batch
                 .colors
                 .iter()
-                .map(|c| c.as_ref().map(|(_, v)| attachment(v, None)))
+                .map(|c| c.as_ref().map(|target| attachment(&target.view, None)))
                 .collect::<Vec<_>>();
-            let depth_stencil_attachment = batch.depth.as_ref().map(|(_, view, stencil)| {
+            let depth_stencil_attachment = batch.depth.as_ref().map(|(target, stencil)| {
                 wgpu::RenderPassDepthStencilAttachment {
-                    view,
+                    view: &target.view,
                     depth_ops: Some(ops(None)),
                     stencil_ops: stencil.then(|| ops(None)),
                 }
@@ -640,7 +687,7 @@ impl Renderer {
                         let [a, r, g, b] = color.to_be_bytes().map(|v| f64::from(v) / 255.);
                         pass.set_blend_constant(wgpu::Color { r, g, b, a });
                     }
-                    if batch.depth.as_ref().is_some_and(|z| z.2)
+                    if batch.depth.as_ref().is_some_and(|(_, stencil)| *stencil)
                         && previous.is_none_or(|p| p.stencil != cmd.stencil)
                     {
                         pass.set_stencil_reference(cmd.stencil);

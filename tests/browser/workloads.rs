@@ -231,6 +231,13 @@ impl VolumeWorkload {
     pub async fn wait(&mut self) -> Result<(), JsValue> {
         self.renderer.wait().await.map_err(js)
     }
+    pub fn set_first_strided_color(&mut self, argb: u32) {
+        let diffuse = self.triangle_streams[0].diffuse.as_mut().unwrap();
+        for pixel in diffuse.bytes.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&argb.to_le_bytes());
+        }
+    }
+
     pub fn cached_pipelines(&self) -> usize {
         self.renderer.statistics().cached_pipelines
     }

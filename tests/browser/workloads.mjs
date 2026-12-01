@@ -233,6 +233,10 @@ async function reference(adapter) {
       maxTextureDimension2D: device.limits.maxTextureDimension2D,
       maxBufferSize: device.limits.maxBufferSize,
     },
+    set_first_strided_color(argb) {
+      const rgba = new Float32Array([16, 8, 0, 24].map((shift) => ((argb >>> shift) & 255) / 255));
+      for (let i = 0; i < 3; i++) queue.writeBuffer(vertex, i * 64 + 16, rgba);
+    },
     frame(mode, calls) {
       encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({
@@ -301,7 +305,7 @@ async function reference(adapter) {
   };
 }
 
-async function witness(candidate, baseline, mode, calls) {
+async function witness(candidate, baseline, mode, calls, firstColor) {
   for (const p of [candidate, baseline]) {
     p.frame(mode, calls);
     p.submit();
@@ -321,6 +325,7 @@ async function witness(candidate, baseline, mode, calls) {
       (mode === 10 && i % 2 === 1) ||
       (mode === 5 && Math.floor(i / (triangles / calls)) % 2 === 1);
     let rgb = mode === 9 ? [222, 118, 53] : color(i);
+    if (i === 0 && firstColor) rgb = firstColor;
     if (mode === 8 && i % 2 === 1) rgb = rgb.map((n) => 255 - n);
     const [r, g, blue] = drawn && !skipped ? rgb : [0, 0, 0];
     for (const [offset, expected] of [
@@ -371,6 +376,21 @@ async function run() {
   for (const [name, mode, calls] of tests) {
     const frameTriangles = singleTriangle(mode) ? calls : triangles;
     const hash = await witness(candidate, baseline, mode, calls);
+    let sparseEdit;
+    if (mode === 7) {
+      // The same guest triangle is submitted at two widely separated offsets.
+      for (const p of paths) p.set_first_strided_color(0xffabcdef);
+      const before = candidate.stats();
+      const edited = await witness(candidate, baseline, mode, calls, [0xab, 0xcd, 0xef]);
+      const after = candidate.stats();
+      const uploaded = after[4] - before[4];
+      sparseEdit = { uploadBytes: Number(uploaded), packedBytes: Number(after[6] - before[6]) };
+      if (edited === hash || uploaded <= 0n || uploaded > 512n)
+        throw Error("sparse strided edit transferred " + uploaded + " bytes");
+      for (const p of paths) p.set_first_strided_color(0xff010203);
+      if (await witness(candidate, baseline, mode, calls) !== hash)
+        throw Error("restored strided input did not restore the image");
+    }
     const pair = {
       paths,
       warm,
@@ -400,6 +420,7 @@ async function run() {
     );
     scenarios.push({
       name,
+      ...(sparseEdit && { sparseEdit }),
       present: false,
       triangles: frameTriangles,
       calls,

@@ -5,7 +5,7 @@ use std::ops::Range;
 pub(super) struct Mirror {
     bytes: Vec<u8>,
     used: usize,
-    dirty: Option<Range<usize>>,
+    dirty: Vec<Range<usize>>,
 }
 
 impl Mirror {
@@ -29,17 +29,23 @@ impl Mirror {
                 self.bytes[start + copy.start..start + copy.end].copy_from_slice(&next[copy]);
             }
             self.bytes.extend_from_slice(&next[overlap..]);
-            self.dirty = Some(match self.dirty.take() {
-                Some(old) => old.start.min(range.start)..old.end.max(range.end),
-                None => range,
-            });
+            // The cursor moves forward. Keep distant edits separate while
+            // bounding queue calls for dense or highly fragmented updates.
+            let at_limit = self.dirty.len() >= 16;
+            if let Some(last) = self.dirty.last_mut()
+                && (range.start - last.end <= 256 || at_limit)
+            {
+                last.end = range.end;
+            } else {
+                self.dirty.push(range);
+            }
         }
         changed.len() as u64
     }
 
     fn finish(&mut self) {
         self.used = 0;
-        self.dirty = None;
+        self.dirty.clear();
     }
 }
 
@@ -77,25 +83,27 @@ impl Stream {
         if len == 0 {
             return 0;
         }
-        let changed = if self.buffer.as_ref().is_none_or(|buf| buf.size() < len) {
+        if self.buffer.as_ref().is_none_or(|buf| buf.size() < len) {
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("geometry stream"),
                 size: len.next_power_of_two().min(device.limits().max_buffer_size),
                 usage: usage | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
-            0..self.mirror.used
-        } else {
-            self.mirror.dirty.clone().unwrap_or_default()
-        };
-        if !changed.is_empty() {
-            queue.write_buffer(
-                self.buffer.as_ref().unwrap(),
-                changed.start as u64,
-                &self.mirror.bytes[changed.clone()],
-            );
+            self.mirror.dirty.clear();
+            self.mirror.dirty.push(0..self.mirror.used);
         }
-        changed.len() as u64
+        let buffer = self.buffer.as_ref().unwrap();
+        let mut uploaded = 0;
+        for range in &self.mirror.dirty {
+            queue.write_buffer(
+                buffer,
+                range.start as u64,
+                &self.mirror.bytes[range.clone()],
+            );
+            uploaded += range.len() as u64;
+        }
+        uploaded
     }
 
     pub(super) fn rewind(&mut self) {
@@ -156,14 +164,16 @@ mod tests {
         assert_eq!(mirror.append(&[2; 8]), 8);
         mirror.finish();
         assert_eq!(mirror.append(&[1; 8]), 0);
-        assert!(mirror.dirty.is_none());
+        assert!(mirror.dirty.is_empty());
         mirror.finish();
         assert_eq!(mirror.append(&[1; 16]), 0);
         assert_eq!(mirror.append(&[3; 4]), 4);
         assert_eq!(mirror.append(&[2; 4]), 0);
-        assert_eq!(mirror.dirty, Some(16..20));
+        assert_eq!(mirror.dirty.len(), 1);
+        assert_eq!(mirror.dirty[0], 16..20);
         assert_eq!(mirror.append(&[4; 4]), 4);
-        assert_eq!(mirror.dirty, Some(16..28));
+        assert_eq!(mirror.dirty.len(), 1);
+        assert_eq!(mirror.dirty[0], 16..28);
         assert_eq!(&mirror.bytes[20..24], &[2; 4]);
     }
 

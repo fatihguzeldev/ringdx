@@ -1,4 +1,5 @@
 mod adapter;
+mod clip_region;
 mod timeline;
 pub use timeline::{FlipAttempt, Presentation};
 mod caps;
@@ -92,6 +93,8 @@ impl Rect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    InvalidClipList,
+    RegionTooSmall,
     ExclusiveAlreadySet,
     InvalidAdapter,
     NoAggregation,
@@ -141,6 +144,8 @@ pub enum Error {
 impl Error {
     pub fn hresult(self) -> i32 {
         let code = match self {
+            Self::InvalidClipList => 110,
+            Self::RegionTooSmall => 566,
             Self::InvalidAdapter => 561,
             Self::ExclusiveAlreadySet => 581,
             Self::NoAggregation => return 0x8004_0110u32 as i32,

@@ -240,3 +240,48 @@ fn loop_index_routes_two_distinct_inputs_to_declared_outputs() {
         .unwrap(),
     );
 }
+
+#[test]
+fn packed_shader_interpolators_preserve_masks_and_flat_color() {
+    use ringdx::shaders::{FixedStage, Rasterization};
+    // o1.xy = COLOR0, o1.zw = TEXCOORD0. The pixel shader remaps both to v2.
+    let vs = module(&[
+        0xfffe0300, 0x0200001f, 0x80000000, 0xe00f0000, 0x0200001f, 0x8000000a, 0xe0030001,
+        0x0200001f, 0x80000005, 0xe00c0001, 0x02000001, 0xe00f0000, 0xa0e40000, 0x02000001,
+        0xe00f0001, 0xa0e40001, 0xffff,
+    ]);
+    let raw = [
+        0xffff0300, 0x0200001f, 0x8000000a, 0x90030002, 0x0200001f, 0x80000005, 0x900c0002,
+        0x02000001, 0x800f0800, 0x90e40002, 0xffff,
+    ];
+    let layout = VertexLayout::from_fvf(D3d9, 2).unwrap();
+    let make = |ps: &ShaderModule| {
+        PipelineShader::assemble_with_state(
+            Some(&vs),
+            Some(ps),
+            &layout,
+            Rasterization {
+                points: None,
+                flat_colors: true,
+            },
+            &[FixedStage::default(); 8],
+        )
+    };
+    let shader = make(&module(&raw)).unwrap();
+    validate(&shader);
+    assert!(
+        shader
+            .source()
+            .contains("@interpolate(flat,first) v0:vec4f")
+    );
+    assert!(!shader.source().contains("v1:vec4f") && !shader.source().contains("mix(ff.fog_color"));
+    let mut bad = raw;
+    bad[6] = 0x90040002;
+    bad[3] = 0x900b0002; // COLOR reads .w which its VS semantic does not declare.
+    assert!(make(&module(&bad)).is_err());
+    bad = raw;
+    bad[6] = 0x900c0004;
+    let mut split = bad.to_vec();
+    split.splice(7..7, [0x03000002, 0x800f0000, 0x90e40004, 0x90e40002]);
+    assert!(make(&module(&split)).is_err());
+}

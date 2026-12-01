@@ -9,6 +9,7 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
     let mut defined = [0u8; 12];
     let mut before = [0u8; 12];
     let mut math = 0;
+    let mut arithmetic_started = false;
     let mut tex = 0;
     let mut seen_bem = false;
     let mut ended = None;
@@ -20,6 +21,7 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
                 *lanes &= 7
             }
             math = 0;
+            arithmetic_started = false;
             tex = 0;
             continue;
         }
@@ -98,7 +100,7 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
             }
         }
         if sampling {
-            if math != 0 {
+            if arithmetic_started {
                 return Err(error(
                     "texture instruction follows arithmetic in this phase",
                 ));
@@ -108,6 +110,7 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
                 math += 1;
             }
         } else if !i.coissue {
+            arithmetic_started = true;
             math += match (pixel, i.op) {
                 (false, Exp | Log) => 10,
                 (false, Frc) => 3,

@@ -288,8 +288,9 @@ impl Device {
             .or(self.state.layout.as_ref())
             .ok_or(Error::INVALID_CALL)?;
         let stages = &self.state.shaders;
+        let flat_colors = self.state.scalar(Member::Render(9)) == 1;
         let key = [
-            points.map_or(0, |sprite| 1 + u64::from(sprite)),
+            points.map_or(0, |sprite| 1 + u64::from(sprite)) | (u64::from(flat_colors) << 2),
             decl.id(),
             stages[0].as_ref().map_or(0, Shader::id),
             stages[1].as_ref().map_or(0, Shader::id),
@@ -310,7 +311,10 @@ impl Device {
                 vs,
                 ps,
                 &decl.inner,
-                points,
+                crate::shaders::Rasterization {
+                    points,
+                    flat_colors,
+                },
                 &fixed_stages,
             )?);
             // Budget translated source separately from the backend's compiled pipeline residency.

@@ -82,6 +82,21 @@ fn unpack(field: VertexField, name: &str) -> (String, String) {
     (ty, expr)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rasterization {
+    pub points: Option<bool>,
+    pub flat_colors: bool,
+}
+
+impl From<Option<bool>> for Rasterization {
+    fn from(points: Option<bool>) -> Self {
+        Self {
+            points,
+            flat_colors: false,
+        }
+    }
+}
+
 impl PipelineShader {
     pub fn source(&self) -> &str {
         &self.source
@@ -136,9 +151,13 @@ impl PipelineShader {
         vs: Option<&ShaderModule>,
         ps: Option<&ShaderModule>,
         layout: &VertexLayout,
-        points: Option<bool>,
+        raster: impl Into<Rasterization>,
         stages: &[FixedStage; 8],
     ) -> Result<Self, ShaderError> {
+        let Rasterization {
+            points,
+            flat_colors,
+        } = raster.into();
         let invalid = |msg| ShaderError::invalid(0, msg);
         if vs.is_some_and(|s| s.stage() != ShaderStage::Vertex)
             || ps.is_some_and(|s| s.stage() != ShaderStage::Pixel)
@@ -261,22 +280,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
         }
-        source.push_str("struct Interpolants { @builtin(position) position:vec4f,\n");
-        for (j, v) in vary.iter().enumerate() {
-            let qualifier = if v.binding.centroid {
-                "@interpolate(perspective,centroid)"
-            } else {
-                ""
-            };
-            writeln!(source, "@location({j}) {qualifier} v{j}:vec4f,").unwrap();
-        }
-        writeln!(
-            source,
-            "@location({}) clip:vec4f, @location({}) fog:f32, }}",
-            vary.len(),
-            vary.len() + 1
-        )
-        .unwrap();
+        let locations = interpolators(&mut source, &vary, vs, ps, flat_colors)?;
         let mut attr_by_semantic = BTreeMap::new();
         let mut stage_inputs =
             points.map_or_else(String::new, |_| "@builtin(vertex_index) corner:u32".into());
@@ -411,10 +415,10 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             .unwrap();
             source.push_str("let uv=array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(0,1),vec2f(1,0),vec2f(1,1))[corner%6u];\nlet delta=(uv*2.-1.)*vec2f(1,-1)*extent*clip.w/vp.rect.zw; out.position+=vec4f(delta,0,0);\n");
         }
-        for (j, v) in vary.iter().enumerate() {
+        for (&j, v) in locations.iter().zip(&vary) {
             let id = (v.binding.usage, v.binding.index);
             if points == Some(true) && id == (5, 0) {
-                writeln!(source, "out.v{j}=vec4f(uv,0,1);").unwrap();
+                write_varying(&mut source, j, v.binding.mask, "vec4f(uv,0,1)");
                 continue;
             }
             let mut attr = id;
@@ -469,7 +473,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             if ps.is_some_and(|s| s.profile.major < 3) && id.0 == 10 {
                 value = format!("clamp({value},vec4f(0),vec4f(1))");
             }
-            writeln!(source, "out.v{j}={value};").unwrap();
+            write_varying(&mut source, j, v.binding.mask, &value);
         }
         source.push_str("return out;\n}\n");
         let mut color_mask = 0;
@@ -505,7 +509,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         source.push_str("}\n@fragment fn pixel_main(input:Interpolants,@builtin(front_facing) face:bool)->Fragment {\nvar out:Fragment;\n");
         if let Some(ps) = ps {
             declare_locals(&mut source, ps);
-            for (j, v) in vary.iter().enumerate() {
+            for (&j, v) in locations.iter().zip(&vary) {
                 for (lane, ch) in LANES.iter().enumerate() {
                     if v.binding.mask & (1 << lane) != 0 {
                         writeln!(source, "b{}[{}].{ch}=input.v{j}.{ch};", v.reg.0, v.reg.1).unwrap()
@@ -537,7 +541,10 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         }
         source.push_str("for(var p=0u;p<6u;p++){if ((ff.raster.x>>p)&1u)!=0u && dot(ff.clip_planes[p],input.clip)<0. {discard;}}\n");
         if color_mask & 1 != 0 {
-            source.push_str("if fails_alpha(out.c0.a){discard;}\nif ff.modes.w!=0u || ff.modes.z!=0u || ff.raster.w!=0u {var f=input.fog;if ff.modes.w!=0u{f=visibility(ff.modes.w,input.position.z);}out.c0=vec4f(mix(ff.fog_color.rgb,out.c0.rgb,clamp(f,0.,1.)),out.c0.a); }\n");
+            source.push_str("if fails_alpha(out.c0.a){discard;}\n");
+            if ps.is_none_or(|m| m.profile.major < 3) {
+                source.push_str("if ff.modes.w!=0u || ff.modes.z!=0u || ff.raster.w!=0u {var f=input.fog;if ff.modes.w!=0u{f=visibility(ff.modes.w,input.position.z);}out.c0=vec4f(mix(ff.fog_color.rgb,out.c0.rgb,clamp(f,0.,1.)),out.c0.a); }\n");
+            }
         }
         let fragment_return = source.len();
         source.push_str("return out;\n}\n");
@@ -575,6 +582,93 @@ fn texture_binding(
         binding: group_binding,
         dimension: dim,
     });
+}
+
+fn interpolators(
+    source: &mut String,
+    vary: &[Varying],
+    vs: Option<&ShaderModule>,
+    ps: Option<&ShaderModule>,
+    flat_colors: bool,
+) -> Result<Vec<usize>, ShaderError> {
+    // A ps_3_0 input register is one interpolator. Packed semantics retain the
+    // producer's lane positions and register grouping, even when its number changes.
+    let mut locations = Vec::with_capacity(vary.len());
+    let packed = ps.is_some_and(|p| p.profile.major == 3);
+    let mut groups: Vec<(Reg, bool, bool)> = Vec::new();
+    let mut registers = BTreeMap::new();
+    let mut vertex_outputs = BTreeMap::new();
+    for v in vary {
+        let b = v.binding;
+        let flat = flat_colors && b.usage == 10;
+        if packed && let Some(vertex) = vs.filter(|m| m.profile.major == 3) {
+            let (reg, lanes) = vertex
+                .semantics
+                .iter()
+                .filter(|(r, _)| r.0 == 6)
+                .find_map(|(r, bindings)| {
+                    bindings
+                        .iter()
+                        .find(|s| (s.usage, s.index) == (b.usage, b.index))
+                        .map(|s| (*r, s.mask))
+                })
+                .ok_or_else(|| ShaderError::invalid(0, "missing vertex output semantic"))?;
+            if b.mask & !lanes != 0
+                || registers.insert(v.reg, reg).is_some_and(|old| old != reg)
+                || vertex_outputs
+                    .insert(reg, v.reg)
+                    .is_some_and(|old| old != v.reg)
+            {
+                return Err(ShaderError::invalid(
+                    0,
+                    "incompatible packed shader registers",
+                ));
+            }
+        }
+        let shared = packed
+            .then(|| groups.iter().position(|g| g.0 == v.reg))
+            .flatten();
+        let location = if let Some(j) = shared {
+            groups[j].1 |= flat;
+            groups[j].2 |= b.centroid;
+            j
+        } else {
+            groups.push((v.reg, flat, b.centroid));
+            groups.len() - 1
+        };
+        locations.push(location);
+    }
+    source.push_str("struct Interpolants { @builtin(position) position:vec4f,\n");
+    for (j, &(_, flat, centroid)) in groups.iter().enumerate() {
+        let qualifier = if flat {
+            "@interpolate(flat,first)"
+        } else if centroid {
+            "@interpolate(perspective,centroid)"
+        } else {
+            ""
+        };
+        writeln!(source, "@location({j}) {qualifier} v{j}:vec4f,").unwrap();
+    }
+    writeln!(
+        source,
+        "@location({}) clip:vec4f, @location({}) fog:f32, }}",
+        groups.len(),
+        groups.len() + 1
+    )
+    .unwrap();
+    Ok(locations)
+}
+
+fn write_varying(out: &mut String, location: usize, mask: u8, value: &str) {
+    if mask == 15 {
+        writeln!(out, "out.v{location}={value};").unwrap();
+        return;
+    }
+    for (i, c) in LANES.iter().enumerate() {
+        if mask & (1 << i) != 0 {
+            writeln!(out, "out.v{location}.{c}=({value}).{c};").unwrap();
+        }
+    }
 }
 
 const LANES: [char; 4] = ['x', 'y', 'z', 'w'];
@@ -905,8 +999,14 @@ fn emit_code(
                     a().clone()
                 };
                 let uv = match i.op {
-                    TexRegAr => format!("{coords}.wx"),
-                    TexRegGb => format!("{coords}.yz"),
+                    TexRegAr | TexRegGb => {
+                        let axes = if i.op == TexRegAr { "wx" } else { "yz" };
+                        if dim == SamplerDimension::D2 {
+                            format!("{coords}.{axes}")
+                        } else {
+                            format!("vec3f({coords}.{axes},0.)")
+                        }
+                    }
                     _ => format!(
                         "{coords}.{}",
                         if dim == SamplerDimension::D2 {

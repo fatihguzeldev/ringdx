@@ -348,6 +348,22 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    /// Route one submit to its host window while keeping the queue and resources on this renderer.
+    fn with_present_window<T>(
+        &mut self,
+        window: u64,
+        primary: u64,
+        submit: impl FnOnce(&mut Self) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError>
+    where
+        Self: Sized,
+    {
+        if window != primary {
+            return Err(RenderError::Unsupported);
+        }
+        submit(self)
+    }
+
     /// Copy the requested back-buffer region into the retained client-area contents.
     fn present_copy_image(
         &mut self,

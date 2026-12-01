@@ -1,5 +1,5 @@
 use super::{device::Chain, resources::Handle, *};
-use crate::graphics::{BlitCompletion, Image, Renderer, SignedRect};
+use crate::graphics::{BlitCompletion, Image, RenderError, Renderer, SignedRect};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -117,7 +117,7 @@ fn output_frame(
     req: &PresentRequest,
     gamma: Option<&Rc<crate::directdraw::GammaRamp>>,
     copies: bool,
-) -> Result<Option<BlitCompletion>> {
+) -> std::result::Result<Option<BlitCompletion>, RenderError> {
     if copies {
         render.present_copy_image(
             image,
@@ -131,7 +131,7 @@ fn output_frame(
     } else {
         render.present_image(image)?
     }
-    Ok(render.blit_completion()?)
+    render.blit_completion()
 }
 impl Device {
     pub fn create_additional_swap_chain(
@@ -266,53 +266,69 @@ impl Device {
         render: &mut impl Renderer,
         request: PresentRequest,
     ) -> Result<Presented> {
-        match self.present_to_output(render, &request)? {
+        match self.attempt_output(render, None, &request)? {
             PresentAttempt::Accepted(p) => Ok(p),
             PresentAttempt::Wait(_) => Err(Error::WAS_STILL_DRAWING),
         }
     }
-    fn present_to_output(
+    /// Attempt an implicit or additional swap chain on its configured or overridden window.
+    pub fn attempt_output(
         &mut self,
         render: &mut impl Renderer,
+        extra: Option<&SwapChain>,
         request: &PresentRequest,
     ) -> Result<PresentAttempt> {
-        let gamma = self.chain.gamma.clone();
-        let periods = self.params.refresh_periods(self.version);
-        let copies = self.params.swap_effect.copies();
-        let default_window = if self.params.window != 0 {
+        let (params, gamma, pending_tick) = if let Some(swap) = extra {
+            self.validate(&swap.0.handle.life)?;
+            let chain = swap.0.chain.borrow();
+            (
+                swap.0.params,
+                chain.gamma.clone(),
+                chain.next_refresh.clone(),
+            )
+        } else {
+            (
+                self.params,
+                self.chain.gamma.clone(),
+                self.chain.next_refresh.clone(),
+            )
+        };
+        let periods = params.refresh_periods(self.version);
+        let copies = params.swap_effect.copies();
+        let primary_window = if self.params.window != 0 {
             self.params.window
         } else {
             self.creation.focus_window
         };
-        let pending_tick = self
-            .chain
-            .next_refresh
-            .as_ref()
-            .filter(|f| !f.is_complete())
-            .cloned();
+        let pending_tick = pending_tick.filter(|tick| !tick.is_complete());
         let mut next_tick = None;
-        let frame = self.attempt_with(None, request, |image, req, window| {
-            if window != default_window {
-                return Err(Error::NOT_AVAILABLE);
-            }
-            if periods > 0
-                && req.flags & FORCEIMMEDIATE == 0
-                && let Some(tick) = &pending_tick
-            {
-                return Ok(Submission::Wait(tick.clone()));
-            }
-            if periods > 0 {
-                next_tick = match pending_tick {
-                    Some(ref tick) => Some(tick.clone()),
-                    None => render.next_display_refresh(periods)?,
-                };
-            }
-            output_frame(render, image, req, gamma.as_ref(), copies).map(Submission::Sent)
+        let frame = self.attempt_with(extra, request, |image, req, window| {
+            render
+                .with_present_window(window, primary_window, |render| {
+                    if periods > 0
+                        && req.flags & FORCEIMMEDIATE == 0
+                        && let Some(tick) = &pending_tick
+                    {
+                        return Ok(Submission::Wait(tick.clone()));
+                    }
+                    if periods > 0 {
+                        next_tick = match pending_tick {
+                            Some(ref tick) => Some(tick.clone()),
+                            None => render.next_display_refresh(periods)?,
+                        };
+                    }
+                    output_frame(render, image, req, gamma.as_ref(), copies).map(Submission::Sent)
+                })
+                .map_err(Error::from)
         })?;
         if let PresentAttempt::Accepted(ref p) = frame
             && p.status == PresentStatus::Presented
         {
-            self.chain.next_refresh = next_tick;
+            if let Some(swap) = extra {
+                swap.0.chain.borrow_mut().next_refresh = next_tick;
+            } else {
+                self.chain.next_refresh = next_tick;
+            }
         }
         Ok(frame)
     }
@@ -322,8 +338,16 @@ impl Device {
         render: &mut impl Renderer,
         request: PresentRequest,
     ) -> Result<Presented> {
+        self.present_chain_when_ready(render, None, request).await
+    }
+    pub async fn present_chain_when_ready(
+        &mut self,
+        render: &mut impl Renderer,
+        extra: Option<&SwapChain>,
+        request: PresentRequest,
+    ) -> Result<Presented> {
         loop {
-            match self.present_to_output(render, &request)? {
+            match self.attempt_output(render, extra, &request)? {
                 PresentAttempt::Accepted(frame) => return Ok(frame),
                 PresentAttempt::Wait(fence) => fence.wait().await,
             }

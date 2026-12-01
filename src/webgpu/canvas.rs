@@ -1,9 +1,17 @@
 use super::{Renderer, Result, attachment};
 use crate::graphics::{Image, RenderError};
 
+pub(super) struct Canvas {
+    pub(super) copy_front: Option<Image>,
+    pub(super) html: web_sys::HtmlCanvasElement,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+}
+
 impl Renderer {
     pub fn present(&mut self, image: &Image) -> Result<()> {
-        let canvas = self.canvas.as_ref().ok_or(RenderError::Unsupported)?;
+        let canvas = self.outputs.current().ok_or(RenderError::Unsupported)?;
         if canvas
             .copy_front
             .as_ref()
@@ -17,7 +25,7 @@ impl Renderer {
     }
     pub(super) fn show(&mut self, sampled: &wgpu::BindGroup) -> Result<()> {
         self.flush()?;
-        let canvas = self.canvas.as_mut().ok_or(RenderError::Unsupported)?;
+        let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
         let (w, h) = (canvas.html.width(), canvas.html.height());
         if w == 0 || h == 0 {
             return Err(RenderError::WouldBlock);
@@ -61,15 +69,16 @@ impl Renderer {
 }
 
 pub(super) fn request_refresh(
+    window: web_sys::Window,
     periods: u8,
     tick: crate::graphics::BlitCompletion,
     fault: std::sync::Arc<std::sync::atomic::AtomicU8>,
 ) -> Result<()> {
     use wasm_bindgen::{JsCast, closure::Closure};
-    let window = web_sys::window().ok_or(RenderError::Unsupported)?;
+    let next_window = window.clone();
     let callback = Closure::once(move |_: f64| {
         if periods > 1 {
-            if request_refresh(periods - 1, tick.clone(), fault.clone()).is_ok() {
+            if request_refresh(next_window, periods - 1, tick.clone(), fault.clone()).is_ok() {
                 return;
             }
             fault.fetch_max(1, std::sync::atomic::Ordering::Release);
@@ -83,112 +92,124 @@ pub(super) fn request_refresh(
     Ok(())
 }
 
-impl Renderer {
-    pub(super) fn present_copy(
-        &mut self,
-        image: &Image,
-        source: Option<crate::graphics::SignedRect>,
-        destination: Option<crate::graphics::SignedRect>,
-        dirty: Option<&[crate::graphics::SignedRect]>,
-        gamma: Option<&std::rc::Rc<[[u16; 256]; 3]>>,
-    ) -> Result<()> {
-        use crate::graphics::{PixelFormat, SignedRect};
-        let canvas = self.canvas.as_mut().ok_or(RenderError::Unsupported)?;
-        let (width, height) = (canvas.html.width(), canvas.html.height());
-        if width == 0 || height == 0 {
-            return Err(RenderError::WouldBlock);
+pub(super) struct Outputs {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    primary: Option<Canvas>,
+    windows: std::collections::HashMap<u64, Canvas>,
+    pub(super) selected: Option<u64>,
+}
+impl Outputs {
+    pub(super) fn new(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        primary: Option<Canvas>,
+    ) -> Self {
+        Self {
+            instance,
+            adapter,
+            primary,
+            windows: Default::default(),
+            selected: None,
         }
-        if width > self.limits.max_texture_dimension_2d
-            || height > self.limits.max_texture_dimension_2d
-        {
-            return Err(RenderError::InvalidCall);
+    }
+    pub(super) fn current(&self) -> Option<&Canvas> {
+        match self.selected {
+            Some(key) => self.windows.get(&key),
+            None => self.primary.as_ref(),
         }
-        let src_bounds = SignedRect::full(image);
-        let bounds = SignedRect::new(0, 0, width as i32, height as i32);
-        let from = source.unwrap_or(src_bounds);
-        let to = destination.unwrap_or(bounds);
-        if !from.valid() || !to.valid() {
-            return Err(RenderError::InvalidCall);
+    }
+    pub(super) fn current_mut(&mut self) -> Option<&mut Canvas> {
+        match self.selected {
+            Some(key) => self.windows.get_mut(&key),
+            None => self.primary.as_mut(),
         }
-        // Canvas textures expire after composition. COPY needs an independent front because
-        // a guest can repaint the entire back buffer between two partial presents.
-        if canvas
-            .copy_front
-            .as_ref()
-            .is_none_or(|f| f.width() != width || f.height() != height)
-        {
-            canvas.copy_front = Some(
-                Image::gpu_surface(width, height, PixelFormat::Argb8888)
-                    .map_err(|_| RenderError::OutOfMemory)?,
-            );
-        }
-        let front = canvas.copy_front.as_ref().unwrap().clone();
-        if dirty.is_none()
-            && from == src_bounds
-            && to == bounds
-            && from == to
-            && image.format() == front.format()
-        {
-            self.copy_rect(image, super::full(image), &front, 0, 0)?;
-        } else if let Some(visible_source) = from.intersection(src_bounds) {
-            let dirty = dirty.unwrap_or(std::slice::from_ref(&visible_source));
-            let mut clips = Vec::new();
-            clips
-                .try_reserve_exact(dirty.len())
-                .map_err(|_| RenderError::OutOfMemory)?;
-            for r in dirty {
-                if let Some(c) = r
-                    .intersection(visible_source)
-                    .and_then(|part| mapped_clip(from, to, part).intersection(bounds))
-                {
-                    clips.push(crate::graphics::Rect {
-                        left: c.left as u32,
-                        top: c.top as u32,
-                        right: c.right as u32,
-                        bottom: c.bottom as u32,
-                    });
-                }
-            }
-            if let [clip] = clips.as_slice()
-                && from.right.abs_diff(from.left) == to.right.abs_diff(to.left)
-                && from.bottom.abs_diff(from.top) == to.bottom.abs_diff(to.top)
-                && front.format() == image.format()
-            {
-                let x = |v| (i64::from(from.left) + i64::from(v) - i64::from(to.left)) as u32;
-                let y = |v| (i64::from(from.top) + i64::from(v) - i64::from(to.top)) as u32;
-                let region = crate::graphics::Rect {
-                    left: x(clip.left),
-                    top: y(clip.top),
-                    right: x(clip.right),
-                    bottom: y(clip.bottom),
-                };
-                self.copy_rect(image, region, &front, clip.left, clip.top)?;
-            } else if !clips.is_empty() {
-                self.stretch_clips((image, from), (&front, to), &clips, false)?;
-            }
-        }
-        match gamma {
-            Some(ramp) => crate::graphics::Renderer::present_gamma_image(self, &front, ramp),
-            None => self.present(&front),
-        }
+    }
+    pub(super) fn select(&mut self, window: u64, primary: u64) -> Result<Option<u64>> {
+        let output = if self.windows.contains_key(&window) {
+            Some(window)
+        } else if window == primary && self.primary.is_some() {
+            None
+        } else {
+            return Err(RenderError::Unsupported);
+        };
+        Ok(std::mem::replace(&mut self.selected, output))
     }
 }
 
-fn mapped_clip(
-    from: crate::graphics::SignedRect,
-    to: crate::graphics::SignedRect,
-    part: crate::graphics::SignedRect,
-) -> crate::graphics::SignedRect {
-    // The first covered pixel center samples at or beyond the source region edge.
-    let edge = |v: i32, src: i32, end: i32, dst: i32, last: i32| {
-        let span = i128::from(end) - i128::from(src);
-        let offset = (i128::from(v) - i128::from(src)) * (i128::from(last) - i128::from(dst));
-        (i128::from(dst) + (2 * offset + span - 1) / (2 * span)) as i32
-    };
-    crate::graphics::SignedRect::new(
-        edge(part.left, from.left, from.right, to.left, to.right),
-        edge(part.top, from.top, from.bottom, to.top, to.bottom),
-        edge(part.right, from.left, from.right, to.left, to.right),
-        edge(part.bottom, from.top, from.bottom, to.top, to.bottom),
-    )
+impl Canvas {
+    pub(super) fn configure(
+        html: web_sys::HtmlCanvasElement,
+        surface: wgpu::Surface<'static>,
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        shaders: &super::Shaders,
+    ) -> Result<Self> {
+        let limit = device.limits().max_texture_dimension_2d;
+        if html.width() > limit || html.height() > limit {
+            return Err(RenderError::InvalidCall);
+        }
+        let config = surface
+            .get_default_config(adapter, html.width().max(1), html.height().max(1))
+            .ok_or(RenderError::Unsupported)?;
+        surface.configure(device, &config);
+        let pipeline = shaders.pipeline(device, config.format, None);
+        Ok(Self {
+            html,
+            surface,
+            config,
+            pipeline,
+            copy_front: None,
+        })
+    }
+}
+
+impl Renderer {
+    /// Associate a guest HWND with a host canvas on this existing GPU device and queue.
+    pub fn register_present_window(
+        &mut self,
+        window: u64,
+        canvas: web_sys::HtmlCanvasElement,
+    ) -> Result<()> {
+        self.live()?;
+        if window == 0
+            || self.outputs.windows.contains_key(&window)
+            || self
+                .outputs
+                .primary
+                .iter()
+                .chain(self.outputs.windows.values())
+                .any(|c| c.html == canvas)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        self.outputs
+            .windows
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        let surface = self
+            .outputs
+            .instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(|_| RenderError::Unsupported)?;
+        let output = Canvas::configure(
+            canvas,
+            surface,
+            &self.outputs.adapter,
+            &self.device,
+            &self.shaders,
+        )?;
+        self.outputs.windows.insert(window, output);
+        Ok(())
+    }
+    pub fn unregister_present_window(&mut self, window: u64) -> Result<()> {
+        if self.outputs.selected == Some(window) {
+            return Err(RenderError::InvalidCall);
+        }
+        self.outputs
+            .windows
+            .remove(&window)
+            .map(|_| ())
+            .ok_or(RenderError::InvalidCall)
+    }
 }

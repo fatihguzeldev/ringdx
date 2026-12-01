@@ -325,3 +325,79 @@ pub async fn verify_copy_rectangles(
     }
     Ok(())
 }
+
+#[wasm_bindgen]
+pub async fn verify_present_windows(
+    primary: web_sys::HtmlCanvasElement,
+    alternate: web_sys::HtmlCanvasElement,
+) -> Result<(), JsValue> {
+    use ex::*;
+    use ringdx::graphics::SignedRect;
+    let params = PresentationParameters {
+        window: 7,
+        swap_effect: SwapEffect::Copy,
+        interval: 0x8000_0000,
+        ..PresentationParameters::windowed(4, 2, PixelFormat::Argb8888)
+    };
+    let mut d = Factory::new(Version::D3d9)
+        .create_device(1, 1, params)
+        .map_err(js)?;
+    let mut gpu = Renderer::new(Some(primary)).await.map_err(js)?;
+    gpu.register_present_window(42, alternate.clone())
+        .map_err(js)?;
+    if gpu.register_present_window(42, alternate).is_ok() {
+        return Err(js("duplicate window registered"));
+    }
+    let rgba = |rgb: [u8; 3]| Some([rgb[0], rgb[1], rgb[2], 255].map(|c| f32::from(c) / 255.));
+    d.clear(&mut gpu, &[], rgba([176, 32, 48]), None, None)
+        .map_err(js)?;
+    d.present_when_ready(&mut gpu, PresentRequest::full())
+        .await
+        .map_err(js)?;
+    d.clear(&mut gpu, &[], rgba([48, 64, 176]), None, None)
+        .map_err(js)?;
+    let override_window = PresentRequest {
+        window_override: Some(42),
+        ..Default::default()
+    };
+    d.present_when_ready(&mut gpu, override_window.clone())
+        .await
+        .map_err(js)?;
+    let swap = d
+        .create_additional_swap_chain(PresentationParameters {
+            window: 42,
+            ..params
+        })
+        .map_err(js)?;
+    let extra = swap.back_buffer(0).map_err(js)?;
+    d.color_fill(&mut gpu, &extra, None, 0xff30b040)
+        .map_err(js)?;
+    let left = PresentRequest {
+        destination: Some(SignedRect::new(0, 0, 1, 2)),
+        ..Default::default()
+    };
+    d.present_chain_when_ready(&mut gpu, Some(&swap), left)
+        .await
+        .map_err(js)?;
+    d.clear(&mut gpu, &[], rgba([224, 192, 0]), None, None)
+        .map_err(js)?;
+    d.present_when_ready(
+        &mut gpu,
+        PresentRequest {
+            destination: Some(SignedRect::new(3, 0, 4, 2)),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(js)?;
+    gpu.unregister_present_window(42).map_err(js)?;
+    let count = d.last_present_count();
+    if !matches!(
+        d.present_when_ready(&mut gpu, override_window).await,
+        Err(ex::Error::NOT_AVAILABLE)
+    ) || d.last_present_count() != count
+    {
+        return Err(js("unregistered output accepted or consumed serial"));
+    }
+    Ok(())
+}

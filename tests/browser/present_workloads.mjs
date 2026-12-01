@@ -1,10 +1,20 @@
-import init, { setup_present_workload, verify_copy_rectangles } from "./generated/browser_fixture.js";
+import init, {
+  setup_present_workload,
+  verify_copy_rectangles,
+  verify_present_windows,
+} from "./generated/browser_fixture.js";
 
 async function scenario(width, height, latency, copy, overlay, warm, samples) {
   const canvas = document.querySelector("#ring");
   canvas.width = width;
   canvas.height = height;
-  const fixture = await setup_present_workload(canvas, latency, copy, overlay, false);
+  const fixture = await setup_present_workload(
+    canvas,
+    latency,
+    copy,
+    overlay,
+    false,
+  );
   const fences = [];
   let retire = null,
     copied = 0,
@@ -80,9 +90,16 @@ async function scenario(width, height, latency, copy, overlay, warm, samples) {
         "incorrect present counters " +
           JSON.stringify({ stats, maxBacklog, latency }),
       );
-    const expectedCopy = samples * ((copy ? 4 * width * height : 0) + (overlay ? 256 : 0));
-    if (copied !== expectedCopy || (warm >= 4 && stats[0] !== samples * (overlay ? 256 : 0)))
-      throw Error("unexpected present bandwidth " + JSON.stringify({ copied, expectedCopy, uploaded: stats[0] }));
+    const expectedCopy =
+      samples * ((copy ? 4 * width * height : 0) + (overlay ? 256 : 0));
+    if (
+      copied !== expectedCopy ||
+      (warm >= 4 && stats[0] !== samples * (overlay ? 256 : 0))
+    )
+      throw Error(
+        "unexpected present bandwidth " +
+          JSON.stringify({ copied, expectedCopy, uploaded: stats[0] }),
+      );
     await fixture.verify(warm + samples - 1);
     return {
       name: [
@@ -120,21 +137,30 @@ async function synchronizedFlips() {
   const fixture = await setup_present_workload(canvas, 3, false, false, true);
   try {
     let refreshed = false;
-    requestAnimationFrame(() => { refreshed = true; });
+    requestAnimationFrame(() => {
+      refreshed = true;
+    });
     fixture.render(0);
     if (!fixture.try_present(1)) throw Error("first synchronized flip blocked");
     fixture.render(0);
     if (fixture.try_present(1) || !fixture.try_present(0x101))
       throw Error("forced flip did not bypass the pending refresh");
     fixture.render(1);
-    if (!fixture.try_present(0x101) || refreshed || fixture.counters()[4] !== 3n)
+    if (
+      !fixture.try_present(0x101) ||
+      refreshed ||
+      fixture.counters()[4] !== 3n
+    )
       throw Error("consecutive forced flip was not accepted");
     const snapshot = createImageBitmap(canvas);
     fixture.render(0);
     await fixture.wait_present();
     if (!refreshed || fixture.counters()[4] !== 4n)
-      throw Error("blocking flip returned before the host rendering opportunity");
-    const bitmap = await snapshot, context = new OffscreenCanvas(32, 8).getContext("2d");
+      throw Error(
+        "blocking flip returned before the host rendering opportunity",
+      );
+    const bitmap = await snapshot,
+      context = new OffscreenCanvas(32, 8).getContext("2d");
     context.drawImage(bitmap, 0, 0);
     bitmap.close();
     const rgba = context.getImageData(25, 0, 1, 1).data;
@@ -156,22 +182,71 @@ async function copyRectangles() {
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
     const rgba = ctx.getImageData(0, 0, 8, 4).data;
-    for (let y=0; y<4; y++) for (let x=0; x<8; x++) {
-      let expected = [176,32,48,255];
-      if (y===1 || y===2) {
-        if (x < 2) expected = [48,176,64,255];
-        if (x === 4 || x===5) expected = [48,64,176,255];
+    for (let y = 0; y < 4; y++)
+      for (let x = 0; x < 8; x++) {
+        let expected = [176, 32, 48, 255];
+        if (y === 1 || y === 2) {
+          if (x < 2) expected = [48, 176, 64, 255];
+          if (x === 4 || x === 5) expected = [48, 64, 176, 255];
+        }
+        const i = (8 * y + x) * 4;
+        if (expected.some((byte, n) => rgba[i + n] !== byte))
+          throw Error(
+            "copy rectangle pixel " + [eight, x, y, ...rgba.slice(i, i + 4)],
+          );
       }
-      const i=(8*y+x)*4;
-      if (expected.some((byte,n) => rgba[i+n] !== byte))
-        throw Error("copy rectangle pixel " + [eight,x,y,...rgba.slice(i,i+4)]);
-    }
+  }
+}
+async function presentWindows() {
+  const primary = document.querySelector("#ring"),
+    alternate = document.querySelector("#raw");
+  for (const canvas of [primary, alternate]) {
+    canvas.width = 4;
+    canvas.height = 2;
+  }
+  const request = GPUAdapter.prototype.requestDevice;
+  let devices = 0;
+  GPUAdapter.prototype.requestDevice = function (...args) {
+    devices++;
+    return request.apply(this, args);
+  };
+  try {
+    await verify_present_windows(primary, alternate);
+  } finally {
+    GPUAdapter.prototype.requestDevice = request;
+  }
+  if (devices !== 1) throw Error("multiple GPU devices for two windows");
+  for (const [canvas, other] of [
+    [primary, false],
+    [alternate, true],
+  ]) {
+    const bitmap = await createImageBitmap(canvas),
+      ctx = new OffscreenCanvas(4, 2).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const rgba = ctx.getImageData(0, 0, 4, 2).data;
+    for (let y = 0; y < 2; y++)
+      for (let x = 0; x < 4; x++) {
+        const expected = other
+          ? x === 0
+            ? [48, 176, 64]
+            : [48, 64, 176]
+          : x === 3
+            ? [224, 192, 0]
+            : [176, 32, 48];
+        const i = 4 * (y * 4 + x);
+        if (expected.some((v, n) => rgba[i + n] !== v) || rgba[i + 3] !== 255)
+          throw Error(
+            "routed window pixel " + [other, x, y, ...rgba.slice(i, i + 4)],
+          );
+      }
   }
 }
 try {
   await init();
   await synchronizedFlips();
   await copyRectangles();
+  await presentWindows();
   const adapter = await navigator.gpu.requestAdapter(),
     q = new URLSearchParams(location.search),
     scenarios = [];

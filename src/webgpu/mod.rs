@@ -1,5 +1,6 @@
 mod batch;
 mod canvas;
+mod canvas_copy;
 mod composite;
 mod mip;
 mod programmable;
@@ -41,13 +42,6 @@ struct Resident {
     owner: WeakImage,
     gpu: GpuImage,
     revision: Cell<u64>,
-}
-struct Canvas {
-    copy_front: Option<Image>,
-    html: web_sys::HtmlCanvasElement,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
 }
 struct Batch {
     last_untextured: Option<(Key, [u32; 4])>,
@@ -99,7 +93,7 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     fault: Arc<AtomicU8>,
-    canvas: Option<Canvas>,
+    outputs: canvas::Outputs,
     shaders: Shaders,
     white: wgpu::BindGroup,
     sampler_groups: HashMap<(wgpu::TextureView, wgpu::TextureView, SamplerState), wgpu::BindGroup>,
@@ -172,22 +166,9 @@ impl Renderer {
         let white = GpuImage::new(&device, &shaders, 1, 1, COLOR);
         image::write(&queue, white.texture.as_image_copy(), &[255; 4], 4, 1, 1);
         let canvas = if let (Some(html), Some(surface)) = (canvas, surface) {
-            let limit = limits.max_texture_dimension_2d;
-            if html.width() > limit || html.height() > limit {
-                return Err(RenderError::InvalidCall);
-            }
-            let config = surface
-                .get_default_config(&adapter, html.width().max(1), html.height().max(1))
-                .ok_or(RenderError::Unsupported)?;
-            surface.configure(&device, &config);
-            let pipeline = shaders.pipeline(&device, config.format, None);
-            Some(Canvas {
-                copy_front: None,
-                html,
-                surface,
-                config,
-                pipeline,
-            })
+            Some(canvas::Canvas::configure(
+                html, surface, &adapter, &device, &shaders,
+            )?)
         } else {
             None
         };
@@ -197,7 +178,7 @@ impl Renderer {
             device,
             queue,
             fault,
-            canvas,
+            outputs: canvas::Outputs::new(instance, adapter, canvas),
             shaders,
             white: white.sampled.unwrap(),
             sampler_groups: Default::default(),
@@ -612,6 +593,17 @@ impl Render for Renderer {
     fn present_image(&mut self, image: &Image) -> Result<()> {
         self.present(image)
     }
+    fn with_present_window<T>(
+        &mut self,
+        window: u64,
+        primary: u64,
+        submit: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.outputs.select(window, primary)?;
+        let result = submit(self);
+        self.outputs.selected = previous;
+        result
+    }
     fn present_copy_image(
         &mut self,
         image: &Image,
@@ -626,17 +618,20 @@ impl Render for Renderer {
         &mut self,
         periods: u8,
     ) -> Result<Option<crate::graphics::BlitCompletion>> {
-        if self.canvas.is_none() {
-            return Err(RenderError::Unsupported);
-        }
+        let window = self
+            .outputs
+            .current()
+            .and_then(|c| c.html.owner_document())
+            .and_then(|document| document.default_view())
+            .ok_or(RenderError::Unsupported)?;
         let tick = crate::graphics::BlitCompletion::default();
-        canvas::request_refresh(periods, tick.clone(), self.fault.clone())?;
+        canvas::request_refresh(window, periods, tick.clone(), self.fault.clone())?;
         Ok(Some(tick))
     }
     fn present_gamma_image(&mut self, image: &Image, gamma: &Rc<[[u16; 256]; 3]>) -> Result<()> {
         if self
-            .canvas
-            .as_ref()
+            .outputs
+            .current()
             .and_then(|c| c.copy_front.as_ref())
             .is_some_and(|front| front.id() != image.id())
         {

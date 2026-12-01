@@ -62,10 +62,9 @@ impl Device {
         z: Option<f32>,
         stencil: Option<u8>,
     ) -> Result<()> {
-        if self.emulate_loss() {
+        if !self.rendering_active()? {
             return Ok(());
         }
-        self.live()?;
         self.check_targets()?;
         if z.is_some_and(|v| !(0.0..=1.0).contains(&v))
             || color.is_some_and(|v| !v.into_iter().all(f32::is_finite))

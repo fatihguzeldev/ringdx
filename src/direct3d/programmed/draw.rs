@@ -297,17 +297,25 @@ impl Device {
         count: u32,
         source: Geometry,
     ) -> Result<()> {
-        if self.emulate_loss() {
+        if !self.rendering_active()? {
             return Ok(());
         }
-        self.live()?;
         if !self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);
         }
-        let key = super::replay::BoundDraw::new(&self.state, kind, count, &source);
-        if let Some((record, range)) = key.and_then(|k| self.state.replay.find(k)) {
+        if let Some((record, range)) = self.state.replay.find(kind, count, &source) {
             return record.submit(&self.state, range, b);
         }
+        self.resolve_draw(b, kind, count, source)
+    }
+    fn resolve_draw(
+        &mut self,
+        b: &mut impl gpu::Backend,
+        kind: Primitive,
+        count: u32,
+        source: Geometry,
+    ) -> Result<()> {
+        let key = super::replay::BoundDraw::new(&self.state, kind, count, &source);
         let transient = matches!(
             &source,
             Geometry::User {

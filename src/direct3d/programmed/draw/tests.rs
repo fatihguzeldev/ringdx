@@ -26,6 +26,43 @@ impl gpu::Backend for Recording {
     }
 }
 #[test]
+fn repeated_bound_draws_validate_changed_ranges_and_declarations() {
+    let mut d = Factory::new(Version::D3d9)
+        .create_device(
+            1,
+            1,
+            PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+        )
+        .unwrap();
+    d.set_fvf(0x44).unwrap();
+    let vb = d
+        .create_buffer(BufferKind::Vertex, 120, Usage(0), Pool::Managed)
+        .unwrap();
+    d.set_stream(0, Some(&vb), 0, 20).unwrap();
+    d.begin_scene().unwrap();
+    let mut rec = Recording::default();
+    for (start, count) in [(0, 1), (3, 1), (0, 2), (6, 0)] {
+        d.draw_primitive(&mut rec, Primitive::Triangles, start, count)
+            .unwrap();
+    }
+    assert_eq!(rec.calls, 3);
+    for (start, count) in [(1, 2), (u32::MAX, 1), (0, u32::MAX)] {
+        assert_eq!(
+            d.draw_primitive(&mut rec, Primitive::Triangles, start, count),
+            Err(Error::INVALID_CALL)
+        );
+    }
+    d.set_vertex_declaration(None).unwrap();
+    assert_eq!(
+        d.draw_primitive(&mut rec, Primitive::Triangles, 0, 1),
+        Err(Error::INVALID_CALL)
+    );
+    d.set_fvf(0x44).unwrap();
+    d.draw_primitive(&mut rec, Primitive::Triangles, 3, 1)
+        .unwrap();
+    assert_eq!(rec.calls, 4);
+}
+#[test]
 fn an_unbound_declared_sampler_reads_opaque_black_in_each_dimension() {
     let mut d = Factory::new(Version::D3d9)
         .create_device(

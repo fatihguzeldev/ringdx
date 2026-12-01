@@ -379,6 +379,16 @@ impl Device {
     pub(super) fn emulate_loss(&self) -> bool {
         self.classic_loss() && !self.loss_reported
     }
+    pub(super) fn rendering_active(&self) -> Result<bool> {
+        match self.live() {
+            Err(Error::DEVICE_LOST | Error::DEVICE_NOT_RESET)
+                if self.version != Version::D3d9Ex && !self.loss_reported =>
+            {
+                Ok(false)
+            }
+            status => status.map(|()| true),
+        }
+    }
     pub(super) fn live(&self) -> Result<()> {
         match self.status() {
             DeviceStatus::Ready => Ok(()),

@@ -242,8 +242,12 @@ impl State {
             (Member::Layout, Value::Layout(d, f)) => {
                 self.layout = d;
                 self.fvf = f;
+                self.replay.bind(self.layout.as_ref(), &self.shaders);
             }
-            (Member::Shader(s), Value::Shader(v)) => self.shaders[s] = v,
+            (Member::Shader(s), Value::Shader(v)) => {
+                self.shaders[s] = v;
+                self.replay.bind(self.layout.as_ref(), &self.shaders);
+            }
             (Member::Float(s, r), Value::Float(v)) => Rc::make_mut(&mut self.banks[s]).float[r] = v,
             (Member::Int(s, r), Value::Int(v)) => Rc::make_mut(&mut self.banks[s]).int[r] = v,
             (Member::Bool(s, r), Value::U32(v)) => {

@@ -168,16 +168,16 @@ impl Objects {
         stage: u32,
         texture: Option<ObjectId>,
     ) -> Result<()> {
-        if let Some(id) = texture {
-            if let Object::Mono(m) = &self.entry(id)?.object {
-                if id.interface != Interface::Texture9 {
-                    return Err(Error::INVALID_CALL);
-                }
-                let texture = m.clone();
-                return self
-                    .device_mut(device)?
-                    .set_mono_texture(stage, Some(&texture));
+        if let Some(id) = texture
+            && let Object::Mono(m) = &self.entry(id)?.object
+        {
+            if id.interface != Interface::Texture9 {
+                return Err(Error::INVALID_CALL);
             }
+            let texture = m.clone();
+            return self
+                .device_mut(device)?
+                .set_mono_texture(stage, Some(&texture));
         }
         let t = texture.map(|id| self.texture(id).cloned()).transpose()?;
         self.device_mut(device)?.set_texture(stage, t.as_ref())

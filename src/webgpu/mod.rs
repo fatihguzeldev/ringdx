@@ -72,6 +72,7 @@ pub struct Statistics {
     /// Host bytes passed to surface and palette texture uploads.
     pub texture_bytes_uploaded: u64,
     pub readbacks: u64,
+    pub source_key_blits: u64,
     pub geometry_bytes_uploaded: u64,
     /// Vertex and index bytes copied into mutable per-batch geometry streams.
     pub geometry_bytes_packed: u64,
@@ -101,6 +102,7 @@ pub struct Renderer {
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
     compositor: Option<composite::Compositor>,
+    key_pipeline: Option<wgpu::RenderPipeline>,
     packed_snapshot: Option<GpuImage>,
     static_vertices: static_vertices::Cache,
     vertex_stream: Stream,
@@ -189,6 +191,7 @@ impl Renderer {
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
             compositor: None,
+            key_pipeline: None,
             packed_snapshot: None,
             static_vertices: Default::default(),
             vertex_stream: Stream::default(),
@@ -566,6 +569,9 @@ impl Render for Renderer {
     }
     fn resolve_indexed(&mut self, indices: &Image, palette: &Image) -> Result<Image> {
         self.indexed_image(indices, palette)
+    }
+    fn blit_source_key(&mut self, blit: crate::graphics::SourceKeyBlit<'_>) -> Result<()> {
+        self.copy_keyed(blit)
     }
     fn copy_rect(
         &mut self,

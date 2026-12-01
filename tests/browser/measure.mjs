@@ -27,7 +27,10 @@ async function run() {
   await candidate.verify_cull();
   await candidate.verify_dirty_upload();
   await candidate.verify_cache_limits();
-  await candidate.verify_flips();
+  const keyedFlipBlitGpuMs = await timeGpu(
+    () => candidate.verify_flips(),
+    "DirectDraw source-key blit",
+  );
   for (const nativeKey of [false, true]) {
     const expected = await candidate.overlay_pixels(nativeKey);
     const copy = document.createElement("canvas");
@@ -166,6 +169,7 @@ async function run() {
       "frameThroughQueueCompletionMs",
       "cpuThroughSubmitMs",
     ],
+    keyedFlipBlitGpuMs,
     gpuTiming: "sumOfRenderPassDurationsMs",
     scenarios,
   };

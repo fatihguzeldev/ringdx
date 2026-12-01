@@ -19,34 +19,38 @@ pub(super) struct Compositor {
     unused_indices: wgpu::TextureView,
     output: Option<GpuImage>,
 }
+pub(super) fn layer_pipeline(d: &wgpu::Device, entry: &str) -> wgpu::RenderPipeline {
+    let module = d.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("DirectDraw display layers"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("screen"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: image::COLOR,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Compositor {
     fn new(d: &wgpu::Device) -> Self {
-        let module = d.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("DirectDraw display layers"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("screen"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("compose"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: image::COLOR,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = layer_pipeline(d, "compose");
         let lookup = |width, format| {
             d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("display lookup"),

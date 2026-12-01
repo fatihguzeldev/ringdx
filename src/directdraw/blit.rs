@@ -1,5 +1,5 @@
 use super::*;
-use crate::graphics::{Clear, Rect as GpuRect, RenderError, Renderer};
+use crate::graphics::{Clear, Rect as GpuRect, RenderError, Renderer, SourceKeyBlit};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RasterOp {
@@ -340,7 +340,7 @@ impl Surface {
                 Some([r]) => Some(*r),
                 _ => None,
             };
-            if let (Some(from), Some(c)) = (from, copy_area)
+            let submitted = if let (Some(from), Some(c)) = (from, copy_area)
                 && options == Blit::default()
                 && from.format() == dest.format()
                 && size(src) == size(dst)
@@ -351,18 +351,46 @@ impl Surface {
                 let sx = src.left + (c.left - dst.left);
                 let sy = src.top + (c.top - dst.top);
                 let original = Rect::new(sx, sy, sx + (c.right - c.left), sy + (c.bottom - c.top));
-                match r.copy_rect(from, gpu_rect(original), &dest, c.left as u32, c.top as u32) {
-                    Err(RenderError::Unsupported) => (),
-                    Ok(()) => {
-                        let fence = r.blit_completion()?;
-                        self.set_blt_completion(fence.clone());
-                        if let Some((s, _)) = &source {
-                            s.set_blt_completion(fence);
-                        }
-                        return Ok(());
+                r.copy_rect(from, gpu_rect(original), &dest, c.left as u32, c.top as u32)
+            } else if let (Some(from), Some(key)) = (from, source_key)
+                && dest.format() == PixelFormat::Argb8888
+                && from.format() == dest.format()
+                && (!dest.cpu_is_current() || !from.cpu_is_current())
+                && from.id() != dest.id()
+                && options.op == RasterOp::Copy
+                && !options.destination_key
+                && !options.mirror_x
+                && !options.mirror_y
+            {
+                let regions: Vec<_> = clips
+                    .as_deref()
+                    .unwrap_or(std::slice::from_ref(&area))
+                    .iter()
+                    .copied()
+                    .map(gpu_rect)
+                    .collect();
+                r.blit_source_key(SourceKeyBlit {
+                    source: from,
+                    source_rect: gpu_rect(src),
+                    destination: &dest,
+                    destination_rect: [dst.left, dst.top, dst.right, dst.bottom],
+                    clips: &regions,
+                    key,
+                })
+            } else {
+                Err(RenderError::Unsupported)
+            };
+            match submitted {
+                Ok(()) => {
+                    let fence = r.blit_completion()?;
+                    self.set_blt_completion(fence.clone());
+                    if let Some((s, _)) = &source {
+                        s.set_blt_completion(fence);
                     }
-                    Err(e) => return Err(e.into()),
+                    return Ok(());
                 }
+                Err(RenderError::Unsupported) => (),
+                Err(e) => return Err(e.into()),
             }
             if let Some(fill) = options.op.fill_value()
                 && !dest.cpu_is_current()

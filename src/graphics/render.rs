@@ -8,6 +8,17 @@ pub struct Rect {
     pub bottom: u32,
 }
 
+/// Copy source texels outside the inclusive native key range, preserving their alpha.
+/// Destination coordinates are signed so clipping does not change stretch sampling.
+pub struct SourceKeyBlit<'a> {
+    pub source: &'a Image,
+    pub source_rect: Rect,
+    pub destination: &'a Image,
+    pub destination_rect: [i32; 4],
+    pub clips: &'a [Rect],
+    pub key: (u32, u32),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
@@ -243,6 +254,9 @@ pub trait Renderer {
         _indices: &Image,
         _palette: &Image,
     ) -> Result<Image, RenderError> {
+        Err(RenderError::Unsupported)
+    }
+    fn blit_source_key(&mut self, _blit: SourceKeyBlit<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
     /// Copy one native-format rectangle without a CPU visibility boundary.

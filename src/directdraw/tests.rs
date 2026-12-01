@@ -655,3 +655,79 @@ fn alpha_palette_requires_a_texture_and_reaches_both_native_conversion_paths() {
         }
     }
 }
+
+#[test]
+fn native_source_keys_keep_cpu_sprites_aliases_and_unused_bits_on_the_exact_path() {
+    use crate::graphics::{Clear, Draw, RenderError, Renderer, SourceKeyBlit};
+    #[derive(Default)]
+    struct Backend(usize);
+    impl Renderer for Backend {
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn blit_source_key(&mut self, _: SourceKeyBlit<'_>) -> Result<(), RenderError> {
+            self.0 += 1;
+            Err(RenderError::WouldBlock)
+        }
+    }
+    let dd = factory();
+    let keyed = Blit {
+        source_key: true,
+        ..Default::default()
+    };
+    let mut backend = Backend::default();
+    for format in [Argb8888, Xrgb8888] {
+        let desc = SurfaceDesc::offscreen(4, 1, format);
+        let src = dd.create_surface(desc).unwrap();
+        let dst = dd.create_surface(desc).unwrap();
+        src.set_color_key(true, Some((0x7f00_0042, 0x7f00_0042)))
+            .unwrap();
+        let image = src.backing_image().unwrap();
+        let initial = [0x7f00_0042u32, 0x8000_0042, 3, 4];
+        image.write(|bytes| {
+            for (word, out) in initial.into_iter().zip(bytes.chunks_exact_mut(4)) {
+                out.copy_from_slice(&word.to_le_bytes());
+            }
+        });
+        dst.blt_with_renderer(&mut backend, None, Some(&src), None, keyed)
+            .unwrap();
+        assert_eq!(
+            bytes(&dst),
+            [0u32, 0x8000_0042, 3, 4].map(u32::to_le_bytes).concat()
+        );
+        assert_eq!(backend.0, 0);
+        let alias = dd.duplicate_surface(&src).unwrap();
+        alias
+            .blt_fast_with_renderer(&mut backend, [1, 0], &src, Some(Rect::new(0, 0, 3, 1)), 1)
+            .unwrap();
+        assert_eq!(
+            bytes(&src),
+            [0x7f00_0042u32, 0x8000_0042, 0x8000_0042, 3]
+                .map(u32::to_le_bytes)
+                .concat()
+        );
+        image.mark_gpu_write();
+        assert_eq!(
+            alias.blt_fast_with_renderer(
+                &mut backend,
+                [1, 0],
+                &src,
+                Some(Rect::new(0, 0, 3, 1)),
+                1
+            ),
+            Err(Error::ReadbackRequired(image.id()))
+        );
+        let result = dst.blt_with_renderer(&mut backend, None, Some(&src), None, keyed);
+        if format == Argb8888 {
+            assert_eq!(result, Err(Error::WasStillDrawing));
+            assert_eq!(backend.0, 1);
+            backend.0 = 0;
+        } else {
+            assert_eq!(result, Err(Error::ReadbackRequired(image.id())));
+            assert_eq!(backend.0, 0);
+        }
+    }
+}

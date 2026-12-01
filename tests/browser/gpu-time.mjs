@@ -30,7 +30,7 @@ export function gpuTimers() {
   };
   const create = GPUDevice.prototype.createCommandEncoder;
   const pass = GPUCommandEncoder.prototype.beginRenderPass;
-  return async function timed(render) {
+  return async function timed(render, passLabel) {
     let device,
       count = 0;
     GPUDevice.prototype.createCommandEncoder = function (...args) {
@@ -41,7 +41,8 @@ export function gpuTimers() {
     GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
       const owner = encoders.get(this),
         pool = devices.get(owner);
-      if (!pool) return pass.call(this, descriptor);
+      if (!pool || (passLabel && descriptor.label !== passLabel))
+        return pass.call(this, descriptor);
       if ((device && owner !== device) || count + 2 > 8)
         throw Error("unexpected timed pass");
       device = owner;
@@ -54,7 +55,7 @@ export function gpuTimers() {
       return pass.call(this, { ...descriptor, timestampWrites });
     };
     try {
-      render();
+      await render();
     } finally {
       GPUDevice.prototype.createCommandEncoder = create;
       GPUCommandEncoder.prototype.beginRenderPass = pass;

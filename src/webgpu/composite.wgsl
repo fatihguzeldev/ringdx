@@ -26,9 +26,18 @@ fn native(c:vec4u, f:u32, index:u32)->u32 {
     let rgb=(c.r<<16u)|(c.g<<8u)|c.b;
     return select(rgb,(c.a<<24u)|rgb,f==5u);
 }
+fn source_at(xy:vec2u)->vec2i {
+    return vec2i(params.source.xy+(xy-params.destination.xy)*params.source.zw/params.destination.zw);
+}
+@fragment fn keyed_blit(@builtin(position) pos:vec4f)->@location(0) vec4f {
+    let pixel=textureLoad(layer,source_at(vec2u(pos.xy)),0);
+    let word=native(vec4u(round(pixel*255.)),5u,0u);
+    if word>=params.keys.x && word<=params.keys.y { discard; }
+    return pixel;
+}
 @fragment fn compose(@builtin(position) pos:vec4f)->@location(0) vec4f {
     let xy=vec2u(pos.xy);
-    let uv=params.source.xy+(xy-params.destination.xy)*params.source.zw/params.destination.zw;
+    let uv=source_at(xy);
     let c=vec4u(round(textureLoad(layer,vec2i(uv),0)*255.));
     if params.formats.z!=0u {
         var index=0u;

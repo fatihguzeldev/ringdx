@@ -163,9 +163,55 @@ impl Probe {
                 mesh.extend_from_slice(&word.to_le_bytes());
             }
         }
-        let mut last = 0;
-        for expected in [0xffff0000, 0xff00ff00] {
-            if last != 0 {
+        // Each source row has a different pattern. The three inclusive key
+        // values, their two neighbors and a different-alpha twin all occur.
+        let key = 0x7e12_3456u32;
+        let sprite = dd
+            .create_surface(dd::SurfaceDesc::render_target(6, 4, PixelFormat::Argb8888))
+            .map_err(js)?;
+        sprite
+            .set_color_key(true, Some((key, key + 2)))
+            .map_err(js)?;
+        let sprite_image = sprite.render_image().map_err(js)?;
+        sprite_image
+            .try_write(|bytes| {
+                bytes.fill(0xef);
+                for (row, words) in [
+                    [key - 1, key, key + 1, key + 2],
+                    [key + 3, key - 0x0100_0000, 0, 0xff22_8844],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let offset = (row + 1) * sprite_image.pitch() as usize + 4;
+                    for (word, dest) in words.into_iter().zip(bytes[offset..].chunks_exact_mut(4)) {
+                        dest.copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+            })
+            .map_err(js)?;
+        // A GPU write replaces the zero in the lower row. A CPU snapshot would
+        // now choose the wrong native texel even if its stale bytes were readable.
+        self.renderer
+            .clear(Clear {
+                target: &sprite_image,
+                depth: None,
+                rects: &[Rect {
+                    left: 3,
+                    top: 2,
+                    right: 4,
+                    bottom: 3,
+                }],
+                color: Some([1., 0., 1., 0.]),
+                z: None,
+                stencil: None,
+            })
+            .map_err(js)?;
+        let initial_front = front.backing_image().map_err(js)?.id();
+        let initial_back = back.backing_image().map_err(js)?.id();
+        let before = self.renderer.statistics();
+        for frame in 0..2 {
+            if frame == 1 {
                 palette
                     .set_entries(
                         1,
@@ -188,29 +234,76 @@ impl Probe {
                 )
                 .map_err(js)?;
             device.end_scene().map_err(js)?;
-            let drawn = back.render_image().map_err(js)?.id();
-            let presented = front.flip(None).map_err(js)?;
-            if presented.id() != drawn {
-                return Err(js("flip selected different storage from draw"));
+            let left = 5 + frame * 15;
+            let clip = dd::Clipper::new();
+            clip.set_clip_list(Some(&[
+                dd::Rect::new(left + 1, 7, left + 6, 13),
+                dd::Rect::new(left + 7, 7, left + 12, 13),
+            ]))
+            .map_err(js)?;
+            back.set_clipper(Some(clip));
+            back.blt_with_renderer(
+                &mut self.renderer,
+                Some(dd::Rect::new(left, 7, left + 12, 13)),
+                Some(&sprite),
+                Some(dd::Rect::new(1, 1, 5, 3)),
+                dd::Blit {
+                    source_key: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(js)?;
+            back.set_clipper(None);
+            let (shown, drawn) = if frame == 0 {
+                (initial_front, initial_back)
+            } else {
+                (initial_back, initial_front)
+            };
+            if front.backing_image().map_err(js)?.id() != shown
+                || back.render_image().map_err(js)?.id() != drawn
+                || front.flip(None).map_err(js)?.id() != drawn
+                || back.render_image().map_err(js)?.id() != shown
+            {
+                return Err(js("keyed blit and flip changed the wrong backing"));
             }
             front.present(&mut self.renderer).await.map_err(js)?;
-            for (surface, color) in [(&front, expected), (&back, last)] {
-                let image = surface.backing_image().map_err(js)?;
-                self.renderer.readback(&image).await.map_err(js)?;
-                let offset = 8 * image.pitch() as usize + 8 * 4;
-                let pixel = image
-                    .try_read(|bytes| {
-                        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-                    })
-                    .map_err(js)?;
-                if pixel != color {
-                    return Err(js(format!(
-                        "after {expected:08x}, surface {}: expected {color:08x}, got {pixel:08x}",
-                        surface.id()
-                    )));
-                }
-            }
-            last = expected;
+        }
+        let after = self.renderer.statistics();
+        if after.readbacks != before.readbacks
+            || after.source_key_blits - before.source_key_blits != 2
+        {
+            return Err(js("draw / keyed blit / flip did not remain on the GPU"));
+        }
+        // Both completed frames are still present on their separate backings.
+        // Check every pixel of the two sprite neighborhoods only after both flips.
+        for (surface, color, left) in [(&front, 0xff00_ff00u32, 20), (&back, 0xffff_0000, 5)] {
+            let image = surface.backing_image().map_err(js)?;
+            self.renderer.readback(&image).await.map_err(js)?;
+            image
+                .try_read(|bytes| {
+                    for y in 6..14 {
+                        for x in 4..33 {
+                            let dx = x - left;
+                            let expected = match (y, dx) {
+                                (7..=9, 1..=2) => key - 1,
+                                (10..=12, 1..=2) => key + 3,
+                                (10..=12, 3..=5) => key - 0x0100_0000,
+                                (10..=12, 7..=8) => 0x00ff_00ff,
+                                (10..=12, 9..=11) => 0xff22_8844,
+                                _ => color,
+                            };
+                            let at = y as usize * image.pitch() as usize + x as usize * 4;
+                            let got = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                            if got != expected {
+                                return Err(js(format!(
+                                    "flip sprite at ({x},{y}): {got:08x}, expected {expected:08x}"
+                                )));
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(js)??;
         }
         Ok(())
     }

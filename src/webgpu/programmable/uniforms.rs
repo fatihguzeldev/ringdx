@@ -200,6 +200,13 @@ impl Uniforms {
         });
         Ok((group, offsets))
     }
+    pub fn discard_uploads(&mut self) {
+        self.last = None;
+        self.banks.clear();
+        self.fixed.clear();
+        self.palettes.clear();
+        self.pages.clear();
+    }
     pub fn flush(&mut self, queue: &wgpu::Queue) {
         self.pages.flush(queue);
     }

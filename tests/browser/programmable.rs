@@ -157,30 +157,48 @@ impl Probe {
                 options: Default::default(),
                 srgb: false,
             }];
-            Backend::draw(
-                &mut self.renderer,
-                &Draw {
-                    colors: &colors,
-                    depth: None,
-                    shader: &shader,
-                    fixed: None,
-                    registers: [&vs, &red],
-                    streams: &streams,
-                    indices: None,
-                    primitive: Assembly::Triangles,
-                    range: 0..3,
-                    base_vertex: 0,
-                    instances: 1,
-                    textures: &textures,
-                    raster: Default::default(),
-                    viewport: None,
-                    points: None,
-                    scissor: None,
-                    stencil_reference: 0,
-                    blend_constant: None,
-                },
-            )
-            .map_err(js)?;
+            let draw = Draw {
+                colors: &colors,
+                depth: None,
+                shader: &shader,
+                fixed: None,
+                registers: [&vs, &red],
+                streams: &streams,
+                indices: None,
+                primitive: Assembly::Triangles,
+                range: 0..3,
+                base_vertex: 0,
+                instances: 1,
+                textures: &textures,
+                raster: Default::default(),
+                viewport: None,
+                points: None,
+                scissor: None,
+                stencil_reference: 0,
+                blend_constant: None,
+            };
+            Backend::draw(&mut self.renderer, &draw).map_err(js)?;
+            if kind == 2 {
+                let mut invalid = textures.clone();
+                invalid[0].options.max_anisotropy = 0;
+                for _ in 0..3 {
+                    let mut bank = Rc::new(ShaderUniforms::default());
+                    let rejected = Draw {
+                        registers: [&bank, &bank],
+                        textures: &invalid,
+                        raster: draw.raster.clone(),
+                        range: draw.range.clone(),
+                        ..draw
+                    };
+                    let result = Backend::draw_transient(&mut self.renderer, &rejected);
+                    if result != Err(ringdx::graphics::RenderError::InvalidCall)
+                        || Rc::get_mut(&mut bank).is_none()
+                    {
+                        return Err(js("rejected draw retained its constant snapshot"));
+                    }
+                }
+            }
+
             self.renderer.readback(&target).await.map_err(js)?;
             let actual = target
                 .try_read(|b| <[u8; 4]>::try_from(&b[..4]).unwrap())

@@ -79,6 +79,10 @@ impl UploadPages {
         })
     }
 
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
+
     pub fn flush(&mut self, queue: &wgpu::Queue) {
         for page in &mut self.pages {
             if !page.pending.is_empty() {

@@ -187,6 +187,26 @@ impl Backend for Renderer {
 }
 impl Renderer {
     fn draw_program(&mut self, draw: &Draw, transient: bool) -> Result<()> {
+        self.record_program(draw, transient).inspect_err(|error| {
+            self.discard_rejected_draw(*error);
+        })
+    }
+
+    #[cold]
+    fn discard_rejected_draw(&mut self, error: RenderError) {
+        if error == RenderError::OutOfMemory {
+            // A later allocation may fail after staging earlier streams or banks.
+            // Submit previously accepted draws before releasing their upload pages.
+            self.flush_program();
+            self.program.transient = None;
+            if let Some(uniforms) = self.program.uniforms.get_mut() {
+                uniforms.discard_uploads();
+            }
+        }
+        self.program.pipelines.retire();
+    }
+
+    fn record_program(&mut self, draw: &Draw, transient: bool) -> Result<()> {
         self.live()?;
         let (viewport, scissor) = validate(draw, &self.limits)?;
 
@@ -283,10 +303,10 @@ impl Renderer {
         let count = expanded
             .as_ref()
             .map_or(draw.instances, |(_, count)| *count);
-        self.program
+        let uniforms = self
+            .program
             .uniforms
             .get_or_init(|| uniforms::Uniforms::new(&self.device));
-        let uniforms = self.program.uniforms.get_mut().unwrap();
         let (pipeline, samples_layout, polygon_layout) = self.program.pipelines.get(
             &self.device,
             &uniforms.layout,
@@ -295,13 +315,6 @@ impl Renderer {
             colors,
             depth,
         );
-        let (constants, constant_offsets) = uniforms.bind(
-            &self.device,
-            draw.registers,
-            viewport,
-            draw.points,
-            draw.fixed,
-        )?;
         let samples = self.shader_textures(draw, &samples_layout)?;
         // Realization orders CPU changes to any color or depth surface after queued draws.
         let colors = draw
@@ -314,6 +327,13 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>>>()?;
         let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
+        let (constants, constant_offsets) = self.program.uniforms.get_mut().unwrap().bind(
+            &self.device,
+            draw.registers,
+            viewport,
+            draw.points,
+            draw.fixed,
+        )?;
         let mut gpu_streams = Vec::new();
         let mut all_resident = true;
         let mut bind = |data: &std::rc::Rc<[u8]>, window, offset| -> Result<_> {

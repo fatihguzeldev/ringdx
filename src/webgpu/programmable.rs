@@ -290,7 +290,7 @@ impl Renderer {
         let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
         let mut gpu_streams = Vec::new();
         let mut all_resident = true;
-        let mut bind = |data: &std::rc::Rc<[u8]>, window, offset| {
+        let mut bind = |data: &std::rc::Rc<[u8]>, window, offset| -> Result<_> {
             if transient {
                 let pages = self.program.transient.get_or_insert_with(|| {
                     upload::UploadPages::new(
@@ -298,12 +298,12 @@ impl Renderer {
                         4,
                     )
                 });
-                let slice = pages.put(&self.device, data);
+                let slice = pages.put(&self.device, data)?;
                 self.stats.geometry_bytes_uploaded += data.len().next_multiple_of(4) as u64;
-                (
+                Ok((
                     (*slice.buffer).clone(),
                     u64::from(slice.offset) + u64::from(offset),
-                )
+                ))
             } else {
                 let (buffer, full) = self.program.geometry.bind(
                     &self.device,
@@ -313,7 +313,7 @@ impl Renderer {
                     &mut self.stats.geometry_bytes_uploaded,
                 );
                 all_resident &= full;
-                (buffer, u64::from(offset))
+                Ok((buffer, u64::from(offset)))
             }
         };
         for (slot, _) in inputs.0.iter().enumerate().filter(|(_, s)| s.is_some()) {
@@ -322,13 +322,17 @@ impl Renderer {
                 &source.data,
                 geometry::fetch_window(draw, source),
                 source.byte_offset,
-            );
+            )?;
             gpu_streams.push((source.slot, buffer, offset));
         }
-        let index = draw.indices.filter(|_| expanded.is_none()).map(|i| {
-            let (buffer, offset) = bind(&i.data, 0..i.data.len(), i.byte_offset);
-            (buffer, offset, pipeline::index(i.format))
-        });
+        let index = draw
+            .indices
+            .filter(|_| expanded.is_none())
+            .map(|i| {
+                let (buffer, offset) = bind(&i.data, 0..i.data.len(), i.byte_offset)?;
+                Ok::<_, RenderError>((buffer, offset, pipeline::index(i.format)))
+            })
+            .transpose()?;
         let pass = self.program.batch.get_or_insert_with(|| {
             let mut padded = Vec::new();
             let colors = colors

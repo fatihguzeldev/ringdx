@@ -29,16 +29,16 @@ fn snapshot<T, U: bytemuck::Pod>(
     device: &wgpu::Device,
     bank: &Rc<T>,
     data: impl FnOnce(&T) -> &U,
-) -> Slice {
-    map.entry(Rc::as_ptr(bank))
-        .or_insert_with(|| {
-            (
-                Rc::downgrade(bank),
-                pages.put(device, bytemuck::bytes_of(data(bank))),
-            )
-        })
-        .1
-        .clone()
+) -> Result<Slice> {
+    use std::collections::hash_map::Entry;
+    let value = match map.entry(Rc::as_ptr(bank)) {
+        Entry::Occupied(e) => e.into_mut(),
+        Entry::Vacant(e) => {
+            let slice = pages.put(device, bytemuck::bytes_of(data(bank)))?;
+            e.insert((Rc::downgrade(bank), slice))
+        }
+    };
+    Ok(value.1.clone())
 }
 pub(super) struct Uniforms {
     pub layout: wgpu::BindGroupLayout,
@@ -72,11 +72,17 @@ impl Uniforms {
             },
             count: None,
         });
-        let mut pages = UploadPages::new(
+        let pages = UploadPages::new(
             wgpu::BufferUsages::UNIFORM,
             device.limits().min_uniform_buffer_offset_alignment,
         );
-        let identity = pages.put(device, bytemuck::bytes_of(&FixedUniforms::default()));
+        let identity = Slice {
+            buffer: Rc::new(uniform(
+                device,
+                bytemuck::bytes_of(&FixedUniforms::default()),
+            )),
+            offset: 0,
+        };
         Self {
             layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Direct3D shader constants"),
@@ -109,8 +115,9 @@ impl Uniforms {
         if !viewport.near.is_finite() || !viewport.far.is_finite() {
             return Err(RenderError::InvalidCall);
         }
-        let banks =
+        let [vs, ps] =
             registers.map(|bank| snapshot(&mut self.banks, &mut self.pages, device, bank, |v| v));
+        let banks = [vs?, ps?];
         let palette = fixed.and_then(|v| v.palette.as_ref()).map_or_else(
             || self.unused_palette.clone(),
             |p| {
@@ -126,14 +133,12 @@ impl Uniforms {
                     .clone()
             },
         );
-        let fixed = fixed.map_or_else(
-            || self.identity.clone(),
-            |bank| {
-                snapshot(&mut self.fixed, &mut self.pages, device, bank, |v| {
-                    &v.uniforms
-                })
-            },
-        );
+        let fixed = match fixed {
+            Some(bank) => snapshot(&mut self.fixed, &mut self.pages, device, bank, |v| {
+                &v.uniforms
+            })?,
+            None => self.identity.clone(),
+        };
         let offsets = [banks[0].offset, banks[1].offset, fixed.offset];
         let banks = banks.map(|s| (*s.buffer).clone());
         let fixed = (*fixed.buffer).clone();

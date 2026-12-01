@@ -1,3 +1,5 @@
+use super::Result;
+use crate::graphics::RenderError;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -29,7 +31,7 @@ impl UploadPages {
         }
     }
 
-    pub fn put(&mut self, device: &wgpu::Device, bytes: &[u8]) -> Slice {
+    pub fn put(&mut self, device: &wgpu::Device, bytes: &[u8]) -> Result<Slice> {
         let size = bytes.len() as u64;
         let alignment = u64::from(self.alignment);
         let page = match self.pages.last_mut() {
@@ -44,6 +46,12 @@ impl UploadPages {
             _ => {
                 // Small snapshots share pages. A larger payload gets only the space it needs.
                 let capacity = size.max(64 * 1024).next_multiple_of(alignment);
+                if capacity > u64::from(u32::MAX) || capacity > device.limits().max_buffer_size {
+                    return Err(RenderError::OutOfMemory);
+                }
+                self.pages
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::OutOfMemory)?;
                 self.pages.push(Page {
                     buffer: Rc::new(device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Direct3D draw upload page"),
@@ -59,12 +67,16 @@ impl UploadPages {
         };
         let end = page.start + page.pending.len() as u32;
         let offset = end.next_multiple_of(self.alignment);
+        let gap = (offset - end) as usize;
+        page.pending
+            .try_reserve(gap + bytes.len().next_multiple_of(4))
+            .map_err(|_| RenderError::OutOfMemory)?;
         page.pending.resize((offset - page.start) as usize, 0);
         page.pending.extend_from_slice(bytes);
-        Slice {
+        Ok(Slice {
             buffer: page.buffer.clone(),
             offset,
-        }
+        })
     }
 
     pub fn flush(&mut self, queue: &wgpu::Queue) {

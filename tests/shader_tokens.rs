@@ -56,3 +56,21 @@ fn coissued_arithmetic_reads_preceding_pair_state() {
     program.splice(1..1, [1, 0x800f0001, 0x90e40000]);
     assert!(ShaderModule::parse(D3d9, &bytes(&program)).is_ok());
 }
+
+#[test]
+fn rejects_malformed_typed_operands_before_linkage() {
+    let bad = [
+        vec![0xffff0300, 0x02000001, 0x800f0800, 0x90e40007, 0xffff], // undeclared v7
+        vec![
+            0xfffe0300, 0x0200001f, 0x80000000, 0xe00f0000, 0x02000001, 0xe00f0000, 0xe0e40800,
+            0xffff,
+        ], // bool as arithmetic source
+        vec![
+            0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x05000051, 0xa00f0000, 0, 0, 0, 0,
+            0xffff,
+        ], // late DEF
+    ];
+    for tokens in bad {
+        assert!(ShaderModule::parse(D3d9, &bytes(&tokens)).is_err())
+    }
+}

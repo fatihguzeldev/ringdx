@@ -58,9 +58,9 @@ fn process_vertices_matches_expected_typed_repeat_masks_and_negative_relative_ad
     // vs_2_0: mova a0.x,c0.x; mov r0,c1[a0.x]; rep i0;
     // add r0.xy,r0,v0; endrep; mov oPos,r0
     let vs = module(&[
-        0xfffe0200, 0x0200002e, 0xb0010000, 0xa0000000, 0x03000001, 0x800f0000, 0xa0e42001,
-        0xb0000000, 0x01000026, 0xf0e40000, 0x03000002, 0x80030000, 0x80e40000, 0x90e40000, 39,
-        0x02000001, 0xc00f0000, 0x80e40000, 0xffff,
+        0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x0200002e, 0xb0010000, 0xa0000000,
+        0x03000001, 0x800f0000, 0xa0e42001, 0xb0000000, 0x01000026, 0xf0e40000, 0x03000002,
+        0x80030000, 0x80e40000, 0x90e40000, 39, 0x02000001, 0xc00f0000, 0x80e40000, 0xffff,
     ]);
     let mut u = ShaderUniforms::default();
     u.float[0] = [-1., 9., 8., 7.];

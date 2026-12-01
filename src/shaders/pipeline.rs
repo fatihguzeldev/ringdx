@@ -791,12 +791,16 @@ fn emit_code(
             }
             Kill => {
                 let w = i.output.unwrap().reg;
+                let old_iter = m.profile.major == 1 && m.profile.minor < 4;
+                let operand = if old_iter {
+                    format!("iterator[{}]", w.1)
+                } else {
+                    format!("b{}[{}]", w.0, w.1)
+                };
                 let width = if m.profile.major == 1 { "xyz" } else { "xyzw" };
                 writeln!(
                     out,
-                    "if any(b{}[{}].{width}<vec{}f(0)) {{discard;}}",
-                    w.0,
-                    w.1,
+                    "if any({operand}.{width}<vec{}f(0)) {{discard;}}",
                     width.len()
                 )
                 .unwrap();

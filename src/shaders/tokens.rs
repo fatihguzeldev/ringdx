@@ -25,6 +25,7 @@ pub(super) struct Write {
     pub scale: i8,
     pub indexed: bool,
     pub saturate: bool,
+    pub precision: bool,
 }
 
 macro_rules! opcodes {
@@ -429,6 +430,7 @@ fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
             mask,
             scale: if shift > 7 { shift - 16 } else { shift },
             saturate: t & 0x0010_0000 != 0,
+            precision: t & 0x0020_0000 != 0,
         },
         t,
     ))
@@ -497,6 +499,21 @@ impl ShaderModule {
                     "co-issued shader instructions",
                 ));
             }
+            if token & 0x5000_0000 != 0
+                && matches!(
+                    op,
+                    Op::Dcl
+                        | Op::Def
+                        | Op::DefI
+                        | Op::DefB
+                        | Op::Call
+                        | Op::CallNz
+                        | Op::Label
+                        | Op::Ret
+                )
+            {
+                return Err(invalid(at, "invalid setup or call modifiers"));
+            }
             let control = (token >> 16) as u8;
             if !(control == 0
                 || op == Op::Tex && p.major >= 2 && control <= 2
@@ -517,7 +534,18 @@ impl ShaderModule {
                     if dest.indexed || tag >> 31 == 0 || !shader.code.is_empty() {
                         return Err(invalid(at, "malformed or late declaration"));
                     }
+                    if dest.scale != 0
+                        || dest.saturate
+                        || dest.precision && p.stage != ShaderStage::Pixel
+                        || flags & 0x00400000 != 0
+                            && (p.stage != ShaderStage::Pixel || p.major != 3 || bank != 1)
+                    {
+                        return Err(invalid(at, "invalid declaration modifiers"));
+                    }
                     if bank == 10 {
+                        if tag & 0x07ff_ffff != 0 || dest.mask != 15 {
+                            return Err(invalid(at, "invalid sampler declaration bits"));
+                        }
                         let dim = match (tag >> 27) & 15 {
                             2 => SamplerDimension::D2,
                             3 => SamplerDimension::Cube,
@@ -540,6 +568,21 @@ impl ShaderModule {
                         } else {
                             ((tag & 15) as u8, ((tag >> 16) & 15) as u8)
                         };
+                        if tag & !0x800f_000f != 0
+                            || p.stage == ShaderStage::Vertex
+                                && bank == 1
+                                && shader.semantics.contains_key(&dest.reg)
+                            || bank != 17
+                                && shader.semantics.iter().any(|(r, b)| {
+                                    r.0 == bank
+                                        && b.iter().any(|b| (b.usage, b.index) == (usage, index))
+                                })
+                        {
+                            return Err(invalid(
+                                at,
+                                "duplicate semantic or invalid declaration bits",
+                            ));
+                        }
                         let entry = shader.semantics.entry(dest.reg).or_default();
                         if usage > 13 || entry.iter().any(|s| s.mask & dest.mask != 0) {
                             return Err(invalid(at, "invalid or overlapping declared lanes"));
@@ -553,7 +596,15 @@ impl ShaderModule {
                     }
                 }
                 Def | DefI | DefB => {
-                    let (dest, _) = write(&mut c, p)?;
+                    let (dest, flags) = write(&mut c, p)?;
+                    if !shader.code.is_empty()
+                        || dest.indexed
+                        || flags & 0x0ff0_0000 != 0
+                        || shader.literals.contains_key(&dest.reg)
+                        || op != DefB && dest.mask != 15
+                    {
+                        return Err(invalid(at, "invalid literal definition"));
+                    }
                     if dest.reg.0
                         != match op {
                             Def => 2,
@@ -572,11 +623,26 @@ impl ShaderModule {
                 _ => {
                     let (has_dest, n) = op.shape(p);
                     let output = has_dest
-                        .then(|| write(&mut c, p).map(|(w, _)| w))
+                        .then(|| {
+                            write(&mut c, p).and_then(|(w, raw)| {
+                                if raw & 0x00400000 != 0
+                                    || w.precision
+                                        && (p.stage != ShaderStage::Pixel || p.major == 1)
+                                {
+                                    Err(invalid(at, "invalid executable destination modifier"))
+                                } else {
+                                    Ok(w)
+                                }
+                            })
+                        })
                         .transpose()?;
                     let condition = if token & 0x1000_0000 != 0 {
                         let pred = read(&mut c, p)?;
-                        if pred.reg.0 != 19 {
+                        if pred.reg.0 != 19
+                            || !has_dest
+                            || matches!(op, Kill)
+                            || !matches!(pred.modifier, 0 | 13)
+                        {
                             return Err(invalid(at, "invalid predicate"));
                         }
                         Some(pred)
@@ -617,6 +683,41 @@ impl ShaderModule {
     fn validate_instruction(&self, i: &Instruction, at: usize) -> Result<(), ShaderError> {
         let p = self.profile;
         let bad = || ShaderError::invalid(at, "invalid instruction operand");
+        use Op::*;
+        if matches!(i.op, If | CallNz | BreakP) {
+            let branch = i.inputs.last().unwrap();
+            if !matches!(branch.reg.0, 14 | 19) || i.op == BreakP && branch.reg.0 != 19 {
+                return Err(bad());
+            }
+        }
+        if i.op == Sgn
+            && (i.inputs[1].reg.0 != 0
+                || i.inputs[2].reg.0 != 0
+                || i.inputs[1].reg == i.inputs[2].reg)
+        {
+            return Err(bad());
+        }
+        if let Some(w) = i.output {
+            if i.op == Nrm && (w.reg.0 != 0 || i.inputs[0].reg == w.reg)
+                || i.op == Crs
+                    && (w.reg.0 != 0
+                        || w.mask & 8 != 0
+                        || i.inputs
+                            .iter()
+                            .any(|r| r.reg == w.reg || r.lanes != [0, 1, 2, 3]))
+            {
+                return Err(bad());
+            }
+            if p.stage == ShaderStage::Vertex && p.major == 3 && w.reg.0 == 6 && !w.indexed {
+                let allowed = self
+                    .semantics
+                    .get(&w.reg)
+                    .map_or(0, |s| s.iter().fold(0, |m, b| m | b.mask));
+                if w.mask & !allowed != 0 {
+                    return Err(bad());
+                }
+            }
+        }
         if let Some(w) = i.output {
             let allowed = match (p.stage, i.op) {
                 (_, Op::SetP) => w.reg.0 == 19,
@@ -643,6 +744,25 @@ impl ShaderModule {
             return Err(bad());
         }
         for (n, s) in i.inputs.iter().enumerate() {
+            if p.major >= 2
+                && (s.reg.0 == 1 || s.reg.0 == 3 && p.stage == ShaderStage::Pixel || s.reg.0 == 17)
+                && !self.semantics.contains_key(&s.reg)
+            {
+                return Err(bad());
+            }
+            if s.reg.0 == 17 && s.reg.1 == 1 && !matches!(i.op, IfC | SetP | BreakC) {
+                return Err(bad());
+            }
+            if s.reg.0 == 7 && !matches!(i.op, Loop | Rep)
+                || (s.reg.0 == 14 || s.reg.0 == 19) && !matches!(i.op, If | BreakP | CallNz)
+                || s.reg.0 == 15 && i.op != Loop
+                || s.modifier == 13 && !matches!(s.reg.0, 14 | 19)
+            {
+                return Err(bad());
+            }
+            if s.reg.0 == 3 && p.stage == ShaderStage::Vertex {
+                return Err(bad());
+            }
             if s.reg.0 == 18 && !(n == 0 && matches!(i.op, Op::Call | Op::CallNz | Op::Label)) {
                 return Err(bad());
             }
@@ -681,6 +801,7 @@ impl ShaderModule {
         let written = |reg| {
             self.code
                 .iter()
+                .filter(|i| !matches!(i.op, Op::Kill | Op::TexDepth | Op::Depth32))
                 .filter_map(|i| i.output)
                 .filter(|s| s.reg == reg || s.indexed && reg.0 == 6)
                 .fold(0, |bits, s| bits | s.mask)

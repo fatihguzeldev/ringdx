@@ -313,9 +313,14 @@ impl Surface {
         usage: Usage,
         lockable: bool,
     ) -> Result<Self> {
+        let image = if handle.life.pool == Pool::Default {
+            Image::gpu_surface(width, height, format)?
+        } else {
+            Image::new(width, height, format)?
+        };
         Ok(Self {
             handle,
-            image: Image::new(width, height, format)?,
+            image,
             kind,
             usage,
             lockable,

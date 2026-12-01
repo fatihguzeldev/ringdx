@@ -32,6 +32,9 @@ impl Image {
         }
         // An in-progress native access callback must finish before the new
         // mapping is issued, even for a map that discards previous contents.
+        if !discard || !full {
+            self.ensure_native_storage()?;
+        }
         let data = self
             .0
             .bytes

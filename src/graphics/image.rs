@@ -125,6 +125,7 @@ struct Storage {
     #[cfg(any(target_arch = "wasm32", test))]
     rows: RefCell<DirtyBands>,
     cpu_current: Cell<bool>,
+    gpu_preferred: bool,
     leases: RefCell<Vec<super::Rect>>,
     bytes: RefCell<Vec<u8>>,
 }
@@ -257,6 +258,57 @@ impl Image {
         Self::from_parts(width, height, format, pitch, bytes, None)
     }
 
+    /// A newly allocated GPU resource has logically zeroed bytes until either side writes it.
+    pub(crate) fn gpu_surface(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+    ) -> Result<Self, ImageError> {
+        let pitch = width
+            .checked_mul(format.bytes_per_pixel())
+            .and_then(|n| n.checked_next_multiple_of(4))
+            .ok_or(ImageError::InvalidLayout)?;
+        Self::byte_len(width, height, format, pitch)?;
+        let mut image = Self::from_parts(width, height, format, pitch, Vec::new(), None)?;
+        Rc::get_mut(&mut image.0).unwrap().gpu_preferred = true;
+        Ok(image)
+    }
+    /// Materialize native storage only for a CPU access or a format's retained unused bits.
+    fn ensure_native_storage(&self) -> Result<(), ImageError> {
+        if !self
+            .0
+            .bytes
+            .try_borrow()
+            .map_err(|_| ImageError::Busy)?
+            .is_empty()
+        {
+            return Ok(());
+        }
+        let len = self.storage_len();
+        let mut bytes = self
+            .0
+            .bytes
+            .try_borrow_mut()
+            .map_err(|_| ImageError::Busy)?;
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| ImageError::OutOfMemory)?;
+        bytes.resize(len, 0);
+        Ok(())
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn zero_gpu_initialization(&self) -> bool {
+        self.0.gpu_preferred
+            && self.revision() == 0
+            && matches!(
+                self.format(),
+                PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
+                    | PixelFormat::Z16
+                    | PixelFormat::Z24S8
+            )
+    }
+
     /// Temporary palette resolutions start on the GPU and acquire CPU bytes on demand.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn gpu_color(width: u32, height: u32) -> Result<Self, ImageError> {
@@ -303,6 +355,7 @@ impl Image {
             #[cfg(any(target_arch = "wasm32", test))]
             rows: RefCell::default(),
             cpu_current: Cell::new(true),
+            gpu_preferred: false,
             leases: RefCell::default(),
             bytes: RefCell::new(bytes),
         })))
@@ -344,6 +397,7 @@ impl Image {
         if !self.cpu_is_current() {
             return Err(ImageError::ReadbackRequired);
         }
+        self.ensure_native_storage()?;
         let bytes = self.0.bytes.try_borrow().map_err(|_| ImageError::Busy)?;
         Ok(f(&bytes))
     }
@@ -363,6 +417,7 @@ impl Image {
         if !self.cpu_is_current() {
             return Err(ImageError::ReadbackRequired);
         }
+        self.ensure_native_storage()?;
         let mut bytes = self
             .0
             .bytes
@@ -491,6 +546,13 @@ impl Image {
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn mark_gpu_write(&self) -> u64 {
         self.0.cpu_current.set(false);
+        if self.0.gpu_preferred
+            && self.unused_bits().is_none()
+            && self.pitch() == self.width() * self.format().bytes_per_pixel()
+            && let Ok(mut bytes) = self.0.bytes.try_borrow_mut()
+        {
+            *bytes = Vec::new();
+        }
         let revision = self.advance_revision();
         self.uploaded();
         revision
@@ -517,6 +579,8 @@ impl Image {
         let Some((offset, mask)) = self.unused_bits() else {
             return Ok(());
         };
+        self.ensure_native_storage()?;
+        source.ensure_native_storage()?;
         let bpp = self.format().bytes_per_pixel() as usize;
         let w = (region.right - region.left) as usize;
         let h = (region.bottom - region.top) as usize;
@@ -553,6 +617,9 @@ impl Image {
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn accept_readback(&self, revision: u64, mut bytes: Vec<u8>) -> bool {
         if self.revision() != revision || self.cpu_is_current() || self.leased() {
+            return false;
+        }
+        if self.unused_bits().is_some() && self.ensure_native_storage().is_err() {
             return false;
         }
         let Ok(mut data) = self.0.bytes.try_borrow_mut() else {

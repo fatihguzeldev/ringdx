@@ -329,7 +329,7 @@ impl Renderer {
             .get(&img.id())
             .filter(|_| !img.format().is_depth())
             .map(|r| r.revision.get());
-        let bytes = if overwrite {
+        let bytes = if overwrite || img.zero_gpu_initialization() {
             0
         } else {
             img.upload_changes(previous, |rect| {

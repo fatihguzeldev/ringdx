@@ -59,7 +59,7 @@ impl SharedResources {
                 .factory()
                 .adapter_guid(device.creation_parameters().adapter)?,
             creator: device.process_id(),
-            image: Image::new(desc.width, desc.height, desc.format)?,
+            image: Image::gpu_surface(desc.width, desc.height, desc.format)?,
         });
         let token = SharedToken(new_id()?);
         if self.tokens.len() == self.tokens.capacity() {

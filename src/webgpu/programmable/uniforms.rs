@@ -1,5 +1,8 @@
 use super::Result;
-use crate::graphics::{RenderError, programmable::Viewport};
+use crate::graphics::{
+    RenderError,
+    programmable::{PointSize, Viewport},
+};
 use crate::shaders::ShaderUniforms;
 use std::{
     collections::HashMap,
@@ -10,6 +13,7 @@ use wgpu::util::DeviceExt;
 struct Last {
     banks: [wgpu::Buffer; 2],
     viewport: Viewport,
+    points: Option<PointSize>,
     group: wgpu::BindGroup,
 }
 
@@ -21,12 +25,13 @@ pub(super) struct Uniforms {
 
 impl Uniforms {
     pub fn new(device: &wgpu::Device) -> Self {
-        let entries = std::array::from_fn::<_, 3, _>(|i| wgpu::BindGroupLayoutEntry {
+        let entries = std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupLayoutEntry {
             binding: i as u32,
             visibility: [
                 wgpu::ShaderStages::VERTEX,
                 wgpu::ShaderStages::FRAGMENT,
                 wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::ShaderStages::VERTEX,
             ][i],
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
@@ -49,6 +54,7 @@ impl Uniforms {
         device: &wgpu::Device,
         registers: [&Rc<ShaderUniforms>; 2],
         viewport: Viewport,
+        points: Option<PointSize>,
     ) -> Result<wgpu::BindGroup> {
         if !viewport.near.is_finite() || !viewport.far.is_finite() {
             return Err(RenderError::InvalidCall);
@@ -68,6 +74,7 @@ impl Uniforms {
         if let Some(last) = &self.last
             && last.banks == banks
             && last.viewport == viewport
+            && last.points == points
         {
             return Ok(last.group.clone());
         }
@@ -82,11 +89,13 @@ impl Uniforms {
             0.,
         ];
         let raster = uniform(device, bytemuck::cast_slice(&rect));
-        let entries = [&banks[0], &banks[1], &raster].map(|b| b.as_entire_binding());
+        let point_data = points.map_or([1., 1., 1., 0.], |p| [p.size, p.min, p.max, 0.]);
+        let point = uniform(device, bytemuck::cast_slice(&point_data));
+        let entries = [&banks[0], &banks[1], &raster, &point].map(|b| b.as_entire_binding());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D draw constants"),
             layout: &self.layout,
-            entries: &std::array::from_fn::<_, 3, _>(|i| wgpu::BindGroupEntry {
+            entries: &std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupEntry {
                 binding: i as u32,
                 resource: entries[i].clone(),
             }),
@@ -94,6 +103,7 @@ impl Uniforms {
         self.last = Some(Last {
             banks,
             viewport,
+            points,
             group: group.clone(),
         });
         Ok(group)

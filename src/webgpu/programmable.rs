@@ -152,7 +152,20 @@ impl Backend for Renderer {
     fn draw(&mut self, draw: &Draw) -> Result<()> {
         self.live()?;
         let (viewport, scissor) = validate(draw, &self.limits)?;
-        let inputs = geometry::layout(draw, &self.limits)?;
+        let mut inputs = geometry::layout(draw, &self.limits)?;
+        if draw.shader.point_expansion() != draw.points.is_some()
+            || draw.points.is_some_and(|p| {
+                draw.primitive != crate::graphics::programmable::Assembly::Points
+                    || !p.size.is_finite()
+                    || !p.min.is_finite()
+                    || !p.max.is_finite()
+                    || p.size < 0.
+                    || p.min < 0.
+                    || p.max < p.min
+            })
+        {
+            return Err(RenderError::InvalidCall);
+        }
         if draw.range.is_empty()
             || draw.instances == 0
             || scissor.left == scissor.right
@@ -180,6 +193,16 @@ impl Backend for Renderer {
             .map(|i| i.as_ref().map(|_| color_format))
             .collect();
         let depth = draw.depth.map(image::format).transpose()?;
+        let expanded = draw
+            .points
+            .map(|_| geometry::point_instances(draw, &mut inputs, self.limits.max_buffer_size))
+            .transpose()?;
+        let streams = expanded
+            .as_ref()
+            .map_or(draw.streams, |(streams, _)| streams.as_slice());
+        let count = expanded
+            .as_ref()
+            .map_or(draw.instances, |(_, count)| *count);
         self.program
             .uniforms
             .get_or_init(|| uniforms::Uniforms::new(&self.device));
@@ -192,7 +215,7 @@ impl Backend for Renderer {
             colors,
             depth,
         );
-        let constants = uniforms.bind(&self.device, draw.registers, viewport)?;
+        let constants = uniforms.bind(&self.device, draw.registers, viewport, draw.points)?;
         let samples = self.shader_textures(draw, &samples_layout)?;
         // Realization orders CPU changes to any color or depth surface after queued draws.
         let colors = draw
@@ -205,16 +228,16 @@ impl Backend for Renderer {
             })
             .collect::<Result<Vec<_>>>()?;
         let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
-        let mut streams = Vec::new();
+        let mut gpu_streams = Vec::new();
         for (slot, _) in inputs.0.iter().enumerate().filter(|(_, s)| s.is_some()) {
-            let source = draw.streams.iter().find(|s| s.slot == slot as u32).unwrap();
-            streams.push((
+            let source = streams.iter().find(|s| s.slot == slot as u32).unwrap();
+            gpu_streams.push((
                 source.slot,
                 self.program.geometry.bind(&self.device, &source.data),
                 u64::from(source.byte_offset),
             ));
         }
-        let index = draw.indices.map(|i| {
+        let index = draw.indices.filter(|_| expanded.is_none()).map(|i| {
             (
                 self.program.geometry.bind(&self.device, &i.data),
                 u64::from(i.byte_offset),
@@ -251,11 +274,15 @@ impl Backend for Renderer {
         pass.commands.push(Command {
             pipeline,
             groups: [constants, samples],
-            streams,
+            streams: gpu_streams,
             index,
-            range: draw.range.clone(),
+            range: if expanded.is_some() {
+                0..6
+            } else {
+                draw.range.clone()
+            },
             base_vertex: draw.base_vertex,
-            instances: draw.instances,
+            instances: count,
             viewport,
             scissor,
             stencil: draw.stencil_reference,

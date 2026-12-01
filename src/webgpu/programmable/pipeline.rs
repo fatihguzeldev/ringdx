@@ -95,7 +95,11 @@ impl Pipelines {
         });
         let key = Variant {
             inputs,
-            primitive: draw.primitive,
+            primitive: if draw.points.is_some() {
+                Assembly::Triangles
+            } else {
+                draw.primitive
+            },
             index: if matches!(
                 draw.primitive,
                 Assembly::LineStrip | Assembly::TriangleStrip
@@ -104,7 +108,13 @@ impl Pipelines {
             } else {
                 None
             },
-            raster: draw.raster.clone(),
+            raster: {
+                let mut raster = draw.raster.clone();
+                if draw.points.is_some() {
+                    raster.cull = Cull::None;
+                }
+                raster
+            },
             colors,
             depth,
         };

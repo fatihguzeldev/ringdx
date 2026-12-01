@@ -85,6 +85,7 @@ impl Probe {
                     textures: &[],
                     raster: Default::default(),
                     viewport: None,
+                    points: None,
                     scissor: rect,
                     stencil_reference: 0,
                 },
@@ -169,6 +170,7 @@ impl Probe {
                     textures: &textures,
                     raster: Default::default(),
                     viewport: None,
+                    points: None,
                     scissor: None,
                     stencil_reference: 0,
                 },
@@ -180,6 +182,116 @@ impl Probe {
                 .map_err(js)?;
             if actual != [10 + expected_layer, 20 + expected_layer, 31, 255] {
                 return Err(js(("sampled slice", kind, actual)));
+            }
+        }
+        // An indexed two-pixel point sprite covers four pixel centers, with a different texel at each.
+        let atlas = Image::new(2, 2, PixelFormat::Argb8888).map_err(js)?;
+        let pattern = [
+            [1, 0, 0, 255],
+            [2, 0, 0, 255],
+            [3, 0, 0, 255],
+            [4, 0, 0, 255],
+        ];
+        atlas
+            .try_write(|b| b.copy_from_slice(pattern.as_flattened()))
+            .map_err(js)?;
+        let ps = ShaderModule::parse(
+            D3d9,
+            &[
+                0xffff0200u32,
+                0x0200001f,
+                0x80000000,
+                0xb00f0000,
+                0x0200001f,
+                0x90000000,
+                0xa00f0800,
+                0x03000042,
+                0x800f0000,
+                0xb0e40000,
+                0xa0e40800,
+                0x02000001,
+                0x800f0800,
+                0x80e40000,
+                0xffff,
+            ]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+        )
+        .map_err(js)?;
+        let shader = Rc::new(
+            PipelineShader::assemble_with_points(
+                None,
+                Some(&ps),
+                &VertexLayout::from_fvf(D3d9, 4).map_err(js)?,
+                true,
+            )
+            .map_err(js)?,
+        );
+        let target = color()?;
+        let data = [9.0f32, 9., 0., 1., 1.5, 1.5, 0., 1.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let stream = Stream {
+            slot: 0,
+            data: data.into(),
+            stride: 16,
+            byte_offset: 0,
+            per_instance: false,
+        };
+        Backend::draw(
+            &mut self.renderer,
+            &Draw {
+                colors: &[Some(target.clone())],
+                depth: None,
+                shader: &shader,
+                registers: [&vs, &red],
+                streams: &[stream],
+                indices: Some(&Elements {
+                    data: Rc::from([1, 0]),
+                    byte_offset: 0,
+                    format: IndexWidth::U16,
+                }),
+                primitive: Assembly::Points,
+                range: 0..1,
+                base_vertex: 0,
+                instances: 1,
+                textures: &[Samples {
+                    images: vec![atlas],
+                    layers: 1,
+                    sampler: Default::default(),
+                    address_w: AddressMode::Clamp,
+                    mipmapped: false,
+                    srgb: false,
+                }],
+                raster: ringdx::graphics::programmable::Raster {
+                    cull: ringdx::graphics::Cull::Clockwise,
+                    ..Default::default()
+                },
+                viewport: None,
+                points: Some(ringdx::graphics::programmable::PointSize {
+                    size: 2.,
+                    min: 1.,
+                    max: 4.,
+                }),
+                scissor: None,
+                stencil_reference: 0,
+            },
+        )
+        .map_err(js)?;
+        self.renderer.readback(&target).await.map_err(js)?;
+        let pixels = target.try_read(|b| b.to_vec()).map_err(js)?;
+        for y in 0..4 {
+            for x in 0..4 {
+                let expected = if (1..3).contains(&x) && (1..3).contains(&y) {
+                    pattern[(y - 1) * 2 + x - 1]
+                } else {
+                    [0; 4]
+                };
+                if pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4] != expected {
+                    return Err(js(("point sprite", x, y, &pixels)));
+                }
             }
         }
         Ok(())

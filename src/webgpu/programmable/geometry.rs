@@ -139,3 +139,85 @@ impl Geometry {
         self.0.retain(|_, (owner, _)| owner.strong_count() != 0);
     }
 }
+
+// Expanded points use the six generated corners as vertices, and the submitted points as instances.
+pub(super) fn point_instances(
+    draw: &Draw,
+    inputs: &mut Inputs,
+    max_size: u64,
+) -> Result<(Vec<crate::graphics::programmable::Stream>, u32)> {
+    let count = (draw.range.end - draw.range.start)
+        .checked_mul(draw.instances)
+        .ok_or(RenderError::OutOfMemory)?;
+    let mut streams = Vec::new();
+    for (slot, input) in inputs
+        .0
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(i, e)| e.as_mut().map(|e| (i, e)))
+    {
+        let source = draw.streams.iter().find(|s| s.slot == slot as u32).unwrap();
+        let mut stream = source.clone();
+        if draw.indices.is_none() && draw.instances == 1 || source.stride == 0 {
+            if source.per_instance {
+                stream.stride = 0;
+            } else {
+                stream.byte_offset = u32::try_from(
+                    u64::from(source.byte_offset)
+                        + u64::from(draw.range.start) * u64::from(source.stride),
+                )
+                .map_err(|_| RenderError::InvalidCall)?;
+            }
+        } else {
+            let field_end = draw
+                .shader
+                .inputs()
+                .iter()
+                .filter(|a| a.field.stream as usize == slot)
+                .map(|a| u32::from(a.field.offset) + u32::from(a.field.format.bytes()))
+                .max()
+                .unwrap();
+            let len = u64::from(count) * u64::from(field_end);
+            if len > max_size {
+                return Err(RenderError::OutOfMemory);
+            }
+            let mut records = Vec::new();
+            records
+                .try_reserve_exact(usize::try_from(len).map_err(|_| RenderError::OutOfMemory)?)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            for instance in 0..draw.instances {
+                for point in draw.range.clone() {
+                    let index = if source.per_instance {
+                        u64::from(instance)
+                    } else if let Some(i) = draw.indices {
+                        let width = match i.format {
+                            IndexWidth::U16 => 2,
+                            IndexWidth::U32 => 4,
+                        };
+                        let offset = i.byte_offset as usize + point as usize * width;
+                        let bytes = &i.data[offset..offset + width];
+                        let index = if width == 2 {
+                            u32::from(u16::from_le_bytes(bytes.try_into().unwrap()))
+                        } else {
+                            u32::from_le_bytes(bytes.try_into().unwrap())
+                        };
+                        (i64::from(index) + i64::from(draw.base_vertex)) as u64
+                    } else {
+                        u64::from(point)
+                    };
+                    let start =
+                        (u64::from(source.byte_offset) + index * u64::from(source.stride)) as usize;
+                    records.extend_from_slice(&source.data[start..start + field_end as usize]);
+                }
+            }
+            stream.data = records.into();
+            stream.byte_offset = 0;
+            stream.stride = field_end;
+        }
+        stream.per_instance = true;
+        input.instanced = true;
+        input.stride = stream.stride;
+        streams.push(stream);
+    }
+    Ok((streams, count))
+}

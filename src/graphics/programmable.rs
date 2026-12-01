@@ -89,6 +89,12 @@ impl Default for Raster {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointSize {
+    pub size: f32,
+    pub min: f32,
+    pub max: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     pub x: u32,
     pub y: u32,
@@ -114,6 +120,7 @@ pub struct Draw<'a> {
     pub textures: &'a [Samples],
     pub raster: Raster,
     pub viewport: Option<Viewport>,
+    pub points: Option<PointSize>,
     pub scissor: Option<Rect>,
     pub stencil_reference: u32,
 }

@@ -50,6 +50,8 @@ static int finish_query(IDirect3DQuery9 *query, void *result, DWORD size) {
 }
 #endif
 
+#include "reset_trace.h"
+
 static int shader_and_surfaces(DEVICE *device) {
     // ps_1_1: mov r0,v0
     static const DWORD code[] = { 0xffff0101, 1, 0x800f0000, 0x90e40000, 0xffff };
@@ -238,8 +240,63 @@ static int shared_target(DEVICE *producer, DEVICE *consumer) {
 }
 #endif
 
+#if D3D_VERSION == 90
+static int flipex_rejections(IDirect3D9Ex *api, D3DPRESENT_PARAMETERS params) {
+    static const GUID chain_iid = {0x91886caf, 0x1c3d, 0x4d2e, {0xa0,0xab,0x3e,0x4c,0x7d,0x8d,0x33,0x03}};
+    HWND window = CreateWindowA("STATIC", "flipex", WS_OVERLAPPEDWINDOW, 0, 0, 48, 48,
+                                NULL, NULL, GetModuleHandleA(NULL), NULL);
+    CHECK(window);
+    params.hDeviceWindow = window;
+    params.BackBufferWidth = params.BackBufferHeight = 32;
+    params.BackBufferCount = 2;
+    params.Flags = 0;
+    params.SwapEffect = D3DSWAPEFFECT_FLIPEX;
+    IDirect3DDevice9Ex *device = NULL;
+    HRESULT hr = IDirect3D9Ex_CreateDeviceEx(api, 0, D3DDEVTYPE_HAL, window,
+        D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_ENABLE_PRESENTSTATS,
+        &params, NULL, &device);
+    trace_hr("CreateDeviceEx(FLIPEX)", hr);
+    if (FAILED(hr)) { DestroyWindow(window); return 0; }
+    IDirect3DSwapChain9 *base = NULL;
+    IDirect3DSwapChain9Ex *chain = NULL;
+    CHECK(SUCCEEDED(IDirect3DDevice9Ex_GetSwapChain(device, 0, &base)));
+    CHECK(SUCCEEDED(IDirect3DSwapChain9_QueryInterface(base, &chain_iid, (void **)&chain)));
+    UINT before = 0xcdcdcdcd, after = 0xcdcdcdcd;
+    CHECK(SUCCEEDED(IDirect3DSwapChain9Ex_GetLastPresentCount(chain, &before)));
+    RECT rect = {0,0,10,10};
+    struct { RGNDATAHEADER head; RECT rect; } dirty = {
+        {sizeof(RGNDATAHEADER), RDH_RECTANGLES, 1, sizeof(RECT), {0,0,10,10}}, {0,0,10,10}
+    };
+    for (unsigned i = 0; i < 4; ++i) {
+        hr = IDirect3DDevice9Ex_PresentEx(device, i == 0 ? &rect : NULL, i == 1 ? &rect : NULL,
+            i == 2 ? window : NULL, i == 3 ? (const RGNDATA *)&dirty : NULL, 0);
+        static const char *const cases[] = {"FLIPEX source", "FLIPEX destination", "FLIPEX window override", "FLIPEX dirty region"};
+        trace_hr(cases[i], hr);
+        CHECK(FAILED(hr));
+        CHECK(SUCCEEDED(IDirect3DSwapChain9Ex_GetLastPresentCount(chain, &after)) && before == after);
+    }
+    hr = IDirect3DDevice9Ex_PresentEx(device, NULL, NULL, NULL, NULL, 0);
+    trace_hr("valid FLIPEX after rejected presents", hr);
+    CHECK(SUCCEEDED(hr));
+    CHECK(SUCCEEDED(IDirect3DSwapChain9Ex_GetLastPresentCount(chain, &after)));
+    printf("FLIPEX accepted id %u -> %u\n", before, after);
+    D3DPRESENTSTATS stats = {0};
+    trace_hr("first GetPresentStats", IDirect3DSwapChain9Ex_GetPresentStats(chain, &stats));
+    IDirect3DSwapChain9Ex_Release(chain); IDirect3DSwapChain9_Release(base);
+    IDirect3DDevice9Ex_Release(device); DestroyWindow(window);
+    return 0;
+}
+#endif
+
+#include "present_copy.h"
+
 int main(void) {
-    HWND window = CreateWindowA("STATIC", "ringdx native", WS_OVERLAPPEDWINDOW,
+    WNDCLASSA wc = {0};
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpfnWndProc = fixture_window;
+    wc.lpszClassName = "ringdx_programmed_fixture";
+    CHECK(RegisterClassA(&wc));
+    HWND window = CreateWindowA(wc.lpszClassName, "ringdx native", WS_OVERLAPPEDWINDOW,
                                 0, 0, 100, 100, NULL, NULL, GetModuleHandleA(NULL), NULL);
     CHECK(window != NULL);
     D3DPRESENT_PARAMETERS params = {0};
@@ -263,13 +320,13 @@ int main(void) {
     CHECK(api && SUCCEEDED(IDirect3D8_GetAdapterDisplayMode(api, 0, &mode)));
     params.BackBufferFormat = mode.Format;
     hr = IDirect3D8_CreateDevice(api, 0, D3DDEVTYPE_HAL, window,
-                                 D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &device);
+                                 D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED, &params, &device);
 #elif D3D_VERSION == 9
     IDirect3D9 *api = Direct3DCreate9(D3D_SDK_VERSION);
     CHECK(api && SUCCEEDED(IDirect3D9_GetAdapterDisplayMode(api, 0, &mode)));
     params.BackBufferFormat = mode.Format;
     hr = IDirect3D9_CreateDevice(api, 0, D3DDEVTYPE_HAL, window,
-                                 D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &device);
+                                 D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED, &params, &device);
 #else
     IDirect3D9Ex *api = NULL;
     IDirect3DDevice9Ex *ex = NULL;
@@ -278,10 +335,11 @@ int main(void) {
     CHECK(SUCCEEDED(IDirect3D9Ex_GetAdapterDisplayMode(api, 0, &mode)));
     params.BackBufferFormat = mode.Format;
     hr = IDirect3D9Ex_CreateDeviceEx(api, 0, D3DDEVTYPE_HAL, window,
-                                     D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, NULL, &ex);
+                                     D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED, &params, NULL, &ex);
     device = (DEVICE *)ex;
 #endif
     CHECK(SUCCEEDED(hr) && device);
+    CHECK(copy_presents(device, params) == 0);
     CHECK(shader_and_surfaces(device) == 0);
 #if D3D_VERSION != 8
     CHECK(shared_target11(device) == 0);
@@ -289,6 +347,7 @@ int main(void) {
     hr = device->lpVtbl->Present(device, NULL, NULL, NULL, NULL);
     trace_hr("Present", hr); CHECK(SUCCEEDED(hr));
 #if D3D_VERSION == 90
+    CHECK(flipex_rejections(api, params) == 0);
     UINT latency = 0;
     CHECK(SUCCEEDED(IDirect3DDevice9Ex_SetMaximumFrameLatency(ex, 2)));
     CHECK(SUCCEEDED(IDirect3DDevice9Ex_GetMaximumFrameLatency(ex, &latency)) && latency == 2);
@@ -311,6 +370,11 @@ int main(void) {
     CHECK(shared_target(device, reader) == 0);
     IDirect3DDevice9_Release(reader);
 #endif
+    D3DPRESENT_PARAMETERS other = params;
+    other.BackBufferWidth = other.BackBufferHeight = 44;
+    CHECK(traced_reset(device, &other, "reset with foreign thread", TRUE) == D3DERR_INVALIDCALL);
+    other = params;
+    CHECK(SUCCEEDED(traced_reset(device, &other, "creator reset without outstanding buffers", FALSE)));
 #if D3D_VERSION == 8
     hr = IDirect3DDevice8_CreateVertexBuffer(device, 64, D3DUSAGE_DYNAMIC, 0,
                                              D3DPOOL_DEFAULT, &buffer);
@@ -321,31 +385,35 @@ int main(void) {
     CHECK(SUCCEEDED(hr) && buffer);
     params.BackBufferWidth = params.BackBufferHeight = 48;
 #if D3D_VERSION == 90
-    CHECK(SUCCEEDED(IDirect3DDevice9Ex_ResetEx(ex, &params, NULL)));
+    D3DPRESENT_PARAMETERS invalid = params;
+    invalid.SwapEffect = (D3DSWAPEFFECT)0;
+    CHECK(traced_reset(device, &invalid, "ex rejected swap effect", FALSE) == D3DERR_INVALIDCALL);
+    CHECK(SUCCEEDED(traced_reset(device, &params, "ex reset with retained default buffer", FALSE)));
     D3DVERTEXBUFFER_DESC desc;
     CHECK(SUCCEEDED(IDirect3DVertexBuffer9_GetDesc(buffer, &desc)) && desc.Size == 64);
     IDirect3DVertexBuffer9_Release(buffer);
     IDirect3DDevice9Ex_Release(ex);
     IDirect3D9Ex_Release(api);
 #elif D3D_VERSION == 9
-    CHECK(IDirect3DDevice9_Reset(device, &params) == D3DERR_INVALIDCALL);
+    CHECK(traced_reset(device, &params, "classic reset with retained default buffer", FALSE) == D3DERR_INVALIDCALL);
     IDirect3DVertexBuffer9_Release(buffer);
     params.BackBufferWidth = params.BackBufferHeight = 48;
     params.BackBufferFormat = mode.Format;
-    CHECK(SUCCEEDED(IDirect3DDevice9_Reset(device, &params)));
+    CHECK(SUCCEEDED(traced_reset(device, &params, "classic reset after release", FALSE)));
     IDirect3DDevice9_Release(device);
     IDirect3D9_Release(api);
 #else
-    CHECK(IDirect3DDevice8_Reset(device, &params) == D3DERR_INVALIDCALL);
+    CHECK(traced_reset(device, &params, "classic reset with retained default buffer", FALSE) == D3DERR_INVALIDCALL);
     IDirect3DVertexBuffer8_Release(buffer);
     params.BackBufferWidth = params.BackBufferHeight = 48;
     params.BackBufferFormat = mode.Format;
-    CHECK(SUCCEEDED(IDirect3DDevice8_Reset(device, &params)));
+    CHECK(SUCCEEDED(traced_reset(device, &params, "classic reset after release", FALSE)));
     IDirect3DDevice8_Release(device);
     IDirect3D8_Release(api);
     FreeLibrary(module);
 #endif
     printf("verified Direct3D %d shader, surfaces, presentation and reset, pointer width %u\n", D3D_VERSION, (unsigned)(8 * sizeof(void *)));
     DestroyWindow(window);
+    UnregisterClassA(wc.lpszClassName, wc.hInstance);
     return 0;
 }

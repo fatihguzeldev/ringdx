@@ -113,6 +113,17 @@ impl Pipelines {
             },
             raster: {
                 let mut raster = draw.raster.clone();
+                for (i, color) in draw.colors.iter().enumerate() {
+                    if color.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.format(),
+                            crate::graphics::PixelFormat::Xrgb8888
+                                | crate::graphics::PixelFormat::Bgr24
+                        )
+                    }) {
+                        raster.write_mask[i] &= 7;
+                    }
+                }
                 if draw.points.is_some() {
                     raster.cull = Cull::None;
                 }

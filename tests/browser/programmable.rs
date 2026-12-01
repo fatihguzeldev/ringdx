@@ -297,6 +297,132 @@ impl Probe {
                 }
             }
         }
+        // Three overlapping draws separate alpha-less color, MRT output, shader depth and discard.
+        let rgb = Image::new(4, 4, PixelFormat::Xrgb8888).map_err(js)?;
+        let rgba = color()?;
+        let z = Image::new(4, 4, PixelFormat::Z16).map_err(js)?;
+        self.renderer
+            .clear(Clear {
+                target: &rgb,
+                depth: Some(&z),
+                rects: &[],
+                color: Some([0.; 4]),
+                z: Some(1.),
+                stencil: None,
+            })
+            .map_err(js)?;
+        let mrt = make_shader(
+            &[
+                0xffff0200, 0x02000001, 0x800f0000, 0xa0e40002, 0x01000041, 0x800f0000, 0x02000001,
+                0x800f0800, 0xa0e40000, 0x02000001, 0x800f0802, 0xa0e40001, 0x02000001, 0x90010800,
+                0xa0e40003, 0xffff,
+            ],
+            0x10104,
+        )?;
+        let triangle = [vertices([0., 0., 0.])];
+        let colors = [Some(rgb.clone()), None, Some(rgba.clone())];
+        for (red, green, kill, depth) in
+            [(1., 1., 1., 0.5), (0., 0., 1., 0.75), (0., 0., -1., 0.125)]
+        {
+            let mut u = ShaderUniforms::default();
+            u.float[0] = [red, 0., 0., 0.];
+            u.float[1] = [0., green, 0., 0.];
+            u.float[2] = [kill; 4];
+            u.float[3] = [depth; 4];
+            Backend::draw(
+                &mut self.renderer,
+                &Draw {
+                    colors: &colors,
+                    depth: Some(&z),
+                    shader: &mrt,
+                    registers: [&vs, &Rc::new(u)],
+                    fixed: None,
+                    streams: &triangle,
+                    indices: None,
+                    primitive: Assembly::Triangles,
+                    range: 0..3,
+                    base_vertex: 0,
+                    instances: 1,
+                    textures: &[],
+                    raster: ringdx::graphics::programmable::Raster {
+                        depth_test: ringdx::graphics::Compare::Less,
+                        depth_write: true,
+                        ..Default::default()
+                    },
+                    viewport: None,
+                    points: None,
+                    scissor: None,
+                    stencil_reference: 0,
+                },
+            )
+            .map_err(js)?;
+        }
+        let sampled = color()?;
+        let read_x = make_shader(
+            &[
+                0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000, 0x0200001f, 0x90000000, 0xa00f0800,
+                0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800, 0x02000001, 0x800f0800, 0x80e40000,
+                0xffff,
+            ],
+            0x10104,
+        )?;
+        Backend::draw(
+            &mut self.renderer,
+            &Draw {
+                colors: &[Some(sampled.clone())],
+                depth: None,
+                shader: &read_x,
+                registers: [&vs, &red],
+                fixed: None,
+                streams: &triangle,
+                indices: None,
+                primitive: Assembly::Triangles,
+                range: 0..3,
+                base_vertex: 0,
+                instances: 1,
+                textures: &[Samples {
+                    images: vec![rgb.clone()],
+                    layers: 1,
+                    sampler: Default::default(),
+                    address_w: AddressMode::Clamp,
+                    mipmapped: false,
+                    srgb: false,
+                }],
+                raster: Default::default(),
+                viewport: None,
+                points: None,
+                scissor: None,
+                stencil_reference: 0,
+            },
+        )
+        .map_err(js)?;
+        for (image, expected) in [
+            (&sampled, [0, 0, 255, 255]),
+            (&rgb, [0, 0, 255, 0]),
+            (&rgba, [0, 255, 0, 0]),
+        ] {
+            self.renderer.readback(image).await.map_err(js)?;
+            if !image
+                .try_read(|b| b.chunks_exact(4).all(|p| p == expected))
+                .map_err(js)?
+            {
+                return Err(js((
+                    "multiple render targets, depth or discard",
+                    expected,
+                    image.try_read(|b| b[..4].to_vec()).map_err(js)?,
+                )));
+            }
+        }
+        self.renderer.readback(&z).await.map_err(js)?;
+        if !z
+            .try_read(|b| {
+                b.chunks_exact(2)
+                    .all(|p| u16::from_le_bytes(p.try_into().unwrap()).abs_diff(32768) <= 1)
+            })
+            .map_err(js)?
+        {
+            return Err(js("discarded fragment modified depth"));
+        }
         Ok(())
     }
 }

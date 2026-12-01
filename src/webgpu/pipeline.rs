@@ -64,6 +64,7 @@ impl Key {
 }
 #[derive(Default)]
 pub(super) struct PipelineCache {
+    last: Option<(Key, wgpu::RenderPipeline)>,
     entries: std::collections::HashMap<Key, (wgpu::RenderPipeline, u64)>,
     tick: u64,
 }
@@ -75,10 +76,17 @@ impl PipelineCache {
         key: Key,
     ) -> wgpu::RenderPipeline {
         const CAPACITY: usize = 128;
+        if let Some((last, pipeline)) = &self.last
+            && *last == key
+        {
+            return pipeline.clone();
+        }
+        let request = key;
         let key = key.canonical();
         self.tick = self.tick.wrapping_add(1);
         if let Some((pipeline, used)) = self.entries.get_mut(&key) {
             *used = self.tick;
+            self.last = Some((request, pipeline.clone()));
             return pipeline.clone();
         }
         if self.entries.len() >= CAPACITY
@@ -88,6 +96,7 @@ impl PipelineCache {
         }
         let pipeline = shaders.pipeline(device, super::image::COLOR, Some(key));
         self.entries.insert(key, (pipeline.clone(), self.tick));
+        self.last = Some((request, pipeline.clone()));
         pipeline
     }
     pub fn len(&self) -> usize {

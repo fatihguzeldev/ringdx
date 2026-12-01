@@ -336,16 +336,26 @@ impl Renderer {
         }) {
             return Err(RenderError::InvalidCall);
         }
-        let color = self.gpu(target)?;
-        let gpu_depth = depth.map(|z| self.gpu(z)).transpose()?;
         let depth_id = depth.map(Image::id);
         if self
             .batch
             .as_ref()
-            .is_some_and(|b| b.target == target.id() && b.depth_id == depth_id)
+            .is_some_and(|batch| batch.target == target.id() && batch.depth_id == depth_id)
         {
-            return Ok(());
+            self.live()?;
+            let current = |img: &Image| {
+                !img.leased()
+                    && self
+                        .images
+                        .get(&img.id())
+                        .is_some_and(|entry| entry.revision == img.revision())
+            };
+            if current(target) && depth.is_none_or(current) {
+                return Ok(());
+            }
         }
+        let color = self.gpu(target)?;
+        let gpu_depth = depth.map(|z| self.gpu(z)).transpose()?;
         self.flush()?;
         self.batch = Some(Batch {
             target: target.id(),

@@ -179,6 +179,25 @@ impl Image {
         Ok(f(&mut bytes))
     }
 
+    /// Replace the complete native allocation, including pitch padding.
+    pub fn replace_bytes(&self, bytes: &[u8]) -> Result<(), ImageError> {
+        if self.leased() {
+            return Err(ImageError::Busy);
+        }
+        let mut dst = self
+            .0
+            .bytes
+            .try_borrow_mut()
+            .map_err(|_| ImageError::Busy)?;
+        if dst.len() != bytes.len() {
+            return Err(ImageError::InvalidLayout);
+        }
+        dst.copy_from_slice(bytes);
+        self.advance_revision();
+        self.0.cpu_current.set(true);
+        Ok(())
+    }
+
     pub(crate) fn read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
         self.try_read(f)
             .expect("image CPU read must be synchronized")
@@ -237,6 +256,11 @@ mod tests {
         assert!(!alias.accept_readback(first, &[1; 4]));
         assert!(!alias.accept_readback(next, &[2; 3]));
         assert!(alias.accept_readback(next, &[2; 4]));
+        let previous = image.mark_gpu_write();
+        assert_eq!(image.replace_bytes(&[4; 3]), Err(ImageError::InvalidLayout));
+        assert_eq!(image.revision(), previous);
+        image.replace_bytes(&[3; 4]).unwrap();
+        assert!(!image.accept_readback(previous, &[9; 4]));
         image.write(|p| p[0] = 3);
         assert!(!image.accept_readback(next, &[2; 4]));
         assert_eq!(image.read(|p| p[0]), 3);

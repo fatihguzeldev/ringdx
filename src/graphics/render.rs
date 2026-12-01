@@ -107,4 +107,15 @@ pub enum RenderError {
 pub trait Renderer {
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
+    /// Copy one native-format rectangle without a CPU visibility boundary.
+    fn copy_rect(
+        &mut self,
+        _source: &Image,
+        _region: Rect,
+        _dest: &Image,
+        _x: u32,
+        _y: u32,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
 }

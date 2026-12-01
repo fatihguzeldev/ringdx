@@ -17,6 +17,7 @@ async function run() {
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
   await candidate.verify_programmable();
+  await candidate.verify_timestamp_queries();
   await candidate.verify_depth();
   await candidate.verify_background_depth();
   await candidate.verify_texture_keys();

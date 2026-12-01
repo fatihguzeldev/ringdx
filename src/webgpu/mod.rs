@@ -146,6 +146,7 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 ..Default::default()
             })
             .await
@@ -562,6 +563,7 @@ fn full(img: &Image) -> Rect {
     }
 }
 
+mod timestamp;
 impl Render for Renderer {
     fn device_limits(&self) -> crate::graphics::DeviceLimits {
         crate::graphics::DeviceLimits {
@@ -581,6 +583,15 @@ impl Render for Renderer {
     }
     fn buffer_resident(&self, data: &Rc<[u8]>) -> bool {
         self.program.buffer_resident(data)
+    }
+    fn timestamp_frequency(&self) -> Option<u64> {
+        self.device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+            .then(|| (1e9 / f64::from(self.queue.get_timestamp_period())).round() as u64)
+    }
+    fn timestamp(&mut self) -> Result<crate::graphics::GpuTimestamp> {
+        self.timestamp_marker()
     }
 
     fn present_image(&mut self, image: &Image) -> Result<()> {

@@ -310,6 +310,13 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    fn timestamp_frequency(&self) -> Option<u64> {
+        None
+    }
+    fn timestamp(&mut self) -> Result<GpuTimestamp, RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     /// Reclaim unused cached resources without changing the contents of live images.
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())
@@ -393,5 +400,17 @@ impl BlitCompletion {
     }
     pub fn is_complete(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// A timestamp published once the GPU has reached a marker and its value is readable.
+#[derive(Clone, Default, Debug)]
+pub struct GpuTimestamp(std::sync::Arc<std::sync::OnceLock<Result<u64, RenderError>>>);
+impl GpuTimestamp {
+    pub fn finish(&self, value: Result<u64, RenderError>) {
+        let _ = self.0.set(value);
+    }
+    pub fn read(&self) -> Option<Result<u64, RenderError>> {
+        self.0.get().copied()
     }
 }

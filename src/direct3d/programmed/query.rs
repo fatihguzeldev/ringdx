@@ -101,3 +101,131 @@ mod tests {
         assert_eq!(d.event_data(&mut q, None), Err(Error::INVALID_CALL));
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryIssue {
+    Begin,
+    End,
+}
+pub struct TimerQuery {
+    owner: u64,
+    generation: u64,
+    kind: QueryType,
+    state: TimerState,
+}
+enum TimerState {
+    Signaled,
+    Active(crate::graphics::GpuTimestamp),
+    Ended {
+        begin: Option<crate::graphics::GpuTimestamp>,
+        end: crate::graphics::GpuTimestamp,
+        frequency: u64,
+    },
+}
+impl Device {
+    pub fn query_supported_on(&self, r: &impl Renderer, kind: QueryType) -> bool {
+        self.query_supported(kind)
+            || self.version != Version::D3d8
+                && matches!(
+                    kind,
+                    QueryType::Timestamp
+                        | QueryType::TimestampFrequency
+                        | QueryType::TimestampDisjoint
+                )
+                && r.timestamp_frequency().is_some()
+    }
+    pub fn create_timer_query(&self, r: &impl Renderer, kind: QueryType) -> Result<TimerQuery> {
+        self.live()?;
+        if !matches!(
+            kind,
+            QueryType::Timestamp | QueryType::TimestampDisjoint | QueryType::TimestampFrequency
+        ) || !self.query_supported_on(r, kind)
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(TimerQuery {
+            owner: self.owner,
+            generation: self.generation,
+            kind,
+            state: TimerState::Signaled,
+        })
+    }
+    pub fn issue_timer(
+        &self,
+        r: &mut impl Renderer,
+        q: &mut TimerQuery,
+        issue: QueryIssue,
+    ) -> Result<()> {
+        self.live()?;
+        if q.owner != self.owner || q.generation != self.generation {
+            return Err(Error::INVALID_CALL);
+        }
+        let hz = r.timestamp_frequency().ok_or(Error::NOT_AVAILABLE)?;
+        match (q.kind, issue) {
+            (QueryType::TimestampDisjoint, QueryIssue::Begin) => {
+                q.state = TimerState::Active(r.timestamp()?)
+            }
+            (QueryType::TimestampDisjoint, QueryIssue::End) => {
+                let TimerState::Active(begin) = &q.state else {
+                    return Err(Error::INVALID_CALL);
+                };
+                q.state = TimerState::Ended {
+                    begin: Some(begin.clone()),
+                    end: r.timestamp()?,
+                    frequency: hz,
+                }
+            }
+            (QueryType::Timestamp | QueryType::TimestampFrequency, QueryIssue::End) => {
+                q.state = TimerState::Ended {
+                    begin: None,
+                    end: r.timestamp()?,
+                    frequency: hz,
+                }
+            }
+            _ => return Err(Error::INVALID_CALL),
+        };
+        Ok(())
+    }
+    pub fn timer_data(&self, q: &TimerQuery, output: Option<&mut [u8]>) -> Result<bool> {
+        self.live()?;
+        let size = if q.kind == QueryType::TimestampDisjoint {
+            4
+        } else {
+            8
+        };
+        if q.owner != self.owner
+            || q.generation != self.generation
+            || output.as_ref().is_some_and(|v| v.len() != size)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let value = match &q.state {
+            TimerState::Signaled => 0,
+            TimerState::Active(_) => return Ok(false),
+            TimerState::Ended {
+                begin,
+                end,
+                frequency,
+            } => {
+                let Some(t) = end.read().transpose()? else {
+                    return Ok(false);
+                };
+                match q.kind {
+                    QueryType::Timestamp => t,
+                    QueryType::TimestampFrequency => *frequency,
+                    QueryType::TimestampDisjoint => {
+                        let Some(first) = begin.as_ref().and_then(|b| b.read()).transpose()? else {
+                            return Ok(false);
+                        };
+                        u64::from(t < first)
+                    }
+                    _ => return Err(Error::INVALID_CALL),
+                }
+            }
+        };
+        if let Some(out) = output {
+            out.copy_from_slice(&value.to_le_bytes()[..size])
+        }
+        Ok(true)
+    }
+}

@@ -10,6 +10,7 @@ mod browser {
     include!("bump_stages.rs");
     include!("checks.rs");
     include!("programmable.rs");
+    include!("timestamp_query.rs");
     include!("viewport_checks.rs");
     include!("texture_keys.rs");
     include!("shared_texture.rs");

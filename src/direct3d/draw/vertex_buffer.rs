@@ -16,19 +16,14 @@ impl Device {
         {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
-        let vertices = buffer.decoded()?;
-        let end = first
-            .checked_add(count)
-            .ok_or(Direct3dError::INVALID_VERTEX)?;
-        let selected = vertices
-            .get(first..end)
-            .ok_or(Direct3dError::INVALID_VERTEX)?;
+        let selected = buffer.vertices(first, count)?;
         if indices.is_none()
             && buffer.descriptor().fvf & 0xe == 4
             && buffer.descriptor().caps & BufferCaps::OPTIMIZED != 0
             && self.clip.flags == 0
             && self.state.render[9] != 1
             && !selected.is_empty()
+            && let Some(vertices) = buffer.cached_vertices()
             && matches!(
                 p,
                 Primitive::Triangles | Primitive::Lines | Primitive::Points
@@ -74,7 +69,7 @@ impl Device {
             });
             if let Some(storage) = storage {
                 packet.count = (count / arity) as u64;
-                packet.submit_geometry(r, Some((&storage, first..end)))?;
+                packet.submit_geometry(r, Some((&storage, first..first + count)))?;
                 self.record_packet(&packet);
                 return Ok(());
             }

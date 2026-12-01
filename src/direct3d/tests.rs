@@ -788,3 +788,44 @@ fn viewport_native_transform_honors_strides_clip_intersection_and_failure_atomic
     );
     assert_eq!(data.output, last);
 }
+
+#[test]
+fn drawing_and_processing_validate_only_the_selected_vertex_buffer_range() {
+    let mut dev = device(&factory(), Version::V7);
+    let desc = VertexBufferDesc {
+        size: 16,
+        caps: 0,
+        fvf: FVF_TLVERTEX,
+        vertex_count: 6,
+    };
+    let mut source = VertexBuffer::new(desc).unwrap();
+    let triangle = triangle();
+    // The unused prefix retains its initial RHW of zero.
+    source.lock().unwrap()[triangle.len()..].copy_from_slice(&triangle);
+    source.unlock().unwrap();
+    let mut gpu = Recorder::default();
+    dev.begin_scene().unwrap();
+    dev.draw_vertex_buffer(&mut gpu, Primitive::Triangles, &source, 3, 3, None)
+        .unwrap();
+    source.optimize().unwrap();
+    dev.draw_vertex_buffer(&mut gpu, Primitive::Triangles, &source, 3, 3, None)
+        .unwrap();
+    let mut dest = VertexBuffer::new(desc).unwrap();
+    dest.process_vertices(&dev, 0, &source, 3, 3, false)
+        .unwrap();
+    dev.draw_vertex_buffer(&mut gpu, Primitive::Triangles, &dest, 0, 3, None)
+        .unwrap();
+    assert_eq!(gpu.vertices[0], gpu.vertices[1]);
+    assert_eq!(gpu.vertices[0], gpu.vertices[2]);
+    assert_eq!(
+        dev.draw_vertex_buffer(&mut gpu, Primitive::Points, &source, 0, 1, None),
+        Err(Direct3dError::INVALID_VERTEX)
+    );
+    let previous = dest.revision();
+    assert_eq!(
+        dest.process_vertices(&dev, 0, &source, 2, 2, false),
+        Err(Direct3dError::INVALID_VERTEX)
+    );
+    assert_eq!(previous, dest.revision());
+    assert_eq!(gpu.vertices.len(), 3);
+}

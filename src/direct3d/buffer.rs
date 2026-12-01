@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::OnceCell;
+use std::{borrow::Cow, cell::OnceCell};
 use vertex::InputVertex;
 
 pub struct BufferCaps;
@@ -39,7 +39,7 @@ pub struct VertexBuffer {
     bytes: Vec<u8>,
     locked: bool,
     revision: u64,
-    decoded: OnceCell<Rc<[InputVertex]>>,
+    decoded: OnceCell<Result<Vec<InputVertex>>>,
 }
 impl VertexBuffer {
     pub fn new(desc: VertexBufferDesc) -> Result<Self> {
@@ -116,27 +116,49 @@ impl VertexBuffer {
         Ok(())
     }
     pub fn optimize(&mut self) -> Result<()> {
-        self.decoded()?;
-        self.desc.caps |= BufferCaps::OPTIMIZED;
-        Ok(())
-    }
-    pub(super) fn decoded(&self) -> Result<Rc<[InputVertex]>> {
         if self.locked {
             return Err(Direct3dError::BUFFER_LOCKED);
         }
-        if let Some(data) = self.decoded.get() {
-            return Ok(data.clone());
-        }
-        let result: Rc<[InputVertex]> = self
-            .format
-            .decode(
+        // Unused capacity may contain invalid vertices. Whole-buffer decoding
+        // is optional preparation, never validation of a later draw range.
+        self.cache_vertices();
+        self.desc.caps |= BufferCaps::OPTIMIZED;
+        Ok(())
+    }
+    fn cache_vertices(&self) {
+        self.decoded.get_or_init(|| {
+            self.format.decode(
                 &self.bytes,
                 self.desc.vertex_count as usize,
                 self.format.size(),
-            )?
-            .into();
-        let _ = self.decoded.set(result.clone());
-        Ok(result)
+            )
+        });
+    }
+    pub(super) fn cached_vertices(&self) -> Option<&[InputVertex]> {
+        self.decoded.get()?.as_deref().ok()
+    }
+    pub(super) fn vertices(&self, first: usize, count: usize) -> Result<Cow<'_, [InputVertex]>> {
+        if self.locked {
+            return Err(Direct3dError::BUFFER_LOCKED);
+        }
+        let capacity = self.desc.vertex_count as usize;
+        let end = first
+            .checked_add(count)
+            .filter(|&end| end <= capacity)
+            .ok_or(Direct3dError::INVALID_VERTEX)?;
+        if count == capacity || self.desc.caps & BufferCaps::OPTIMIZED != 0 {
+            self.cache_vertices();
+        }
+        match self.decoded.get() {
+            Some(Ok(all)) => Ok(Cow::Borrowed(&all[first..end])),
+            Some(Err(e)) if count == capacity => Err(*e),
+            _ => {
+                let stride = self.format.size();
+                self.format
+                    .decode(&self.bytes[first * stride..end * stride], count, stride)
+                    .map(Cow::Owned)
+            }
+        }
     }
     pub(super) fn check_device(&self, device: &Device) -> Result<()> {
         device.at_least(Version::V3)?;
@@ -159,16 +181,8 @@ impl VertexBuffer {
         lighting: bool,
     ) -> Result<()> {
         source.check_device(device)?;
-        let src = source.decoded()?;
-        let end = first
-            .checked_add(count)
-            .ok_or(Direct3dError::INVALID_VERTEX)?;
-        self.process(
-            device,
-            destination,
-            src.get(first..end).ok_or(Direct3dError::INVALID_VERTEX)?,
-            lighting,
-        )
+        let vertices = source.vertices(first, count)?;
+        self.process(device, destination, &vertices, lighting)
     }
     pub fn process_strided(
         &mut self,

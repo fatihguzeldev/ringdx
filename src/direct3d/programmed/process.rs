@@ -138,6 +138,14 @@ impl Device {
             .iter()
             .filter_map(|n| self.state.lights.get(n).copied())
             .collect();
+        let mode = if shader.is_none() {
+            self.state.check_vertex_blend(src.layout())?;
+            self.state.scalar(Member::Render(151))
+        } else {
+            0
+        };
+        let indexed = matches!(mode, 1..=3 | 256) && self.state.scalar(Member::Render(167)) != 0;
+        let palette = indexed.then(|| self.state.matrix_palette());
         let worlds = std::array::from_fn(|i| self.transform(256 + i as u32).unwrap());
         let [x, y, width, height] = self.state.viewport;
         let [min_depth, max_depth] = self.state.z_range;
@@ -170,12 +178,13 @@ impl Device {
             fog_end: f32::from_bits(rs(37)),
             fog_density: f32::from_bits(rs(38)),
             range_fog: rs(48) != 0,
-            blend_weights: rs(151) as usize,
+            blend_weights: if matches!(mode, 1..=3) {
+                mode as usize
+            } else {
+                0
+            },
             cache: Default::default(),
         };
-        if shader.is_none() && transform.blend_weights > 3 {
-            return Err(Error::NOT_AVAILABLE);
-        }
         if count == 0 {
             return Ok(());
         }
@@ -185,6 +194,9 @@ impl Device {
             let index = first + local as u32;
             let mut copied = Vec::with_capacity(src.layout().attributes().len());
             let mut input = InputVertex::new(false, 3);
+            let mut indices = [0; 4];
+            let mut next_position = None;
+            let mut next_normal = None;
             for &field in src.layout().attributes() {
                 let v = value(field, &streams, index)?;
                 copied.push(VertexValue {
@@ -202,6 +214,15 @@ impl Device {
                         input.weights[..4].copy_from_slice(&v);
                         input.weight_count = field.format.components()
                     }
+                    (2, 0) if indexed => {
+                        indices = if field.format == crate::shaders::AttributeFormat::D3dColor {
+                            [v[2], v[1], v[0], v[3]].map(|n| (n * 255.).round() as u8)
+                        } else {
+                            v.map(|n| n as u8)
+                        };
+                    }
+                    (0, 1) => next_position = Some(v),
+                    (3, 1) => next_normal = Some([v[0], v[1], v[2]]),
                     (3, 0) => input.normal = Some([v[0], v[1], v[2]]),
                     (10, 0) => input.diffuse = Some(v),
                     (10, 1) => input.specular = Some(v),
@@ -236,7 +257,22 @@ impl Device {
                 }
                 v
             } else {
-                let out = transform.process(input).map_err(|_| Error::INVALID_CALL)?;
+                if mode == 255 {
+                    let t = f32::from_bits(rs(170));
+                    if let Some(p) = next_position {
+                        input.position =
+                            std::array::from_fn(|i| input.position[i] * (1. - t) + p[i] * t);
+                    }
+                    if let Some((n, next)) = input.normal.zip(next_normal) {
+                        input.normal = Some(std::array::from_fn(|i| n[i] * (1. - t) + next[i] * t));
+                    }
+                }
+                let out = if let Some(p) = &palette {
+                    transform.process_indexed(input, p, indices)
+                } else {
+                    transform.process(input)
+                }
+                .map_err(|_| Error::INVALID_CALL)?;
                 let mut values = vec![VertexValue {
                     usage: 0,
                     usage_index: 0,

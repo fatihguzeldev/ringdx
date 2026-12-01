@@ -314,3 +314,16 @@ fn explicit_vertex_and_gradient_pixel_reads_validate_for_all_sampler_dimensions(
         assert_eq!(shader.textures().len(), 2);
     }
 }
+
+#[test]
+fn fixed_vertex_matrices_are_visible_only_to_compatible_vertex_layouts() {
+    for bits in [0x1008, 0x801a, 0x42] {
+        let layout = VertexLayout::from_fvf(D3d9, bits).unwrap();
+        let program = PipelineShader::assemble(None, None, &layout).unwrap();
+        validate(&program);
+        assert_eq!(
+            program.source().contains("var<uniform> world_matrices"),
+            bits != 0x42
+        );
+    }
+}

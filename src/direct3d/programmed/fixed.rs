@@ -8,18 +8,22 @@ use crate::{
         self as d,
         transform::{inverse_normal, multiply, transform},
     },
-    graphics::programmable::Raster,
+    graphics::programmable::{FixedBindings, MatrixPalette, Raster},
     shaders::{FixedLight, FixedStage, FixedUniforms, SamplerDimension},
 };
 use std::rc::Rc;
 #[derive(Clone, Default)]
 pub(super) struct Resolved {
-    uniforms: [Option<Rc<FixedUniforms>>; 2],
+    uniforms: [Option<Rc<FixedBindings>>; 2],
+    palette: std::cell::OnceCell<Rc<MatrixPalette>>,
     stages: [Option<Rc<[FixedStage; 8]>>; 6],
     pub(super) raster: Option<Raster>,
 }
 impl Resolved {
     pub(super) fn invalidate(&mut self, member: Member) {
+        if matches!(member, Member::Transform(256..=511)) {
+            self.palette.take();
+        }
         match member {
             Member::Render(_) => {
                 self.raster = None;
@@ -123,7 +127,56 @@ impl State {
         self.resolved.stages[key] = Some(stages.clone());
         Ok(stages)
     }
-    pub(super) fn fixed_uniforms(&mut self, lit_input: bool) -> Rc<FixedUniforms> {
+    pub(super) fn check_vertex_blend(&self, layout: &crate::shaders::VertexLayout) -> Result<()> {
+        use crate::shaders::AttributeFormat::{D3dColor, Float1, Float2, Float3, Float4, Ubyte4};
+        let mode = self.scalar(Member::Render(151));
+        if mode == 0 {
+            return Ok(());
+        }
+        let attr = |usage, index| {
+            layout
+                .attributes()
+                .iter()
+                .find(|f| (f.usage, f.usage_index) == (usage, index))
+                .map(|f| f.format)
+        };
+        if attr(9, 0).is_some() {
+            return Ok(());
+        }
+        let valid = match mode {
+            255 => {
+                attr(0, 1).is_some()
+                    && (attr(3, 0).is_none() || attr(3, 1).is_some())
+                    && f32::from_bits(self.scalar(Member::Render(170))).is_finite()
+            }
+            1..=3 | 256 => {
+                let indexed = self.scalar(Member::Render(167)) != 0;
+                let weights = if mode == 256 { 0 } else { mode as usize };
+                (weights == 0
+                    || attr(1, 0).is_some_and(|f| {
+                        matches!(f, Float1 | Float2 | Float3 | Float4) && f.components() >= weights
+                    }))
+                    && (!indexed || matches!(attr(2, 0), Some(D3dColor | Ubyte4)))
+            }
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::INVALID_CALL)
+        }
+    }
+    pub(super) fn matrix_palette(&self) -> Rc<MatrixPalette> {
+        self.resolved
+            .palette
+            .get_or_init(|| {
+                Rc::new(std::array::from_fn(|i| {
+                    *self.matrices.get(&(256 + i as u32)).unwrap_or(&d::IDENTITY)
+                }))
+            })
+            .clone()
+    }
+    pub(super) fn fixed_uniforms(&mut self, lit_input: bool) -> Rc<FixedBindings> {
         let index = usize::from(lit_input);
         if let Some(s) = &self.resolved.uniforms[index] {
             return s.clone();
@@ -173,7 +226,10 @@ impl State {
             | u32::from(rs(142) != 0) << 3
             | u32::from(rs(48) != 0) << 4;
         let texture_state = |i: usize, k| self.scalar(Member::Stage(i as u32, k));
-        let uniforms = Rc::new(FixedUniforms {
+        let uniforms = FixedUniforms {
+            view,
+            projection: matrix(3),
+            vertex_blend: [rs(151), rs(167), rs(170), 0],
             world_view_projection: multiply(world_view, matrix(3)),
             world_view,
             normal_view,
@@ -248,7 +304,10 @@ impl State {
                     0.,
                 ]
             }),
-        });
+        };
+        let palette =
+            matches!(uniforms.vertex_blend[0], 1..=3 | 256).then(|| self.matrix_palette());
+        let uniforms = Rc::new(FixedBindings { uniforms, palette });
         self.resolved.uniforms[index] = Some(uniforms.clone());
         uniforms
     }
@@ -313,16 +372,19 @@ mod tests {
             .unwrap();
         let before = d.state.stages().unwrap();
         let fixed = d.state.fixed_uniforms(true);
-        assert_eq!(fixed.world_view_projection, d::IDENTITY);
+        assert_eq!(fixed.uniforms.world_view_projection, d::IDENTITY);
         let mut world = d::IDENTITY;
         world[3][0] = 3.;
         d.set_transform(256, world).unwrap();
-        assert_eq!(d.state.fixed_uniforms(true).world_view_projection[3][0], 3.);
-        assert_eq!(fixed.world_view_projection[3][0], 0.);
+        assert_eq!(
+            d.state.fixed_uniforms(true).uniforms.world_view_projection[3][0],
+            3.
+        );
+        assert_eq!(fixed.uniforms.world_view_projection[3][0], 0.);
         assert!(Rc::ptr_eq(&before, &d.state.stages().unwrap()));
         d.set_render_state(24, 99).unwrap();
         let current = d.state.fixed_uniforms(false);
-        assert_eq!(current.raster[2], 99);
+        assert_eq!(current.uniforms.raster[2], 99);
         d.set_render_state(24, 99).unwrap();
         assert!(Rc::ptr_eq(&current, &d.state.fixed_uniforms(false)));
         d.set_stage_state(0, 1, 2).unwrap();

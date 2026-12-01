@@ -196,9 +196,11 @@ impl Factory {
         caps[36] = 0x03ff_ffff; // fixed texture combiner operations
         caps[37] = 8; // MaxTextureBlendStages
         caps[38] = 8; // MaxSimultaneousTextures
-        caps[39] = 0x1 | 0x2 | 0x8 | 0x10 | 0x20; // texgen, material sources, directional/positional lighting and local viewer
+        caps[39] = 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40; // texgen, material sources, directional/positional lighting and local viewer
         caps[40] = 8; // MaxActiveLights
         caps[41] = 6; // MaxUserClipPlanes
+        caps[42] = 4; // MaxVertexBlendMatrices
+        caps[43] = 255; // MaxVertexBlendMatrixIndex
         caps[44] = 64f32.to_bits(); // MaxPointSize
         caps[45] = (limits.buffer_bytes / 4).min(u32::MAX.into()) as u32; // MaxPrimitiveCount
         caps[46] = caps[45].saturating_sub(1); // MaxVertexIndex

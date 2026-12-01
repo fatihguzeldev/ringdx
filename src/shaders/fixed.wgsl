@@ -9,6 +9,7 @@ struct FixedState {
     scene_ambient:vec4f, factor:vec4f, fog_color:vec4f, fog_params:vec4f,
     modes:vec4u, sources:vec4u, raster:vec4u, mono:vec4u,
     stage_constants:array<vec4f,8>, bump_matrix:array<vec4f,8>, bump_luminance:array<vec4f,8>, depth_bias:vec4f, world:mat4x4f, clip_axes:array<vec4f,2>, point_scale:vec4f,
+    view:mat4x4f, projection:mat4x4f, vertex_blend:vec4u,
 }
 @group(0) @binding(4) var<uniform> ff:FixedState;
 fn unit_or_zero(v:vec3f)->vec3f {

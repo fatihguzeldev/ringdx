@@ -1,7 +1,7 @@
 use super::{Command, Draw};
 use crate::{
     graphics::programmable::{Assembly, Elements, Raster, Stream},
-    shaders::{FixedUniforms, PipelineShader, ShaderUniforms},
+    shaders::{PipelineShader, ShaderUniforms},
 };
 use std::rc::Rc;
 
@@ -11,7 +11,7 @@ pub(super) struct Reuse {
     pub command: usize,
     shader: Rc<PipelineShader>,
     banks: [Rc<ShaderUniforms>; 2],
-    fixed: Option<Rc<FixedUniforms>>,
+    fixed: Option<Rc<crate::graphics::programmable::FixedBindings>>,
     raster: Raster,
     assembly: Assembly,
     streams: Vec<Stream>,

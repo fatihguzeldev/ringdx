@@ -314,6 +314,30 @@ pub(super) struct Processed {
 }
 
 impl Transform<'_> {
+    pub(super) fn process_indexed(
+        &self,
+        input: InputVertex,
+        palette: &[Matrix; 256],
+        indices: [u8; 4],
+    ) -> Result<Processed> {
+        if self.blend_weights >= indices.len() {
+            return Err(Direct3dError::INVALID_VERTEX);
+        }
+        let mut selected = [IDENTITY; 6];
+        for (slot, index) in selected
+            .iter_mut()
+            .zip(indices)
+            .take(self.blend_weights + 1)
+        {
+            *slot = palette[usize::from(index)];
+        }
+        Transform {
+            world: &selected,
+            cache: Default::default(),
+            ..*self
+        }
+        .process(input)
+    }
     pub fn process(&self, input: InputVertex) -> Result<Processed> {
         let mut diffuse = input.diffuse.unwrap_or([1.0; 4]);
         let mut specular = input.specular.unwrap_or([0.0; 4]);

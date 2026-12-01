@@ -34,6 +34,7 @@ async function run() {
     "verify_clipped_point_and_mrt_clear",
     "verify_d3d9_depth_bias",
     "verify_d3d9_sampler_borders",
+    "verify_vertex_blending",
     "verify_native_copy",
     "verify_cull",
     "verify_dirty_upload",

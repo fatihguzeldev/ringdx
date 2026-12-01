@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     graphics::{self as g, programmable as gpu},
-    shaders::{FixedUniforms, PipelineShader},
+    shaders::PipelineShader,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -105,7 +105,7 @@ pub(super) struct Record {
     colors: Vec<Option<g::Image>>,
     depth: Option<g::Image>,
     shader: Rc<PipelineShader>,
-    fixed: Option<Rc<FixedUniforms>>,
+    fixed: Option<Rc<crate::graphics::programmable::FixedBindings>>,
     streams: Vec<gpu::Stream>,
     indices: Option<gpu::Elements>,
     textures: Vec<gpu::Samples>,

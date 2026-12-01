@@ -5,6 +5,15 @@ use super::{
 };
 use crate::shaders::{FixedUniforms, PipelineShader, ShaderUniforms};
 
+pub type MatrixPalette = [[[f32; 4]; 4]; 256];
+
+/// Geometry blending can bind a matrix palette. Ordinary draws share only the fixed-pass uniforms.
+#[derive(Debug, Default)]
+pub struct FixedBindings {
+    pub uniforms: FixedUniforms,
+    pub palette: Option<Rc<MatrixPalette>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Assembly {
     Points,
@@ -135,7 +144,7 @@ pub struct Draw<'a> {
     pub depth: Option<&'a Image>,
     pub shader: &'a Rc<PipelineShader>,
     pub registers: [&'a Rc<ShaderUniforms>; 2],
-    pub fixed: Option<&'a Rc<FixedUniforms>>,
+    pub fixed: Option<&'a Rc<FixedBindings>>,
     pub streams: &'a [Stream],
     pub indices: Option<&'a Elements>,
     pub primitive: Assembly,

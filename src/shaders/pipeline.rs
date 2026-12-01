@@ -203,6 +203,19 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
 ",
         );
         source.push_str(include_str!("fixed.wgsl"));
+        let can_blend = vs.is_none()
+            && layout
+                .attributes()
+                .iter()
+                .any(|f| matches!((f.usage, f.usage_index), (1, 0) | (2, 0) | (0, 1)))
+            && !layout
+                .attributes()
+                .iter()
+                .any(|f| (f.usage, f.usage_index) == (9, 0));
+        if can_blend {
+            source.push_str(include_str!("blend.wgsl"));
+        }
+
         if points.is_some() {
             source.push_str("@group(0) @binding(3) var<uniform> point_raster:vec4f;\n");
         }
@@ -376,7 +389,9 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             "vec4f(2.*xy.x-1.,1.-2.*xy.y,depth,1.)*w".to_string()
         } else {
             let p = get_vertex((0, 0)).ok_or_else(|| invalid("vertex stage lacks a position"))?;
-            if vs.is_none() {
+            if can_blend {
+                "skinned.clip".into()
+            } else if vs.is_none() {
                 format!("ff.wvp*{p}")
             } else {
                 p
@@ -388,14 +403,37 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             let normal = get_vertex((3, 0)).unwrap_or_else(|| "vec4f(0)".into());
             let diffuse = get_vertex((10, 0)).unwrap_or_else(|| "vec4f(1)".into());
             let spec = get_vertex((10, 1)).unwrap_or_else(|| "vec4f(0)".into());
-            writeln!(source,"let eye=(ff.world_view*{pos}).xyz; let normal=(ff.normal_view*vec4f(({normal}).xyz,0.)).xyz;let lit=light_at(eye,normal,{diffuse},{spec});").unwrap();
+            if can_blend {
+                let next_pos = get_vertex((0, 1)).unwrap_or_else(|| pos.clone());
+                let next_norm = get_vertex((3, 1)).unwrap_or_else(|| normal.clone());
+                let weights = get_vertex((1, 0)).unwrap_or_else(|| "vec4f(0)".into());
+                let index =
+                    get_vertex((2, 0)).map_or_else(
+                        || "vec4u(0)".into(),
+                        |v| {
+                            if layout.attributes().iter().any(|f| {
+                                f.usage == 2 && f.usage_index == 0 && f.format == F::D3dColor
+                            }) {
+                                format!("vec4u(round(({v}).bgra*255.))")
+                            } else {
+                                format!("vec4u({v})")
+                            }
+                        },
+                    );
+                writeln!(source,"let skinned=blend_vertex({pos},({normal}).xyz,{next_pos},({next_norm}).xyz,{weights},{index});let eye=skinned.eye.xyz;let normal=skinned.normal;").unwrap();
+            } else {
+                writeln!(source,"let eye=(ff.world_view*{pos}).xyz; let normal=(ff.normal_view*vec4f(({normal}).xyz,0.)).xyz;").unwrap();
+            }
+            writeln!(source, "let lit=light_at(eye,normal,{diffuse},{spec});").unwrap();
         }
         writeln!(
             source,
             "let clip={pos}; out.position=clip+vec4f(clip.w/vp.rect.z,-clip.w/vp.rect.w,0.,0.);"
         )
         .unwrap();
-        if fixed_space {
+        if can_blend {
+            source.push_str("out.clip=skinned.world;\n");
+        } else if fixed_space {
             writeln!(source, "out.clip=ff.world*{};", attr_by_semantic[&(0, 0)]).unwrap();
         } else {
             source.push_str("out.clip=clip;\n");

@@ -289,6 +289,9 @@ impl Device {
         let stages = &self.state.shaders;
         let vs = stages[0].as_ref().map(|s| s.inner.as_ref());
         let ps = stages[1].as_ref().map(|s| s.inner.as_ref());
+        if vs.is_none() {
+            self.state.check_vertex_blend(decl.layout())?;
+        }
         let vs3 = vs.filter(|s| {
             s.version().0 == 3
                 && !decl

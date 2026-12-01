@@ -59,6 +59,10 @@ pub struct FixedUniforms {
     /// World displacement for unit clip-space X/Y offsets of an expanded point.
     pub clip_axes: [[f32; 4]; 2],
     pub point_scale: [f32; 4],
+    pub view: [[f32; 4]; 4],
+    pub projection: [[f32; 4]; 4],
+    /// D3DVERTEXBLENDFLAGS, indexed enable, tween factor bits, reserved.
+    pub vertex_blend: [u32; 4],
 }
 impl Default for FixedUniforms {
     fn default() -> Self {
@@ -88,6 +92,9 @@ impl Default for FixedUniforms {
             world: ID,
             clip_axes: [ID[0], ID[1]],
             point_scale: [0., 1., 0., 0.],
+            view: ID,
+            projection: ID,
+            vertex_blend: [0; 4],
         }
     }
 }

@@ -237,6 +237,7 @@ impl Device {
             let old = back.id();
             chain.cursor = (chain.cursor + 1) % chain.buffers.len();
             if self.targets[0].as_ref().is_some_and(|s| s.id() == old) {
+                self.state.replay.clear();
                 self.targets[0] = Some(chain.back(0)?.reference(false))
             }
         }

@@ -65,6 +65,7 @@ pub(super) enum Value {
 }
 #[derive(Clone)]
 pub(super) struct State {
+    pub(super) replay: super::replay::Replay,
     pub(super) resolved: super::fixed::Resolved,
     pub(super) material: Material,
     pub(super) lights: BTreeMap<u32, Light>,
@@ -88,6 +89,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(_v: Version, p: PresentationParameters) -> Self {
         Self {
+            replay: Default::default(),
             resolved: Default::default(),
             material: Material::default(),
             lights: BTreeMap::new(),
@@ -195,6 +197,7 @@ impl State {
             return;
         }
         self.resolved.invalidate(m);
+        self.replay.invalidate(m);
 
         match (m, v) {
             (Member::Material, Value::Material(v)) => self.material = v,

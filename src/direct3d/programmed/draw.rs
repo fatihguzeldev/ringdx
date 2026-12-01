@@ -18,7 +18,7 @@ pub enum Primitive {
     TriangleFan,
 }
 impl Primitive {
-    fn shape(self, count: u32) -> Result<(gpu::Assembly, u32)> {
+    pub(super) fn shape(self, count: u32) -> Result<(gpu::Assembly, u32)> {
         use gpu::Assembly as A;
         let (topology, width, extra) = match self {
             Self::Points => (A::Points, 1, 0),
@@ -35,14 +35,14 @@ impl Primitive {
         Ok((topology, n))
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IndexedRange {
     pub base_vertex: i32,
     pub min_vertex: u32,
     pub vertex_count: u32,
     pub start_index: u32,
 }
-enum Geometry<'a> {
+pub(super) enum Geometry<'a> {
     Bound {
         first: u32,
         index: Option<IndexedRange>,
@@ -53,7 +53,7 @@ enum Geometry<'a> {
         index: Option<(IndexedRange, Input<'a>, gpu::IndexWidth)>,
     },
 }
-enum Input<'a> {
+pub(super) enum Input<'a> {
     Borrowed(&'a [u8]),
     Owned(Rc<[u8]>),
 }
@@ -327,6 +327,10 @@ impl Device {
         if !self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);
         }
+        let key = super::replay::BoundDraw::new(&self.state, kind, count, &source);
+        if let Some((record, range)) = key.and_then(|k| self.state.replay.find(k)) {
+            return record.submit(&self.state, range, b);
+        }
         let (primitive, n) = kind.shape(count)?;
         let (first, info, mut elements, user) = match source {
             Geometry::Bound { first, index: None } => (first, None, None, None),
@@ -455,7 +459,7 @@ impl Device {
             .rposition(Option::is_some)
             .map_or(0, |i| i + 1);
         let first = colors[0].as_ref().ok_or(Error::INVALID_CALL)?;
-        let binding_busy = |s: &Surface| s.life().leases.get() != 0;
+        let binding_busy = |s: &Surface| s.image.leased();
         if self
             .targets
             .iter()
@@ -487,7 +491,7 @@ impl Device {
             r
         };
         let rs = |k| self.state.scalar(Member::Render(k));
-        b.draw(&gpu::Draw {
+        let packet = gpu::Draw {
             colors: &colors[..count],
             depth: self.depth.as_ref().map(|s| &s.image),
             shader: &shader,
@@ -512,7 +516,14 @@ impl Device {
             }),
             scissor: (rs(174) != 0).then_some(self.state.scissor),
             stencil_reference: rs(57),
-        })?;
+        };
+        b.draw(&packet)?;
+        if let Some(record) =
+            key.and_then(|k| super::replay::Record::capture(k, &self.state, &packet))
+        {
+            self.state.replay.remember(record);
+        }
+
         Ok(())
     }
     fn resolve_streams(
@@ -624,7 +635,7 @@ impl Device {
                 (D::D2, TextureKind::Texture2D)
                     | (D::Cube, TextureKind::Cube)
                     | (D::Volume, TextureKind::Volume)
-            ) || t.life().leases.get() != 0
+            ) || t.levels.iter().flatten().any(|s| s.image.leased())
             {
                 return Err(Error::INVALID_CALL);
             }

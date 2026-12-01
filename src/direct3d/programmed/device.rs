@@ -352,6 +352,7 @@ impl Device {
             if !preserve || replaces_depth {
                 self.depth = chain.depth.clone()
             }
+            self.state.replay.clear();
             self.chain = chain;
             self.params = params;
             self.generation = generation;
@@ -507,6 +508,7 @@ impl Device {
                 return Err(Error::INVALID_CALL);
             }
         }
+        self.state.replay.clear();
         self.targets[index] = target.map(|s| s.reference(false));
         if index == 0 {
             let s = target.unwrap();
@@ -521,6 +523,7 @@ impl Device {
                 return Err(Error::INVALID_CALL);
             }
         }
+        self.state.replay.clear();
         self.depth = depth.map(|s| s.reference(false));
         Ok(())
     }

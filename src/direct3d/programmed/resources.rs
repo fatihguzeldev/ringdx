@@ -197,6 +197,9 @@ impl Buffer {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    pub(super) fn matches(&self, version: &Rc<[u8]>) -> bool {
+        !self.data.locked.get() && Rc::ptr_eq(&self.data.bytes.borrow(), version)
+    }
     pub fn snapshot(&self) -> Result<Rc<[u8]>> {
         if self.data.locked.get() {
             return Err(Error::INVALID_CALL);

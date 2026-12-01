@@ -16,24 +16,34 @@ async function run() {
   if (!adapter) throw Error("no WebGPU adapter");
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
-  await candidate.verify_programmable();
-  await candidate.verify_timestamp_queries();
-  await candidate.verify_depth();
-  await candidate.verify_background_depth();
-  await candidate.verify_texture_keys();
-  await candidate.verify_packed();
-  await candidate.verify_stages();
-  await candidate.verify_stencil();
-  await candidate.verify_pitch();
-  await candidate.verify_d3d9_shared_texture();
-  await candidate.verify_d3d9_scaled_copy();
-  await candidate.verify_d3d9_mono_texture();
-  await candidate.verify_d3d9_depth_planes();
-  await candidate.verify_d3d9_blend_stencil();
-  await candidate.verify_native_copy();
-  await candidate.verify_cull();
-  await candidate.verify_dirty_upload();
-  await candidate.verify_cache_limits();
+  for (const check of [
+    "verify_programmable",
+    "verify_timestamp_queries",
+    "verify_depth",
+    "verify_background_depth",
+    "verify_texture_keys",
+    "verify_packed",
+    "verify_stages",
+    "verify_stencil",
+    "verify_pitch",
+    "verify_d3d9_shared_texture",
+    "verify_d3d9_scaled_copy",
+    "verify_d3d9_mono_texture",
+    "verify_d3d9_depth_planes",
+    "verify_d3d9_blend_stencil",
+    "verify_d3d9_depth_bias",
+    "verify_d3d9_sampler_borders",
+    "verify_native_copy",
+    "verify_cull",
+    "verify_dirty_upload",
+    "verify_cache_limits",
+  ]) {
+    try {
+      await candidate[check]();
+    } catch (cause) {
+      throw Error(check + " failed: " + cause);
+    }
+  }
   const keyedFlipBlitGpuMs = await timeGpu(
     () => candidate.verify_flips(),
     "DirectDraw source-key blit",

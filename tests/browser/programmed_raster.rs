@@ -1,0 +1,253 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d9_blend_stencil(&mut self) -> Result<(), JsValue> {
+        use PixelFormat as F;
+        use d3d::programmed::{
+            Factory, LockFlags, Pool, PresentationParameters, Primitive, SurfaceKind, Version,
+        };
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, PresentationParameters::windowed(2, 2, F::Argb8888))
+            .map_err(js)?;
+        let depth = d
+            .create_surface(2, 2, F::Z24S8, SurfaceKind::Depth, Pool::Default, false)
+            .map_err(js)?;
+        d.set_depth_stencil(Some(&depth)).map_err(js)?;
+        d.clear(&mut self.renderer, &[], Some([0.; 4]), Some(1.), Some(0))
+            .map_err(js)?;
+        d.set_fvf(0x44).map_err(js)?;
+        for (k, v) in [
+            (7, 0),
+            (22, 1),
+            (137, 0),
+            (27, 1),
+            (19, 14),
+            (20, 1),
+            (193, 0x40802010),
+            (52, 1),
+            (55, 3),
+            (57, 0x35),
+            (185, 1),
+            (188, 7),
+        ] {
+            d.set_render_state(k, v).map_err(js)?;
+        }
+        let verts = [[-1., -1.], [8., -1.], [-1., 8.]];
+        d.begin_scene().map_err(js)?;
+        for reverse in [false, true] {
+            let mut bytes = Vec::new();
+            for i in if reverse { [0, 2, 1] } else { [0, 1, 2] } {
+                let [x, y] = verts[i];
+                bytes.extend([x, y, 0.5, 1.].into_iter().flat_map(f32::to_le_bytes));
+                bytes.extend(u32::MAX.to_le_bytes());
+            }
+            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &bytes, 20)
+                .map_err(js)?;
+        }
+        d.end_scene().map_err(js)?;
+        let color = d
+            .create_surface(
+                2,
+                2,
+                F::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.get_render_target_data(&mut self.renderer, &d.back_buffer(0).map_err(js)?, &color)
+            .await
+            .map_err(js)?;
+        if !color
+            .image()
+            .try_read(|p| p.chunks_exact(4).all(|p| p == [16, 32, 128, 64]))
+            .map_err(js)?
+        {
+            return Err(js("incorrect D3DRS_BLENDFACTOR color/alpha"));
+        }
+        let stencil = d
+            .create_surface(
+                2,
+                2,
+                F::Stencil8Lockable,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.update_surface(&mut self.renderer, &depth, None, &stencil, [0, 0])
+            .await
+            .map_err(js)?;
+        let sm = stencil
+            .lock(None, LockFlags(LockFlags::READ_ONLY))
+            .map_err(js)?;
+        if sm.bytes()[0] != 0x36 {
+            return Err(js(format!(
+                "two-sided stencil expected 0x36, got {}",
+                sm.bytes()[0]
+            )));
+        }
+        Ok(())
+    }
+    pub async fn verify_d3d9_sampler_borders(&mut self) -> Result<(), JsValue> {
+        use d3d::programmed::{
+            Factory, Pool, PresentationParameters, Primitive, SurfaceKind, TextureKind, Usage,
+            Version,
+        };
+        let mut d = Factory::new(Version::D3d9)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let color = d.back_buffer(0).map_err(js)?;
+        let read = d
+            .create_surface(
+                2,
+                2,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        let t = d
+            .create_texture(
+                TextureKind::Texture2D,
+                2,
+                1,
+                1,
+                2,
+                PixelFormat::Argb8888,
+                Usage(0),
+                Pool::Managed,
+            )
+            .map_err(js)?;
+        t.surface(0, 0)
+            .map_err(js)?
+            .image()
+            .try_write(|p| p[..8].copy_from_slice(&[0, 0, 255, 255, 0, 255, 0, 255]))
+            .map_err(js)?;
+        t.surface(1, 0)
+            .map_err(js)?
+            .image()
+            .try_write(|p| p[..4].copy_from_slice(&[255, 0, 0, 255]))
+            .map_err(js)?;
+        d.set_fvf(0x104).map_err(js)?;
+        d.set_texture(0, Some(&t)).map_err(js)?;
+        for (k, v) in [(22, 1), (7, 0), (14, 0), (137, 0)] {
+            d.set_render_state(k, v).map_err(js)?;
+        }
+        for k in [1, 4] {
+            d.set_stage_state(0, k, 2).map_err(js)?;
+        }
+        d.set_sampler_state(0, 4, 0x40802010).map_err(js)?;
+        for (address, filter, u, first, expected) in [
+            (4, 1, -0.25f32, 0, [16, 32, 128, 64]),
+            (4, 2, 0., 0, [8, 16, 192, 160]),
+            (5, 1, -0.75, 0, [0, 255, 0, 255]),
+            (4, 2, 0.5, 1, [255, 0, 0, 255]),
+        ] {
+            for (k, v) in [
+                (1, address),
+                (2, 3),
+                (5, filter),
+                (6, filter),
+                (7, 2),
+                (9, first),
+            ] {
+                d.set_sampler_state(0, k, v).map_err(js)?;
+            }
+            let vertices: Vec<u8> = [[-1., -1.], [-1., 6.], [6., -1.]]
+                .into_iter()
+                .flat_map(|[x, y]| [x, y, 0.5, 1., u, 0.5])
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            d.begin_scene().map_err(js)?;
+            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &vertices, 24)
+                .map_err(js)?;
+            d.end_scene().map_err(js)?;
+            d.get_render_target_data(&mut self.renderer, &color, &read)
+                .await
+                .map_err(js)?;
+            let sample = read
+                .image()
+                .try_read(|p| <[u8; 4]>::try_from(&p[..4]).unwrap())
+                .map_err(js)?;
+            if !sample.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1) {
+                return Err(js(format!(
+                    "sampler address {address}, filter {filter}, u {u}, mip {first}: {sample:?}, expected {expected:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+    pub async fn verify_d3d9_depth_bias(&mut self) -> Result<(), JsValue> {
+        use d3d::programmed::{
+            Factory, Pool, PresentationParameters, Primitive, SurfaceKind, Version,
+        };
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let z = d
+            .create_surface(
+                2,
+                2,
+                PixelFormat::Z24S8,
+                SurfaceKind::Depth,
+                Pool::Default,
+                false,
+            )
+            .map_err(js)?;
+        let read = d
+            .create_surface(
+                2,
+                2,
+                PixelFormat::Z32FloatLockable,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.set_depth_stencil(Some(&z)).map_err(js)?;
+        d.set_fvf(0x44).map_err(js)?;
+        for (k, v) in [(22, 1), (7, 1), (14, 1), (137, 0)] {
+            d.set_render_state(k, v).map_err(js)?;
+        }
+        let mut vertices = Vec::new();
+        for [x, y, z] in [[-1., -1., 0.1], [7., -1., 0.7], [-1., 7., 0.1]] {
+            vertices.extend([x, y, z, 1.].into_iter().flat_map(f32::to_le_bytes));
+            vertices.extend(u32::MAX.to_le_bytes());
+        }
+        let mut previous = 0.;
+        for (bias, slope) in [(0.0f32, 0.0f32), (0.125, 2.)] {
+            d.set_render_state(195, bias.to_bits()).map_err(js)?;
+            d.set_render_state(175, slope.to_bits()).map_err(js)?;
+            d.clear(&mut self.renderer, &[], None, Some(1.), None)
+                .map_err(js)?;
+            d.begin_scene().map_err(js)?;
+            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &vertices, 20)
+                .map_err(js)?;
+            d.end_scene().map_err(js)?;
+            d.update_surface(&mut self.renderer, &z, None, &read, [0, 0])
+                .await
+                .map_err(js)?;
+            let z = read
+                .image()
+                .try_read(|p| f32::from_le_bytes(p[..4].try_into().unwrap()))
+                .map_err(js)?;
+            if bias != 0. && (z - previous - 0.275).abs() > 0.00002 {
+                return Err(js(format!(
+                    "depth bias expected 0.275, got {}",
+                    z - previous
+                )));
+            }
+            previous = z;
+        }
+        Ok(())
+    }
+}

@@ -74,7 +74,7 @@ impl Device {
                 op: blendop(rs(op))?,
             })
         };
-        if rs(8) != 3 || rs(175) != 0 || rs(157) != 0 {
+        if rs(8) != 3 || rs(157) != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(p::Raster {

@@ -254,6 +254,9 @@ impl Renderer {
         Ok(())
     }
     fn gpu(&mut self, img: &Image) -> Result<GpuImage> {
+        self.realize(img, false)
+    }
+    fn realize(&mut self, img: &Image, overwrite: bool) -> Result<GpuImage> {
         self.live()?;
         if img.leased() {
             return Err(RenderError::WouldBlock);
@@ -263,7 +266,7 @@ impl Renderer {
         {
             return Ok(record.gpu.clone());
         }
-        if !img.cpu_is_current() {
+        if !overwrite && !img.cpu_is_current() {
             return Err(RenderError::WouldBlock);
         }
         let limit = self.limits.max_texture_dimension_2d;
@@ -300,16 +303,20 @@ impl Renderer {
             .get(&img.id())
             .filter(|_| !img.format().is_depth())
             .map(|r| r.revision);
-        let bytes = img.upload_changes(previous, |rect| {
-            image::upload(
-                &self.device,
-                &self.queue,
-                img,
-                &gpu,
-                &self.depth_transfer,
-                rect,
-            )
-        })?;
+        let bytes = if overwrite {
+            0
+        } else {
+            img.upload_changes(previous, |rect| {
+                image::upload(
+                    &self.device,
+                    &self.queue,
+                    img,
+                    &gpu,
+                    &self.depth_transfer,
+                    rect,
+                )
+            })?
+        };
         self.stats.texture_bytes_uploaded += bytes;
         img.uploaded();
         self.images.insert(
@@ -325,7 +332,12 @@ impl Renderer {
         Ok(gpu)
     }
 
-    fn attachments(&mut self, target: &Image, depth: Option<&Image>) -> Result<()> {
+    fn attachments(
+        &mut self,
+        target: &Image,
+        depth: Option<&Image>,
+        overwrite_color: bool,
+    ) -> Result<()> {
         if !matches!(
             target.format(),
             PixelFormat::Rgb555
@@ -359,9 +371,9 @@ impl Renderer {
                 return Ok(());
             }
         }
-        let color = self.gpu(target)?;
-        let gpu_depth = depth.map(|z| self.gpu(z)).transpose()?;
         self.flush()?;
+        let gpu_depth = depth.map(|z| self.gpu(z)).transpose()?;
+        let color = self.realize(target, overwrite_color)?;
         self.batch = Some(Batch {
             target: target.id(),
             depth_id,
@@ -587,7 +599,7 @@ impl Render for Renderer {
             if !self.commands.is_empty() {
                 self.flush()?
             }
-            self.attachments(clear.target, clear.depth)?;
+            self.attachments(clear.target, clear.depth, color.is_some())?;
             let batch = self.batch.as_mut().unwrap();
             if let Some(c) = color {
                 batch.color_clear = Some(wgpu::Color {
@@ -604,7 +616,7 @@ impl Render for Renderer {
                 batch.stencil_clear = Some(s.into())
             }
         } else {
-            self.attachments(clear.target, clear.depth)?;
+            self.attachments(clear.target, clear.depth, false)?;
             let state = DrawState {
                 cull: Cull::None,
                 depth_write: clear.z.is_some(),
@@ -697,7 +709,7 @@ impl Renderer {
             self.stage_group(draw.stages[1])?,
             self.colors(draw.texture_factor, draw.fog_color),
         ];
-        self.attachments(draw.target, draw.depth)?;
+        self.attachments(draw.target, draw.depth, false)?;
         let key = Key {
             state: draw.state,
             depth: draw.depth.map(image::format).transpose()?,

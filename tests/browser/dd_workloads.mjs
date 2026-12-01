@@ -137,7 +137,7 @@ export async function runDirectDraw(warm, samples) {
         Number(v - before[i]),
       );
       Object.assign(stats, { uploads, uploadBytes, readbacks });
-      const stable = [2, 4, 6].includes(mode);
+      const stable = [2, 4, 6, 7].includes(mode);
       const passes = [0, 6, 7].includes(mode) ? 2 : 1;
       const expectedBytes =
         mode === 0 ? 4 : mode === 1 ? 32 * 16 * 4 : stable ? 0 : null;
@@ -147,7 +147,7 @@ export async function runDirectDraw(warm, samples) {
         stats.queueSubmissions !== samples * passes ||
         stats.renderPasses !== samples * passes ||
         readbacks !== 0 ||
-        (mode !== 7 && uploads !== (stable ? 0 : samples)) ||
+        uploads !== (stable ? 0 : samples) ||
         (expectedBytes !== null && uploadBytes !== samples * expectedBytes)
       ) {
         throw Error(name + " counters: " + JSON.stringify(stats));

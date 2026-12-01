@@ -250,6 +250,13 @@ pub enum RenderError {
 /// The API supplies validated, resolved state. Implementations can encode it
 /// immediately or retain the necessary allocations until their GPU work retires.
 pub trait Renderer {
+    fn image_resident(&self, _image: &Image) -> bool {
+        false
+    }
+    fn buffer_resident(&self, _data: &std::rc::Rc<[u8]>) -> bool {
+        false
+    }
+
     /// Make the last GPU producer visible at an explicitly requested CPU read boundary.
     fn synchronize_image(
         &mut self,

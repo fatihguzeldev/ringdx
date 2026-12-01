@@ -563,6 +563,15 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    fn image_resident(&self, image: &Image) -> bool {
+        self.images
+            .get(&image.id())
+            .is_some_and(|r| r.revision.get() == image.revision())
+    }
+    fn buffer_resident(&self, data: &Rc<[u8]>) -> bool {
+        self.program.buffer_resident(data)
+    }
+
     fn present_image(&mut self, image: &Image) -> Result<()> {
         self.present(image)
     }

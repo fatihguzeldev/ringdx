@@ -119,6 +119,10 @@ pub(super) fn format(v: AttributeFormat) -> wgpu::VertexFormat {
 #[derive(Default)]
 pub(super) struct Geometry(HashMap<*const u8, (Weak<[u8]>, wgpu::Buffer)>);
 impl Geometry {
+    pub(super) fn resident(&self, data: &Rc<[u8]>) -> bool {
+        self.0.contains_key(&data.as_ptr())
+    }
+
     pub(super) fn bind(
         &mut self,
         device: &wgpu::Device,

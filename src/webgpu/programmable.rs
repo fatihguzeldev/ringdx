@@ -63,6 +63,11 @@ impl Pass {
                 .eq(draw.colors.iter().map(|c| c.as_ref().map(Image::id)))
     }
 }
+impl State {
+    pub(super) fn buffer_resident(&self, data: &Rc<[u8]>) -> bool {
+        self.geometry.resident(data)
+    }
+}
 fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
     let first = draw
         .colors

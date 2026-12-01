@@ -65,11 +65,21 @@ impl Device {
         xy: [u32; 2],
     ) -> Result<()> {
         let out = self.checked_copy(from, rect, to, xy)?;
-        if self.emulate_loss() {
-            return Ok(());
-        }
+        self.copy_checked(r, from, rect, to, out)
+    }
+    fn copy_checked(
+        &self,
+        r: &mut impl Renderer,
+        from: &Surface,
+        rect: Rect,
+        to: &Surface,
+        out: Rect,
+    ) -> Result<()> {
         if to.pool() == Pool::Default {
-            match r.copy_rect(&from.image, rect, &to.image, xy[0], xy[1]) {
+            if self.emulate_loss() {
+                return Ok(());
+            }
+            match r.copy_rect(&from.image, rect, &to.image, out.left, out.top) {
                 Ok(()) => return Ok(()),
                 Err(RenderError::Unsupported) => {}
                 Err(e) => return Err(e.into()),
@@ -112,27 +122,40 @@ impl Device {
         }
         self.copy_surface(r, from, rect, to, origin)
     }
-    pub fn copy_rects(
+    pub async fn copy_rects(
         &self,
         r: &mut impl Renderer,
         from: &Surface,
         to: &Surface,
-        regions: &[(Rect, [u32; 2])],
+        rects: &[Rect],
+        points: Option<&[[u32; 2]]>,
     ) -> Result<()> {
-        if self.version != Version::D3d8
-            || to.pool() != Pool::Default
-            || from.image.format().is_depth()
-        {
+        if self.version != Version::D3d8 || from.image.format().is_depth() {
             return Err(Error::INVALID_CALL);
         }
-        if regions.is_empty() {
-            return self.copy_surface(r, from, full(from), to, [0, 0]);
+        let whole = [full(from)];
+        let rects = if rects.is_empty() { &whole } else { rects };
+        if points.is_some_and(|p| p.len() != rects.len()) {
+            return Err(Error::INVALID_CALL);
         }
-        for (rect, xy) in regions {
-            self.checked_copy(from, *rect, to, *xy)?;
+        if from.pool() == Pool::Default && to.pool() != Pool::Default && self.classic_loss() {
+            return Err(Error::DEVICE_LOST);
         }
-        for (rect, xy) in regions {
-            self.copy_surface(r, from, *rect, to, *xy)?;
+        let regions = rects.iter().copied().enumerate().map(|(i, rect)| {
+            let xy = points.map_or([rect.left, rect.top], |p| p[i]);
+            self.checked_copy(from, rect, to, xy).map(|out| (rect, out))
+        });
+        // A bad later rectangle must not submit or dirty an earlier one.
+        for region in regions.clone() {
+            region?;
+        }
+        if to.pool() != Pool::Default && !from.image.cpu_is_current() {
+            self.synchronize_source(r, &from.image, &to.image).await?;
+        }
+        for region in regions {
+            let (rect, out) = region?;
+            self.copy_checked(r, from, rect, to, out)?;
+            to.dirty.add(out);
         }
         Ok(())
     }
@@ -320,17 +343,7 @@ impl Device {
         source: &Image,
         to: &Surface,
     ) -> Result<()> {
-        let expected = (source.revision(), to.image.revision());
-        if !source.cpu_is_current() {
-            renderer.synchronize_image(source).await?;
-        }
-        self.live()?;
-        if (source.revision(), to.image.revision()) != expected
-            || source.leased()
-            || to.image.leased()
-        {
-            return Err(Error::WAS_STILL_DRAWING);
-        }
+        self.synchronize_source(renderer, source, &to.image).await?;
         let format = source.format();
         let width = source.width() as usize;
         let bpp = format.bytes_per_pixel() as usize;
@@ -357,12 +370,183 @@ impl Device {
         })??;
         Ok(())
     }
+    async fn synchronize_source(
+        &self,
+        renderer: &mut impl Renderer,
+        source: &Image,
+        dest: &Image,
+    ) -> Result<()> {
+        let expected = (source.revision(), dest.revision());
+        if !source.cpu_is_current() {
+            renderer.synchronize_image(source).await?;
+        }
+        self.live()?;
+        if (source.revision(), dest.revision()) != expected || source.leased() || dest.leased() {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graphics::{Clear, Draw};
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    fn finish<T>(f: impl Future<Output = T>) -> T {
+        let Poll::Ready(value) = pin!(f).poll(&mut Context::from_waker(Waker::noop())) else {
+            panic!("unexpected pending transfer");
+        };
+        value
+    }
+
+    #[derive(Default)]
+    struct Readback {
+        reads: usize,
+        pause: bool,
+    }
+    impl Renderer for Readback {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        async fn synchronize_image(
+            &mut self,
+            source: &Image,
+        ) -> std::result::Result<(), RenderError> {
+            self.reads += 1;
+            std::future::poll_fn(|cx| {
+                if std::mem::take(&mut self.pause) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            let size = source.pitch() * source.height();
+            assert!(
+                source.accept_readback(source.revision(), (0..size).map(|i| i as u8).collect())
+            );
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn copy_rects_reads_back_once_and_dirties_only_the_destination_region() {
+        let mut d = Factory::new(Version::D3d8)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(4, 4, PixelFormat::Argb8888),
+            )
+            .unwrap();
+        let source = d.back_buffer(0).unwrap();
+        let mut backend = Readback::default();
+        let r = Rect {
+            left: 1,
+            top: 1,
+            right: 3,
+            bottom: 2,
+        };
+        for pool in [Pool::SystemMemory, Pool::Managed] {
+            let tex = d
+                .create_texture(
+                    TextureKind::Texture2D,
+                    4,
+                    4,
+                    1,
+                    2,
+                    PixelFormat::Argb8888,
+                    Usage(0),
+                    pool,
+                )
+                .unwrap();
+            let dest = tex.surface(0, 0).unwrap();
+            dest.dirty.clear();
+            source.image.mark_gpu_write();
+            let reads = backend.reads;
+            assert_eq!(
+                finish(d.copy_rects(
+                    &mut backend,
+                    &source,
+                    &dest,
+                    &[r, r],
+                    Some(&[[0, 0], [3, 0]])
+                )),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!(backend.reads, reads);
+            assert_eq!(tex.dirty_region(0, 0), None);
+            finish(d.copy_rects(&mut backend, &source, &dest, &[r], None)).unwrap();
+            assert_eq!(backend.reads, reads + 1);
+            assert_eq!(tex.dirty_region(0, 0), Some(r));
+            dest.image
+                .try_read(|bytes| {
+                    assert_eq!(&bytes[20..28], &[20, 21, 22, 23, 24, 25, 26, 27]);
+                    assert!(bytes[..20].iter().chain(&bytes[28..]).all(|&x| x == 0));
+                })
+                .unwrap();
+            // Updating a smaller mip must not dirty level zero.
+            dest.dirty.clear();
+            let sub = tex.surface(1, 0).unwrap();
+            finish(d.copy_rects(&mut backend, &source, &sub, &[r], Some(&[[0, 0]]))).unwrap();
+            assert_eq!(tex.dirty_region(0, 0), None);
+            d.notify_status(DeviceStatus::Lost);
+            assert_eq!(
+                finish(d.copy_rects(&mut backend, &source, &dest, &[], None)),
+                Err(Error::DEVICE_LOST)
+            );
+            d.notify_status(DeviceStatus::Ready);
+        }
+    }
+
+    #[test]
+    fn a_parked_copy_rects_preserves_newer_destination_pixels() {
+        let mut d = Factory::new(Version::D3d8)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
+            )
+            .unwrap();
+        let src = d.back_buffer(0).unwrap();
+        let dst = d
+            .create_surface(
+                2,
+                2,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .unwrap();
+        let mut backend = Readback {
+            pause: true,
+            ..Default::default()
+        };
+        src.image.mark_gpu_write();
+        let mut copy = pin!(d.copy_rects(&mut backend, &src, &dst, &[], None));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(copy.as_mut().poll(&mut cx), Poll::Pending);
+        dst.image.try_write(|bytes| bytes.fill(42)).unwrap();
+        assert_eq!(
+            copy.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::WAS_STILL_DRAWING))
+        );
+        assert!(
+            dst.image
+                .try_read(|bytes| bytes.iter().all(|&x| x == 42))
+                .unwrap()
+        );
+    }
 
     #[test]
     fn stretch_rect_checks_discardable_depth_and_full_color_copy_exceptions() {

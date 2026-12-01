@@ -2,7 +2,7 @@
 pub struct DirectDrawWorkload {
     renderer: Renderer,
     canvas: web_sys::HtmlCanvasElement,
-    front: dd::Surface,
+    front: Option<dd::Surface>,
     operation: DirectDrawOperation,
     frame_number: u32,
 }
@@ -10,6 +10,7 @@ pub struct DirectDrawWorkload {
 enum DirectDrawOperation {
     Cycle(dd::Palette),
     Dirty565,
+    SwitchMode(dd::DirectDraw),
     DrawAndFlip {
         device: Box<d3d::Device>,
         quad: Vec<u8>,
@@ -30,7 +31,7 @@ pub async fn setup_directdraw_workload(
     Ok(DirectDrawWorkload {
         canvas,
         renderer,
-        front,
+        front: Some(front),
         operation,
         frame_number: 0,
     })
@@ -46,18 +47,23 @@ fn dd_scenario(
         1 => (800, 600, PixelFormat::Rgb565),
         2 | 3 | 6 => (1920, 1080, PixelFormat::Xrgb8888),
         4 | 5 => (2560, 1440, PixelFormat::Xrgb8888),
+        7 => (800, 600, PixelFormat::Xrgb8888),
         _ => return Err(js("unknown DirectDraw workload")),
     };
     canvas.set_width(width);
     canvas.set_height(height);
-    let dd = dd::DirectDraw::new(if mode <= 2 {
-        dd::Version::V1
-    } else {
-        dd::Version::V7
+    let dd = dd::DirectDraw::new(match mode {
+        0..=2 => dd::Version::V1,
+        7 => dd::Version::V2,
+        _ => dd::Version::V7,
     });
     dd.set_cooperative_level(dd::CooperativeLevel::Exclusive { window: 1 })
         .map_err(js)?;
-    let desc = if mode < 2 {
+    if mode == 7 {
+        dd.set_display_mode_flags(width, height, 32, 60, 0)
+            .map_err(js)?;
+    }
+    let desc = if mode < 2 || mode == 7 {
         dd::SurfaceDesc::primary(width, height, format)
     } else {
         dd::SurfaceDesc::flip_chain(width, height, format, 1)
@@ -79,6 +85,7 @@ fn dd_scenario(
             DirectDrawOperation::Cycle(palette)
         }
         1 => DirectDrawOperation::Dirty565,
+        7 => DirectDrawOperation::SwitchMode(dd),
         6 => {
             let back = front.back_buffer(0).map_err(js)?;
             let mut device = d3d::Device::new(d3d::Version::V7, back).map_err(js)?;
@@ -143,14 +150,54 @@ fn dd_scenario(
 #[wasm_bindgen]
 impl DirectDrawWorkload {
     pub fn configure(&mut self, mode: u32) -> Result<(), JsValue> {
-        (self.front, self.operation) = dd_scenario(&mut self.renderer, &self.canvas, mode)?;
+        let (front, operation) = dd_scenario(&mut self.renderer, &self.canvas, mode)?;
+        self.front = Some(front);
+        self.operation = operation;
         self.frame_number = 0;
         Ok(())
     }
     pub fn frame(&mut self) -> Result<(), JsValue> {
         self.frame_number += 1;
         let odd = self.frame_number % 2 == 1;
+        if let DirectDrawOperation::SwitchMode(dd) = &self.operation {
+            let (w, h, bits, format) = if odd {
+                (640, 480, 16, PixelFormat::Rgb565)
+            } else {
+                (800, 600, 32, PixelFormat::Xrgb8888)
+            };
+            dd.set_display_mode_flags(w, h, bits, 60, 0).map_err(js)?;
+            // Release the old primary in its lost state before creating the
+            // first frame's backing in the new display mode.
+            self.front.take();
+            self.front = Some(
+                dd.create_surface(dd::SurfaceDesc::primary(w, h, format))
+                    .map_err(js)?,
+            );
+            self.canvas.set_width(w);
+            self.canvas.set_height(h);
+        }
+        let front = self
+            .front
+            .as_ref()
+            .ok_or_else(|| js("missing primary surface"))?;
         match &mut self.operation {
+            DirectDrawOperation::SwitchMode(_) => {
+                let image = front.backing_image().map_err(js)?;
+                self.renderer
+                    .clear(Clear {
+                        target: &image,
+                        depth: None,
+                        rects: &[],
+                        color: Some(if odd {
+                            [1., 0., 0., 1.]
+                        } else {
+                            [0., 1., 0., 1.]
+                        }),
+                        z: None,
+                        stencil: None,
+                    })
+                    .map_err(js)?;
+            }
             DirectDrawOperation::Cycle(palette) => {
                 let color = dd::PaletteEntry {
                     red: if odd { 255 } else { 0 },
@@ -161,10 +208,7 @@ impl DirectDrawWorkload {
             }
             DirectDrawOperation::Dirty565 => {
                 let r = dd::Rect::new(10, 12, 42, 28);
-                let mut lock = self
-                    .front
-                    .lock(Some(r), dd::Access::DiscardWrite)
-                    .map_err(js)?;
+                let mut lock = front.lock(Some(r), dd::Access::DiscardWrite).map_err(js)?;
                 let pitch = lock.pitch() as usize;
                 let color: u16 = if odd { 0xf800 } else { 0x07e0 };
                 for row in lock.bytes_mut().map_err(js)?.chunks_mut(pitch) {
@@ -192,7 +236,7 @@ impl DirectDrawWorkload {
                     )
                     .map_err(js)?;
                 device.end_scene().map_err(js)?;
-                if self.front.flip(None).map_err(js)?.id() != target.id() {
+                if front.flip(None).map_err(js)?.id() != target.id() {
                     return Err(js("DirectDraw did not flip the Direct3D render target"));
                 }
             }
@@ -239,7 +283,7 @@ impl DirectDrawWorkload {
                 } else if expected.cpu_is_current() {
                     return Err(js("stable flip lost GPU ownership"));
                 }
-                if self.front.flip(None).map_err(js)?.id() != expected.id() {
+                if front.flip(None).map_err(js)?.id() != expected.id() {
                     return Err(js("flip presented the wrong backing"));
                 }
             }
@@ -247,7 +291,12 @@ impl DirectDrawWorkload {
         Ok(())
     }
     pub async fn present(&mut self) -> Result<(), JsValue> {
-        self.front.present(&mut self.renderer).await.map_err(js)
+        self.front
+            .as_ref()
+            .ok_or_else(|| js("missing primary surface"))?
+            .present(&mut self.renderer)
+            .await
+            .map_err(js)
     }
     pub async fn wait(&mut self) -> Result<(), JsValue> {
         self.renderer.wait().await.map_err(js)

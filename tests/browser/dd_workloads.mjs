@@ -10,6 +10,7 @@ const names = [
   "dd7-stable-flip-2560x1440",
   "dd7-10000-keyed-sprites-2560x1440",
   "d3d7-draw-dd7-flip-1920x1080",
+  "dd2-first-present-after-mode-switch",
 ];
 
 // Compare the entire canvas against the known image, independently of RingDX's
@@ -22,6 +23,8 @@ async function verifyCanvas(canvas, mode, frame) {
   ctx.drawImage(canvas, 0, 0);
   const actual = ctx.getImageData(0, 0, w, h).data;
   const odd = frame % 2 === 1;
+  if (mode === 7 && (w !== (odd ? 640 : 800) || h !== (odd ? 480 : 600)))
+    throw Error("wrong canvas size after display mode switch");
   const dx = Math.floor(w / 100),
     dy = Math.floor(h / 100);
   for (let y = 0, i = 0; y < h; y++) {
@@ -31,6 +34,8 @@ async function verifyCanvas(canvas, mode, frame) {
       if (mode === 0) rgb = x < w / 2 ? changing : 0x0000ff;
       else if (mode === 1) {
         if (x >= 10 && x < 42 && y >= 12 && y < 28) rgb = changing;
+      } else if (mode === 7) {
+        rgb = changing;
       } else if (mode === 6) {
         rgb = x >= 10 && x < 42 && y >= 12 && y < 28 ? 0xffffff : changing;
       } else {
@@ -133,7 +138,7 @@ export async function runDirectDraw(warm, samples) {
       );
       Object.assign(stats, { uploads, uploadBytes, readbacks });
       const stable = [2, 4, 6].includes(mode);
-      const passes = mode === 0 || mode === 6 ? 2 : 1;
+      const passes = [0, 6, 7].includes(mode) ? 2 : 1;
       const expectedBytes =
         mode === 0 ? 4 : mode === 1 ? 32 * 16 * 4 : stable ? 0 : null;
       const keyed = mode === 3 || mode === 5;
@@ -142,7 +147,7 @@ export async function runDirectDraw(warm, samples) {
         stats.queueSubmissions !== samples * passes ||
         stats.renderPasses !== samples * passes ||
         readbacks !== 0 ||
-        uploads !== (stable ? 0 : samples) ||
+        (mode !== 7 && uploads !== (stable ? 0 : samples)) ||
         (expectedBytes !== null && uploadBytes !== samples * expectedBytes)
       ) {
         throw Error(name + " counters: " + JSON.stringify(stats));

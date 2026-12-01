@@ -202,6 +202,10 @@ pub enum RenderError {
 /// The API supplies validated, resolved state. Implementations can encode it
 /// immediately or retain the necessary allocations until their GPU work retires.
 pub trait Renderer {
+    /// Reclaim unused cached resources without changing the contents of live images.
+    fn compact(&mut self) -> Result<(), RenderError> {
+        Ok(())
+    }
     /// After an accepted copy/fill, supply a fence for this submission. A
     /// synchronous backend has no outstanding work.
     fn blit_completion(&mut self) -> Result<Option<BlitCompletion>, RenderError> {

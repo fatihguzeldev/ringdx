@@ -114,6 +114,7 @@ impl Palette {
 pub struct Clipper(Rc<ClipData>);
 struct ClipData {
     id: u64,
+    creator: Option<u64>,
     rects: RefCell<Option<Vec<Rect>>>,
     window: Cell<Option<u64>>,
     changed: Cell<bool>,
@@ -125,8 +126,12 @@ impl Default for Clipper {
 }
 impl Clipper {
     pub fn new() -> Self {
+        Self::with_id(next_id(), None)
+    }
+    pub(super) fn with_id(id: u64, owner: Option<&super::DirectDraw>) -> Self {
         Self(Rc::new(ClipData {
-            id: next_id(),
+            id,
+            creator: owner.map(super::DirectDraw::id),
             rects: RefCell::new(None),
             window: Cell::new(None),
             changed: Cell::new(false),
@@ -137,6 +142,9 @@ impl Clipper {
     }
     pub fn window(&self) -> Option<u64> {
         self.0.window.get()
+    }
+    pub fn creator_id(&self) -> Option<u64> {
+        self.0.creator
     }
     pub fn set_window(&self, window: Option<u64>) -> Result<(), Error> {
         if window == Some(0) {

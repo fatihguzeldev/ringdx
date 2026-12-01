@@ -1,4 +1,9 @@
+mod activation;
 mod adapter;
+pub use activation::{
+    CLSID_CLIPPER, CLSID_DIRECTDRAW, CLSID_DIRECTDRAW7, ClassFactory, ClassInstance, IID_CLIPPER,
+    IID_IUNKNOWN,
+};
 mod clip_region;
 mod timeline;
 pub use timeline::{FlipAttempt, Presentation};
@@ -93,6 +98,10 @@ impl Rect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    AlreadyInitialized,
+    NotInitialized,
+    NoInterface,
+    ClassNotAvailable,
     InvalidClipList,
     RegionTooSmall,
     ExclusiveAlreadySet,
@@ -144,6 +153,10 @@ pub enum Error {
 impl Error {
     pub fn hresult(self) -> i32 {
         let code = match self {
+            Self::AlreadyInitialized => 5,
+            Self::NotInitialized => return 0x8004_01f0u32 as i32,
+            Self::NoInterface => return 0x8000_4002u32 as i32,
+            Self::ClassNotAvailable => return 0x8004_0111u32 as i32,
             Self::InvalidClipList => 110,
             Self::RegionTooSmall => 566,
             Self::InvalidAdapter => 561,
@@ -237,8 +250,11 @@ impl DirectDraw {
         ))
     }
     fn on_adapter(version: Version, adapter: Rc<adapter::Adapter>) -> Self {
+        Self::on_adapter_with_id(version, adapter, next_id())
+    }
+    fn on_adapter_with_id(version: Version, adapter: Rc<adapter::Adapter>, id: u64) -> Self {
         let inner = Rc::new(Factory {
-            id: next_id(),
+            id,
             d3d7: version == Version::V7,
             surfaces: RefCell::default(),
             cooperative: Cell::new(None),

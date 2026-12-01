@@ -515,6 +515,11 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    fn compact(&mut self) -> Result<()> {
+        self.live()?;
+        self.static_vertices.prune();
+        self.prune_images()
+    }
     fn copy_depth_field(&mut self, field: &Image, depth: &Image, rects: &[Rect]) -> Result<()> {
         Renderer::copy_depth_field(self, field, depth, rects)
     }

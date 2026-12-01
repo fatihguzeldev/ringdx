@@ -49,8 +49,9 @@ pub struct EnumeratedAdapter<T> {
 
 /// One guest display session. Independent DirectDraw factories share each
 /// selected adapter's modes, exclusive ownership and video-memory pool.
+#[derive(Clone)]
 pub struct DisplaySession {
-    adapters: Vec<Rc<Adapter>>,
+    adapters: Rc<RefCell<Vec<Rc<Adapter>>>>,
 }
 pub(super) struct Adapter {
     guid: [u8; 16],
@@ -133,14 +134,14 @@ impl DisplaySession {
         budget: u64,
     ) -> Result<Self, Error> {
         Ok(Self {
-            adapters: vec![Rc::new(Adapter::new(
+            adapters: Rc::new(RefCell::new(vec![Rc::new(Adapter::new(
                 PRIMARY_GUID,
                 1,
                 None,
                 default_mode,
                 modes,
                 budget,
-            )?)],
+            )?)])),
         })
     }
     pub fn add_attached_display(
@@ -151,10 +152,10 @@ impl DisplaySession {
         modes: Vec<DisplayMode>,
         budget: u64,
     ) -> Result<(), Error> {
+        let mut adapters = self.adapters.borrow_mut();
         if monitor == 0
             || guid == [0; 16]
-            || self
-                .adapters
+            || adapters
                 .iter()
                 .any(|a| a.guid == guid || a.monitor == Some(monitor))
         {
@@ -162,13 +163,13 @@ impl DisplaySession {
         }
         let adapter = Adapter::new(
             guid,
-            self.adapters.len() + 1,
+            adapters.len() + 1,
             Some(monitor),
             default_mode,
             modes,
             budget,
         )?;
-        self.adapters.push(Rc::new(adapter));
+        adapters.push(Rc::new(adapter));
         Ok(())
     }
     fn open(
@@ -180,10 +181,13 @@ impl DisplaySession {
         if outer != 0 {
             return Err(Error::NoAggregation);
         }
+        Ok(DirectDraw::on_adapter(version, self.select(selector)?))
+    }
+    pub(super) fn select(&self, selector: AdapterSelector) -> Result<Rc<Adapter>, Error> {
+        let adapters = self.adapters.borrow();
         let a = match selector {
-            AdapterSelector::Default => &self.adapters[0],
-            AdapterSelector::Guid(guid) => self
-                .adapters
+            AdapterSelector::Default => &adapters[0],
+            AdapterSelector::Guid(guid) => adapters
                 .iter()
                 .find(|a| a.guid == guid)
                 .ok_or(Error::InvalidAdapter)?,
@@ -191,7 +195,7 @@ impl DisplaySession {
             AdapterSelector::HardwareOnly => return Err(Error::NoDirectDrawHardware),
             AdapterSelector::EmulationOnly => return Err(Error::NoEmulation),
         };
-        Ok(DirectDraw::on_adapter(version, a.clone()))
+        Ok(a.clone())
     }
     /// Decoded DirectDrawCreate.
     pub fn create(&self, selector: AdapterSelector, outer: u64) -> Result<DirectDraw, Error> {
@@ -234,7 +238,8 @@ impl DisplaySession {
             Enumeration::Extended(f) if f & !7 == 0 => f,
             _ => return Err(Error::InvalidParams),
         };
-        for (n, a) in self.adapters.iter().enumerate() {
+        let adapters = self.adapters.borrow().clone();
+        for (n, a) in adapters.iter().enumerate() {
             if n != 0 && flags & 1 == 0 {
                 continue;
             }
@@ -250,7 +255,7 @@ impl DisplaySession {
         Ok(())
     }
     pub(super) fn primary(&self) -> Rc<Adapter> {
-        self.adapters[0].clone()
+        self.adapters.borrow()[0].clone()
     }
 }
 impl DirectDraw {

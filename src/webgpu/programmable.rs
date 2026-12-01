@@ -224,7 +224,13 @@ impl Backend for Renderer {
             colors,
             depth,
         );
-        let constants = uniforms.bind(&self.device, draw.registers, viewport, draw.points)?;
+        let constants = uniforms.bind(
+            &self.device,
+            draw.registers,
+            viewport,
+            draw.points,
+            draw.fixed,
+        )?;
         let samples = self.shader_textures(draw, &samples_layout)?;
         // Realization orders CPU changes to any color or depth surface after queued draws.
         let colors = draw

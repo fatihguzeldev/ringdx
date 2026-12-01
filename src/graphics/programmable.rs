@@ -3,7 +3,7 @@ use std::{ops::Range, rc::Rc};
 use super::{
     AddressMode, BlendFactor, Compare, Cull, Image, Rect, RenderError, SamplerState, StencilState,
 };
-use crate::shaders::{PipelineShader, ShaderUniforms};
+use crate::shaders::{FixedUniforms, PipelineShader, ShaderUniforms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Assembly {
@@ -110,6 +110,7 @@ pub struct Draw<'a> {
     pub depth: Option<&'a Image>,
     pub shader: &'a Rc<PipelineShader>,
     pub registers: [&'a Rc<ShaderUniforms>; 2],
+    pub fixed: Option<&'a Rc<FixedUniforms>>,
     pub streams: &'a [Stream],
     pub indices: Option<&'a Elements>,
     pub primitive: Assembly,

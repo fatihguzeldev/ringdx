@@ -75,6 +75,7 @@ impl Probe {
                     colors: &colors,
                     depth: None,
                     shader: &shader,
+                    fixed: None,
                     registers: [&vs, constants],
                     streams: &streams,
                     indices: Some(&indices),
@@ -160,6 +161,7 @@ impl Probe {
                     colors: &colors,
                     depth: None,
                     shader: &shader,
+                    fixed: None,
                     registers: [&vs, &red],
                     streams: &streams,
                     indices: None,
@@ -246,6 +248,7 @@ impl Probe {
                 colors: &[Some(target.clone())],
                 depth: None,
                 shader: &shader,
+                fixed: None,
                 registers: [&vs, &red],
                 streams: &[stream],
                 indices: Some(&Elements {

@@ -228,7 +228,8 @@ fn readback_and_alias_sensitive_gpu_copy_use_the_selected_images() {
     let rect = Rect::new(0, 0, 2, 1);
     let observed = d
         .copy_with(rect, &s, rect, |from, _, to, _| {
-            Ok::<_, ()>(assert_ne!(from.id(), to.id()))
+            assert_ne!(from.id(), to.id());
+            Ok::<_, ()>(())
         })
         .unwrap();
     assert!(observed.is_ok());

@@ -146,6 +146,7 @@ impl Surface {
         if self.descriptor().role != Role::Primary {
             return Err(Error::InvalidCaps);
         }
+        self.creator().inner.identity_gamma.set(ramp == identity_gamma());
         *self.creator().inner.gamma.borrow_mut() = Rc::new(ramp);
         Ok(())
     }

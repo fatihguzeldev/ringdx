@@ -72,11 +72,35 @@ pub(super) struct ModeTest {
 }
 
 impl DirectDraw {
+    pub fn set_cooperative_flags(&self, window: Option<u64>, flags: u32) -> Result<(), Error> {
+        const FULLSCREEN: u32 = 1;
+        const NORMAL: u32 = 8;
+        const EXCLUSIVE: u32 = 16;
+        const FULLSCREEN_EXCLUSIVE: u32 = FULLSCREEN | EXCLUSIVE;
+        const MODE_X: u32 = 64;
+        const WINDOW_MANAGEMENT: u32 = 0x380;
+        const FPU: u32 = 0x1800;
+        if flags & !0x1fdf != 0 || flags & FPU == FPU {
+            return Err(Error::InvalidParams);
+        }
+        if flags & WINDOW_MANAGEMENT != 0 {
+            return Err(Error::Unsupported);
+        }
+        match flags & (FULLSCREEN | NORMAL | EXCLUSIVE) {
+            NORMAL if flags & MODE_X == 0 => {
+                self.set_cooperative_level(CooperativeLevel::Normal { window })
+            }
+            FULLSCREEN_EXCLUSIVE => self.set_cooperative_level(CooperativeLevel::Exclusive {
+                window: window.ok_or(Error::InvalidParams)?,
+            }),
+            _ => Err(Error::InvalidParams),
+        }
+    }
     pub fn display_modes(&self) -> &[DisplayMode] {
-        &self.inner.modes
+        &self.inner.adapter.modes
     }
     pub fn display_mode(&self) -> DisplayMode {
-        self.inner.mode.get()
+        self.inner.adapter.mode.get()
     }
     pub fn set_cooperative_level(&self, level: CooperativeLevel) -> Result<(), Error> {
         if matches!(
@@ -86,6 +110,25 @@ impl DirectDraw {
         ) {
             return Err(Error::InvalidParams);
         }
+        let adapter = &self.inner.adapter;
+        match level {
+            CooperativeLevel::Exclusive { .. } if self.inner.active.get() => {
+                if adapter
+                    .exclusive_owner
+                    .get()
+                    .is_some_and(|owner| owner != self.id())
+                {
+                    return Err(Error::ExclusiveAlreadySet);
+                }
+                adapter.exclusive_owner.set(Some(self.id()));
+            }
+            CooperativeLevel::Normal { .. } if adapter.exclusive_owner.get() == Some(self.id()) => {
+                self.apply_mode(adapter.default_mode)?;
+                self.inner.preferred_mode.set(adapter.default_mode);
+                adapter.exclusive_owner.set(None);
+            }
+            _ => (),
+        }
         self.inner.cooperative.set(Some(level));
         Ok(())
     }
@@ -93,29 +136,43 @@ impl DirectDraw {
         self.inner.cooperative.get()
     }
     pub fn set_active(&self, active: bool) {
-        if self.inner.active.replace(active)
-            && !active
-            && matches!(
+        if self.inner.active.replace(active) == active
+            || !matches!(
                 self.cooperative_level(),
                 Some(CooperativeLevel::Exclusive { .. })
             )
         {
+            return;
+        }
+        let adapter = &self.inner.adapter;
+        if !active && adapter.exclusive_owner.get() == Some(self.id()) {
+            adapter.exclusive_owner.set(None);
+            adapter.publish_mode(adapter.default_mode);
             self.invalidate_video_surfaces();
             *self.inner.mode_test.borrow_mut() = None;
+        } else if active && adapter.exclusive_owner.get().is_none() {
+            adapter.exclusive_owner.set(Some(self.id()));
+            adapter.publish_mode(self.inner.preferred_mode.get());
         }
     }
     pub fn test_cooperative_level(&self) -> Result<(), Error> {
+        let owner = self.inner.adapter.exclusive_owner.get();
         match self.cooperative_level() {
             None => Err(Error::NoCooperativeLevel),
-            Some(CooperativeLevel::Exclusive { .. }) if !self.inner.active.get() => {
+            Some(CooperativeLevel::Exclusive { .. })
+                if !self.inner.active.get() || owner != Some(self.id()) =>
+            {
                 Err(Error::NoExclusiveMode)
+            }
+            Some(CooperativeLevel::Normal { .. }) if owner.is_some() => {
+                Err(Error::ExclusiveAlreadySet)
             }
             _ => Ok(()),
         }
     }
     fn invalidate_video_surfaces(&self) {
         for s in self.live_surfaces() {
-            if !s.descriptor().system_memory {
+            if !s.descriptor().system_memory && !s.descriptor().managed {
                 s.lose()
             }
         }
@@ -136,6 +193,7 @@ impl DirectDraw {
         }
         let mode = self
             .inner
+            .adapter
             .modes
             .iter()
             .copied()
@@ -146,27 +204,39 @@ impl DirectDraw {
                     && (refresh == 0 || m.refresh == refresh)
             })
             .ok_or(Error::InvalidMode)?;
-        self.apply_mode(mode)
+        self.apply_mode(mode)?;
+        self.inner.preferred_mode.set(mode);
+        Ok(())
     }
     fn apply_mode(&self, mode: DisplayMode) -> Result<(), Error> {
         if self.display_mode() == mode {
             return Ok(());
         }
-        if self
-            .live_surfaces()
+        let adapter = &self.inner.adapter;
+        if adapter
+            .live_factories()
             .iter()
-            .any(|s| !s.descriptor().system_memory && s.backing_image().is_ok_and(|i| i.leased()))
+            .flat_map(DirectDraw::live_surfaces)
+            .any(|s| {
+                let d = s.descriptor();
+                !d.system_memory && !d.managed && s.backing_image().is_ok_and(|i| i.leased())
+            })
         {
             return Err(Error::SurfaceBusy);
         }
-        self.invalidate_video_surfaces();
-        self.inner.mode.set(mode);
-        *self.inner.mode_test.borrow_mut() = None;
+        adapter.publish_mode(mode);
         Ok(())
     }
     pub fn restore_display_mode(&self) -> Result<(), Error> {
         self.test_cooperative_level()?;
-        self.apply_mode(self.inner.default_mode)
+        if self.inner.adapter.exclusive_owner.get() != Some(self.id()) {
+            return Err(Error::NoExclusiveMode);
+        }
+        self.apply_mode(self.inner.adapter.default_mode)?;
+        self.inner
+            .preferred_mode
+            .set(self.inner.adapter.default_mode);
+        Ok(())
     }
     pub fn scan_position(&self, nanos_since_epoch: u64) -> ScanPosition {
         let mode = self.display_mode();
@@ -211,6 +281,7 @@ impl DirectDraw {
             }
             for &mode in self
                 .inner
+                .adapter
                 .modes
                 .iter()
                 .rev()
@@ -257,6 +328,25 @@ impl DirectDraw {
         } else {
             *slot = None;
             Ok(ModeTestResult::Finished)
+        }
+    }
+}
+
+impl super::adapter::Adapter {
+    fn publish_mode(&self, mode: DisplayMode) {
+        if self.mode.replace(mode) != mode {
+            for dd in self.live_factories() {
+                dd.invalidate_video_surfaces();
+                *dd.inner.mode_test.borrow_mut() = None;
+            }
+        }
+    }
+}
+impl Drop for super::Factory {
+    fn drop(&mut self) {
+        if self.adapter.exclusive_owner.get() == Some(self.id) {
+            self.adapter.exclusive_owner.set(None);
+            self.adapter.publish_mode(self.adapter.default_mode);
         }
     }
 }

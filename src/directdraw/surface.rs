@@ -118,6 +118,8 @@ pub(super) struct Record {
     id: u64,
     creator: DirectDraw,
     desc: Cell<SurfaceDesc>,
+    creation_mode: super::DisplayMode,
+    pub(super) mapped_address: Cell<Option<u64>>,
     storage: RefCell<Rc<Storage>>,
     implicit: bool,
     backs: RefCell<Vec<Surface>>,
@@ -153,19 +155,19 @@ struct PrivateEntry {
 impl Surface {
     fn allocate(dd: &DirectDraw, desc: SurfaceDesc) -> Result<Image, Error> {
         let pitch = desc.checked_pitch()?;
-        let charge = u64::from(pitch) * u64::from(desc.height);
-        if !desc.system_memory && charge > dd.available_video_memory().1 {
-            return Err(Error::OutOfVideoMemory);
+        if desc.system_memory {
+            Image::with_pitch(desc.width, desc.height, desc.format, pitch)
+        } else {
+            Image::with_video_memory(
+                desc.width,
+                desc.height,
+                desc.format,
+                pitch,
+                &dd.inner.adapter.memory,
+                desc.managed,
+            )
         }
-        let image = Image::with_pitch(desc.width, desc.height, desc.format, pitch)
-            .map_err(|_| Error::OutOfVideoMemory)?;
-        if !desc.system_memory {
-            dd.inner
-                .allocations
-                .borrow_mut()
-                .push((image.downgrade(), charge));
-        }
-        Ok(image)
+        .map_err(|_| Error::OutOfVideoMemory)
     }
     fn record(
         dd: &DirectDraw,
@@ -185,6 +187,8 @@ impl Surface {
                 id: next_id(),
                 creator: dd.clone(),
                 desc: Cell::new(desc),
+                mapped_address: Cell::new(None),
+                creation_mode: dd.display_mode(),
                 original_gdi: Cell::new(image_id),
                 storage: RefCell::new(storage),
                 implicit,
@@ -204,6 +208,13 @@ impl Surface {
         })
     }
     pub(super) fn create(dd: &DirectDraw, desc: SurfaceDesc) -> Result<Self, Error> {
+        Self::create_with_image(dd, desc, None)
+    }
+    pub(super) fn create_with_image(
+        dd: &DirectDraw,
+        desc: SurfaceDesc,
+        image: Option<Image>,
+    ) -> Result<Self, Error> {
         dd.test_cooperative_level()?;
         desc.validate()?;
         if desc.role == Role::Primary
@@ -225,11 +236,17 @@ impl Surface {
         let allocation_bytes = u64::from(desc.checked_pitch()?) * u64::from(desc.height);
         if allocation_bytes
             .checked_mul(u64::from(desc.back_buffers) + 1)
-            .is_none_or(|n| !desc.system_memory && n > dd.available_video_memory().1)
+            .is_none_or(|n| {
+                !desc.system_memory && !desc.managed && n > dd.available_video_memory().1
+            })
         {
             return Err(Error::OutOfVideoMemory);
         }
-        let root = Self::record(dd, desc, Storage::new(Self::allocate(dd, desc)?), false)?;
+        let image = match image {
+            Some(mapped) => mapped,
+            None => Self::allocate(dd, desc)?,
+        };
+        let root = Self::record(dd, desc, Storage::new(image), false)?;
         let mut created = vec![Rc::downgrade(&root.inner)];
         for _ in 0..desc.back_buffers {
             let d = SurfaceDesc {
@@ -255,6 +272,13 @@ impl Surface {
             *parent.inner.mip.borrow_mut() = Some(child.clone());
             parent = child;
         }
+        if desc.role == Role::Primary && !desc.system_memory {
+            dd.inner
+                .adapter
+                .primaries
+                .borrow_mut()
+                .push(Rc::downgrade(&root.inner));
+        }
         dd.inner.surfaces.borrow_mut().extend(created);
         Ok(root)
     }
@@ -267,6 +291,10 @@ impl Surface {
             return Err(Error::CantDuplicate);
         }
         let surface = Self::record(dd, d, source.inner.storage.borrow().clone(), false)?;
+        surface
+            .inner
+            .mapped_address
+            .set(source.inner.mapped_address.get());
         dd.inner
             .surfaces
             .borrow_mut()
@@ -443,11 +471,41 @@ impl Surface {
         self.inner.storage.borrow().image.borrow_mut().take();
     }
     pub fn restore(&self) -> Result<(), Error> {
+        if self.inner.implicit {
+            return Err(Error::ImplicitlyCreated);
+        }
+        self.restore_group()
+    }
+    pub(super) fn restore_group(&self) -> Result<(), Error> {
         self.inner.creator.test_cooperative_level()?;
-        if self.is_lost() {
-            let image = Self::allocate(&self.inner.creator, self.descriptor())?;
-            self.inner.original_gdi.set(image.id());
-            *self.inner.storage.borrow().image.borrow_mut() = Some(image);
+        if self.is_lost() && self.descriptor().role == Role::Primary {
+            let expected = self.inner.creation_mode;
+            let current = self.inner.creator.display_mode();
+            if (expected.width, expected.height, expected.bits)
+                != (current.width, current.height, current.bits)
+            {
+                return Err(Error::WrongMode);
+            }
+        }
+        let mut replacements = Vec::new();
+        let mut prepare = |s: &Self| -> Result<(), Error> {
+            if s.is_lost() {
+                replacements.push((s.clone(), Self::allocate(&s.inner.creator, s.descriptor())?));
+            }
+            Ok(())
+        };
+        prepare(self)?;
+        for back in self.inner.backs.borrow().iter() {
+            prepare(back)?;
+        }
+        let mut next = self.inner.mip.borrow().clone();
+        while let Some(level) = next {
+            prepare(&level)?;
+            next = level.inner.mip.borrow().clone();
+        }
+        for (s, image) in replacements {
+            s.inner.original_gdi.set(image.id());
+            *s.inner.storage.borrow().image.borrow_mut() = Some(image);
         }
         Ok(())
     }
@@ -455,8 +513,10 @@ impl Surface {
         let d = self.descriptor();
         if self.version < Version::V3
             || !d.system_memory
-            || d.role != Role::Offscreen
-            || image.format() != d.format
+            || !matches!(d.role, Role::Offscreen | Role::Texture)
+            || self.inner.implicit
+            || d.mip_levels != 1
+            || image.format().is_depth()
             || image.width() != d.width
             || image.height() != d.height
         {
@@ -466,7 +526,9 @@ impl Surface {
         if image.leased() {
             return Err(Error::SurfaceBusy);
         }
+        self.inner.mapped_address.set(None);
         self.inner.desc.set(SurfaceDesc {
+            format: image.format(),
             pitch: Some(image.pitch()),
             ..d
         });

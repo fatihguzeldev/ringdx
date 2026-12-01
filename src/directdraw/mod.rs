@@ -1,3 +1,7 @@
+mod adapter;
+pub use adapter::{
+    AdapterSelector, DisplaySession, EnumeratedAdapter, Enumeration, IID_DIRECTDRAW7,
+};
 mod descriptor;
 pub use descriptor::PointerWidth;
 mod blit;
@@ -78,6 +82,12 @@ impl Rect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    ExclusiveAlreadySet,
+    InvalidAdapter,
+    NoAggregation,
+    NoDirectDrawHardware,
+    NoEmulation,
+    ImplicitlyCreated,
     NoAlphaHardware,
     NoDepthHardware,
     NoRasterOp,
@@ -119,6 +129,12 @@ pub enum Error {
 impl Error {
     pub fn hresult(self) -> i32 {
         let code = match self {
+            Self::InvalidAdapter => 561,
+            Self::ExclusiveAlreadySet => 581,
+            Self::NoAggregation => return 0x8004_0110u32 as i32,
+            Self::NoDirectDrawHardware => 563,
+            Self::NoEmulation => 565,
+            Self::ImplicitlyCreated => 588,
             Self::InvalidParams => return 0x8007_0057u32 as i32,
             Self::Unsupported => return 0x8000_4001u32 as i32,
             Self::NoAlphaHardware => 180,
@@ -168,76 +184,64 @@ pub struct DirectDraw {
 
 struct Factory {
     id: u64,
+    d3d7: bool,
     surfaces: RefCell<Vec<Weak<surface::Record>>>,
     cooperative: Cell<Option<CooperativeLevel>>,
     active: Cell<bool>,
-    mode: Cell<DisplayMode>,
-    default_mode: DisplayMode,
-    modes: Vec<DisplayMode>,
+    preferred_mode: Cell<DisplayMode>,
+    adapter: Rc<adapter::Adapter>,
     mode_test: RefCell<Option<display::ModeTest>>,
-    budget: u64,
-    allocations: RefCell<Vec<(crate::graphics::WeakImage, u64)>>,
+
     overlays: RefCell<Vec<presentation::Overlay>>,
     gamma: RefCell<Rc<GammaRamp>>,
+    identity_gamma: Cell<bool>,
     present_count: Cell<u64>,
     dcs: RefCell<std::collections::HashMap<u64, dc::RegisteredDc>>,
 }
 
 impl DirectDraw {
     pub fn new(version: Version) -> Self {
-        let default_mode = DisplayMode::new(640, 480, 32, 60);
-        Self::with_modes(
-            version,
-            default_mode,
-            display::default_modes(),
-            256 * 1024 * 1024,
-        )
-        .expect("built-in DirectDraw mode catalog is valid")
+        Self::on_adapter(version, DisplaySession::default().primary())
     }
     pub fn with_modes(
         version: Version,
         default_mode: DisplayMode,
-        mut modes: Vec<DisplayMode>,
+        modes: Vec<DisplayMode>,
         budget: u64,
     ) -> Result<Self, Error> {
-        if !modes.contains(&default_mode) || modes.iter().any(|mode| !mode.valid()) {
-            return Err(Error::InvalidMode);
-        }
-        modes.sort_by_key(|m| {
-            (
-                u64::from(m.width) * u64::from(m.height),
-                m.width,
-                m.height,
-                m.bits,
-                m.refresh,
-            )
-        });
-        modes.dedup();
-        Ok(Self {
+        Ok(Self::on_adapter(
             version,
-            inner: Rc::new(Factory {
-                id: next_id(),
-                surfaces: RefCell::default(),
-                cooperative: Cell::new(None),
-                active: Cell::new(true),
-                mode: Cell::new(default_mode),
-                default_mode,
-                modes,
-                mode_test: RefCell::default(),
-                budget,
-                allocations: RefCell::default(),
-                present_count: Cell::new(0),
-                overlays: RefCell::default(),
-                gamma: RefCell::new(Rc::new(presentation::identity_gamma())),
-                dcs: RefCell::default(),
-            }),
-        })
+            DisplaySession::with_modes(default_mode, modes, budget)?.primary(),
+        ))
+    }
+    fn on_adapter(version: Version, adapter: Rc<adapter::Adapter>) -> Self {
+        let inner = Rc::new(Factory {
+            id: next_id(),
+            d3d7: version == Version::V7,
+            surfaces: RefCell::default(),
+            cooperative: Cell::new(None),
+            active: Cell::new(true),
+            preferred_mode: Cell::new(adapter.default_mode),
+            adapter: adapter.clone(),
+            mode_test: RefCell::default(),
+
+            present_count: Cell::new(0),
+            overlays: RefCell::default(),
+            identity_gamma: Cell::new(true),
+            gamma: RefCell::new(Rc::new(presentation::identity_gamma())),
+            dcs: RefCell::default(),
+        });
+        adapter.factories.borrow_mut().push(Rc::downgrade(&inner));
+        Self { inner, version }
     }
     pub fn id(&self) -> u64 {
         self.inner.id
     }
     pub fn version(&self) -> Version {
         self.version
+    }
+    pub fn supports_d3d7(&self) -> bool {
+        self.inner.d3d7
     }
     pub fn query_interface(&self, version: Version) -> Self {
         Self {
@@ -249,22 +253,7 @@ impl DirectDraw {
         self.inner.present_count.get()
     }
     pub fn available_video_memory(&self) -> (u64, u64) {
-        let mut allocated = 0u64;
-        self.inner
-            .allocations
-            .borrow_mut()
-            .retain(|(weak, charge)| {
-                if weak.upgrade().is_some() {
-                    allocated = allocated.saturating_add(*charge);
-                    true
-                } else {
-                    false
-                }
-            });
-        (
-            self.inner.budget,
-            self.inner.budget.saturating_sub(allocated),
-        )
+        self.inner.adapter.memory.available()
     }
     fn live_surfaces(&self) -> Vec<Surface> {
         let mut live = Vec::new();
@@ -313,7 +302,7 @@ impl DirectDraw {
     pub fn restore_all_surfaces(&self) -> Result<(), Error> {
         for s in self.live_surfaces() {
             if s.is_lost() {
-                s.restore()?
+                s.restore_group()?
             }
         }
         Ok(())

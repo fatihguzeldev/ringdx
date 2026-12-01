@@ -313,7 +313,22 @@ impl Default for DeviceLimits {
         }
     }
 }
+/// Shared with logical devices so loss is observable before the next queue operation.
+#[derive(Clone, Default)]
+pub struct DeviceLoss(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl DeviceLoss {
+    pub fn report(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn is_lost(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 pub trait Renderer {
+    fn device_loss(&self) -> Option<DeviceLoss> {
+        None
+    }
     fn device_limits(&self) -> DeviceLimits {
         DeviceLimits::default()
     }

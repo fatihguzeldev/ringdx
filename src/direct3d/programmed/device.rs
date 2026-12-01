@@ -180,6 +180,7 @@ pub struct Device {
     pub(super) objects: super::shader::ShaderObjects,
     pub(super) state: super::state::State,
     status: DeviceStatus,
+    backend_loss: Option<crate::graphics::DeviceLoss>,
     pub(super) loss_reported: bool,
     pub(super) scene: bool,
     software_vp: bool,
@@ -207,6 +208,14 @@ impl Device {
         params: PresentationParameters,
     ) -> Result<Self> {
         let version = factory.version();
+        let backend_loss = factory.backend_loss();
+        if backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
+            return Err(if version == Version::D3d9Ex {
+                Error::DEVICE_REMOVED
+            } else {
+                Error::DEVICE_LOST
+            });
+        }
         let params = params.checked(version)?;
         factory
             .limits()
@@ -236,6 +245,7 @@ impl Device {
             targets,
             depth,
             status: DeviceStatus::Ready,
+            backend_loss,
             loss_reported: false,
             resetting: false,
             recording: None,
@@ -295,15 +305,26 @@ impl Device {
         }
         self.live()
     }
+    fn status(&self) -> DeviceStatus {
+        if self.backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
+            if self.version == Version::D3d9Ex {
+                DeviceStatus::Removed
+            } else {
+                DeviceStatus::Lost
+            }
+        } else {
+            self.status
+        }
+    }
     pub(super) fn classic_loss(&self) -> bool {
         self.version != Version::D3d9Ex
-            && matches!(self.status, DeviceStatus::Lost | DeviceStatus::NotReset)
+            && matches!(self.status(), DeviceStatus::Lost | DeviceStatus::NotReset)
     }
     pub(super) fn emulate_loss(&self) -> bool {
         self.classic_loss() && !self.loss_reported
     }
     pub(super) fn live(&self) -> Result<()> {
-        match self.status {
+        match self.status() {
             DeviceStatus::Ready => Ok(()),
             DeviceStatus::Lost => Err(Error::DEVICE_LOST),
             DeviceStatus::NotReset => Err(Error::DEVICE_NOT_RESET),
@@ -356,8 +377,11 @@ impl Device {
         if thread != self.thread || self.resetting || self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);
         }
-        if self.status == DeviceStatus::Removed {
+        if self.status() == DeviceStatus::Removed {
             return Err(Error::DEVICE_REMOVED);
+        }
+        if self.backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
+            return Err(Error::DEVICE_LOST);
         }
         let ex = self.version == Version::D3d9Ex;
         let result = (|| {
@@ -416,6 +440,41 @@ impl Device {
         })();
         if result.is_err() && self.status != DeviceStatus::NotReset {
             self.status = DeviceStatus::Lost
+        }
+        result
+    }
+    /// Reattach a classic device after its GPUDevice was replaced. Its published caps still apply.
+    pub fn reset_on_replacement(
+        &mut self,
+        renderer: &impl crate::graphics::Renderer,
+        thread: u64,
+        params: PresentationParameters,
+    ) -> Result<()> {
+        if self.version() == Version::D3d9Ex {
+            return Err(Error::DEVICE_REMOVED);
+        }
+        if !self.backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
+            return Err(Error::INVALID_CALL);
+        }
+        let old = self.factory.limits();
+        let new = renderer.device_limits();
+        if new.texture_2d < old.texture_2d
+            || new.texture_3d < old.texture_3d
+            || new.buffer_bytes < old.buffer_bytes
+            || new.streams < old.streams
+            || new.stride < old.stride
+            || new.render_targets < old.render_targets
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        let replacement = renderer.device_loss();
+        if replacement.as_ref().is_some_and(|b| b.is_lost()) {
+            return Err(Error::DEVICE_LOST);
+        }
+        let previous = std::mem::replace(&mut self.backend_loss, replacement);
+        let result = self.reset(thread, params);
+        if result.is_err() {
+            self.backend_loss = previous;
         }
         result
     }
@@ -644,6 +703,53 @@ mod tests {
 #[cfg(test)]
 mod lost_tests {
     use super::*;
+    #[derive(Default)]
+    struct Backend(crate::graphics::DeviceLoss);
+    impl crate::graphics::Renderer for Backend {
+        fn device_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+            Some(self.0.clone())
+        }
+        fn clear(
+            &mut self,
+            _: crate::graphics::Clear<'_>,
+        ) -> std::result::Result<(), crate::graphics::RenderError> {
+            unreachable!()
+        }
+        fn draw(
+            &mut self,
+            _: crate::graphics::Draw<'_>,
+        ) -> std::result::Result<(), crate::graphics::RenderError> {
+            unreachable!()
+        }
+    }
+    #[test]
+    fn replacement_recovers_classic_devices_and_cannot_revive_a_removed_ex_device() {
+        let p = PresentationParameters::windowed(2, 2, PixelFormat::Argb8888);
+        let old = Backend::default();
+        let replacement = Backend::default();
+        let mut d = Factory::for_renderer(SdkProfile::D3d9, Default::default(), &old)
+            .create_device(1, 1, p)
+            .unwrap();
+        let mut ex = Factory::for_renderer(SdkProfile::D3d9Ex, Default::default(), &old)
+            .create_device(1, 1, p)
+            .unwrap();
+        old.0.report();
+        assert_eq!(d.test_cooperative_level(), Err(Error::DEVICE_LOST));
+        assert_eq!(d.reset(1, p), Err(Error::DEVICE_LOST));
+        assert_eq!(
+            d.reset_on_replacement(&replacement, 2, p),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(d.test_cooperative_level(), Err(Error::DEVICE_LOST));
+        d.reset_on_replacement(&replacement, 1, p).unwrap();
+        assert_eq!(d.test_cooperative_level(), Ok(()));
+        assert_eq!(ex.test_cooperative_level(), Ok(()));
+        assert_eq!(ex.check_device_state(), Err(Error::DEVICE_REMOVED));
+        assert_eq!(
+            ex.reset_on_replacement(&replacement, 1, p),
+            Err(Error::DEVICE_REMOVED)
+        );
+    }
     #[test]
     fn lost_device_uses_system_memory_and_reports_loss_at_present() {
         let p = PresentationParameters::windowed(2, 2, PixelFormat::Argb8888);

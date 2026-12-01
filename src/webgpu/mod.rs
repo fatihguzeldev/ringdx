@@ -93,6 +93,7 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     fault: Arc<AtomicU8>,
+    device_loss: crate::graphics::DeviceLoss,
     outputs: canvas::Outputs,
     shaders: Shaders,
     white: wgpu::BindGroup,
@@ -151,7 +152,12 @@ impl Renderer {
             .map_err(|_| RenderError::Unsupported)?;
         let fault = Arc::new(AtomicU8::new(0));
         let loss = fault.clone();
-        device.set_device_lost_callback(move |_, _| loss.store(3, Ordering::Release));
+        let device_loss = crate::graphics::DeviceLoss::default();
+        let lost = device_loss.clone();
+        device.set_device_lost_callback(move |_, _| {
+            lost.report();
+            loss.store(3, Ordering::Release);
+        });
         let error = fault.clone();
         device.on_uncaptured_error(Arc::new(move |failure| {
             let code = match failure {
@@ -178,6 +184,7 @@ impl Renderer {
             device,
             queue,
             fault,
+            device_loss,
             outputs: canvas::Outputs::new(instance, adapter, canvas),
             shaders,
             white: white.sampled.unwrap(),
@@ -556,6 +563,9 @@ fn full(img: &Image) -> Rect {
 
 mod timestamp;
 impl Render for Renderer {
+    fn device_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+        Some(self.device_loss.clone())
+    }
     fn device_limits(&self) -> crate::graphics::DeviceLimits {
         crate::graphics::DeviceLimits {
             texture_2d: self.limits.max_texture_dimension_2d,

@@ -7,13 +7,30 @@ addEventListener("error", (e) => errors.push(e.message));
 addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
 
 async function run() {
-  const { default: init, setup } = await import(
+  const { default: init, setup, setup_loss_probe } = await import(
     "./generated/browser_fixture.js"
   );
   await init();
   const code = await (await fetch("fixed.wgsl")).text();
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw Error("no WebGPU adapter");
+  let isolatedDevice;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    isolatedDevice = await requestDevice.apply(this, args);
+    return isolatedDevice;
+  };
+  let lossProbe;
+  try {
+    lossProbe = await setup_loss_probe();
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  if (lossProbe.removed()) throw Error("new device already removed");
+  isolatedDevice.destroy();
+  await isolatedDevice.lost;
+  if (!lossProbe.removed()) throw Error("lost GPUDevice still reports ready");
+  lossProbe.free();
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
   for (const check of [

@@ -71,3 +71,32 @@ impl Probe {
         Err(js("GPU timestamp readback did not retire"))
     }
 }
+
+/// Create a separate renderer so the test can destroy just its GPUDevice.
+#[wasm_bindgen]
+pub struct LossProbe {
+    device: d3d::programmed::Device,
+    _renderer: Renderer,
+}
+#[wasm_bindgen]
+pub async fn setup_loss_probe() -> Result<LossProbe, JsValue> {
+    use d3d::programmed::{Factory, PresentationParameters, SdkProfile};
+    let renderer = Renderer::new(None).await.map_err(js)?;
+    let device = Factory::for_renderer(SdkProfile::D3d9Ex, Default::default(), &renderer)
+        .create_device(
+            1,
+            1,
+            PresentationParameters::windowed(1, 1, PixelFormat::Argb8888),
+        )
+        .map_err(js)?;
+    Ok(LossProbe {
+        device,
+        _renderer: renderer,
+    })
+}
+#[wasm_bindgen]
+impl LossProbe {
+    pub fn removed(&self) -> bool {
+        self.device.check_device_state() == Err(d3d::programmed::Error::DEVICE_REMOVED)
+    }
+}

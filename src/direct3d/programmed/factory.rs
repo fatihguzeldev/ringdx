@@ -36,6 +36,7 @@ struct FactoryInner {
     profile: SdkProfile,
     displays: DisplaySession,
     limits: DeviceLimits,
+    loss: Option<crate::graphics::DeviceLoss>,
 }
 #[derive(Clone)]
 pub struct Factory(Rc<FactoryInner>);
@@ -78,12 +79,25 @@ impl Factory {
         displays: DisplaySession,
         renderer: &impl crate::graphics::Renderer,
     ) -> Self {
-        Self::with_limits(profile, displays, renderer.device_limits())
+        Self::with_backend(
+            profile,
+            displays,
+            renderer.device_limits(),
+            renderer.device_loss(),
+        )
     }
     pub fn with_limits(
         profile: SdkProfile,
         displays: DisplaySession,
+        limits: DeviceLimits,
+    ) -> Self {
+        Self::with_backend(profile, displays, limits, None)
+    }
+    fn with_backend(
+        profile: SdkProfile,
+        displays: DisplaySession,
         mut limits: DeviceLimits,
+        loss: Option<crate::graphics::DeviceLoss>,
     ) -> Self {
         limits.render_targets = limits
             .render_targets
@@ -97,7 +111,11 @@ impl Factory {
             profile,
             displays,
             limits,
+            loss,
         }))
+    }
+    pub(super) fn backend_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+        self.0.loss.clone()
     }
     pub fn limits(&self) -> DeviceLimits {
         self.0.limits

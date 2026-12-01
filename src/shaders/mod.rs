@@ -67,6 +67,7 @@ impl Default for ShaderUniforms {
         }
     }
 }
+mod profile;
 mod tokens;
 pub use tokens::{SamplerDimension, ShaderModule};
 

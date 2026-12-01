@@ -1,0 +1,150 @@
+use super::*;
+use crate::graphics::PixelFormat;
+
+fn create(objects: &mut Objects, version: Version, width: PointerWidth) -> (ObjectId, ObjectId) {
+    let factory = objects.export_factory(Factory::new(version)).unwrap();
+    let mut bytes = [0u8; 68];
+    let eight = version == Version::D3d8;
+    let hwnd = if eight {
+        24
+    } else if width == PointerWidth::Bits32 {
+        28
+    } else {
+        32
+    };
+    let tail = hwnd + if width == PointerWidth::Bits32 { 4 } else { 8 };
+    bytes[8] = 21;
+    bytes[if eight { 20 } else { 24 }] = 1;
+    bytes[hwnd] = 12;
+    bytes[tail] = 1;
+    let span = abi::PresentLayout::new(version, width).size();
+    bytes[span..].fill(0xad);
+    let mut creation = DeviceCreation {
+        adapter: 0,
+        behavior: 0x40,
+        device_type: 1,
+        focus_window: 13,
+    };
+    let original = bytes;
+    creation.adapter = 555;
+    assert!(
+        objects
+            .create_device(factory, 9, creation, width, &mut bytes, [16, 16], None)
+            .is_err()
+    );
+    assert_eq!(bytes, original);
+    creation.adapter = 0;
+    let device = objects
+        .create_device(factory, 9, creation, width, &mut bytes, [16, 16], None)
+        .unwrap();
+    assert_eq!(&bytes[span..], &original[span..]);
+    assert_eq!(&bytes[..4], &16u32.to_le_bytes());
+    (factory, device)
+}
+
+#[test]
+fn inherited_iids_and_queried_children_keep_exact_device_and_factory_alive() {
+    for (v, width) in [
+        (Version::D3d8, PointerWidth::Bits32),
+        (Version::D3d9, PointerWidth::Bits64),
+        (Version::D3d9Ex, PointerWidth::Bits32),
+    ] {
+        let mut objects = Objects::new(11);
+        let (f, d) = create(&mut objects, v, width);
+        assert_eq!(objects.query_interface(d, &Interface::Unknown.iid()), Ok(d));
+        objects.release(d).unwrap();
+        if v == Version::D3d9Ex {
+            let sdk_device9 = [
+                0x96, 0x3b, 0x22, 0xd0, 0x7a, 0xbf, 0xfd, 0x43, 0x92, 0xbd, 0xa4, 0x3b, 0x0d, 0x82,
+                0xb9, 0xeb,
+            ];
+            assert_eq!(objects.query_interface(d, &sdk_device9), Ok(d));
+            objects.release(d).unwrap();
+        } else {
+            assert_eq!(
+                objects.query_interface(d, &Interface::Device9Ex.iid()),
+                Err(NO_INTERFACE)
+            );
+        }
+        let surface = objects.device_back_buffer(d, 0, 0).unwrap();
+        let c = objects
+            .container(surface, &Interface::Unknown.iid())
+            .unwrap();
+        assert_eq!(objects.back_buffer(c, 0), Ok(surface));
+        objects.release(surface).unwrap();
+        let target = objects
+            .device(d)
+            .unwrap()
+            .render_target(0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(objects.export_surface(d, target), Ok(surface));
+        objects.release(surface).unwrap();
+        objects.release(c).unwrap();
+        assert_eq!(objects.release(f), Ok(1));
+        assert_eq!(objects.release(d), Ok(1));
+        assert_eq!(objects.get_device(surface), Ok(d));
+        assert_eq!(objects.get_direct3d(d), Ok(f));
+        objects.release(d).unwrap();
+        objects.release(f).unwrap();
+        assert_eq!(objects.release(surface), Ok(0));
+        assert!(objects.entries.is_empty());
+        assert_eq!(objects.add_ref(surface), Err(Error::INVALID_CALL));
+    }
+}
+
+#[test]
+fn texture_container_survives_a_bound_level_and_reexport_after_guest_release() {
+    let mut o = Objects::new(7);
+    let (f, d) = create(&mut o, Version::D3d9, PointerWidth::Bits64);
+    let tex = o
+        .device_mut(d)
+        .unwrap()
+        .create_texture(
+            TextureKind::Texture2D,
+            16,
+            16,
+            1,
+            1,
+            PixelFormat::Argb8888,
+            Usage(Usage::RENDER_TARGET),
+            Pool::Default,
+        )
+        .unwrap();
+    let id = o.export_texture(d, tex).unwrap();
+    let level = o.texture_level(id, 0, 0).unwrap();
+    let s = o.surface(level).unwrap().clone();
+    o.device_mut(d)
+        .unwrap()
+        .set_render_target(0, Some(&s))
+        .unwrap();
+    drop(s);
+    o.release(id).unwrap();
+    o.release(level).unwrap();
+    let bound = o.device(d).unwrap().render_target(0).unwrap().unwrap();
+    assert_eq!(o.export_surface(d, bound), Ok(level));
+    let parent = o.container(level, &Interface::BaseTexture9.iid()).unwrap();
+    assert_eq!(parent, id);
+    o.release(level).unwrap();
+    o.release(parent).unwrap();
+    o.release(d).unwrap();
+    o.release(f).unwrap();
+    assert!(o.entries.is_empty());
+}
+
+#[test]
+fn internal_chain_bindings_allow_reset_after_all_guest_chain_and_back_buffer_refs_go_away() {
+    let mut o = Objects::new(44);
+    let (_, d) = create(&mut o, Version::D3d9, PointerWidth::Bits32);
+    let params = o.device(d).unwrap().presentation_parameters();
+    let chain = o.create_additional_chain(d, params).unwrap();
+    let buf = o.back_buffer(chain, 0).unwrap();
+    o.set_render_target(d, 0, Some(buf)).unwrap();
+    o.release(chain).unwrap();
+    assert_eq!(
+        o.device_mut(d).unwrap().reset(9, params),
+        Err(Error::INVALID_CALL)
+    );
+    o.release(buf).unwrap();
+    assert!(o.device_mut(d).unwrap().reset(9, params).is_ok());
+}

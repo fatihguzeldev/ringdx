@@ -59,6 +59,7 @@ fn new_id() -> Result<u64> {
 
 pub mod abi;
 mod caps;
+pub mod com;
 mod factory;
 mod sampler;
 pub use caps::DeviceLimits;

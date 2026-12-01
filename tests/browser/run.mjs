@@ -53,6 +53,7 @@ const profiles = {
   heavy: ["workloads.mjs", "heavy-samples.json", 3, 30],
   mutation: ["workloads.mjs", "mutation-samples.json", 10, 30],
   dd: ["dd_workloads.mjs", "dd-samples.json", 3, 30],
+  programmed: ["programmed_workloads.mjs", "programmed-samples.json", 3, 30],
   execute: ["execute_workload.mjs", "execute-samples.json", 3, 30],
 };
 const profile = process.env.WORKLOADS || "standard";

@@ -17,6 +17,7 @@ mod browser {
     include!("texture_borders.rs");
     include!("execute_workload.rs");
     include!("workloads.rs");
+    include!("programmed_workloads.rs");
     include!("dd_workloads.rs");
 
     fn js(e: impl std::fmt::Debug) -> JsValue {

@@ -11,6 +11,16 @@ pub struct PaletteEntry {
     pub blue: u8,
     pub flags: u8,
 }
+impl PaletteEntry {
+    pub(super) fn color(self, alpha: bool) -> [u8; 4] {
+        [
+            self.blue,
+            self.green,
+            self.red,
+            if alpha { self.flags } else { 255 },
+        ]
+    }
+}
 #[derive(Clone)]
 pub struct Palette(Rc<PaletteData>);
 struct PaletteData {
@@ -34,7 +44,7 @@ impl Palette {
         }
         let colors =
             Image::new(256, 1, PixelFormat::Argb8888).map_err(|_| Error::OutOfVideoMemory)?;
-        Self::write_colors(&colors, 0, entries)?;
+        Self::write_colors(&colors, 0, entries, caps & 0x400 != 0)?;
         Ok(Self(Rc::new(PaletteData {
             colors,
             id: next_id(),
@@ -48,6 +58,9 @@ impl Palette {
     }
     pub fn caps(&self) -> u32 {
         self.0.caps
+    }
+    pub(super) fn has_alpha(&self) -> bool {
+        self.caps() & 0x400 != 0
     }
     pub fn revision(&self) -> u64 {
         self.0.revision.get()
@@ -71,7 +84,7 @@ impl Palette {
         if table[start..end] == *new {
             return Ok(());
         }
-        Self::write_colors(&self.0.colors, start, new)?;
+        Self::write_colors(&self.0.colors, start, new, self.has_alpha())?;
         Rc::make_mut(&mut table)[start..end].copy_from_slice(new);
         self.0.revision.set(self.revision().wrapping_add(1));
         Ok(())
@@ -79,11 +92,16 @@ impl Palette {
     pub(crate) fn image(&self) -> &Image {
         &self.0.colors
     }
-    fn write_colors(image: &Image, start: usize, entries: &[PaletteEntry]) -> Result<(), Error> {
+    fn write_colors(
+        image: &Image,
+        start: usize,
+        entries: &[PaletteEntry],
+        alpha: bool,
+    ) -> Result<(), Error> {
         image
             .try_write(|pixels| {
                 for (pixel, entry) in pixels[start * 4..].chunks_exact_mut(4).zip(entries) {
-                    pixel.copy_from_slice(&[entry.blue, entry.green, entry.red, 255]);
+                    pixel.copy_from_slice(&entry.color(alpha));
                 }
             })
             .map_err(|e| super::image_error(image, e))

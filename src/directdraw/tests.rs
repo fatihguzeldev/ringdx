@@ -576,3 +576,58 @@ fn lock_waits_retain_original_backing_and_writeonly_preserves_native_bytes() {
     surface.flip(None).unwrap();
     assert!(matches!(poll.retry(), Err(Error::SurfaceLost)));
 }
+
+#[test]
+fn alpha_palette_requires_a_texture_and_reaches_both_native_conversion_paths() {
+    let dd = factory();
+    let texture = dd
+        .create_surface(SurfaceDesc::texture(1, 1, Index8))
+        .unwrap();
+    let destination = dd
+        .create_surface(SurfaceDesc::offscreen(1, 1, Argb8888))
+        .unwrap();
+    let plain = dd
+        .create_surface(SurfaceDesc::offscreen(1, 1, Index8))
+        .unwrap();
+    let mut entries = [PaletteEntry::default(); 256];
+    entries[3] = PaletteEntry {
+        red: 0x11,
+        green: 0x22,
+        blue: 0x33,
+        flags: 0x7f,
+    };
+    fill(&texture, 3);
+    for (caps, alpha) in [(4, 255), (0x404, 0x7f)] {
+        let palette = Palette::new(caps, &entries).unwrap();
+        if caps == 4 {
+            plain.set_palette(Some(palette.clone())).unwrap();
+        } else {
+            assert_eq!(
+                plain.set_palette(Some(palette.clone())),
+                Err(Error::InvalidSurfaceType)
+            );
+        }
+        texture.set_palette(Some(palette.clone())).unwrap();
+        for (i, expected) in [alpha, if caps == 4 { 255 } else { 9 }]
+            .into_iter()
+            .enumerate()
+        {
+            if i == 1 {
+                palette
+                    .set_entries(
+                        3,
+                        &[PaletteEntry {
+                            flags: 9,
+                            ..entries[3]
+                        }],
+                    )
+                    .unwrap();
+            }
+            destination
+                .blt(None, Some(&texture), None, Blit::default())
+                .unwrap();
+            assert_eq!(&bytes(&destination)[..4], &[0x33, 0x22, 0x11, expected]);
+            assert_eq!(palette.image().try_read(|b| b[15]).unwrap(), expected);
+        }
+    }
+}

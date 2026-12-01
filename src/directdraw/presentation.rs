@@ -299,8 +299,11 @@ impl DisplayFrame {
                                         continue;
                                     }
                                 }
-                                let c =
-                                    unpack(pixel, layer.image.format(), layer.palette.as_deref());
+                                let c = unpack(
+                                    pixel,
+                                    layer.image.format(),
+                                    layer.palette.as_deref().map(|entries| (entries, false)),
+                                );
                                 let at = (y as usize * width + x as usize) * 4;
                                 let rgb = [
                                     ((c >> 16) & 255) as i32,

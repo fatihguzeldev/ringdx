@@ -64,7 +64,7 @@ pub(super) fn raw(bytes: &[u8], offset: usize, bpp: usize) -> u32 {
     value[..bpp].copy_from_slice(&bytes[offset..offset + bpp]);
     u32::from_le_bytes(value)
 }
-pub(super) fn unpack(value: u32, f: PixelFormat, palette: Option<&[PaletteEntry]>) -> u32 {
+pub(super) fn unpack(value: u32, f: PixelFormat, palette: Option<(&[PaletteEntry], bool)>) -> u32 {
     let expand = |v: u32, max: u32| (v * 255 + max / 2) / max;
     match f {
         PixelFormat::Rgb555 => {
@@ -80,11 +80,9 @@ pub(super) fn unpack(value: u32, f: PixelFormat, palette: Option<&[PaletteEntry]
                 | expand(value & 31, 31)
         }
         PixelFormat::Index8 => {
-            let e = palette
-                .and_then(|p| p.get(value as usize))
-                .copied()
-                .unwrap_or_default();
-            0xff000000 | u32::from(e.red) << 16 | u32::from(e.green) << 8 | u32::from(e.blue)
+            let (entries, alpha) = palette.unwrap_or_default();
+            let entry = entries.get(value as usize).copied().unwrap_or_default();
+            u32::from_le_bytes(entry.color(alpha))
         }
         PixelFormat::Bgr24 | PixelFormat::Xrgb8888 => value | 0xff000000,
         _ => value,
@@ -475,7 +473,7 @@ impl Surface {
         } else {
             None
         };
-        let palette = palette.as_ref().map(|p| p.snapshot());
+        let palette = palette.as_ref().map(|p| (p.snapshot(), p.has_alpha()));
         let apply = |source_data: &[u8]| {
             let (w, h) = size(dst);
             let (sw, sh) = size(src);
@@ -515,7 +513,13 @@ impl Surface {
                             }
                             if image.format() != dest.format() {
                                 color = pack(
-                                    unpack(color, image.format(), palette.as_deref()),
+                                    unpack(
+                                        color,
+                                        image.format(),
+                                        palette
+                                            .as_ref()
+                                            .map(|(entries, alpha)| (&**entries, *alpha)),
+                                    ),
                                     dest.format(),
                                 );
                             }

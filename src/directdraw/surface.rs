@@ -742,6 +742,11 @@ impl Surface {
             return Err(Error::NotOnMipSublevel);
         }
         self.backing_image()?;
+        if self.descriptor().role != Role::Texture
+            && palette.as_ref().is_some_and(Palette::has_alpha)
+        {
+            return Err(Error::InvalidSurfaceType);
+        }
         if self.descriptor().format != PixelFormat::Index8 {
             return Err(Error::InvalidFormat);
         }

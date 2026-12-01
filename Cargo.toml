@@ -15,3 +15,8 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 futures-channel = "0.3"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+
+[[example]]
+name = "browser_fixture"
+path = "tests/browser/fixture.rs"
+crate-type = ["cdylib"]

@@ -1,0 +1,226 @@
+import { createHash } from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { tmpdir, platform, release } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url)),
+  root = resolve(here, "../..");
+const target = JSON.parse(
+  execFileSync("cargo", ["metadata", "--format-version=1", "--no-deps"], {
+    cwd: root,
+  }),
+).target_directory;
+execFileSync(
+  "cargo",
+  [
+    "build",
+    "--release",
+    "--target",
+    "wasm32-unknown-unknown",
+    "--example",
+    "browser_fixture",
+  ],
+  { cwd: root, stdio: "inherit" },
+);
+const output = join(target, "browser-fixture");
+execFileSync(
+  process.env.WASM_BINDGEN || "wasm-bindgen",
+  [
+    join(
+      target,
+      "wasm32-unknown-unknown/release/examples/browser_fixture.wasm",
+    ),
+    "--target",
+    "web",
+    "--out-dir",
+    output,
+    "--no-typescript",
+  ],
+  { stdio: "inherit" },
+);
+const chrome =
+  process.env.CHROME ||
+  (platform() === "darwin"
+    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    : "google-chrome");
+const files = [
+  ["/", [join(here, "fixture.html"), "text/html"]],
+  ...["measure.mjs", "reference.mjs", "gpu-time.mjs"].map((n) => [
+    "/" + n,
+    [join(here, n), "text/javascript"],
+  ]),
+  ["/fixed.wgsl", [join(root, "src/webgpu/fixed.wgsl"), "text/plain"]],
+  ...["browser_fixture.js", "browser_fixture_bg.wasm"].map((n) => [
+    "/generated/" + n,
+    [
+      join(output, n),
+      n.endsWith(".wasm") ? "application/wasm" : "text/javascript",
+    ],
+  ]),
+];
+const content = new Map(
+  await Promise.all(
+    files.map(async ([route, [file, type]]) => [
+      route,
+      [await readFile(file), type],
+    ]),
+  ),
+);
+const hash = createHash("sha256");
+for (const [route, [bytes]] of content) hash.update(route).update(bytes);
+const build = {
+  sha256: hash.digest("hex"),
+  revision: execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim(),
+  sourceDirty: !!execFileSync("git", ["status", "--porcelain"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim(),
+};
+const warm = Number(process.env.WARM ?? 120),
+  samples = Number(process.env.SAMPLES ?? 600),
+  sessions = Number(process.env.SESSIONS ?? 3);
+if (
+  ![warm, samples, sessions].every(Number.isSafeInteger) ||
+  warm < 0 ||
+  samples < 1 ||
+  sessions < 1
+)
+  throw Error("invalid measurement counts");
+const results = [];
+for (let i = 0; i < sessions; i++) {
+  const { promise, resolve: finish, reject: fail } = Promise.withResolvers();
+  const server = createServer(async (req, res) => {
+    try {
+      const pathname = new URL(req.url, "http://localhost").pathname;
+      if (req.method === "POST" && pathname === "/result") {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const result = JSON.parse(Buffer.concat(chunks));
+        res.writeHead(200).end();
+        result.error
+          ? fail(Error(JSON.stringify(result)))
+          : finish(result.data);
+        return;
+      }
+      if (!content.has(pathname)) {
+        res.writeHead(404).end();
+        return;
+      }
+      const [bytes, mime] = content.get(pathname);
+      res.writeHead(200, {
+        "content-type": mime,
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "require-corp",
+      });
+      res.end(bytes);
+    } catch (error) {
+      res.destroy();
+      fail(error);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const profile = await mkdtemp(join(tmpdir(), "ringdx-webgpu-"));
+  const url =
+    "http://127.0.0.1:" +
+    server.address().port +
+    "/?warm=" +
+    warm +
+    "&samples=" +
+    samples;
+  const browser = spawn(
+    chrome,
+    [
+      "--headless",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-timer-throttling",
+      "--enable-unsafe-webgpu",
+      "--user-data-dir=" + profile,
+      url,
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  let log = "";
+  browser.stderr.on("data", (buf) => {
+    log = (log + buf).slice(-8192);
+  });
+  browser.on("error", fail);
+  browser.once("exit", (code) => fail(Error("Chrome exited " + code)));
+  const timer = setTimeout(
+    () => fail(Error("browser fixture timed out")),
+    240000,
+  );
+  try {
+    const data = await promise;
+    results.push(data);
+    const summary = data.scenarios.map(
+      ({ ordered, present, baseline, ringdx, hash, stats, gpu }) => {
+        const quantiles = (rows) =>
+          [0, 1, 2, 3].map((j) => {
+            const values = rows.map((row) => row[j]).sort((a, b) => a - b);
+            return [0.5, 0.95, 0.99].map((q) =>
+              Number(values[Math.ceil(q * values.length) - 1].toFixed(3)),
+            );
+          });
+        return {
+          ordered,
+          present,
+          hash,
+          stats,
+          baseline: quantiles(baseline),
+          ringdx: quantiles(ringdx),
+          gpu: gpu.map((v) =>
+            v.length ? quantiles(v.map((n) => [n, n, n, n]))[0] : null,
+          ),
+        };
+      },
+    );
+    console.log(
+      JSON.stringify({
+        session: i + 1,
+        browser: data.browser,
+        adapter: data.adapter,
+        features: data.features,
+        limits: data.limits,
+        summary,
+      }),
+    );
+  } catch (error) {
+    console.error(log);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    const stopped =
+      browser.exitCode === null
+        ? once(browser, "exit").catch(() => {})
+        : Promise.resolve();
+    browser.kill("SIGTERM");
+    await stopped;
+    server.closeAllConnections();
+    await new Promise((ok) => server.close(ok));
+    await rm(profile, {
+      recursive: true,
+      force: true,
+      maxRetries: 4,
+      retryDelay: 100,
+    });
+  }
+}
+const resultPath = process.env.RESULT_PATH || join(output, "samples.json");
+await writeFile(
+  resultPath,
+  JSON.stringify({
+    build,
+    os: [platform(), release()],
+    results,
+  }),
+);
+console.log("Raw samples", resultPath);

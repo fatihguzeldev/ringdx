@@ -293,19 +293,21 @@ impl Renderer {
                     format,
                 )
             });
-        let rect = if img.format().is_depth() {
-            img.bounds()
-        } else {
-            img.changed_region(self.images.get(&img.id()).map(|r| r.revision))
-        };
-        let bytes = image::upload(
-            &self.device,
-            &self.queue,
-            img,
-            &gpu,
-            &self.depth_transfer,
-            rect,
-        )?;
+        let previous = self
+            .images
+            .get(&img.id())
+            .filter(|_| !img.format().is_depth())
+            .map(|r| r.revision);
+        let bytes = img.upload_changes(previous, |rect| {
+            image::upload(
+                &self.device,
+                &self.queue,
+                img,
+                &gpu,
+                &self.depth_transfer,
+                rect,
+            )
+        })?;
         self.stats.texture_bytes_uploaded += bytes;
         img.uploaded();
         self.images.insert(

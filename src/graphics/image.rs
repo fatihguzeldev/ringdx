@@ -68,9 +68,48 @@ struct Storage {
     #[cfg(any(target_arch = "wasm32", test))]
     dirty_since: Cell<u64>,
     dirty: Cell<Option<Rect>>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    rows: RefCell<DirtyBands>,
     cpu_current: Cell<bool>,
     leases: RefCell<Vec<super::Rect>>,
     bytes: RefCell<Vec<u8>>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+struct DirtyBands {
+    runs: Vec<Rect>,
+    collapsed: bool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl DirtyBands {
+    // A row-ordered sprite list can leave most scanlines unmodified. Keep a
+    // bounded set of upload bands and fall back to the envelope for unordered
+    // or highly fragmented writes. Overlapping and adjacent rows share a band.
+    fn add(&mut self, rect: Rect) {
+        if self.collapsed {
+            return;
+        }
+        let at_limit = self.runs.len() == 128;
+        if let Some(last) = self.runs.last_mut() {
+            if rect.top < last.top || (rect.top > last.bottom && at_limit) {
+                self.collapsed = true;
+                return;
+            }
+            if rect.top <= last.bottom {
+                last.left = last.left.min(rect.left);
+                last.right = last.right.max(rect.right);
+                last.bottom = last.bottom.max(rect.bottom);
+                return;
+            }
+        }
+        if self.runs.try_reserve(1).is_ok() {
+            self.runs.push(rect);
+        } else {
+            self.collapsed = true;
+        }
+    }
 }
 
 impl std::fmt::Debug for Storage {
@@ -207,6 +246,8 @@ impl Image {
             #[cfg(any(target_arch = "wasm32", test))]
             dirty_since: Cell::new(0),
             dirty: Cell::new(None),
+            #[cfg(any(target_arch = "wasm32", test))]
+            rows: RefCell::default(),
             cpu_current: Cell::new(true),
             leases: RefCell::default(),
             bytes: RefCell::new(bytes),
@@ -332,6 +373,15 @@ impl Image {
                 bottom: old.bottom.max(rect.bottom),
             },
         }));
+        #[cfg(any(target_arch = "wasm32", test))]
+        if self.format() == PixelFormat::Xrgb8888 {
+            let mut bands = self.0.rows.borrow_mut();
+            if rect == self.bounds() {
+                bands.collapsed = true;
+            } else {
+                bands.add(rect);
+            }
+        }
         self.advance_revision();
     }
 
@@ -344,9 +394,36 @@ impl Image {
         }
     }
     #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn upload_changes<E>(
+        &self,
+        previous: Option<u64>,
+        mut transfer: impl FnMut(Rect) -> Result<u64, E>,
+    ) -> Result<u64, E> {
+        let region = self.changed_region(previous);
+        let rows = self.0.rows.borrow();
+        if previous.is_some_and(|r| r >= self.0.dirty_since.get())
+            && !rows.collapsed
+            && rows.runs.len() > 1
+        {
+            let area = |r: Rect| u64::from(r.right - r.left) * u64::from(r.bottom - r.top);
+            let changed: u64 = rows.runs.iter().copied().map(area).sum();
+            // Multiple queue writes must save at least half the transfer.
+            if changed <= area(region) / 2 {
+                return rows
+                    .runs
+                    .iter()
+                    .try_fold(0, |n, r| transfer(*r).map(|v| n + v));
+            }
+        }
+        transfer(region)
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn uploaded(&self) {
         self.0.dirty_since.set(self.revision());
         self.0.dirty.set(None);
+        let mut rows = self.0.rows.borrow_mut();
+        rows.runs.clear();
+        rows.collapsed = false;
     }
     fn advance_revision(&self) -> u64 {
         let revision = self
@@ -472,6 +549,48 @@ mod tests {
         image.lock_region(r, false).unwrap().commit().unwrap();
         assert_eq!(image.changed_region(Some(initial)), image.bounds());
         assert_eq!(image.changed_region(Some(last)), r);
+    }
+    #[test]
+    fn row_ordered_xrgb_updates_preserve_sparse_coverage_and_stale_renderers() {
+        let image = Image::new(32, 512, PixelFormat::Xrgb8888).unwrap();
+        let rect = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let collect = |revision| {
+            let mut regions = Vec::new();
+            image
+                .upload_changes(revision, |r| {
+                    regions.push(r);
+                    Ok::<_, ()>(1)
+                })
+                .unwrap();
+            regions
+        };
+        let old = image.revision();
+        image.uploaded();
+        for r in [rect(0, 0, 4, 2), rect(16, 0, 20, 2), rect(0, 10, 20, 12)] {
+            image.write_region(r, |_| ()).unwrap();
+        }
+        assert_eq!(collect(Some(old)), [rect(0, 0, 20, 2), rect(0, 10, 20, 12)]);
+        assert_eq!(collect(None), [image.bounds()]);
+        let recent = image.revision();
+        image.uploaded();
+        for y in [16, 32, 4] {
+            image.write_region(rect(1, y, 5, y + 1), |_| ()).unwrap();
+        }
+        assert_eq!(collect(Some(old)), [image.bounds()]);
+        assert_eq!(collect(Some(recent)), [rect(1, 4, 5, 33)]);
+        let previous = image.revision();
+        image.uploaded();
+        for n in 0..129 {
+            image
+                .write_region(rect(8, n * 3, 12, n * 3 + 1), |_| ())
+                .unwrap();
+        }
+        assert_eq!(collect(Some(previous)), [rect(8, 0, 12, 385)]);
     }
     #[test]
     fn stale_readbacks_never_overwrite_a_newer_producer() {

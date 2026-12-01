@@ -62,7 +62,8 @@ export async function runDirectDraw(warm, samples) {
       }
       const submit = GPUQueue.prototype.submit;
       const beginPass = GPUCommandEncoder.prototype.beginRenderPass;
-      const stats = { queueSubmissions: 0, renderPasses: 0 };
+      const writeTexture = GPUQueue.prototype.writeTexture;
+      const stats = { queueSubmissions: 0, renderPasses: 0, textureWrites: 0 };
       const ringdx = [];
       for (let i = 0; i < warm; i++) {
         p.frame();
@@ -73,6 +74,10 @@ export async function runDirectDraw(warm, samples) {
       GPUQueue.prototype.submit = function (...args) {
         stats.queueSubmissions++;
         return submit.apply(this, args);
+      };
+      GPUQueue.prototype.writeTexture = function (...args) {
+        stats.textureWrites++;
+        return writeTexture.apply(this, args);
       };
       GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
         stats.renderPasses++;
@@ -91,6 +96,7 @@ export async function runDirectDraw(warm, samples) {
         }
       } finally {
         GPUQueue.prototype.submit = submit;
+        GPUQueue.prototype.writeTexture = writeTexture;
         GPUCommandEncoder.prototype.beginRenderPass = beginPass;
       }
       const [uploads, uploadBytes, readbacks] = Array.from(p.stats(), (v,i) => Number(v - before[i]));
@@ -98,7 +104,9 @@ export async function runDirectDraw(warm, samples) {
       const stable = mode === 2 || mode === 4;
       const passes = mode === 0 ? 2 : 1;
       const expectedBytes = mode === 0 ? 4 : mode === 1 ? 32 * 16 * 4 : stable ? 0 : null;
-      if (stats.queueSubmissions !== samples * passes || stats.renderPasses !== samples * passes ||
+      const keyed = mode === 3 || mode === 5;
+      if ((keyed && uploadBytes > samples * canvas.width * canvas.height * 2) ||
+          stats.queueSubmissions !== samples * passes || stats.renderPasses !== samples * passes ||
           readbacks !== 0 || uploads !== (stable ? 0 : samples) ||
           (expectedBytes !== null && uploadBytes !== samples * expectedBytes)) {
         throw Error(name + " counters: " + JSON.stringify(stats));

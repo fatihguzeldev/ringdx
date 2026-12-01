@@ -59,6 +59,8 @@ fn block_targets(code: &mut [Instruction]) -> Result<(), ShaderError> {
 struct Expansion {
     visited: usize,
     emitted: usize,
+    path: usize,
+    needs_inlining: bool,
     call_depth: usize,
 }
 struct Subroutine {
@@ -71,12 +73,14 @@ struct Subroutine {
 fn expansion(
     code: &[Instruction],
     labels: &mut BTreeMap<u16, Subroutine>,
+    stage: super::ShaderStage,
 ) -> Result<Expansion, ShaderError> {
     use Op::*;
     let mut size = Expansion::default();
+    let mut branches = Vec::new();
     for i in code.iter().rev() {
         match i.op {
-            Ret => (),
+            Ret => size.path = 1,
             Label => {
                 labels.get_mut(&i.inputs[0].reg.1).unwrap().size = Some(std::mem::take(&mut size))
             }
@@ -85,17 +89,37 @@ fn expansion(
                     .get(&i.inputs[0].reg.1)
                     .and_then(|f| f.size)
                     .ok_or_else(|| ShaderError::invalid(i.at, "unresolved forward call"))?;
-                size.visited = size
-                    .visited
-                    .saturating_add(1)
-                    .saturating_add(callee.visited);
-                size.emitted = size
-                    .emitted
-                    .saturating_add(callee.emitted)
-                    .saturating_add(if i.op == CallNz { 2 } else { 0 });
+                size.path = size.path.saturating_add(1).saturating_add(callee.path);
+                size.visited = size.visited.saturating_add(1);
+                size.emitted = size.emitted.saturating_add(usize::from(i.op == CallNz) * 2);
+                if callee.needs_inlining {
+                    size.visited = size.visited.saturating_add(callee.visited);
+                    size.emitted = size.emitted.saturating_add(callee.emitted);
+                } else {
+                    size.emitted = size.emitted.saturating_add(1);
+                }
+                size.needs_inlining |= callee.needs_inlining || i.op == CallNz;
                 size.call_depth = size.call_depth.max(1 + callee.call_depth);
             }
             _ => {
+                // Native execution takes only one arm. Count each arm independently.
+                match i.op {
+                    EndIf => branches.push((std::mem::take(&mut size.path), 0)),
+                    Else => branches.last_mut().unwrap().1 = std::mem::take(&mut size.path),
+                    If | IfC => {
+                        let (suffix, other) = branches.pop().unwrap();
+                        size.path = suffix.saturating_add(size.path.max(other));
+                    }
+                    _ => (),
+                }
+                size.path = size.path.saturating_add(1);
+                // Keep the instructions which affect gradient uniformity, MRT/depth
+                // writes, predicates, or the caller's flow visible to those analyses.
+                size.needs_inlining |= i.op != Nop
+                    && (i.output.is_none()
+                        || stage == super::ShaderStage::Pixel
+                            && (i.output.is_some_and(|w| w.reg.0 != 0)
+                                || matches!(i.op, Tex | Ddx | Ddy | Kill)));
                 size.visited = size.visited.saturating_add(1);
                 size.emitted = size.emitted.saturating_add(1);
             }
@@ -109,6 +133,7 @@ fn emit(
     body: Range<usize>,
     labels: &BTreeMap<u16, Subroutine>,
     out: &mut Vec<Instruction>,
+    shared: &mut BTreeMap<u16, Vec<Instruction>>,
 ) {
     use Op::*;
     for node in &code[body] {
@@ -126,12 +151,22 @@ fn emit(
             if node.op == CallNz {
                 out.push(branch(If, vec![node.inputs[1]]));
             }
-            emit(
-                code,
-                labels[&node.inputs[0].reg.1].body.clone(),
-                labels,
-                out,
-            );
+            let id = node.inputs[0].reg.1;
+            let callee = &labels[&id];
+            if callee.size.unwrap().needs_inlining {
+                emit(code, callee.body.clone(), labels, out, shared);
+            } else {
+                if !shared.contains_key(&id) {
+                    let mut body = Vec::with_capacity(callee.body.len());
+                    emit(code, callee.body.clone(), labels, &mut body, shared);
+                    shared.insert(id, body);
+                }
+                let mut call = node.clone();
+                call.op = Call;
+                call.jump = 1 + callee.size.unwrap().path;
+                call.inputs.truncate(1);
+                out.push(call);
+            }
             if node.op == CallNz {
                 out.push(branch(EndIf, vec![]));
             }
@@ -190,23 +225,61 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
     if let Some(i) = shader.code[..first_ret].iter().find(|i| i.op == Label) {
         return Err(ShaderError::invalid(i.at, "label in main program"));
     }
-    let plan = expansion(&shader.code, &mut labels)?;
+    let plan = expansion(&shader.code, &mut labels, shader.stage())?;
     let limit = super::MAX_EXECUTED_INSTRUCTIONS as usize;
     if plan.call_depth > if shader.version() == (2, 0) { 1 } else { 4 } {
         return Err(ShaderError::invalid(0, "invalid subroutine call depth"));
     }
-    // Every visited instruction emits at most one IR node except CALLNZ, which
-    // emits its IF/ENDIF pair. Attribute the synthetic markers to that call.
-    if plan.visited > limit {
+    if plan.visited > limit || plan.path > limit {
         return Err(ShaderError::unsupported(
             0,
             "subroutine expansion exceeds instruction capacity",
         ));
     }
-    debug_assert!(plan.emitted <= 2 * limit);
+    // CALLNZ contributes at most IF, a shared CALL, and ENDIF.
+    debug_assert!(plan.emitted <= 3 * limit);
     let mut flat = Vec::with_capacity(plan.emitted);
-    emit(&shader.code, 0..first_ret, &labels, &mut flat);
+    emit(
+        &shader.code,
+        0..first_ret,
+        &labels,
+        &mut flat,
+        &mut shader.subroutines,
+    );
     block_targets(&mut flat)?;
     shader.code = flat;
     Ok(())
+}
+
+// Charge a straight-line block once per loop iteration. The cost of a shared
+// subroutine includes its nested calls, so looping over a large function
+// cannot multiply the shader execution budget.
+pub(super) fn loop_costs(code: &[Instruction]) -> Vec<u32> {
+    use Op::*;
+    if !code.iter().any(|i| matches!(i.op, Loop | Rep)) {
+        return Vec::new();
+    }
+    let mut costs = vec![0u32; code.len()];
+    let mut loops = 0;
+    let mut start = None;
+    for (pc, i) in code.iter().enumerate() {
+        match i.op {
+            Loop | Rep => {
+                loops += 1;
+                start = None;
+            }
+            EndLoop | EndRep => {
+                loops -= 1;
+                start = None;
+            }
+            If | IfC | Else | EndIf | Break | BreakC | BreakP => start = None,
+            _ if loops != 0 => {
+                let first = *start.get_or_insert(pc);
+                let cost = if i.op == Call { i.jump as u32 } else { 1 };
+                costs[first] = costs[first].saturating_add(cost);
+            }
+            _ => (),
+        }
+    }
+    costs
 }

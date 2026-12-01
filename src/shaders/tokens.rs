@@ -129,6 +129,8 @@ pub struct ShaderModule {
     pub(super) pixel_flow: super::pixel_flow::PixelFlow,
     pub(super) profile: Profile,
     pub(super) code: Vec<Instruction>,
+    pub(super) subroutines: BTreeMap<u16, Vec<Instruction>>,
+    pub(super) loop_costs: Vec<u32>,
     pub(super) semantics: BTreeMap<Reg, Vec<SemanticBinding>>,
     pub(super) dimensions: BTreeMap<u8, SamplerDimension>,
     pub(super) literals: BTreeMap<Reg, [u32; 4]>,
@@ -240,11 +242,15 @@ fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
 }
 
 impl ShaderModule {
+    pub(super) fn instructions(&self) -> impl Iterator<Item = &Instruction> {
+        self.code.iter().chain(self.subroutines.values().flatten())
+    }
+
     /// Shader model 1 takes the sampler dimension from the bound texture.
     pub(crate) fn sampled_registers(
         &self,
     ) -> impl Iterator<Item = (u8, Option<SamplerDimension>)> + '_ {
-        self.code.iter().filter(|i| i.op.samples()).map(|i| {
+        self.instructions().filter(|i| i.op.samples()).map(|i| {
             if self.profile.major == 1 {
                 (i.output.unwrap().reg.1 as u8, None)
             } else {
@@ -267,6 +273,8 @@ impl ShaderModule {
             pixel_flow: Default::default(),
             profile: p,
             code: vec![],
+            subroutines: BTreeMap::new(),
+            loop_costs: Vec::new(),
             semantics: BTreeMap::new(),
             dimensions: BTreeMap::new(),
             literals: BTreeMap::new(),
@@ -283,6 +291,7 @@ impl ShaderModule {
                     return Err(invalid(at, "invalid shader terminator"));
                 }
                 super::flow::resolve(&mut shader)?;
+                shader.loop_costs = super::flow::loop_costs(&shader.code);
                 if p.major == 1 {
                     super::model_one::validate(&shader)?;
                 }
@@ -674,8 +683,7 @@ impl ShaderModule {
         if p.stage == ShaderStage::Vertex
             && p.major == 3
             && self
-                .code
-                .iter()
+                .instructions()
                 .any(|i| i.output.is_some_and(|w| w.indexed))
         {
             for (reg, semantics) in self.semantics.iter().filter(|(reg, _)| reg.0 == 6) {
@@ -692,8 +700,7 @@ impl ShaderModule {
             }
         }
         let written = |reg| {
-            self.code
-                .iter()
+            self.instructions()
                 .filter(|i| !matches!(i.op, Op::Kill | Op::TexDepth | Op::Depth32))
                 .filter_map(|i| i.output)
                 .filter(|s| s.reg == reg && !s.indexed)
@@ -710,8 +717,7 @@ impl ShaderModule {
             (ShaderStage::Pixel, 2) => {
                 let mut mask = 0u8;
                 for w in self
-                    .code
-                    .iter()
+                    .instructions()
                     .filter_map(|i| i.output)
                     .filter(|w| w.reg.0 == 8)
                 {
@@ -727,8 +733,7 @@ impl ShaderModule {
                 mask != 0 && mask & (mask + 1) == 0
             }
             (ShaderStage::Pixel, _) => self
-                .code
-                .iter()
+                .instructions()
                 .filter_map(|i| i.output)
                 .any(|w| matches!(w.reg.0, 8 | 9)),
         };

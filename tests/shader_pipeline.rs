@@ -144,10 +144,10 @@ fn conditional_forward_call_updates_the_callers_registers() {
     );
 }
 #[test]
-fn repeated_forward_calls_can_exceed_eight_thousand_expanded_instructions() {
+fn shared_subroutines_use_the_execution_budget_of_the_taken_arm() {
     use ringdx::shaders::{ShaderFault, ShaderUniforms};
     // vs_3_0: accumulate c1 in r0 in a shared subroutine, then output r0.
-    let program = |calls, additions| {
+    let program = |calls, additions, alternative| {
         let mut words = vec![
             0xfffe0300u32,
             0x0200001f,
@@ -157,8 +157,18 @@ fn repeated_forward_calls_can_exceed_eight_thousand_expanded_instructions() {
             0x800f0000,
             0xa0e40000,
         ];
+        if alternative != 0 {
+            words.extend([0x01000028, 0xe0e40800]); // if b0
+        }
         for _ in 0..calls {
             words.extend([0x01000019, 0xa0e41000]);
+        }
+        if alternative != 0 {
+            words.push(42); // else
+            for _ in 0..alternative {
+                words.extend([0x01000019, 0xa0e41000]);
+            }
+            words.push(43);
         }
         words.extend([
             0x02000001, 0xe00f0000, 0x80e40000, 28, 0x0100001e, 0xa0e41000,
@@ -172,7 +182,7 @@ fn repeated_forward_calls_can_exceed_eight_thousand_expanded_instructions() {
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>()
     };
-    let vs = ShaderModule::parse(D3d9, &program(128, 80)).unwrap();
+    let vs = ShaderModule::parse(D3d9, &program(128, 80, 0)).unwrap();
     let mut uniforms = ShaderUniforms::default();
     uniforms.float[1] = [1.; 4];
     assert_eq!(
@@ -182,8 +192,41 @@ fn repeated_forward_calls_can_exceed_eight_thousand_expanded_instructions() {
         [10240.; 4]
     );
     let layout = VertexLayout::from_fvf(D3d9, 2).unwrap();
-    assert!(PipelineShader::assemble(Some(&vs), None, &layout).is_ok());
-    let error = ShaderModule::parse(D3d9, &program(512, 128)).unwrap_err();
+    validate(&PipelineShader::assemble(Some(&vs), None, &layout).unwrap());
+    let branched = ShaderModule::parse(D3d9, &program(320, 128, 256)).unwrap();
+    for (condition, expected) in [(1, 40960.), (0, 32768.)] {
+        uniforms.bool_[0][0] = condition;
+        assert_eq!(
+            branched
+                .execute_vertex(&[[0.; 4]; 16], &uniforms, |_, _| unreachable!())
+                .unwrap()[0]
+                .value,
+            [expected; 4]
+        );
+    }
+    validate(&PipelineShader::assemble(Some(&branched), None, &layout).unwrap());
+    let mut looped = program(1, 300, 0);
+    // Insert rep i0 / endrep around the single call, keeping the output after it.
+    looped.splice(9 * 4..9 * 4, 39u32.to_le_bytes());
+    looped.splice(
+        7 * 4..7 * 4,
+        [0x01000026u32, 0xf0e40000]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+    );
+    let looped = ShaderModule::parse(D3d9, &looped).unwrap();
+    validate(&PipelineShader::assemble(Some(&looped), None, &layout).unwrap());
+    for (count, expected) in [(200, 60000.), (255, 65100.)] {
+        uniforms.int[0][0] = count;
+        assert_eq!(
+            looped
+                .execute_vertex(&[[0.; 4]; 16], &uniforms, |_, _| unreachable!())
+                .unwrap()[0]
+                .value,
+            [expected; 4]
+        );
+    }
+    let error = ShaderModule::parse(D3d9, &program(512, 128, 0)).unwrap_err();
     assert_eq!(error.fault, ShaderFault::Unsupported);
 }
 

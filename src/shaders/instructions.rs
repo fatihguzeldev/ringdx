@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, fmt::Write as _};
 pub(super) const LANES: [char; 4] = ['x', 'y', 'z', 'w'];
 pub(super) fn accessed(m: &ShaderModule) -> BTreeSet<Reg> {
     let mut regs = BTreeSet::new();
-    for i in &m.code {
+    for i in m.instructions() {
         if let Some(w) = i.output {
             regs.insert(w.reg);
             if w.indexed {
@@ -16,7 +16,9 @@ pub(super) fn accessed(m: &ShaderModule) -> BTreeSet<Reg> {
             }
         }
         for s in i.inputs.iter().chain(i.condition.iter()) {
-            regs.insert(s.reg);
+            if s.reg.0 != 18 {
+                regs.insert(s.reg);
+            }
             if let Some((addr, _)) = s.relative {
                 if s.reg.0 == 1 {
                     regs.extend(m.semantics.keys().filter(|r| r.0 == 1).copied());
@@ -47,13 +49,43 @@ pub(super) fn emit_float_reader(out: &mut String, m: &ShaderModule) {
     }
     writeln!(out, "return {st}.f[n];}}").unwrap();
 }
+fn local_banks(m: &ShaderModule) -> BTreeSet<u8> {
+    accessed(m)
+        .into_iter()
+        .map(|r| r.0)
+        .filter(|n| !matches!(n, 2 | 7 | 10 | 14 | 18))
+        .collect()
+}
 pub(super) fn declare_locals(out: &mut String, m: &ShaderModule) {
-    let mut banks = BTreeSet::new();
-    for r in accessed(m) {
-        if !matches!(r.0, 2 | 7 | 10 | 14) && banks.insert(r.0) {
-            writeln!(out, "var b{}:array<vec4f,{}>;", r.0, m.profile.limit(r.0)).unwrap()
-        }
+    for bank in local_banks(m) {
+        writeln!(out, "var b{bank}:array<vec4f,{}>;", m.profile.limit(bank)).unwrap();
     }
+}
+pub(super) fn emit_subroutines(
+    out: &mut String,
+    m: &ShaderModule,
+    textures: &[TextureSlot],
+) -> Result<(), ShaderError> {
+    if m.subroutines.is_empty() {
+        return Ok(());
+    }
+    let banks = local_banks(m);
+    let parameters = banks
+        .iter()
+        .map(|&bank| {
+            format!(
+                "b{bank}:ptr<function,array<vec4f,{}>>",
+                m.profile.limit(bank)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    for (id, code) in &m.subroutines {
+        writeln!(out, "fn {}_sub{id}({parameters}) {{", stage_id(m.stage())).unwrap();
+        emit_body(out, m, textures, code, true)?;
+        out.push_str("}\n");
+    }
+    Ok(())
 }
 fn source_expr(m: &ShaderModule, s: Read) -> String {
     let Reg(b, n) = s.reg;
@@ -173,13 +205,51 @@ pub(super) fn emit_code(
     textures: &[TextureSlot],
     write_depth: bool,
 ) -> Result<(), ShaderError> {
+    emit_body(out, m, textures, &m.code, false)
+}
+fn emit_body(
+    out: &mut String,
+    m: &ShaderModule,
+    textures: &[TextureSlot],
+    code: &[super::tokens::Instruction],
+    subroutine: bool,
+) -> Result<(), ShaderError> {
     use Op::*;
     let insertion = out.len();
     let mut gradients = String::new();
-    writeln!(out, "var remaining={}u;", super::MAX_EXECUTED_INSTRUCTIONS).unwrap();
+    if !subroutine {
+        writeln!(out, "var remaining={}u;", super::MAX_EXECUTED_INSTRUCTIONS).unwrap();
+    }
     let mut nesting = 0;
     let mut deferred_writes = String::new();
-    for (pc, i) in m.code.iter().enumerate() {
+    let args = if m.subroutines.is_empty() {
+        String::new()
+    } else {
+        local_banks(m)
+            .into_iter()
+            .map(|bank| format!("{}b{bank}", if subroutine { "" } else { "&" }))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    for (pc, i) in code.iter().enumerate() {
+        if nesting != 0 && m.loop_costs[pc] != 0 {
+            let cost = m.loop_costs[pc];
+            writeln!(
+                out,
+                "if remaining < {cost}u {{remaining=0u;break;}} remaining-={cost}u;"
+            )
+            .unwrap();
+        }
+        if i.op == Call {
+            writeln!(
+                out,
+                "{}_sub{}({args});",
+                stage_id(m.stage()),
+                i.inputs[0].reg.1
+            )
+            .unwrap();
+            continue;
+        }
         let args = i
             .inputs
             .iter()
@@ -502,7 +572,7 @@ pub(super) fn emit_code(
             out.push_str(&deferred_writes);
             deferred_writes.clear();
         }
-        let writes = if m.code.get(pc + 1).is_some_and(|next| next.coissue) {
+        let writes = if code.get(pc + 1).is_some_and(|next| next.coissue) {
             &mut deferred_writes
         } else {
             &mut *out

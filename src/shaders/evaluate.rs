@@ -143,16 +143,45 @@ impl ShaderModule {
             scratch: BTreeMap::new(),
         };
         let mut stack: Vec<Iteration> = vec![];
+        let mut code = self.code.as_slice();
+        let mut callers = Vec::new();
         let mut pc = 0;
         let mut nesting_budget = super::MAX_EXECUTED_INSTRUCTIONS;
         use Op::*;
-        while let Some(i) = self.code.get(pc) {
+        loop {
+            let Some(i) = code.get(pc) else {
+                let Some((caller, next)) = callers.pop() else {
+                    break;
+                };
+                code = caller;
+                pc = next;
+                continue;
+            };
+            if !stack.is_empty() && callers.is_empty() {
+                let cost = self.loop_costs[pc];
+                if cost > nesting_budget {
+                    nesting_budget = 0;
+                    let frame = stack.pop().unwrap();
+                    if frame.is_loop {
+                        vm.scratch.insert(Reg(15, 0), (15, frame.prior));
+                    }
+                    pc = frame.after;
+                    continue;
+                }
+                nesting_budget -= cost;
+            }
             pc += 1;
             let a = || vm.load(i.inputs[0]);
             let b = || vm.load(i.inputs[1]);
             let c = || vm.load(i.inputs[2]);
             match i.op {
                 Nop | EndIf => continue,
+                Call => {
+                    callers.push((code, pc));
+                    code = &self.subroutines[&i.inputs[0].reg.1];
+                    pc = 0;
+                    continue;
+                }
                 If | IfC => {
                     if !(if i.op == If {
                         a()[0] != 0.

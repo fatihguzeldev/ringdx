@@ -243,6 +243,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 texture_binding(&mut source, &mut textures, module.stage(), slot, dim);
             }
             emit_float_reader(&mut source, module);
+            super::instructions::emit_subroutines(&mut source, module, &textures)?;
         }
         if ps.is_none() {
             for (slot, s) in stages.iter().take_while(|s| s.rgb & 255 > 1).enumerate() {

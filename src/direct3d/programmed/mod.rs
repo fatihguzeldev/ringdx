@@ -49,6 +49,7 @@ fn new_id() -> Result<u64> {
 }
 
 pub mod abi;
+pub mod mono;
 mod resources;
 pub use resources::{
     Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,

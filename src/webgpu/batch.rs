@@ -1,47 +1,69 @@
 use super::*;
 
+pub(super) enum Geometry<'a> {
+    Stream(&'a [DrawVertex], &'a [u32]),
+    Resident(wgpu::Buffer, Range<u32>),
+}
+
 impl Renderer {
     pub(super) fn command(
         &mut self,
         key: Key,
         groups: [wgpu::BindGroup; 3],
-        vertices: &[DrawVertex],
-        indices: &[u32],
+        geometry: Geometry<'_>,
         scissor: Rect,
         stencil: u32,
     ) -> Result<()> {
-        let start = u32::try_from(self.vertices.len()).map_err(|_| RenderError::OutOfMemory)?;
-        let end = start
-            .checked_add(u32::try_from(vertices.len()).map_err(|_| RenderError::OutOfMemory)?)
-            .ok_or(RenderError::OutOfMemory)?;
-        let first = u32::try_from(self.indices.len()).map_err(|_| RenderError::OutOfMemory)?;
-        let last = first
-            .checked_add(u32::try_from(indices.len()).map_err(|_| RenderError::OutOfMemory)?)
-            .ok_or(RenderError::OutOfMemory)?;
-        let max = self.limits.max_buffer_size;
-        if end > i32::MAX as u32
-            || u64::from(end) * size_of::<DrawVertex>() as u64 > max
-            || u64::from(last) * 4 > max
-        {
-            return Err(RenderError::OutOfMemory);
-        }
-        self.vertices
-            .try_reserve(vertices.len())
-            .map_err(|_| RenderError::OutOfMemory)?;
-        self.indices
-            .try_reserve(indices.len())
-            .map_err(|_| RenderError::OutOfMemory)?;
         self.commands
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
+        let (static_buffer, vertices, indices) = match geometry {
+            Geometry::Stream(vertices, indices) => {
+                let start =
+                    u32::try_from(self.vertices.len()).map_err(|_| RenderError::OutOfMemory)?;
+                let end = start
+                    .checked_add(
+                        u32::try_from(vertices.len()).map_err(|_| RenderError::OutOfMemory)?,
+                    )
+                    .ok_or(RenderError::OutOfMemory)?;
+                let first =
+                    u32::try_from(self.indices.len()).map_err(|_| RenderError::OutOfMemory)?;
+                let last = first
+                    .checked_add(
+                        u32::try_from(indices.len()).map_err(|_| RenderError::OutOfMemory)?,
+                    )
+                    .ok_or(RenderError::OutOfMemory)?;
+                let max = self.limits.max_buffer_size;
+                if end > i32::MAX as u32
+                    || u64::from(end) * size_of::<DrawVertex>() as u64 > max
+                    || u64::from(last) * 4 > max
+                {
+                    return Err(RenderError::OutOfMemory);
+                }
+                self.vertices
+                    .try_reserve(vertices.len())
+                    .map_err(|_| RenderError::OutOfMemory)?;
+                self.indices
+                    .try_reserve(indices.len())
+                    .map_err(|_| RenderError::OutOfMemory)?;
+                self.vertices.extend_from_slice(vertices);
+                self.indices.extend_from_slice(indices);
+                self.stats.geometry_bytes_packed +=
+                    (size_of_val(vertices) + size_of_val(indices)) as u64;
+                (None, start..end, first..last)
+            }
+            Geometry::Resident(buffer, range) => {
+                self.stats.static_draws += 1;
+                (Some(buffer), range, 0..0)
+            }
+        };
         let pipeline = self.pipelines.get(&self.device, &self.shaders, key);
-        self.vertices.extend_from_slice(vertices);
-        self.indices.extend_from_slice(indices);
         self.commands.push(Command {
             pipeline,
             groups,
-            vertices: start..end,
-            indices: first..last,
+            static_buffer,
+            vertices,
+            indices,
             scissor,
             stencil,
         });
@@ -91,9 +113,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            if !self.vertices.is_empty() {
-                pass.set_vertex_buffer(0, self.vertex_stream.buffer.as_ref().unwrap().slice(..))
-            }
+            let mut last_vertex_buffer = None;
             if !self.indices.is_empty() {
                 pass.set_index_buffer(
                     self.index_stream.buffer.as_ref().unwrap().slice(..),
@@ -104,6 +124,15 @@ impl Renderer {
             let mut last_groups = [None, None, None];
             let mut last_scissor = None;
             for cmd in &self.commands {
+                let buffer = cmd
+                    .static_buffer
+                    .as_ref()
+                    .or(self.vertex_stream.buffer.as_ref())
+                    .unwrap();
+                if last_vertex_buffer != Some(buffer) {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    last_vertex_buffer = Some(buffer);
+                }
                 if last_pipeline != Some(&cmd.pipeline) {
                     pass.set_pipeline(&cmd.pipeline);
                     last_pipeline = Some(&cmd.pipeline)
@@ -141,6 +170,7 @@ impl Renderer {
         self.vertex_stream.recycle(&mut self.vertices);
         self.index_stream.recycle(&mut self.indices);
         self.commands.clear();
+        self.static_vertices.prune();
         self.sampled.clear();
         self.retire_images(|_, entry| entry.owner.upgrade().is_none());
         Ok(())

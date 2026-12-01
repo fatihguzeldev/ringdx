@@ -9,6 +9,7 @@ mod image;
 mod indexed;
 mod packed;
 mod pipeline;
+mod static_vertices;
 mod stream;
 use stream::Stream;
 
@@ -21,6 +22,7 @@ use pipeline::{Key, Shaders};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -53,6 +55,7 @@ struct Batch {
 struct Command {
     pipeline: wgpu::RenderPipeline,
     groups: [wgpu::BindGroup; 3],
+    static_buffer: Option<wgpu::Buffer>,
     vertices: Range<u32>,
     indices: Range<u32>,
     scissor: Rect,
@@ -69,6 +72,9 @@ pub struct Statistics {
     pub texture_bytes_uploaded: u64,
     pub readbacks: u64,
     pub geometry_bytes_uploaded: u64,
+    /// Vertex and index bytes copied into mutable per-batch geometry streams.
+    pub geometry_bytes_packed: u64,
+    pub static_draws: u64,
     pub cached_pipelines: usize,
     pub cached_indexed_bytes: u64,
 }
@@ -95,6 +101,7 @@ pub struct Renderer {
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
     compositor: Option<composite::Compositor>,
     packed_snapshot: Option<GpuImage>,
+    static_vertices: static_vertices::Cache,
     vertex_stream: Stream<DrawVertex>,
     index_stream: Stream<u32>,
     stats: Statistics,
@@ -182,6 +189,7 @@ impl Renderer {
             depth_transfer: Default::default(),
             compositor: None,
             packed_snapshot: None,
+            static_vertices: Default::default(),
             vertex_stream: Stream::default(),
             index_stream: Stream::default(),
             stats: Statistics::default(),
@@ -482,68 +490,27 @@ impl Render for Renderer {
         Renderer::copy_rect(self, source, region, dest, x, y)
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<()> {
-        if draw
-            .stages
-            .iter()
-            .filter_map(|s| s.image)
-            .any(|i| i.id() == draw.target.id() || i.format().is_depth())
+        self.render_draw(draw, None)
+    }
+
+    fn draw_static(
+        &mut self,
+        draw: Draw<'_>,
+        storage: &Rc<[DrawVertex]>,
+        first: u32,
+    ) -> Result<()> {
+        let start = first as usize;
+        let end = start
+            .checked_add(draw.vertices.len())
+            .ok_or(RenderError::InvalidCall)?;
+        if !draw.indices.is_empty()
+            || !storage
+                .get(start..end)
+                .is_some_and(|slice| std::ptr::eq(slice, draw.vertices))
         {
             return Err(RenderError::InvalidCall);
         }
-        if draw.state.stencil.is_some()
-            && draw.depth.is_none_or(|z| z.format() != PixelFormat::Z24S8)
-        {
-            return Err(RenderError::InvalidCall);
-        }
-        if draw.depth.is_none()
-            && (draw.state.depth_write || draw.state.depth_test != Compare::Always)
-        {
-            return Err(RenderError::InvalidCall);
-        }
-        if draw
-            .indices
-            .iter()
-            .any(|&i| i as usize >= draw.vertices.len())
-        {
-            return Err(RenderError::InvalidCall);
-        }
-        if draw.vertices.is_empty() {
-            return Ok(());
-        }
-        let green_bits = image::green_bits(draw.target.format());
-        let groups = [
-            self.stage_group(draw.stages[0])?,
-            self.stage_group(draw.stages[1])?,
-            self.colors(draw.texture_factor, draw.fog_color),
-        ];
-        self.attachments(draw.target, draw.depth)?;
-        let key = Key {
-            state: draw.state,
-            depth: draw.depth.map(image::format).transpose()?,
-            color_mask: color_mask(draw.target),
-            stages: draw.stages.map(|s| s.program),
-            packed_green_bits: green_bits,
-            replace_stencil: false,
-        };
-        if key.packed_blend().is_some() {
-            self.packed_draw(&draw, key, groups)?;
-        } else {
-            self.command(
-                key,
-                groups,
-                draw.vertices,
-                draw.indices,
-                full(draw.target),
-                u32::from(draw.stencil_reference),
-            )?;
-            self.sampled
-                .extend(draw.stages.iter().filter_map(|s| s.image.map(Image::id)));
-        }
-        self.mark(draw.target);
-        if draw.state.depth_write || draw.state.stencil.is_some_and(|s| s.writes()) {
-            self.mark(draw.depth.unwrap())
-        }
-        Ok(())
+        self.render_draw(draw, Some((storage, first)))
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<()> {
@@ -642,8 +609,7 @@ impl Render for Renderer {
                 self.command(
                     key,
                     groups.clone(),
-                    &vertices,
-                    &[],
+                    batch::Geometry::Stream(&vertices, &[]),
                     rect,
                     u32::from(clear.stencil.unwrap_or(0)),
                 )?;
@@ -654,6 +620,91 @@ impl Render for Renderer {
         }
         if clear.z.is_some() || clear.stencil.is_some() {
             self.mark(clear.depth.unwrap())
+        }
+        Ok(())
+    }
+}
+
+impl Renderer {
+    fn render_draw(
+        &mut self,
+        draw: Draw<'_>,
+        immutable: Option<(&Rc<[DrawVertex]>, u32)>,
+    ) -> Result<()> {
+        if draw
+            .stages
+            .iter()
+            .filter_map(|s| s.image)
+            .any(|i| i.id() == draw.target.id() || i.format().is_depth())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if draw.state.stencil.is_some()
+            && draw.depth.is_none_or(|z| z.format() != PixelFormat::Z24S8)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if draw.depth.is_none()
+            && (draw.state.depth_write || draw.state.depth_test != Compare::Always)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if draw
+            .indices
+            .iter()
+            .any(|&i| i as usize >= draw.vertices.len())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if draw.vertices.is_empty() {
+            return Ok(());
+        }
+        let green_bits = image::green_bits(draw.target.format());
+        let groups = [
+            self.stage_group(draw.stages[0])?,
+            self.stage_group(draw.stages[1])?,
+            self.colors(draw.texture_factor, draw.fog_color),
+        ];
+        self.attachments(draw.target, draw.depth)?;
+        let key = Key {
+            state: draw.state,
+            depth: draw.depth.map(image::format).transpose()?,
+            color_mask: color_mask(draw.target),
+            stages: draw.stages.map(|s| s.program),
+            packed_green_bits: green_bits,
+            replace_stencil: false,
+        };
+        if key.packed_blend().is_some() {
+            self.packed_draw(&draw, key, groups)?;
+        } else {
+            let mut geometry = batch::Geometry::Stream(draw.vertices, draw.indices);
+            if let Some((storage, first)) = immutable
+                && let Some((buffer, uploaded)) = self.static_vertices.get(
+                    &self.device,
+                    &self.queue,
+                    storage,
+                    self.limits.max_buffer_size,
+                )?
+            {
+                let length =
+                    u32::try_from(draw.vertices.len()).map_err(|_| RenderError::InvalidCall)?;
+                let end = first.checked_add(length).ok_or(RenderError::InvalidCall)?;
+                self.stats.geometry_bytes_uploaded += uploaded;
+                geometry = batch::Geometry::Resident(buffer, first..end);
+            }
+            self.command(
+                key,
+                groups,
+                geometry,
+                full(draw.target),
+                u32::from(draw.stencil_reference),
+            )?;
+            self.sampled
+                .extend(draw.stages.iter().filter_map(|s| s.image.map(Image::id)));
+        }
+        self.mark(draw.target);
+        if draw.state.depth_write || draw.state.stencil.is_some_and(|s| s.writes()) {
+            self.mark(draw.depth.unwrap())
         }
         Ok(())
     }

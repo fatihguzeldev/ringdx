@@ -241,6 +241,11 @@ pub(super) fn texture_value(
         "xyz"
     };
     let sample = format!("textureSample(pst{slot},pss{slot},({coords}).{axes})");
+    let sample = if dim == super::SamplerDimension::D2 {
+        format!("filter_mono({sample},pst{slot},({coords}).xy,{slot}u)")
+    } else {
+        sample
+    };
     if op == BumpL {
         format!(
             "({sample}*clamp({src}.z*ff.bump_luminance[{slot}].x+ff.bump_luminance[{slot}].y,0.,1.))"

@@ -65,7 +65,7 @@ mod device;
 mod state;
 pub use device::{Device, DeviceStatus, PresentStatus, PresentationParameters, SwapEffect};
 
-pub use state::{StateBlock, StateBlockKind, StreamBinding};
+pub use state::{StateBlock, StateBlockKind, StreamBinding, TextureBinding};
 
 pub mod interop;
 mod memory;

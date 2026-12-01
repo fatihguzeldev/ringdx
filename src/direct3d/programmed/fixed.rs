@@ -30,7 +30,11 @@ impl Resolved {
             | Member::Material
             | Member::Light(_)
             | Member::LightEnable(_) => self.uniforms = Default::default(),
-            Member::Texture(_) => self.stages = None,
+            Member::Texture(_) => {
+                self.stages = None;
+                self.uniforms = Default::default();
+            }
+            Member::Kernel | Member::Sampler(_, 5 | 6) => self.uniforms = Default::default(),
             Member::Stage(_, key) if matches!(key, 7..=10 | 22 | 23 | 32) => {
                 self.uniforms = Default::default()
             }
@@ -56,7 +60,7 @@ impl State {
                 }
                 Ok(op | args[0] << 8 | args[1] << 16 | args[2] << 24)
             };
-            let texture = self.textures[slot].as_ref().map(|t| match t.kind {
+            let texture = self.textures[slot].as_ref().map(|t| match t.kind() {
                 TextureKind::Texture2D => SamplerDimension::D2,
                 TextureKind::Cube => SamplerDimension::Cube,
                 TextureKind::Volume => SamplerDimension::Volume,
@@ -170,6 +174,19 @@ impl State {
                 if rs(15) != 0 { rs(25) } else { 0 },
                 rs(24) & 255,
                 rs(28),
+            ],
+            mono: [
+                self.textures[..16]
+                    .iter()
+                    .enumerate()
+                    .fold(0u32, |bits, (i, t)| {
+                        let enabled = matches!(t, Some(TextureBinding::Mono(_)))
+                            && self.scalar(Member::Sampler(i, 5)) == 8;
+                        bits | (u32::from(enabled) << i)
+                    }),
+                u32::from(self.mono_kernel[0]),
+                u32::from(self.mono_kernel[1]),
+                0,
             ],
             stage_constants: std::array::from_fn(|i| rgba(texture_state(i, 32))),
             bump_matrix: std::array::from_fn(|i| {

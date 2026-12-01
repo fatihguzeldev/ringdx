@@ -938,6 +938,11 @@ fn emit_code(
                     _ if i.control == 2 => format!("textureSampleBias({tex},{uv},{coords}.w)"),
                     _ => format!("textureSample({tex},{uv})"),
                 };
+                let expr = if dim == SamplerDimension::D2 && m.stage() == ShaderStage::Pixel {
+                    format!("filter_mono({expr},{st}t{slot},{uv},{slot}u)")
+                } else {
+                    expr
+                };
                 if m.profile.major >= 3 {
                     let sw: String = i.inputs[1]
                         .lanes

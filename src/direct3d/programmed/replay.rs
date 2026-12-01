@@ -127,6 +127,17 @@ impl Record {
             let b = &state.streams[s.slot as usize].as_ref()?.buffer;
             buffers.push((b.retained(), b.snapshot().ok()?))
         }
+        for module_slot in d.shader.textures() {
+            let i = usize::from(module_slot.register)
+                + if module_slot.stage == crate::shaders::ShaderStage::Vertex {
+                    16
+                } else {
+                    0
+                };
+            if let Some(TextureBinding::Mono(m)) = &state.textures[i] {
+                buffers.push((m.backing.retained(), m.backing.snapshot().ok()?));
+            }
+        }
         if key.index.is_some() {
             let b = &state.indices.as_ref()?.0;
             buffers.push((b.retained(), b.snapshot().ok()?))

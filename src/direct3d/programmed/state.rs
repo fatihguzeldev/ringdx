@@ -9,6 +9,25 @@ use std::rc::Rc;
 
 const STREAMS: usize = 16;
 const SAMPLERS: usize = 20;
+#[derive(Clone, Debug)]
+pub enum TextureBinding {
+    Color(Texture),
+    Mono(mono::MonoSurface),
+}
+impl TextureBinding {
+    pub fn kind(&self) -> TextureKind {
+        match self {
+            Self::Color(t) => t.kind,
+            Self::Mono(_) => TextureKind::Texture2D,
+        }
+    }
+    fn reference(&self) -> Self {
+        match self {
+            Self::Color(t) => Self::Color(t.reference(true)),
+            Self::Mono(m) => Self::Mono(m.clone()),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct StreamBinding {
@@ -59,7 +78,7 @@ pub(super) enum Value {
     Scissor(Rect),
     Indices(Option<(Buffer, u32)>),
     Stream(Option<StreamBinding>),
-    Texture(Option<Texture>),
+    Texture(Option<TextureBinding>),
     Matrix([[f32; 4]; 4]),
     Plane([f32; 4]),
 }
@@ -80,7 +99,7 @@ pub(super) struct State {
     pub(super) mono_kernel: [u8; 2],
     pub(super) streams: [Option<StreamBinding>; STREAMS],
     pub(super) frequency: [u32; STREAMS],
-    pub(super) textures: [Option<Texture>; SAMPLERS],
+    pub(super) textures: [Option<TextureBinding>; SAMPLERS],
     pub(super) indices: Option<(Buffer, u32)>,
     scalars: BTreeMap<Member, u32>,
     pub(super) matrices: BTreeMap<u32, [[f32; 4]; 4]>,
@@ -476,14 +495,35 @@ impl Device {
         }
         self.assign(
             Member::Texture(i),
-            Value::Texture(texture.map(|t| t.reference(false))),
+            Value::Texture(texture.map(|t| TextureBinding::Color(t.reference(false)))),
         );
         Ok(())
     }
-    pub fn texture(&self, slot: u32) -> Result<Option<Texture>> {
+    pub fn set_mono_texture(
+        &mut self,
+        slot: u32,
+        texture: Option<&mono::MonoSurface>,
+    ) -> Result<()> {
+        let i = sampler_slot(slot, self.version)?;
+        if self.version != Version::D3d9Ex || i >= 16 {
+            return Err(Error::INVALID_CALL);
+        }
+        if let Some(t) = texture {
+            self.validate(t.backing.life())?;
+            if !t.is_texture() || t.backing.pool() != Pool::Default {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        self.assign(
+            Member::Texture(i),
+            Value::Texture(texture.cloned().map(TextureBinding::Mono)),
+        );
+        Ok(())
+    }
+    pub fn texture(&self, slot: u32) -> Result<Option<TextureBinding>> {
         Ok(self.state.textures[sampler_slot(slot, self.version)?]
             .as_ref()
-            .map(|t| t.reference(true)))
+            .map(TextureBinding::reference))
     }
     pub fn set_viewport(&mut self, xywh: [u32; 4], z: [f32; 2]) -> Result<()> {
         let t = self.render_target(0)?.ok_or(Error::INVALID_CALL)?;

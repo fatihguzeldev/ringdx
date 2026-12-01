@@ -630,6 +630,50 @@ impl Device {
                 .get(i)
                 .and_then(Option::as_ref)
                 .ok_or(Error::INVALID_CALL)?;
+            let get = |k| self.state.scalar(Member::Sampler(i, k));
+            let t = match t {
+                TextureBinding::Color(t) => t,
+                TextureBinding::Mono(m) => {
+                    if s.stage != ShaderStage::Pixel
+                        || s.dimension != D::D2
+                        || get(7) != 0
+                        || get(11) != 0
+                    {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    let convolution = get(5) == 8 || get(6) == 8;
+                    if convolution
+                        && (get(5) != 8
+                            || get(6) != 8
+                            || m.backing.usage().contains(Usage::TEXT_API))
+                        || !convolution && (get(5) != 1 || get(6) != 1)
+                    {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    let address = |v| match v {
+                        1 => Ok(g::AddressMode::Wrap),
+                        2 => Ok(g::AddressMode::Mirror),
+                        3 | 4 => Ok(g::AddressMode::Clamp),
+                        _ => Err(Error::INVALID_CALL),
+                    };
+                    let sampler = g::SamplerState {
+                        address_u: address(get(1))?,
+                        address_v: address(get(2))?,
+                        linear_min: false,
+                        linear_mag: false,
+                        linear_mip: false,
+                    };
+                    out.push(gpu::Samples {
+                        layers: 1,
+                        images: vec![self.resolve_mono_texture(m, false)?],
+                        sampler,
+                        address_w: g::AddressMode::Clamp,
+                        mipmapped: false,
+                        srgb: false,
+                    });
+                    continue;
+                }
+            };
             if !matches!(
                 (s.dimension, t.kind),
                 (D::D2, TextureKind::Texture2D)

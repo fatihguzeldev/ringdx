@@ -139,4 +139,79 @@ impl Probe {
         }
         Ok(())
     }
+    pub async fn verify_d3d9_mono_texture(&mut self) -> Result<(), JsValue> {
+        use d3d::programmed::{
+            Factory, LockFlags, Pool, PresentationParameters, Primitive, SurfaceKind, Version,
+        };
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(4, 2, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let back = d.back_buffer(0).map_err(js)?;
+        let read = d
+            .create_surface(
+                4,
+                2,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        let mask = d
+            .create_mono_surface(4, 1, Pool::Default, false, true)
+            .map_err(js)?;
+        d.set_fvf(0x104).map_err(js)?;
+        for (state, value) in [(22, 1), (7, 0), (14, 0), (137, 0)] {
+            d.set_render_state(state, value).map_err(js)?;
+        }
+        d.set_mono_texture(0, Some(&mask)).map_err(js)?;
+        d.set_stage_state(0, 1, 2).map_err(js)?;
+        d.set_stage_state(0, 4, 2).map_err(js)?;
+        d.set_sampler_state(0, 5, 8).map_err(js)?;
+        d.set_sampler_state(0, 6, 8).map_err(js)?;
+        d.set_convolution_mono_kernel(3, 1, None, None)
+            .map_err(js)?;
+        for (bits, u, expected) in [
+            (0x80, -0.125f32, 85u8),
+            (0xc0, 0.125, 170),
+            (0x10, 0.125, 0),
+        ] {
+            let mut lock = mask.lock(LockFlags(0)).map_err(js)?;
+            lock.bytes_mut().map_err(js)?[0] = bits;
+            lock.unlock().map_err(js)?;
+            let vertices: Vec<u8> = [[-1., -1.], [-1., 3.], [5., -1.], [5., 3.]]
+                .into_iter()
+                .flat_map(|[x, y]| [x, y, 0.5, 1., u, 0.5])
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            d.begin_scene().map_err(js)?;
+            d.draw_primitive_up(
+                &mut self.renderer,
+                Primitive::TriangleStrip,
+                2,
+                &vertices,
+                24,
+            )
+            .map_err(js)?;
+            d.end_scene().map_err(js)?;
+            d.get_render_target_data(&mut self.renderer, &back, &read)
+                .await
+                .map_err(js)?;
+            let correct = read
+                .image()
+                .try_read(|bytes| bytes.iter().all(|b| *b == expected))
+                .map_err(js)?;
+            if !correct {
+                return Err(js(format!(
+                    "packed A1 sample at {u} expected {expected}, got {:?}",
+                    read.image().try_read(|p| p[..4].to_vec()).map_err(js)?
+                )));
+            }
+        }
+        Ok(())
+    }
 }

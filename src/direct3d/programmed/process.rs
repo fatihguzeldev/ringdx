@@ -293,6 +293,9 @@ impl Device {
             .get(i)
             .and_then(Option::as_ref)
             .ok_or(Error::INVALID_CALL)?;
+        let TextureBinding::Color(t) = t else {
+            return Err(Error::INVALID_CALL);
+        };
         let sampler = |key| self.state.scalar(Member::Sampler(i, key));
         if t.kind != TextureKind::Texture2D
             || sampler(5) > 1

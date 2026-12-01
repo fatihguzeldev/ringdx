@@ -48,6 +48,8 @@ pub struct FixedUniforms {
     pub material_sources: [u32; 4],
     /// User clip mask, alpha comparison (0 disables), alpha reference, reserved.
     pub raster: [u32; 4],
+    /// Monochrome convolution samplers, kernel width, kernel height, reserved.
+    pub mono: [u32; 4],
     /// Per-stage factors, D3DTSS_BUMPENVMAT00/01/10/11, and luminance scale/offset.
     pub stage_constants: [[f32; 4]; 8],
     pub bump_matrix: [[f32; 4]; 8],
@@ -73,6 +75,7 @@ impl Default for FixedUniforms {
             modes: [0; 4],
             material_sources: [0; 4],
             raster: [0; 4],
+            mono: [0; 4],
             stage_constants: [[0.; 4]; 8],
             bump_matrix: [[0.; 4]; 8],
             bump_luminance: [[0.; 4]; 8],
@@ -108,7 +111,17 @@ pub(super) fn shade(source: &mut String, stages: &[FixedStage; 8], uvs: [Option<
             } else {
                 "xyz"
             };
-            writeln!(source,"coord.x+=delta.x;coord.y+=delta.y;let raw=textureSample(pst{slot},pss{slot},coord.{swizzle});").unwrap();
+            let sample = format!("textureSample(pst{slot},pss{slot},coord.{swizzle})");
+            let sample = if dim == SamplerDimension::D2 {
+                format!("filter_mono({sample},pst{slot},coord.xy,{slot}u)")
+            } else {
+                sample
+            };
+            writeln!(
+                source,
+                "coord.x+=delta.x;coord.y+=delta.y;let raw={sample};"
+            )
+            .unwrap();
         } else {
             source.push_str("let raw=vec4f(1);\n")
         }

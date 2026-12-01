@@ -3,10 +3,22 @@ use super::{
     resources::BufferLock,
 };
 use crate::graphics::{Image, PixelFormat, Rect};
-use std::rc::Rc;
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
+#[derive(Clone, Debug)]
+struct SampleCache {
+    image_revision: u64,
+    version: Weak<[u8]>,
+    kernel: [u8; 2],
+    image: Image,
+}
 
+#[derive(Clone, Debug)]
 pub struct MonoSurface {
-    backing: Buffer,
+    pub(super) backing: Buffer,
+    cache: Rc<RefCell<Option<SampleCache>>>,
     width: u32,
     height: u32,
     pitch: usize,
@@ -23,6 +35,9 @@ pub enum ComposeOp {
 }
 
 impl MonoSurface {
+    pub fn is_texture(&self) -> bool {
+        self.texture
+    }
     pub fn pitch(&self) -> usize {
         self.pitch
     }
@@ -65,6 +80,7 @@ impl Device {
         let pitch = width.div_ceil(32) as usize * 4;
         let usage = Usage(if text_api { Usage::TEXT_API } else { 0 });
         Ok(MonoSurface {
+            cache: Default::default(),
             backing: self.create_buffer(
                 BufferKind::Vertex,
                 pitch * height as usize,
@@ -114,26 +130,59 @@ impl Device {
         } else {
             [1, 1]
         };
+        let version = Rc::downgrade(&bytes);
+        if let Some(cache) = surface.cache.borrow().as_ref()
+            && cache.kernel == [kw, kh]
+            && cache.version.ptr_eq(&version)
+            && cache.image_revision == cache.image.revision()
+        {
+            return Ok(cache.image.clone());
+        }
         let image = Image::new(surface.width, surface.height, PixelFormat::Argb8888)?;
         let pitch = image.pitch() as usize;
-        // A centered box samples zero outside the surface. Its divisor stays the full area.
-        image.try_write(|out| {
-            for y in 0..surface.height {
-                for x in 0..surface.width {
-                    let left = x as i32 - i32::from(kw) / 2;
-                    let top = y as i32 - i32::from(kh) / 2;
-                    let mut count = 0;
-                    for sy in top.max(0)..(top + i32::from(kh)).min(surface.height as i32) {
-                        for sx in left.max(0)..(left + i32::from(kw)).min(surface.width as i32) {
-                            count += u32::from(surface.bit(&bytes, sx as u32, sy as u32));
-                        }
-                    }
-                    let area = u32::from(kw) * u32::from(kh);
-                    let at = y as usize * pitch + x as usize * 4;
-                    out[at..at + 4].fill(((255 * count + area / 2) / area) as u8);
+        // Maintain vertical column sums and slide a horizontal window across each output row.
+        // Outside samples are zero, and the divisor remains the full kernel area.
+        let mut columns = vec![0i16; surface.width as usize];
+        let update = |cols: &mut [i16], y: i32, sign: i16| {
+            if (0..surface.height as i32).contains(&y) {
+                for (x, col) in cols.iter_mut().enumerate() {
+                    *col += sign * i16::from(surface.bit(&bytes, x as u32, y as u32));
                 }
             }
+        };
+        let y_origin = -i32::from(kh) / 2;
+        for y in y_origin..y_origin + i32::from(kh) {
+            update(&mut columns, y, 1);
+        }
+        let divisor = i16::from(kw) * i16::from(kh);
+        image.try_write(|out| {
+            for y in 0..surface.height as i32 {
+                let mut left = -i32::from(kw) / 2;
+                let mut right = left + i32::from(kw);
+                let mut sum: i16 = columns.iter().take(right as usize).sum();
+                for pixel in
+                    out[y as usize * pitch..][..surface.width as usize * 4].chunks_exact_mut(4)
+                {
+                    pixel.fill(((sum * 255 + divisor / 2) / divisor) as u8);
+                    if left >= 0 {
+                        sum -= columns[left as usize];
+                    }
+                    if let Some(col) = columns.get(right as usize) {
+                        sum += *col;
+                    }
+                    left += 1;
+                    right += 1;
+                }
+                update(&mut columns, y + y_origin, -1);
+                update(&mut columns, y + y_origin + i32::from(kh), 1);
+            }
         })?;
+        *surface.cache.borrow_mut() = Some(SampleCache {
+            image_revision: image.revision(),
+            version,
+            kernel: [kw, kh],
+            image: image.clone(),
+        });
         Ok(image)
     }
 

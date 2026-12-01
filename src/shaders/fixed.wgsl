@@ -7,7 +7,7 @@ struct FixedState {
     texture_matrices:array<mat4x4f,8>, clip_planes:array<vec4f,6>, lights:array<LightParams,8>,
     material_diffuse:vec4f, material_ambient:vec4f, material_specular:vec4f, material_emissive:vec4f,
     scene_ambient:vec4f, factor:vec4f, fog_color:vec4f, fog_params:vec4f,
-    modes:vec4u, sources:vec4u, raster:vec4u,
+    modes:vec4u, sources:vec4u, raster:vec4u, mono:vec4u,
     stage_constants:array<vec4f,8>, bump_matrix:array<vec4f,8>, bump_luminance:array<vec4f,8>,
 }
 @group(0) @binding(4) var<uniform> ff:FixedState;
@@ -99,4 +99,19 @@ fn fails_alpha(alpha:f32)->bool{
         case 4u:{return a>ref_alpha;} case 5u:{return a<=ref_alpha;} case 6u:{return a==ref_alpha;}
         case 7u:{return a<ref_alpha;} default:{return false;}
     }
+}
+
+fn filter_mono(raw:vec4f, tex:texture_2d<f32>, uv:vec2f, slot:u32) -> vec4f {
+    if (ff.mono.x & (1u << slot)) == 0u { return raw; }
+    let kernel=vec2i(ff.mono.yz);
+    let dim=vec2i(textureDimensions(tex,0));
+    let start=vec2i(floor(uv*vec2f(dim)))-kernel/2;
+    var sum=0.;
+    for(var y=0;y<kernel.y;y++){
+        for(var x=0;x<kernel.x;x++){
+            let p=start+vec2i(x,y);
+            if all(p>=vec2i(0)) && all(p<dim) {sum+=textureLoad(tex,p,0).r;}
+        }
+    }
+    return vec4f(sum/f32(kernel.x*kernel.y));
 }

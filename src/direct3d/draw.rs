@@ -44,12 +44,9 @@ pub(super) struct Packet {
     pub target: Image,
     pub depth: Option<Image>,
     pub stages: [Stage; 2],
-    pub texture_factor: u32,
-    pub fog_color: u32,
-    pub stencil_reference: u8,
+    pub settings: DrawSettings,
     pub vertices: Vec<DrawVertex>,
     pub indices: Vec<u32>,
-    pub state: DrawState,
     pub count: u64,
     pub primitive: Primitive,
     pub clip: Option<ClipStatus>,
@@ -80,11 +77,18 @@ impl Packet {
         readback: &mut Option<Image>,
     ) -> Result<()> {
         *readback = None;
-        let (vertices, indices) = match &geometry {
-            Geometry::Stream(_, []) => return Ok(()),
-            Geometry::Stream(vertices, indices) => (*vertices, *indices),
-            Geometry::Resident(storage, range) => (&storage[range.clone()], &[][..]),
-        };
+        if matches!(geometry, Geometry::Stream(_, [])) {
+            return Ok(());
+        }
+        if self.stages[0].program.rgb == 0 {
+            return self.settings.issue(
+                r,
+                &self.target,
+                self.depth.as_ref(),
+                geometry,
+                Default::default(),
+            );
+        }
         let mut resolved: [Option<Image>; 2] = Default::default();
         let mut coverage: [Option<Image>; 2] = Default::default();
         let mut mips: [Vec<Image>; 2] = Default::default();
@@ -136,9 +140,43 @@ impl Packet {
             program: self.stages[i].program,
             sampler: self.stages[i].sampler,
         });
+        self.settings
+            .issue(r, &self.target, self.depth.as_ref(), geometry, stages)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DrawSettings {
+    pub state: DrawState,
+    texture_factor: u32,
+    fog_color: u32,
+    stencil_reference: u8,
+}
+impl DrawSettings {
+    fn from_state(values: &Values, state: DrawState) -> Self {
+        Self {
+            state,
+            texture_factor: values.render[60],
+            fog_color: values.render[34],
+            stencil_reference: values.render[57] as u8,
+        }
+    }
+
+    fn issue(
+        &self,
+        r: &mut impl Renderer,
+        target: &Image,
+        depth: Option<&Image>,
+        geometry: Geometry<'_>,
+        stages: [TextureStage<'_>; 2],
+    ) -> Result<()> {
+        let (vertices, indices) = match &geometry {
+            Geometry::Stream(vertices, indices) => (*vertices, *indices),
+            Geometry::Resident(storage, range) => (&storage[range.clone()], &[][..]),
+        };
         let draw = Draw {
-            target: &self.target,
-            depth: self.depth.as_ref(),
+            target,
+            depth,
             stages,
             texture_factor: self.texture_factor,
             fog_color: self.fog_color,
@@ -296,12 +334,7 @@ impl Device {
             .filter_map(|n| state.lights.get(n).copied())
             .collect()
     }
-    fn resolve_packet(
-        &self,
-        state: &Values,
-        viewport: Viewport,
-        primitive: Primitive,
-    ) -> Result<Packet> {
+    fn draw_attachments(&self, viewport: Viewport) -> Result<(Image, Option<Image>)> {
         let target = self.target.render_image()?;
         let depth = self.target.depth_image()?;
         if viewport.width == 0
@@ -311,29 +344,40 @@ impl Device {
         {
             return Err(Direct3dError::INVALID_VIEWPORT);
         }
-        let draw_state = state.pipeline(primitive.topology())?;
+        Ok((target, depth))
+    }
+
+    fn check_depth(state: &Values, draw_state: DrawState, depth: Option<&Image>) -> Result<()> {
         if state.render[7] != 0 && depth.is_none() {
             return Err(Direct3dError::DEPTH_MISSING);
         }
-        if draw_state.stencil.is_some()
-            && depth
-                .as_ref()
-                .is_none_or(|z| z.format() != PixelFormat::Z24S8)
-        {
+        if draw_state.stencil.is_some() && depth.is_none_or(|z| z.format() != PixelFormat::Z24S8) {
             return Err(Direct3dError::STENCIL_MISSING);
         }
+        Ok(())
+    }
+
+    fn resolve_packet(
+        &self,
+        state: &Values,
+        viewport: Viewport,
+        primitive: Primitive,
+    ) -> Result<Packet> {
+        let (target, depth) = self.draw_attachments(viewport)?;
+        let draw_state = state.pipeline(primitive.topology())?;
+        Self::check_depth(state, draw_state, depth.as_ref())?;
         let stages = self.texture_stages(state, &target)?;
+        if stages[0].program.rgb == 0 {
+            state.untextured.set(Some(draw_state));
+        }
         Ok(Packet {
             clipping: self.clipping_enabled(state),
             target,
             depth,
             stages,
-            texture_factor: state.render[60],
-            fog_color: state.render[34],
-            stencil_reference: state.render[57] as u8,
+            settings: DrawSettings::from_state(state, draw_state),
             vertices: Vec::new(),
             indices: Vec::new(),
-            state: draw_state,
             count: 0,
             primitive,
             clip: None,
@@ -523,11 +567,14 @@ impl Device {
         if let Some(clip) = p.clip {
             self.clip = clip;
         }
+        self.record_primitives(p.primitive, p.count);
+    }
+    fn record_primitives(&mut self, primitive: Primitive, count: u64) {
         self.stats.draws += 1;
-        match p.primitive.topology() {
-            DrawTopology::PointList => self.stats.points += p.count,
-            DrawTopology::LineList => self.stats.lines += p.count,
-            DrawTopology::TriangleList => self.stats.triangles += p.count,
+        match primitive.topology() {
+            DrawTopology::PointList => self.stats.points += count,
+            DrawTopology::LineList => self.stats.lines += count,
+            DrawTopology::TriangleList => self.stats.triangles += count,
         }
     }
     fn input_draw(

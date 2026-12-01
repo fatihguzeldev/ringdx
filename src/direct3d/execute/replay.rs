@@ -479,7 +479,7 @@ impl Device {
                                     flat_group = Some((flag, visible));
                                 } else if let Some((remaining, show)) = flat_group {
                                     if show {
-                                        packet.state.cull = Cull::None;
+                                        packet.settings.state.cull = Cull::None;
                                     } else {
                                         packet.indices.clear();
                                     }
@@ -548,7 +548,7 @@ fn pick_depth(p: &Packet, rect: Rect) -> Option<f32> {
             let winding = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             if winding == 0.
                 || matches!(
-                    (p.state.cull, winding > 0.),
+                    (p.settings.state.cull, winding > 0.),
                     (Cull::Clockwise, true) | (Cull::CounterClockwise, false)
                 )
             {
@@ -592,7 +592,7 @@ fn triangle_visible(p: &Packet) -> bool {
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         area != 0.
             && !matches!(
-                (p.state.cull, area > 0.),
+                (p.settings.state.cull, area > 0.),
                 (Cull::Clockwise, true) | (Cull::CounterClockwise, false)
             )
     })

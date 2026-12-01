@@ -46,6 +46,8 @@ impl Key {
 
 #[derive(Clone)]
 pub(super) struct Values {
+    // Only state with both stages disabled is independent of mutable texture bindings.
+    pub untextured: std::cell::Cell<Option<DrawState>>,
     pub render: [u32; 153],
     pub stages: [[u32; 25]; 8],
     pub textures: [Option<Surface>; 8],
@@ -126,6 +128,7 @@ impl Values {
             v
         });
         Self {
+            untextured: Default::default(),
             render,
             stages,
             textures: Default::default(),
@@ -176,7 +179,15 @@ impl Values {
             )
             .chain((0..6).map(Key::Plane))
     }
+    pub fn writing(&mut self, key: Key) -> &mut Self {
+        if matches!(key, Key::Render(_) | Key::Stage(..) | Key::Texture(_)) {
+            self.untextured.set(None);
+        }
+        self
+    }
+
     pub fn copy_key(&mut self, from: &Self, key: Key) {
+        self.writing(key);
         match key {
             Key::Render(s) => self.render[s as usize] = from.render[s as usize],
             Key::Stage(n, s) => self.stages[n][s as usize] = from.stages[n][s as usize],
@@ -330,7 +341,7 @@ impl Device {
             block.keys.insert(key);
             &mut block.values
         } else {
-            &mut self.state
+            self.state.writing(key)
         }
     }
     pub fn transform(&self, slot: u32) -> Result<Matrix> {

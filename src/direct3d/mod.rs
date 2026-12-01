@@ -540,7 +540,7 @@ impl Device {
         self.textures.insert(b, x);
         let active = self.state.render[1];
         if active == a || active == b {
-            self.state.textures[0] = self.textures.get(&active).cloned();
+            self.state.writing(Key::Texture(0)).textures[0] = self.textures.get(&active).cloned();
             self.prune_color_keys();
         }
         Ok(())

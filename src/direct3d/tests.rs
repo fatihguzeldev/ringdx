@@ -834,7 +834,8 @@ fn drawing_and_processing_validate_only_the_selected_vertex_buffer_range() {
 
 #[test]
 fn repeated_strided_draws_observe_edits_to_vertices_indices_and_viewport() {
-    let mut device = device(&factory(), Version::V7);
+    let dd = factory();
+    let mut device = device(&dd, Version::V7);
     let mut renderer = Recorder::default();
     let triangle = triangle();
     let mut streams = StridedVertices {
@@ -879,4 +880,38 @@ fn repeated_strided_draws_observe_edits_to_vertices_indices_and_viewport() {
     assert_eq!(renderer.vertices[0], renderer.vertices[1]);
     assert_eq!(renderer.vertices[2][2], renderer.vertices[0][0]);
     assert_eq!(renderer.vertices[3][2].color, [1.; 4]);
+
+    // Reuse a valid draw with depth, then detach it between scenes and retry in place.
+    let target = device.render_target();
+    let depth = dd
+        .create_surface(SurfaceDesc::depth(32, 32, PixelFormat::Z16))
+        .unwrap();
+    target.attach_depth(&depth).unwrap();
+    device.set_render_state(7, 1).unwrap();
+    device.set_viewport(Viewport::full(32, 32)).unwrap();
+    streams.position.as_mut().unwrap().bytes[12..16].copy_from_slice(&1f32.to_le_bytes());
+    let draw = |d: &mut Device, r: &mut Recorder| {
+        d.draw_strided(r, Primitive::Triangles, 0x44, &streams, 3, Some(&[0, 1, 2]))
+    };
+    device.begin_scene().unwrap();
+    draw(&mut device, &mut renderer).unwrap();
+    device.end_scene().unwrap();
+    target.detach_depth().unwrap();
+    device.begin_scene().unwrap();
+    assert_eq!(
+        draw(&mut device, &mut renderer),
+        Err(Direct3dError::DEPTH_MISSING)
+    );
+    target.attach_depth(&depth).unwrap();
+    device.begin_state_block().unwrap();
+    device.set_render_state(8, 2).unwrap(); // wireframe
+    let block = device.end_state_block().unwrap();
+    device.apply_state_block(block).unwrap();
+    assert_eq!(
+        draw(&mut device, &mut renderer),
+        Err(Direct3dError::UNSUPPORTED)
+    );
+    device.set_render_state(8, 3).unwrap();
+    draw(&mut device, &mut renderer).unwrap();
+    device.end_scene().unwrap();
 }

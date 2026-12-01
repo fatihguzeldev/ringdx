@@ -32,6 +32,13 @@ struct Entry {
 }
 
 impl Entry {
+    fn matches(&self, layout: Layout, positions: &[u8], colors: &[u8], order: &[u16]) -> bool {
+        self.layout == layout
+            && self.position == positions
+            && self.diffuse == colors
+            && self.order == order
+    }
+
     fn size(&self) -> usize {
         self.position.capacity()
             + self.diffuse.capacity()
@@ -76,9 +83,8 @@ impl Device {
         indices: Option<&[u16]>,
     ) -> Result<()> {
         self.at_least(Version::V3)?;
-        let format = VertexFormat::for_version(fvf, self.version)?;
         // For XYZRHW + diffuse, the source bytes and screen layout determine
-        // all prepared vertices. Resolve textures and pipeline state on every call.
+        // all prepared vertices, including those produced by clipping.
         if fvf != 0x44
             || !(1..=u16::MAX as usize).contains(&count)
             || self.clip.flags != 0
@@ -87,6 +93,7 @@ impl Device {
             || self.strided.next >= MAX_DRAWS
             || self.strided.next > self.strided.entries.len()
         {
+            let format = VertexFormat::for_version(fvf, self.version)?;
             return self.input_draw(
                 r,
                 primitive,
@@ -107,6 +114,51 @@ impl Device {
         let colors = diffuse.span(count, 4)?;
         let order = indices.unwrap_or_default();
         let viewport = self.viewport();
+        let layout = |geometry| Layout {
+            geometry,
+            primitive,
+            flat: self.state.render[9] == 1,
+            strides: [position.stride, diffuse.stride],
+            indexed: indices.is_some(),
+        };
+        let fog = self.state.render[28] != 0;
+        let clipping = self.clipping_enabled(&self.state);
+        if let Some(draw_state) = self.state.untextured.get()
+            && draw_state.topology == primitive.topology()
+            && let Some(entry) = self.strided.entries.get(slot)
+        {
+            let geometry = GeometryLayout {
+                viewport,
+                texcoords: [None; 2],
+                fog,
+                clipping,
+                ..entry.layout.geometry
+            };
+            if entry.matches(layout(geometry), positions, colors, order) {
+                // The source bytes already passed vertex validation. Surface leases,
+                // flips, depth attachments and the viewport are live at every draw.
+                let (target, depth) = self.draw_attachments(viewport)?;
+                Self::check_depth(&self.state, draw_state, depth.as_ref())?;
+                if geometry.target_size == [target.width(), target.height()] {
+                    self.texture_readback = None;
+                    if !entry.indices.is_empty() {
+                        DrawSettings::from_state(&self.state, draw_state).issue(
+                            r,
+                            &target,
+                            depth.as_ref(),
+                            Geometry::Stream(&entry.vertices, &entry.indices),
+                            Default::default(),
+                        )?;
+                    }
+                    let count = entry.count;
+                    self.record_primitives(primitive, count);
+                    self.strided.next += 1;
+                    return Ok(());
+                }
+            }
+        }
+
+        let format = VertexFormat::for_version(fvf, self.version)?;
         // Do not retain a large stride's padding or a one-off oversized mesh.
         let source_size = positions
             .len()
@@ -120,22 +172,9 @@ impl Device {
                 return Err(error);
             }
         };
-        let layout = Layout {
-            geometry: packet.geometry_layout(
-                viewport,
-                self.state.render[28] != 0,
-                self.clipping_enabled(&self.state),
-            ),
-            primitive,
-            flat: self.state.render[9] == 1,
-            strides: [position.stride, diffuse.stride],
-            indexed: indices.is_some(),
-        };
+        let layout = layout(packet.geometry_layout(viewport, fog, clipping));
         if let Some(entry) = self.strided.entries.get(slot)
-            && entry.layout == layout
-            && entry.position == positions
-            && entry.diffuse == colors
-            && entry.order == order
+            && entry.matches(layout, positions, colors, order)
         {
             packet.count = entry.count;
             packet.submit_geometry(

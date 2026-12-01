@@ -303,7 +303,7 @@ impl Probe {
         // Three overlapping draws separate alpha-less color, MRT output, shader depth and discard.
         let rgb = Image::new(4, 4, PixelFormat::Xrgb8888).map_err(js)?;
         let rgba = color()?;
-        let z = Image::new(4, 4, PixelFormat::Z16).map_err(js)?;
+        let z = Image::new(6, 5, PixelFormat::Z16).map_err(js)?;
         self.renderer
             .clear(Clear {
                 target: &rgb,
@@ -419,14 +419,26 @@ impl Probe {
             }
         }
         self.renderer.readback(&z).await.map_err(js)?;
-        if !z
+        let ok = z
             .try_read(|b| {
-                b.chunks_exact(2)
-                    .all(|p| u16::from_le_bytes(p.try_into().unwrap()).abs_diff(32768) <= 1)
+                b.chunks_exact(z.pitch() as usize)
+                    .enumerate()
+                    .all(|(y, row)| {
+                        row.chunks_exact(2).enumerate().all(|(x, p)| {
+                            let word = u16::from_le_bytes(p.try_into().unwrap());
+                            if x < 4 && y < 4 {
+                                word.abs_diff(32768) <= 1
+                            } else {
+                                word == 0
+                            }
+                        })
+                    })
             })
-            .map_err(js)?
-        {
-            return Err(js("discarded fragment modified depth"));
+            .map_err(js)?;
+        if !ok {
+            return Err(js(
+                "clear or discarded fragment modified the wrong depth texels",
+            ));
         }
         Ok(())
     }

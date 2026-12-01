@@ -18,11 +18,13 @@ pub(super) struct State {
     uniforms: OnceCell<uniforms::Uniforms>,
     textures: textures::Textures,
     batch: Option<Pass>,
+    pub(super) clear_surface: Option<Image>,
 }
 struct Pass {
     colors: Vec<Option<(u64, wgpu::TextureView)>>,
     depth: Option<(u64, wgpu::TextureView, bool)>,
     srgb: bool,
+    padded: Vec<(wgpu::Texture, wgpu::Texture)>,
     samples: HashSet<u64>,
     commands: Vec<Command>,
     calls: Vec<(usize, Range<u32>)>,
@@ -118,7 +120,7 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
     }
     if draw
         .depth
-        .is_some_and(|z| !z.format().is_depth() || z.width() != w || z.height() != h)
+        .is_some_and(|z| !z.format().is_depth() || z.width() < w || z.height() < h)
         || draw.raster.stencil.is_some()
             && draw.depth.is_none_or(|z| z.format() != PixelFormat::Z24S8)
         || draw.depth.is_none()
@@ -305,12 +307,40 @@ impl Backend for Renderer {
                 pipeline::index(i.format),
             )
         });
-        let pass = self.program.batch.get_or_insert_with(|| Pass {
-            colors: colors
+        let pass = self.program.batch.get_or_insert_with(|| {
+            let mut padded = Vec::new();
+            let colors = colors
                 .into_iter()
                 .map(|c| {
                     c.map(|(id, gpu)| {
-                        let view = if draw.raster.srgb_write {
+                        let texture = if let Some((_, z)) = &depth
+                            && z.texture.size() != gpu.texture.size()
+                        {
+                            // WebGPU requires identically sized attachments. D3D accepts a larger depth
+                            // surface. Keep its texels in place and stage only the logical color rectangle.
+                            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                                label: Some("color with larger depth attachment"),
+                                size: z.texture.size(),
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: image::COLOR,
+                                usage: wgpu::TextureUsages::COPY_DST
+                                    | wgpu::TextureUsages::COPY_SRC
+                                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                                view_formats: &[image::COLOR.add_srgb_suffix()],
+                            });
+                            padded.push((gpu.texture.clone(), texture.clone()));
+                            Some(texture)
+                        } else {
+                            None
+                        };
+                        let view = if let Some(texture) = texture {
+                            texture.create_view(&wgpu::TextureViewDescriptor {
+                                format: Some(color_format),
+                                ..Default::default()
+                            })
+                        } else if draw.raster.srgb_write {
                             gpu.texture.create_view(&wgpu::TextureViewDescriptor {
                                 format: Some(color_format),
                                 ..Default::default()
@@ -321,13 +351,18 @@ impl Backend for Renderer {
                         (id, view)
                     })
                 })
-                .collect(),
-            depth: depth.map(|(id, gpu)| (id, gpu.view, gpu.texture.format().has_stencil_aspect())),
-            srgb: draw.raster.srgb_write,
-            samples: Default::default(),
-            commands: Vec::new(),
-            calls: Vec::new(),
-            recent: Default::default(),
+                .collect();
+            Pass {
+                colors,
+                depth: depth
+                    .map(|(id, gpu)| (id, gpu.view, gpu.texture.format().has_stencil_aspect())),
+                padded,
+                srgb: draw.raster.srgb_write,
+                samples: Default::default(),
+                commands: Vec::new(),
+                calls: Vec::new(),
+                recent: Default::default(),
+            }
         });
         pass.samples.extend(
             draw.textures
@@ -387,6 +422,13 @@ impl Renderer {
             return;
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        for (target, scratch) in &batch.padded {
+            encoder.copy_texture_to_texture(
+                target.as_image_copy(),
+                scratch.as_image_copy(),
+                target.size(),
+            );
+        }
         {
             let colors = batch
                 .colors
@@ -463,6 +505,13 @@ impl Renderer {
                 }
                 previous = Some(cmd);
             }
+        }
+        for (target, scratch) in &batch.padded {
+            encoder.copy_texture_to_texture(
+                scratch.as_image_copy(),
+                target.as_image_copy(),
+                target.size(),
+            );
         }
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;

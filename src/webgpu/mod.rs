@@ -394,15 +394,7 @@ impl Renderer {
         depth: Option<&Image>,
         overwrite_color: bool,
     ) -> Result<()> {
-        if !matches!(
-            target.format(),
-            PixelFormat::Rgb555
-                | PixelFormat::Rgb565
-                | PixelFormat::Bgr24
-                | PixelFormat::Xrgb8888
-                | PixelFormat::Argb8888
-                | PixelFormat::Abgr8888
-        ) {
+        if !renderable(target.format()) {
             return Err(RenderError::Unsupported);
         }
         if depth.is_some_and(|z| {
@@ -546,6 +538,17 @@ fn attachment(
         depth_slice: None,
         ops: ops(clear),
     }
+}
+fn renderable(format: PixelFormat) -> bool {
+    matches!(
+        format,
+        PixelFormat::Rgb555
+            | PixelFormat::Rgb565
+            | PixelFormat::Bgr24
+            | PixelFormat::Xrgb8888
+            | PixelFormat::Argb8888
+            | PixelFormat::Abgr8888
+    )
 }
 fn color_mask(target: &Image) -> wgpu::ColorWrites {
     if matches!(
@@ -759,6 +762,62 @@ impl Render for Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
+        if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
+            return Ok(());
+        }
+        if let Some(z) = clear.depth
+            && z.format().is_depth()
+            && z.width() >= clear.target.width()
+            && z.height() >= clear.target.height()
+            && (z.width() != clear.target.width() || z.height() != clear.target.height())
+        {
+            if !renderable(clear.target.format()) {
+                return Err(RenderError::Unsupported);
+            }
+            if z.leased() || clear.target.leased() {
+                return Err(RenderError::WouldBlock);
+            }
+            let rects = [full(clear.target)];
+            if clear.color.is_some() {
+                self.realize(clear.target, clear.rects.is_empty() || clear.rects == rects)?;
+            }
+            if clear.z.is_some() || clear.stencil.is_some() {
+                self.gpu(z)?;
+                if self
+                    .program
+                    .clear_surface
+                    .as_ref()
+                    .is_none_or(|s| s.width() != z.width() || s.height() != z.height())
+                {
+                    self.program.clear_surface = Some(
+                        Image::gpu_surface(z.width(), z.height(), PixelFormat::Argb8888)
+                            .map_err(|_| RenderError::OutOfMemory)?,
+                    );
+                }
+                let scratch = self.program.clear_surface.as_ref().unwrap().clone();
+                // Only the target's logical rectangle is cleared, including when the caller passed no rectangles.
+                self.clear(Clear {
+                    target: &scratch,
+                    depth: Some(z),
+                    rects: if clear.rects.is_empty() {
+                        &rects
+                    } else {
+                        clear.rects
+                    },
+                    color: None,
+                    z: clear.z,
+                    stencil: clear.stencil,
+                })?;
+            }
+            return self.clear(Clear {
+                target: clear.target,
+                depth: None,
+                rects: clear.rects,
+                color: clear.color,
+                z: None,
+                stencil: None,
+            });
+        }
         let color = clear.color.map(|mut c| {
             let green = image::green_bits(clear.target.format());
             if green != 0 {
@@ -778,9 +837,6 @@ impl Render for Renderer {
             }
             c
         });
-        if color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
-            return Ok(());
-        }
         if clear.rects.is_empty() || clear.rects == [full(clear.target)] {
             if !self.commands.is_empty() {
                 self.flush()?

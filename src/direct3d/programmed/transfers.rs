@@ -20,7 +20,7 @@ impl Device {
         self.live()?;
         self.validate(from.life())?;
         self.validate(to.life())?;
-        if from.id() == to.id()
+        if from.image.id() == to.image.id()
             || from.image.format() != to.image.format()
             || !bounds(from, rect)
             || from.image.leased()

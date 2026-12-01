@@ -67,7 +67,7 @@ impl Input<'_> {
     }
 }
 #[derive(Default)]
-pub(super) struct Programs(HashMap<[u64; 3], Rc<PipelineShader>>);
+pub(super) struct Programs(HashMap<[u64; 4], Rc<PipelineShader>>);
 fn owned(bytes: &[u8]) -> Result<Rc<[u8]>> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(bytes.len())
@@ -265,10 +265,11 @@ impl Device {
             },
         )
     }
-    fn program(&mut self) -> Result<Rc<PipelineShader>> {
+    fn program(&mut self, points: Option<bool>) -> Result<Rc<PipelineShader>> {
         let decl = self.state.layout.as_ref().ok_or(Error::INVALID_CALL)?;
         let stages = &self.state.shaders;
         let key = [
+            points.map_or(0, |sprite| 1 + u64::from(sprite)),
             decl.id(),
             stages[0].as_ref().map_or(0, Shader::id),
             stages[1].as_ref().map_or(0, Shader::id),
@@ -276,11 +277,12 @@ impl Device {
         if let Some(p) = self.programs.0.get(&key) {
             return Ok(p.clone());
         }
-        let made = Rc::new(PipelineShader::assemble(
-            stages[0].as_ref().map(|s| s.inner.as_ref()),
-            stages[1].as_ref().map(|s| s.inner.as_ref()),
-            &decl.inner,
-        )?);
+        let vs = stages[0].as_ref().map(|s| s.inner.as_ref());
+        let ps = stages[1].as_ref().map(|s| s.inner.as_ref());
+        let made = Rc::new(match points {
+            Some(sprite) => PipelineShader::assemble_with_points(vs, ps, &decl.inner, sprite)?,
+            None => PipelineShader::assemble(vs, ps, &decl.inner)?,
+        });
         if self.programs.0.len() >= 128 {
             self.programs.0.clear()
         }
@@ -395,7 +397,27 @@ impl Device {
             elements = Some(fan_indices(first, n, elements.as_ref())?);
             range = 0..count.checked_mul(3).ok_or(Error::INVALID_CALL)?;
         }
-        let shader = self.program()?;
+        let rs = |k| self.state.scalar(Member::Render(k));
+        let sprite = rs(156) != 0;
+        let size = f32::from_bits(rs(154));
+        let min = f32::from_bits(rs(155));
+        let max = f32::from_bits(rs(166));
+        let points = if kind == Primitive::Points
+            && (sprite
+                || size != 1.
+                || min > 1.
+                || max < 1.
+                || self.state.shaders[0].is_some()
+                || decl.layout().attributes().iter().any(|f| f.usage == 4))
+        {
+            if !size.is_finite() || !min.is_finite() || !max.is_finite() || min < 0. || min > max {
+                return Err(Error::INVALID_CALL);
+            }
+            Some(gpu::PointSize { size, min, max })
+        } else {
+            None
+        };
+        let shader = self.program(points.map(|_| sprite))?;
         let colors: [Option<g::Image>; 4] =
             std::array::from_fn(|i| self.targets[i].as_ref().map(|s| s.image.clone()));
         let count = colors
@@ -437,6 +459,7 @@ impl Device {
             streams: &streams,
             indices: elements.as_ref(),
             primitive,
+            points,
             range,
             base_vertex: base,
             instances,

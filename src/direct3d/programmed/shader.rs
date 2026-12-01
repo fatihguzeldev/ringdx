@@ -65,8 +65,9 @@ pub(super) fn stage_slot(s: ShaderStage) -> usize {
 }
 impl Device {
     pub(super) fn shader_policy(&self) -> ShaderVersionPolicy {
-        match self.version {
-            Version::D3d8 => ShaderVersionPolicy::D3d8,
+        match self.sdk_profile() {
+            SdkProfile::D3d8 => ShaderVersionPolicy::D3d8,
+            SdkProfile::D3d81 => ShaderVersionPolicy::D3d81,
             _ => ShaderVersionPolicy::D3d9,
         }
     }

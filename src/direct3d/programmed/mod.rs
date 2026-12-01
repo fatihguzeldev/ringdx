@@ -78,6 +78,7 @@ pub use sharing::{
 mod query;
 pub use query::{EventQuery, QueryIssue, QueryType, TimerQuery};
 mod depth;
+mod targets;
 mod transfers;
 
 mod shader;

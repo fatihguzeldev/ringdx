@@ -570,6 +570,17 @@ impl Device {
         self.assign(Member::Transform(key), Value::Matrix(matrix));
         Ok(())
     }
+    pub fn multiply_transform(&mut self, key: u32, matrix: [[f32; 4]; 4]) -> Result<()> {
+        let prior = self.transform(key)?;
+        self.set_transform(key, crate::direct3d::transform::multiply(matrix, prior))
+    }
+    pub fn clip_plane(&self, index: u32) -> Result<[f32; 4]> {
+        self.state
+            .planes
+            .get(index as usize)
+            .copied()
+            .ok_or(Error::INVALID_CALL)
+    }
     pub fn transform(&self, key: u32) -> Result<[[f32; 4]; 4]> {
         if !matches!(key,2|3|16..=23|256..=511) {
             return Err(Error::INVALID_CALL);

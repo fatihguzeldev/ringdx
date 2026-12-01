@@ -494,28 +494,7 @@ impl Device {
             .iter()
             .rposition(Option::is_some)
             .map_or(0, |i| i + 1);
-        let first = colors[0].as_ref().ok_or(Error::INVALID_CALL)?;
-        let binding_busy = |s: &Surface| s.image.leased();
-        if self
-            .targets
-            .iter()
-            .flatten()
-            .chain(self.depth.iter())
-            .any(binding_busy)
-            || colors
-                .iter()
-                .flatten()
-                .any(|c| c.width() != first.width() || c.height() != first.height())
-            || colors.iter().enumerate().any(|(i, c)| {
-                c.as_ref()
-                    .is_some_and(|c| colors[..i].iter().flatten().any(|old| old.id() == c.id()))
-            })
-            || self.depth.as_ref().is_some_and(|s| {
-                s.image.width() < first.width() || s.image.height() < first.height()
-            })
-        {
-            return Err(Error::INVALID_CALL);
-        }
+        self.check_targets()?;
         let samples = self.draw_samples(&shader, &colors)?;
         let [x, y, width, height] = self.state.viewport;
         let [near, far] = self.state.z_range;

@@ -2,7 +2,7 @@ use super::{
     resources::{Handle, Life},
     *,
 };
-use crate::graphics::{Clear, Image, PixelFormat, Rect, Renderer};
+use crate::graphics::{Image, PixelFormat};
 use std::{collections::VecDeque, rc::Weak};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -523,72 +523,6 @@ impl Device {
             format,
             usage,
         )
-    }
-    pub fn render_target(&self, index: usize) -> Result<Option<Surface>> {
-        Ok(self
-            .targets
-            .get(index)
-            .ok_or(Error::INVALID_CALL)?
-            .as_ref()
-            .map(|s| s.reference(true)))
-    }
-    pub fn depth_stencil(&self) -> Option<Surface> {
-        self.depth.as_ref().map(|s| s.reference(true))
-    }
-    pub fn set_render_target(&mut self, index: usize, target: Option<&Surface>) -> Result<()> {
-        if index >= self.factory.limits().render_targets as usize
-            || self.version == Version::D3d8 && index != 0
-            || index == 0 && target.is_none()
-        {
-            return Err(Error::INVALID_CALL);
-        }
-        if let Some(s) = target {
-            self.validate(s.life())?;
-            if !s.usage.contains(Usage::RENDER_TARGET) {
-                return Err(Error::INVALID_CALL);
-            }
-        }
-        self.state.replay.clear();
-        self.targets[index] = target.map(|s| s.reference(false));
-        if index == 0 {
-            let s = target.unwrap();
-            self.state.viewport = [0, 0, s.image.width(), s.image.height()]
-        }
-        Ok(())
-    }
-    pub fn set_depth_stencil(&mut self, depth: Option<&Surface>) -> Result<()> {
-        if let Some(d) = depth {
-            self.validate(d.life())?;
-            if !d.usage.contains(Usage::DEPTH_STENCIL) {
-                return Err(Error::INVALID_CALL);
-            }
-        }
-        self.state.replay.clear();
-        self.depth = depth.map(|s| s.reference(false));
-        Ok(())
-    }
-    pub fn clear(
-        &self,
-        r: &mut impl Renderer,
-        rects: &[Rect],
-        color: Option<[f32; 4]>,
-        z: Option<f32>,
-        stencil: Option<u8>,
-    ) -> Result<()> {
-        if self.emulate_loss() {
-            return Ok(());
-        }
-        self.live()?;
-        let target = self.targets[0].as_ref().ok_or(Error::INVALID_CALL)?;
-        r.clear(Clear {
-            target: &target.image,
-            depth: self.depth.as_ref().map(|s| &s.image),
-            rects,
-            color,
-            z,
-            stencil,
-        })?;
-        Ok(())
     }
     pub fn set_maximum_frame_latency(&mut self, value: u32) -> Result<()> {
         if self.version != Version::D3d9Ex || value > 30 {

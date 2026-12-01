@@ -49,6 +49,7 @@ const chrome =
     : "google-chrome");
 const profiles = {
   standard: ["measure.mjs", "samples.json", 120, 600],
+  corpus: ["shader_corpus.mjs", "shader-corpus.json", 0, 4096],
   1: ["workloads.mjs", "workload-samples.json", 10, 30],
   heavy: ["workloads.mjs", "heavy-samples.json", 3, 30],
   mutation: ["workloads.mjs", "mutation-samples.json", 10, 30],
@@ -186,7 +187,7 @@ for (let i = 0; i < sessions; i++) {
   browser.once("exit", (code) => fail(Error("Browser exited " + code)));
   const timer = setTimeout(
     () => fail(Error("browser fixture timed out")),
-    240000,
+    profile === "corpus" ? 900000 : 240000,
   );
   try {
     const data = await promise;

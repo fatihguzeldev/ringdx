@@ -9,6 +9,21 @@ mod browser {
 
     include!("bump_stages.rs");
     include!("checks.rs");
+    mod corpus {
+        include!("../../benches/support/shader_corpus.rs");
+    }
+    #[wasm_bindgen]
+    pub fn corpus_shader(variant: u16) -> Result<String, JsValue> {
+        use ringdx::shaders::{PipelineShader, ShaderModule, ShaderVersionPolicy::D3d8, VertexLayout};
+        if variant >= 4096 {
+            return Err(js("variant out of range"));
+        }
+        let function = ShaderModule::parse(D3d8, &corpus::pixel_function(variant)).map_err(js)?;
+        let layout = VertexLayout::from_fvf(D3d8, 0x42).map_err(js)?;
+        let program = PipelineShader::assemble(None, Some(&function), &layout).map_err(js)?;
+        Ok(program.source().to_owned())
+    }
+
     include!("programmable.rs");
     include!("timestamp_query.rs");
     include!("viewport_checks.rs");

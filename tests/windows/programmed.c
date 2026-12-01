@@ -154,6 +154,34 @@ static int shader_and_surfaces(DEVICE *device) {
 }
 
 #if D3D_VERSION != 8
+static int caller_texture_memory(DEVICE *device) {
+    DWORD pixels[4] = {0, 0, 0, 0};
+    HANDLE memory = pixels;
+    IDirect3DTexture9 *texture = NULL;
+    IDirect3DSurface9 *level = NULL;
+    D3DLOCKED_RECT lock;
+    RECT bottom = {0, 1, 2, 2};
+
+    HRESULT hr = IDirect3DDevice9_CreateTexture(device, 2, 2, 1, 0, D3DFMT_A8R8G8B8,
+                                                D3DPOOL_SYSTEMMEM, &texture, &memory);
+    trace_hr("CreateTexture(caller memory)", hr);
+    CHECK(SUCCEEDED(hr) && texture);
+    CHECK(SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(texture, 0, &level)));
+    IDirect3DTexture9_Release(texture);
+    pixels[3] = 0xff543210;
+    CHECK(SUCCEEDED(IDirect3DSurface9_LockRect(level, &lock, &bottom, 0)));
+    CHECK(lock.Pitch == 2 * (INT)sizeof(DWORD));
+    DWORD observed;
+    memcpy(&observed, (BYTE *)lock.pBits + sizeof(DWORD), sizeof(observed));
+    CHECK(observed == pixels[3]);
+    const DWORD changed = 0xff204080;
+    memcpy(lock.pBits, &changed, sizeof(changed));
+    CHECK(SUCCEEDED(IDirect3DSurface9_UnlockRect(level)));
+    CHECK(pixels[2] == changed && pixels[3] == observed && pixels[0] == 0 && pixels[1] == 0);
+    IDirect3DSurface9_Release(level);
+    return 0;
+}
+
 // The 9 and 11 devices use the default hardware adapter. The guest observes native RGBA bytes.
 static int shared_target11(DEVICE *device) {
     static const IID texture_iid = {0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
@@ -353,6 +381,7 @@ int main(void) {
     CHECK(copy_presents(device, params) == 0);
     CHECK(shader_and_surfaces(device) == 0);
 #if D3D_VERSION != 8
+    CHECK(caller_texture_memory(device) == 0);
     CHECK(shared_target11(device) == 0);
 #endif
     hr = device->lpVtbl->Present(device, NULL, NULL, NULL, NULL);

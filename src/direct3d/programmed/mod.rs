@@ -48,6 +48,7 @@ fn new_id() -> Result<u64> {
         .map_err(|_| Error::OUT_OF_MEMORY)
 }
 
+pub mod abi;
 mod resources;
 pub use resources::{
     Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,

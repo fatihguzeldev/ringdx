@@ -163,9 +163,10 @@ for (let i = 0; i < sessions; i++) {
     samples +
     "&profile=" +
     encodeURIComponent(profile);
-  const browser = spawn(
-    chrome,
-    [
+  const firefox = process.env.FIREFOX;
+  const args = firefox
+    ? ["-headless", "-no-remote", "-profile", userDataDir, url]
+    : [
       "--headless",
       "--no-first-run",
       "--no-default-browser-check",
@@ -173,15 +174,16 @@ for (let i = 0; i < sessions; i++) {
       "--enable-unsafe-webgpu",
       "--user-data-dir=" + userDataDir,
       url,
-    ],
-    { stdio: ["ignore", "ignore", "pipe"] },
-  );
+    ];
+  const browser = spawn(firefox || chrome, args, {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   let log = "";
   browser.stderr.on("data", (buf) => {
     log = (log + buf).slice(-8192);
   });
   browser.on("error", fail);
-  browser.once("exit", (code) => fail(Error("Chrome exited " + code)));
+  browser.once("exit", (code) => fail(Error("Browser exited " + code)));
   const timer = setTimeout(
     () => fail(Error("browser fixture timed out")),
     240000,

@@ -441,10 +441,18 @@ impl Device {
             self.display_discontinuity();
             Ok(())
         })();
-        if result.is_err() && self.status != DeviceStatus::NotReset {
-            self.status = DeviceStatus::Lost
+        if result.is_err() {
+            self.record_failed_reset();
         }
         result
+    }
+    pub(super) fn record_failed_reset(&mut self) {
+        if !matches!(
+            self.status(),
+            DeviceStatus::NotReset | DeviceStatus::Removed
+        ) {
+            self.status = DeviceStatus::Lost;
+        }
     }
     /// Reattach a classic device after its GPUDevice was replaced. Its published caps still apply.
     pub fn reset_on_replacement(

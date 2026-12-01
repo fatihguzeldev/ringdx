@@ -258,13 +258,29 @@ impl Device {
         }
         let layout = PresentLayout::new(self.version(), pointers);
         let adapter = self.creation_parameters().adapter;
-        let desktop = self.factory().display_mode(adapter)?;
-        let params = layout.decode(bytes, client_size, desktop.format)?;
-        let mode = fullscreen.map(DisplayModeEx::decode).transpose()?;
-        if self.version() == Version::D3d9Ex && !params.windowed && mode.is_none() {
-            return Err(Error::INVALID_CALL);
-        }
-        self.factory().check_fullscreen(adapter, params, mode)?;
+        let bytes = bytes.get_mut(..layout.size()).ok_or(Error::INVALID_CALL)?;
+        let request = (|| {
+            let desktop = self.factory().display_mode(adapter)?;
+            let params = layout
+                .decode(bytes, client_size, desktop.format)?
+                .checked(self.version())?;
+            let mode = fullscreen.map(DisplayModeEx::decode).transpose()?;
+            if self.version() == Version::D3d9Ex && !params.windowed && mode.is_none() {
+                return Err(Error::INVALID_CALL);
+            }
+            self.factory().check_fullscreen(adapter, params, mode)?;
+            Ok(params)
+        })();
+        let params = match request {
+            Ok(p) => p,
+            Err(e) => {
+                self.record_failed_reset();
+                if self.version() != Version::D3d8 {
+                    layout.write_reset9(bytes)?;
+                }
+                return Err(e);
+            }
+        };
         let window = if params.window != 0 {
             params.window
         } else {
@@ -488,5 +504,33 @@ mod tests {
             .unwrap();
         assert_eq!(device.back_buffer(0).unwrap().image().width(), 40);
         assert_eq!(bytes[..16], [0; 16]);
+        for state in [
+            super::super::DeviceStatus::Ready,
+            super::super::DeviceStatus::NotReset,
+        ] {
+            device.notify_status(state);
+            bytes[0] = 24;
+            bytes[24] = 42;
+            assert_eq!(
+                device.reset_from_parameters(
+                    7,
+                    PointerWidth::Bits32,
+                    &mut bytes,
+                    [40, 20],
+                    None,
+                    |_, _| panic!("invalid swap effect")
+                ),
+                Err(Error::INVALID_CALL)
+            );
+            assert_eq!(bytes[..16], [0; 16]);
+            assert_eq!(
+                device.test_cooperative_level(),
+                Err(if state == super::super::DeviceStatus::Ready {
+                    Error::DEVICE_LOST
+                } else {
+                    Error::DEVICE_NOT_RESET
+                })
+            );
+        }
     }
 }

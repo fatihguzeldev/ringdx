@@ -32,11 +32,30 @@ struct Entry {
 }
 
 impl Entry {
-    fn matches(&self, layout: Layout, positions: &[u8], colors: &[u8], order: &[u16]) -> bool {
+    fn same_geometry(&self, layout: Layout, positions: &[u8], order: &[u16]) -> bool {
         self.layout == layout
-            && crate::graphics::same_bytes(&self.position, positions)
-            && crate::graphics::same_bytes(&self.diffuse, colors)
             && self.order == order
+            && crate::graphics::same_bytes(&self.position, positions)
+    }
+
+    fn refresh_colors(&mut self, colors: &[u8], count: usize) -> bool {
+        if crate::graphics::same_bytes(&self.diffuse, colors) {
+            return true;
+        }
+        // Flat shading and clipping append derived vertices. Rebuild their colors
+        // through normal preparation when the source-to-vertex mapping changed.
+        if self.vertices.len() != count {
+            return false;
+        }
+        for (vertex, color) in self
+            .vertices
+            .iter_mut()
+            .zip(colors.chunks(self.layout.strides[1]))
+        {
+            vertex.color = transform::argb(u32::from_le_bytes(color[..4].try_into().unwrap()));
+        }
+        self.diffuse.copy_from_slice(colors);
+        true
     }
 
     fn size(&self) -> usize {
@@ -123,10 +142,10 @@ impl Device {
         };
         let fog = self.state.render[28] != 0;
         let clipping = self.clipping_enabled(&self.state);
-        let mut cached = self.strided.entries.get(slot);
+        let cached = self.strided.entries.get(slot);
         if let Some(draw_state) = self.state.untextured.get()
             && draw_state.topology == primitive.topology()
-            && let Some(entry) = cached.take()
+            && let Some(entry) = cached
         {
             let geometry = GeometryLayout {
                 viewport,
@@ -135,7 +154,9 @@ impl Device {
                 clipping,
                 ..entry.layout.geometry
             };
-            if entry.matches(layout(geometry), positions, colors, order) {
+            if entry.same_geometry(layout(geometry), positions, order)
+                && crate::graphics::same_bytes(&entry.diffuse, colors)
+            {
                 // The source bytes already passed vertex validation. Surface leases,
                 // flips, depth attachments and the viewport are live at every draw.
                 let (target, depth) = self.draw_attachments(viewport)?;
@@ -174,8 +195,9 @@ impl Device {
             }
         };
         let layout = layout(packet.geometry_layout(viewport, fog, clipping));
-        if let Some(entry) = cached
-            && entry.matches(layout, positions, colors, order)
+        if let Some(entry) = self.strided.entries.get_mut(slot)
+            && entry.same_geometry(layout, positions, order)
+            && entry.refresh_colors(colors, count)
         {
             packet.count = entry.count;
             packet.submit_geometry(

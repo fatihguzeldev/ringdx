@@ -915,3 +915,52 @@ fn repeated_strided_draws_observe_edits_to_vertices_indices_and_viewport() {
     draw(&mut device, &mut renderer).unwrap();
     device.end_scene().unwrap();
 }
+
+#[test]
+fn strided_diffuse_edits_follow_flat_shading_and_clipping() {
+    let dd = factory();
+    for (shade, x) in [(1, 2.), (2, -6.), (2, 2.)] {
+        let mut d = device(&dd, Version::V7);
+        d.set_render_state(9, shade).unwrap();
+        let mut gpu = Recorder::default();
+        let mut bytes = triangle();
+        bytes[..4].copy_from_slice(&f32::to_le_bytes(x));
+        let mut streams = StridedVertices {
+            position: Some(Stream {
+                bytes: bytes.clone(),
+                stride: 32,
+            }),
+            diffuse: Some(Stream {
+                bytes: bytes[16..].to_vec(),
+                stride: 32,
+            }),
+            ..Default::default()
+        };
+        for color in [0xff123456_u32, 0xffabcdef] {
+            bytes[16..20].copy_from_slice(&color.to_le_bytes());
+            streams.diffuse.as_mut().unwrap().bytes[..4].copy_from_slice(&color.to_le_bytes());
+            d.begin_scene().unwrap();
+            d.draw_strided(
+                &mut gpu,
+                Primitive::Triangles,
+                0x44,
+                &streams,
+                3,
+                Some(&[0, 1, 2]),
+            )
+            .unwrap();
+            d.draw_primitive(
+                &mut gpu,
+                Primitive::Triangles,
+                FVF_TLVERTEX,
+                &bytes,
+                3,
+                Some(&[0, 1, 2]),
+            )
+            .unwrap();
+            d.end_scene().unwrap();
+            let draws = &gpu.vertices[gpu.vertices.len() - 2..];
+            assert_eq!(draws[0], draws[1]);
+        }
+    }
+}

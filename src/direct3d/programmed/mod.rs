@@ -52,3 +52,9 @@ mod resources;
 pub use resources::{
     Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,
 };
+mod device;
+mod state;
+pub use device::{
+    Device, DeviceStatus, Factory, PresentRequest, PresentStatus, PresentationParameters,
+    Presented, SwapEffect,
+};

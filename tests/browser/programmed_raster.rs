@@ -243,7 +243,9 @@ impl Probe {
             (137, 0),
             (7, 0),
             (14, 0),
-            (154, 4f32.to_bits()),
+            (154, 1f32.to_bits()),
+            (157, 1),
+            (158, 4f32.to_bits()),
             (152, 1),
         ] {
             d.set_render_state(k, v).map_err(js)?;

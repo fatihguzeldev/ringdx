@@ -285,17 +285,18 @@ async function visibilityWait(teardown) {
     }
   }
 }
+function canvasPixels(canvas) {
+  const ctx = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+  ctx.drawImage(canvas, 0, 0);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+}
 async function copyRectangles() {
   const canvas = document.querySelector("#ring");
   canvas.width = 8;
   canvas.height = 4;
   for (const eight of [false, true]) {
-    await verify_copy_rectangles(canvas, eight);
-    const bitmap = await createImageBitmap(canvas);
-    const ctx = new OffscreenCanvas(8, 4).getContext("2d");
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    const rgba = ctx.getImageData(0, 0, 8, 4).data;
+    let rgba;
+    await verify_copy_rectangles(canvas, eight, () => { rgba = canvasPixels(canvas); });
     for (let y = 0; y < 4; y++)
       for (let x = 0; x < 8; x++) {
         let expected = [176, 32, 48, 255];
@@ -324,21 +325,17 @@ async function presentWindows() {
     devices++;
     return request.apply(this, args);
   };
+  const frames = new Map();
   try {
-    await verify_present_windows(primary, alternate);
+    await verify_present_windows(primary, alternate, (other) => {
+      frames.set(other, canvasPixels(other ? alternate : primary));
+    });
   } finally {
     GPUAdapter.prototype.requestDevice = request;
   }
   if (devices !== 1) throw Error("multiple GPU devices for two windows");
-  for (const [canvas, other] of [
-    [primary, false],
-    [alternate, true],
-  ]) {
-    const bitmap = await createImageBitmap(canvas),
-      ctx = new OffscreenCanvas(4, 2).getContext("2d");
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    const rgba = ctx.getImageData(0, 0, 4, 2).data;
+  for (const other of [false, true]) {
+    const rgba = frames.get(other);
     for (let y = 0; y < 2; y++)
       for (let x = 0; x < 4; x++) {
         const expected = other

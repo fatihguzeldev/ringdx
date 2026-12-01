@@ -277,6 +277,7 @@ impl PresentWorkload {
 pub async fn verify_copy_rectangles(
     canvas: web_sys::HtmlCanvasElement,
     eight: bool,
+    capture: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ex::*;
     use ringdx::graphics::SignedRect;
@@ -384,6 +385,7 @@ pub async fn verify_copy_rectangles(
         .present_when_ready(&mut gpu, region)
         .await
         .map_err(js)?;
+    capture.call0(&JsValue::UNDEFINED)?;
     if device.back_buffer(0).map_err(js)?.id() != back.id() || device.last_present_count() != 2 {
         return Err(js("copy effect rotated back buffer or lost receipt"));
     }
@@ -394,6 +396,7 @@ pub async fn verify_copy_rectangles(
 pub async fn verify_present_windows(
     primary: web_sys::HtmlCanvasElement,
     alternate: web_sys::HtmlCanvasElement,
+    capture: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ex::*;
     use ringdx::graphics::SignedRect;
@@ -443,6 +446,7 @@ pub async fn verify_present_windows(
     d.present_chain_when_ready(&mut gpu, Some(&swap), left)
         .await
         .map_err(js)?;
+    capture.call1(&JsValue::UNDEFINED, &JsValue::TRUE)?;
     d.clear(&mut gpu, &[], rgba([224, 192, 0]), None, None)
         .map_err(js)?;
     d.present_when_ready(
@@ -454,6 +458,7 @@ pub async fn verify_present_windows(
     )
     .await
     .map_err(js)?;
+    capture.call1(&JsValue::UNDEFINED, &JsValue::FALSE)?;
     gpu.unregister_present_window(42).map_err(js)?;
     let count = d.last_present_count();
     if !matches!(

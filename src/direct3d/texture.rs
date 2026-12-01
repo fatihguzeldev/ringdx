@@ -8,11 +8,18 @@ struct CopyLevel {
     point: [u32; 2],
 }
 
+pub(super) type ColorKeys = [Option<(u32, u32)>; 2];
+
+fn surface_keys(surface: &Surface) -> ColorKeys {
+    [surface.color_key(true).ok(), surface.color_key(false).ok()]
+}
+
 pub(super) struct Load {
     levels: Vec<CopyLevel>,
     next: usize,
     source: Surface,
     dest: Surface,
+    keys: ColorKeys,
 }
 
 impl Load {
@@ -79,9 +86,24 @@ impl Load {
         Ok(Self {
             source: source.clone(),
             dest: dest.clone(),
+            keys: surface_keys(source),
             levels,
             next: 0,
         })
+    }
+
+    pub fn plan_keys(&mut self, keys: &mut BTreeMap<u64, ColorKeys>) {
+        if let Some(source) = keys.get(&self.source.id()) {
+            self.keys = *source;
+        }
+        let dest = keys
+            .entry(self.dest.id())
+            .or_insert_with(|| surface_keys(&self.dest));
+        for (dest, source) in dest.iter_mut().zip(self.keys) {
+            if source.is_some() {
+                *dest = source;
+            }
+        }
     }
 
     pub fn issue(&mut self, r: &mut impl Renderer) -> Result<()> {
@@ -99,8 +121,8 @@ impl Load {
                 to.set_entries(0, &entries)?;
             }
         }
-        for source in [true, false] {
-            if let Ok(key) = self.source.color_key(source) {
+        for (source, key) in [true, false].into_iter().zip(self.keys) {
+            if let Some(key) = key {
                 self.dest.set_color_key(source, Some(key))?;
             }
         }
@@ -139,6 +161,30 @@ impl CopyLevel {
     }
 }
 impl Device {
+    /// The exact native backing needed by a keyed draw that returned WASSTILLDRAWING.
+    /// Read it back through the renderer, then retry the draw or execute buffer.
+    pub fn take_texture_readback(&mut self) -> Option<Image> {
+        self.texture_readback.take()
+    }
+
+    pub(super) fn prune_color_keys(&mut self) {
+        for (key, surface) in self
+            .color_keys
+            .get_mut()
+            .iter_mut()
+            .zip(&self.state.textures)
+        {
+            if let Some(cached) = key
+                && !surface
+                    .as_ref()
+                    .and_then(|s| s.backing_image().ok())
+                    .is_some_and(|image| image.id() == cached.source)
+            {
+                *key = None;
+            }
+        }
+    }
+
     pub fn load(
         &self,
         r: &mut impl Renderer,
@@ -207,14 +253,18 @@ impl ColorKey {
         key
     }
 
-    pub fn resolve(&self, source: &Image) -> Result<Image> {
+    pub fn resolve(&self, source: &Image, readback: &mut Option<Image>) -> Result<Image> {
         let mut cache = self.coverage.borrow_mut();
         if let Some((revision, mask)) = &*cache
             && *revision == source.revision()
         {
             return Ok(mask.clone());
         }
-        if !source.cpu_is_current() || source.leased() {
+        if !source.cpu_is_current() {
+            *readback = Some(source.clone());
+            return Err(RenderError::WouldBlock.into());
+        }
+        if source.leased() {
             return Err(RenderError::WouldBlock.into());
         }
         let mask = match &*cache {

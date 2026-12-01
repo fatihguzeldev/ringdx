@@ -33,14 +33,13 @@ pub(super) struct Packet {
     pub clip: Option<ClipStatus>,
 }
 impl Packet {
-    pub fn submit(&self, r: &mut impl Renderer) -> Result<()> {
-        self.submit_geometry(r, None)
-    }
     fn submit_geometry(
         &self,
         r: &mut impl Renderer,
         storage: Option<(&Rc<[DrawVertex]>, std::ops::Range<usize>)>,
+        readback: &mut Option<Image>,
     ) -> Result<()> {
+        *readback = None;
         if self.indices.is_empty() && storage.is_none() {
             return Ok(());
         }
@@ -49,7 +48,7 @@ impl Packet {
         for (i, s) in self.stages.iter().enumerate() {
             if let Some(img) = &s.image {
                 if let Some(key) = &s.key {
-                    coverage[i] = Some(key.resolve(img)?);
+                    coverage[i] = Some(key.resolve(img, readback)?);
                 }
                 resolved[i] = Some(match &s.palette {
                     Some(pal) => r.resolve_indexed(img, pal)?,
@@ -127,6 +126,7 @@ impl Device {
                 )
             };
             self.write(Key::Texture(0)).textures[0] = texture;
+            self.prune_color_keys();
         }
         self.write(Key::Render(key)).render[key as usize] = v;
         let mut stage = |k: usize, x| {
@@ -248,17 +248,21 @@ impl Device {
                 None
             };
             let key = match (state.render[41] != 0, bound, &image) {
-                (true, Some(surface), Some(img)) => match surface.color_key(true) {
-                    Ok(_) if sampler.linear_min || sampler.linear_mag => {
+                (true, Some(surface), Some(img)) => match self
+                    .execute_edits
+                    .as_ref()
+                    .and_then(|edits| edits.texture_keys.get(&surface.id()))
+                    .map_or_else(|| surface.color_key(true).ok(), |keys| keys[0])
+                {
+                    Some(_) if sampler.linear_min || sampler.linear_mag => {
                         return Err(Direct3dError::UNSUPPORTED);
                     }
-                    Ok(range) => Some(texture::ColorKey::for_source(
+                    Some(range) => Some(texture::ColorKey::for_source(
                         &mut self.color_keys.borrow_mut()[i],
                         img,
                         range,
                     )),
-                    Err(directdraw::Error::NoColorKey) => None,
-                    Err(error) => return Err(error.into()),
+                    None => None,
                 },
                 _ => None,
             };
@@ -474,7 +478,7 @@ impl Device {
         Ok(packet)
     }
     pub(super) fn finish_packet(&mut self, r: &mut impl Renderer, p: &Packet) -> Result<()> {
-        p.submit(r)?;
+        p.submit_geometry(r, None, &mut self.texture_readback)?;
         self.record_packet(p);
         Ok(())
     }

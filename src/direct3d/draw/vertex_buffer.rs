@@ -69,7 +69,11 @@ impl Device {
             });
             if let Some(storage) = storage {
                 packet.count = (count / arity) as u64;
-                packet.submit_geometry(r, Some((&storage, first..first + count)))?;
+                packet.submit_geometry(
+                    r,
+                    Some((&storage, first..first + count)),
+                    &mut self.texture_readback,
+                )?;
                 self.record_packet(&packet);
                 return Ok(());
             }

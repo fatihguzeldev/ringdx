@@ -322,8 +322,8 @@ impl Block {
 
 impl Device {
     pub(super) fn write(&mut self, key: Key) -> &mut Values {
-        if let Some(changed) = &mut self.execute_writes {
-            changed.insert(key);
+        if let Some(changed) = &mut self.execute_edits {
+            changed.state.insert(key);
         }
         if let Some(block) = &mut self.recording {
             block.keys.insert(key);
@@ -443,6 +443,7 @@ impl Device {
         for &k in &b.keys {
             self.state.copy_key(&b.values, k)
         }
+        self.prune_color_keys();
         Ok(())
     }
     pub fn delete_state_block(&mut self, id: u32) -> Result<()> {

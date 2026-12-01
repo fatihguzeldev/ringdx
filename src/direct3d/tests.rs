@@ -1,3 +1,4 @@
+mod texture_load;
 use super::*;
 use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc};
 use crate::graphics::{Clear, Draw, DrawVertex};

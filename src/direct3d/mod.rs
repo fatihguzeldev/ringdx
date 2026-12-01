@@ -227,6 +227,11 @@ struct StreamDraw {
     data: Vec<u8>,
     indices: Option<Vec<u16>>,
 }
+#[derive(Default)]
+struct ExecuteEdits {
+    state: BTreeSet<Key>,
+    texture_keys: BTreeMap<u64, texture::ColorKeys>,
+}
 pub struct Device {
     id: u32,
     version: Version,
@@ -241,13 +246,14 @@ pub struct Device {
     materials: BTreeMap<u32, Material>,
     textures: BTreeMap<u32, Surface>,
     color_keys: RefCell<[Option<Rc<texture::ColorKey>>; 2]>,
+    texture_readback: Option<crate::graphics::Image>,
     matrices: BTreeMap<u32, Matrix>,
     recording: Option<Block>,
     blocks: BTreeMap<u32, Block>,
     stats: Statistics,
     clip: ClipStatus,
     picks: Vec<PickRecord>,
-    execute_writes: Option<BTreeSet<Key>>,
+    execute_edits: Option<ExecuteEdits>,
 }
 impl Drop for Device {
     fn drop(&mut self) {
@@ -303,13 +309,14 @@ impl Device {
             materials: BTreeMap::new(),
             textures: BTreeMap::new(),
             color_keys: Default::default(),
+            texture_readback: None,
             matrices: BTreeMap::new(),
             recording: None,
             blocks: BTreeMap::new(),
             stats: Statistics::default(),
             clip: ClipStatus::default(),
             picks: Vec::new(),
-            execute_writes: None,
+            execute_edits: None,
         })
     }
     pub fn id(&self) -> u32 {
@@ -492,6 +499,7 @@ impl Device {
         let active = self.state.render[1];
         if active == a || active == b {
             self.state.textures[0] = self.textures.get(&active).cloned();
+            self.prune_color_keys();
         }
         Ok(())
     }
@@ -511,6 +519,7 @@ impl Device {
             self.check_texture(t)?;
         }
         self.write(Key::Texture(n)).textures[n] = t.cloned();
+        self.prune_color_keys();
         Ok(())
     }
     pub fn texture(&self, n: usize) -> Result<Option<Surface>> {

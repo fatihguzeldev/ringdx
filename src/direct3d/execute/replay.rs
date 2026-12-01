@@ -68,6 +68,7 @@ impl Device {
         for k in run.writes {
             self.state.copy_key(&run.values, k);
         }
+        self.prune_color_keys();
         for (key, m) in run.matrices {
             if let Some(slot) = self.matrices.get_mut(&key) {
                 *slot = m;
@@ -140,7 +141,7 @@ impl Device {
         let mut processed = 0;
         let mut prepared = 0usize;
         // Validate and plan state changes and work before issuing any GPU commands.
-        self.execute_writes = Some(Default::default());
+        self.execute_edits = Some(Default::default());
         let outcome = (|| -> d3d::Result<()> {
             let mut pc = 0;
             'stream: while let Some(instruction) = plan.instructions.get(pc) {
@@ -258,7 +259,9 @@ impl Device {
                             {
                                 return Err(E::INVALID_PARAMETERS);
                             }
-                            work.push(Work::Load(d3d::texture::Load::plan(d, s, None, [0, 0])?));
+                            let mut load = d3d::texture::Load::plan(d, s, None, [0, 0])?;
+                            load.plan_keys(&mut self.execute_edits.as_mut().unwrap().texture_keys);
+                            work.push(Work::Load(load));
                         }
                         Operation::ProcessVertices {
                             flags,
@@ -441,7 +444,8 @@ impl Device {
         let values = std::mem::replace(&mut self.state, original);
         let mut matrices = std::mem::replace(&mut self.matrices, original_matrices);
         matrices.retain(|k, m| self.matrices.get(k) != Some(m));
-        let writes = self.execute_writes.take().unwrap();
+        let writes = self.execute_edits.take().unwrap().state;
+        self.prune_color_keys();
         outcome?;
         Ok(Execution {
             next: 0,

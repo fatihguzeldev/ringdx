@@ -164,3 +164,48 @@ fn fixed_vertex_lighting_and_independent_texture_stages_form_a_valid_pipeline() 
     stages[1].transform = 256 | 7;
     assert!(PipelineShader::assemble_with_state(None, None, &layout, None, &stages).is_err());
 }
+
+#[test]
+fn dependent_matrix_reads_reflect_only_the_final_texture_and_keep_depth_separate() {
+    use ringdx::shaders::{FixedStage, SamplerDimension};
+    let layout = VertexLayout::from_fvf(D3d9, 0x404).unwrap();
+    let mut state = [FixedStage::default(); 8];
+    state[3].texture = Some(SamplerDimension::Cube);
+    // tex t0; texm3x3pad t1,t0; texm3x3pad t2,t0; texm3x3spec t3,t0,c1; mov r0,t3
+    let raw = [
+        0xffff0103, 66, 0xb00f0000, 73, 0xb00f0001, 0xb0e40000, 73, 0xb00f0002, 0xb0e40000, 76,
+        0xb00f0003, 0xb0e40000, 0xa0e40001, 1, 0x800f0000, 0xb0e40003, 0xffff,
+    ];
+    let source =
+        PipelineShader::assemble_with_state(None, Some(&module(&raw)), &layout, None, &state)
+            .unwrap();
+    validate(&source);
+    assert_eq!(
+        source
+            .textures()
+            .iter()
+            .map(|s| s.register)
+            .collect::<Vec<_>>(),
+        [0, 3]
+    );
+    assert_eq!(source.textures()[1].dimension, SamplerDimension::Cube);
+    let mut bad = raw;
+    bad[7] = 0xb00f0001;
+    assert!(
+        ShaderModule::parse(
+            D3d9,
+            &bad.into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        )
+        .is_err()
+    );
+    // tex t0; texm3x2pad t1,t0; texm3x2depth t2,t0; mov r0,t0
+    let depth = module(&[
+        0xffff0103, 66, 0xb00f0000, 71, 0xb00f0001, 0xb0e40000, 84, 0xb00f0002, 0xb0e40000, 1,
+        0x800f0000, 0xb0e40000, 0xffff,
+    ]);
+    let depth = PipelineShader::assemble(None, Some(&depth), &layout).unwrap();
+    validate(&depth);
+    assert!(depth.depth_output());
+}

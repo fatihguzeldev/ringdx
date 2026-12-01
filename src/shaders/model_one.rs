@@ -10,6 +10,9 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
     let mut before = [0u8; 12];
     let mut math = 0;
     let mut tex = 0;
+    let mut seen_bem = false;
+    let mut ended = None;
+    let mut row_group: Option<(Op, u16, u16, usize)> = None;
     for (pc, i) in m.code.iter().enumerate() {
         let error = |s| ShaderError::invalid(i.at, s);
         if i.op == Phase {
@@ -27,11 +30,59 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
             continue;
         }
         let w = i.output.unwrap();
-        let sampling = pixel
-            && matches!(
-                i.op,
-                Tex | TexCoord | TexRegAr | TexRegGb | TexRegRgb | Kill
-            );
+        let sampling = pixel && i.op.legacy_texture();
+        if ended.is_some_and(|r| i.inputs.iter().any(|s| s.reg == r) || w.reg == r) {
+            return Err(error("read or write to terminated depth register"));
+        }
+        if i.op == Bem
+            && (w.mask != 3
+                || marker.is_none_or(|p| pc >= p)
+                || std::mem::replace(&mut seen_bem, true))
+        {
+            return Err(error("invalid bem destination or phase"));
+        }
+        if i.op == TexDepth
+            && (w.reg != super::tokens::Reg(0, 5)
+                || marker.is_none_or(|p| pc < p)
+                || defined[5] & 3 != 3)
+        {
+            return Err(error("texdepth requires initialized r5 in phase two"));
+        }
+        if matches!(i.op, TexDepth | Depth32) {
+            ended = Some(w.reg)
+        }
+        if pixel
+            && !two_phase
+            && sampling
+            && i.inputs
+                .first()
+                .is_some_and(|s| s.reg.0 != 3 || s.reg.1 >= w.reg.1)
+        {
+            return Err(error(
+                "dependent texture read must use an earlier texture register",
+            ));
+        }
+        if let Some((pad, stage, input, count)) = row_group {
+            if w.reg.1 != stage + count as u16
+                || i.inputs.first().is_none_or(|s| s.reg.1 != input)
+                || !matches!(
+                    (pad, count, i.op),
+                    (Pad32, 1, Sample32 | Depth32)
+                        | (Pad33, 1, Pad33)
+                        | (Pad33, 2, Sample33 | Spec33 | VSpec33 | Tex33)
+                )
+            {
+                return Err(error("nonconsecutive texture matrix rows"));
+            }
+            row_group = (i.op == Pad33).then_some((pad, stage, input, 2));
+        } else if matches!(i.op, Pad32 | Pad33) {
+            row_group = Some((i.op, w.reg.1, i.inputs[0].reg.1, 1));
+        } else if matches!(
+            i.op,
+            Sample32 | Depth32 | Sample33 | Spec33 | VSpec33 | Tex33
+        ) {
+            return Err(error("missing texture matrix row"));
+        }
         if i.coissue {
             let previous = pc
                 .checked_sub(1)
@@ -53,11 +104,15 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
                 ));
             }
             tex += 1;
+            if i.op == BumpL {
+                math += 1;
+            }
         } else if !i.coissue {
             math += match (pixel, i.op) {
                 (false, Exp | Log) => 10,
                 (false, Frc) => 3,
                 (true, Dp4 | Cmp) if !two_phase => 2,
+                (true, Bem) => 2,
                 _ => i.op.matrix().map_or(1, |(_, rows)| rows),
             };
         }
@@ -128,5 +183,69 @@ pub(super) fn validate(m: &ShaderModule) -> Result<(), ShaderError> {
             }
         }
     }
+    if row_group.is_some() {
+        return Err(ShaderError::invalid(
+            m.bytecode().len(),
+            "incomplete texture matrix",
+        ));
+    }
     Ok(())
+}
+
+pub(super) fn texture_value(
+    op: Op,
+    slot: u16,
+    args: &[String],
+    textures: &[super::TextureSlot],
+) -> String {
+    use Op::*;
+    let src = &args[0];
+    let incoming = format!("iterator[{slot}]");
+    let row = format!("dot({incoming}.xyz,{src}.xyz)");
+    if matches!(op, Pad32 | Pad33 | TexDot) {
+        return format!("vec4f({row})");
+    }
+    let normal = || format!("vec3f(b3[{}].x,b3[{}].x,{row})", slot - 2, slot - 1);
+    if op == Tex33 {
+        return format!("vec4f({},1.)", normal());
+    }
+    let dim = textures
+        .iter()
+        .find(|s| s.stage == ShaderStage::Pixel && s.register == slot as u8)
+        .unwrap()
+        .dimension;
+    let coords = match op {
+        Sample32 => format!("vec3f(b3[{}].x,{row},0.)", slot - 1),
+        Sample33 => normal(),
+        Spec33 | VSpec33 => {
+            let eye = if op == VSpec33 {
+                format!(
+                    "vec3f(iterator[{}].w,iterator[{}].w,{incoming}.w)",
+                    slot - 2,
+                    slot - 1
+                )
+            } else {
+                format!("{}.xyz", args[1])
+            };
+            format!("-reflect({eye},normalize({}))", normal())
+        }
+        Bump | BumpL => format!(
+            "vec3f({incoming}.xy+vec2f(dot(ff.bump_matrix[{slot}].xz,{src}.xy),dot(ff.bump_matrix[{slot}].yw,{src}.xy)),{incoming}.z)"
+        ),
+        DotSample => format!("vec3f({row},0.,0.)"),
+        _ => unreachable!(),
+    };
+    let axes = if dim == super::SamplerDimension::D2 {
+        "xy"
+    } else {
+        "xyz"
+    };
+    let sample = format!("textureSample(pst{slot},pss{slot},({coords}).{axes})");
+    if op == BumpL {
+        format!(
+            "({sample}*clamp({src}.z*ff.bump_luminance[{slot}].x+ff.bump_luminance[{slot}].y,0.,1.))"
+        )
+    } else {
+        sample
+    }
 }

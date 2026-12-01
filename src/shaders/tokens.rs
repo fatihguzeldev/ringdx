@@ -40,7 +40,7 @@ opcodes! {
     Exp=14,Log=15,Lit=16,Dst=17,Lrp=18,Frc=19,M44=20,M43=21,M34=22,M33=23,M32=24,
     Call=25,CallNz=26,Loop=27,Ret=28,EndLoop=29,Label=30,Dcl=31,Pow=32,Crs=33,Sgn=34,Abs=35,Nrm=36,SinCos=37,Rep=38,EndRep=39,
     If=40,IfC=41,Else=42,EndIf=43,Break=44,BreakC=45,Mova=46,DefB=47,DefI=48,
-    TexCoord=64,Kill=65,Tex=66,TexRegAr=69,TexRegGb=70,ExpP=78,LogP=79,Cnd=80,Def=81,TexRegRgb=82,
+    TexCoord=64,Kill=65,Tex=66,Bump=67,BumpL=68,TexRegAr=69,TexRegGb=70,Pad32=71,Sample32=72,Pad33=73,Sample33=74,Spec33=76,VSpec33=77,ExpP=78,LogP=79,Cnd=80,Def=81,TexRegRgb=82,DotSample=83,Depth32=84,TexDot=85,Tex33=86,TexDepth=87,Bem=89,
     Cmp=88,Dp2Add=90,Ddx=91,Ddy=92,TexGrad=93,SetP=94,TexLod=95,BreakP=96,Phase=0xfffd
 }
 
@@ -51,16 +51,43 @@ impl Op {
             Nop | Ret | EndLoop | EndRep | Else | EndIf | Break | Phase => (false, 0),
             If | Rep | BreakP | Call | Label => (false, 1),
             IfC | BreakC | Loop | CallNz => (false, 2),
-            Kill => (true, 0),
+            Kill | TexDepth => (true, 0),
             Def | DefI | DefB | Dcl => unreachable!(),
             Tex | TexCoord if profile.major == 1 => (true, usize::from(profile.minor == 4)),
             Mad | Lrp | Cmp | Cnd | Dp2Add | Sgn => (true, 3),
             SinCos => (true, if profile.major >= 3 { 1 } else { 3 }),
             TexGrad => (true, 4),
             Mov | Mova | Rcp | Rsq | Exp | ExpP | Log | LogP | Lit | Frc | Abs | Nrm | Ddx
-            | Ddy | TexRegAr | TexRegGb | TexRegRgb => (true, 1),
+            | Ddy | TexRegAr | TexRegGb | TexRegRgb | Bump | BumpL | Pad32 | Sample32 | Pad33
+            | Sample33 | VSpec33 | DotSample | Depth32 | TexDot | Tex33 => (true, 1),
             _ => (true, 2),
         }
+    }
+    pub fn samples(self) -> bool {
+        use Op::*;
+        matches!(
+            self,
+            Tex | TexRegAr
+                | TexRegGb
+                | TexRegRgb
+                | Bump
+                | BumpL
+                | Sample32
+                | Sample33
+                | Spec33
+                | VSpec33
+                | DotSample
+                | TexLod
+                | TexGrad
+        )
+    }
+    pub fn legacy_texture(self) -> bool {
+        use Op::*;
+        self.samples()
+            || matches!(
+                self,
+                TexCoord | Kill | Pad32 | Pad33 | Depth32 | TexDot | Tex33 | TexDepth
+            )
     }
     pub fn matrix(self) -> Option<(usize, usize)> {
         use Op::*;
@@ -225,12 +252,29 @@ impl Profile {
                         | TexCoord
                         | Kill
                 ) || self.minor >= 2 && matches!(op, Dp4 | Cmp)
-                    || self.minor < 4 && matches!(op, TexRegAr | TexRegGb)
-                    || (2..4).contains(&self.minor) && op == TexRegRgb
-                    || self.minor == 4 && op == Phase
+                    || self.minor < 4
+                        && matches!(
+                            op,
+                            TexRegAr
+                                | TexRegGb
+                                | Bump
+                                | BumpL
+                                | Pad32
+                                | Sample32
+                                | Pad33
+                                | Sample33
+                                | Spec33
+                                | VSpec33
+                        )
+                    || (2..4).contains(&self.minor)
+                        && matches!(op, TexRegRgb | DotSample | TexDot | Tex33)
+                    || self.minor == 3 && op == Depth32
+                    || self.minor == 4 && matches!(op, Phase | Bem | TexDepth)
             };
         }
-        if matches!(op, Phase | Cnd | TexCoord | TexRegAr | TexRegGb | TexRegRgb) {
+        if matches!(op, Phase | Cnd | Bem)
+            || op.legacy_texture() && !matches!(op, Tex | Kill | TexGrad | TexLod)
+        {
             return false;
         }
         if vertex && matches!(op, Kill | Ddx | Ddy | Tex | TexGrad | Cmp | Dp2Add) {
@@ -566,10 +610,7 @@ impl ShaderModule {
                 (ShaderStage::Vertex, Op::Mova) => w.reg.0 == 3,
                 (ShaderStage::Vertex, Op::Mov) if p.major == 1 && w.reg == Reg(3, 0) => true,
                 (ShaderStage::Vertex, _) => matches!(w.reg.0, 0 | 4 | 5 | 6),
-                (
-                    ShaderStage::Pixel,
-                    Op::Tex | Op::TexCoord | Op::Kill | Op::TexRegAr | Op::TexRegGb | Op::TexRegRgb,
-                ) if p.major == 1 => {
+                (ShaderStage::Pixel, op) if p.major == 1 && op.legacy_texture() => {
                     if p.minor == 4 {
                         w.reg.0 == 0 || i.op == Op::Kill && w.reg.0 == 3
                     } else {

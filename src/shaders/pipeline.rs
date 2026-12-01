@@ -180,15 +180,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         for module in [vs, ps].into_iter().flatten() {
             let mut used = BTreeMap::new();
             for i in &module.code {
-                if matches!(
-                    i.op,
-                    Op::Tex
-                        | Op::TexLod
-                        | Op::TexGrad
-                        | Op::TexRegAr
-                        | Op::TexRegGb
-                        | Op::TexRegRgb
-                ) {
+                if i.op.samples() {
                     let (slot, dim) = if module.profile.major == 1 {
                         {
                             let slot = i.output.unwrap().reg.1 as u8;
@@ -491,6 +483,10 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
             if ps.profile.major == 1 {
+                depth = ps
+                    .code
+                    .iter()
+                    .any(|i| matches!(i.op, Op::TexDepth | Op::Depth32));
                 color_mask = 1
             }
         } else {
@@ -519,8 +515,11 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             if accessed(ps).iter().any(|r| r.0 == 17) {
                 source.push_str("b17[0]=vec4f(input.position.xy-vec2f(0.5),input.position.zw); b17[1]=vec4f(select(-1.,1.,face));\n")
             }
+            if ps.profile.major == 1 && accessed(ps).iter().any(|reg| reg.0 == 3) {
+                source.push_str("let iterator=b3;\n");
+            }
             emit_code(&mut source, ps, &textures)?;
-            if depth {
+            if depth && ps.profile.major >= 2 {
                 source.push_str("out.depth=clamp(b9[0].x,0.,1.);\n")
             }
             for slot in 0..4 {
@@ -634,6 +633,9 @@ fn source_expr(m: &ShaderModule, s: Read) -> String {
         n.to_string()
     };
     let expr = match b {
+        2 if m.stage() == ShaderStage::Pixel && m.profile.major == 1 => {
+            format!("clamp({st}_f({index}),vec4f(-1),vec4f(1))")
+        }
         2 => format!("{st}_f({index})"),
         7 | 14 => {
             if let Some(bits) = m.literals.get(&s.reg) {
@@ -771,6 +773,15 @@ fn emit_code(
                 writeln!(out, "if ({test}) {{break;}}").unwrap();
                 continue;
             }
+            TexDepth => {
+                out.push_str("out.depth=clamp(select(b0[5].x/b0[5].y,1.,b0[5].y==0.),0.,1.);\n");
+                continue;
+            }
+            Depth32 => {
+                let slot = i.output.unwrap().reg.1;
+                writeln!(out,"let divider{pc}=dot(iterator[{slot}].xyz,{}.xyz);out.depth=clamp(select(b3[{}].x/divider{pc},1.,divider{pc}==0.),0.,1.);",a(),slot-1).unwrap();
+                continue;
+            }
             Kill => {
                 let w = i.output.unwrap().reg;
                 let width = if m.profile.major == 1 { "xyz" } else { "xyzw" };
@@ -842,8 +853,18 @@ fn emit_code(
             Ddx => format!("dpdx({})", a()),
             Ddy => format!("dpdy({})", a()),
             SetP => format!("vec4f({}{}{})", a(), compare(i.control), b()),
-            TexCoord if args.is_empty() => format!("clamp({dest},vec4f(0),vec4f(1))"),
+            TexCoord if args.is_empty() => {
+                format!("clamp(iterator[{}],vec4f(0),vec4f(1))", w.reg.1)
+            }
             TexCoord => a().clone(),
+            Bem => format!(
+                "vec4f({0}.xy+vec2f(dot(ff.bump_matrix[{2}].xz,{1}.xy),dot(ff.bump_matrix[{2}].yw,{1}.xy)),0,0)",
+                a(),
+                b(),
+                w.reg.1
+            ),
+            Bump | BumpL | Pad32 | Sample32 | Pad33 | Sample33 | Spec33 | VSpec33 | DotSample
+            | TexDot | Tex33 => super::model_one::texture_value(i.op, w.reg.1, &args, textures),
             Tex | TexLod | TexGrad | TexRegAr | TexRegGb | TexRegRgb => {
                 let slot = if m.profile.major == 1 {
                     w.reg.1
@@ -858,7 +879,7 @@ fn emit_code(
                 let st = stage_id(m.stage());
                 let tex = format!("{st}t{slot},{st}s{slot}");
                 let coords = if args.is_empty() {
-                    dest.clone()
+                    format!("iterator[{}]", w.reg.1)
                 } else {
                     a().clone()
                 };

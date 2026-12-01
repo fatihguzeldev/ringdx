@@ -10,19 +10,12 @@ impl Device {
         count: usize,
         indices: Option<&[u16]>,
     ) -> Result<()> {
-        self.at_least(Version::V3)?;
+        buffer.check_device(self)?;
         if self.class == DeviceClass::Rgb
             && buffer.descriptor().caps & BufferCaps::SYSTEM_MEMORY == 0
         {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
-        if buffer
-            .owner
-            .is_some_and(|id| id != self.target.creator().id())
-        {
-            return Err(Direct3dError::INVALID_PARAMETERS);
-        }
-        VertexFormat::for_version(buffer.descriptor().fvf, self.version)?;
         let vertices = buffer.decoded()?;
         let end = first
             .checked_add(count)

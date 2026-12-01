@@ -138,6 +138,17 @@ impl VertexBuffer {
         let _ = self.decoded.set(result.clone());
         Ok(result)
     }
+    pub(super) fn check_device(&self, device: &Device) -> Result<()> {
+        device.at_least(Version::V3)?;
+        if self
+            .owner
+            .is_some_and(|id| id != device.target.creator().id())
+        {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        VertexFormat::for_version(self.desc.fvf, device.version)?;
+        Ok(())
+    }
     pub fn process_vertices(
         &mut self,
         device: &Device,
@@ -147,6 +158,7 @@ impl VertexBuffer {
         count: usize,
         lighting: bool,
     ) -> Result<()> {
+        source.check_device(device)?;
         let src = source.decoded()?;
         let end = first
             .checked_add(count)
@@ -178,12 +190,7 @@ impl VertexBuffer {
         input: &[InputVertex],
         lighting: bool,
     ) -> Result<()> {
-        if self
-            .owner
-            .is_some_and(|id| id != device.target.creator().id())
-        {
-            return Err(Direct3dError::INVALID_PARAMETERS);
-        }
+        self.check_device(device)?;
         if self.locked {
             return Err(Direct3dError::BUFFER_LOCKED);
         }

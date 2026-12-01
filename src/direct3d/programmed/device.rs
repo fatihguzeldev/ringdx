@@ -443,7 +443,7 @@ impl Device {
         usage: Usage,
         pool: Pool,
     ) -> Result<Buffer> {
-        if len as u64 > self.factory.limits().buffer_bytes {
+        if len > u32::MAX as usize || len as u64 > self.factory.limits().buffer_bytes {
             return Err(Error::OUT_OF_VIDEO_MEMORY);
         }
         if usage.contains(Usage::TEXT_API)
@@ -527,18 +527,26 @@ impl Device {
         if self.version == Version::D3d8 && kind == TextureKind::Cube && !width.is_power_of_two() {
             return Err(Error::INVALID_CALL);
         }
-        if format.lockable_plane()
-            || usage.contains(Usage::RENDER_TARGET) && !caps::target(format)
-            || self.version == Version::D3d8 && format == PixelFormat::Abgr8888
-            || usage.0 & !(Usage::RENDER_TARGET | Usage::DEPTH_STENCIL | Usage::DYNAMIC) != 0
-            || usage.0 & (Usage::RENDER_TARGET | Usage::DEPTH_STENCIL) != 0
-                && (pool != Pool::Default || kind == TextureKind::Volume)
-            || usage.contains(Usage::RENDER_TARGET) && usage.contains(Usage::DEPTH_STENCIL)
-            || format.is_depth() != usage.contains(Usage::DEPTH_STENCIL)
-            || usage.contains(Usage::DYNAMIC) && pool == Pool::Managed
+        if usage.contains(Usage::DYNAMIC) && pool == Pool::Managed
+            || usage.0 & (Usage::RENDER_TARGET | Usage::DEPTH_STENCIL) != 0 && pool != Pool::Default
         {
             return Err(Error::INVALID_CALL);
         }
+        let resource = match kind {
+            TextureKind::Texture2D => 3,
+            TextureKind::Volume => 4,
+            TextureKind::Cube => 5,
+        };
+        self.factory.check_device_format(
+            self.creation_parameters().adapter,
+            self.creation_parameters().device_type,
+            self.factory
+                .display_mode(self.creation_parameters().adapter)?
+                .format,
+            usage,
+            resource,
+            abi::native_format(format),
+        )?;
         Texture::new(
             self.new_handle(pool)?,
             kind,

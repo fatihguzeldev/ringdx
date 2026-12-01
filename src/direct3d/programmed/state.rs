@@ -420,7 +420,10 @@ impl Device {
         offset: u32,
         stride: u32,
     ) -> Result<()> {
-        if slot >= STREAMS || self.version == Version::D3d8 && offset != 0 {
+        if slot >= self.factory.limits().streams as usize
+            || stride > self.factory.limits().stride
+            || self.version == Version::D3d8 && offset != 0
+        {
             return Err(Error::INVALID_CALL);
         }
         let stream = if let Some(b) = buf {
@@ -443,6 +446,9 @@ impl Device {
         Ok(())
     }
     pub fn stream(&self, slot: usize) -> Result<Option<StreamBinding>> {
+        if slot >= self.factory.limits().streams as usize {
+            return Err(Error::INVALID_CALL);
+        }
         Ok(self
             .state
             .streams
@@ -457,7 +463,7 @@ impl Device {
     }
     pub fn set_stream_frequency(&mut self, slot: usize, frequency: u32) -> Result<()> {
         let flags = frequency >> 30;
-        if slot >= STREAMS
+        if slot >= self.factory.limits().streams as usize
             || self.version == Version::D3d8
             || frequency & 0x3fff_ffff == 0
             || flags == 3
@@ -471,6 +477,9 @@ impl Device {
         Ok(())
     }
     pub fn stream_frequency(&self, slot: usize) -> Result<u32> {
+        if slot >= self.factory.limits().streams as usize || self.version == Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
         self.state
             .frequency
             .get(slot)

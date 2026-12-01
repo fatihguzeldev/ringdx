@@ -336,7 +336,17 @@ impl ShaderModule {
                 })
             }
             let enabled = i.condition.map(|r| vm.load(r)).unwrap_or([1.; 4]);
-            let (mask, current) = vm.scratch.entry(dst.reg).or_default();
+            let reg = if dst.indexed {
+                let offset = vm.scratch.get(&Reg(15, 0)).map_or(0, |r| r.1[0] as i32);
+                let n = i32::from(dst.reg.1).saturating_add(offset);
+                if !(0..12).contains(&n) {
+                    continue;
+                }
+                Reg(6, n as u16)
+            } else {
+                dst.reg
+            };
+            let (mask, current) = vm.scratch.entry(reg).or_default();
             for k in 0..4 {
                 if dst.mask & (1 << k) != 0 && enabled[k] != 0. {
                     current[k] = if dst.saturate {

@@ -209,3 +209,34 @@ fn dependent_matrix_reads_reflect_only_the_final_texture_and_keep_depth_separate
     validate(&depth);
     assert!(depth.depth_output());
 }
+#[test]
+fn loop_index_routes_two_distinct_inputs_to_declared_outputs() {
+    use ringdx::shaders::ShaderUniforms;
+    let vs = module(&[
+        0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x8000000a, 0x900f0001,
+        0x0200001f, 0x80000000, 0xe00f0000, 0x0200001f, 0x8000000a, 0xe00f0001, 0x0200001b,
+        0xf0e40800, 0xf0e40000, 0x04000001, 0xe00f2000, 0xf0000800, 0x90e42000, 0xf0000800, 29,
+        0xffff,
+    ]);
+    let mut u = ShaderUniforms::default();
+    u.int[0] = [2, 0, 1, 0];
+    let mut v = [[0.; 4]; 16];
+    v[0] = [1., 2., 3., 4.];
+    v[1] = [0.25, 0.5, 0.75, 1.];
+    let result = vs.execute_vertex(&v, &u, |_, _| unreachable!()).unwrap();
+    assert_eq!(
+        result
+            .iter()
+            .map(|r| (r.usage, r.value))
+            .collect::<Vec<_>>(),
+        [(0, v[0]), (10, v[1])]
+    );
+    validate(
+        &PipelineShader::assemble(
+            Some(&vs),
+            None,
+            &VertexLayout::from_fvf(D3d9, 0x42).unwrap(),
+        )
+        .unwrap(),
+    );
+}

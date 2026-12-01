@@ -23,6 +23,7 @@ pub(super) struct Write {
     pub reg: Reg,
     pub mask: u8,
     pub scale: i8,
+    pub indexed: bool,
     pub saturate: bool,
 }
 
@@ -368,7 +369,8 @@ fn read(c: &mut Cursor<'_>, p: Profile) -> Result<Read, ShaderError> {
     }
     let relative = if word & 0x2000 != 0 {
         if !matches!(register.0, 1 | 2)
-            || register.0 == 1 && (p.major != 3 || p.stage != ShaderStage::Vertex)
+            || register.0 == 1 && p.major != 3
+            || p.stage == ShaderStage::Pixel && register.0 != 1
         {
             return Err(ShaderError::invalid(at, "invalid relative register file"));
         }
@@ -401,8 +403,18 @@ fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
     let r = reg(t, p, at)?;
     let mask = ((t >> 16) & 15) as u8;
     let shift = ((t >> 24) & 15) as i8;
-    if t & 0x2000 != 0 {
-        return Err(ShaderError::unsupported(at, "relative destination"));
+    let indexed = t & 0x2000 != 0;
+    if indexed {
+        if p.major != 3 || p.stage != ShaderStage::Vertex || r.0 != 6 {
+            return Err(ShaderError::invalid(
+                at,
+                "relative addressing unavailable for destination",
+            ));
+        }
+        let index = c.word()?;
+        if reg(index, p, at)? != Reg(15, 0) || index & 0x0f00_2000 != 0 {
+            return Err(ShaderError::invalid(at, "output addressing requires aL"));
+        }
     }
     if mask == 0
         || t & 0x0080_0000 != 0
@@ -413,6 +425,7 @@ fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
     Ok((
         Write {
             reg: r,
+            indexed,
             mask,
             scale: if shift > 7 { shift - 16 } else { shift },
             saturate: t & 0x0010_0000 != 0,
@@ -501,7 +514,7 @@ impl ShaderModule {
                     let tag = c.word()?;
                     let (dest, flags) = write(&mut c, p)?;
                     let Reg(bank, slot) = dest.reg;
-                    if tag >> 31 == 0 || !shader.code.is_empty() {
+                    if dest.indexed || tag >> 31 == 0 || !shader.code.is_empty() {
                         return Err(invalid(at, "malformed or late declaration"));
                     }
                     if bank == 10 {
@@ -669,7 +682,7 @@ impl ShaderModule {
             self.code
                 .iter()
                 .filter_map(|i| i.output)
-                .filter(|s| s.reg == reg)
+                .filter(|s| s.reg == reg || s.indexed && reg.0 == 6)
                 .fold(0, |bits, s| bits | s.mask)
         };
         let valid = match (p.stage, p.major) {

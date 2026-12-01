@@ -583,10 +583,17 @@ fn accessed(m: &ShaderModule) -> BTreeSet<Reg> {
     for i in &m.code {
         if let Some(w) = i.output {
             regs.insert(w.reg);
+            if w.indexed {
+                regs.insert(Reg(15, 0));
+                regs.extend(m.semantics.keys().filter(|r| r.0 == 6).copied());
+            }
         }
         for s in i.inputs.iter().chain(i.condition.iter()) {
             regs.insert(s.reg);
             if let Some((addr, _)) = s.relative {
+                if s.reg.0 == 1 {
+                    regs.extend(m.semantics.keys().filter(|r| r.0 == 1).copied());
+                }
                 regs.insert(addr);
             }
         }
@@ -798,7 +805,17 @@ fn emit_code(
             _ => (),
         }
         let w = i.output.unwrap();
-        let dest = format!("b{}[{}]", w.reg.0, w.reg.1);
+        let dest = if w.indexed {
+            writeln!(
+                out,
+                "let dst{pc}={}+i32(clamp(b15[0].x,-1048576.,1048576.));",
+                w.reg.1
+            )
+            .unwrap();
+            format!("b6[dst{pc}]")
+        } else {
+            format!("b{}[{}]", w.reg.0, w.reg.1)
+        };
         let value = match i.op {
             Mov | Mova => a().clone(),
             Add => format!("{}+{}", a(), b()),
@@ -988,6 +1005,9 @@ fn emit_code(
         } else {
             &mut *out
         };
+        if w.indexed {
+            writeln!(writes, "if dst{pc}>=0 && dst{pc}<12 {{").unwrap();
+        }
         for (lane, ch) in LANES.iter().enumerate() {
             if w.mask & (1 << lane) != 0 {
                 if i.condition.is_some() {
@@ -996,6 +1016,9 @@ fn emit_code(
                     writeln!(writes, "{dest}.{ch}=val{pc}.{ch};").unwrap()
                 }
             }
+        }
+        if w.indexed {
+            writes.push_str("}\n");
         }
     }
     Ok(())

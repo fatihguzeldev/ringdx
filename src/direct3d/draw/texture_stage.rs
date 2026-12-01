@@ -58,10 +58,11 @@ impl Device {
                 }
             }
             // A cube direction selects a face. Its edge taps ignore the 2D address modes.
+            let requested = [address_mode(stage[13])?, address_mode(stage[14])?];
             let [address_u, address_v] = if cube {
                 [AddressMode::Clamp; 2]
             } else {
-                [address_mode(stage[13])?, address_mode(stage[14])?]
+                requested
             };
             let sampler = SamplerState {
                 address_u,

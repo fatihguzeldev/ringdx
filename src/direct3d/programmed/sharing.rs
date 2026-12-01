@@ -46,6 +46,12 @@ impl SharedResources {
         {
             return Err(Error::INVALID_CALL);
         }
+        device.factory().limits().check_extent(
+            TextureKind::Texture2D,
+            desc.width,
+            desc.height,
+            1,
+        )?;
         let h = device.new_handle(Pool::Default)?;
         let backing = Rc::new(SharedBacking {
             desc,

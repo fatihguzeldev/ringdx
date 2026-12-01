@@ -67,6 +67,12 @@ impl Device {
             return Err(Error::INVALID_CALL);
         }
         let params = params.checked(self.version)?;
+        self.factory.limits().check_extent(
+            TextureKind::Texture2D,
+            params.width,
+            params.height,
+            1,
+        )?;
         let chain = Chain::new(self.owner, self.generation, params)?;
         let handle = self.new_handle(Pool::Default)?.reference(true);
         // Exported subresources also keep their own reset blockers if the chain object is released.

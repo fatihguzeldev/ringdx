@@ -49,7 +49,9 @@ fn new_id() -> Result<u64> {
 }
 
 pub mod abi;
+mod caps;
 mod factory;
+pub use caps::DeviceLimits;
 pub use factory::{
     DeviceCreation, Factory, SdkProfile, direct3d_create8, direct3d_create9, direct3d_create9ex,
 };

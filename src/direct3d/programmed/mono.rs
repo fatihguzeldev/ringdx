@@ -59,6 +59,9 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
+        if self.factory().limits().texture_2d < 8192 {
+            return Err(Error::NOT_AVAILABLE);
+        }
         let pitch = width.div_ceil(32) as usize * 4;
         let usage = Usage(if text_api { Usage::TEXT_API } else { 0 });
         Ok(MonoSurface {

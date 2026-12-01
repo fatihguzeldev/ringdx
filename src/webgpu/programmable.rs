@@ -85,7 +85,10 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
     {
         if !matches!(
             color.format(),
-            PixelFormat::Argb8888 | PixelFormat::Xrgb8888 | PixelFormat::Bgr24
+            PixelFormat::Argb8888
+                | PixelFormat::Abgr8888
+                | PixelFormat::Xrgb8888
+                | PixelFormat::Bgr24
         ) {
             return Err(RenderError::Unsupported);
         }

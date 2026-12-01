@@ -186,6 +186,9 @@ impl Device {
     ) -> Result<Self> {
         let version = factory.version();
         let params = params.checked(version)?;
+        factory
+            .limits()
+            .check_extent(TextureKind::Texture2D, params.width, params.height, 1)?;
         let owner = new_id()?;
         let chain = Chain::new(owner, 1, params)?;
         let mut targets: [Option<Surface>; 4] = Default::default();
@@ -310,6 +313,12 @@ impl Device {
         let ex = self.version == Version::D3d9Ex;
         let result = (|| {
             let params = params.checked(self.version)?;
+            self.factory.limits().check_extent(
+                TextureKind::Texture2D,
+                params.width,
+                params.height,
+                1,
+            )?;
             self.resources.retain(|r| r.strong_count() != 0);
             if self.resources.iter().filter_map(Weak::upgrade).any(|r| {
                 r.leases.get() != 0 || !ex && r.pool == Pool::Default && r.external.get() != 0
@@ -380,6 +389,9 @@ impl Device {
         usage: Usage,
         pool: Pool,
     ) -> Result<Buffer> {
+        if len as u64 > self.factory.limits().buffer_bytes {
+            return Err(Error::OUT_OF_VIDEO_MEMORY);
+        }
         if usage.contains(Usage::TEXT_API)
             && (self.version != Version::D3d9Ex
                 || kind != BufferKind::Vertex
@@ -409,6 +421,9 @@ impl Device {
         pool: Pool,
         lockable: bool,
     ) -> Result<Surface> {
+        self.factory
+            .limits()
+            .check_extent(TextureKind::Texture2D, width, height, 1)?;
         let usage = match kind {
             SurfaceKind::Plain if pool != Pool::Managed && !format.is_depth() => Usage(0),
             SurfaceKind::RenderTarget if pool == Pool::Default && !format.is_depth() => {
@@ -442,6 +457,9 @@ impl Device {
         usage: Usage,
         pool: Pool,
     ) -> Result<Texture> {
+        self.factory
+            .limits()
+            .check_extent(kind, width, height, depth)?;
         if self.version == Version::D3d8 && kind == TextureKind::Cube && !width.is_power_of_two() {
             return Err(Error::INVALID_CALL);
         }
@@ -477,7 +495,7 @@ impl Device {
         self.depth.as_ref().map(|s| s.reference(true))
     }
     pub fn set_render_target(&mut self, index: usize, target: Option<&Surface>) -> Result<()> {
-        if index >= 4
+        if index >= self.factory.limits().render_targets as usize
             || self.version == Version::D3d8 && index != 0
             || index == 0 && target.is_none()
         {

@@ -1,4 +1,6 @@
-use super::{Device, Error, PresentationParameters, Result, Version, abi::DisplayModeEx};
+use super::{
+    Device, DeviceLimits, Error, PresentationParameters, Result, Version, abi::DisplayModeEx,
+};
 use crate::{
     directdraw::{DisplayMode, DisplaySession},
     graphics::PixelFormat,
@@ -33,6 +35,7 @@ pub struct DeviceCreation {
 struct FactoryInner {
     profile: SdkProfile,
     displays: DisplaySession,
+    limits: DeviceLimits,
 }
 #[derive(Clone)]
 pub struct Factory(Rc<FactoryInner>);
@@ -68,7 +71,29 @@ impl Factory {
         Self::with_display(profile, DisplaySession::default())
     }
     pub fn with_display(profile: SdkProfile, displays: DisplaySession) -> Self {
-        Self(Rc::new(FactoryInner { profile, displays }))
+        Self::with_limits(profile, displays, DeviceLimits::default())
+    }
+    pub fn with_limits(
+        profile: SdkProfile,
+        displays: DisplaySession,
+        mut limits: DeviceLimits,
+    ) -> Self {
+        limits.render_targets = limits
+            .render_targets
+            .min(if profile.version() == Version::D3d8 {
+                1
+            } else {
+                4
+            });
+        limits.streams = limits.streams.min(16);
+        Self(Rc::new(FactoryInner {
+            profile,
+            displays,
+            limits,
+        }))
+    }
+    pub fn limits(&self) -> DeviceLimits {
+        self.0.limits
     }
     pub fn sdk_profile(&self) -> SdkProfile {
         self.0.profile

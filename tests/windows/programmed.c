@@ -18,11 +18,13 @@
 
 #if D3D_VERSION == 8
 _Static_assert(sizeof(D3DPRESENT_PARAMETERS) == (sizeof(HWND) == 8 ? 56 : 52), "D3D8 parameters");
+_Static_assert(sizeof(D3DCAPS8) == 212 && offsetof(D3DCAPS8, VertexShaderVersion) == 196, "D3DCAPS8");
 _Static_assert(offsetof(D3DPRESENT_PARAMETERS, hDeviceWindow) == 24, "D3D8 HWND");
 #elif D3D_VERSION == 9 || D3D_VERSION == 90
 _Static_assert(sizeof(D3DPRESENT_PARAMETERS) == (sizeof(HWND) == 8 ? 64 : 56), "D3D9 parameters");
 _Static_assert(offsetof(D3DPRESENT_PARAMETERS, hDeviceWindow) == (sizeof(HWND) == 8 ? 32 : 28), "D3D9 HWND");
 _Static_assert(offsetof(D3DPRESENT_PARAMETERS, MultiSampleQuality) == 20, "D3D9 quality");
+_Static_assert(sizeof(D3DCAPS9) == 304 && offsetof(D3DCAPS9, NumSimultaneousRTs) == 240, "D3DCAPS9");
 _Static_assert(sizeof(D3DDISPLAYMODEEX) == 24, "display mode");
 #else
 #error Define D3D_VERSION as 8, 9 or 90.

@@ -1,0 +1,293 @@
+use super::{
+    Device, Error, Factory, Result, SdkProfile, TextureKind, Usage, Version, abi::pixel_format,
+};
+use crate::graphics::PixelFormat;
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceLimits {
+    pub texture_2d: u32,
+    pub texture_3d: u32,
+    pub buffer_bytes: u64,
+    pub streams: u32,
+    pub stride: u32,
+    pub render_targets: u32,
+}
+impl Default for DeviceLimits {
+    fn default() -> Self {
+        Self {
+            texture_2d: 8192,
+            texture_3d: 256,
+            buffer_bytes: 256 << 20,
+            streams: 8,
+            stride: 2048,
+            render_targets: 4,
+        }
+    }
+}
+impl DeviceLimits {
+    pub(super) fn check_extent(self, kind: TextureKind, w: u32, h: u32, d: u32) -> Result<()> {
+        let limit = if kind == TextureKind::Volume {
+            self.texture_3d
+        } else {
+            self.texture_2d
+        };
+        if [w, h, d].contains(&0) {
+            return Err(Error::INVALID_CALL);
+        }
+        if w.max(h).max(d) > limit {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn target(format: PixelFormat) -> bool {
+    matches!(
+        format,
+        PixelFormat::Argb8888 | PixelFormat::Abgr8888 | PixelFormat::Xrgb8888
+    )
+}
+impl Factory {
+    fn check_adapter(&self, adapter: u32, devtype: u32) -> Result<()> {
+        if adapter >= self.adapter_count() || !(1..=4).contains(&devtype) {
+            return Err(Error::INVALID_CALL);
+        }
+        if devtype != 1 {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(())
+    }
+    pub fn check_device_type(
+        &self,
+        adapter: u32,
+        devtype: u32,
+        display: PixelFormat,
+        back: Option<PixelFormat>,
+        windowed: bool,
+    ) -> Result<()> {
+        self.check_adapter(adapter, devtype)?;
+        let back = back
+            .or_else(|| (windowed && self.version() != Version::D3d8).then_some(display))
+            .ok_or(Error::NOT_AVAILABLE)?;
+        if !matches!(display, PixelFormat::Xrgb8888 | PixelFormat::Rgb565)
+            || !target(back)
+            || !windowed
+                && display != back
+                && !(display == PixelFormat::Xrgb8888 && back == PixelFormat::Argb8888)
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(())
+    }
+    pub fn check_depth_stencil_match(
+        &self,
+        adapter: u32,
+        devtype: u32,
+        display: PixelFormat,
+        render: PixelFormat,
+        depth: PixelFormat,
+    ) -> Result<()> {
+        self.check_device_type(adapter, devtype, display, Some(render), true)?;
+        if !depth.is_depth() {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(())
+    }
+    pub fn multisample_quality(
+        &self,
+        adapter: u32,
+        devtype: u32,
+        format: PixelFormat,
+        samples: u32,
+    ) -> Result<u32> {
+        self.check_adapter(adapter, devtype)?;
+        if samples > 16 {
+            return Err(Error::INVALID_CALL);
+        }
+        if samples != 0 || !(target(format) || format.is_depth()) {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(1)
+    }
+    pub fn check_device_format(
+        &self,
+        adapter: u32,
+        devtype: u32,
+        display: PixelFormat,
+        usage: Usage,
+        resource: u32,
+        format: u32,
+    ) -> Result<()> {
+        self.check_adapter(adapter, devtype)?;
+        if !matches!(
+            display,
+            PixelFormat::Xrgb8888 | PixelFormat::Rgb565 | PixelFormat::Rgb555
+        ) {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        if !(1..=7).contains(&resource) {
+            return Err(Error::INVALID_CALL);
+        }
+        let eight = self.version() == Version::D3d8;
+        let dynamic = usage.contains(Usage::DYNAMIC);
+        let rt = usage.contains(Usage::RENDER_TARGET);
+        let ds = usage.contains(Usage::DEPTH_STENCIL);
+        if resource >= 6 {
+            return if (resource == 6 && format == 100
+                || resource == 7 && matches!(format, 101 | 102))
+                && usage.0 & !(Usage::DYNAMIC | Usage::WRITE_ONLY | 0xf0) == 0
+            {
+                Ok(())
+            } else {
+                Err(Error::NOT_AVAILABLE)
+            };
+        }
+        if format == 118 {
+            // D3DFMT_A1
+            return if self.version() == Version::D3d9Ex
+                && self.limits().texture_2d >= 8192
+                && matches!(resource, 1 | 3)
+                && usage.0 & !Usage::TEXT_API == 0
+            {
+                Ok(())
+            } else {
+                Err(Error::NOT_AVAILABLE)
+            };
+        }
+        let format = pixel_format(format).ok_or(Error::NOT_AVAILABLE)?;
+        if usage.0 & !(Usage::DYNAMIC | Usage::RENDER_TARGET | Usage::DEPTH_STENCIL) != 0
+            || format.is_depth() != ds
+            || ds && (rt || dynamic || resource != 1)
+            || rt && (!target(format) || !matches!(resource, 1 | 3 | 5) || dynamic)
+            || eight && format == PixelFormat::Abgr8888
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(())
+    }
+
+    /// D3DCAPS8 is the first 53 DWORDs. D3DCAPS9 appends 23 DWORDs including VS20Caps and PS20Caps.
+    pub fn get_device_caps(&self, adapter: u32, devtype: u32, out: &mut [u8]) -> Result<()> {
+        self.check_adapter(adapter, devtype)?;
+        let eight = self.version() == Version::D3d8;
+        let bytes = if eight { 212 } else { 304 };
+        let out = out.get_mut(..bytes).ok_or(Error::INVALID_CALL)?;
+        let limits = self.limits();
+        let mut caps = [0u32; 76];
+        caps[0] = devtype;
+        caps[1] = adapter;
+        caps[3] = 0x20000000; // DYNAMICTEXTURES
+        caps[5] = 0x8000000f; // IMMEDIATE and refresh intervals one through four
+        caps[7] = 0x00010000 | 0x00200000 | 0x00400000; // HWTRANSFORMANDLIGHT and RT patches
+        caps[8] = 0x70 | 0x80 | 0x800; // cull modes, per-channel write, blend operations
+        caps[9] = 0x10 | if eight { 0 } else { 0x01000000 };
+        caps[10] = 0xff; // ZCmpCaps
+        caps[11] = 0x7ff; // SrcBlendCaps
+        caps[12] = 0x7ff; // DestBlendCaps
+        caps[13] = 0xff; // AlphaCmpCaps
+        caps[15] = 0x1e805 | if eight { 0x20000 } else { 0 }; // 2D, cube, volume and their mip chains
+        const FILTERS: u32 = 0x03030300;
+        caps[16..19].fill(FILTERS);
+        caps[19..21].fill(0x17); // wrap, mirror, clamp, independent axes
+        caps[22] = limits.texture_2d; // MaxTextureWidth
+        caps[23] = limits.texture_2d; // MaxTextureHeight
+        caps[24] = limits.texture_3d; // MaxVolumeExtent
+        caps[25] = limits.texture_2d; // MaxTextureRepeat
+        caps[26] = limits.texture_2d; // MaxTextureAspectRatio
+        caps[27] = 1; // MaxAnisotropy
+        caps[28] = 1e10f32.to_bits(); // MaxVertexW
+        caps[34] = 0xff; // stencil operators
+        caps[35] = 8; // FVFCaps
+        caps[36] = 0x03ff_ffff & !((1 << 21) | (1 << 22)); // exclude bump operations until their dependent sample is realized
+        caps[37] = 8; // MaxTextureBlendStages
+        caps[38] = 8; // MaxSimultaneousTextures
+        caps[40] = 8; // MaxActiveLights
+        caps[41] = 6; // MaxUserClipPlanes
+        caps[44] = 64f32.to_bits(); // MaxPointSize
+        caps[45] = (limits.buffer_bytes / 4).min(u32::MAX.into()) as u32; // MaxPrimitiveCount
+        caps[46] = caps[45].saturating_sub(1); // MaxVertexIndex
+        caps[47] = limits.streams; // MaxStreams
+        caps[48] = limits.stride; // MaxStreamStride
+        caps[49] = if eight { 0xfffe0101 } else { 0xfffe0300 }; // VertexShaderVersion
+        caps[50] = if eight { 96 } else { 256 }; // MaxVertexShaderConst
+        caps[51] = match self.sdk_profile() {
+            SdkProfile::D3d8 => 0xffff0103,
+            SdkProfile::D3d81 => 0xffff0104,
+            _ => 0xffff0300,
+        };
+        caps[52] = 8f32.to_bits(); // PixelShader1xMaxValue
+        if !eight {
+            caps[8] |= 0x000a4000; // MRT masks/blend and separate alpha
+            caps[53] = 0x10; // CAN_STRETCHRECT_FROM_TEXTURES
+            caps[56] = adapter; // MasterAdapterOrdinal
+            caps[58] = 1; // NumberOfAdaptersInGroup
+            caps[59] = 0x3ff; // DeclTypes
+            caps[60] = limits.render_targets; // NumSimultaneousRTs
+            caps[61] = 0x03000300; // StretchRectFilterCaps
+            caps[62..66].copy_from_slice(&[1, 24, 32, 4]);
+            caps[66..71].copy_from_slice(&[0, 24, 32, 4, 512]);
+            caps[71] = FILTERS; // VertexTextureFilterCaps
+            caps[72..76].fill(4096);
+        }
+        for (dst, value) in out.chunks_exact_mut(4).zip(caps) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(())
+    }
+}
+impl Device {
+    pub fn get_device_caps(&self, out: &mut [u8]) -> Result<()> {
+        let creation = self.creation_parameters();
+        self.factory()
+            .get_device_caps(creation.adapter, creation.device_type, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::directdraw::DisplaySession;
+    #[test]
+    fn caps_and_resource_admission_use_the_same_adapter_limits() {
+        let factory = Factory::with_limits(
+            SdkProfile::D3d9Ex,
+            DisplaySession::default(),
+            DeviceLimits {
+                texture_2d: 32,
+                render_targets: 2,
+                ..Default::default()
+            },
+        );
+        let mut bytes = [0xcc; 312];
+        factory.get_device_caps(0, 1, &mut bytes).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[88..92].try_into().unwrap()), 32);
+        assert_eq!(u32::from_le_bytes(bytes[240..244].try_into().unwrap()), 2);
+        assert_eq!(&bytes[304..], &[0xcc; 8]);
+        assert!(
+            factory
+                .check_device_format(0, 1, PixelFormat::Xrgb8888, Usage(0), 3, 118)
+                .is_err()
+        );
+        let mut d = factory
+            .create_device(
+                7,
+                11,
+                super::super::PresentationParameters::windowed(16, 16, PixelFormat::Argb8888),
+            )
+            .unwrap();
+        assert_eq!(
+            d.create_texture(
+                TextureKind::Texture2D,
+                33,
+                1,
+                1,
+                1,
+                PixelFormat::Argb8888,
+                Usage(0),
+                super::super::Pool::Default
+            )
+            .unwrap_err(),
+            Error::NOT_AVAILABLE
+        );
+    }
+}

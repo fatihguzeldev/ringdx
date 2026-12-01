@@ -409,14 +409,48 @@ pub trait Renderer {
 
 /// Backend completion of an issued blit. Queue retirement is independent of
 /// whether a presentation has reached the display.
+#[derive(Debug, Default)]
+struct Completion {
+    retired: std::sync::atomic::AtomicBool,
+    waiters: std::sync::OnceLock<std::sync::Mutex<Vec<std::task::Waker>>>,
+}
 #[derive(Clone, Debug, Default)]
-pub struct BlitCompletion(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct BlitCompletion(std::sync::Arc<Completion>);
 impl BlitCompletion {
     pub fn complete(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+        if self
+            .0
+            .retired
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        if let Some(waiters) = self.0.waiters.get() {
+            let list = std::mem::take(&mut *waiters.lock().unwrap());
+            for waiter in list {
+                waiter.wake();
+            }
+        }
     }
     pub fn is_complete(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.0.retired.load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Suspend the requesting guest call until this particular GPU submission retires.
+    pub async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            if self.is_complete() {
+                return std::task::Poll::Ready(());
+            }
+            let mut waiters = self.0.waiters.get_or_init(Default::default).lock().unwrap();
+            if self.is_complete() {
+                return std::task::Poll::Ready(());
+            }
+            if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                waiters.push(cx.waker().clone());
+            }
+            std::task::Poll::Pending
+        })
+        .await
     }
 }
 

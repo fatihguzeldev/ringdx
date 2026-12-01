@@ -68,6 +68,26 @@ const DONOTWAIT: u32 = 1;
 const LINEAR: u32 = 2;
 const DONOTFLIP: u32 = 4;
 const FORCEIMMEDIATE: u32 = 0x100;
+fn output_frame(
+    render: &mut impl Renderer,
+    image: &Image,
+    req: &PresentRequest,
+    gamma: Option<&Rc<crate::directdraw::GammaRamp>>,
+) -> Result<Option<BlitCompletion>> {
+    if req.source.is_some()
+        || req.destination.is_some()
+        || req.dirty_region.is_some()
+        || req.window_override.is_some()
+    {
+        return Err(Error::NOT_AVAILABLE);
+    }
+    if let Some(gamma) = gamma {
+        render.present_gamma_image(image, gamma)?
+    } else {
+        render.present_image(image)?
+    }
+    Ok(render.blit_completion()?)
+}
 fn valid_rect(r: Rect) -> bool {
     r.left < r.right && r.top < r.bottom
 }
@@ -206,20 +226,34 @@ impl Device {
     ) -> Result<Presented> {
         let gamma = self.chain.gamma.clone();
         self.present_with(request, |image, req, _| {
-            if req.source.is_some()
-                || req.destination.is_some()
-                || req.dirty_region.is_some()
-                || req.window_override.is_some()
-            {
-                return Err(Error::NOT_AVAILABLE);
-            }
-            if let Some(gamma) = &gamma {
-                render.present_gamma_image(image, gamma)?
-            } else {
-                render.present_image(image)?
-            }
-            Ok(render.blit_completion()?)
+            output_frame(render, image, req, gamma.as_ref())
         })
+    }
+    /// The host can suspend a blocking native Present on its named backing. DONOTWAIT keeps
+    /// its immediate error return, and a failed or occluded attempt never rotates the chain.
+    pub async fn present_when_ready(
+        &mut self,
+        render: &mut impl Renderer,
+        request: PresentRequest,
+    ) -> Result<Presented> {
+        let gamma = self.chain.gamma.clone();
+        self.present_with_wait(None, request, |img, req, _| {
+            output_frame(render, img, req, gamma.as_ref())
+        })
+        .await
+    }
+    pub async fn present_with_wait(
+        &mut self,
+        extra: Option<&SwapChain>,
+        request: PresentRequest,
+        mut submit: impl FnMut(&Image, &PresentRequest, u64) -> Result<Option<BlitCompletion>>,
+    ) -> Result<Presented> {
+        loop {
+            match self.attempt_present(extra, request.clone(), &mut submit)? {
+                PresentAttempt::Accepted(frame) => return Ok(frame),
+                PresentAttempt::Wait(fence) => fence.wait().await,
+            }
+        }
     }
     pub fn present_with(
         &mut self,
@@ -404,6 +438,56 @@ mod tests {
             d.attempt_present(None, PresentRequest::full(), |_, _, _| panic!())
                 .is_err()
         );
+    }
+    #[test]
+    fn blocking_present_resumes_after_its_gpu_receipt() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::{
+            future::Future,
+            pin::pin,
+            sync::Arc,
+            task::{Context, Poll, Wake, Waker},
+        };
+        #[derive(Default)]
+        struct Guest(AtomicU32);
+        impl Wake for Guest {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut p = PresentationParameters::windowed(4, 4, PixelFormat::Argb8888);
+        p.swap_effect = SwapEffect::FlipEx;
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, p)
+            .unwrap();
+        d.set_maximum_frame_latency(1).unwrap();
+        let receipt = BlitCompletion::default();
+        d.present_with(PresentRequest::full(), |_, _, _| Ok(Some(receipt.clone())))
+            .unwrap();
+        let guest = Arc::new(Guest::default());
+        let waker = Waker::from(guest.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut calls = 0;
+        {
+            let mut pending = pin!(
+                d.present_with_wait(None, PresentRequest::full(), |_, _, _| {
+                    calls += 1;
+                    Ok(None)
+                })
+            );
+            assert!(pending.as_mut().poll(&mut context).is_pending());
+            assert!(pending.as_mut().poll(&mut context).is_pending());
+            BlitCompletion::default().complete();
+            assert_eq!(guest.0.load(Ordering::Relaxed), 0);
+            receipt.complete();
+            receipt.complete();
+            assert_eq!(guest.0.load(Ordering::Relaxed), 1);
+            assert!(
+                matches!(pending.as_mut().poll(&mut context), Poll::Ready(Ok(frame)) if frame.count == 2)
+            );
+        }
+        assert_eq!(calls, 1);
+        assert_eq!(d.last_present_count(), 2);
     }
     #[test]
     fn rotating_single_backbuffer_waits_for_exact_backing_and_stats_need_display_confirmation() {

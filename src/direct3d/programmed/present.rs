@@ -237,6 +237,7 @@ impl Device {
     ) -> Result<crate::directdraw::ScanPosition> {
         Ok(self.display_clock(chain)?.scan_position(elapsed_ns))
     }
+    /// Delay in nanoseconds on the same virtual clock used by GetRasterStatus.
     pub fn wait_for_vblank(&self, chain: usize, elapsed_ns: u64) -> Result<u64> {
         if self.version != Version::D3d9Ex {
             return Err(Error::INVALID_CALL);
@@ -244,6 +245,18 @@ impl Device {
         self.live()?;
         Ok(self.display_clock(chain)?.blank_wait(elapsed_ns, true))
     }
+    /// Park the calling guest through its host timer. Dropping the call drops the timer future.
+    pub async fn wait_for_vblank_with<F: std::future::Future<Output = Result<()>>>(
+        &self,
+        chain: usize,
+        elapsed_ns: u64,
+        sleep: impl FnOnce(std::time::Duration) -> F,
+    ) -> Result<()> {
+        let delay = self.wait_for_vblank(chain, elapsed_ns)?;
+        sleep(std::time::Duration::from_nanos(delay)).await?;
+        self.live()
+    }
+
     pub fn set_gamma_ramp(
         &mut self,
         chain: usize,
@@ -681,6 +694,25 @@ mod tests {
             d.raster_status(1, deadline).unwrap(),
             crate::directdraw::ScanPosition::VerticalBlank
         );
+        {
+            use std::{
+                future::Future,
+                pin::pin,
+                task::{Context, Waker},
+            };
+            let signal = BlitCompletion::default();
+            let mut wait = pin!(d.wait_for_vblank_with(1, 0, |delay| {
+                assert_eq!(delay.as_nanos(), u128::from(deadline));
+                async {
+                    signal.wait().await;
+                    Ok(())
+                }
+            }));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            signal.complete();
+            assert_eq!(wait.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(())));
+        }
         let old = d.gamma_ramp(0).unwrap();
         let mut gamma = *old;
         gamma[0][3] = 4321;

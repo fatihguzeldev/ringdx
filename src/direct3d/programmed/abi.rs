@@ -242,7 +242,31 @@ pub struct ResetNotice {
     pub old: PresentationParameters,
     pub requested: PresentationParameters,
 }
+enum ResetEntry<'a> {
+    Base,
+    Ex(Option<&'a [u8]>),
+}
+
 impl Device {
+    /// The inherited Reset slot takes only D3DPRESENT_PARAMETERS, even on a 9Ex object.
+    pub fn reset_base_from_parameters(
+        &mut self,
+        thread: u64,
+        pointers: PointerWidth,
+        bytes: &mut [u8],
+        client_size: [u32; 2],
+        notify: impl FnOnce(&mut Device, ResetNotice),
+    ) -> Result<(), Error> {
+        self.reset_parameters(
+            thread,
+            pointers,
+            bytes,
+            client_size,
+            ResetEntry::Base,
+            notify,
+        )
+    }
+
     /// The host delivers its synchronous window notifications while no resource is borrowed.
     pub fn reset_from_parameters(
         &mut self,
@@ -251,6 +275,23 @@ impl Device {
         bytes: &mut [u8],
         client_size: [u32; 2],
         fullscreen: Option<&[u8]>,
+        notify: impl FnOnce(&mut Device, ResetNotice),
+    ) -> Result<(), Error> {
+        let entry = if self.version() == Version::D3d9Ex || fullscreen.is_some() {
+            ResetEntry::Ex(fullscreen)
+        } else {
+            ResetEntry::Base
+        };
+        self.reset_parameters(thread, pointers, bytes, client_size, entry, notify)
+    }
+
+    fn reset_parameters(
+        &mut self,
+        thread: u64,
+        pointers: PointerWidth,
+        bytes: &mut [u8],
+        client_size: [u32; 2],
+        entry: ResetEntry<'_>,
         notify: impl FnOnce(&mut Device, ResetNotice),
     ) -> Result<(), Error> {
         if self.thread != thread || self.resetting || self.scene || self.recording.is_some() {
@@ -264,10 +305,15 @@ impl Device {
             let params = layout
                 .decode(bytes, client_size, desktop.format)?
                 .checked(self.version())?;
-            let mode = fullscreen.map(DisplayModeEx::decode).transpose()?;
-            if self.version() == Version::D3d9Ex && !params.windowed && mode.is_none() {
-                return Err(Error::INVALID_CALL);
-            }
+            let mode = match entry {
+                ResetEntry::Base => None,
+                ResetEntry::Ex(mode)
+                    if self.version() == Version::D3d9Ex && (params.windowed || mode.is_some()) =>
+                {
+                    mode.map(DisplayModeEx::decode).transpose()?
+                }
+                ResetEntry::Ex(_) => return Err(Error::INVALID_CALL),
+            };
             self.factory().check_fullscreen(adapter, params, mode)?;
             Ok(params)
         })();
@@ -448,6 +494,51 @@ mod tests {
             }
             assert_eq!(&original[16..], &bytes[16..]);
         }
+    }
+    #[test]
+    fn inherited_ex_reset_infers_a_fullscreen_mode_while_resetex_requires_a_displaymode() {
+        let f = Factory::new(Version::D3d9Ex);
+        let mode = f
+            .enum_adapter_mode(0, Some(PixelFormat::Xrgb8888), 0)
+            .unwrap();
+        let mut device = f
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
+            )
+            .unwrap();
+        let mut raw = [0u8; 56];
+        for (at, val) in [
+            (0, mode.width),
+            (4, mode.height),
+            (8, native_format(mode.format)),
+            (12, 1),
+            (24, 1),
+            (28, 42),
+        ] {
+            raw[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        let mut missing = raw;
+        assert_eq!(
+            device.reset_from_parameters(
+                1,
+                PointerWidth::Bits32,
+                &mut missing,
+                [0, 0],
+                None,
+                |_, _| panic!()
+            ),
+            Err(Error::INVALID_CALL)
+        );
+        device
+            .reset_base_from_parameters(1, PointerWidth::Bits32, &mut raw, [0, 0], |_, n| {
+                assert!(!n.requested.windowed)
+            })
+            .unwrap();
+        assert_eq!(word(&raw, 8), native_format(mode.format));
+        assert_eq!(word(&raw, 0), 0);
+        assert_eq!(device.presentation_parameters().width, mode.width);
     }
     #[test]
     fn reset_delivers_messages_on_the_creator_and_revalidates_released_surfaces() {

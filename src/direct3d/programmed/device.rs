@@ -426,25 +426,18 @@ impl Device {
             };
             let mut chain = Chain::new(self.owner, generation, params)?;
             chain.history.discontinue(self.chain.history.accepted);
-            let replaces_target = self.targets[0]
-                .as_ref()
-                .is_some_and(|s| self.chain.buffers.iter().any(|b| b.id() == s.id()));
-            let replaces_depth = self
-                .depth
-                .as_ref()
-                .is_none_or(|s| self.chain.depth.as_ref().is_some_and(|d| d.id() == s.id()));
-            if !preserve {
+            let back = chain.back(0)?.reference(false);
+            if preserve {
+                // ResetEx preserves viewport Z and render state while changing the framebuffer.
+                self.set_target_extent(params.width, params.height);
+            } else {
                 self.patches = Default::default();
                 self.objects.reset_tokens();
                 self.state = super::state::State::new(self.version, params);
-                self.targets = Default::default();
             }
-            if !preserve || replaces_target {
-                self.targets[0] = Some(chain.back(0)?.reference(false))
-            }
-            if !preserve || replaces_depth {
-                self.depth = chain.depth.clone()
-            }
+            self.targets = Default::default();
+            self.targets[0] = Some(back);
+            self.depth = chain.depth.clone();
             self.state.replay.clear();
             self.chain = chain;
             self.params = params;
@@ -696,6 +689,67 @@ mod tests {
     use super::*;
     fn params() -> PresentationParameters {
         PresentationParameters::windowed(8, 4, PixelFormat::Argb8888)
+    }
+    #[test]
+    fn ex_reset_rebinds_the_framebuffer_and_preserves_depth_range_and_render_state() {
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, params())
+            .unwrap();
+        let mut targets = Vec::new();
+        for i in 0..2 {
+            let t = d
+                .create_surface(
+                    8,
+                    4,
+                    PixelFormat::Argb8888,
+                    SurfaceKind::RenderTarget,
+                    Pool::Default,
+                    false,
+                )
+                .unwrap();
+            d.set_render_target(i, Some(&t)).unwrap();
+            targets.push(t);
+        }
+        let old_depth = d
+            .create_surface(
+                8,
+                4,
+                PixelFormat::Z24S8,
+                SurfaceKind::Depth,
+                Pool::Default,
+                false,
+            )
+            .unwrap();
+        d.set_depth_stencil(Some(&old_depth)).unwrap();
+        d.set_viewport([1, 1, 3, 2], [2., 3.]).unwrap();
+        d.set_scissor(crate::graphics::Rect {
+            left: 1,
+            top: 1,
+            right: 3,
+            bottom: 2,
+        })
+        .unwrap();
+        d.set_render_state(137, 0).unwrap();
+        let mut p = params();
+        p.width = 17;
+        p.height = 9;
+        p.auto_depth = Some(PixelFormat::Z16);
+        d.reset(1, p).unwrap();
+        assert_eq!(d.viewport(), ([0, 0, 17, 9], [2., 3.]));
+        assert_eq!(d.scissor(), d.back_buffer(0).unwrap().image().bounds());
+        assert_eq!(d.render_state(137).unwrap(), 0);
+        assert_eq!(
+            d.render_target(0).unwrap().unwrap().id(),
+            d.back_buffer(0).unwrap().id()
+        );
+        assert!(d.render_target(1).unwrap().is_none());
+        assert_eq!(
+            d.depth_stencil().unwrap().image().format(),
+            PixelFormat::Z16
+        );
+        // Original resources survive and remain bindable.
+        d.set_render_target(0, Some(&targets[0])).unwrap();
+        d.set_depth_stencil(Some(&old_depth)).unwrap();
     }
     #[test]
     fn ordinary_reset_rejects_external_default_resources_but_ex_keeps_them() {

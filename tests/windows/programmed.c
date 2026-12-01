@@ -425,7 +425,32 @@ int main(void) {
     other.BackBufferWidth = other.BackBufferHeight = 44;
     CHECK(traced_reset(device, &other, "reset with foreign thread", TRUE) == D3DERR_INVALIDCALL);
     other = params;
+#if D3D_VERSION == 90
+    IDirect3DSurface9 *custom = NULL, *back = NULL, *bound = NULL;
+    D3DVIEWPORT9 viewport = {1, 1, 4, 4, .25f, .75f};
+    RECT scissor = {1, 1, 5, 5};
+    CHECK(SUCCEEDED(IDirect3DDevice9_CreateRenderTarget(device, 16, 16, D3DFMT_A8R8G8B8,
+        D3DMULTISAMPLE_NONE, 0, FALSE, &custom, NULL)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_SetRenderTarget(device, 0, custom)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_SetViewport(device, &viewport)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_SetScissorRect(device, &scissor)));
+    other.BackBufferWidth = 52;
+    other.BackBufferHeight = 48;
+#endif
     CHECK(SUCCEEDED(traced_reset(device, &other, "creator reset without outstanding buffers", FALSE)));
+#if D3D_VERSION == 90
+    CHECK(SUCCEEDED(IDirect3DDevice9_GetViewport(device, &viewport)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_GetScissorRect(device, &scissor)));
+    CHECK(viewport.X == 0 && viewport.Y == 0 && viewport.Width == 52 && viewport.Height == 48);
+    CHECK(viewport.MinZ == .25f && viewport.MaxZ == .75f);
+    CHECK(scissor.left == 0 && scissor.top == 0 && scissor.right == 52 && scissor.bottom == 48);
+    CHECK(SUCCEEDED(IDirect3DDevice9_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back)));
+    CHECK(SUCCEEDED(IDirect3DDevice9_GetRenderTarget(device, 0, &bound)));
+    CHECK(back == bound && bound != custom);
+    IDirect3DSurface9_Release(bound);
+    IDirect3DSurface9_Release(back);
+    IDirect3DSurface9_Release(custom);
+#endif
 #if D3D_VERSION == 8
     hr = IDirect3DDevice8_CreateVertexBuffer(device, 64, D3DUSAGE_DYNAMIC, 0,
                                              D3DPOOL_DEFAULT, &buffer);

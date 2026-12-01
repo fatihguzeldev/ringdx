@@ -123,8 +123,11 @@ impl Device {
         Ok(())
     }
     fn reset_target_view(&mut self, w: u32, h: u32) {
-        self.state.viewport = [0, 0, w, h];
+        self.set_target_extent(w, h);
         self.state.z_range = [0., 1.];
+    }
+    pub(super) fn set_target_extent(&mut self, w: u32, h: u32) {
+        self.state.viewport = [0, 0, w, h];
         self.state.scissor = Rect {
             left: 0,
             top: 0,

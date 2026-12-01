@@ -66,7 +66,7 @@ static int patch_and_profile8(DEVICE *device, D3DCAPS8 caps) {
                                  D3DVSD_END()};
     DWORD layout = 0;
     IDirect3DVertexBuffer8 *vb = NULL;
-    CHECK(SUCCEEDED(IDirect3DDevice8_CreateVertexShader(device, decl, NULL, &layout, 0)));
+    CHECK(SUCCEEDED(IDirect3DDevice8_CreateVertexShader(device, decl, NULL, &layout, D3DUSAGE_SOFTWAREPROCESSING)));
     CHECK(SUCCEEDED(IDirect3DDevice8_CreateVertexBuffer(device, 16 * 3 * sizeof(float), D3DUSAGE_RTPATCHES, 0,
                                                         D3DPOOL_DEFAULT, &vb)));
     BYTE *dst = NULL;

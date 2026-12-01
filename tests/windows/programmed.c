@@ -51,6 +51,7 @@ static int finish_query(IDirect3DQuery9 *query, void *result, DWORD size) {
 #endif
 
 #include "reset_trace.h"
+#include "fill_trace.h"
 #if D3D_VERSION == 8
 #include "programmed8.h"
 #endif
@@ -155,6 +156,7 @@ static int shader_and_surfaces(DEVICE *device) {
     CHECK(untouched == 0xcdcdcdcd);
 #endif
     CHECK(SUCCEEDED(read->lpVtbl->UnlockRect(read)));
+    CHECK(trace_polygon_fill(device, target, original, read) == 0);
     read->lpVtbl->Release(read);
 #if D3D_VERSION == 8
     CHECK(dependent_sample8(device,target,original)==0);

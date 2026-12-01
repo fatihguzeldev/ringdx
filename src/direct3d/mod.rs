@@ -169,6 +169,7 @@ struct ViewportData {
     owner: Option<u32>,
     viewport: Viewport,
     background: Option<u32>,
+    background_depth: Option<Surface>,
     lights: Vec<(u32, Light)>,
 }
 impl ViewportObject {
@@ -180,6 +181,7 @@ impl ViewportObject {
                 owner: None,
                 viewport,
                 background: None,
+                background_depth: None,
                 lights: Vec::new(),
             })),
         })
@@ -380,7 +382,13 @@ impl Device {
     }
     pub fn add_viewport(&mut self, v: &ViewportObject) -> Result<()> {
         self.legacy()?;
-        if v.data.borrow().owner.is_some() {
+        if v.data.borrow().owner.is_some()
+            || v.data
+                .borrow()
+                .background_depth
+                .as_ref()
+                .is_some_and(|s| !self.target.same_device(s))
+        {
             return Err(Direct3dError::INVALID_VIEWPORT);
         }
         v.data.borrow_mut().owner = Some(self.id);
@@ -731,7 +739,14 @@ impl Device {
         stencil: Option<u8>,
     ) -> Result<()> {
         let v = self.viewport();
-        self.clear_view(renderer, v, rects, color, z, stencil)
+        self.clear_view(
+            renderer,
+            v,
+            rects,
+            color,
+            z.map(viewport::ClearDepth::Value),
+            stencil,
+        )
     }
     fn clear_view(
         &self,
@@ -739,12 +754,12 @@ impl Device {
         v: Viewport,
         rects: &[Rect],
         color: Option<u32>,
-        z: Option<f32>,
+        z: Option<viewport::ClearDepth>,
         stencil: Option<u8>,
     ) -> Result<()> {
         let target = self.target.render_image()?;
         let depth = self.target.depth_image()?;
-        if z.is_some_and(|n| !(0.0..=1.0).contains(&n)) {
+        if matches!(&z, Some(viewport::ClearDepth::Value(n)) if !(0.0..=1.0).contains(n)) {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
         if z.is_some() && depth.is_none() {
@@ -781,6 +796,22 @@ impl Device {
             }
         }
         if !visible.is_empty() {
+            let z = match z {
+                Some(viewport::ClearDepth::Field(field)) => {
+                    viewport::restore_depth_field(
+                        renderer,
+                        &field,
+                        depth.as_ref().unwrap(),
+                        &visible,
+                    )?;
+                    None
+                }
+                Some(viewport::ClearDepth::Value(value)) => Some(value),
+                None => None,
+            };
+            if color.is_none() && stencil.is_none() && z.is_none() {
+                return Ok(());
+            }
             renderer.clear(Clear {
                 target: &target,
                 depth: depth.as_ref(),

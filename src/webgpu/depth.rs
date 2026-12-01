@@ -5,6 +5,8 @@ use super::{GpuImage, image};
 pub(super) struct Transfer {
     pack: wgpu::RenderPipeline,
     unpack: wgpu::RenderPipeline,
+    module: wgpu::ShaderModule,
+    field: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
 }
 impl Transfer {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -46,6 +48,74 @@ impl Transfer {
         Self {
             pack: pipeline(false),
             unpack: pipeline(true),
+            module,
+            field: Default::default(),
+        }
+    }
+    fn copy_field(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        src: &GpuImage,
+        dst: &GpuImage,
+        rects: &[crate::graphics::Rect],
+    ) {
+        let format = dst.texture.format();
+        let index = usize::from(format == wgpu::TextureFormat::Depth24PlusStencil8);
+        let pipeline = self.field[index].get_or_init(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("viewport background depth"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &self.module,
+                    entry_point: Some("screen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.module,
+                    entry_point: Some("copy_depth"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let view = src.texture.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &dst.view,
+                depth_ops: Some(super::ops(None)),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        for r in rects {
+            pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            pass.draw(0..3, 0..1);
         }
     }
     fn words(device: &wgpu::Device, gpu: &GpuImage, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -164,5 +234,40 @@ impl Transfer {
         pass.draw(0..3, 0..1);
         drop(pass);
         tex
+    }
+}
+
+impl super::Renderer {
+    pub(super) fn copy_depth_field(
+        &mut self,
+        src: &crate::graphics::Image,
+        dst: &crate::graphics::Image,
+        rects: &[crate::graphics::Rect],
+    ) -> super::Result<()> {
+        if !src.format().is_depth()
+            || !dst.format().is_depth()
+            || rects.iter().any(|r| {
+                r.left >= r.right
+                    || r.top >= r.bottom
+                    || r.right > src.width().min(dst.width())
+                    || r.bottom > src.height().min(dst.height())
+            })
+        {
+            return Err(crate::graphics::RenderError::InvalidCall);
+        }
+        self.live()?;
+        if rects.is_empty() || src.id() == dst.id() {
+            return Ok(());
+        }
+        let source = self.gpu(src)?;
+        let target = self.gpu(dst)?;
+        self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.depth_transfer
+            .get_or_init(|| Transfer::new(&self.device))
+            .copy_field(&self.device, &mut encoder, &source, &target, rects);
+        self.queue.submit([encoder.finish()]);
+        self.mark(dst);
+        Ok(())
     }
 }

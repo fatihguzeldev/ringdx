@@ -186,6 +186,15 @@ pub trait Renderer {
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
+    /// Replace depth from the matching source coordinates, preserving stencil.
+    fn copy_depth_field(
+        &mut self,
+        _field: &Image,
+        _depth: &Image,
+        _rects: &[Rect],
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn preload(&mut self, _image: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }

@@ -679,6 +679,56 @@ fn optimized_vertex_ranges_keep_storage_until_a_write_or_layout_change() {
 }
 
 #[test]
+fn background_depth_preserves_stencil_exterior_and_retained_surface_views() {
+    let dd = factory();
+    let mut d = device(&dd, Version::V3);
+    let make = |fmt| dd.create_surface(SurfaceDesc::depth(32, 32, fmt)).unwrap();
+    let dest = make(PixelFormat::Z24S8);
+    let source = make(PixelFormat::Z16);
+    d.render_target().attach_depth(&dest).unwrap();
+    let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.set_background_depth(&vp, Some(&source)).unwrap();
+    assert_eq!(vp.background_depth().unwrap().id(), source.id());
+    assert_eq!(
+        vp.background_depth().unwrap().version(),
+        directdraw::Version::V1
+    );
+    assert_eq!(
+        vp.background_depth2().unwrap().version(),
+        directdraw::Version::V4
+    );
+    assert!(d.set_background_depth(&vp, Some(&dest)).is_err());
+    d.add_viewport(&vp).unwrap();
+    let image = dest.backing_image().unwrap();
+    image.try_write(|b| b.fill(0x42)).unwrap();
+    source
+        .backing_image()
+        .unwrap()
+        .try_write(|b| b[2..4].fill(0xff))
+        .unwrap();
+    let r = [Rect {
+        left: 1,
+        top: 0,
+        right: 2,
+        bottom: 1,
+    }];
+    d.clear_viewport(&mut Recorder::default(), &vp, &r, false, true)
+        .unwrap();
+    image
+        .try_read(|b| {
+            assert_eq!(
+                &b[..12],
+                &[
+                    0x42, 0x42, 0x42, 0x42, 0x42, 255, 255, 255, 0x42, 0x42, 0x42, 0x42
+                ]
+            );
+        })
+        .unwrap();
+    d.set_background_depth2(&vp, None).unwrap();
+    assert!(vp.background_depth().is_none());
+}
+
+#[test]
 fn viewport_native_transform_honors_strides_clip_intersection_and_failure_atomicity() {
     let dd = factory();
     let mut d = device(&dd, Version::V2);

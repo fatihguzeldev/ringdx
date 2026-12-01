@@ -1,6 +1,12 @@
 mod vertices;
-pub use vertices::TransformData;
 use super::*;
+use crate::graphics::Image;
+pub use vertices::TransformData;
+
+pub(super) enum ClearDepth {
+    Value(f32),
+    Field(Surface),
+}
 
 impl Device {
     /// D3D3 packs two bits per frustum plane and an overall classification.
@@ -136,7 +142,14 @@ impl Device {
         } else {
             None
         };
-        self.clear_view(r, viewport.get(), rects, rgba, depth.then_some(1.), None)
+        self.clear_view(
+            r,
+            viewport.get(),
+            rects,
+            rgba,
+            viewport.depth_clear(depth.then_some(1.)),
+            None,
+        )
     }
     pub fn clear_viewport2(
         &self,
@@ -151,11 +164,68 @@ impl Device {
         if viewport.data.borrow().owner != Some(self.id) {
             return Err(Direct3dError::INVALID_VIEWPORT);
         }
-        self.clear_view(r, viewport.get(), rects, color, depth, stencil)
+        if depth.is_some_and(|n| !(0.0..=1.0).contains(&n)) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        self.clear_view(
+            r,
+            viewport.get(),
+            rects,
+            color,
+            viewport.depth_clear(depth),
+            stencil,
+        )
+    }
+    pub fn set_background_depth(&self, v: &ViewportObject, field: Option<&Surface>) -> Result<()> {
+        if field.is_some_and(|s| s.descriptor().format != PixelFormat::Z16) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        self.bind_depth_field(v, field)
+    }
+    pub fn set_background_depth2(&self, v: &ViewportObject, field: Option<&Surface>) -> Result<()> {
+        self.at_least(Version::V3)?;
+        self.bind_depth_field(v, field)
+    }
+    fn bind_depth_field(&self, v: &ViewportObject, field: Option<&Surface>) -> Result<()> {
+        self.legacy()?;
+        if v.data.borrow().owner.is_some_and(|id| id != self.id) {
+            return Err(Direct3dError::INVALID_VIEWPORT);
+        }
+        if let Some(s) = field {
+            if !self.target.same_device(s) || s.descriptor().role != directdraw::Role::Depth {
+                return Err(Direct3dError::INVALID_PARAMETERS);
+            }
+            s.backing_image()?;
+        }
+        v.data.borrow_mut().background_depth = field.cloned();
+        Ok(())
     }
 }
 
 impl ViewportObject {
+    pub fn background_depth(&self) -> Option<Surface> {
+        self.data
+            .borrow()
+            .background_depth
+            .as_ref()
+            .map(|s| s.query_interface(directdraw::Version::V1))
+    }
+    pub fn background_depth2(&self) -> Option<Surface> {
+        self.data
+            .borrow()
+            .background_depth
+            .as_ref()
+            .map(|s| s.query_interface(directdraw::Version::V4))
+    }
+    fn depth_clear(&self, value: Option<f32>) -> Option<ClearDepth> {
+        value.map(|value| {
+            self.data
+                .borrow()
+                .background_depth
+                .clone()
+                .map_or(ClearDepth::Value(value), ClearDepth::Field)
+        })
+    }
     pub fn update_light(&self, id: u32, light: Light) -> Result<()> {
         light.validate()?;
         self.data
@@ -211,4 +281,68 @@ impl Device {
             _ => Err(Direct3dError::INVALID_PARAMETERS),
         }
     }
+}
+
+pub(super) fn restore_depth_field(
+    renderer: &mut impl Renderer,
+    field: &Surface,
+    dest: &Image,
+    rects: &[Rect],
+) -> Result<()> {
+    let src = field.backing_image()?;
+    if src.leased() {
+        return Err(directdraw::Error::SurfaceBusy.into());
+    }
+    if rects
+        .iter()
+        .any(|r| r.right > src.width() || r.bottom > src.height())
+    {
+        return Err(Direct3dError::INVALID_PARAMETERS);
+    }
+    if src.id() == dest.id() {
+        return Ok(());
+    }
+    match renderer.copy_depth_field(&src, dest, rects) {
+        Ok(()) => return Ok(()),
+        Err(RenderError::Unsupported) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let from = src.format().bytes_per_pixel() as usize;
+    let to = dest.format().bytes_per_pixel() as usize;
+    src.try_read(|source| {
+        dest.try_write(|destination| {
+            for r in rects {
+                for y in r.top..r.bottom {
+                    let origin = y as usize * src.pitch() as usize;
+                    let start = y as usize * dest.pitch() as usize;
+                    let row =
+                        &source[origin + r.left as usize * from..origin + r.right as usize * from];
+                    let result = &mut destination
+                        [start + r.left as usize * to..start + r.right as usize * to];
+                    if from == 2 && to == 2 {
+                        result.copy_from_slice(row);
+                        continue;
+                    }
+                    for (s, d) in row.chunks_exact(from).zip(result.chunks_exact_mut(to)) {
+                        match (from, to) {
+                            (4, 4) => d[1..].copy_from_slice(&s[1..]),
+                            (2, 4) => {
+                                let z = u64::from(u16::from_le_bytes(s.try_into().unwrap()));
+                                let z = ((z * 0xff_ffff + 0x7fff) / 0xffff) as u32;
+                                d[1..].copy_from_slice(&z.to_le_bytes()[..3]);
+                            }
+                            (4, 2) => {
+                                let z = u64::from(u32::from_le_bytes(s.try_into().unwrap()) >> 8);
+                                let z = ((z * 0xffff + 0x7f_ffff) / 0xff_ffff) as u16;
+                                d.copy_from_slice(&z.to_le_bytes());
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        })
+    })
+    .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?
+    .map_err(|_| Direct3dError::from(RenderError::WouldBlock))
 }

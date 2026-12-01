@@ -435,6 +435,9 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    fn copy_depth_field(&mut self, field: &Image, depth: &Image, rects: &[Rect]) -> Result<()> {
+        Renderer::copy_depth_field(self, field, depth, rects)
+    }
     fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
         self.flush()?;
         let pending = crate::graphics::BlitCompletion::default();

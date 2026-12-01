@@ -13,3 +13,6 @@
     let z=u32(round(textureLoad(depth,xy,0)*16777215.0));
     return (z<<8u) | textureLoad(stencil,xy,0).x;
 }
+@fragment fn copy_depth(@builtin(position) p:vec4f)->@builtin(frag_depth) f32 {
+    return textureLoad(depth,vec2i(p.xy),0);
+}

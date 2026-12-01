@@ -54,6 +54,7 @@ pub use factory::{
     DeviceCreation, Factory, SdkProfile, direct3d_create8, direct3d_create9, direct3d_create9ex,
 };
 pub mod mono;
+pub mod patch;
 mod resources;
 pub use resources::{
     Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,

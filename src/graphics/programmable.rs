@@ -163,4 +163,9 @@ pub struct Draw<'a> {
 
 pub trait Backend {
     fn draw(&mut self, draw: &Draw<'_>) -> Result<(), RenderError>;
+
+    /// Caller-supplied geometry is a snapshot for this draw. Backends may stage it in the batch.
+    fn draw_transient(&mut self, draw: &Draw<'_>) -> Result<(), RenderError> {
+        self.draw(draw)
+    }
 }

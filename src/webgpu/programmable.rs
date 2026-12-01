@@ -15,6 +15,7 @@ use std::{cell::OnceCell, collections::HashSet, ops::Range};
 #[derive(Default)]
 pub(super) struct State {
     geometry: geometry::Geometry,
+    transient: Option<upload::UploadPages>,
     pipelines: pipeline::Pipelines,
     uniforms: OnceCell<uniforms::Uniforms>,
     textures: textures::Textures,
@@ -175,6 +176,14 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
 }
 impl Backend for Renderer {
     fn draw(&mut self, draw: &Draw) -> Result<()> {
+        self.draw_program(draw, false)
+    }
+    fn draw_transient(&mut self, draw: &Draw) -> Result<()> {
+        self.draw_program(draw, true)
+    }
+}
+impl Renderer {
+    fn draw_program(&mut self, draw: &Draw, transient: bool) -> Result<()> {
         self.live()?;
         let (viewport, scissor) = validate(draw, &self.limits)?;
 
@@ -199,7 +208,7 @@ impl Backend for Renderer {
             geometry::layout(draw, &self.limits)?;
             return Ok(());
         }
-        let reusable = draw.points.is_none() && draw.textures.is_empty();
+        let reusable = !transient && draw.points.is_none() && draw.textures.is_empty();
         if reusable
             && let Some(p) = self.program.batch.as_mut()
             && p.matches(draw)
@@ -281,33 +290,44 @@ impl Backend for Renderer {
         let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
         let mut gpu_streams = Vec::new();
         let mut all_resident = true;
+        let mut bind = |data: &std::rc::Rc<[u8]>, window, offset| {
+            if transient {
+                let pages = self.program.transient.get_or_insert_with(|| {
+                    upload::UploadPages::new(
+                        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX,
+                        4,
+                    )
+                });
+                let slice = pages.put(&self.device, data);
+                self.stats.geometry_bytes_uploaded += data.len().next_multiple_of(4) as u64;
+                (
+                    (*slice.buffer).clone(),
+                    u64::from(slice.offset) + u64::from(offset),
+                )
+            } else {
+                let (buffer, full) = self.program.geometry.bind(
+                    &self.device,
+                    &self.queue,
+                    data,
+                    window,
+                    &mut self.stats.geometry_bytes_uploaded,
+                );
+                all_resident &= full;
+                (buffer, u64::from(offset))
+            }
+        };
         for (slot, _) in inputs.0.iter().enumerate().filter(|(_, s)| s.is_some()) {
             let source = streams.iter().find(|s| s.slot == slot as u32).unwrap();
-            let (buffer, full) = self.program.geometry.bind(
-                &self.device,
-                &self.queue,
+            let (buffer, offset) = bind(
                 &source.data,
                 geometry::fetch_window(draw, source),
-                &mut self.stats.geometry_bytes_uploaded,
+                source.byte_offset,
             );
-            all_resident &= full;
-            gpu_streams.push((source.slot, buffer, u64::from(source.byte_offset)));
+            gpu_streams.push((source.slot, buffer, offset));
         }
         let index = draw.indices.filter(|_| expanded.is_none()).map(|i| {
-            (
-                self.program
-                    .geometry
-                    .bind(
-                        &self.device,
-                        &self.queue,
-                        &i.data,
-                        0..i.data.len(),
-                        &mut self.stats.geometry_bytes_uploaded,
-                    )
-                    .0,
-                u64::from(i.byte_offset),
-                pipeline::index(i.format),
-            )
+            let (buffer, offset) = bind(&i.data, 0..i.data.len(), i.byte_offset);
+            (buffer, offset, pipeline::index(i.format))
         });
         let pass = self.program.batch.get_or_insert_with(|| {
             let mut padded = Vec::new();
@@ -522,7 +542,13 @@ impl Renderer {
             );
         }
         self.program.uniforms.get_mut().unwrap().flush(&self.queue);
+        if let Some(pages) = &mut self.program.transient {
+            pages.flush(&self.queue);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(pages) = &mut self.program.transient {
+            pages.retire();
+        }
         self.stats.batches += 1;
         self.stats.render_passes += 1;
         self.stats.draws += batch.calls.len() as u64;

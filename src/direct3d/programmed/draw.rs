@@ -8,7 +8,7 @@ use crate::{
 };
 use std::{collections::HashMap, rc::Rc};
 mod geometry;
-pub(super) use geometry::Fans;
+pub(super) use geometry::{Fans, UpScratch};
 use geometry::{index_value, index_view, index_width};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,9 +62,12 @@ pub(super) enum Input<'a> {
     Owned(Rc<[u8]>),
 }
 impl Input<'_> {
-    fn retain(&self, end: usize) -> Result<Rc<[u8]>> {
+    fn retain(&self, end: usize, scratch: &UpScratch, limit: u64) -> Result<Rc<[u8]>> {
+        if end as u64 > limit {
+            return Err(Error::OUT_OF_VIDEO_MEMORY);
+        }
         match self {
-            Self::Borrowed(b) => owned(b.get(..end).ok_or(Error::INVALID_CALL)?),
+            Self::Borrowed(b) => scratch.capture(b.get(..end).ok_or(Error::INVALID_CALL)?),
             Self::Owned(b) if b.len() >= end => Ok(b.clone()),
             _ => Err(Error::INVALID_CALL),
         }
@@ -77,13 +80,6 @@ pub(super) struct Programs {
     last: Option<(VariantKey, Rc<PipelineShader>)>,
     source_bytes: usize,
     missing_texture: Option<g::Image>,
-}
-fn owned(bytes: &[u8]) -> Result<Rc<[u8]>> {
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(bytes.len())
-        .map_err(|_| Error::OUT_OF_MEMORY)?;
-    copy.extend_from_slice(bytes);
-    Ok(copy.into())
 }
 impl Device {
     pub fn draw_primitive(
@@ -312,6 +308,13 @@ impl Device {
         if let Some((record, range)) = key.and_then(|k| self.state.replay.find(k)) {
             return record.submit(&self.state, range, b);
         }
+        let transient = matches!(
+            &source,
+            Geometry::User {
+                vertices: Input::Borrowed(_),
+                ..
+            }
+        );
         let (primitive, n) = kind.shape(count)?;
         let mut physical = None;
         let (first, info, mut elements, user) = match source {
@@ -361,7 +364,11 @@ impl Device {
                         .checked_mul(index_width(format))
                         .ok_or(Error::INVALID_CALL)?;
                     el = Some(gpu::Elements {
-                        data: bytes.retain(size)?,
+                        data: bytes.retain(
+                            size,
+                            &self.up_indices,
+                            self.factory.limits().buffer_bytes,
+                        )?,
                         format,
                         byte_offset: 0,
                     });
@@ -514,7 +521,11 @@ impl Device {
                     .any(|k| matches!(rs(k), 14 | 15)))
             .then(|| rs(193)),
         };
-        b.draw(&packet)?;
+        if transient {
+            b.draw_transient(&packet)?;
+        } else {
+            b.draw(&packet)?;
+        }
         if let Some(record) =
             key.and_then(|k| super::replay::Record::capture(k, &self.state, &packet))
         {

@@ -1,5 +1,32 @@
 use super::*;
-use std::{ops::Range, rc::Weak};
+use std::{cell::RefCell, ops::Range, rc::Weak};
+
+#[derive(Default)]
+pub(in crate::direct3d::programmed) struct UpScratch(RefCell<Option<Rc<[u8]>>>);
+
+impl UpScratch {
+    pub(super) fn capture(&self, bytes: &[u8]) -> Result<Rc<[u8]>> {
+        let mut slot = self.0.borrow_mut();
+        if let Some(previous) = slot.as_mut()
+            && previous.len() == bytes.len()
+        {
+            if let Some(dst) = Rc::get_mut(previous) {
+                dst.copy_from_slice(bytes);
+                return Ok(previous.clone());
+            }
+            // A retaining backend can keep earlier draws alive. Preserve their bytes.
+            if previous.as_ref() == bytes {
+                return Ok(previous.clone());
+            }
+        }
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(bytes.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        copy.extend_from_slice(bytes);
+        Ok(slot.insert(copy.into()).clone())
+    }
+}
+
 fn extent(first: u32, n: u32, stride: u32, field_end: u32, offset: u32) -> Result<usize> {
     if n == 0 {
         return Ok(offset as usize);
@@ -135,7 +162,11 @@ impl Device {
                     size,
                     0,
                 )?;
-                (bytes.retain(end)?, 0, stride)
+                (
+                    bytes.retain(end, &self.up_vertices, self.factory.limits().buffer_bytes)?,
+                    0,
+                    stride,
+                )
             } else {
                 let s = self.state.streams[slot]
                     .as_ref()

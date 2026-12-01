@@ -60,6 +60,13 @@ pub struct SurfaceCreate {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Desc {
+    Mono {
+        width: u32,
+        height: u32,
+        texture: bool,
+        text_api: bool,
+        extended: bool,
+    },
     Texture(SharedTextureCreate),
     Buffer(BufferCreate),
     Surface {
@@ -217,6 +224,59 @@ impl SharedResources {
     }
 }
 impl Device {
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_mono_with_handle(
+        &mut self,
+        registry: &mut SharedResources,
+        width: u32,
+        height: u32,
+        pool: Pool,
+        text_api: bool,
+        texture: bool,
+        extended: bool,
+        handle: Option<&mut u64>,
+    ) -> Result<mono::MonoSurface> {
+        if self.version() != Version::D3d9Ex || handle.is_some() && pool != Pool::Default {
+            return Err(Error::INVALID_CALL);
+        }
+        let desc = Desc::Mono {
+            width,
+            height,
+            texture,
+            text_api,
+            extended,
+        };
+        if let Some(token) = handle.as_deref()
+            && *token != 0
+        {
+            self.factory()
+                .limits()
+                .check_extent(TextureKind::Texture2D, width, height, 1)?;
+            let (h, b) = registry.open(self, SharedToken(*token), desc)?;
+            let Storage::Buffer(data) = &b.storage else {
+                return Err(Error::INVALID_CALL);
+            };
+            let backing = Buffer {
+                handle: h.reference(true),
+                data: data.clone(),
+            };
+            return Ok(mono::MonoSurface::from_buffer(
+                backing, width, height, texture,
+            ));
+        }
+        let m = self.create_mono_surface(width, height, pool, text_api, texture)?;
+        if let Some(handle) = handle {
+            *handle = registry
+                .publish(
+                    self,
+                    desc,
+                    Storage::Buffer(m.backing.data.clone()),
+                    m.backing.life(),
+                )?
+                .0;
+        }
+        Ok(m)
+    }
     pub fn create_shared_texture(
         &mut self,
         registry: &mut SharedResources,
@@ -311,7 +371,8 @@ impl Device {
     ) -> Result<Surface> {
         if extended && self.version() != Version::D3d9Ex
             || handle.is_some() && (self.version() == Version::D3d8 || d.pool != Pool::Default)
-            || d.usage.0 != 0
+            || !extended && d.usage.0 != 0
+            || d.usage.0 & !(0x3800 | 0x00800000) != 0
             || d.kind == SurfaceKind::Texture
             || d.discard && d.kind != SurfaceKind::Depth
             || d.quality != 0
@@ -320,7 +381,7 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
-        if d.samples != 0 {
+        if d.samples != 0 || d.usage.0 & 0x3800 != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
         self.factory()
@@ -348,11 +409,12 @@ impl Device {
                 handle: h.reference(true),
                 image: image.clone(),
                 kind: d.kind,
-                usage,
+                usage: Usage(usage.0 | d.usage.0),
                 lockable: d.lockable || d.kind == SurfaceKind::Plain,
             });
         }
-        let s = self.create_surface(d.width, d.height, d.format, d.kind, d.pool, d.lockable)?;
+        let mut s = self.create_surface(d.width, d.height, d.format, d.kind, d.pool, d.lockable)?;
+        s.usage.0 |= d.usage.0;
         if let Some(handle) = handle {
             *handle = registry
                 .publish(self, desc, Storage::Surface(s.image.clone()), s.life())?

@@ -136,6 +136,7 @@ pub enum Residency {
 }
 #[derive(Clone, Copy)]
 pub enum ResourceRef<'a> {
+    Mono(&'a mono::MonoSurface),
     Buffer(&'a Buffer),
     Surface(&'a Surface),
     Texture(&'a Texture),
@@ -153,6 +154,10 @@ impl Device {
         let mut result = Residency::GpuAccessible;
         for resource in resources {
             let accessible = match resource {
+                ResourceRef::Mono(m) => {
+                    self.validate(m.backing.life())?;
+                    m.resident(renderer)
+                }
                 ResourceRef::Buffer(b) => {
                     self.validate(b.life())?;
                     !b.is_locked() && renderer.buffer_resident(&b.snapshot()?)

@@ -226,6 +226,14 @@ impl Buffer {
         if !self.life().can_lock.get() {
             return Err(Error::INVALID_CALL);
         }
+        self.lock_storage(offset, size, flags)
+    }
+    pub(super) fn lock_storage(
+        &self,
+        offset: usize,
+        size: usize,
+        flags: LockFlags,
+    ) -> Result<BufferLock> {
         flags.check(self.data.usage, true)?;
         let old = self.data.bytes.borrow();
         let end = if size == 0 {

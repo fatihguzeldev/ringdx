@@ -75,8 +75,11 @@ impl Probe {
         Ok(())
     }
     pub async fn verify_d3d9_scaled_copy(&mut self) -> Result<(), JsValue> {
-        use d3d::programmed::{Factory, Pool, PresentationParameters, SurfaceKind, Version};
-        let mut device = Factory::new(Version::D3d9)
+        use d3d::programmed::{
+            Error, Factory, LockFlags, Pool, PresentationParameters, SharedResources,
+            SurfaceFormatEx, SurfaceKind, Usage, Version,
+        };
+        let mut device = Factory::new(Version::D3d9Ex)
             .create_device(
                 1,
                 1,
@@ -84,14 +87,20 @@ impl Probe {
             )
             .map_err(js)?;
         let dst = device.back_buffer(0).map_err(js)?;
+        let mut registry = SharedResources::new();
         let source = device
-            .create_surface(
-                2,
-                1,
-                PixelFormat::Argb8888,
-                SurfaceKind::RenderTarget,
-                Pool::Default,
-                false,
+            .create_render_target_ex(
+                &mut registry,
+                SurfaceFormatEx {
+                    width: 2,
+                    height: 1,
+                    format: 21,
+                    usage: Usage(0),
+                },
+                0,
+                0,
+                true,
+                None,
             )
             .map_err(js)?;
         let read = device
@@ -120,6 +129,30 @@ impl Probe {
                 0xff0000ff,
             )
             .map_err(js)?;
+        let busy = LockFlags(LockFlags::READ_ONLY | LockFlags::DO_NOT_WAIT);
+        if !matches!(
+            device
+                .lock_surface(&mut self.renderer, &source, None, busy)
+                .await,
+            Err(Error::WAS_STILL_DRAWING)
+        ) {
+            return Err(js(
+                "busy lockable render target did not report WASSTILLDRAWING",
+            ));
+        }
+        let pixels = device
+            .lock_surface(
+                &mut self.renderer,
+                &source,
+                None,
+                LockFlags(LockFlags::READ_ONLY),
+            )
+            .await
+            .map_err(js)?;
+        if pixels.bytes()[..8] != [0, 0, 255, 255, 255, 0, 0, 255] {
+            return Err(js("blocking render-target lock returned stale pixels"));
+        }
+        pixels.unlock().map_err(js)?;
         for (filter, red) in [(1, [255, 255, 0, 0]), (2, [255, 191, 64, 0])] {
             device
                 .stretch_rect(&mut self.renderer, &source, None, &dst, None, filter)

@@ -100,7 +100,9 @@ mod query;
 pub use query::{EventQuery, QueryIssue, QueryType, TimerQuery};
 mod depth;
 mod dirty;
+mod surfaces_ex;
 mod targets;
+pub use surfaces_ex::{Surface9, SurfaceFormatEx};
 mod transfers;
 mod validation;
 

@@ -679,7 +679,7 @@ impl Device {
                 members.insert(Member::ClipPlane(i));
             }
         }
-        for key in (0..=209).filter(|k| known_render(self.version,*k)) {
+        for key in (0..=209).filter(|k| known_render(self.version, *k)) {
             if kind == StateBlockKind::All
                 || kind == StateBlockKind::Pixel && pixel_render(key)
                 || kind == StateBlockKind::Vertex && vertex_render(key)

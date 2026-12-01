@@ -35,6 +35,24 @@ pub enum ComposeOp {
 }
 
 impl MonoSurface {
+    pub(super) fn from_buffer(backing: Buffer, width: u32, height: u32, texture: bool) -> Self {
+        Self {
+            backing,
+            width,
+            height,
+            texture,
+            pitch: width.div_ceil(32) as usize * 4,
+            cache: Default::default(),
+        }
+    }
+    pub(super) fn resident(&self, renderer: &impl crate::graphics::Renderer) -> bool {
+        self.cache.borrow().as_ref().is_some_and(|c| {
+            c.version
+                .upgrade()
+                .is_some_and(|v| self.backing.matches(&v))
+                && renderer.image_resident(&c.image)
+        })
+    }
     pub fn is_texture(&self) -> bool {
         self.texture
     }
@@ -79,19 +97,9 @@ impl Device {
         }
         let pitch = width.div_ceil(32) as usize * 4;
         let usage = Usage(if text_api { Usage::TEXT_API } else { 0 });
-        Ok(MonoSurface {
-            cache: Default::default(),
-            backing: self.create_buffer(
-                BufferKind::Vertex,
-                pitch * height as usize,
-                usage,
-                pool,
-            )?,
-            width,
-            height,
-            pitch,
-            texture,
-        })
+        let backing =
+            self.create_buffer(BufferKind::Vertex, pitch * height as usize, usage, pool)?;
+        Ok(MonoSurface::from_buffer(backing, width, height, texture))
     }
 
     pub fn set_convolution_mono_kernel(
@@ -245,7 +253,7 @@ impl Device {
         if descriptors.is_empty() {
             return Ok(());
         }
-        let mut write = dest.lock(LockFlags(0))?;
+        let mut write = dest.backing.lock_storage(0, 0, LockFlags(0))?;
         let output = write.bytes_mut()?;
         for d in descriptors.chunks_exact(8) {
             let ([sx, sy, w, h], [dx, dy]) = glyph(d)?;
@@ -300,7 +308,7 @@ impl Device {
             return Err(Error::INVALID_CALL);
         }
         let src = source.backing.snapshot()?;
-        let mut lock = dest.lock(LockFlags(0))?;
+        let mut lock = dest.backing.lock_storage(0, 0, LockFlags(0))?;
         let dst = lock.bytes_mut()?;
         let width = r.right - r.left;
         for row in 0..(r.bottom - r.top) {
@@ -342,7 +350,7 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
-        let mut lock = surface.lock(LockFlags(0))?;
+        let mut lock = surface.backing.lock_storage(0, 0, LockFlags(0))?;
         let data = lock.bytes_mut()?;
         for y in r.top..r.bottom {
             for x in r.left..r.right {

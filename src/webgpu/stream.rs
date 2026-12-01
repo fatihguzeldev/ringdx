@@ -25,15 +25,27 @@ impl Mirror {
             .map_err(|_| super::RenderError::OutOfMemory)
     }
 
+    #[inline]
     fn append(&mut self, next: &[u8]) -> u64 {
         let start = self.used;
         self.used += next.len();
         let shared = self.used.min(self.bytes.len());
         let old = &self.bytes[start..shared];
-        let changed = changed_range(old, next);
-        if changed.is_empty() {
-            return 0;
-        }
+        let common = old.len();
+        let changed = if crate::graphics::same_bytes(old, &next[..common]) {
+            if common == next.len() {
+                return 0;
+            }
+            common..next.len()
+        } else {
+            differing_range(old, next)
+        };
+        self.update(start, shared, next, changed)
+    }
+
+    #[inline(never)]
+    fn update(&mut self, start: usize, shared: usize, next: &[u8], changed: Range<usize>) -> u64 {
+        let old = &self.bytes[start..shared];
         if self.words.enabled()
             && let Some(edit) = self.words.capture(
                 start + changed.start,
@@ -318,6 +330,12 @@ fn changed_range(previous: &[u8], next: &[u8]) -> Range<usize> {
     if crate::graphics::same_bytes(before, after) {
         return common..next.len();
     }
+    differing_range(previous, next)
+}
+fn differing_range(previous: &[u8], next: &[u8]) -> Range<usize> {
+    let common = previous.len().min(next.len());
+    let before = &previous[..common];
+    let after = &next[..common];
     // Use wide memcmp blocks on the unchanged vertices surrounding a small edit.
     let prefix = before
         .chunks_exact(256)

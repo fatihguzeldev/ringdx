@@ -182,13 +182,15 @@ impl Factory {
         caps[16..19].fill(FILTERS);
         caps[16] |= 0x04000400; // anisotropic minification and magnification on 2D textures
         caps[19..21].fill(0x3f); // wrap, mirror, clamp, border, independent axes and mirror-once
+        caps[21] = 0x1f; // textured, depth-tested, blended, alpha-tested and fogged lines
         caps[22] = limits.texture_2d; // MaxTextureWidth
         caps[23] = limits.texture_2d; // MaxTextureHeight
         caps[24] = limits.texture_3d; // MaxVolumeExtent
-        caps[25] = limits.texture_2d; // MaxTextureRepeat
+        caps[25] = limits.texture_2d.max(8192); // MaxTextureRepeat
         caps[26] = limits.texture_2d; // MaxTextureAspectRatio
         caps[27] = 16; // MaxAnisotropy
         caps[28] = 1e10f32.to_bits(); // MaxVertexW
+        caps[29..33].copy_from_slice(&[-8192f32, -8192., 8192., 8192.].map(f32::to_bits)); // automatic viewport clipping in screen space
         caps[34] = 0xff; // stencil operators
         caps[35] = 8 | 0x100000; // eight texture coordinates and per-vertex point size
         caps[36] = 0x03ff_ffff; // fixed texture combiner operations

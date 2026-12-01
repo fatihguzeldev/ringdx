@@ -124,6 +124,9 @@ impl SwapChain {
     pub(super) fn id(&self) -> u64 {
         self.0.handle.life.id
     }
+    pub(super) fn life(&self) -> &super::resources::Life {
+        &self.1.life
+    }
     pub fn back_buffer(&self, index: u32) -> Result<Surface> {
         let mut surface = self.0.chain.borrow().back(index as usize)?.reference(true);
         surface.parent = Some(Rc::new(resources::SurfaceParent::Additional(
@@ -210,24 +213,21 @@ impl Device {
             .map(SwapChain::exposed)
             .ok_or(Error::INVALID_CALL)
     }
+    /// The active adapter mode can differ from the chain's requested buffer size.
+    pub fn swap_chain_display_mode(&self, chain: usize) -> Result<super::abi::DisplayModeEx> {
+        if chain != 0 {
+            let extra = self.additional_swap_chain(chain - 1)?;
+            self.validate(extra.life())?;
+        }
+        self.factory.display_mode(self.creation.adapter)
+    }
     fn display_clock(&self, chain: usize) -> Result<crate::directdraw::DisplayMode> {
-        let p = if chain == 0 {
-            self.params
-        } else {
-            self.additional_swap_chain(chain - 1)?.parameters()
-        };
-        let out = self.factory.display_mode(self.creation.adapter)?;
-        let h = if p.windowed { out.height } else { p.height };
-        let hz = if p.refresh_hz == 0 {
-            out.refresh_hz
-        } else {
-            p.refresh_hz
-        };
+        let mode = self.swap_chain_display_mode(chain)?;
         Ok(crate::directdraw::DisplayMode::new(
-            out.width,
-            h,
+            mode.width,
+            mode.height,
             32,
-            hz.max(1),
+            mode.refresh_hz.max(1),
         ))
     }
     pub fn raster_status(
@@ -324,7 +324,9 @@ impl Device {
             && renderer
                 .output_hidden(window, self.primary_window())
                 .is_some_and(|signal| signal.is_complete());
-        self.checked_present_status(host_occluded || hidden)
+        self.checked_present_status(
+            host_occluded || hidden || window == 0 && self.output.occluded(),
+        )
     }
 
     pub fn present(
@@ -519,8 +521,12 @@ impl Device {
         } else {
             back.image.clone()
         };
-        let occluded = self.occluded || hidden.as_ref().is_some_and(BlitCompletion::is_complete);
-        if self.version == Version::D3d9Ex && (occluded || self.mode_changed) {
+        let occluded = self.occluded
+            || self.output.occluded()
+            || hidden.as_ref().is_some_and(BlitCompletion::is_complete);
+        if self.version == Version::D3d9Ex
+            && (occluded || self.mode_changed || self.output.mode_changed())
+        {
             return Ok(PresentAttempt::Accepted(Presented {
                 image,
                 count: chain.history.accepted,

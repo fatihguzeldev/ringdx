@@ -426,3 +426,145 @@ fn managed_preload_reuses_resident_levels_and_skips_locked_or_nonmanaged_resourc
         assert_eq!(cache.streams.len(), usize::from(pool == Pool::Managed));
     }
 }
+
+#[test]
+fn fullscreen_ex_mode_follows_the_live_output_across_factory_device_and_chain_getters() {
+    use crate::directdraw::{AdapterSelector, DisplayMode, DisplaySession};
+    let desktop = DisplayMode::new(64, 48, 32, 60);
+    let low = DisplayMode::new(80, 60, 32, 60);
+    let high = DisplayMode::new(80, 60, 32, 75);
+    let session = DisplaySession::with_modes(desktop, vec![desktop, low, high], 8 << 20).unwrap();
+    let dd = session.create(AdapterSelector::Default, 0).unwrap();
+    let observer = direct3d_create9(32, session.clone()).unwrap();
+    let other_ex = direct3d_create9ex(32, session.clone()).unwrap();
+    let mut o = Objects::new(2);
+    let f = o
+        .export_factory(direct3d_create9ex(32, session).unwrap())
+        .unwrap();
+    let mut params = [0u8; 56];
+    for (at, value) in [(0, 80u32), (4, 60), (8, 22), (12, 1), (24, 1), (28, 7)] {
+        params[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut mode = [0u8; 24];
+    mode[..4].copy_from_slice(&24u32.to_le_bytes());
+    let high_mode = abi::DisplayModeEx {
+        width: 80,
+        height: 60,
+        refresh_hz: 75,
+        format: PixelFormat::Xrgb8888,
+        scanline_ordering: 1,
+    };
+    high_mode.write(&mut mode).unwrap();
+    let ctor = DeviceCreation {
+        adapter: 0,
+        device_type: 1,
+        focus_window: 7,
+        behavior: 0x40,
+    };
+    let original = params;
+    let d = o
+        .create_device(
+            f,
+            3,
+            ctor,
+            PointerWidth::Bits32,
+            &mut params,
+            [0, 0],
+            Some(&mode),
+        )
+        .unwrap();
+    let window = PresentationParameters::windowed(8, 6, PixelFormat::Argb8888);
+    let mut hidden = other_ex.create_device(4, 6, window).unwrap();
+    assert_eq!(hidden.test_cooperative_level(), Ok(()));
+    assert_eq!(hidden.check_device_state(), Ok(PresentStatus::Occluded));
+    assert_eq!(
+        hidden
+            .present_with(PresentRequest::full(), |_, _, _| panic!("occluded"))
+            .unwrap()
+            .status,
+        PresentStatus::Occluded
+    );
+    assert_eq!(dd.display_mode(), high);
+    assert_eq!(observer.display_mode(0), Ok(high_mode));
+
+    let main = o.swap_chain(d, 0).unwrap();
+    let extra = o
+        .create_additional_chain(
+            d,
+            PresentationParameters::windowed(8, 6, PixelFormat::Argb8888),
+        )
+        .unwrap();
+    assert_eq!(o.swap_chain_display_mode(main), Ok(high_mode));
+    let mut rotation = 9;
+    let mut encoded = [0xff; 28];
+    assert_eq!(
+        o.swap_chain_display_mode_ex(extra, &mut encoded, Some(&mut rotation)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!((encoded, rotation), ([0xff; 28], 9));
+    encoded[..4].copy_from_slice(&24u32.to_le_bytes());
+    o.swap_chain_display_mode_ex(extra, &mut encoded, Some(&mut rotation))
+        .unwrap();
+    assert_eq!(abi::DisplayModeEx::decode(&encoded), Ok(high_mode));
+    assert_eq!((&encoded[24..], rotation), (&[0xff; 4][..], 1));
+    rotation = 9;
+    let device = o.device_mut(d).unwrap();
+    assert_eq!(
+        device.get_display_mode_ex(2, None, Some(&mut rotation)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(rotation, 9);
+    device
+        .get_display_mode_ex(1, None, Some(&mut rotation))
+        .unwrap();
+    assert_eq!(rotation, 1);
+    let mut low_mode = high_mode;
+    low_mode.refresh_hz = 60;
+    low_mode.write(&mut mode).unwrap();
+    device
+        .reset_from_parameters(
+            3,
+            PointerWidth::Bits32,
+            &mut params,
+            [0, 0],
+            Some(&mode),
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(dd.display_mode(), low);
+    assert_eq!(o.swap_chain_display_mode(extra), Ok(low_mode));
+    let mut windowed = original;
+    windowed[32] = 1;
+    o.device_mut(d)
+        .unwrap()
+        .reset_from_parameters(
+            3,
+            PointerWidth::Bits32,
+            &mut windowed,
+            [0, 0],
+            None,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(dd.display_mode(), desktop);
+    let mut fullscreen = original;
+    o.device_mut(d)
+        .unwrap()
+        .reset_from_parameters(
+            3,
+            PointerWidth::Bits32,
+            &mut fullscreen,
+            [0, 0],
+            Some(&mode),
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(o.release(d), Ok(2));
+    o.release(main).unwrap();
+    assert_eq!(dd.display_mode(), low);
+    o.release(extra).unwrap();
+    assert_eq!(dd.display_mode(), desktop);
+    assert_eq!(hidden.check_device_state(), Ok(PresentStatus::ModeChanged));
+    hidden.reset(4, window).unwrap();
+    assert_eq!(hidden.check_device_state(), Ok(PresentStatus::Presented));
+}

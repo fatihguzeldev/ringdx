@@ -249,7 +249,7 @@ impl Factory {
             focus_window: params.window,
             behavior: 0x40,
         };
-        Device::new(self.clone(), creation, thread, process, params)
+        Device::new(self.clone(), creation, thread, process, params, None)
     }
     pub fn create_device_on(
         &self,
@@ -278,43 +278,55 @@ impl Factory {
         if creation.device_type != 1 || flags & (0x200 | 0x10) != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
-        self.check_fullscreen(creation.adapter, params, fullscreen)?;
-        Device::new(self.clone(), creation, thread, process, params)
+        Device::new(self.clone(), creation, thread, process, params, fullscreen)
     }
-    pub(super) fn check_fullscreen(
+    pub(super) fn output_owner(
+        &self,
+        creation: DeviceCreation,
+    ) -> Result<crate::directdraw::OutputOwner> {
+        self.0
+            .displays
+            .output_owner(
+                creation.adapter,
+                Rc::as_ptr(&self.0) as usize,
+                creation.focus_window,
+            )
+            .map_err(super::device::mode_error)
+    }
+    pub(super) fn fullscreen_mode(
         &self,
         adapter: u32,
         params: PresentationParameters,
         fullscreen: Option<DisplayModeEx>,
-    ) -> Result<()> {
+    ) -> Result<Option<DisplayMode>> {
         if fullscreen.is_some() && (self.version() != Version::D3d9Ex || params.windowed) {
             return Err(Error::INVALID_CALL);
         }
-        if !params.windowed {
-            let found = self
-                .0
-                .displays
-                .with_output(adapter, |o| {
-                    modes(o.modes, None).any(|m| {
-                        m.width == params.width
-                            && m.height == params.height
-                            && compatible_back_buffer(m.format, params.format)
-                            && (params.refresh_hz == 0 || m.refresh_hz == params.refresh_hz)
-                            && fullscreen.is_none_or(|f| {
-                                m.width == f.width
-                                    && m.height == f.height
-                                    && m.format == f.format
-                                    && (f.refresh_hz == 0 || f.refresh_hz == m.refresh_hz)
-                                    && f.scanline_ordering <= 1
-                            })
-                    })
-                })
-                .unwrap_or(false);
-            if !found {
-                return Err(Error::NOT_AVAILABLE);
-            }
+        if params.windowed {
+            return Ok(None);
         }
-        Ok(())
+        self.0
+            .displays
+            .with_output(adapter, |o| {
+                o.modes.iter().copied().find(|mode| {
+                    let m = to_d3d(*mode);
+                    m.format != PixelFormat::Index8
+                        && m.width == params.width
+                        && m.height == params.height
+                        && compatible_back_buffer(m.format, params.format)
+                        && (params.refresh_hz == 0 || m.refresh_hz == params.refresh_hz)
+                        && fullscreen.is_none_or(|f| {
+                            f.width == m.width
+                                && f.height == m.height
+                                && f.format == m.format
+                                && (f.refresh_hz == 0 || f.refresh_hz == m.refresh_hz)
+                                && f.scanline_ordering <= 1
+                        })
+                })
+            })
+            .flatten()
+            .map(Some)
+            .ok_or(Error::NOT_AVAILABLE)
     }
 }
 
@@ -406,5 +418,70 @@ mod tests {
             ex.create_device_on(10, 20, creation, params, Some(mode))
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::*;
+    #[test]
+    fn exclusive_group_requires_same_factory_and_focus_on_distinct_outputs() {
+        let base = DisplayMode::new(64, 48, 32, 60);
+        let large = DisplayMode::new(80, 60, 32, 60);
+        let modes = vec![base, large];
+        let mut displays = DisplaySession::with_modes(base, modes.clone(), 1 << 20).unwrap();
+        displays
+            .add_attached_display([5; 16], 99, base, modes, 1 << 20)
+            .unwrap();
+        let factory = direct3d_create9(32, displays.clone()).unwrap();
+        let other = direct3d_create9(32, displays).unwrap();
+        let args = DeviceCreation {
+            adapter: 0,
+            device_type: 1,
+            focus_window: 11,
+            behavior: 0x40,
+        };
+        let mut window = PresentationParameters::windowed(80, 60, PixelFormat::Xrgb8888);
+        window.window = 11;
+        let mut full = window;
+        full.windowed = false;
+        let mut competitor = other.create_device_on(1, 2, args, window, None).unwrap();
+        let first = factory.create_device_on(1, 1, args, full, None).unwrap();
+        let second_args = DeviceCreation { adapter: 1, ..args };
+        assert_eq!(competitor.test_cooperative_level(), Err(Error::DEVICE_LOST));
+        assert_eq!(competitor.reset(1, window), Err(Error::DEVICE_LOST));
+        assert_eq!(
+            factory
+                .create_device_on(
+                    1,
+                    1,
+                    DeviceCreation {
+                        focus_window: 12,
+                        ..second_args
+                    },
+                    full,
+                    None
+                )
+                .err(),
+            Some(Error::DEVICE_LOST)
+        );
+        assert_eq!(
+            other.create_device_on(1, 2, second_args, full, None).err(),
+            Some(Error::DEVICE_LOST)
+        );
+        let second = factory
+            .create_device_on(1, 1, second_args, full, None)
+            .unwrap();
+        assert_eq!(factory.display_mode(1).unwrap().width, large.width);
+        drop(first);
+        assert_eq!(factory.display_mode(0).unwrap().width, base.width);
+        assert_eq!(competitor.test_cooperative_level(), Err(Error::DEVICE_LOST));
+        drop(second);
+        assert_eq!(
+            competitor.test_cooperative_level(),
+            Err(Error::DEVICE_NOT_RESET)
+        );
+        competitor.reset(1, window).unwrap();
+        assert_eq!(competitor.test_cooperative_level(), Ok(()));
     }
 }

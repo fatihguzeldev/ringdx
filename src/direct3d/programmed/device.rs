@@ -170,6 +170,7 @@ impl Chain {
 }
 
 pub struct Device {
+    pub(super) output: crate::directdraw::OutputOwner,
     pub(super) owner: u64,
     pub(super) factory: Factory,
     pub(super) creation: DeviceCreation,
@@ -205,6 +206,15 @@ pub struct Device {
     pub(super) occluded: bool,
     pub(super) mode_changed: bool,
 }
+pub(super) fn mode_error(e: crate::directdraw::Error) -> Error {
+    use crate::directdraw::Error as D;
+    match e {
+        D::ExclusiveAlreadySet => Error::DEVICE_LOST,
+        D::OutOfVideoMemory => Error::OUT_OF_VIDEO_MEMORY,
+        D::SurfaceBusy => Error::WAS_STILL_DRAWING,
+        _ => Error::INVALID_CALL,
+    }
+}
 impl Device {
     pub(super) fn new(
         factory: Factory,
@@ -212,6 +222,7 @@ impl Device {
         thread: u64,
         process: u64,
         params: PresentationParameters,
+        fullscreen: Option<super::abi::DisplayModeEx>,
     ) -> Result<Self> {
         let version = factory.version();
         let backend_loss = factory.backend_loss();
@@ -231,7 +242,13 @@ impl Device {
         let mut targets: [Option<Surface>; 4] = Default::default();
         targets[0] = Some(chain.back(0)?.reference(false));
         let depth = chain.depth.clone();
+        let mode = factory.fullscreen_mode(creation.adapter, params, fullscreen)?;
+        let output = factory.output_owner(creation)?;
+        output
+            .select(mode, version == Version::D3d9Ex)
+            .map_err(mode_error)?;
         Ok(Self {
+            output,
             owner,
             factory,
             creation,
@@ -308,6 +325,12 @@ impl Device {
     }
     pub fn notify_status(&mut self, status: DeviceStatus) {
         if self.status != DeviceStatus::Removed {
+            if matches!(
+                status,
+                DeviceStatus::Removed | DeviceStatus::Lost | DeviceStatus::Hung
+            ) {
+                self.output.release();
+            }
             self.status = status
         }
     }
@@ -326,10 +349,24 @@ impl Device {
     }
     fn status(&self) -> DeviceStatus {
         if self.backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
+            self.output.release();
             if self.version == Version::D3d9Ex {
                 DeviceStatus::Removed
             } else {
                 DeviceStatus::Lost
+            }
+        } else if self.version != Version::D3d9Ex
+            && matches!(
+                self.status,
+                DeviceStatus::Ready | DeviceStatus::Lost | DeviceStatus::NotReset
+            )
+        {
+            match self.output.state() {
+                crate::directdraw::OutputState::Blocked => DeviceStatus::Lost,
+                crate::directdraw::OutputState::NeedsReset if self.status != DeviceStatus::Lost => {
+                    DeviceStatus::NotReset
+                }
+                _ => self.status,
             }
         } else {
             self.status
@@ -352,7 +389,7 @@ impl Device {
         }
     }
     pub fn check_device_state(&self) -> Result<PresentStatus> {
-        self.checked_present_status(self.occluded)
+        self.checked_present_status(self.occluded || self.output.occluded())
     }
 
     pub(super) fn checked_present_status(&self, occluded: bool) -> Result<PresentStatus> {
@@ -362,7 +399,7 @@ impl Device {
         self.live()?;
         Ok(if occluded {
             PresentStatus::Occluded
-        } else if self.mode_changed {
+        } else if self.mode_changed || self.output.mode_changed() {
             PresentStatus::ModeChanged
         } else {
             PresentStatus::Presented
@@ -397,6 +434,14 @@ impl Device {
         Ok(())
     }
     pub fn reset(&mut self, thread: u64, params: PresentationParameters) -> Result<()> {
+        self.reset_with_mode(thread, params, None)
+    }
+    pub(super) fn reset_with_mode(
+        &mut self,
+        thread: u64,
+        params: PresentationParameters,
+        fullscreen: Option<super::abi::DisplayModeEx>,
+    ) -> Result<()> {
         if thread != self.thread || self.resetting || self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);
         }
@@ -407,6 +452,11 @@ impl Device {
             return Err(Error::DEVICE_LOST);
         }
         let ex = self.version == Version::D3d9Ex;
+        if self.output.state() == crate::directdraw::OutputState::Blocked
+            && (!ex || !params.windowed)
+        {
+            return Err(Error::DEVICE_LOST);
+        }
         let result = (|| {
             let params = params.checked(self.version)?;
             self.factory.limits().check_extent(
@@ -431,6 +481,10 @@ impl Device {
             let mut chain = Chain::new(self.owner, generation, params)?;
             chain.history.discontinue(self.chain.history.accepted);
             let back = chain.back(0)?.reference(false);
+            let mode = self
+                .factory
+                .fullscreen_mode(self.creation.adapter, params, fullscreen)?;
+            self.output.select(mode, ex).map_err(mode_error)?;
             if preserve {
                 // ResetEx preserves viewport Z and render state while changing the framebuffer.
                 self.set_target_extent(params.width, params.height);

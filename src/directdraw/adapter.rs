@@ -52,6 +52,7 @@ pub struct EnumeratedAdapter<T> {
 #[derive(Clone)]
 pub struct DisplaySession {
     adapters: Rc<RefCell<Vec<Rc<Adapter>>>>,
+    fullscreen: super::fullscreen::Fullscreen,
 }
 pub(super) struct Adapter {
     guid: [u8; 16],
@@ -59,6 +60,7 @@ pub(super) struct Adapter {
     description: String,
     monitor: Option<u64>,
     pub(super) mode: Cell<DisplayMode>,
+    pub(super) mode_generation: Cell<u64>,
     pub(super) default_mode: DisplayMode,
     pub(super) modes: Vec<DisplayMode>,
     pub(super) memory: VideoMemory,
@@ -94,6 +96,7 @@ impl Adapter {
             description: format!("RingDX display {ordinal}"),
             monitor,
             mode: Cell::new(default_mode),
+            mode_generation: Cell::new(0),
             default_mode,
             modes,
             memory: VideoMemory::new(budget),
@@ -138,6 +141,20 @@ pub(crate) struct OutputInfo<'a> {
 }
 
 impl DisplaySession {
+    pub(crate) fn output_owner(
+        &self,
+        ordinal: u32,
+        factory: usize,
+        focus: u64,
+    ) -> Result<super::OutputOwner, Error> {
+        let adapter = self
+            .adapters
+            .borrow()
+            .get(ordinal as usize)
+            .cloned()
+            .ok_or(Error::InvalidAdapter)?;
+        self.fullscreen.device(adapter, factory, focus)
+    }
     pub(crate) fn output_count(&self) -> u32 {
         self.adapters.borrow().len() as u32
     }
@@ -163,6 +180,7 @@ impl DisplaySession {
         budget: u64,
     ) -> Result<Self, Error> {
         Ok(Self {
+            fullscreen: Default::default(),
             adapters: Rc::new(RefCell::new(vec![Rc::new(Adapter::new(
                 PRIMARY_GUID,
                 1,

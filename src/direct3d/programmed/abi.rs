@@ -195,6 +195,31 @@ impl DisplayModeEx {
         })
     }
 
+    pub fn write_base(self, bytes: &mut [u8]) -> Result<(), Error> {
+        let out = bytes.get_mut(..16).ok_or(Error::INVALID_CALL)?;
+        for (field, value) in out.chunks_exact_mut(4).zip([
+            self.width,
+            self.height,
+            self.refresh_hz,
+            native_format(self.format),
+        ]) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(())
+    }
+    pub(super) fn write_ex(
+        self,
+        bytes: Option<&mut [u8]>,
+        rotation: Option<&mut u32>,
+    ) -> Result<(), Error> {
+        if let Some(bytes) = bytes {
+            self.write(bytes)?;
+        }
+        if let Some(rotation) = rotation {
+            *rotation = 1;
+        } // D3DDISPLAYROTATION_IDENTITY
+        Ok(())
+    }
     pub fn write(self, bytes: &mut [u8]) -> Result<(), Error> {
         let bytes = bytes.get_mut(..24).ok_or(Error::INVALID_CALL)?;
         if word(bytes, 0) != 24 {
@@ -248,6 +273,18 @@ enum ResetEntry<'a> {
 }
 
 impl Device {
+    pub fn get_display_mode_ex(
+        &self,
+        chain: usize,
+        bytes: Option<&mut [u8]>,
+        rotation: Option<&mut u32>,
+    ) -> Result<(), Error> {
+        if self.version() != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        self.swap_chain_display_mode(chain)?
+            .write_ex(bytes, rotation)
+    }
     /// The inherited Reset slot takes only D3DPRESENT_PARAMETERS, even on a 9Ex object.
     pub fn reset_base_from_parameters(
         &mut self,
@@ -314,10 +351,10 @@ impl Device {
                 }
                 ResetEntry::Ex(_) => return Err(Error::INVALID_CALL),
             };
-            self.factory().check_fullscreen(adapter, params, mode)?;
-            Ok(params)
+            self.factory().fullscreen_mode(adapter, params, mode)?;
+            Ok((params, mode))
         })();
-        let params = match request {
+        let (params, mode) = match request {
             Ok(p) => p,
             Err(e) => {
                 self.record_failed_reset();
@@ -350,7 +387,7 @@ impl Device {
             notify(guard.0, notice);
         }
         // Reentry can release or acquire a default-pool reference. Reset checks the live set here.
-        let result = self.reset(thread, params);
+        let result = self.reset_with_mode(thread, params, mode);
         if self.version() == Version::D3d8 {
             if result.is_ok() {
                 layout.write_created(bytes, &params)?;
@@ -407,11 +444,7 @@ impl Factory {
         if self.version() != Version::D3d9Ex {
             return Err(Error::INVALID_CALL);
         }
-        self.display_mode(adapter)?.write(bytes)?;
-        if let Some(rotation) = rotation {
-            *rotation = 1;
-        } // D3DDISPLAYROTATION_IDENTITY
-        Ok(())
+        self.display_mode(adapter)?.write_ex(Some(bytes), rotation)
     }
 }
 

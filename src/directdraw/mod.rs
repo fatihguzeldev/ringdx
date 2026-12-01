@@ -9,10 +9,12 @@ mod timeline;
 pub use timeline::{FlipAttempt, Presentation};
 mod caps;
 mod enumeration;
+mod fullscreen;
 mod private_data;
 pub use adapter::{
     AdapterSelector, DisplaySession, EnumeratedAdapter, Enumeration, IID_DIRECTDRAW7,
 };
+pub(crate) use fullscreen::{OutputOwner, OutputState};
 mod descriptor;
 pub use crate::graphics::PointerWidth;
 pub use descriptor::SurfaceMemory;

@@ -2,6 +2,35 @@ use super::super::resources::SurfaceParent;
 use super::*;
 
 impl Objects {
+    pub fn swap_chain_display_mode(&self, chain: ObjectId) -> Result<abi::DisplayModeEx> {
+        if !matches!(
+            chain.interface,
+            Interface::SwapChain9 | Interface::SwapChain9Ex
+        ) {
+            return Err(Error::INVALID_CALL);
+        }
+        let entry = self.entry(chain)?;
+        let d = self.device(entry.parent.ok_or(Error::INVALID_CALL)?)?;
+        match &entry.object {
+            Object::Chain(extra) => d.validate(extra.life())?,
+            Object::ImplicitChain { .. } => (),
+            _ => return Err(Error::INVALID_CALL),
+        }
+        d.factory().display_mode(d.creation_parameters().adapter)
+    }
+    pub fn swap_chain_display_mode_ex(
+        &self,
+        chain: ObjectId,
+        bytes: &mut [u8],
+        rotation: Option<&mut u32>,
+    ) -> Result<()> {
+        if chain.interface != Interface::SwapChain9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        self.swap_chain_display_mode(chain)?
+            .write_ex(Some(bytes), rotation)
+    }
+
     /// PreLoad is a best-effort hint with no native HRESULT. A valid call can
     /// leave a busy or unaffordable resource for the draw that actually uses it.
     pub fn preload(

@@ -287,7 +287,7 @@ fn known_render(version: Version, key: u32) -> bool {
     if key == 153 {
         return version == Version::D3d8;
     }
-    if version == Version::D3d8 && (key == 47 || key >= 175) {
+    if version == Version::D3d8 && (key == 47 || key >= 174) {
         return key == 47;
     }
     matches!(key,7..=9|14..=16|19|20|22..=29|34..=38|48|52..=60|128..=137|139..=143|145..=148|151|152|154..=163|165..=168|170..=176|178..=185|186..=195|198..=209)
@@ -389,7 +389,10 @@ impl Device {
             self.assign(Member::Sampler(stage as usize, k), Value::U32(value));
             return Ok(());
         }
-        if stage >= 8 || !matches!(key,1..=11|22..=24|26..=28|32) {
+        if stage >= 8
+            || key == 32 && self.version == Version::D3d8
+            || !matches!(key,1..=11|22..=24|26..=28|32)
+        {
             return Err(Error::INVALID_CALL);
         }
         self.assign(Member::Stage(stage, key), Value::U32(value));
@@ -402,7 +405,10 @@ impl Device {
         {
             return Ok(self.state.scalar(Member::Sampler(stage as usize, k)));
         }
-        if stage >= 8 || !matches!(key,1..=11|22..=24|26..=28|32) {
+        if stage >= 8
+            || key == 32 && self.version == Version::D3d8
+            || !matches!(key,1..=11|22..=24|26..=28|32)
+        {
             return Err(Error::INVALID_CALL);
         }
         Ok(self.state.scalar(Member::Stage(stage, key)))

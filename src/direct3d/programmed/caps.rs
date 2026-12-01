@@ -117,14 +117,30 @@ impl Factory {
         if !(1..=7).contains(&resource) {
             return Err(Error::INVALID_CALL);
         }
+        const BUMP: u32 = 0x8000;
+        const SRGB_READ: u32 = 0x10000;
+        const FILTER: u32 = 0x20000;
+        const SRGB_WRITE: u32 = 0x40000;
+        const POST_BLEND: u32 = 0x80000;
+        const VERTEX_TEXTURE: u32 = 0x100000;
+        const WRAP_MIP: u32 = 0x200000;
+        const QUERIES: u32 =
+            BUMP | SRGB_READ | FILTER | SRGB_WRITE | POST_BLEND | VERTEX_TEXTURE | WRAP_MIP;
+        let query = usage.0 & QUERIES;
+        let usage = Usage(usage.0 & !QUERIES);
         let eight = self.version() == Version::D3d8;
+        if query != 0 && (eight || resource >= 6) {
+            return Err(Error::NOT_AVAILABLE);
+        }
         let dynamic = usage.contains(Usage::DYNAMIC);
         let rt = usage.contains(Usage::RENDER_TARGET);
         let ds = usage.contains(Usage::DEPTH_STENCIL);
         if resource >= 6 {
             return if (resource == 6 && format == 100
                 || resource == 7 && matches!(format, 101 | 102))
-                && usage.0 & !(Usage::DYNAMIC | Usage::WRITE_ONLY | 0xf0) == 0
+                && usage.0 & !(Usage::DYNAMIC | Usage::WRITE_ONLY | 0xf0 | Usage::TEXT_API) == 0
+                && (!usage.contains(Usage::TEXT_API)
+                    || self.version() == Version::D3d9Ex && resource == 6)
             {
                 Ok(())
             } else {
@@ -132,7 +148,11 @@ impl Factory {
             };
         }
         if matches!(format, 70 | 82 | 84 | 85) {
-            return if self.version() == Version::D3d9Ex && resource == 1 && usage.0 == 0 {
+            return if self.version() == Version::D3d9Ex
+                && resource == 1
+                && usage.0 == 0
+                && query == 0
+            {
                 Ok(())
             } else {
                 Err(Error::NOT_AVAILABLE)
@@ -144,6 +164,7 @@ impl Factory {
                 && self.limits().texture_2d >= 8192
                 && matches!(resource, 1 | 3)
                 && usage.0 & !Usage::TEXT_API == 0
+                && (query == 0 || query == FILTER && resource == 3 && usage.0 == 0)
             {
                 Ok(())
             } else {
@@ -151,6 +172,15 @@ impl Factory {
             };
         }
         let format = pixel_format(format).ok_or(Error::NOT_AVAILABLE)?;
+        let sampled = matches!(resource, 3..=5) && !format.is_depth();
+        if query & (FILTER | WRAP_MIP | VERTEX_TEXTURE | BUMP | SRGB_READ) != 0 && !sampled
+            || query & BUMP != 0 && !format.is_bump()
+            || query & SRGB_READ != 0 && format.is_bump()
+            || query & (SRGB_WRITE | POST_BLEND) != 0
+                && (!matches!(resource, 1 | 3 | 5) || !target(format))
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
         if usage.0 & !(Usage::DYNAMIC | Usage::RENDER_TARGET | Usage::DEPTH_STENCIL) != 0
             || format.is_depth() != ds
             || ds && (rt || dynamic || resource != 1)
@@ -265,6 +295,13 @@ mod tests {
                 ..Default::default()
             },
         );
+        let query = |flags, resource, format| {
+            factory.check_device_format(0, 1, PixelFormat::Xrgb8888, Usage(flags), resource, format)
+        };
+        assert_eq!(query(0x120000, 3, 21), Ok(()));
+        assert_eq!(query(0x100000, 3, 118), Err(Error::NOT_AVAILABLE));
+        assert_eq!(query(0x20000, 6, 100), Err(Error::NOT_AVAILABLE));
+        assert_eq!(query(Usage::TEXT_API, 6, 100), Ok(()));
         let mut bytes = [0xcc; 312];
         factory.get_device_caps(0, 1, &mut bytes).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[88..92].try_into().unwrap()), 32);

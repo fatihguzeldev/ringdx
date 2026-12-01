@@ -640,7 +640,8 @@ impl Device {
         if self.version == Version::D3d8 && kind == TextureKind::Cube && !width.is_power_of_two() {
             return Err(Error::INVALID_CALL);
         }
-        if usage.contains(Usage::DYNAMIC) && pool == Pool::Managed
+        if usage.0 & !(Usage::DYNAMIC | Usage::DEPTH_STENCIL | Usage::RENDER_TARGET) != 0
+            || usage.contains(Usage::DYNAMIC) && pool == Pool::Managed
             || usage.0 & (Usage::RENDER_TARGET | Usage::DEPTH_STENCIL) != 0 && pool != Pool::Default
         {
             return Err(Error::INVALID_CALL);

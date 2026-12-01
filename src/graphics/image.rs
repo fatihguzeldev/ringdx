@@ -149,7 +149,7 @@ impl Image {
     }
 
     pub(crate) fn try_lease(&self) -> bool {
-        !self.0.leased.replace(true)
+        self.0.bytes.try_borrow_mut().is_ok() && !self.0.leased.replace(true)
     }
     pub(crate) fn release_lease(&self) {
         self.0.leased.set(false);
@@ -159,6 +159,9 @@ impl Image {
     }
 
     pub fn try_read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Result<R, ImageError> {
+        if self.leased() {
+            return Err(ImageError::Busy);
+        }
         if !self.cpu_is_current() {
             return Err(ImageError::ReadbackRequired);
         }
@@ -167,6 +170,9 @@ impl Image {
     }
 
     pub fn try_write<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> Result<R, ImageError> {
+        if self.leased() {
+            return Err(ImageError::Busy);
+        }
         if !self.cpu_is_current() {
             return Err(ImageError::ReadbackRequired);
         }
@@ -249,6 +255,8 @@ mod tests {
         assert_eq!(image.pitch(), 4);
         assert!(image.try_lease());
         assert!(!alias.try_lease());
+        assert_eq!(alias.try_read(|_| ()), Err(ImageError::Busy));
+        assert_eq!(alias.try_write(|_| ()), Err(ImageError::Busy));
         alias.release_lease();
         let first = image.mark_gpu_write();
         let next = alias.mark_gpu_write();

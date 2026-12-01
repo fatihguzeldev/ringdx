@@ -100,6 +100,13 @@ impl Device {
         if !bias.is_finite() || !(1..=16).contains(&state(10)) {
             return Err(Error::NOT_AVAILABLE);
         }
+        if dim == D::Cube
+            && (min == 3 || mag == 3)
+            && state(10) > 1
+            && (min == 1 || mag == 1 || mip == 1)
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
         let address = |k| match state(k) {
             1 => Ok(g::AddressMode::Wrap),
             2 => Ok(g::AddressMode::Mirror),

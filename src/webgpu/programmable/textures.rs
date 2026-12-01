@@ -14,11 +14,19 @@ struct SampleKey {
     layers: u32,
     srgb: bool,
 }
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+struct SamplerKey {
+    filter: SamplerState,
+    w: AddressMode,
+    mips: bool,
+    anisotropy: u8,
+    first: u8,
+}
 type BoundSamples = Vec<(wgpu::TextureView, wgpu::Sampler)>;
 #[derive(Default)]
 pub(super) struct Textures {
     views: HashMap<SampleKey, (wgpu::TextureView, u64)>,
-    samplers: HashMap<(SamplerState, AddressMode, bool, u8, u8), wgpu::Sampler>,
+    samplers: HashMap<SamplerKey, wgpu::Sampler>,
     last: Option<(
         wgpu::BindGroupLayout,
         BoundSamples,
@@ -42,8 +50,7 @@ impl Renderer {
         let mut resources = Vec::with_capacity(draw.textures.len());
         let mut settings = Vec::with_capacity(draw.textures.len());
         for (slot, samples) in draw.shader.textures().iter().zip(draw.textures) {
-            let view = self.shader_view(slot.dimension, samples)?;
-            let s = samples.sampler;
+            let mut s = samples.sampler;
             let o = samples.options;
             if !o.lod_bias.is_finite() || !(1..=16).contains(&o.max_anisotropy) {
                 return Err(RenderError::InvalidCall);
@@ -51,14 +58,24 @@ impl Renderer {
             let hardware_aniso =
                 s.linear_min && s.linear_mag && (s.linear_mip || !samples.mipmapped);
             let anisotropy = if hardware_aniso { o.max_anisotropy } else { 1 };
-            let key = (
-                s,
-                samples.address_w,
-                samples.mipmapped,
+            if slot.dimension == SamplerDimension::Cube && anisotropy < o.max_anisotropy {
+                return Err(RenderError::InvalidCall);
+            }
+            let view = self.shader_view(slot.dimension, samples)?;
+            let mut axes = [s.address_u, s.address_v, samples.address_w];
+            for (mode, mirror_once) in axes.iter_mut().zip(o.mirror_once) {
+                if mirror_once {
+                    *mode = AddressMode::Clamp;
+                }
+            }
+            [s.address_u, s.address_v] = [axes[0], axes[1]];
+            let key = SamplerKey {
+                filter: s,
+                w: axes[2],
+                mips: samples.mipmapped,
                 anisotropy,
-                o.first_mip,
-            );
-            let axes = [s.address_u, s.address_v, samples.address_w];
+                first: o.first_mip.min(31),
+            };
             let mode = |i: usize| {
                 if o.mirror_once[i] {
                     5
@@ -90,7 +107,7 @@ impl Renderer {
             let sampler = match self.program.textures.samplers.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(sampler(&self.device, samples, anisotropy)).clone()
+                    e.insert(sampler(&self.device, key)).clone()
                 }
             };
             resources.push((view, sampler));
@@ -286,8 +303,14 @@ impl Renderer {
         Ok(view)
     }
 }
-fn sampler(device: &wgpu::Device, samples: &Samples, anisotropy: u8) -> wgpu::Sampler {
-    let s = samples.sampler;
+fn sampler(device: &wgpu::Device, key: SamplerKey) -> wgpu::Sampler {
+    let SamplerKey {
+        filter: s,
+        w,
+        mips,
+        anisotropy,
+        first,
+    } = key;
     let address = |v| match v {
         AddressMode::Wrap => wgpu::AddressMode::Repeat,
         AddressMode::Mirror => wgpu::AddressMode::MirrorRepeat,
@@ -304,7 +327,7 @@ fn sampler(device: &wgpu::Device, samples: &Samples, anisotropy: u8) -> wgpu::Sa
         label: Some("Direct3D programmable sampler"),
         address_mode_u: address(s.address_u),
         address_mode_v: address(s.address_v),
-        address_mode_w: address(samples.address_w),
+        address_mode_w: address(w),
         mag_filter: filter(s.linear_mag),
         min_filter: filter(s.linear_min),
         anisotropy_clamp: u16::from(anisotropy),
@@ -313,12 +336,8 @@ fn sampler(device: &wgpu::Device, samples: &Samples, anisotropy: u8) -> wgpu::Sa
         } else {
             wgpu::MipmapFilterMode::Nearest
         },
-        lod_min_clamp: f32::from(samples.options.first_mip),
-        lod_max_clamp: if samples.mipmapped {
-            32.
-        } else {
-            f32::from(samples.options.first_mip)
-        },
+        lod_min_clamp: f32::from(first),
+        lod_max_clamp: if mips { 32. } else { f32::from(first) },
         ..Default::default()
     })
 }

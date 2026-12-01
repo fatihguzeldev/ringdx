@@ -1,0 +1,209 @@
+use ringdx::direct3d::programmed as ex;
+struct OverlayWork {
+    source: ex::mono::MonoSurface,
+    glyph: ex::mono::MonoSurface,
+    src_rect: ex::Buffer,
+    dst_rect: ex::Buffer,
+    producer: ex::Device,
+    produced: ex::Surface,
+    shared: ex::Surface,
+}
+#[wasm_bindgen]
+pub struct PresentWorkload {
+    gpu: Renderer,
+    device: ex::Device,
+    overlay: Option<OverlayWork>,
+    last: Option<Image>,
+    accepted: u32,
+}
+#[wasm_bindgen]
+pub async fn setup_present_workload(
+    canvas: web_sys::HtmlCanvasElement,
+    latency: u32,
+    copy: bool,
+    overlay: bool,
+) -> Result<PresentWorkload, JsValue> {
+    use ex::*;
+    let (width, height) = (canvas.width(), canvas.height());
+    let factory = Factory::new(Version::D3d9Ex);
+    let params = PresentationParameters {
+        swap_effect: if copy {
+            SwapEffect::Copy
+        } else {
+            SwapEffect::FlipEx
+        },
+        back_buffer_count: if copy { 1 } else { 3 },
+        ..PresentationParameters::windowed(width, height, PixelFormat::Argb8888)
+    };
+    let mut device = factory.create_device(1, 1, params).map_err(js)?;
+    device.set_maximum_frame_latency(latency).map_err(js)?;
+    let overlay = if overlay {
+        let src = device
+            .create_mono_surface(8, 8, Pool::Default, true, false)
+            .map_err(js)?;
+        let glyph = device
+            .create_mono_surface(8, 8, Pool::Default, false, true)
+            .map_err(js)?;
+        let mut lock = src.lock(LockFlags(0)).map_err(js)?;
+        lock.bytes_mut().map_err(js)?.fill(255);
+        lock.unlock().map_err(js)?;
+        let mut descriptors = |bytes: [u8; 8]| -> std::result::Result<_, JsValue> {
+            let b = device
+                .create_buffer(BufferKind::Vertex, 8, Usage(Usage::TEXT_API), Pool::Default)
+                .map_err(js)?;
+            let mut lock = b.lock(0, 8, LockFlags(0)).map_err(js)?;
+            lock.bytes_mut().map_err(js)?.copy_from_slice(&bytes);
+            lock.unlock().map_err(js)?;
+            Ok(b)
+        };
+        let src_rect = descriptors([0, 0, 0, 0, 8, 0, 8, 0])?;
+        let dst_rect = descriptors([0; 8])?;
+        let desc = SharedTextureDesc {
+            width: 8,
+            height: 8,
+            format: PixelFormat::Argb8888,
+            usage: Usage(Usage::RENDER_TARGET),
+        };
+        let mut producer = factory
+            .create_device(
+                2,
+                2,
+                PresentationParameters::windowed(8, 8, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let mut registry = SharedResources::new();
+        let (tex, token) = registry.export_texture(&mut producer, desc).map_err(js)?;
+        let opened = registry
+            .open_texture(&mut device, token, desc)
+            .map_err(js)?;
+        let produced = tex.surface(0, 0).map_err(js)?;
+        let shared = opened.surface(0, 0).map_err(js)?;
+        if produced.image().id() != shared.image().id() {
+            return Err(js("shared view allocated duplicate storage"));
+        }
+        Some(OverlayWork {
+            source: src,
+            glyph,
+            src_rect,
+            dst_rect,
+            producer,
+            produced,
+            shared,
+        })
+    } else {
+        None
+    };
+    Ok(PresentWorkload {
+        gpu: Renderer::new(Some(canvas)).await.map_err(js)?,
+        device,
+        overlay,
+        last: None,
+        accepted: 0,
+    })
+}
+#[wasm_bindgen]
+impl PresentWorkload {
+    pub fn render(&mut self, frame: u32) -> Result<(), JsValue> {
+        let back = self.device.back_buffer(0).map_err(js)?;
+        self.device
+            .color_fill(
+                &mut self.gpu,
+                &back,
+                None,
+                if frame % 2 == 0 {
+                    0xff102030
+                } else {
+                    0xff304050
+                },
+            )
+            .map_err(js)?;
+        if let Some(o) = &self.overlay {
+            o.producer
+                .color_fill(&mut self.gpu, &o.produced, None, 0xff408020)
+                .map_err(js)?;
+            let rect = Rect {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 8,
+            };
+            self.device
+                .stretch_rect(&mut self.gpu, &o.shared, None, &back, Some(rect), 1)
+                .map_err(js)?;
+            self.device
+                .compose_rects(
+                    &o.source,
+                    &o.glyph,
+                    &o.src_rect,
+                    1,
+                    &o.dst_rect,
+                    ex::mono::ComposeOp::Copy,
+                    [0, 0],
+                )
+                .map_err(js)?;
+            let glyph = self
+                .device
+                .resolve_mono_texture(&o.glyph, false)
+                .map_err(js)?;
+            self.gpu
+                .copy_rect(&glyph, rect, back.image(), 8, 0)
+                .map_err(js)?;
+        }
+        Ok(())
+    }
+    pub fn try_present(&mut self) -> Result<bool, JsValue> {
+        match self.device.present(
+            &mut self.gpu,
+            ex::PresentRequest {
+                flags: 1,
+                ..Default::default()
+            },
+        ) {
+            Ok(frame) => {
+                self.accepted += 1;
+                if frame.count != u64::from(self.accepted) {
+                    return Err(js("present serial skipped"));
+                }
+                self.last = Some(frame.image);
+                Ok(true)
+            }
+            Err(ex::Error::WAS_STILL_DRAWING) => Ok(false),
+            Err(e) => Err(js(e)),
+        }
+    }
+    pub async fn verify(&mut self, frame: u32) -> Result<(), JsValue> {
+        let image = self.last.as_ref().ok_or_else(|| js("no accepted frame"))?;
+        self.gpu.readback(image).await.map_err(js)?;
+        let bg = if frame % 2 == 0 {
+            [48, 32, 16, 255]
+        } else {
+            [80, 64, 48, 255]
+        };
+        let valid = image
+            .try_read(|bytes| {
+                let pixel = |x: usize| &bytes[4 * x..4 * x + 4];
+                pixel(25) == bg
+                    && if self.overlay.is_some() {
+                        pixel(0) == [32, 128, 64, 255] && pixel(8) == [255; 4]
+                    } else {
+                        pixel(0) == bg
+                    }
+            })
+            .map_err(js)?;
+        if !valid {
+            return Err(js("presented buffer pixels"));
+        }
+        Ok(())
+    }
+    pub fn counters(&self) -> Vec<u64> {
+        let s = self.gpu.statistics();
+        vec![
+            s.texture_bytes_uploaded,
+            s.readbacks,
+            s.batches,
+            s.render_passes,
+            self.device.last_present_count(),
+            u64::from(self.device.present_stats().is_ok()),
+        ]
+    }
+}

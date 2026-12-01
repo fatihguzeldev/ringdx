@@ -13,6 +13,7 @@ mod browser {
     include!("viewport_checks.rs");
     include!("texture_keys.rs");
     include!("shared_texture.rs");
+    include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");
     include!("execute_workload.rs");

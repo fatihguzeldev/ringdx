@@ -70,6 +70,7 @@ impl Default for ShaderUniforms {
 mod tokens;
 pub use tokens::{SamplerDimension, ShaderModule};
 
+mod instructions;
 mod pipeline;
 pub use pipeline::{InputSlot, PipelineShader, Rasterization, TextureSlot};
 

@@ -32,9 +32,14 @@ impl LockFlags {
     pub const NO_OVERWRITE: u32 = 0x1000;
     pub const DISCARD: u32 = 0x2000;
     pub const DO_NOT_WAIT: u32 = 0x4000;
+    pub const NO_DIRTY_UPDATE: u32 = 0x8000;
     fn check(self, usage: Usage, buffer: bool) -> Result<()> {
         if self.0
-            & !(Self::READ_ONLY | Self::DISCARD | Self::NO_OVERWRITE | Self::DO_NOT_WAIT | 0x8000)
+            & !(Self::READ_ONLY
+                | Self::DISCARD
+                | Self::NO_OVERWRITE
+                | Self::DO_NOT_WAIT
+                | Self::NO_DIRTY_UPDATE)
             != 0
             || self.0 & Self::READ_ONLY != 0
                 && (usage.contains(Usage::WRITE_ONLY)
@@ -312,6 +317,7 @@ pub enum TextureKind {
 }
 #[derive(Clone, Debug)]
 pub struct Surface {
+    pub(super) dirty: super::dirty::DirtyRegion,
     pub(super) handle: Handle,
     pub(super) image: Image,
     pub(super) kind: SurfaceKind,
@@ -339,6 +345,7 @@ impl Surface {
             list.push(image.downgrade());
         }
         Ok(Self {
+            dirty: Default::default(),
             handle,
             image,
             kind,
@@ -365,6 +372,7 @@ impl Surface {
         Self {
             handle: self.handle.reference(external),
             image: self.image.clone(),
+            dirty: self.dirty.clone(),
             kind: self.kind,
             usage: self.usage,
             lockable: self.lockable,
@@ -375,15 +383,15 @@ impl Surface {
         if !self.lockable || !self.life().can_lock.get() {
             return Err(Error::INVALID_CALL);
         }
-        let map = self.image.lock_region(
-            rect.unwrap_or(Rect {
-                left: 0,
-                top: 0,
-                right: self.image.width(),
-                bottom: self.image.height(),
-            }),
-            flags.0 & LockFlags::DISCARD != 0,
-        )?;
+        let rect = rect.unwrap_or(Rect {
+            left: 0,
+            top: 0,
+            right: self.image.width(),
+            bottom: self.image.height(),
+        });
+        let map = self
+            .image
+            .lock_region(rect, flags.0 & LockFlags::DISCARD != 0)?;
         self.handle
             .life
             .leases
@@ -391,11 +399,13 @@ impl Surface {
         Ok(SurfaceLock {
             surface: self.reference(false),
             mapping: Some(map),
+            dirty_rect: (flags.0 & LockFlags::NO_DIRTY_UPDATE == 0).then_some(rect),
             readonly: flags.0 & LockFlags::READ_ONLY != 0,
         })
     }
 }
 pub struct SurfaceLock {
+    dirty_rect: Option<Rect>,
     surface: Surface,
     mapping: Option<ImageMapping>,
     readonly: bool,
@@ -416,6 +426,9 @@ impl SurfaceLock {
     pub fn unlock(mut self) -> Result<()> {
         if !self.readonly {
             self.mapping.take().unwrap().commit()?;
+            if let Some(r) = self.dirty_rect {
+                self.surface.dirty.add(r);
+            }
         }
         Ok(())
     }
@@ -472,7 +485,7 @@ impl Texture {
                 .try_reserve_exact(slices as usize)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
             for _ in 0..slices {
-                images.push(Surface::new(
+                let mut s = Surface::new(
                     handle.reference(false),
                     (width >> level).max(1),
                     (height >> level).max(1),
@@ -480,7 +493,11 @@ impl Texture {
                     SurfaceKind::Texture,
                     usage,
                     lockable,
-                )?)
+                )?;
+                if level == 0 && matches!(handle.life.pool, Pool::SystemMemory | Pool::Managed) {
+                    s.dirty = super::dirty::DirtyRegion::full(width, height);
+                }
+                images.push(s);
             }
             levels.push(images);
         }

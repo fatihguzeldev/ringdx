@@ -138,7 +138,7 @@ impl Device {
     }
     pub fn update_texture(
         &self,
-        r: &mut impl Renderer,
+        rend: &mut impl Renderer,
         from: &Texture,
         to: &Texture,
     ) -> Result<()> {
@@ -163,10 +163,19 @@ impl Device {
                 self.checked_copy(s, full(s), d, [0, 0])?;
             }
         }
-        for (sources, dests) in from.levels[offset..].iter().zip(to.levels.iter()) {
-            for (s, d) in sources.iter().zip(dests) {
-                self.copy_surface(r, s, full(s), d, [0, 0])?;
+        for (level, (sources, dests)) in from.levels[offset..]
+            .iter()
+            .zip(to.levels.iter())
+            .enumerate()
+        {
+            for (slice, (s, d)) in sources.iter().zip(dests).enumerate() {
+                if let Some(r) = from.dirty_region(level + offset, slice) {
+                    self.copy_surface(rend, s, r, d, [r.left, r.top])?;
+                }
             }
+        }
+        for s in &from.levels[0] {
+            s.dirty.clear();
         }
         Ok(())
     }

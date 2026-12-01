@@ -112,6 +112,7 @@ pub(super) fn texture_for_image(
     usage: Usage,
 ) -> Texture {
     let surface = Surface {
+        dirty: super::dirty::DirtyRegion::full(image.width(), image.height()),
         handle: handle.reference(false),
         image,
         kind: SurfaceKind::Texture,

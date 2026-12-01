@@ -2,6 +2,7 @@
 use super::*;
 use crate::{graphics::PointerWidth, shaders::ShaderStage};
 use std::collections::HashMap;
+mod description;
 mod interface;
 pub use interface::Interface;
 mod resources;

@@ -67,6 +67,31 @@ fn inherited_iids_and_queried_children_keep_exact_device_and_factory_alive() {
             );
         }
         let surface = objects.device_back_buffer(d, 0, 0).unwrap();
+        let mut bytes = [0xadu8; 34];
+        assert_eq!(
+            objects.get_desc(surface, &mut bytes[..31]),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(bytes, [0xad; 34]);
+        objects.get_desc(surface, &mut bytes).unwrap();
+        let fields: Vec<u32> = bytes[..32]
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                21,
+                1,
+                Usage::RENDER_TARGET,
+                0,
+                if v == Version::D3d8 { 1024 } else { 0 },
+                0,
+                16,
+                16
+            ]
+        );
+        assert_eq!(bytes[32..], [0xad; 2]);
         let c = objects
             .container(surface, &Interface::Unknown.iid())
             .unwrap();

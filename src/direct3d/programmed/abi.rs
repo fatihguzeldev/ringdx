@@ -151,7 +151,7 @@ pub(super) fn pixel_format(value: u32) -> Option<PixelFormat> {
     })
 }
 
-fn native_format(format: PixelFormat) -> u32 {
+pub(super) fn native_format(format: PixelFormat) -> u32 {
     match format {
         PixelFormat::Bgr24 => 20,
         PixelFormat::Argb8888 => 21,

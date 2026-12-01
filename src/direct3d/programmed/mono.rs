@@ -53,6 +53,9 @@ impl MonoSurface {
                 && renderer.image_resident(&c.image)
         })
     }
+    pub fn dimensions(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
     pub fn is_texture(&self) -> bool {
         self.texture
     }

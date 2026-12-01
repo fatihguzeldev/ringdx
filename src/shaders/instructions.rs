@@ -82,7 +82,7 @@ pub(super) fn emit_subroutines(
         .join(",");
     for (id, code) in &m.subroutines {
         writeln!(out, "fn {}_sub{id}({parameters}) {{", stage_id(m.stage())).unwrap();
-        emit_body(out, m, textures, code, true)?;
+        emit_body(out, m, textures, code, None)?;
         out.push_str("}\n");
     }
     Ok(())
@@ -205,16 +205,17 @@ pub(super) fn emit_code(
     textures: &[TextureSlot],
     write_depth: bool,
 ) -> Result<(), ShaderError> {
-    emit_body(out, m, textures, &m.code, false)
+    emit_body(out, m, textures, &m.code, Some(write_depth))
 }
 fn emit_body(
     out: &mut String,
     m: &ShaderModule,
     textures: &[TextureSlot],
     code: &[super::tokens::Instruction],
-    subroutine: bool,
+    entry_depth: Option<bool>,
 ) -> Result<(), ShaderError> {
     use Op::*;
+    let subroutine = entry_depth.is_none();
     let insertion = out.len();
     let mut gradients = String::new();
     if !subroutine {
@@ -322,7 +323,7 @@ fn emit_body(
                 writeln!(out, "if ({test}) {{break;}}").unwrap();
                 continue;
             }
-            TexDepth | Depth32 if !write_depth => continue,
+            TexDepth | Depth32 if entry_depth != Some(true) => continue,
             TexDepth => {
                 out.push_str("out.depth=clamp(select(b0[5].x/b0[5].y,1.,b0[5].y==0.),0.,1.);\n");
                 continue;

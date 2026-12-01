@@ -231,15 +231,15 @@ fn build(
             .raster
             .stencil
             .map(|s| {
-                let face = wgpu::StencilFaceState {
+                let face = |s: crate::graphics::StencilState| wgpu::StencilFaceState {
                     compare: compare(s.test),
                     fail_op: stencil_op(s.fail),
                     depth_fail_op: stencil_op(s.depth_fail),
                     pass_op: stencil_op(s.pass),
                 };
                 wgpu::StencilState {
-                    front: face,
-                    back: face,
+                    front: face(key.raster.ccw_stencil.unwrap_or(s)),
+                    back: face(s),
                     read_mask: u32::from(s.read_mask),
                     write_mask: u32::from(s.write_mask),
                 }

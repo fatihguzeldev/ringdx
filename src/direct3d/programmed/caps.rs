@@ -205,6 +205,9 @@ impl Factory {
         };
         caps[52] = 8f32.to_bits(); // PixelShader1xMaxValue
         if !eight {
+            caps[11] |= 0x2000;
+            caps[12] |= 0x2000;
+            caps[34] |= 0x100; // Two-sided stencil
             caps[8] |= 0x000a4000; // MRT masks/blend and separate alpha
             caps[53] = 0x10; // CAN_STRETCHRECT_FROM_TEXTURES
             caps[56] = adapter; // MasterAdapterOrdinal

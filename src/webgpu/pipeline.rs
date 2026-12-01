@@ -560,6 +560,8 @@ pub(super) fn compare(value: Compare) -> wgpu::CompareFunction {
 pub(super) fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
     use wgpu::BlendFactor as F;
     match value {
+        BlendFactor::Constant => F::Constant,
+        BlendFactor::InvConstant => F::OneMinusConstant,
         BlendFactor::Zero => F::Zero,
         BlendFactor::One => F::One,
         BlendFactor::SrcColor if alpha => F::SrcAlpha,
@@ -608,5 +610,7 @@ fn blend_number(f: BlendFactor) -> f64 {
         DstColor => 9.,
         InvDstColor => 10.,
         SrcAlphaSat => 11.,
+        Constant => 14.,
+        InvConstant => 15.,
     }
 }

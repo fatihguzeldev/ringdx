@@ -29,6 +29,7 @@ async function run() {
   await candidate.verify_d3d9_scaled_copy();
   await candidate.verify_d3d9_mono_texture();
   await candidate.verify_d3d9_depth_planes();
+  await candidate.verify_d3d9_blend_stencil();
   await candidate.verify_native_copy();
   await candidate.verify_cull();
   await candidate.verify_dirty_upload();

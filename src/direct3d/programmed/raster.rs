@@ -37,6 +37,12 @@ impl Device {
         }
         fn factor(v: u32) -> Result<g::BlendFactor> {
             use g::BlendFactor::*;
+            if v == 14 {
+                return Ok(Constant);
+            }
+            if v == 15 {
+                return Ok(InvConstant);
+            }
             [
                 Zero,
                 One,
@@ -68,7 +74,7 @@ impl Device {
                 op: blendop(rs(op))?,
             })
         };
-        if rs(8) != 3 || rs(185) != 0 || rs(175) != 0 || rs(157) != 0 {
+        if rs(8) != 3 || rs(175) != 0 || rs(157) != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(p::Raster {
@@ -91,6 +97,18 @@ impl Device {
                     fail: op(rs(53))?,
                     depth_fail: op(rs(54))?,
                     pass: op(rs(55))?,
+                    read_mask: rs(58) as u8,
+                    write_mask: rs(59) as u8,
+                })
+            } else {
+                None
+            },
+            ccw_stencil: if rs(52) != 0 && rs(185) != 0 {
+                Some(g::StencilState {
+                    test: cmp(rs(189))?,
+                    fail: op(rs(186))?,
+                    depth_fail: op(rs(187))?,
+                    pass: op(rs(188))?,
                     read_mask: rs(58) as u8,
                     write_mask: rs(59) as u8,
                 })

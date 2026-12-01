@@ -74,6 +74,8 @@ pub enum BlendFactor {
     DstColor,
     InvDstColor,
     SrcAlphaSat,
+    Constant,
+    InvConstant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -119,6 +119,7 @@ pub(super) struct Record {
     viewport: Option<gpu::Viewport>,
     scissor: Option<g::Rect>,
     stencil_reference: u32,
+    blend_constant: Option<u32>,
 }
 impl Record {
     pub(super) fn capture(key: BoundDraw, state: &State, d: &gpu::Draw) -> Option<Self> {
@@ -197,6 +198,7 @@ impl Record {
             viewport: d.viewport,
             scissor: d.scissor,
             stencil_reference: d.stencil_reference,
+            blend_constant: d.blend_constant,
         })
     }
     pub(super) fn submit(
@@ -233,6 +235,7 @@ impl Record {
             viewport: self.viewport,
             scissor: self.scissor,
             stencil_reference: self.stencil_reference,
+            blend_constant: self.blend_constant,
         })?;
         Ok(())
     }

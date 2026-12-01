@@ -305,4 +305,92 @@ impl Probe {
         }
         Ok(())
     }
+    pub async fn verify_d3d9_blend_stencil(&mut self) -> Result<(), JsValue> {
+        use PixelFormat as F;
+        use d3d::programmed::{
+            Factory, LockFlags, Pool, PresentationParameters, Primitive, SurfaceKind, Version,
+        };
+        let mut d = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, PresentationParameters::windowed(2, 2, F::Argb8888))
+            .map_err(js)?;
+        let depth = d
+            .create_surface(2, 2, F::Z24S8, SurfaceKind::Depth, Pool::Default, false)
+            .map_err(js)?;
+        d.set_depth_stencil(Some(&depth)).map_err(js)?;
+        d.clear(&mut self.renderer, &[], Some([0.; 4]), Some(1.), Some(0))
+            .map_err(js)?;
+        d.set_fvf(0x44).map_err(js)?;
+        for (k, v) in [
+            (7, 0),
+            (22, 1),
+            (137, 0),
+            (27, 1),
+            (19, 14),
+            (20, 1),
+            (193, 0x40802010),
+            (52, 1),
+            (55, 3),
+            (57, 0x35),
+            (185, 1),
+            (188, 7),
+        ] {
+            d.set_render_state(k, v).map_err(js)?;
+        }
+        let verts = [[-1., -1.], [8., -1.], [-1., 8.]];
+        d.begin_scene().map_err(js)?;
+        for reverse in [false, true] {
+            let mut bytes = Vec::new();
+            for i in if reverse { [0, 2, 1] } else { [0, 1, 2] } {
+                let [x, y] = verts[i];
+                bytes.extend([x, y, 0.5, 1.].into_iter().flat_map(f32::to_le_bytes));
+                bytes.extend(u32::MAX.to_le_bytes());
+            }
+            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &bytes, 20)
+                .map_err(js)?;
+        }
+        d.end_scene().map_err(js)?;
+        let color = d
+            .create_surface(
+                2,
+                2,
+                F::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.get_render_target_data(&mut self.renderer, &d.back_buffer(0).map_err(js)?, &color)
+            .await
+            .map_err(js)?;
+        if !color
+            .image()
+            .try_read(|p| p.chunks_exact(4).all(|p| p == [16, 32, 128, 64]))
+            .map_err(js)?
+        {
+            return Err(js("incorrect D3DRS_BLENDFACTOR color/alpha"));
+        }
+        let stencil = d
+            .create_surface(
+                2,
+                2,
+                F::Stencil8Lockable,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.update_surface(&mut self.renderer, &depth, None, &stencil, [0, 0])
+            .await
+            .map_err(js)?;
+        let sm = stencil
+            .lock(None, LockFlags(LockFlags::READ_ONLY))
+            .map_err(js)?;
+        if sm.bytes()[0] != 0x36 {
+            return Err(js(format!(
+                "two-sided stencil expected 0x36, got {}",
+                sm.bytes()[0]
+            )));
+        }
+        Ok(())
+    }
 }

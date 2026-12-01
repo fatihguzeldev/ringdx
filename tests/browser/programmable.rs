@@ -89,6 +89,7 @@ impl Probe {
                     points: None,
                     scissor: rect,
                     stencil_reference: 0,
+                    blend_constant: None,
                 },
             )
             .map_err(js)?;
@@ -175,6 +176,7 @@ impl Probe {
                     points: None,
                     scissor: None,
                     stencil_reference: 0,
+                    blend_constant: None,
                 },
             )
             .map_err(js)?;
@@ -280,6 +282,7 @@ impl Probe {
                 }),
                 scissor: None,
                 stencil_reference: 0,
+                blend_constant: None,
             },
         )
         .map_err(js)?;
@@ -313,7 +316,7 @@ impl Probe {
             .map_err(js)?;
         let mrt = make_shader(
             &[
-                0xffff0200, 0x02000001, 0x800f0000, 0xa0e40002, 0x01000041, 0x800f0000, 0x02000001,
+                0xffff0300, 0x02000001, 0x800f0000, 0xa0e40002, 0x01000041, 0x800f0000, 0x02000001,
                 0x800f0800, 0xa0e40000, 0x02000001, 0x800f0802, 0xa0e40001, 0x02000001, 0x90010800,
                 0xa0e40003, 0xffff,
             ],
@@ -353,6 +356,7 @@ impl Probe {
                     points: None,
                     scissor: None,
                     stencil_reference: 0,
+                    blend_constant: None,
                 },
             )
             .map_err(js)?;
@@ -393,6 +397,7 @@ impl Probe {
                 points: None,
                 scissor: None,
                 stencil_reference: 0,
+                blend_constant: None,
             },
         )
         .map_err(js)?;

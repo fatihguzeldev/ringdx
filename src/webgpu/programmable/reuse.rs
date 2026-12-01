@@ -62,6 +62,7 @@ impl Reuse {
             || original.instances != draw.instances
             || original.base_vertex != draw.base_vertex
             || original.stencil != draw.stencil_reference
+            || original.blend_constant != draw.blend_constant
         {
             return false;
         }

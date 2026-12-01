@@ -39,6 +39,7 @@ struct Command {
     viewport: Viewport,
     scissor: Rect,
     stencil: u32,
+    blend_constant: Option<u32>,
 }
 impl State {
     pub(super) fn cached_pipelines(&self) -> usize {
@@ -355,6 +356,7 @@ impl Backend for Renderer {
             viewport,
             scissor,
             stencil: draw.stencil_reference,
+            blend_constant: draw.blend_constant,
         });
         self.mark_program_targets(draw);
         Ok(())
@@ -371,7 +373,9 @@ impl Renderer {
             }
         }
         if let Some(depth) = draw.depth
-            && (draw.raster.depth_write || draw.raster.stencil.is_some_and(|s| s.writes()))
+            && (draw.raster.depth_write
+                || draw.raster.stencil.is_some_and(|s| s.writes())
+                || draw.raster.ccw_stencil.is_some_and(|s| s.writes()))
         {
             self.mark(depth);
         }
@@ -436,6 +440,12 @@ impl Renderer {
                     if previous.is_none_or(|p| p.scissor != cmd.scissor) {
                         let r = cmd.scissor;
                         pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                    }
+                    if let Some(color) = cmd.blend_constant
+                        && previous.is_none_or(|p| p.blend_constant != Some(color))
+                    {
+                        let [a, r, g, b] = color.to_be_bytes().map(|v| f64::from(v) / 255.);
+                        pass.set_blend_constant(wgpu::Color { r, g, b, a });
                     }
                     if batch.depth.as_ref().is_some_and(|z| z.2)
                         && previous.is_none_or(|p| p.stencil != cmd.stencil)

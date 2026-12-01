@@ -542,6 +542,11 @@ impl Device {
             }),
             scissor: (rs(174) != 0).then_some(self.state.scissor),
             stencil_reference: rs(57),
+            blend_constant: (rs(27) != 0
+                && [19, 20, 207, 208]
+                    .into_iter()
+                    .any(|k| matches!(rs(k), 14 | 15)))
+            .then(|| rs(193)),
         };
         b.draw(&packet)?;
         if let Some(record) =

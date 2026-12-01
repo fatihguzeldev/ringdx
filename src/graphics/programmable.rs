@@ -69,6 +69,7 @@ pub struct Raster {
     pub depth_write: bool,
     pub depth_bias: i32,
     pub stencil: Option<StencilState>,
+    pub ccw_stencil: Option<StencilState>,
     /// RGB and alpha blend equations, applied to every active color attachment.
     pub blend: Option<[Blend; 2]>,
     pub write_mask: [u8; 4],
@@ -82,6 +83,7 @@ impl Default for Raster {
             depth_write: false,
             depth_bias: 0,
             stencil: None,
+            ccw_stencil: None,
             blend: None,
             write_mask: [15; 4],
             srgb_write: false,
@@ -124,6 +126,7 @@ pub struct Draw<'a> {
     pub points: Option<PointSize>,
     pub scissor: Option<Rect>,
     pub stencil_reference: u32,
+    pub blend_constant: Option<u32>,
 }
 
 pub trait Backend {

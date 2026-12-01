@@ -16,6 +16,7 @@ pub(super) struct Stage {
     first: Option<TextureLevel>,
     rest: Vec<TextureLevel>,
     cube_faces: u8,
+    border_color: u32,
     blend_key: bool,
 
     key: Option<Rc<texture::ColorKey>>,
@@ -124,6 +125,7 @@ impl Packet {
             mips: &mips[i],
             coverage_mips: &mask_mips[i],
             cube_faces: self.stages[i].cube_faces,
+            border_color: self.stages[i].border_color,
             program: self.stages[i].program,
             sampler: self.stages[i].sampler,
         });
@@ -300,11 +302,17 @@ impl Device {
             };
             let mut active = Stage {
                 sampler,
+                border_color: if sampler.border_filter() != 0 {
+                    stage[15]
+                } else {
+                    0
+                },
                 coordinates: stage[11],
                 blend_key: state.render[144] != 0,
                 program: StageProgram {
                     rgb,
                     alpha,
+                    border_filter: sampler.border_filter(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -819,6 +827,7 @@ fn address_mode(value: u32) -> Result<AddressMode> {
         1 => Ok(AddressMode::Wrap),
         2 => Ok(AddressMode::Mirror),
         3 => Ok(AddressMode::Clamp),
+        4 => Ok(AddressMode::Border),
         _ => Err(Direct3dError::UNSUPPORTED),
     }
 }

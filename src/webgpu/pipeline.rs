@@ -241,7 +241,7 @@ impl Shaders {
         let address = |v| match v {
             AddressMode::Wrap => wgpu::AddressMode::Repeat,
             AddressMode::Mirror => wgpu::AddressMode::MirrorRepeat,
-            AddressMode::Clamp => wgpu::AddressMode::ClampToEdge,
+            AddressMode::Clamp | AddressMode::Border => wgpu::AddressMode::ClampToEdge,
         };
         let filter = |linear| {
             if linear {
@@ -253,20 +253,20 @@ impl Shaders {
         device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: address(state.address_u),
             address_mode_v: address(state.address_v),
-            min_filter: filter(state.linear_min),
+            min_filter: filter(state.linear_min || state.border_filter() != 0),
             mipmap_filter: if state.linear_mip {
                 wgpu::MipmapFilterMode::Linear
             } else {
                 wgpu::MipmapFilterMode::Nearest
             },
-            mag_filter: filter(state.linear_mag),
+            mag_filter: filter(state.linear_mag || state.border_filter() != 0),
             ..Default::default()
         })
     }
-    pub fn colors(&self, device: &wgpu::Device, factor: u32, fog: u32) -> wgpu::BindGroup {
+    pub fn colors(&self, device: &wgpu::Device, colors: [u32; 4]) -> wgpu::BindGroup {
         use wgpu::util::DeviceExt;
         let rgba = |x: u32| [16, 8, 0, 24].map(|n| ((x >> n) & 255u32) as f32 / 255.);
-        let bytes = [rgba(factor), rgba(fog)];
+        let bytes = colors.map(rgba);
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fixed-function colors"),
             contents: bytemuck::cast_slice(&bytes),
@@ -309,6 +309,11 @@ impl Shaders {
                     "fn coords{stage}(v:Vertex) -> {coord} {{ return {expression}; }}"
                 )
                 .unwrap();
+                let sampler=if stage==0 {"sample_state"} else {"sample_state1"};
+                let sampled=if cube {format!("textureSampleBias(t,{sampler},vec3f(uv,z),stage{stage}_bias)")} else {
+                    format!("sample_flat(t,{sampler},uv,stage{stage}_bias,stage{stage}_border,border)")
+                };
+                writeln!(&mut shader,"fn sample{stage}(t:StageImage{stage}, uv:vec2f, z:f32, border:vec4f)->vec4f {{return {sampled};}}").unwrap();
             }
             shader.push_str(suffix);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -374,6 +379,8 @@ impl Shaders {
                 "stage1_bias",
                 f64::from(f32::from_bits(stages[1].lod_bias_bits).clamp(-32., 32.)),
             ),
+            ("stage0_border", f64::from(stages[0].border_filter)),
+            ("stage1_border", f64::from(stages[1].border_filter)),
             ("stage0_key", f64::from(stages[0].color_key)),
             ("stage1_rgb", stages[1].rgb as f64),
             ("stage1_a", stages[1].alpha as f64),

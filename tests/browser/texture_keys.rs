@@ -82,6 +82,7 @@ impl Probe {
         }
         self.verify_filtered_textures().await?;
         self.verify_partial_cube().await?;
+        self.verify_texture_borders().await?;
         Ok(())
     }
 }

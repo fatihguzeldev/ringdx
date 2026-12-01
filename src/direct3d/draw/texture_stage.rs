@@ -15,7 +15,7 @@ impl Device {
         let end = if config[18] == 1 { first + 1 } else { levels };
         stage.program.lod_bias_bits = if end - first > 1 { config[19] } else { 0 };
         stage.program.cube = texture.cube_face_kind().is_some();
-        if stage.program.cube && self.version != Version::V7 {
+        if stage.program.cube && (self.version != Version::V7 || stage.program.border_filter != 0) {
             return Err(Direct3dError::UNSUPPORTED);
         }
         let mut keyed = false;

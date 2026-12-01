@@ -111,7 +111,7 @@ fn prim_caps(bytes: &mut [u8], offset: usize, version: Version) {
             0xd | if version == Version::V7 { 0x1800 } else { 0 }, // Cube maps and alpha-blended keying arrived in DX7.
             0x0303_033f,
             0xcf,
-            0x17,
+            0x1f,
             0,
             0,
         ],

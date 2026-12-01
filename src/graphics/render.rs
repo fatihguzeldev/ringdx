@@ -112,6 +112,7 @@ pub enum AddressMode {
     Wrap,
     Mirror,
     Clamp,
+    Border,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -122,6 +123,18 @@ pub struct SamplerState {
     pub linear_mag: bool,
     pub linear_mip: bool,
 }
+impl SamplerState {
+    pub(crate) fn border_filter(self) -> u8 {
+        let axes = u8::from(self.address_u == AddressMode::Border)
+            | u8::from(self.address_v == AddressMode::Border) << 1;
+        if axes == 0 {
+            return 0;
+        }
+        axes | u8::from(self.linear_mag) << 2
+            | u8::from(self.linear_min) << 3
+            | u8::from(self.linear_mip) << 4
+    }
+}
 /// Each channel implements a D3DTEXTUREOP with two D3DTA operands.
 /// Zero disables this stage. Operand 1 occupies bits 8-13 and operand 2 bits 16-21.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -130,6 +143,7 @@ pub struct StageProgram {
     pub alpha: u32,
     pub color_key: bool,
     pub lod_bias_bits: u32,
+    pub border_filter: u8,
     pub cube: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -139,6 +153,7 @@ pub struct TextureStage<'a> {
     pub mips: &'a [Image],
     pub coverage_mips: &'a [Image],
     pub cube_faces: u8,
+    pub border_color: u32,
     pub program: StageProgram,
     pub sampler: SamplerState,
 }

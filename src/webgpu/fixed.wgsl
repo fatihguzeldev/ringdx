@@ -19,6 +19,8 @@ alias StageImage0 = texture_2d<f32>;
 alias StageImage1 = texture_2d<f32>;
 fn coords0(v:Vertex) -> vec2f { return v.uv; }
 fn coords1(v:Vertex) -> vec2f { return v.uv1; }
+fn sample0(t:StageImage0, uv:vec2f, z:f32, border:vec4f)->vec4f { return sample_flat(t,sample_state,uv,stage0_bias,stage0_border,border); }
+fn sample1(t:StageImage1, uv:vec2f, z:f32, border:vec4f)->vec4f { return sample_flat(t,sample_state1,uv,stage1_bias,stage1_border,border); }
 // END STAGE TYPES
 @group(0) @binding(0) var image: StageImage0;
 @group(0) @binding(1) var sample_state: sampler;
@@ -26,7 +28,7 @@ fn coords1(v:Vertex) -> vec2f { return v.uv1; }
 @group(1) @binding(0) var image1: StageImage1;
 @group(1) @binding(1) var sample_state1: sampler;
 @group(1) @binding(2) var coverage1: StageImage1;
-struct Colors { factor: vec4f, fog: vec4f }
+struct Colors { factor: vec4f, fog: vec4f, border0: vec4f, border1: vec4f }
 @group(2) @binding(0) var<uniform> colors: Colors;
 override specular_add:u32=0u;
 override alpha_compare: u32 = 7u;
@@ -34,12 +36,49 @@ override alpha_reference: u32 = 0u;
 override packed_green_bits: u32 = 0u;
 override stage0_bias: f32 = 0.;
 override stage1_bias: f32 = 0.;
+override stage0_border:u32 = 0u;
+override stage1_border:u32 = 0u;
 override stage0_key: u32 = 0u;
 override stage1_key: u32 = 0u;
 override stage0_rgb: u32 = 0u;
 override stage0_a: u32 = 0u;
 override stage1_rgb: u32 = 0u;
 override stage1_a: u32 = 0u;
+
+// Clamp-to-edge gives the normalized contribution of all in-image taps. The
+// outside taps supply the border color, independently at each selected mip.
+fn border_level(t:texture_2d<f32>, smp:sampler, uv:vec2f, level:u32, linear:bool, mode:u32, border:vec4f)->vec4f {
+    let dims=vec2f(textureDimensions(t,level));
+    let p=uv*dims;
+    var weight=vec2f(1.);
+    var coord=uv;
+    if linear {
+        weight=clamp(min(p,dims-p)+0.5,vec2f(0.),vec2f(1.));
+    } else {
+        let cell=floor(p);
+        coord=(cell+0.5)/dims;
+        weight=select(vec2f(0.),vec2f(1.),(cell>=vec2f(0.)) & (cell<dims));
+    }
+    let w=select(1.,weight.x,(mode&1u)!=0u)*select(1.,weight.y,(mode&2u)!=0u);
+    return mix(border,textureSampleLevel(t,smp,coord,f32(level)),w);
+}
+fn sample_flat(t:texture_2d<f32>, smp:sampler, uv:vec2f, bias:f32, mode:u32, border:vec4f)->vec4f {
+    if mode==0u {return textureSampleBias(t,smp,uv,bias);}
+    let dims=vec2f(textureDimensions(t));
+    let dx=dpdx(uv)*dims;
+    let dy=dpdy(uv)*dims;
+    let lod=0.5*log2(max(1e-30,max(dot(dx,dx),dot(dy,dy))))+bias;
+    let linear=select((mode&8u)!=0u,(mode&4u)!=0u,lod<=0.);
+    let last=textureNumLevels(t)-1u;
+    let selected=clamp(lod,0.,f32(last));
+    if (mode&16u)==0u {
+        return border_level(t,smp,uv,u32(floor(selected+0.5)),linear,mode,border);
+    }
+    let base=u32(floor(selected));
+    let a=border_level(t,smp,uv,base,linear,mode,border);
+    let b=border_level(t,smp,uv,min(base+1u,last),linear,mode,border);
+    return mix(a,b,fract(selected));
+}
 
 fn test_alpha(v: u32) -> bool {
     switch alpha_compare {
@@ -91,16 +130,16 @@ fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, current_argument:vec4f
 fn shade(input: Vertex) -> vec4f {
     var color = input.color;
     if stage0_rgb != 0u {
-        color=stage(stage0_rgb,stage0_a,input,color,color,textureSampleBias(image,sample_state,coords0(input),stage0_bias));
+        color=stage(stage0_rgb,stage0_a,input,color,color,sample0(image,input.uv,input.coord_z.x,colors.border0));
     }
     if stage1_rgb != 0u {
-        let texel = textureSampleBias(image1,sample_state1,coords1(input),stage1_bias);
+        let texel = sample1(image1,input.uv1,input.coord_z.y,colors.border1);
         let premultiply = vec4<bool>(vec3<bool>((stage0_rgb & 255u) == 17u), (stage0_a & 255u) == 17u);
         let current_argument = select(color,color*texel,premultiply);
         color=stage(stage1_rgb,stage1_a,input,color,current_argument,texel);
     }
-    let killed0 = stage0_key != 0u && textureSampleBias(coverage,sample_state,coords0(input),stage0_bias).r < 0.5;
-    let killed1 = stage1_key != 0u && textureSampleBias(coverage1,sample_state1,coords1(input),stage1_bias).r < 0.5;
+    let killed0 = stage0_key != 0u && sample0(coverage,input.uv,input.coord_z.x,vec4f(1.)).r < 0.5;
+    let killed1 = stage1_key != 0u && sample1(coverage1,input.uv1,input.coord_z.y,vec4f(1.)).r < 0.5;
     if killed0 || killed1 {discard;}
     if specular_add!=0u {color=vec4f(clamp(color.rgb+input.specular_fog.rgb,vec3f(0.),vec3f(1.)),color.a);}
     color=vec4f(mix(colors.fog.rgb,color.rgb,input.specular_fog.a),color.a);

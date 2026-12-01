@@ -47,13 +47,13 @@ export async function reference(adapter, code, canvas) {
     ],
   });
   const constantsBuffer = device.createBuffer({
-    size: 32,
+    size: 64,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   queue.writeBuffer(
     constantsBuffer,
     0,
-    new Float32Array([1, 1, 1, 1, 0, 0, 0, 0]),
+    new Float32Array([1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
   );
   const constantsGroup = device.createBindGroup({
     layout: constantsLayout,

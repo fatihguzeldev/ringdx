@@ -91,7 +91,7 @@ pub struct Renderer {
     sampler_groups: HashMap<(wgpu::TextureView, wgpu::TextureView, SamplerState), wgpu::BindGroup>,
     mip_views: mip::Cache,
     samplers: HashMap<SamplerState, wgpu::Sampler>,
-    colors: HashMap<(u32, u32), wgpu::BindGroup>,
+    colors: HashMap<[u32; 4], wgpu::BindGroup>,
     images: HashMap<u64, Resident>,
     pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
@@ -422,13 +422,13 @@ impl Renderer {
             .or_insert_with(group)
             .clone())
     }
-    fn colors(&mut self, factor: u32, fog: u32) -> wgpu::BindGroup {
-        if self.colors.len() >= 128 && !self.colors.contains_key(&(factor, fog)) {
+    fn colors(&mut self, colors: [u32; 4]) -> wgpu::BindGroup {
+        if self.colors.len() >= 128 && !self.colors.contains_key(&colors) {
             self.colors.clear();
         }
         self.colors
-            .entry((factor, fog))
-            .or_insert_with(|| self.shaders.colors(&self.device, factor, fog))
+            .entry(colors)
+            .or_insert_with(|| self.shaders.colors(&self.device, colors))
             .clone()
     }
     pub async fn wait(&mut self) -> Result<()> {
@@ -643,7 +643,7 @@ impl Render for Renderer {
             let groups = [
                 self.white.clone(),
                 self.white.clone(),
-                self.colors(u32::MAX, 0),
+                self.colors([u32::MAX, 0, 0, 0]),
             ];
             for &rect in clear
                 .rects
@@ -707,7 +707,12 @@ impl Renderer {
         let groups = [
             self.stage_group(draw.stages[0])?,
             self.stage_group(draw.stages[1])?,
-            self.colors(draw.texture_factor, draw.fog_color),
+            self.colors([
+                draw.texture_factor,
+                draw.fog_color,
+                draw.stages[0].border_color,
+                draw.stages[1].border_color,
+            ]),
         ];
         self.attachments(draw.target, draw.depth, false)?;
         let key = Key {

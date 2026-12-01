@@ -102,7 +102,7 @@ async function reference(adapter) {
         binding: 0,
         resource: {
           buffer: buffer(
-            new Float32Array([1, 1, 1, 1, 0, 0, 0, 0]),
+            new Float32Array([1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             GPUBufferUsage.UNIFORM,
           ),
         },

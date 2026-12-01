@@ -158,6 +158,34 @@ fn texture_container_survives_a_bound_level_and_reexport_after_guest_release() {
 }
 
 #[test]
+fn resource_priority_follows_the_pool_and_survives_reexport() {
+    for (version, eligible, other) in [
+        (Version::D3d8, Pool::Managed, Pool::Default),
+        (Version::D3d9, Pool::Managed, Pool::Default),
+        (Version::D3d9Ex, Pool::Default, Pool::SystemMemory),
+    ] {
+        let mut objects = Objects::new(1);
+        let (_, d) = create(&mut objects, version, PointerWidth::Bits64);
+        for pool in [eligible, other] {
+            let b = objects
+                .device_mut(d)
+                .unwrap()
+                .create_buffer(BufferKind::Vertex, 4, Usage(0), pool)
+                .unwrap();
+            let id = objects.export_buffer(d, b.clone()).unwrap();
+            let previous = objects.resource_priority(id).unwrap();
+            assert_eq!(objects.set_resource_priority(id, 123), Ok(previous));
+            objects.release(id).unwrap();
+            let reopened = objects.export_buffer(d, b).unwrap();
+            assert_eq!(
+                objects.resource_priority(reopened),
+                Ok(if pool == eligible { 123 } else { 0 })
+            );
+        }
+    }
+}
+
+#[test]
 fn internal_chain_bindings_allow_reset_after_all_guest_chain_and_back_buffer_refs_go_away() {
     let mut o = Objects::new(44);
     let (_, d) = create(&mut o, Version::D3d9, PointerWidth::Bits32);

@@ -2,6 +2,37 @@ use super::super::resources::SurfaceParent;
 use super::*;
 
 impl Objects {
+    fn priority_cell(&self, id: ObjectId) -> Result<Option<&std::cell::Cell<u32>>> {
+        let life = match &self.entry(id)?.object {
+            Object::Texture(t) => t.life(),
+            Object::Buffer(b) => b.life(),
+            Object::Surface(s) if id.interface == Interface::Surface9 => s.life(),
+            Object::Mono(m) => m.backing.life(),
+            _ => return Err(Error::INVALID_CALL),
+        };
+        let version = self.device(self.owning_device(id)?)?.version();
+        let eligible = if version == Version::D3d9Ex {
+            Pool::Default
+        } else {
+            Pool::Managed
+        };
+        Ok((life.pool == eligible).then(|| {
+            life.shared
+                .get()
+                .map_or(&life.priority, |backing| &backing.priority)
+        }))
+    }
+
+    pub fn resource_priority(&self, id: ObjectId) -> Result<u32> {
+        Ok(self.priority_cell(id)?.map_or(0, std::cell::Cell::get))
+    }
+
+    pub fn set_resource_priority(&self, id: ObjectId, value: u32) -> Result<u32> {
+        Ok(self
+            .priority_cell(id)?
+            .map_or(0, |priority| priority.replace(value)))
+    }
+
     fn chain_interface(v: Version) -> Interface {
         match v {
             Version::D3d8 => Interface::SwapChain8,

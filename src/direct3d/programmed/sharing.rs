@@ -81,6 +81,7 @@ enum Storage {
     Buffer(Rc<resources::BufferData>),
 }
 pub(super) struct SharedBacking {
+    pub(super) priority: std::cell::Cell<u32>,
     desc: Desc,
     adapter: [u8; 16],
     creator: u64,
@@ -187,6 +188,7 @@ impl SharedResources {
         life: &resources::Life,
     ) -> Result<SharedToken> {
         let b = Rc::new(SharedBacking {
+            priority: std::cell::Cell::new(life.priority.get()),
             desc,
             storage,
             adapter: device

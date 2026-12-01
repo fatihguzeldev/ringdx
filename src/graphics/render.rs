@@ -218,6 +218,11 @@ impl<'a> PreparedDraw<'a> {
         Self { draw, id }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn parts(&self) -> (&Draw<'a>, PreparedGeometryId) {
+        (&self.draw, self.id)
+    }
+
     pub fn into_parts(self) -> (Draw<'a>, PreparedGeometryId) {
         (self.draw, self.id)
     }

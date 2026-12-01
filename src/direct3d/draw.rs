@@ -177,7 +177,8 @@ impl DrawSettings {
             Geometry::Stream(vertices, indices, _) => (*vertices, *indices),
             Geometry::Resident(storage, range) => (&storage[range.clone()], &[][..]),
         };
-        let draw = Draw {
+        // Construct in the selected call's argument slot to avoid copying Draw into PreparedDraw.
+        let draw = || Draw {
             target,
             depth,
             stages,
@@ -189,9 +190,9 @@ impl DrawSettings {
             state: self.state,
         };
         match geometry {
-            Geometry::Resident(data, range) => r.draw_static(draw, data, range.start as u32),
-            Geometry::Stream(_, _, Some(id)) => r.draw_prepared(PreparedDraw::new(draw, id)),
-            Geometry::Stream(_, _, None) => r.draw(draw),
+            Geometry::Resident(data, range) => r.draw_static(draw(), data, range.start as u32),
+            Geometry::Stream(_, _, Some(id)) => r.draw_prepared(PreparedDraw::new(draw(), id)),
+            Geometry::Stream(_, _, None) => r.draw(draw()),
         }?;
         Ok(())
     }

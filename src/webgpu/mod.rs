@@ -604,12 +604,14 @@ impl Render for Renderer {
     ) -> Result<()> {
         Renderer::copy_rect(self, source, region, dest, x, y)
     }
+    #[inline(always)]
     fn draw(&mut self, draw: Draw<'_>) -> Result<()> {
-        self.render_draw(draw, VertexSource::Stream(None))
+        self.render_draw(&draw, VertexSource::Stream(None))
     }
 
+    #[inline(always)]
     fn draw_prepared(&mut self, prepared: PreparedDraw<'_>) -> Result<()> {
-        let (draw, id) = prepared.into_parts();
+        let (draw, id) = prepared.parts();
         self.render_draw(draw, VertexSource::Stream(Some(id)))
     }
 
@@ -630,7 +632,7 @@ impl Render for Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        self.render_draw(draw, VertexSource::Static(storage, first))
+        self.render_draw(&draw, VertexSource::Static(storage, first))
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<()> {
@@ -746,7 +748,7 @@ enum VertexSource<'a> {
 }
 
 impl Renderer {
-    fn render_draw(&mut self, draw: Draw<'_>, source: VertexSource<'_>) -> Result<()> {
+    fn render_draw(&mut self, draw: &Draw<'_>, source: VertexSource<'_>) -> Result<()> {
         if draw
             .stages
             .iter()
@@ -793,7 +795,7 @@ impl Renderer {
             batch::Groups::Bound([
                 self.stage_group(draw.stages[0])?,
                 self.stage_group(draw.stages[1])?,
-                self.draw_constants(&draw, colors)?,
+                self.draw_constants(draw, colors)?,
             ])
         };
         self.attachments(draw.target, draw.depth, false)?;
@@ -807,7 +809,7 @@ impl Renderer {
         };
         if key.packed_blend().is_some() {
             let groups = groups.resolve(self);
-            self.packed_draw(&draw, key, groups)?;
+            self.packed_draw(draw, key, groups)?;
         } else {
             let geometry = match source {
                 VertexSource::Stream(id) => {

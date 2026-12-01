@@ -92,6 +92,7 @@ pub struct Renderer {
     mip_views: mip::Cache,
     samplers: HashMap<SamplerState, wgpu::Sampler>,
     colors: HashMap<[u32; 4], wgpu::BindGroup>,
+    bump_colors: HashMap<([u32; 4], [u32; 8]), wgpu::BindGroup>,
     images: HashMap<u64, Resident>,
     pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
@@ -180,6 +181,7 @@ impl Renderer {
             mip_views: Default::default(),
             samplers: Default::default(),
             colors: Default::default(),
+            bump_colors: Default::default(),
             images: HashMap::new(),
             pipelines: Default::default(),
             batch: None,
@@ -428,8 +430,45 @@ impl Renderer {
         }
         self.colors
             .entry(colors)
-            .or_insert_with(|| self.shaders.colors(&self.device, colors))
+            .or_insert_with(|| self.shaders.colors(&self.device, colors, [0; 8]))
             .clone()
+    }
+    fn draw_constants(&mut self, draw: &Draw<'_>) -> Result<wgpu::BindGroup> {
+        let colors = [
+            draw.texture_factor,
+            draw.fog_color,
+            draw.stages[0].border_color,
+            draw.stages[1].border_color,
+        ];
+        let stage = draw.stages[0];
+        let Some(bump) = stage.bump else {
+            return Ok(self.colors(colors));
+        };
+        let (delta, luminance) = match stage.image.map(Image::format) {
+            Some(PixelFormat::V8U8) => (255. / 127., 1.),
+            Some(PixelFormat::L6V5U5) => (255. / 120., 255. / 252.),
+            _ => return Err(RenderError::InvalidCall),
+        };
+        let [a, b, c, d] = bump.matrix;
+        let key = [
+            a,
+            b,
+            c,
+            d,
+            bump.luminance_scale,
+            bump.luminance_offset,
+            delta,
+            luminance,
+        ]
+        .map(f32::to_bits);
+        if self.bump_colors.len() >= 128 && !self.bump_colors.contains_key(&(colors, key)) {
+            self.bump_colors.clear();
+        }
+        Ok(self
+            .bump_colors
+            .entry((colors, key))
+            .or_insert_with(|| self.shaders.colors(&self.device, colors, key))
+            .clone())
     }
     pub async fn wait(&mut self) -> Result<()> {
         self.flush()?;
@@ -707,12 +746,7 @@ impl Renderer {
         let groups = [
             self.stage_group(draw.stages[0])?,
             self.stage_group(draw.stages[1])?,
-            self.colors([
-                draw.texture_factor,
-                draw.fog_color,
-                draw.stages[0].border_color,
-                draw.stages[1].border_color,
-            ]),
+            self.draw_constants(&draw)?,
         ];
         self.attachments(draw.target, draw.depth, false)?;
         let key = Key {

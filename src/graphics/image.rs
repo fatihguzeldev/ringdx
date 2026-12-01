@@ -16,6 +16,8 @@ pub enum PixelFormat {
     Bgr24,
     Xrgb8888,
     Argb8888,
+    V8U8,
+    L6V5U5,
     Z16,
     Z24S8,
 }
@@ -24,7 +26,7 @@ impl PixelFormat {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Index8 => 1,
-            Self::Rgb555 | Self::Rgb565 | Self::Z16 => 2,
+            Self::Rgb555 | Self::Rgb565 | Self::V8U8 | Self::L6V5U5 | Self::Z16 => 2,
             Self::Bgr24 => 3,
             Self::Xrgb8888 | Self::Argb8888 | Self::Z24S8 => 4,
         }
@@ -51,6 +53,35 @@ impl PixelFormat {
         })
     }
 
+    pub const fn is_bump(self) -> bool {
+        matches!(self, Self::V8U8 | Self::L6V5U5)
+    }
+
+    // Encode signed deltas affinely before WebGPU filters them. Decoding the
+    // filtered value is linear, including across the sign bit and mip levels.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn bump_bgra(self, pixel: &[u8]) -> Option<[u8; 4]> {
+        match self {
+            Self::V8U8 => {
+                let signed = |v: u8| ((v as i8).max(-127) as i16 + 127) as u8;
+                Some([255, signed(pixel[1]), signed(pixel[0]), 255])
+            }
+            Self::L6V5U5 => {
+                let texel = u16::from_le_bytes(*pixel.first_chunk::<2>()?);
+                let signed = |v: u16| {
+                    let v = ((v as i16 & 31) << 11) >> 11;
+                    ((v.max(-15) + 15) * 8) as u8
+                };
+                Some([
+                    ((texel >> 10) * 4) as u8,
+                    signed(texel >> 5),
+                    signed(texel),
+                    255,
+                ])
+            }
+            _ => None,
+        }
+    }
     pub const fn is_depth(self) -> bool {
         matches!(self, Self::Z16 | Self::Z24S8)
     }

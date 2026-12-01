@@ -297,3 +297,49 @@ fn process_vertices_work_is_bounded_and_retired_span_has_no_cost() {
     assert_eq!(execute(9, 16, &process), Err(Direct3dError::OUT_OF_MEMORY));
     assert_eq!(execute(13, 4, &[255, 255, 0, 0]), Ok(()));
 }
+
+#[test]
+fn bump_formats_require_two_stages_and_the_luminance_operation_requires_luminance() {
+    let dd = factory();
+    let mut old = device(&dd, Version::V2);
+    let mut d = device(&dd, Version::V3);
+    let source = dd
+        .create_surface(SurfaceDesc::texture(1, 1, PixelFormat::V8U8))
+        .unwrap();
+    let env = dd
+        .create_surface(SurfaceDesc::texture(1, 1, PixelFormat::Argb8888))
+        .unwrap();
+    assert!(
+        !Version::V2
+            .capabilities()
+            .textures
+            .contains(&PixelFormat::V8U8)
+    );
+    assert!(
+        Version::V3
+            .capabilities()
+            .textures
+            .contains(&PixelFormat::L6V5U5)
+    );
+    assert!(old.register_texture(&source).is_err());
+    assert!(
+        dd.create_surface(SurfaceDesc::render_target(1, 1, PixelFormat::V8U8))
+            .is_err()
+    );
+    d.set_texture(0, Some(&source)).unwrap();
+    d.set_stage_state(0, 1, 22).unwrap();
+    assert_eq!(d.validate_device(), Err(Direct3dError::UNSUPPORTED));
+    d.set_texture(1, Some(&env)).unwrap();
+    d.set_stage_state(1, 1, 2).unwrap();
+    assert_eq!(d.validate_device(), Ok(1));
+    d.set_stage_state(0, 1, 23).unwrap();
+    assert_eq!(d.validate_device(), Err(Direct3dError::UNSUPPORTED));
+    assert_eq!(
+        PixelFormat::V8U8.bump_bgra(&[0x80, 0x7f]),
+        Some([255, 254, 0, 255])
+    );
+    assert_eq!(
+        PixelFormat::L6V5U5.bump_bgra(&(21u16 << 10 | 15 << 5 | 16).to_le_bytes()),
+        Some([84, 240, 0, 255])
+    );
+}

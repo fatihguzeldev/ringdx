@@ -263,10 +263,24 @@ impl Shaders {
             ..Default::default()
         })
     }
-    pub fn colors(&self, device: &wgpu::Device, colors: [u32; 4]) -> wgpu::BindGroup {
+    pub fn colors(
+        &self,
+        device: &wgpu::Device,
+        colors: [u32; 4],
+        bump: [u32; 8],
+    ) -> wgpu::BindGroup {
         use wgpu::util::DeviceExt;
         let rgba = |x: u32| [16, 8, 0, 24].map(|n| ((x >> n) & 255u32) as f32 / 255.);
-        let bytes = colors.map(rgba);
+        let [factor, fog, border0, border1] = colors.map(rgba);
+        let bump = bump.map(f32::from_bits);
+        let bytes = [
+            factor,
+            fog,
+            border0,
+            border1,
+            bump[..4].try_into().unwrap(),
+            bump[4..].try_into().unwrap(),
+        ];
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fixed-function colors"),
             contents: bytemuck::cast_slice(&bytes),

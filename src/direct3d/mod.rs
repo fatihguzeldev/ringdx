@@ -104,7 +104,13 @@ impl Version {
         use PixelFormat::*;
         Capabilities {
             render_targets: &[Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888],
-            textures: &[Index8, Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888],
+            textures: if self >= Version::V3 {
+                &[
+                    Index8, Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888, V8U8, L6V5U5,
+                ]
+            } else {
+                &[Index8, Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888]
+            },
             depth_formats: &[Z16, Z24S8],
             max_texture_stages: if self >= Version::V3 { 2 } else { 1 },
             user_clip_planes: if self == Version::V7 { 6 } else { 0 },
@@ -538,6 +544,9 @@ impl Device {
     fn check_texture(&self, t: &Surface) -> Result<()> {
         if !self.target.same_device(t) {
             return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        if t.descriptor().format.is_bump() && self.version < Version::V3 {
+            return Err(Direct3dError::UNSUPPORTED);
         }
         t.texture_image()?;
         Ok(())

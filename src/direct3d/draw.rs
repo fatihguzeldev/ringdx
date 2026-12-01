@@ -20,6 +20,7 @@ pub(super) struct Stage {
     blend_key: bool,
 
     key: Option<Rc<texture::ColorKey>>,
+    bump: Option<crate::graphics::BumpMapping>,
     pub program: StageProgram,
     sampler: SamplerState,
     coordinates: u32,
@@ -126,6 +127,7 @@ impl Packet {
             coverage_mips: &mask_mips[i],
             cube_faces: self.stages[i].cube_faces,
             border_color: self.stages[i].border_color,
+            bump: self.stages[i].bump,
             program: self.stages[i].program,
             sampler: self.stages[i].sampler,
         });
@@ -247,7 +249,7 @@ impl Device {
             11 => (v & 0xffff) < 8 && v >> 16 <= 3,
             12..=14 => (1..=5).contains(&v),
             16..=18 => v <= 5,
-            19 => f32::from_bits(v).is_finite(),
+            7..=10 | 19 | 22 | 23 => f32::from_bits(v).is_finite(),
             24 => v & !0x1ff == 0 && (v & 255) <= 4,
             _ => true,
         };
@@ -269,15 +271,26 @@ impl Device {
                 break;
             }
             let rgb = stage_channel(stage[1], stage[2], stage[3])?;
-            if matches!(stage[4], 18..=21) {
+            if matches!(stage[4], 18..=23) {
                 return Err(Direct3dError::UNSUPPORTED);
             }
             let alpha = stage_channel(stage[4], stage[5], stage[6])?;
             let bound = state.textures[i].as_ref();
+            let bump = matches!(stage[1], 22 | 23);
+            if bump
+                && (i != 0
+                    || bound.is_none()
+                    || state.stages[1][1] == 1
+                    || state.textures[1].is_none())
+            {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
             let premodulated =
                 i > 0 && (state.stages[i - 1][1] == 17 || state.stages[i - 1][4] == 17);
-            let needs_texture =
-                uses_texture(rgb) || uses_texture(alpha) || (premodulated && bound.is_some());
+            let needs_texture = uses_texture(rgb)
+                || uses_texture(alpha)
+                || (premodulated && bound.is_some())
+                || (i == 1 && matches!(state.stages[0][1], 22 | 23));
             if needs_texture && bound.is_none() {
                 break;
             }
@@ -293,6 +306,17 @@ impl Device {
             {
                 return Err(Direct3dError::UNSUPPORTED);
             }
+            if let Some(texture) = bound.filter(|_| needs_texture) {
+                let format = texture.descriptor().format;
+                if bump != format.is_bump()
+                    || (stage[1] == 23 && format != PixelFormat::L6V5U5)
+                    || (bump
+                        && (texture.cube_face_kind().is_some()
+                            || state.render[41] != 0 && texture.color_key(true).is_ok()))
+                {
+                    return Err(Direct3dError::UNSUPPORTED);
+                }
+            }
             let sampler = SamplerState {
                 address_u: address_mode(stage[13])?,
                 address_v: address_mode(stage[14])?,
@@ -301,6 +325,11 @@ impl Device {
                 linear_mip: stage[18] == 3,
             };
             let mut active = Stage {
+                bump: bump.then(|| crate::graphics::BumpMapping {
+                    matrix: [stage[7], stage[8], stage[9], stage[10]].map(f32::from_bits),
+                    luminance_scale: f32::from_bits(stage[22]),
+                    luminance_offset: f32::from_bits(stage[23]),
+                }),
                 sampler,
                 border_color: if sampler.border_filter() != 0 {
                     stage[15]
@@ -809,6 +838,9 @@ fn stage_channel(op: u32, a: u32, b: u32) -> Result<u32> {
     if op == 1 {
         return Ok(0);
     }
+    if matches!(op, 22 | 23) {
+        return Ok(op);
+    }
     if !matches!(op, 2..=21 | 24) || [a, b].into_iter().any(|arg| arg & 15 > 4) {
         return Err(Direct3dError::UNSUPPORTED);
     }
@@ -820,7 +852,7 @@ fn uses_texture(program: u32) -> bool {
         && ((op != 3 && program >> 8 & 15 == 2)
             || (!matches!(op, 2 | 17) && program >> 16 & 15 == 2)))
         || op == 13
-        || op == 15
+        || matches!(op, 15 | 22 | 23)
 }
 fn address_mode(value: u32) -> Result<AddressMode> {
     match value {

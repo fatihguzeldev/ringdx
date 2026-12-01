@@ -88,6 +88,7 @@ impl SurfaceDesc {
         }
         if depth_format(self.format) != (self.role == Role::Depth)
             || (self.render_target && depth_format(self.format))
+            || (self.format.is_bump() && (self.role != Role::Texture || self.render_target))
         {
             return Err(Error::InvalidFormat);
         }

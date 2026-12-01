@@ -83,6 +83,8 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         PixelFormat::Bgr24 => [0x40, 24, 0xff0000, 0xff00, 0xff, 0],
         PixelFormat::Xrgb8888 => [0x40, 32, 0xff0000, 0xff00, 0xff, 0],
         PixelFormat::Argb8888 => [0x41, 32, 0xff0000, 0xff00, 0xff, 0xff000000],
+        PixelFormat::V8U8 => [0x80000, 16, 0x00ff, 0xff00, 0, 0],
+        PixelFormat::L6V5U5 => [0xc0000, 16, 0x001f, 0x03e0, 0xfc00, 0],
         PixelFormat::Z16 => [0x400, 16, 0, 0xffff, 0, 0],
         PixelFormat::Z24S8 => [0x4400, 32, 8, 0xffffff00, 0xff, 0],
     }
@@ -127,6 +129,8 @@ pub(super) fn decode_format(bytes: &[u8]) -> Result<PixelFormat, Error> {
         PixelFormat::Xrgb8888,
         PixelFormat::Argb8888,
         PixelFormat::Z24S8,
+        PixelFormat::V8U8,
+        PixelFormat::L6V5U5,
     ]
     .into_iter()
     .find(|&f| format_words(f) == fields)

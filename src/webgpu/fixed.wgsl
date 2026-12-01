@@ -28,7 +28,7 @@ fn sample1(t:StageImage1, uv:vec2f, z:f32, border:vec4f)->vec4f { return sample_
 @group(1) @binding(0) var image1: StageImage1;
 @group(1) @binding(1) var sample_state1: sampler;
 @group(1) @binding(2) var coverage1: StageImage1;
-struct Colors { factor: vec4f, fog: vec4f, border0: vec4f, border1: vec4f }
+struct Colors { factor: vec4f, fog: vec4f, border0: vec4f, border1: vec4f, bump_matrix: vec4f, bump_luminance: vec4f }
 @group(2) @binding(0) var<uniform> colors: Colors;
 override specular_add:u32=0u;
 override alpha_compare: u32 = 7u;
@@ -129,17 +129,30 @@ fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, current_argument:vec4f
 }
 fn shade(input: Vertex) -> vec4f {
     var color = input.color;
+    var environment_uv = input.uv1;
+    var luminance = 1.;
     if stage0_rgb != 0u {
-        color=stage(stage0_rgb,stage0_a,input,color,color,sample0(image,input.uv,input.coord_z.x,colors.border0));
+        let texel = sample0(image,input.uv,input.coord_z.x,colors.border0);
+        if stage0_rgb == 22u || stage0_rgb == 23u {
+            let delta = texel.rg * colors.bump_luminance.z - vec2f(1.);
+            let m = colors.bump_matrix;
+            environment_uv += vec2f(dot(delta,m.xz),dot(delta,m.yw));
+            if stage0_rgb == 23u {
+                luminance = clamp(texel.b * colors.bump_luminance.w * colors.bump_luminance.x + colors.bump_luminance.y,0.,1.);
+            }
+        } else {
+            color=stage(stage0_rgb,stage0_a,input,color,color,texel);
+        }
     }
     if stage1_rgb != 0u {
-        let texel = sample1(image1,input.uv1,input.coord_z.y,colors.border1);
+        let sample = sample1(image1,environment_uv,input.coord_z.y,colors.border1);
+        let texel = vec4f(sample.rgb * luminance,sample.a);
         let premultiply = vec4<bool>(vec3<bool>((stage0_rgb & 255u) == 17u), (stage0_a & 255u) == 17u);
         let current_argument = select(color,color*texel,premultiply);
         color=stage(stage1_rgb,stage1_a,input,color,current_argument,texel);
     }
     let killed0 = stage0_key != 0u && sample0(coverage,input.uv,input.coord_z.x,vec4f(1.)).r < 0.5;
-    let killed1 = stage1_key != 0u && sample1(coverage1,input.uv1,input.coord_z.y,vec4f(1.)).r < 0.5;
+    let killed1 = stage1_key != 0u && sample1(coverage1,environment_uv,input.coord_z.y,vec4f(1.)).r < 0.5;
     if killed0 || killed1 {discard;}
     if specular_add!=0u {color=vec4f(clamp(color.rgb+input.specular_fog.rgb,vec3f(0.),vec3f(1.)),color.a);}
     color=vec4f(mix(colors.fog.rgb,color.rgb,input.specular_fog.a),color.a);

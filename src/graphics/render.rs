@@ -147,6 +147,14 @@ pub struct StageProgram {
     pub cube: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
+pub struct BumpMapping {
+    /// Native matrix entries in D3DTSS_BUMPENVMAT00, 01, 10, 11 order.
+    pub matrix: [f32; 4],
+    pub luminance_scale: f32,
+    pub luminance_offset: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct TextureStage<'a> {
     pub image: Option<&'a Image>,
     pub coverage: Option<&'a Image>,
@@ -154,6 +162,7 @@ pub struct TextureStage<'a> {
     pub coverage_mips: &'a [Image],
     pub cube_faces: u8,
     pub border_color: u32,
+    pub bump: Option<BumpMapping>,
     pub program: StageProgram,
     pub sampler: SamplerState,
 }

@@ -155,9 +155,12 @@ pub(super) fn upload(
                     for row in bytes.chunks(pitch) {
                         for pixel in row[..width * bytes_per_pixel].chunks_exact(bytes_per_pixel) {
                             bgra.extend_from_slice(
-                                &pixel_format
-                                    .bgra(pixel, &[])
-                                    .ok_or(RenderError::Unsupported)?,
+                                &if pixel_format.is_bump() {
+                                    pixel_format.bump_bgra(pixel)
+                                } else {
+                                    pixel_format.bgra(pixel, &[])
+                                }
+                                .ok_or(RenderError::Unsupported)?,
                             );
                         }
                     }

@@ -59,10 +59,11 @@ function reference(device, mode) {
     vertices.setUint32(i * 20 + 16, 0xff1e5080, true);
   });
   const vb = device.createBuffer({
-    size: streaming ? 240 : 60,
+    size: streaming || mode <= 2 ? 240 : 60,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
-  device.queue.writeBuffer(vb, 0, bytes);
+  for (let i = 0; i < (mode <= 2 ? 4 : 1); i++)
+    device.queue.writeBuffer(vb, 60 * i, bytes);
   let ib, colors;
   if (instance) {
     ib = device.createBuffer({
@@ -137,7 +138,7 @@ struct V { @builtin(position) p:vec4f, @location(0) c:vec4f };
       for (let i = 0; i < calls[mode]; i++) {
         if (alternates && i) pass.setPipeline(pipelines[i % 2]);
         if (instance) pass.drawIndexed(3, 2);
-        else pass.draw(3, 1, slot * 3);
+        else pass.draw(3, 1, mode <= 2 ? (i % 4) * 3 : slot * 3);
       }
       pass.end();
     },

@@ -10,8 +10,7 @@ pub struct ProgrammedWorkload {
     material: Option<prog::Shader>,
     token: u32,
     mode: u32,
-    width: u32,
-    height: u32,
+    payload: Vec<u8>,
 }
 
 fn shader_words(words: &[u32]) -> Vec<u8> {
@@ -73,7 +72,11 @@ pub async fn setup_programmed(mode: u32) -> Result<ProgrammedWorkload, JsValue> 
     let vb = d
         .create_buffer(
             BufferKind::Vertex,
-            if stream { data.len() * 4 } else { data.len() },
+            if stream || mode <= 2 {
+                data.len() * 4
+            } else {
+                data.len()
+            },
             Usage(if dynamic { Usage::DYNAMIC } else { 0 }),
             if mode == 7 {
                 Pool::Managed
@@ -82,7 +85,7 @@ pub async fn setup_programmed(mode: u32) -> Result<ProgrammedWorkload, JsValue> 
             },
         )
         .map_err(js)?;
-    write_buffer(&vb, 0, &data, 0)?;
+    write_buffer(&vb, 0, &data.repeat(if mode <= 2 { 4 } else { 1 }), 0)?;
     if version == Version::D3d8 {
         d.set_vertex_shader8(0x44).map_err(js)?;
     } else {
@@ -155,8 +158,7 @@ pub async fn setup_programmed(mode: u32) -> Result<ProgrammedWorkload, JsValue> 
         material,
         token,
         mode,
-        width: w,
-        height: h,
+        payload: data,
     })
 }
 #[wasm_bindgen]
@@ -173,12 +175,7 @@ impl ProgrammedWorkload {
             } else {
                 prog::LockFlags::NO_OVERWRITE
             };
-            write_buffer(
-                &self.buffer,
-                slot as usize * 60,
-                &frame_vertices(self.width, self.height, false),
-                flags,
-            )?;
+            write_buffer(&self.buffer, slot as usize * 60, &self.payload, flags)?;
         }
         let draws = match self.mode {
             0 | 1 => 10000,
@@ -218,8 +215,17 @@ impl ProgrammedWorkload {
                 )
                 .map_err(js)?;
             } else {
-                d.draw_primitive(&mut self.gpu, prog::Primitive::Triangles, slot * 3, 1)
-                    .map_err(js)?;
+                d.draw_primitive(
+                    &mut self.gpu,
+                    prog::Primitive::Triangles,
+                    if self.mode <= 2 {
+                        call % 4 * 3
+                    } else {
+                        slot * 3
+                    },
+                    1,
+                )
+                .map_err(js)?;
             }
         }
         d.end_scene().map_err(js)

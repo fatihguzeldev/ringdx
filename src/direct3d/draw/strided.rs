@@ -123,9 +123,10 @@ impl Device {
         };
         let fog = self.state.render[28] != 0;
         let clipping = self.clipping_enabled(&self.state);
+        let mut cached = self.strided.entries.get(slot);
         if let Some(draw_state) = self.state.untextured.get()
             && draw_state.topology == primitive.topology()
-            && let Some(entry) = self.strided.entries.get(slot)
+            && let Some(entry) = cached.take()
         {
             let geometry = GeometryLayout {
                 viewport,
@@ -173,7 +174,7 @@ impl Device {
             }
         };
         let layout = layout(packet.geometry_layout(viewport, fog, clipping));
-        if let Some(entry) = self.strided.entries.get(slot)
+        if let Some(entry) = cached
             && entry.matches(layout, positions, colors, order)
         {
             packet.count = entry.count;

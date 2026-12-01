@@ -162,6 +162,8 @@ impl DrawSettings {
         }
     }
 
+    // The untextured caller can eliminate the empty texture stages at this boundary.
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn issue(
         &self,
         r: &mut impl Renderer,

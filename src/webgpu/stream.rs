@@ -1,5 +1,6 @@
 #[cfg(target_arch = "wasm32")]
 mod scatter;
+mod words;
 use std::ops::Range;
 
 // The mirror and GPU buffer use the same offsets, including across shorter batches.
@@ -8,6 +9,7 @@ pub(super) struct Mirror {
     bytes: Vec<u8>,
     used: usize,
     dirty: Vec<Range<usize>>,
+    words: words::WordEdits,
 }
 
 impl Mirror {
@@ -31,6 +33,20 @@ impl Mirror {
         let changed = changed_range(old, next);
         if changed.is_empty() {
             return 0;
+        }
+        if self.words.enabled()
+            && let Some(edit) = self.words.capture(
+                start + changed.start,
+                old.get(changed.clone()),
+                &next[changed.clone()],
+            )
+        {
+            queue_range(&mut self.dirty, start + changed.start..start + changed.end);
+            for range in edit.runs() {
+                self.bytes[range.clone()]
+                    .copy_from_slice(&next[range.start - start..range.end - start]);
+            }
+            return edit.bytes() as u64;
         }
         let first_range = self.dirty.len().saturating_sub(1);
         let mut run = changed.start;
@@ -80,8 +96,13 @@ impl Mirror {
         packed as u64
     }
 
-    // Each workgroup reads a (destination, source, length) descriptor in words.
     fn pack_patches(&self, layout: PatchLayout, bytes: &mut Vec<u8>) {
+        if layout.masked {
+            self.words.pack(&self.bytes, bytes);
+            debug_assert_eq!(bytes.len(), layout.bytes);
+            return;
+        }
+        // Each workgroup reads a (destination, source, length) descriptor in words.
         bytes.resize(layout.workgroups as usize * DESCRIPTOR_BYTES, 0);
         let mut header = 0;
         for range in &self.dirty {
@@ -103,7 +124,15 @@ impl Mirror {
         debug_assert_eq!(bytes.len(), layout.bytes);
     }
 
-    fn finish(&mut self) {
+    fn plan(&self, buffer_size: u64, binding_limit: u64, max_groups: u32) -> Plan {
+        match upload_plan(&self.dirty, buffer_size, binding_limit, max_groups) {
+            Plan::Scatter(layout) => Plan::Scatter(self.words.layout(layout)),
+            other => other,
+        }
+    }
+
+    fn finish(&mut self, mask_limit: u32) {
+        self.words.reset(mask_limit);
         self.used = 0;
         self.dirty.clear();
     }
@@ -139,6 +168,7 @@ const BYTES_PER_WORKGROUP: usize = 4096;
 struct PatchLayout {
     bytes: usize,
     workgroups: u32,
+    masked: bool,
 }
 enum Plan {
     Direct,
@@ -174,6 +204,7 @@ fn upload_plan(
         Plan::Scatter(PatchLayout {
             bytes,
             workgroups: groups as u32,
+            masked: false,
         })
     } else {
         Plan::Span
@@ -195,6 +226,7 @@ pub(super) struct Stream {
     pub(super) buffer: Option<wgpu::Buffer>,
     mirror: Mirror,
     scatter: scatter::Scatter,
+    next_mask_limit: u32,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -219,6 +251,7 @@ impl Stream {
         upload: &mut UploadContext<'_>,
         usage: wgpu::BufferUsages,
     ) -> (u64, u64) {
+        self.next_mask_limit = 0;
         let len = self.mirror.used as u64;
         if len == 0 || self.mirror.dirty.is_empty() {
             return (0, 0);
@@ -236,8 +269,7 @@ impl Stream {
         }
         let buffer = self.buffer.as_ref().unwrap();
         let dirty = &self.mirror.dirty;
-        let plan = upload_plan(
-            dirty,
+        let plan = self.mirror.plan(
             buffer.size(),
             upload.limits.max_storage_buffer_binding_size,
             upload.limits.max_compute_workgroups_per_dimension,
@@ -246,6 +278,11 @@ impl Stream {
         let ranges = match plan {
             Plan::Direct => &dirty[..],
             Plan::Scatter(layout) if self.scatter.encode(&self.mirror, layout, buffer, upload) => {
+                // Bound speculative comparison and metadata if the next batch turns dense.
+                self.next_mask_limit = layout
+                    .workgroups
+                    .saturating_mul(2)
+                    .min(upload.limits.max_compute_workgroups_per_dimension);
                 return (layout.bytes as u64, layout.bytes as u64);
             }
             // If staging is unaffordable or outside device limits, send the mirror once.
@@ -267,7 +304,8 @@ impl Stream {
     }
 
     pub(super) fn rewind(&mut self) {
-        self.mirror.finish();
+        self.mirror
+            .finish(std::mem::take(&mut self.next_mask_limit));
     }
 }
 
@@ -324,10 +362,10 @@ mod tests {
         let mut mirror = Mirror::default();
         assert_eq!(mirror.append(&[1; 16]), 16);
         assert_eq!(mirror.append(&[2; 8]), 8);
-        mirror.finish();
+        mirror.finish(0);
         assert_eq!(mirror.append(&[1; 8]), 0);
         assert!(mirror.dirty.is_empty());
-        mirror.finish();
+        mirror.finish(0);
         assert_eq!(mirror.append(&[1; 16]), 0);
         assert_eq!(mirror.append(&[3; 4]), 4);
         assert_eq!(mirror.append(&[2; 4]), 0);
@@ -357,22 +395,22 @@ mod tests {
         let mut bytes = vec![0; 1 << 20];
         let end = bytes.len();
         m.append(&bytes);
-        m.finish();
+        m.finish(0);
         bytes[1] = 11;
         bytes[end - 1] = 99;
         assert_eq!(m.append(&bytes), 8);
         assert_eq!(m.dirty, [0..4, end - 4..end]);
-        m.finish();
+        m.finish(0);
         for i in (0..end).step_by(4096) {
             bytes[i] = 37;
         }
         assert!(m.append(&bytes) < end as u64);
         assert!(m.dirty.len() > 16);
         assert_eq!(m.bytes, bytes);
-        m.finish();
+        m.finish(0);
         assert_eq!(m.append(&bytes), 0);
         bytes.fill(128);
-        m.finish();
+        m.finish(0);
         assert_eq!(m.append(&bytes), end as u64);
         assert_eq!(m.dirty.len(), 1);
         assert_eq!(m.dirty[0], 0..end);
@@ -384,7 +422,7 @@ mod tests {
         let mut source = gpu_bytes.clone();
         let mut mirror = Mirror::default();
         mirror.append(&source);
-        mirror.finish();
+        mirror.finish(0);
         for (i, chunk) in source.chunks_exact_mut(stride).enumerate() {
             if i == 1 {
                 chunk.fill(0xa7);
@@ -423,5 +461,81 @@ mod tests {
             gpu_bytes[dest..dest + bytes].copy_from_slice(&payload[start..start + bytes]);
         }
         assert_eq!(gpu_bytes, source);
+    }
+    #[test]
+    fn sparse_word_masks_replay_high_bits_and_fall_back_for_mixed_edits() {
+        const DRAW: usize = 1024;
+        const N: usize = MIN_SCATTER_RANGES;
+        let initial = vec![0; DRAW * N];
+        let mut updated = initial.clone();
+        for (i, draw) in updated.chunks_exact_mut(DRAW).enumerate() {
+            if i == 0 {
+                draw[..256].fill(99); // All 64 lanes form one contiguous run.
+            } else {
+                for word in [0, 31, 32, 63] {
+                    draw[word * 4] = i as u8;
+                }
+            }
+        }
+        let mut mirror = Mirror::default();
+        mirror.append(&initial);
+        mirror.finish(N as u32);
+        let packed: u64 = updated.chunks_exact(DRAW).map(|d| mirror.append(d)).sum();
+        assert_eq!(packed, (256 + (N - 1) * 16) as u64);
+        let size = initial.len() as u64;
+        let Plan::Scatter(layout) = mirror.plan(size, size, N as u32) else {
+            panic!("expected sparse scatter")
+        };
+        assert!(layout.masked);
+        assert_eq!(layout.bytes as u64, packed + (N * 16) as u64);
+        let mut bytes = Vec::new();
+        mirror.pack_patches(layout, &mut bytes);
+        let mut gpu = initial.clone();
+        for header in bytes[..N * 16].chunks_exact(16) {
+            let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+            assert_ne!(word(0) & (1 << 31), 0);
+            let destination = 4 * (word(0) & !(1 << 31)) as usize;
+            let mut source = 4 * word(4) as usize;
+            let bits = u64::from(word(12)) << 32 | u64::from(word(8));
+            for lane in 0..64 {
+                if bits & (1 << lane) != 0 {
+                    let at = destination + lane * 4;
+                    gpu[at..at + 4].copy_from_slice(&bytes[source..source + 4]);
+                    source += 4;
+                }
+            }
+        }
+        assert_eq!(gpu, updated);
+
+        // A too-small capture budget, then a large late edit, then a new tail:
+        // prior exact copies and the remaining ranges must all reach the mirror.
+        mirror.finish(1);
+        for d in initial.chunks_exact(DRAW) {
+            mirror.append(d);
+        }
+        let Plan::Scatter(layout) = mirror.plan(size, size, N as u32) else {
+            panic!("expected sparse scatter")
+        };
+        assert!(!layout.masked);
+        assert_eq!(mirror.bytes, initial);
+        mirror.finish(N as u32);
+        updated[DRAW * (N - 1) + 768] = 7;
+        for d in updated.chunks_exact(DRAW) {
+            mirror.append(d);
+        }
+        let Plan::Scatter(layout) = mirror.plan(size, size, N as u32) else {
+            panic!("expected sparse scatter")
+        };
+        assert!(!layout.masked);
+        assert_eq!(mirror.bytes, updated);
+        mirror.finish(N as u32);
+        let mut grown = updated.clone();
+        grown[0] ^= 1;
+        grown.extend_from_slice(&[77; 64]);
+        for d in grown.chunks(DRAW) {
+            mirror.append(d);
+        }
+        assert!(!mirror.words.enabled());
+        assert_eq!(mirror.bytes, grown);
     }
 }

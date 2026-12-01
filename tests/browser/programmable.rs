@@ -515,14 +515,18 @@ impl Probe {
             .create_shader(
                 Pixel,
                 &shader_words(&[
-                    0xffff0300, 0x01000028, 0xe0e40800, 0x02000001, 0x800f0800, 0xa0e40000, 42,
-                    0x02000001, 0x800f0801, 0xa0e40001, 43, 0xffff,
+                    // Each branch calls the same routine, which swaps red and blue in r0.
+                    0xffff0300, 0x01000028, 0xe0e40800, 0x02000001, 0x800f0000, 0xa0e40000,
+                    0x01000019, 0xa0e41000, 0x02000001, 0x800f0800, 0x80e40000, 42, 0x02000001,
+                    0x800f0000, 0xa0e40001, 0x01000019, 0xa0e41000, 0x02000001, 0x800f0801,
+                    0x80e40000, 43, 28, 0x0100001e, 0xa0e41000, 0x02000001, 0x800f0000, 0x80c60000,
+                    28, 0xffff,
                 ]),
             )
             .map_err(js)?;
         d.set_shader(Vertex, Some(&vs)).map_err(js)?;
         d.set_shader(Pixel, Some(&ps)).map_err(js)?;
-        d.set_float_constants(Pixel, 0, &[[1., 0., 0., 1.], [0., 1., 0., 1.]])
+        d.set_float_constants(Pixel, 0, &[[0., 0., 1., 1.], [0., 1., 0., 1.]])
             .map_err(js)?;
         for (k, v) in [(7, 0), (14, 0), (22, 1)] {
             d.set_render_state(k, v).map_err(js)?;

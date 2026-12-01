@@ -28,6 +28,14 @@ pub(super) fn target(format: PixelFormat) -> bool {
     )
 }
 impl Factory {
+    pub(super) fn pixel_shader_version(&self) -> u32 {
+        match self.sdk_profile() {
+            SdkProfile::D3d8 => 0xffff0103,
+            SdkProfile::D3d81 => 0xffff0104,
+            _ if self.limits().texture_2d < 4096 => 0xffff0200,
+            _ => 0xffff0300,
+        }
+    }
     fn check_adapter(&self, adapter: u32, devtype: u32) -> Result<()> {
         if adapter >= self.adapter_count() || !(1..=4).contains(&devtype) {
             return Err(Error::INVALID_CALL);
@@ -208,11 +216,7 @@ impl Factory {
         caps[48] = limits.stride; // MaxStreamStride
         caps[49] = if eight { 0xfffe0101 } else { 0xfffe0300 }; // VertexShaderVersion
         caps[50] = if eight { 96 } else { 256 }; // MaxVertexShaderConst
-        caps[51] = match self.sdk_profile() {
-            SdkProfile::D3d8 => 0xffff0103,
-            SdkProfile::D3d81 => 0xffff0104,
-            _ => 0xffff0300,
-        };
+        caps[51] = self.pixel_shader_version();
         caps[52] = 8f32.to_bits(); // PixelShader1xMaxValue
         if !eight {
             caps[11] |= 0x2000;
@@ -229,7 +233,8 @@ impl Factory {
             caps[66..71].copy_from_slice(&[0x1f, 24, 32, 4, 512]);
             caps[71] = FILTERS; // VertexTextureFilterCaps
             caps[72..74].fill(65536); // dynamic instruction execution
-            caps[74..76].fill(4096); // static shader instruction slots
+            caps[74] = 4096; // static vertex shader instruction slots
+            caps[75] = if caps[51] >= 0xffff0300 { 4096 } else { 0 };
         }
         for (dst, value) in out.chunks_exact_mut(4).zip(caps) {
             dst.copy_from_slice(&value.to_le_bytes());
@@ -264,6 +269,11 @@ mod tests {
         factory.get_device_caps(0, 1, &mut bytes).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[88..92].try_into().unwrap()), 32);
         assert_eq!(u32::from_le_bytes(bytes[240..244].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(bytes[204..208].try_into().unwrap()),
+            0xffff0200
+        );
+        assert_eq!(u32::from_le_bytes(bytes[300..304].try_into().unwrap()), 0);
         assert_eq!(&bytes[304..], &[0xcc; 8]);
         assert!(
             factory
@@ -277,6 +287,15 @@ mod tests {
                 super::super::PresentationParameters::windowed(16, 16, PixelFormat::Argb8888),
             )
             .unwrap();
+        let ps3 = [0xffff0300u32, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            d.create_shader(crate::shaders::ShaderStage::Pixel, &ps3)
+                .unwrap_err(),
+            Error::NOT_AVAILABLE
+        );
         assert_eq!(
             d.create_texture(
                 TextureKind::Texture2D,

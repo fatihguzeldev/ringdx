@@ -77,6 +77,11 @@ impl Device {
         if module.stage() != stage {
             return Err(Error::INVALID_CALL);
         }
+        if stage == ShaderStage::Pixel
+            && u32::from(module.version().0) > (self.factory.pixel_shader_version() >> 8) & 0xff
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
         Ok(Shader {
             owner: self.owner,
             object: new_id()?,

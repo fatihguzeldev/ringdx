@@ -53,9 +53,12 @@ struct Batch {
     depth_clear: Option<f32>,
     stencil_clear: Option<u32>,
 }
-struct Command {
+struct Bindings {
     pipeline: wgpu::RenderPipeline,
     groups: [wgpu::BindGroup; 3],
+}
+struct Command {
+    bindings: Option<Bindings>,
     static_buffer: Option<wgpu::Buffer>,
     vertices: Range<u32>,
     indices: Range<u32>,
@@ -99,6 +102,7 @@ pub struct Renderer {
     indexed: indexed::Cache,
     batch: Option<Batch>,
     commands: Vec<Command>,
+    last_untextured: Option<(Key, [u32; 4])>,
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
     compositor: Option<composite::Compositor>,
@@ -188,6 +192,7 @@ impl Renderer {
             pipelines: Default::default(),
             batch: None,
             commands: Vec::new(),
+            last_untextured: None,
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
             compositor: None,
@@ -436,13 +441,7 @@ impl Renderer {
             .or_insert_with(|| self.shaders.colors(&self.device, colors, [0; 8]))
             .clone()
     }
-    fn draw_constants(&mut self, draw: &Draw<'_>) -> Result<wgpu::BindGroup> {
-        let colors = [
-            draw.texture_factor,
-            draw.fog_color,
-            draw.stages[0].border_color,
-            draw.stages[1].border_color,
-        ];
+    fn draw_constants(&mut self, draw: &Draw<'_>, colors: [u32; 4]) -> Result<wgpu::BindGroup> {
         let stage = draw.stages[0];
         let Some(bump) = stage.bump else {
             return Ok(self.colors(colors));
@@ -690,11 +689,6 @@ impl Render for Renderer {
                 specular_fog: [0., 0., 0., 1.],
                 ..Default::default()
             });
-            let groups = [
-                self.white.clone(),
-                self.white.clone(),
-                self.colors([u32::MAX, 0, 0, 0]),
-            ];
             for &rect in clear
                 .rects
                 .iter()
@@ -702,7 +696,7 @@ impl Render for Renderer {
             {
                 self.command(
                     key,
-                    groups.clone(),
+                    batch::Groups::Untextured([u32::MAX, 0, 0, 0]),
                     batch::Geometry::Stream(&vertices, &[]),
                     rect,
                     u32::from(clear.stencil.unwrap_or(0)),
@@ -754,11 +748,26 @@ impl Renderer {
             return Ok(());
         }
         let green_bits = image::green_bits(draw.target.format());
-        let groups = [
-            self.stage_group(draw.stages[0])?,
-            self.stage_group(draw.stages[1])?,
-            self.draw_constants(&draw)?,
+        let colors = [
+            draw.texture_factor,
+            draw.fog_color,
+            draw.stages[0].border_color,
+            draw.stages[1].border_color,
         ];
+        let untextured = draw
+            .stages
+            .iter()
+            .all(|s| s.image.is_none() && s.coverage.is_none())
+            && draw.stages[0].bump.is_none();
+        let groups = if untextured {
+            batch::Groups::Untextured(colors)
+        } else {
+            batch::Groups::Bound([
+                self.stage_group(draw.stages[0])?,
+                self.stage_group(draw.stages[1])?,
+                self.draw_constants(&draw, colors)?,
+            ])
+        };
         self.attachments(draw.target, draw.depth, false)?;
         let key = Key {
             state: draw.state,
@@ -769,6 +778,7 @@ impl Renderer {
             replace_stencil: false,
         };
         if key.packed_blend().is_some() {
+            let groups = groups.resolve(self);
             self.packed_draw(&draw, key, groups)?;
         } else {
             let mut geometry = batch::Geometry::Stream(draw.vertices, draw.indices);
@@ -793,13 +803,13 @@ impl Renderer {
                 full(draw.target),
                 u32::from(draw.stencil_reference),
             )?;
-            self.sampled.extend(
-                draw.stages
-                    .iter()
-                    .flat_map(|s| [s.image, s.coverage])
-                    .flatten()
-                    .map(Image::id),
-            );
+            if !untextured {
+                for stage in draw.stages {
+                    for image in [stage.image, stage.coverage].into_iter().flatten() {
+                        self.sampled.insert(image.id());
+                    }
+                }
+            }
         }
         self.mark(draw.target);
         if draw.state.depth_write || draw.state.stencil.is_some_and(|s| s.writes()) {

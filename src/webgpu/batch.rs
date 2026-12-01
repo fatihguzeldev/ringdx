@@ -5,11 +5,25 @@ pub(super) enum Geometry<'a> {
     Resident(wgpu::Buffer, Range<u32>),
 }
 
+pub(super) enum Groups {
+    Untextured([u32; 4]),
+    Bound([wgpu::BindGroup; 3]),
+}
+
+impl Groups {
+    pub(super) fn resolve(self, r: &mut Renderer) -> [wgpu::BindGroup; 3] {
+        match self {
+            Self::Untextured(colors) => [r.white.clone(), r.white.clone(), r.colors(colors)],
+            Self::Bound(groups) => groups,
+        }
+    }
+}
+
 impl Renderer {
     pub(super) fn command(
         &mut self,
         key: Key,
-        groups: [wgpu::BindGroup; 3],
+        groups: Groups,
         geometry: Geometry<'_>,
         scissor: Rect,
         stencil: u32,
@@ -51,10 +65,22 @@ impl Renderer {
                 (Some(buffer), range, 0..0)
             }
         };
-        let pipeline = self.pipelines.get(&self.device, &self.shaders, key);
+        // A render pass retains bindings between draws. Record them only when they change.
+        let untextured = match &groups {
+            Groups::Untextured(colors) => Some((key, *colors)),
+            Groups::Bound(_) => None,
+        };
+        let bindings = if untextured.is_some() && self.last_untextured == untextured {
+            None
+        } else {
+            Some(Bindings {
+                groups: groups.resolve(self),
+                pipeline: self.pipelines.get(&self.device, &self.shaders, key),
+            })
+        };
+        self.last_untextured = untextured;
         self.commands.push(Command {
-            pipeline,
-            groups,
+            bindings,
             static_buffer,
             vertices,
             indices,
@@ -121,15 +147,18 @@ impl Renderer {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     last_vertex_buffer = Some(buffer);
                 }
-                if last_pipeline != Some(&cmd.pipeline) {
-                    pass.set_pipeline(&cmd.pipeline);
-                    last_pipeline = Some(&cmd.pipeline)
-                }
-                for (i, (group, last)) in cmd.groups.iter().zip(last_groups.iter_mut()).enumerate()
-                {
-                    if *last != Some(group) {
-                        pass.set_bind_group(i as u32, group, &[]);
-                        *last = Some(group);
+                if let Some(bindings) = &cmd.bindings {
+                    if last_pipeline != Some(&bindings.pipeline) {
+                        pass.set_pipeline(&bindings.pipeline);
+                        last_pipeline = Some(&bindings.pipeline);
+                    }
+                    for (i, (group, last)) in
+                        bindings.groups.iter().zip(&mut last_groups).enumerate()
+                    {
+                        if *last != Some(group) {
+                            pass.set_bind_group(i as u32, group, &[]);
+                            *last = Some(group);
+                        }
                     }
                 }
                 if last_scissor != Some(cmd.scissor) {
@@ -158,6 +187,7 @@ impl Renderer {
         self.vertex_stream.rewind();
         self.index_stream.rewind();
         self.commands.clear();
+        self.last_untextured = None;
         self.static_vertices.prune();
         self.sampled.clear();
         self.retire_images(|_, entry| entry.owner.upgrade().is_none());

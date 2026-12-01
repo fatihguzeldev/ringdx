@@ -40,6 +40,7 @@ pub(super) struct GeometryLayout {
 }
 
 pub(super) struct Packet {
+    clipping: bool,
     pub target: Image,
     pub depth: Option<Image>,
     pub stages: [Stage; 2],
@@ -328,6 +329,7 @@ impl Device {
         }
         let stages = self.texture_stages(state, &target)?;
         Ok(Packet {
+            clipping: self.clipping_enabled(state),
             target,
             depth,
             stages,
@@ -353,6 +355,21 @@ impl Device {
     ) -> Result<Packet> {
         let mut packet = self.resolve_packet(state, viewport, primitive)?;
         self.prepare_geometry(&mut packet, state, viewport, object, inputs, indices)?;
+        Ok(packet)
+    }
+
+    pub(super) fn prepare_execute(
+        &self,
+        viewport: &ViewportObject,
+        clipped: bool,
+        primitive: Primitive,
+        inputs: impl ExactSizeIterator<Item = Result<InputVertex>>,
+        indices: Option<&[u16]>,
+    ) -> Result<Packet> {
+        let v = viewport.configured()?;
+        let mut packet = self.resolve_packet(&self.state, v, primitive)?;
+        packet.clipping = clipped;
+        self.prepare_geometry(&mut packet, &self.state, v, Some(viewport), inputs, indices)?;
         Ok(packet)
     }
 
@@ -382,7 +399,7 @@ impl Device {
         let lights = self.lights_for(state, object);
         let transform = transform_for(state, viewport, &lights, target);
         let mut vertices = Vec::with_capacity(inputs.len());
-        let clipping = self.clipping_enabled(state);
+        let clipping = packet.clipping;
         let mut distances = Vec::with_capacity(if clipping { inputs.len() } else { 0 });
         let update_status = clipping && self.clip.flags & 1 != 0;
         let update_extents =

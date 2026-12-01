@@ -41,16 +41,31 @@ impl Device {
         buffer: &mut ExecuteBuffer,
         viewport: &ViewportObject,
     ) -> d3d::Result<()> {
+        self.execute_with_flags(r, buffer, viewport, 1)
+    }
+
+    pub fn execute_with_flags(
+        &mut self,
+        r: &mut impl Renderer,
+        buffer: &mut ExecuteBuffer,
+        viewport: &ViewportObject,
+        flags: u32,
+    ) -> d3d::Result<()> {
+        let clipped = match flags {
+            1 => true,
+            2 => false,
+            _ => return Err(E::INVALID_PARAMETERS),
+        };
         if !self.scene {
             return Err(E::NOT_IN_SCENE);
         }
         let mut run = match buffer.pending.take() {
-            Some((dev, vp, run)) if (dev, vp) == (self.id, viewport.id) => run,
+            Some((dev, vp, mode, run)) if (dev, vp, mode) == (self.id, viewport.id, flags) => run,
             Some(other) => {
                 buffer.pending = Some(other);
                 return Err(E::INVALID_PARAMETERS);
             }
-            None => self.plan_execute(buffer, viewport, None)?,
+            None => self.plan_execute(buffer, viewport, clipped, None)?,
         };
         loop {
             let result = if let Some((at, load)) = run.loads.get_mut(run.next_load)
@@ -64,7 +79,7 @@ impl Device {
             };
             if let Err(e) = result {
                 if e == E::from(crate::graphics::RenderError::WouldBlock) {
-                    buffer.pending = Some((self.id, viewport.id, run));
+                    buffer.pending = Some((self.id, viewport.id, flags, run));
                 }
                 return Err(e);
             }
@@ -98,7 +113,7 @@ impl Device {
         viewport: &ViewportObject,
         rect: Rect,
     ) -> d3d::Result<Vec<PickRecord>> {
-        self.picks = self.plan_execute(buffer, viewport, Some(rect))?.picks;
+        self.picks = self.plan_execute(buffer, viewport, true, Some(rect))?.picks;
         Ok(self.picks.clone())
     }
     pub fn pick_record_count(&self) -> usize {
@@ -116,6 +131,7 @@ impl Device {
         &mut self,
         buffer: &ExecuteBuffer,
         vp: &ViewportObject,
+        clipped: bool,
         pick: Option<Rect>,
     ) -> d3d::Result<Execution> {
         if self.version == d3d::Version::V7 {
@@ -140,6 +156,40 @@ impl Device {
         let mut status = buffer.data.status;
         let mut output = vec![None; buffer.data.vertex_count as usize];
         let bytes = &buffer.bytes[plan.vertices.clone()];
+        let offset = buffer.data.homogeneous_vertex_offset as usize;
+        let homogeneous =
+            (clipped && offset != 0).then(|| &buffer.bytes[offset..offset + output.len() * 16]);
+        let tl = VertexFormat::new(FVF_TLVERTEX)?;
+        let screen_vertex = |n: usize| -> d3d::Result<InputVertex> {
+            let native = &bytes[n * 32..n * 32 + 32];
+            let Some(h) = homogeneous.map(|h| &h[n * 16..n * 16 + 16]) else {
+                return tl.decode_one(native);
+            };
+            let [flags, hx, hy, hz] = std::array::from_fn(|i| {
+                u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap())
+            });
+            // On an inside vertex only the screen entry is significant. A
+            // clipped vertex supplies homogeneous xyz; its TL entry supplies RHW.
+            if flags == 0 {
+                return tl.decode_one(native);
+            }
+            if flags & !0xfff != 0 {
+                return Err(E::INVALID_VERTEX);
+            }
+            let [hx, hy, hz] = [hx, hy, hz].map(f32::from_bits);
+            let rhw = f32::from_le_bytes(native[12..16].try_into().unwrap());
+            if rhw == 0. || !rhw.is_finite() {
+                return Err(E::INVALID_VERTEX);
+            }
+            let w = rhw.recip();
+            let [x, y] = viewport.project_xy(hx, hy, w);
+            let z = viewport.min_depth + (viewport.max_depth - viewport.min_depth) * hz * rhw;
+            let mut v: [u8; 32] = native.try_into().unwrap();
+            for (dst, value) in v[..12].chunks_exact_mut(4).zip([x * rhw, y * rhw, z]) {
+                dst.copy_from_slice(&value.to_le_bytes());
+            }
+            tl.decode_one(&v)
+        };
         let target = self.target.render_image()?;
         let mut draws = Vec::new();
         let mut loads = Vec::new();
@@ -184,18 +234,16 @@ impl Device {
                 if pick.is_none()
                     && let Some(run) = instruction.draw_run.as_ref().or(point_run.as_ref())
                 {
-                    let fmt = VertexFormat::new(FVF_TLVERTEX)?;
                     let vertices = run.sources.iter().map(|&id| {
                         let n = usize::from(id);
                         match output[n] {
                             Some(v) => Ok(v),
-                            None => fmt.decode_one(&bytes[n * 32..n * 32 + 32]),
+                            None => screen_vertex(n),
                         }
                     });
-                    draws.push(self.prepare(
-                        &self.state,
-                        viewport,
-                        Some(vp),
+                    draws.push(self.prepare_execute(
+                        vp,
+                        clipped,
                         run.primitive,
                         vertices,
                         Some(&run.indices),
@@ -295,7 +343,12 @@ impl Device {
                             for n in 0..count as usize {
                                 let idx = usize::from(destination) + n;
                                 let at = (usize::from(first) + n) * 32;
-                                let p = transform.process(fmt.decode_one(&bytes[at..at + 32])?)?;
+                                let input = if kind == FVF_TLVERTEX {
+                                    screen_vertex(at / 32)?
+                                } else {
+                                    fmt.decode_one(&bytes[at..at + 32])?
+                                };
+                                let p = transform.process(input)?;
                                 let mut v = p.transformed()?;
                                 if flags & 0x10 != 0
                                     && let Some(old) = output[idx]
@@ -345,22 +398,25 @@ impl Device {
                             if self.execute_runtime == ExecuteRuntime::DirectX7 {
                                 continue;
                             }
-                            let format = VertexFormat::new(FVF_TLVERTEX)?;
                             let mut input = Vec::with_capacity(usize::from(count));
-                            for n in usize::from(first)..usize::from(first) + usize::from(count) {
-                                input.push(match output[n] {
-                                    Some(v) => v,
-                                    None => format.decode_one(&bytes[n * 32..n * 32 + 32])?,
+                            for (n, vertex) in output
+                                .iter()
+                                .enumerate()
+                                .skip(usize::from(first))
+                                .take(usize::from(count))
+                            {
+                                input.push(match vertex {
+                                    Some(v) => *v,
+                                    None => screen_vertex(n)?,
                                 });
                             }
                             let pixels =
                                 span_pixels(&input, viewport, MAX_PREPARED_VERTICES - prepared)?;
                             prepared += pixels.len();
                             for chunk in pixels.chunks(u16::MAX as usize) {
-                                let packet = self.prepare(
-                                    &self.state,
-                                    viewport,
-                                    Some(vp),
+                                let packet = self.prepare_execute(
+                                    vp,
+                                    clipped,
                                     Primitive::Points,
                                     chunk.iter().copied().map(Ok),
                                     None,
@@ -398,7 +454,6 @@ impl Device {
                                 }
                                 _ => unreachable!(),
                             };
-                            let fmt = VertexFormat::new(FVF_TLVERTEX)?;
                             let verts = ids
                                 .iter()
                                 .map(|&idx| {
@@ -406,14 +461,13 @@ impl Device {
                                     if let Some(v) = output[n] {
                                         Ok(v)
                                     } else {
-                                        fmt.decode_one(&bytes[n * 32..n * 32 + 32])
+                                        screen_vertex(n)
                                     }
                                 })
                                 .collect::<d3d::Result<Vec<_>>>()?;
-                            let mut packet = self.prepare(
-                                &self.state,
-                                viewport,
-                                Some(vp),
+                            let mut packet = self.prepare_execute(
+                                vp,
+                                clipped,
                                 primitive,
                                 verts.iter().copied().map(Ok),
                                 None,

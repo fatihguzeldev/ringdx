@@ -343,3 +343,96 @@ fn bump_formats_require_two_stages_and_the_luminance_operation_requires_luminanc
         Some([84, 240, 0, 255])
     );
 }
+
+#[test]
+fn clipped_execute_uses_the_homogeneous_table_only_for_marked_tl_vertices() {
+    let mut d = device(&factory(), Version::V1);
+    let vp = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.add_viewport(&vp).unwrap();
+    let mut bytes = triangle();
+    let homogeneous = bytes.len();
+    // The first record is clipped at x/w = -1.5. The other screen-space
+    // entries are authoritative despite unusable homogeneous coordinates.
+    for (flags, x) in [(1u32, -3f32), (0, f32::NAN), (0, f32::NAN)] {
+        for n in [flags, x.to_bits(), 0f32.to_bits(), 1f32.to_bits()] {
+            bytes.extend(n.to_le_bytes());
+        }
+    }
+    bytes[12..16].copy_from_slice(&0.5f32.to_le_bytes());
+    let offset = bytes.len();
+    bytes.extend([9, 16, 1, 0]);
+    bytes.extend([2u32, 0, 3, 0].map(u32::to_le_bytes).concat());
+    bytes.extend([3, 8, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 11, 0, 0, 0]);
+    let mut b = d.create_execute_buffer(bytes.len()).unwrap();
+    b.lock().unwrap().copy_from_slice(&bytes);
+    b.unlock().unwrap();
+    b.set_data(ExecuteData {
+        vertex_count: 3,
+        homogeneous_vertex_offset: homogeneous as u32,
+        instruction_offset: offset as u32,
+        instruction_length: (bytes.len() - offset) as u32,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut r = Recorder::default();
+    let mut v1 = d.immediate1().unwrap();
+    v1.begin_scene().unwrap();
+    assert_eq!(
+        v1.execute_with_flags(&mut r, &mut b, &vp, 3),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    v1.execute_with_flags(&mut r, &mut b, &vp, 1).unwrap();
+    v1.execute_with_flags(&mut r, &mut b, &vp, 2).unwrap();
+    v1.end_scene().unwrap();
+    assert_eq!(r.vertices[0].len(), 6);
+    let left = r.vertices[0]
+        .iter()
+        .map(|v| v.clip_position[0] / v.clip_position[3])
+        .fold(f32::INFINITY, f32::min);
+    assert!((left - (-1. + 1. / 32.)).abs() < 1e-5);
+    assert_eq!(r.vertices[1].len(), 3);
+    assert_eq!(r.vertices[1][0].clip_position, [-1.6875, 1.6875, 1., 2.]);
+}
+
+#[test]
+fn d3d7_value_descriptors_roundtrip_and_reject_partial_writes() {
+    let mut d = device(&factory(), Version::V7);
+    let mut v = d.immediate7().unwrap();
+    let viewport = [1, 2, 15, 16, 0.25f32.to_bits(), 0.75f32.to_bits()]
+        .map(u32::to_le_bytes)
+        .concat();
+    let material = (0..17)
+        .flat_map(|i| (i as f32 * 0.05).to_le_bytes())
+        .collect::<Vec<_>>();
+    let mut lamp = [(0f32).to_bits(); 26];
+    lamp[0] = 2;
+    lamp[1] = 1f32.to_bits();
+    lamp[18] = 1f32.to_bits();
+    lamp[19] = 10f32.to_bits();
+    lamp[20] = 1f32.to_bits();
+    lamp[22] = 0.125f32.to_bits();
+    lamp[24] = 0.5f32.to_bits();
+    lamp[25] = 1f32.to_bits();
+    let mut legacy = lamp;
+    legacy[0] = 4;
+    assert_eq!(
+        v.set_light_native(4, &legacy.map(u32::to_le_bytes).concat()),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    let lamp = lamp.map(u32::to_le_bytes).concat();
+    v.set_viewport_native(&viewport).unwrap();
+    v.set_material_native(&material).unwrap();
+    v.set_light_native(4, &lamp).unwrap();
+    let mut out = [0xddu8; 108];
+    assert!(v.get_light_native(4, &mut out[..103]).is_err());
+    assert!(v.set_light_native(4, &lamp[..103]).is_err());
+    assert!(v.get_light_native(5, &mut out).is_err());
+    assert_eq!(out, [0xdd; 108]);
+    v.get_light_native(4, &mut out).unwrap();
+    assert_eq!(&out[..104], lamp);
+    assert_eq!(&out[104..], &[0xdd; 4]);
+    v.get_material_native(&mut out).unwrap();
+    assert_eq!(&out[..68], material);
+    v.get_viewport_native(&mut out).unwrap();
+    assert_eq!(&out[..24], viewport);
+}

@@ -31,7 +31,7 @@ pub struct ExecuteBuffer {
     data: ExecuteData,
     locked: bool,
     plan: OnceCell<Arc<ExecutePlan>>,
-    pending: Option<(u32, u32, Execution)>,
+    pending: Option<(u32, u32, u32, Execution)>,
 }
 impl ExecuteBuffer {
     pub fn new(size: usize) -> super::Result<Self> {

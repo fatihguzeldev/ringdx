@@ -110,7 +110,9 @@ impl Device {
                 extent[3] = extent[3].max(v[1].ceil() as i32);
                 v
             } else {
-                h
+                // XYZ are supplied separately by D3DHVERTEX for clipping. Keep
+                // the TL record's RHW available to a later clipped execute buffer.
+                [x, y, z, if w == 0. { 0. } else { w.recip() }]
             };
             vertices.push((screen, h, outside));
         }

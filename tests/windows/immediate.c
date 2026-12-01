@@ -10,6 +10,8 @@
 #define TRY(call) do { hr = (call); if (FAILED(hr)) { \
     fprintf(stderr, "%s failed with %08lx\n", #call, (unsigned long)hr); goto done; } } while (0)
 
+_Static_assert(sizeof(D3DVIEWPORT7) == 24 && sizeof(D3DMATERIAL7) == 68 && sizeof(D3DLIGHT7) == 104,
+    "fixed-size inline device7 value layouts");
 enum { WIDTH = 32, HEIGHT = 32, FOREGROUND = 0xff00ff, BACKGROUND = 0x0000ff };
 static D3DTLVERTEX vertices[3] = {
     {.sx = 4, .sy = 4, .sz = 0.5f, .rhw = 1, .color = 0xff000000u | FOREGROUND},
@@ -31,6 +33,7 @@ static HRESULT draw_v1(IDirectDraw *dd, IDirectDrawSurface *target)
         .dvScaleX = WIDTH / 2, .dvScaleY = HEIGHT / 2, .dvMaxX = 1, .dvMaxY = 1, .dvMaxZ = 1};
     struct program {
         D3DTLVERTEX vertices[3];
+        D3DHVERTEX homogeneous[3];
         D3DINSTRUCTION set_state;
         D3DSTATE state[2];
         D3DINSTRUCTION process;
@@ -48,7 +51,7 @@ static HRESULT draw_v1(IDirectDraw *dd, IDirectDrawSurface *target)
         .triangle = {.v1 = 0, .v2 = 1, .v3 = 2, .wFlags = D3DTRIFLAG_START},
         .exit = {D3DOP_EXIT, 0, 0}
     };
-    _Static_assert(sizeof(struct program) == 3 * sizeof(D3DTLVERTEX) + 4 * sizeof(D3DINSTRUCTION)
+    _Static_assert(sizeof(struct program) == 3 * (sizeof(D3DTLVERTEX) + sizeof(D3DHVERTEX)) + 4 * sizeof(D3DINSTRUCTION)
         + 2 * sizeof(D3DSTATE) + sizeof(D3DPROCESSVERTICES) + sizeof(D3DTRIANGLE), "stream padding");
     D3DEXECUTEBUFFERDESC desc = {.dwSize = sizeof(desc), .dwFlags = D3DDEB_BUFSIZE | D3DDEB_CAPS,
         .dwCaps = D3DDEBCAPS_SYSTEMMEMORY, .dwBufferSize = sizeof(program)};
@@ -72,6 +75,24 @@ static HRESULT draw_v1(IDirectDraw *dd, IDirectDrawSurface *target)
     TRY(IDirect3DDevice_BeginScene(device));
     in_scene = TRUE;
     TRY(IDirect3DDevice_Execute(device, buffer, view, D3DEXECUTE_UNCLIPPED));
+
+    /* A second primitive crosses the left clip plane. Supply D3DHVERTEX
+       alongside screen vertices exactly as a software transform producer can. */
+    const float edge_xy[3][2] = {{-5, 24}, {10, 24}, {5, 30}};
+    for (unsigned i = 0; i < 3; ++i) {
+        program.vertices[i].sx = edge_xy[i][0];
+        program.vertices[i].sy = edge_xy[i][1];
+        program.homogeneous[i].dwFlags = i == 0 ? D3DCLIP_LEFT : 0;
+        program.homogeneous[i].hx = edge_xy[i][0] / (WIDTH / 2.0f) - 1;
+        program.homogeneous[i].hy = 1 - edge_xy[i][1] / (HEIGHT / 2.0f);
+        program.homogeneous[i].hz = 0.5f;
+    }
+    TRY(IDirect3DExecuteBuffer_Lock(buffer, &locked));
+    memcpy(locked.lpData, &program, sizeof(program));
+    TRY(IDirect3DExecuteBuffer_Unlock(buffer));
+    data.dwHVertexOffset = offsetof(struct program, homogeneous);
+    TRY(IDirect3DExecuteBuffer_SetExecuteData(buffer, &data));
+    TRY(IDirect3DDevice_Execute(device, buffer, view, D3DEXECUTE_CLIPPED));
     in_scene = FALSE;
     TRY(IDirect3DDevice_EndScene(device));
 done:
@@ -186,7 +207,7 @@ static HRESULT check_version(unsigned version, HWND window)
     DDSURFACEDESC locked = {.dwSize = sizeof(locked)};
     DDBLTFX fill = {.dwSize = sizeof(fill), .dwFillColor = BACKGROUND};
     HRESULT hr;
-    DWORD inside, outside;
+    DWORD inside, outside, clipped_edge;
     TRY(DirectDrawCreate(NULL, &dd, NULL));
     TRY(IDirectDraw_SetCooperativeLevel(dd, window, DDSCL_NORMAL));
     TRY(IDirectDraw_CreateSurface(dd, &desc, &target, NULL));
@@ -198,10 +219,16 @@ static HRESULT check_version(unsigned version, HWND window)
     const BYTE *base = locked.lpSurface;
     memcpy(&inside, base + 8 * locked.lPitch + 8 * 4, sizeof(inside));
     memcpy(&outside, base + 27 * locked.lPitch + 27 * 4, sizeof(outside));
+    memcpy(&clipped_edge, base + 25 * locked.lPitch + 1 * 4, sizeof(clipped_edge));
     TRY(IDirectDrawSurface_Unlock(target, locked.lpSurface));
     inside &= 0xffffff; outside &= 0xffffff;
     printf("d3d%u inside=%06lx outside=%06lx\n", version, inside, outside);
     if (inside != FOREGROUND || outside != BACKGROUND) hr = E_FAIL;
+    if (version == 1) {
+        clipped_edge &= 0xffffff;
+        printf("d3d1 clipped_edge=%06lx\n", clipped_edge);
+        if (clipped_edge != FOREGROUND) hr = E_FAIL;
+    }
 done:
     if (target) IDirectDrawSurface_Release(target);
     if (dd) IDirectDraw_Release(dd);

@@ -1,3 +1,4 @@
+mod values;
 use super::*;
 use std::marker::PhantomData;
 
@@ -58,6 +59,16 @@ impl DeviceView<'_, Immediate1> {
         viewport: &ViewportObject,
     ) -> Result<()> {
         self.device.execute(renderer, buffer, viewport)
+    }
+    pub fn execute_with_flags(
+        &mut self,
+        renderer: &mut impl Renderer,
+        buffer: &mut ExecuteBuffer,
+        viewport: &ViewportObject,
+        flags: u32,
+    ) -> Result<()> {
+        self.device
+            .execute_with_flags(renderer, buffer, viewport, flags)
     }
     pub fn pick(
         &mut self,

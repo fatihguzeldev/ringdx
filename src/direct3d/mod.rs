@@ -587,6 +587,9 @@ impl Device {
     }
     pub fn set_light(&mut self, n: u32, l: Light) -> Result<()> {
         self.at_least(Version::V7)?;
+        if l.kind == LightType::ParallelPoint {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
         l.validate()?;
         self.write(Key::Light(n)).lights.insert(n, l);
         Ok(())

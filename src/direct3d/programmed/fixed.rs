@@ -50,11 +50,22 @@ impl State {
         for (slot, stage) in stages.iter_mut().enumerate() {
             let k = |key| self.scalar(Member::Stage(slot as u32, key));
             let command = |op, a, b, c| -> Result<u32> {
+                let alpha = op == 4;
                 let op = k(op);
                 let args = [k(a), k(b), k(c)];
-                if !(1..=26).contains(&op) || args.iter().any(|v| *v & !0x3f != 0 || (*v & 0xf) > 6)
-                {
-                    return Err(Error::INVALID_CALL);
+                if !(1..=26).contains(&op) {
+                    return Err(if alpha {
+                        Error::UNSUPPORTED_ALPHA_OPERATION
+                    } else {
+                        Error::UNSUPPORTED_COLOR_OPERATION
+                    });
+                }
+                if args.iter().any(|v| *v & !0x3f != 0 || (*v & 0xf) > 6) {
+                    return Err(if alpha {
+                        Error::UNSUPPORTED_ALPHA_ARG
+                    } else {
+                        Error::UNSUPPORTED_COLOR_ARG
+                    });
                 }
                 Ok(op | args[0] << 8 | args[1] << 16 | args[2] << 24)
             };

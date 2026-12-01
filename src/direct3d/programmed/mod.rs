@@ -12,6 +12,15 @@ pub enum Version {
 pub struct Error(pub u32);
 pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
+    pub const FAIL: Self = Self(0x80004005);
+    pub const WRONG_TEXTURE_FORMAT: Self = Self(0x88760818);
+    pub const UNSUPPORTED_COLOR_OPERATION: Self = Self(0x88760819);
+    pub const UNSUPPORTED_COLOR_ARG: Self = Self(0x8876081a);
+    pub const UNSUPPORTED_ALPHA_OPERATION: Self = Self(0x8876081b);
+    pub const UNSUPPORTED_ALPHA_ARG: Self = Self(0x8876081c);
+    pub const CONFLICTING_TEXTURE_FILTER: Self = Self(0x8876081e);
+    pub const CONFLICTING_RENDER_STATE: Self = Self(0x88760821);
+    pub const UNSUPPORTED_TEXTURE_FILTER: Self = Self(0x88760822);
     pub const INVALID_CALL: Self = Self(0x8876086c);
     pub const NOT_AVAILABLE: Self = Self(0x8876086a);
     pub const DEVICE_LOST: Self = Self(0x88760868);
@@ -81,6 +90,7 @@ pub use query::{EventQuery, QueryIssue, QueryType, TimerQuery};
 mod depth;
 mod targets;
 mod transfers;
+mod validation;
 
 mod shader;
 pub use shader::{Declaration, Shader};

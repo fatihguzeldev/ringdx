@@ -207,24 +207,13 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
         }
         for module in [vs, ps].into_iter().flatten() {
             let mut used = BTreeMap::new();
-            for i in &module.code {
-                if i.op.samples() {
-                    let (slot, dim) = if module.profile.major == 1 {
-                        {
-                            let slot = i.output.unwrap().reg.1 as u8;
-                            (
-                                slot,
-                                stages[slot as usize]
-                                    .texture
-                                    .unwrap_or(SamplerDimension::D2),
-                            )
-                        }
-                    } else {
-                        let slot = i.inputs[1].reg.1 as u8;
-                        (slot, module.dimensions[&slot])
-                    };
-                    used.insert(slot, dim);
-                }
+            for (slot, declared) in module.sampled_registers() {
+                let dim = declared.unwrap_or_else(|| {
+                    stages[slot as usize]
+                        .texture
+                        .unwrap_or(SamplerDimension::D2)
+                });
+                used.insert(slot, dim);
             }
             for (slot, dim) in used {
                 texture_binding(&mut source, &mut textures, module.stage(), slot, dim);

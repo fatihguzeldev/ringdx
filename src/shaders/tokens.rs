@@ -437,6 +437,19 @@ fn write(c: &mut Cursor<'_>, p: Profile) -> Result<(Write, u32), ShaderError> {
 }
 
 impl ShaderModule {
+    /// Shader model 1 takes the sampler dimension from the bound texture.
+    pub(crate) fn sampled_registers(
+        &self,
+    ) -> impl Iterator<Item = (u8, Option<SamplerDimension>)> + '_ {
+        self.code.iter().filter(|i| i.op.samples()).map(|i| {
+            if self.profile.major == 1 {
+                (i.output.unwrap().reg.1 as u8, None)
+            } else {
+                let slot = i.inputs[1].reg.1 as u8;
+                (slot, Some(self.dimensions[&slot]))
+            }
+        })
+    }
     pub fn parse(policy: ShaderVersionPolicy, bytes: &[u8]) -> Result<Self, ShaderError> {
         let invalid = ShaderError::invalid;
         if !bytes.len().is_multiple_of(4) || bytes.len() > 262144 {

@@ -43,20 +43,29 @@ impl Device {
             {
                 return Err(Direct3dError::UNSUPPORTED);
             }
-            if let Some(texture) = bound.filter(|_| needs_texture) {
+            let texture = bound.filter(|_| needs_texture);
+            let cube = texture.is_some_and(|t| t.cube_face_kind().is_some());
+            if cube && self.version != Version::V7 {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
+            if let Some(texture) = texture {
                 let format = texture.descriptor().format;
                 if bump != format.is_bump()
                     || (stage[1] == 23 && format != PixelFormat::L6V5U5)
-                    || (bump
-                        && (texture.cube_face_kind().is_some()
-                            || state.render[41] != 0 && texture.color_key(true).is_ok()))
+                    || (bump && (cube || state.render[41] != 0 && texture.color_key(true).is_ok()))
                 {
                     return Err(Direct3dError::UNSUPPORTED);
                 }
             }
+            // A cube direction selects a face. Its edge taps ignore the 2D address modes.
+            let [address_u, address_v] = if cube {
+                [AddressMode::Clamp; 2]
+            } else {
+                [address_mode(stage[13])?, address_mode(stage[14])?]
+            };
             let sampler = SamplerState {
-                address_u: address_mode(stage[13])?,
-                address_v: address_mode(stage[14])?,
+                address_u,
+                address_v,
                 linear_min: stage[17] == 2,
                 linear_mag: stage[16] == 2,
                 linear_mip: stage[18] == 3,
@@ -76,6 +85,7 @@ impl Device {
                 coordinates: stage[11],
                 blend_key: state.render[144] != 0,
                 program: StageProgram {
+                    cube,
                     rgb,
                     alpha,
                     border_filter: sampler.border_filter(),
@@ -83,7 +93,7 @@ impl Device {
                 },
                 ..Default::default()
             };
-            if let Some(texture) = bound.filter(|_| needs_texture) {
+            if let Some(texture) = texture {
                 self.capture_texture(&mut active, texture, target, state, i)?;
             }
             result[i] = active;
@@ -103,10 +113,6 @@ impl Device {
         let first = config[20].max(texture.lod().unwrap_or(0)).min(levels - 1);
         let end = if config[18] == 1 { first + 1 } else { levels };
         stage.program.lod_bias_bits = if end - first > 1 { config[19] } else { 0 };
-        stage.program.cube = texture.cube_face_kind().is_some();
-        if stage.program.cube && (self.version != Version::V7 || stage.program.border_filter != 0) {
-            return Err(Direct3dError::UNSUPPORTED);
-        }
         let mut keyed = false;
         let mut capture = |face: &Surface| -> Result<()> {
             let range = if values.render[41] != 0 {

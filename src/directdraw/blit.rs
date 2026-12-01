@@ -1,4 +1,5 @@
 use super::*;
+use crate::graphics::{Clear, Rect as GpuRect, RenderError, Renderer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RasterOp {
@@ -100,6 +101,27 @@ fn size(rect: Rect) -> (u64, u64) {
     )
 }
 
+fn gpu_rect(rect: Rect) -> GpuRect {
+    GpuRect {
+        left: rect.left as u32,
+        top: rect.top as u32,
+        right: rect.right as u32,
+        bottom: rect.bottom as u32,
+    }
+}
+
+impl From<RenderError> for Error {
+    fn from(error: RenderError) -> Self {
+        match error {
+            RenderError::InvalidCall => Self::InvalidParams,
+            RenderError::Unsupported => Self::Unsupported,
+            RenderError::DeviceLost => Self::SurfaceLost,
+            RenderError::OutOfMemory => Self::OutOfVideoMemory,
+            RenderError::WouldBlock => Self::WasStillDrawing,
+        }
+    }
+}
+
 impl Surface {
     fn checked_copy_rects(
         &self,
@@ -178,6 +200,29 @@ impl Surface {
         src: Option<Rect>,
         options: Blit,
     ) -> Result<(), Error> {
+        self.blit(None, dst, source, src, options)
+    }
+    /// Submit GPU copies through the active renderer. Packed pixel effects use
+    /// native bytes and report the backing to synchronize if the CPU copy is stale.
+    pub fn blt_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        dst: Option<Rect>,
+        source: Option<&Surface>,
+        src: Option<Rect>,
+        options: Blit,
+    ) -> Result<(), Error> {
+        self.blit(Some(renderer), dst, source, src, options)
+    }
+
+    fn blit(
+        &self,
+        renderer: Option<&mut dyn Renderer>,
+        dst: Option<Rect>,
+        source: Option<&Surface>,
+        src: Option<Rect>,
+        options: Blit,
+    ) -> Result<(), Error> {
         let dest = self.idle_image()?;
         let dst = dst.unwrap_or_else(|| Rect::full(&dest));
         if !dst.valid() {
@@ -240,6 +285,66 @@ impl Surface {
         } else {
             None
         };
+        if let Some(r) = renderer
+            && !self.descriptor().system_memory
+        {
+            // A single copy preserves command atomicity. For a fragmented region
+            // an aliased early write could destroy a later rectangle's source.
+            let copy_area = match clips.as_deref() {
+                None => Some(area),
+                Some([r]) => Some(*r),
+                _ => None,
+            };
+            if let (Some(from), Some(c)) = (from, copy_area)
+                && options == Blit::default()
+                && from.format() == dest.format()
+                && size(src) == size(dst)
+            {
+                let sx = src.left + (c.left - dst.left);
+                let sy = src.top + (c.top - dst.top);
+                let original = Rect::new(sx, sy, sx + (c.right - c.left), sy + (c.bottom - c.top));
+                match r.copy_rect(from, gpu_rect(original), &dest, c.left as u32, c.top as u32) {
+                    Err(RenderError::Unsupported) => (),
+                    result => return result.map_err(Error::from),
+                }
+            }
+            let fill = match options.op {
+                RasterOp::Fill(color) => Some(color),
+                RasterOp::Black => Some(0),
+                RasterOp::White => Some(u32::MAX),
+                _ => None,
+            };
+            if let Some(fill) = fill
+                && !dest.cpu_is_current()
+                && source_key.is_none()
+                && destination_key.is_none()
+                && matches!(
+                    dest.format(),
+                    PixelFormat::Argb8888 | PixelFormat::Rgb565 | PixelFormat::Bgr24
+                )
+            {
+                let native = unpack(fill, dest.format(), None);
+                let color = [16, 8, 0, 24].map(|shift| ((native >> shift) & 255u32) as f32 / 255.);
+                let rects = clips.as_deref().unwrap_or(std::slice::from_ref(&area));
+                let regions: Vec<_> = rects.iter().copied().map(gpu_rect).collect();
+                let regions = if rects == [Rect::full(&dest)] {
+                    &[][..]
+                } else {
+                    &regions
+                };
+                match r.clear(Clear {
+                    target: &dest,
+                    depth: None,
+                    rects: regions,
+                    color: Some(color),
+                    z: None,
+                    stencil: None,
+                }) {
+                    Err(RenderError::Unsupported) => (),
+                    result => return result.map_err(Error::from),
+                }
+            }
+        }
         if !dest.cpu_is_current() {
             return Err(Error::ReadbackRequired(dest.id()));
         }

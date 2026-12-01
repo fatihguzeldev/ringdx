@@ -146,7 +146,10 @@ impl Surface {
         if self.descriptor().role != Role::Primary {
             return Err(Error::InvalidCaps);
         }
-        self.creator().inner.identity_gamma.set(ramp == identity_gamma());
+        self.creator()
+            .inner
+            .identity_gamma
+            .set(ramp == identity_gamma());
         *self.creator().inner.gamma.borrow_mut() = Rc::new(ramp);
         Ok(())
     }
@@ -222,7 +225,7 @@ impl DisplayFrame {
         out.try_reserve_exact(len)
             .map_err(|_| Error::OutOfVideoMemory)?;
         out.resize(len, 0);
-        base.try_read(|primary| {
+        base.try_read(|primary| -> Result<(), Error> {
             for layer in std::iter::once(&self.primary).chain(self.overlays.iter()) {
                 let Some(visible) = layer.destination.intersection(self.primary.destination) else {
                     continue;

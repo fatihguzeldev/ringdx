@@ -3,12 +3,14 @@ pub use adapter::{
     AdapterSelector, DisplaySession, EnumeratedAdapter, Enumeration, IID_DIRECTDRAW7,
 };
 mod descriptor;
-pub use descriptor::{PointerWidth,SurfaceMemory};
+pub use descriptor::{PointerWidth, SurfaceMemory};
 mod blit;
 mod dc;
 mod display;
 mod flags;
 mod objects;
+#[cfg(target_arch = "wasm32")]
+mod output;
 mod presentation;
 mod surface;
 

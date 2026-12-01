@@ -1,3 +1,5 @@
+mod stream;
+use stream::Stream;
 mod canvas;
 mod copy;
 mod depth;
@@ -50,44 +52,6 @@ struct Command {
     indices: Range<u32>,
     scissor: Rect,
     stencil: u32,
-}
-#[derive(Default)]
-struct Stream<T> {
-    buffer: Option<wgpu::Buffer>,
-    // The last submitted bytes still occupy this GPU buffer. Rotate CPU scratch
-    // storage after encoding, so checking them never requires a second copy.
-    previous: Vec<T>,
-}
-impl<T: bytemuck::Pod> Stream<T> {
-    fn upload(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        values: &[T],
-        usage: wgpu::BufferUsages,
-    ) -> u64 {
-        let data: &[u8] = bytemuck::cast_slice(values);
-        if data.is_empty() || data == bytemuck::cast_slice(&self.previous) {
-            return 0;
-        }
-        let len = data.len() as u64;
-        if self.buffer.as_ref().is_none_or(|buf| buf.size() < len) {
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("geometry stream"),
-                size: len.next_power_of_two().min(device.limits().max_buffer_size),
-                usage: usage | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-        queue.write_buffer(self.buffer.as_ref().unwrap(), 0, data);
-        len
-    }
-    fn recycle(&mut self, values: &mut Vec<T>) {
-        if !values.is_empty() {
-            std::mem::swap(&mut self.previous, values);
-            values.clear();
-        }
-    }
 }
 /// The counters count actual queue submissions and render passes issued for draw batches.
 #[derive(Clone, Copy, Default)]

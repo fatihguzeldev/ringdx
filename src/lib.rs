@@ -4,3 +4,7 @@ pub mod directdraw;
 pub mod graphics;
 #[cfg(target_arch = "wasm32")]
 pub mod webgpu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod webgpu {
+    mod stream;
+}

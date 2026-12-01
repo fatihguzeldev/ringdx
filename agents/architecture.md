@@ -1,47 +1,34 @@
 # architecture
 
-ringdx is designed to implement DirectX graphics apis on WebGPU. the planned distribution consists of one rust library and one javascript and typescript sdk published through npm. ring3, standalone tests, and demos use the same sdk.
+ringdx is designed to implement DirectX graphics APIs in one Rust library targeting WebGPU. a game can keep a DirectDraw surface bound to a Direct3D device across flips, or draw a D3D11 scene and a Direct2D text overlay into the same DXGI back buffer. both frames establish what must be shared.
 
-```text
-windows game executed by ring64
-  -> ring3 resolves the guest call and supplies the graphics data
-  -> ringdx sdk and rust library apply DirectX behavior
-  -> WebGPU renders and presents the frame
-```
+## follow a frame
 
-## planned source layout
+1. an API receives a call, checks it against its current objects and applies the version's observable rules. a setter can update a binding and return immediately. a draw resolves the bound surface and its subresources at the point the API prescribes.
+2. shared graphics code tracks the regions and storage versions an operation needs. an immediate draw can use the current pass, bindings and retained storage directly. create an intermediate command record when replay, deferred execution or an ordering dependency requires it. accepted work keeps its storage versions alive. a later flip, discard or resize can replace storage while earlier work still uses its original pixels.
+3. the WebGPU backend encodes ready operations, orders transfers against draws, and submits batches when their results must become visible. the API that accepted a present controls the buffer rotation and status. the backend transfers the accepted image to the canvas or completes an offscreen frame.
+4. a read that depends on unfinished GPU work waits for the relevant writer. the host can resume the caller when the result is ready. font discovery, text layout and other CPU-only calls return directly when their inputs are available.
 
-| path | responsibility |
+## owners
+
+| responsibility | owner |
 | --- | --- |
-| `src/directdraw/` | surface, palette, lock, blit, and flip behavior |
-| `src/direct3d/` | version-specific devices, state, drawing, and command behavior from legacy Direct3D through D3D12 |
-| `src/dxgi/` | adapter enumeration, swap chains, buffer resize, and `Present` behavior |
-| `src/direct2d/` | shapes, images, effects, and glyph drawing |
-| `src/directwrite/` | fonts, glyph selection, and text layout |
-| `src/graphics/` | shared textures and buffers, their identity and lifetime, and data transfers |
-| `src/shaders/` | Direct3D shader decoding and translation to wgsl |
-| `src/webgpu/` | WebGPU resources, command encoding, submission, and canvas presentation through `wgpu` |
-| `sdk/` | wasm loading, javascript and typescript entry points, and npm packaging |
-| `tests/` | end-to-end api behavior and interoperability |
-| `benchmarks/` | repeatable graphics workloads and performance measurements |
+| API objects and bindings | DirectDraw, Direct3D, DXGI, Direct2D and DirectWrite each define object identity, reference behavior, valid state, errors and their observation points. revisions of a family share rules where those rules agree. Direct3D Retained Mode owns its scene objects. |
+| shared storage | graphics code owns allocations, overlapping ranges, subresource versions, CPU mappings and retirement of storage retained by recorded and submitted work. an API view carries its own interpretation and access rights. |
+| GPU execution | the WebGPU backend owns device and queue handles, texture and buffer realizations, encoders and completion notifications. an API with explicit queues or fences owns their DirectX ordering and values. |
+| shaders and utilities | shader frontends decode their respective bytecode and lower supported operations for execution. source compilers produce the native bytecode or diagnostics their Windows interfaces promise. utilities create and return objects through the owning API. |
+| host services | the caller supplies the relevant memory, process and thread identity, callbacks, windows and events. ring3 resolves guest addresses and Windows calling conventions. ringdx defines the bytes, access rights and lifetime a graphics operation needs. core fixtures can supply these services directly. |
 
-## boundaries and ownership
+## identity and ordering
 
-ring3 owns the windows call boundary. it resolves guest addresses using the calling process and supplies the relevant data. ringdx defines the byte range and layout a graphics operation requires and manages when that data is used. the sdk loads the wasm module, adapts values at its boundary, and delegates graphics behavior to rust. keep one authoritative definition for any shared transport layout and derive bindings or accessors from it.
+binding a DirectDraw back buffer retains the logical surface. a draw retains its current storage. after a flip the next draw resolves the same binding to the next storage version. with D3D11 and Direct2D, two valid views can write the same storage while their API objects, resource domains and reference counts stay distinct. DXGI decides whether a live view prevents resize. already-submitted GPU work can finish on retired storage.
 
-each api owns its observable rules, including validation, result codes, and the lifetime of its api objects. api modules use shared graphics operations through explicit entry points. keep the shared graphics layer independent of api-specific state, the sdk, and ring3. place gpu handles and command encoding with the WebGPU implementation. a source boundary can be an ordinary function call. choose a copy, worker message, or separate package when its runtime or build requirement calls for one.
+capturing upload bytes at API return fixes what the caller supplied. visibility to draws follows command order. if a draw still needs the old texture contents, an update must preserve them until that draw reads them. direct queue writes, batching and cached views must reproduce that sequence.
 
-an api object can refer to the same backing resource as an object from another api. legacy Direct3D can draw into a DirectDraw surface. a D3D11 scene and a Direct2D overlay can write to the same back buffer, with DirectWrite supplying the text layout and DXGI presenting the result. the shared resource needs one identity and a lifetime that accounts for the api objects and submitted gpu work that still use it. the api that owns a rule such as `Lock` or `ResizeBuffers` applies it using that shared state.
+the host can deliver nested callbacks or messages while a guest call is pending. preserve the calling process, logical thread and device generation across that interval. the API specifies which effects survive failure and where the caller observes them. capability queries use the features and limits of the created device and the DirectX behavior each execution path can deliver.
 
-## making architecture decisions
+## verification
 
-1. start with a real caller and its expected behavior. identify the graphics calls involved, the resources they share, and what the caller can observe in the result, ordering, or failure.
-2. put the rule with the component that owns it. identify who creates, uses, replaces, and releases the relevant state. define what crosses each boundary, including how long borrowed bytes and resource references are valid.
-3. choose the smallest source boundary that fits the responsibility. keep helpers with their callers. share code when it enforces the same rule or acts on the same resource. keep DirectX behavior, WebGPU implementation details, and the wasm transport layout distinct.
-4. verify the result through the affected callers. when moving a boundary, move its relevant tests and update its consumers. a cached, batched, or direct path must preserve the order, errors, and lifetime guarantees of the operation it implements.
+start with DirectDraw and immediate-mode Direct3D. bind a back buffer once, draw two distinct colors across successive flips, and check both front and back contents at each step. follow with a D3D11 scene, a DirectWrite layout painted by Direct2D into the same back buffer, and a DXGI present and resize. hold a view through the first resize attempt, then release all conflicting bindings and views and retry.
 
-## tests and benchmarks
-
-keep rust unit tests with the behavior they cover. use independent expected pixels and observable api results for interoperability tests. exercise a DirectDraw surface used by legacy Direct3D and a frame that combines Direct3D, Direct2D, DirectWrite, and DXGI. test the built npm package through its public entry point.
-
-use workloads that isolate cpu draw preparation and texture transfer as well as workloads that exercise both together. record the build, environment, and workload when reporting a measurement. add local build output and tooling artifacts to `.gitignore` when they are introduced.
+use independently specified results or a matching Windows implementation for pixels, status, identity and event ordering. record CPU preparation, upload bytes, queue submission, GPU completion and frame latency separately. put code with the owner exercised by these calls. introduce a source or runtime boundary when a concrete consumer, lifetime or build requirement needs one.

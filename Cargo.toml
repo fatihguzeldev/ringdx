@@ -16,6 +16,9 @@ js-sys = "0.3"
 futures-channel = "0.3"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
 
+[dependencies]
+half = "2"
+
 [dev-dependencies]
 naga = { version = "30", features = ["wgsl-in"] }
 

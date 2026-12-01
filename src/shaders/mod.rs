@@ -73,3 +73,8 @@ pub use tokens::{SamplerDimension, ShaderModule};
 
 mod pipeline;
 pub use pipeline::{InputSlot, PipelineShader, TextureSlot};
+
+mod evaluate;
+pub use evaluate::{ShaderVector, VertexValue};
+
+mod attributes;

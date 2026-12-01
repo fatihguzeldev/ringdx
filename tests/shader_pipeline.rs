@@ -46,3 +46,51 @@ fn mixed_shader_models_link_and_validate_vertex_register_remapping() {
     assert_eq!(shader.inputs().len(), 2);
     assert!(shader.textures().is_empty());
 }
+
+#[test]
+fn process_vertices_matches_expected_typed_repeat_masks_and_negative_relative_address() {
+    use ringdx::shaders::ShaderUniforms;
+    // vs_2_0: mova a0.x,c0.x; mov r0,c1[a0.x]; rep i0;
+    // add r0.xy,r0,v0; endrep; mov oPos,r0
+    let vs = module(&[
+        0xfffe0200, 0x0200002e, 0xb0010000, 0xa0000000, 0x03000001, 0x800f0000, 0xa0e42001,
+        0xb0000000, 0x01000026, 0xf0e40000, 0x03000002, 0x80030000, 0x80e40000, 0x90e40000, 39,
+        0x02000001, 0xc00f0000, 0x80e40000, 0xffff,
+    ]);
+    let mut u = ShaderUniforms::default();
+    u.float[0] = [-1., 9., 8., 7.];
+    u.int[0][0] = 3;
+    let mut v = [[0.; 4]; 16];
+    v[0] = [0.25, -2., 111., 222.];
+    let out = vs.execute_vertex(&v, &u, |_, _| unreachable!()).unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        (out[0].usage, out[0].lanes, out[0].value),
+        (0, 15, [-0.25, 3., 8., 7.])
+    );
+    let shader =
+        PipelineShader::assemble(Some(&vs), None, &VertexLayout::from_fvf(D3d9, 2).unwrap())
+            .unwrap();
+    validate(&shader);
+}
+
+#[test]
+fn packed_vertex_output_preserves_sentinels_and_unwritten_lanes() {
+    use ringdx::shaders::AttributeFormat::*;
+    let mut bgra = [17, 33, 65, 129, 9];
+    D3dColor
+        .pack(&mut bgra, [1., 0., 0.75, 0.25], 0b1001)
+        .unwrap();
+    assert_eq!(bgra, [17, 33, 255, 64, 9]);
+    let before = bgra;
+    assert!(Float2.pack(&mut bgra, [0.; 4], 1).is_err());
+    assert_eq!(bgra, before);
+    let mut packed = [0xff; 4];
+    Dec3N.pack(&mut packed, [0., -1., 0.5, 0.], 2).unwrap();
+    let r = Dec3N.unpack(&packed).unwrap();
+    assert_eq!(r[1], -1.);
+    assert_eq!(
+        u32::from_le_bytes(packed) & !(1023 << 10),
+        u32::MAX & !(1023 << 10)
+    );
+}

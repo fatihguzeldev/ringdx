@@ -626,7 +626,10 @@ fn emit_code(
             Crs => format!("vec4f(cross({}.xyz,{}.xyz),1.)", a(), b()),
             Sgn => format!("sign({})", a()),
             Abs => format!("abs({})", a()),
-            Nrm => format!("vec4f(normalize({}.xyz),0.)", a()),
+            Nrm => format!(
+                "({0}*select(inverseSqrt(dot({0}.xyz,{0}.xyz)),3.4028234e38,dot({0}.xyz,{0}.xyz)==0.))",
+                a()
+            ),
             SinCos => format!("vec4f(cos({0}.x),sin({0}.x),0.,0.)", a()),
             Cmp => format!("select({},{},{}>=vec4f(0))", c(), b(), a()),
             Cnd => format!(

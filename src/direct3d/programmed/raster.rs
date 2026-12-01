@@ -74,10 +74,13 @@ impl Device {
                 op: blendop(rs(op))?,
             })
         };
-        if rs(8) != 3 {
-            return Err(Error::NOT_AVAILABLE);
-        }
         Ok(p::Raster {
+            fill: match rs(8) {
+                1 => p::FillMode::Points,
+                2 => p::FillMode::Wireframe,
+                3 => p::FillMode::Solid,
+                _ => return Err(Error::INVALID_CALL),
+            },
             cull: match rs(22) {
                 1 => g::Cull::None,
                 2 => g::Cull::Clockwise,

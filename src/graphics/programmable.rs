@@ -94,8 +94,17 @@ pub struct Blend {
     pub op: BlendOp,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FillMode {
+    Points,
+    Wireframe,
+    #[default]
+    Solid,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Raster {
+    pub fill: FillMode,
     pub cull: Cull,
     pub depth_test: Compare,
     pub depth_write: bool,
@@ -110,6 +119,7 @@ pub struct Raster {
 impl Default for Raster {
     fn default() -> Self {
         Self {
+            fill: FillMode::Solid,
             cull: Cull::None,
             depth_test: Compare::Always,
             depth_write: false,

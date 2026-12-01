@@ -30,6 +30,8 @@ pub struct PipelineShader {
     writes: super::pixel_flow::ColorWrites,
     depth: bool,
     points: bool,
+    vertex_inputs: std::ops::Range<usize>,
+    flat_varyings: u16,
     fragment_fields: usize,
     fragment_return: usize,
 }
@@ -355,11 +357,14 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
         }
+        let input_start = source.len();
         writeln!(
             source,
-            "@vertex fn vertex_main({stage_inputs})->Interpolants {{\nvar out:Interpolants;"
+            "@vertex fn vertex_main({stage_inputs})->Interpolants {{"
         )
         .unwrap();
+        let vertex_inputs = input_start..source.len();
+        source.push_str("var out:Interpolants;\n");
         if let Some(vs) = vs {
             declare_locals(&mut source, vs);
             source.push_str(&vertex_regs);
@@ -609,6 +614,12 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             writes: ps.map(|m| m.pixel_flow.colors.clone()).unwrap_or_default(),
             depth: depth || raster_depth,
             points: points.is_some(),
+            vertex_inputs,
+            flat_varyings: vary
+                .iter()
+                .zip(locations)
+                .filter(|(v, _)| flat_colors && v.binding.usage == 10)
+                .fold(0, |mask, (_, j)| mask | (1u16 << j)),
             fragment_fields,
             fragment_return,
         })
@@ -724,3 +735,5 @@ fn write_varying(out: &mut String, location: usize, mask: u8, value: &str) {
         }
     }
 }
+
+mod polygon;

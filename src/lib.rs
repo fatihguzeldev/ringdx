@@ -7,5 +7,7 @@ pub mod shaders;
 pub mod webgpu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod webgpu {
+    #[path = "programmable/polygon.rs"]
+    mod polygon;
     mod stream;
 }

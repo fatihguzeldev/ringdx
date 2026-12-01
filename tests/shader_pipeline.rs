@@ -32,6 +32,7 @@ fn links_sampled_pixel_input_and_sparse_output_against_positiont() {
     ]);
     let shader = PipelineShader::assemble(None, Some(&ps), &layout).unwrap();
     validate(&shader);
+    validate_source(&shader.polygon_source(true).unwrap());
     assert_eq!(shader.color_output_mask(), 4);
     assert!(shader.coverage_source(2).is_err());
     validate_source(&shader.coverage_source(0).unwrap());

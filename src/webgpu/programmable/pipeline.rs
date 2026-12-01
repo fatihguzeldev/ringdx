@@ -4,7 +4,7 @@ use super::{
 };
 use crate::graphics::{
     Cull,
-    programmable::{Assembly, Blend, BlendOp, IndexWidth, Raster},
+    programmable::{Assembly, Blend, BlendOp, FillMode, IndexWidth, Raster},
 };
 use crate::shaders::{PipelineShader, SamplerDimension, ShaderStage};
 use std::{
@@ -25,11 +25,12 @@ struct Compiled {
     owner: Weak<PipelineShader>,
     module: wgpu::ShaderModule,
     samples: wgpu::BindGroupLayout,
+    polygon: Option<wgpu::BindGroupLayout>,
     layout: wgpu::PipelineLayout,
     variants: HashMap<Variant, wgpu::RenderPipeline>,
 }
 #[derive(Default)]
-pub(super) struct Pipelines(HashMap<*const PipelineShader, Compiled>);
+pub(super) struct Pipelines(HashMap<(*const PipelineShader, Option<FillMode>), Compiled>);
 impl Pipelines {
     pub(super) fn len(&self) -> usize {
         self.0.values().map(|s| s.variants.len()).sum()
@@ -45,80 +46,113 @@ impl Pipelines {
         inputs: Inputs,
         colors: Vec<Option<wgpu::TextureFormat>>,
         depth: Option<wgpu::TextureFormat>,
-    ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
-        let compiled = self.0.entry(Rc::as_ptr(draw.shader)).or_insert_with(|| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("translated shader stages"),
-                source: wgpu::ShaderSource::Wgsl(draw.shader.source().into()),
-            });
-            let mut entries = Vec::new();
-            for sampled in draw.shader.textures() {
-                let visibility = match sampled.stage {
-                    ShaderStage::Vertex => wgpu::ShaderStages::VERTEX,
-                    ShaderStage::Pixel => wgpu::ShaderStages::FRAGMENT,
-                };
-                let dimension = match sampled.dimension {
-                    SamplerDimension::D2 => wgpu::TextureViewDimension::D2,
-                    SamplerDimension::Cube => wgpu::TextureViewDimension::Cube,
-                    SamplerDimension::Volume => wgpu::TextureViewDimension::D3,
-                };
-                entries.push(wgpu::BindGroupLayoutEntry {
-                    binding: sampled.binding,
-                    visibility,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: dimension,
-                        multisampled: false,
-                    },
-                    count: None,
+    ) -> (
+        wgpu::RenderPipeline,
+        wgpu::BindGroupLayout,
+        Option<wgpu::BindGroupLayout>,
+    ) {
+        let fill = super::polygon::mode(draw);
+        let compiled = self
+            .0
+            .entry((Rc::as_ptr(draw.shader), fill))
+            .or_insert_with(|| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("translated shader stages"),
+                    source: wgpu::ShaderSource::Wgsl(match fill {
+                        Some(mode) => draw
+                            .shader
+                            .polygon_source(mode == FillMode::Wireframe)
+                            .expect("triangle fill uses a triangle shader")
+                            .into(),
+                        None => draw.shader.source().into(),
+                    }),
                 });
-                entries.push(wgpu::BindGroupLayoutEntry {
-                    binding: sampled.binding + 1,
-                    visibility,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
+                let mut entries = Vec::new();
+                for sampled in draw.shader.textures() {
+                    let visibility = match sampled.stage {
+                        ShaderStage::Vertex => wgpu::ShaderStages::VERTEX,
+                        ShaderStage::Pixel => wgpu::ShaderStages::FRAGMENT,
+                    };
+                    let dimension = match sampled.dimension {
+                        SamplerDimension::D2 => wgpu::TextureViewDimension::D2,
+                        SamplerDimension::Cube => wgpu::TextureViewDimension::Cube,
+                        SamplerDimension::Volume => wgpu::TextureViewDimension::D3,
+                    };
+                    entries.push(wgpu::BindGroupLayoutEntry {
+                        binding: sampled.binding,
+                        visibility,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: dimension,
+                            multisampled: false,
+                        },
+                        count: None,
+                    });
+                    entries.push(wgpu::BindGroupLayoutEntry {
+                        binding: sampled.binding + 1,
+                        visibility,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    });
+                }
+                if !entries.is_empty() {
+                    entries.push(wgpu::BindGroupLayoutEntry {
+                        binding: 40,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    });
+                }
+                let samples = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("shader texture registers"),
+                    entries: &entries,
                 });
-            }
-            if !entries.is_empty() {
-                entries.push(wgpu::BindGroupLayoutEntry {
-                    binding: 40,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
+                let polygon = fill.map(|_| {
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("polygon vertex fetch"),
+                        entries: &[wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        }],
+                    })
                 });
-            }
-            let samples = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("shader texture registers"),
-                entries: &entries,
+                let groups = [Some(constants), Some(&samples), polygon.as_ref()];
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: None,
+                    bind_group_layouts: &groups[..if polygon.is_some() { 3 } else { 2 }],
+                    immediate_size: 0,
+                });
+                Compiled {
+                    owner: Rc::downgrade(draw.shader),
+                    module,
+                    samples,
+                    polygon,
+                    layout,
+                    variants: HashMap::new(),
+                }
             });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                bind_group_layouts: &[Some(constants), Some(&samples)],
-                immediate_size: 0,
-            });
-            Compiled {
-                owner: Rc::downgrade(draw.shader),
-                module,
-                samples,
-                layout,
-                variants: HashMap::new(),
-            }
-        });
         let key = Variant {
             inputs,
-            primitive: if draw.points.is_some() {
+            primitive: if draw.points.is_some() || fill.is_some() {
                 Assembly::Triangles
             } else {
                 draw.primitive
             },
-            index: if matches!(
-                draw.primitive,
-                Assembly::LineStrip | Assembly::TriangleStrip
-            ) {
+            index: if fill.is_none()
+                && matches!(
+                    draw.primitive,
+                    Assembly::LineStrip | Assembly::TriangleStrip
+                ) {
                 draw.indices.map(|i| i.format)
             } else {
                 None
@@ -158,7 +192,7 @@ impl Pipelines {
                 build(device, draw.shader, &compiled.module, &compiled.layout, key)
             })
             .clone();
-        (pipeline, compiled.samples.clone())
+        (pipeline, compiled.samples.clone(), compiled.polygon.clone())
     }
 }
 pub(super) fn index(i: IndexWidth) -> wgpu::IndexFormat {
@@ -176,7 +210,7 @@ fn build(
 ) -> wgpu::RenderPipeline {
     use crate::webgpu::pipeline::{compare, factor, stencil_op};
     let mut attrs = vec![vec![]; key.inputs.0.len()];
-    for a in shader.inputs() {
+    for a in shader.inputs().iter().filter(|_| !key.inputs.0.is_empty()) {
         attrs[usize::from(a.field.stream)].push(wgpu::VertexAttribute {
             format: geometry::format(a.field.format),
             offset: u64::from(a.field.offset),

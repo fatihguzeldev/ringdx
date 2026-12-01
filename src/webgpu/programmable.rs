@@ -1,5 +1,6 @@
 mod geometry;
 mod pipeline;
+mod polygon;
 mod reuse;
 mod textures;
 mod uniforms;
@@ -11,6 +12,7 @@ use crate::graphics::{
     programmable::{Backend, Draw, Viewport},
 };
 use std::{cell::OnceCell, collections::HashSet, ops::Range};
+use wgpu::util::DeviceExt;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -36,6 +38,7 @@ struct Command {
     pipeline: wgpu::RenderPipeline,
     groups: [wgpu::BindGroup; 2],
     constant_offsets: [u32; 3],
+    polygon: Option<wgpu::BindGroup>,
     streams: Vec<(u32, wgpu::Buffer, u64)>,
     index: Option<(wgpu::Buffer, u64, wgpu::IndexFormat)>,
     range: Range<u32>,
@@ -208,7 +211,9 @@ impl Renderer {
             geometry::layout(draw, &self.limits)?;
             return Ok(());
         }
-        let reusable = !transient && draw.points.is_none() && draw.textures.is_empty();
+        let fill = polygon::mode(draw);
+        let reusable =
+            !transient && fill.is_none() && draw.points.is_none() && draw.textures.is_empty();
         if reusable
             && let Some(p) = self.program.batch.as_mut()
             && p.matches(draw)
@@ -227,6 +232,27 @@ impl Renderer {
             return Ok(());
         }
         let mut inputs = geometry::layout(draw, &self.limits)?;
+        let faces = fill
+            .map(|_| {
+                if self.limits.max_bind_groups < 3
+                    || self.limits.max_storage_buffers_per_shader_stage == 0
+                {
+                    return Err(RenderError::Unsupported);
+                }
+                polygon::Faces::gather(
+                    draw,
+                    self.limits
+                        .max_buffer_size
+                        .min(self.limits.max_storage_buffer_binding_size),
+                )
+            })
+            .transpose()?;
+        if let Some(faces) = &faces {
+            if faces.instances == 0 {
+                return Ok(());
+            }
+            inputs.0.clear();
+        }
         if self.batch.is_some()
             || self
                 .program
@@ -261,7 +287,7 @@ impl Renderer {
             .uniforms
             .get_or_init(|| uniforms::Uniforms::new(&self.device));
         let uniforms = self.program.uniforms.get_mut().unwrap();
-        let (pipeline, samples_layout) = self.program.pipelines.get(
+        let (pipeline, samples_layout, polygon_layout) = self.program.pipelines.get(
             &self.device,
             &uniforms.layout,
             draw,
@@ -327,12 +353,31 @@ impl Renderer {
         }
         let index = draw
             .indices
-            .filter(|_| expanded.is_none())
+            .filter(|_| expanded.is_none() && faces.is_none())
             .map(|i| {
                 let (buffer, offset) = bind(&i.data, 0..i.data.len(), i.byte_offset)?;
                 Ok::<_, RenderError>((buffer, offset, pipeline::index(i.format)))
             })
             .transpose()?;
+        let polygon = faces.as_ref().zip(polygon_layout).map(|(faces, layout)| {
+            let bytes = bytemuck::cast_slice(&faces.records);
+            let buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("polygon corners and vertex inputs"),
+                    contents: bytes,
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+            self.stats.geometry_bytes_uploaded += bytes.len() as u64;
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("polygon vertex fetch"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        });
         let pass = self.program.batch.get_or_insert_with(|| {
             let mut padded = Vec::new();
             let colors = colors
@@ -396,7 +441,9 @@ impl Renderer {
                 .flat_map(|s| s.images.iter().map(Image::id)),
         );
         let command = pass.commands.len();
-        let range = if expanded.is_some() {
+        let range = if faces.is_some() {
+            0..18
+        } else if expanded.is_some() {
             0..6
         } else {
             draw.range.clone()
@@ -410,11 +457,12 @@ impl Renderer {
             pipeline,
             groups: [constants, samples],
             constant_offsets,
+            polygon,
             streams: gpu_streams,
             index,
             range,
             base_vertex: draw.base_vertex,
-            instances: count,
+            instances: faces.as_ref().map_or(count, |f| f.instances),
             viewport,
             scissor,
             stencil: draw.stencil_reference,
@@ -492,6 +540,11 @@ impl Renderer {
                             let offsets: &[u32] = if i == 0 { &cmd.constant_offsets } else { &[] };
                             pass.set_bind_group(i as u32, g, offsets);
                         }
+                    }
+                    if let Some(group) = &cmd.polygon
+                        && previous.and_then(|p| p.polygon.as_ref()) != Some(group)
+                    {
+                        pass.set_bind_group(2, group, &[]);
                     }
                     for (i, buffer, offset) in &cmd.streams {
                         if previous

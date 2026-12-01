@@ -8,6 +8,7 @@ mod browser {
     use wasm_bindgen::prelude::*;
 
     include!("checks.rs");
+    include!("viewport_checks.rs");
 
     fn js(e: impl std::fmt::Debug) -> JsValue {
         JsValue::from_str(&format!("{e:?}"))
@@ -42,6 +43,8 @@ mod browser {
         tex.try_write(|b| b.fill(255)).map_err(js)?;
         let mut device = d3d::Device::new(d3d::Version::V7, target.clone()).map_err(js)?;
         device.set_render_state(22, 1).map_err(js)?;
+        device.set_render_state(19, 5).map_err(js)?;
+        device.set_render_state(20, 6).map_err(js)?;
         device.set_texture(0, Some(&texture)).map_err(js)?;
         let meshes = (0..100)
             .map(|i| {
@@ -125,15 +128,307 @@ mod browser {
                 .try_read(|b| b.to_owned())
                 .map_err(js)
         }
-        pub fn stats(&self) -> Vec<u32> {
+        pub fn stats(&self) -> Vec<u64> {
             let s = self.renderer.statistics();
             vec![
-                s.batches as u32,
-                s.draws as u32,
-                s.texture_uploads as u32,
-                s.readbacks as u32,
-                s.geometry_bytes_uploaded as u32,
+                s.batches,
+                s.render_passes,
+                s.draws,
+                s.texture_uploads,
+                s.texture_bytes_uploaded,
+                s.readbacks,
+                s.geometry_bytes_uploaded,
             ]
+        }
+        pub async fn overlay_pixels(&mut self, native_key: bool) -> Result<Vec<u8>, JsValue> {
+            let dd = dd::DirectDraw::new(dd::Version::V7);
+            dd.set_cooperative_level(dd::CooperativeLevel::Normal { window: None })
+                .map_err(js)?;
+            let format = if native_key {
+                PixelFormat::Xrgb8888
+            } else {
+                PixelFormat::Argb8888
+            };
+            let primary = dd
+                .create_surface(dd::SurfaceDesc {
+                    render_target: true,
+                    ..dd::SurfaceDesc::primary(64, 64, format)
+                })
+                .map_err(js)?;
+            let image = primary.render_image().map_err(js)?;
+            let key = if native_key { 0x45000022 } else { 0xff000022 };
+            image
+                .try_write(|b| {
+                    for (i, p) in b.chunks_exact_mut(4).enumerate() {
+                        p.copy_from_slice(
+                            &(if i % 64 < 40 { key } else { 0xff000066u32 }).to_le_bytes(),
+                        );
+                    }
+                })
+                .map_err(js)?;
+            primary.set_color_key(false, Some((key, key))).map_err(js)?;
+            let layer = dd
+                .create_surface(dd::SurfaceDesc {
+                    role: dd::Role::Overlay,
+                    ..dd::SurfaceDesc::offscreen(2, 2, PixelFormat::Index8)
+                })
+                .map_err(js)?;
+            let mut entries = [dd::PaletteEntry::default(); 256];
+            entries[1].red = 255;
+            entries[2].green = 255;
+            entries[3].blue = 255;
+            layer
+                .set_palette(Some(dd::Palette::new(4, &entries).map_err(js)?))
+                .map_err(js)?;
+            layer
+                .backing_image()
+                .map_err(js)?
+                .try_write(|b| {
+                    b[0] = 1;
+                    b[1] = 2;
+                    b[4] = 3;
+                    b[5] = 1;
+                })
+                .map_err(js)?;
+            layer.set_color_key(true, Some((2, 2))).map_err(js)?;
+            layer
+                .update_overlay(
+                    &primary,
+                    dd::Rect::new(0, 0, 2, 2),
+                    dd::Rect::new(-3, 4, 57, 59),
+                    true,
+                    true,
+                )
+                .map_err(js)?;
+            let mut ramp = std::array::from_fn(|_| std::array::from_fn(|i| i as u16 * 257));
+            ramp[0][255] = 0x9900;
+            ramp[2][34] = 0x4400;
+            primary.set_gamma(ramp).map_err(js)?;
+            let mut controls = [0u8; 40];
+            controls[..4].copy_from_slice(&40u32.to_le_bytes());
+            controls[4..8].copy_from_slice(&8u32.to_le_bytes());
+            controls[20..24].copy_from_slice(&6_000i32.to_le_bytes());
+            primary.set_color_controls(&controls).map_err(js)?;
+            let expected = primary.display_frame().map_err(js)?.rgba8().map_err(js)?;
+            {
+                self.renderer
+                    .clear(Clear {
+                        target: &image,
+                        depth: None,
+                        rects: &[Rect {
+                            left: 0,
+                            top: 0,
+                            right: 1,
+                            bottom: 1,
+                        }],
+                        color: Some([0., 0., 34. / 255., 1.]),
+                        z: None,
+                        stencil: None,
+                    })
+                    .map_err(js)?;
+            }
+            let before = self.renderer.statistics().readbacks;
+            primary.present(&mut self.renderer).await.map_err(js)?;
+            if self.renderer.statistics().readbacks != before + u64::from(native_key)
+                || image.cpu_is_current() != native_key
+            {
+                return Err(js("presentation forced GPU readback"));
+            }
+            Ok(expected)
+        }
+        pub async fn verify_native_copy(&mut self) -> Result<(), JsValue> {
+            for (fmt, mask) in [
+                (PixelFormat::Xrgb8888, 0xff000000u32),
+                (PixelFormat::Rgb555, 0x8000),
+            ] {
+                let source = Image::new(5, 2, fmt).map_err(js)?;
+                let dest = Image::new(5, 2, fmt).map_err(js)?;
+                let bpp = fmt.bytes_per_pixel() as usize;
+                let source_word = |i: u32| {
+                    if bpp == 4 {
+                        (i + 1) << 24 | 0x00112233
+                    } else {
+                        (i % 2) << 15 | 0x1234
+                    }
+                };
+                let dest_word = if bpp == 4 { 0xff334455 } else { 0x8011u32 };
+                for (img, input) in [(&source, true), (&dest, false)] {
+                    img.try_write(|data| {
+                        for (y, row) in data.chunks_exact_mut(img.pitch() as usize).enumerate() {
+                            for (x, p) in row[..5 * bpp].chunks_exact_mut(bpp).enumerate() {
+                                let n = if input {
+                                    source_word((y * 5 + x) as u32)
+                                } else {
+                                    dest_word
+                                };
+                                p.copy_from_slice(&n.to_le_bytes()[..bpp]);
+                            }
+                        }
+                    })
+                    .map_err(js)?;
+                }
+                let red = if bpp == 4 { 0x00ff0000 } else { 0x7c00 };
+                self.renderer
+                    .clear(Clear {
+                        target: &source,
+                        depth: None,
+                        rects: &[Rect {
+                            left: 1,
+                            top: 0,
+                            right: 3,
+                            bottom: 1,
+                        }],
+                        color: Some([1., 0., 0., 1.]),
+                        z: None,
+                        stencil: None,
+                    })
+                    .map_err(js)?;
+                self.renderer
+                    .copy_rect(
+                        &source,
+                        Rect {
+                            left: 0,
+                            top: 0,
+                            right: 4,
+                            bottom: 2,
+                        },
+                        &dest,
+                        1,
+                        0,
+                    )
+                    .map_err(js)?;
+                self.renderer
+                    .copy_rect(
+                        &dest,
+                        Rect {
+                            left: 1,
+                            top: 0,
+                            right: 4,
+                            bottom: 1,
+                        },
+                        &dest,
+                        2,
+                        0,
+                    )
+                    .map_err(js)?;
+                self.renderer.readback(&dest).await.map_err(js)?;
+                let words = dest
+                    .try_read(|b| {
+                        b.chunks_exact(dest.pitch() as usize)
+                            .flat_map(|r| r[..5 * bpp].chunks_exact(bpp))
+                            .map(|p| {
+                                let mut n = [0u8; 4];
+                                n[..bpp].copy_from_slice(p);
+                                u32::from_le_bytes(n)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .map_err(js)?;
+                let src = |i: u32| {
+                    if i == 1 || i == 2 {
+                        (source_word(i) & mask) | red
+                    } else {
+                        source_word(i)
+                    }
+                };
+                let wanted = [
+                    dest_word,
+                    src(0),
+                    src(0),
+                    src(1),
+                    src(2),
+                    dest_word,
+                    src(5),
+                    src(6),
+                    src(7),
+                    src(8),
+                ];
+                if words != wanted {
+                    return Err(js(format!(
+                        "{fmt:?} native tagged copy {words:x?} vs {wanted:x?}"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        pub async fn verify_pitch(&mut self) -> Result<(), JsValue> {
+            for format in [PixelFormat::Argb8888, PixelFormat::Bgr24, PixelFormat::Z16] {
+                let bpp = format.bytes_per_pixel() as usize;
+                let pitch = (2 * bpp + 1) as u32;
+                let img = Image::with_pitch(2, 2, format, pitch).map_err(js)?;
+                img.try_write(|b| b.fill(0x79)).map_err(js)?;
+                let color = Image::new(2, 2, PixelFormat::Argb8888).map_err(js)?;
+                let depth = format == PixelFormat::Z16;
+                self.renderer
+                    .clear(Clear {
+                        target: if depth { &color } else { &img },
+                        depth: depth.then_some(&img),
+                        rects: &[Rect {
+                            left: 1,
+                            right: 2,
+                            top: 0,
+                            bottom: 1,
+                        }],
+                        color: (!depth).then_some([1., 1., 1., 1.]),
+                        z: depth.then_some(1.),
+                        stencil: None,
+                    })
+                    .map_err(js)?;
+                self.renderer.readback(&img).await.map_err(js)?;
+                let bytes = img.try_read(|b| b.to_owned()).map_err(js)?;
+                for (i, n) in bytes.iter().enumerate() {
+                    let want = if (bpp..2 * bpp).contains(&i) {
+                        255
+                    } else {
+                        0x79
+                    };
+                    if *n != want {
+                        return Err(js(format!(
+                            "pitched {format:?} native byte {i}: {n} vs {want}"
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        }
+        pub async fn verify_cull(&mut self) -> Result<(), JsValue> {
+            let dd = self.target.creator();
+            let target = dd
+                .create_surface(dd::SurfaceDesc::render_target(6, 6, PixelFormat::Argb8888))
+                .map_err(js)?;
+            let mut device = d3d::Device::new(d3d::Version::V7, target.clone()).map_err(js)?;
+            let mut verts = Vec::new();
+            for (x, y) in [(0f32, 0f32), (5., 0.), (0., 5.)] {
+                for n in [x, y, 0.5, 1.] {
+                    verts.extend(n.to_le_bytes());
+                }
+                verts.extend(u32::MAX.to_le_bytes());
+            }
+            for (mode, expected) in [(2, 0), (3, 255)] {
+                device.set_render_state(22, mode).map_err(js)?;
+                device.begin_scene().map_err(js)?;
+                device
+                    .clear(&mut self.renderer, &[], Some(0xff000000), None, None)
+                    .map_err(js)?;
+                device
+                    .draw_primitive(
+                        &mut self.renderer,
+                        d3d::Primitive::Triangles,
+                        0x44,
+                        &verts,
+                        3,
+                        None,
+                    )
+                    .map_err(js)?;
+                device.end_scene().map_err(js)?;
+                let img = target.render_image().map_err(js)?;
+                self.renderer.readback(&img).await.map_err(js)?;
+                let actual = img.try_read(|b| b[28]).map_err(js)?;
+                if actual != expected {
+                    return Err(js(format!("cull mode {mode}: {actual} vs {expected}")));
+                }
+            }
+            Ok(())
         }
         pub async fn verify_stencil(&mut self) -> Result<(), JsValue> {
             let dd = self.target.creator();
@@ -327,6 +622,48 @@ mod browser {
                     .map_err(js)?;
                 if values[0] != expected || values[7] != (31 << (5 + green)) {
                     return Err(js(format!("{fmt:?} pixels {values:x?}")));
+                }
+                self.renderer
+                    .clear(Clear {
+                        target: &img,
+                        depth: None,
+                        rects: &[],
+                        color: Some([0., 0., 0., 1.]),
+                        z: None,
+                        stencil: None,
+                    })
+                    .map_err(js)?;
+                let vertices = vertices.map(|v| DrawVertex {
+                    color: [1., 0., 0., 5. / 255.],
+                    ..v
+                });
+                self.renderer
+                    .draw(Draw {
+                        target: &img,
+                        depth: None,
+                        stages: Default::default(),
+                        texture_factor: u32::MAX,
+                        fog_color: 0,
+                        stencil_reference: 0,
+                        vertices: &vertices,
+                        indices: &[0, 1, 2, 0, 1, 2],
+                        state: ringdx::graphics::DrawState {
+                            blend: Some((
+                                ringdx::graphics::BlendFactor::SrcAlpha,
+                                ringdx::graphics::BlendFactor::InvSrcAlpha,
+                            )),
+                            ..Default::default()
+                        },
+                    })
+                    .map_err(js)?;
+                self.renderer.readback(&img).await.map_err(js)?;
+                let word = img
+                    .try_read(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .map_err(js)?;
+                if word != 2 << (5 + green) {
+                    return Err(js(format!(
+                        "overlapping {fmt:?} packed blends yielded {word:x}"
+                    )));
                 }
             }
             Ok(())

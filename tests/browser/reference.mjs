@@ -91,12 +91,13 @@ export async function reference(adapter, code, canvas) {
       fragment: {
         module,
         entryPoint: "fs",
-        constants: { stage0_rgb: 66052, stage0_a: 66050 },
+        constants: { stage0_rgb: 66052, stage0_a: 514 },
         targets: [{ format: "bgra8unorm", blend }],
       },
       primitive: { topology: "triangle-list" },
     });
-  const pipes = [pipeline(), pipeline({ color: {}, alpha: {} })];
+  const over = { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" };
+  const pipes = [pipeline(), pipeline({ color: over, alpha: over })];
   const data = new Float32Array(300 * 16);
   for (let i = 0; i < 100; i++) {
     const x = (i % 10) * 6,

@@ -47,11 +47,19 @@ const chrome =
   (platform() === "darwin"
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "google-chrome");
+const profiles = {
+  standard: ["measure.mjs", "samples.json", 120, 600],
+  1: ["workloads.mjs", "workload-samples.json", 10, 30],
+};
+const profile = process.env.WORKLOADS || "standard";
+if (!Object.hasOwn(profiles, profile))
+  throw Error("unknown WORKLOADS value " + profile);
+const [entry, filename, defaultWarm, defaultSamples] = profiles[profile];
 const files = [
   ["/", [join(here, "fixture.html"), "text/html"]],
   ...["measure.mjs", "reference.mjs", "gpu-time.mjs"].map((n) => [
     "/" + n,
-    [join(here, n), "text/javascript"],
+    [join(here, n === "measure.mjs" ? entry : n), "text/javascript"],
   ]),
   ["/fixed.wgsl", [join(root, "src/webgpu/fixed.wgsl"), "text/plain"]],
   ...["browser_fixture.js", "browser_fixture_bg.wasm"].map((n) => [
@@ -78,13 +86,25 @@ const build = {
     cwd: root,
     encoding: "utf8",
   }).trim(),
-  sourceDirty: !!execFileSync("git", ["status", "--porcelain"], {
-    cwd: root,
-    encoding: "utf8",
-  }).trim(),
+  sourceDirty: !!execFileSync(
+    "git",
+    [
+      "status",
+      "--porcelain",
+      "--",
+      "Cargo.toml",
+      "Cargo.lock",
+      "src",
+      "tests/browser",
+    ],
+    {
+      cwd: root,
+      encoding: "utf8",
+    },
+  ).trim(),
 };
-const warm = Number(process.env.WARM ?? 120),
-  samples = Number(process.env.SAMPLES ?? 600),
+const warm = Number(process.env.WARM ?? defaultWarm),
+  samples = Number(process.env.SAMPLES ?? defaultSamples),
   sessions = Number(process.env.SESSIONS ?? 3);
 if (
   ![warm, samples, sessions].every(Number.isSafeInteger) ||
@@ -127,14 +147,16 @@ for (let i = 0; i < sessions; i++) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const profile = await mkdtemp(join(tmpdir(), "ringdx-webgpu-"));
+  const userDataDir = await mkdtemp(join(tmpdir(), "ringdx-webgpu-"));
   const url =
     "http://127.0.0.1:" +
     server.address().port +
     "/?warm=" +
     warm +
     "&samples=" +
-    samples;
+    samples +
+    "&profile=" +
+    encodeURIComponent(profile);
   const browser = spawn(
     chrome,
     [
@@ -143,7 +165,7 @@ for (let i = 0; i < sessions; i++) {
       "--no-default-browser-check",
       "--disable-background-timer-throttling",
       "--enable-unsafe-webgpu",
-      "--user-data-dir=" + profile,
+      "--user-data-dir=" + userDataDir,
       url,
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
@@ -162,23 +184,46 @@ for (let i = 0; i < sessions; i++) {
     const data = await promise;
     results.push(data);
     const summary = data.scenarios.map(
-      ({ ordered, present, baseline, ringdx, hash, stats, gpu }) => {
-        const quantiles = (rows) =>
-          [0, 1, 2, 3].map((j) => {
-            const values = rows.map((row) => row[j]).sort((a, b) => a - b);
-            return [0.5, 0.95, 0.99].map((q) =>
-              Number(values[Math.ceil(q * values.length) - 1].toFixed(3)),
-            );
-          });
+      ({
+        name,
+        ordered,
+        present,
+        baseline = [],
+        ringdx,
+        hash,
+        pixels,
+        stats,
+        gpu = [[], []],
+      }) => {
+        function quantiles(values) {
+          values.sort((a, b) => a - b);
+          return [0.5, 0.95, 0.99].map((q) =>
+            Number(values[Math.ceil(q * values.length) - 1].toFixed(3)),
+          );
+        }
+        const timing = (rows) =>
+          rows.length === 0
+            ? null
+            : Object.fromEntries(
+                data.timingFields.map((key, j) => [
+                  key,
+                  quantiles(rows.map((row) => row[j])),
+                ]),
+              );
         return {
+          name,
           ordered,
           present,
           hash,
+          pixels,
           stats,
-          baseline: quantiles(baseline),
-          ringdx: quantiles(ringdx),
-          gpu: gpu.map((v) =>
-            v.length ? quantiles(v.map((n) => [n, n, n, n]))[0] : null,
+          baseline: timing(baseline),
+          ringdx: timing(ringdx),
+          gpu: Object.fromEntries(
+            ["baseline", "ringdx"].map((k, j) => [
+              k,
+              gpu[j].length ? quantiles([...gpu[j]]) : null,
+            ]),
           ),
         };
       },
@@ -206,7 +251,7 @@ for (let i = 0; i < sessions; i++) {
     await stopped;
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
-    await rm(profile, {
+    await rm(userDataDir, {
       recursive: true,
       force: true,
       maxRetries: 4,
@@ -214,7 +259,7 @@ for (let i = 0; i < sessions; i++) {
     });
   }
 }
-const resultPath = process.env.RESULT_PATH || join(output, "samples.json");
+const resultPath = process.env.RESULT_PATH || join(output, filename);
 await writeFile(
   resultPath,
   JSON.stringify({

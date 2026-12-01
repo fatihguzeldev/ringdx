@@ -1,5 +1,126 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_cache_limits(&mut self) -> Result<(), JsValue> {
+        let target = Image::new(2, 2, PixelFormat::Argb8888).map_err(js)?;
+        let vertex = ringdx::graphics::DrawVertex {
+            clip_position: [0., 0., 0., 1.],
+            color: [1.; 4],
+            specular_fog: [0., 0., 0., 1.],
+            ..Default::default()
+        };
+        let mut first_count = 0;
+        for alpha_ref in 0..=200 {
+            self.renderer
+                .draw(ringdx::graphics::Draw {
+                    target: &target,
+                    depth: None,
+                    stages: Default::default(),
+                    texture_factor: 0,
+                    fog_color: 0,
+                    stencil_reference: 0,
+                    vertices: std::slice::from_ref(&vertex),
+                    indices: &[],
+                    state: ringdx::graphics::DrawState {
+                        topology: ringdx::graphics::DrawTopology::PointList,
+                        alpha_ref,
+                        ..Default::default()
+                    },
+                })
+                .map_err(js)?;
+            let count = self.renderer.statistics().cached_pipelines;
+            if alpha_ref == 0 {
+                first_count = count;
+            } else if count != first_count {
+                return Err(js("unused alpha reference created a pipeline"));
+            }
+        }
+        let idx = Image::new(1024, 1024, PixelFormat::Index8).map_err(js)?;
+        let mut palettes = Vec::new();
+        let mut retained = None;
+        for v in 1..=9 {
+            let palette = Image::new(256, 1, PixelFormat::Argb8888).map_err(js)?;
+            palette
+                .try_write(|b| b[..4].copy_from_slice(&[v, 0, 0, 255]))
+                .map_err(js)?;
+            let color = self.renderer.resolve_indexed(&idx, &palette).map_err(js)?;
+            if retained.is_none() {
+                retained = Some(color);
+            }
+            palettes.push(palette);
+        }
+        let retained = retained.unwrap();
+        let replacement = self
+            .renderer
+            .resolve_indexed(&idx, &palettes[0])
+            .map_err(js)?;
+        if replacement.id() == retained.id()
+            || self.renderer.statistics().cached_indexed_bytes > 64 * 1024 * 1024
+        {
+            return Err(js("resolved pairs exceeded their retention budget"));
+        }
+        self.renderer.readback(&retained).await.map_err(js)?;
+        if !retained
+            .try_read(|b| b[..4] == [1, 0, 0, 255])
+            .map_err(js)?
+        {
+            return Err(js("eviction invalidated a caller-held resolved image"));
+        }
+        Ok(())
+    }
+    pub async fn verify_dirty_upload(&mut self) -> Result<(), JsValue> {
+        let dd = self.target.creator();
+        let s = dd
+            .create_surface(dd::SurfaceDesc::offscreen(8, 4, PixelFormat::Argb8888))
+            .map_err(js)?;
+        let image = s.backing_image().map_err(js)?;
+        self.renderer.preload(&image).map_err(js)?;
+        let start = self.renderer.statistics().texture_bytes_uploaded;
+        for (x, y, v) in [(2, 1, 0x11), (3, 2, 0x22)] {
+            let mut lock = s
+                .lock(Some(dd::Rect::new(x, y, x + 1, y + 1)), dd::Access::Write)
+                .map_err(js)?;
+            lock.bytes_mut().map_err(js)?.fill(v);
+            lock.unlock().map_err(js)?;
+        }
+        self.renderer.preload(&image).map_err(js)?;
+        let sent = self.renderer.statistics().texture_bytes_uploaded - start;
+        if sent != 16 {
+            return Err(js(format!(
+                "two dirty pixels should upload their 2×2 bounds, got {sent} bytes"
+            )));
+        }
+        let dest = Image::new(8, 4, PixelFormat::Argb8888).map_err(js)?;
+        self.renderer
+            .copy_rect(
+                &image,
+                Rect {
+                    left: 0,
+                    top: 0,
+                    right: 8,
+                    bottom: 4,
+                },
+                &dest,
+                0,
+                0,
+            )
+            .map_err(js)?;
+        self.renderer.readback(&dest).await.map_err(js)?;
+        if !dest
+            .try_read(|b| {
+                b.chunks_exact(4).enumerate().all(|(i, px)| {
+                    px == [match i {
+                        10 => 0x11,
+                        19 => 0x22,
+                        _ => 0,
+                    }; 4]
+                })
+            })
+            .map_err(js)?
+        {
+            return Err(js("partial texture upload affected other pixels"));
+        }
+        Ok(())
+    }
     pub async fn verify_flips(&mut self) -> Result<(), JsValue> {
         let dd = dd::DirectDraw::new(dd::Version::V7);
         dd.set_cooperative_level(dd::CooperativeLevel::Exclusive { window: 1 })

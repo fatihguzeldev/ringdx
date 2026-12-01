@@ -16,10 +16,34 @@ async function run() {
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
   await candidate.verify_depth();
+  await candidate.verify_background_depth();
   await candidate.verify_packed();
   await candidate.verify_stages();
   await candidate.verify_stencil();
+  await candidate.verify_pitch();
+  await candidate.verify_native_copy();
+  await candidate.verify_cull();
+  await candidate.verify_dirty_upload();
+  await candidate.verify_cache_limits();
   await candidate.verify_flips();
+  for (const nativeKey of [false, true]) {
+    const expected = await candidate.overlay_pixels(nativeKey);
+    const copy = document.createElement("canvas");
+    copy.width = copy.height = 64;
+    const ctx = copy.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(document.querySelector("#ring"), 0, 0);
+    const shown = ctx.getImageData(0, 0, 64, 64).data;
+    const i = shown.findIndex((v, i) => v !== expected[i]);
+    if (i !== -1)
+      throw Error(
+        "overlay/gamma mismatch at " +
+          i +
+          ": " +
+          shown[i] +
+          " vs " +
+          expected[i],
+      );
+  }
   const baseline = await reference(
     adapter,
     code,
@@ -79,9 +103,10 @@ async function run() {
   for (const ordered of [false, true]) {
     const hash = await check(ordered);
     for (const present of [false, true]) {
-      const runs = [[], []],
-        before = [...candidate.stats()];
+      const runs = [[], []];
+      let before;
       for (let i = 0; i < warm + samples; i++) {
+        if (i === warm) before = candidate.stats();
         for (const j of [i % 2, 1 - (i % 2)]) {
           const p = [baseline, candidate][j],
             t0 = performance.now();
@@ -92,10 +117,39 @@ async function run() {
           const t2 = performance.now();
           await p.wait();
           const t3 = performance.now();
-          if (i >= warm) runs[j].push([t1 - t0, t2 - t1, t3 - t2, t3 - t0]);
+          if (i >= warm)
+            runs[j].push([t1 - t0, t2 - t1, t3 - t2, t3 - t0, t2 - t0]);
         }
       }
-      const stats = [...candidate.stats()].map((n, i) => n - before[i]);
+      const counterNames = [
+        "drawBatchSubmissions",
+        "drawRenderPasses",
+        "drawCalls",
+        "surfaceUploads",
+        "surfaceUploadBytes",
+        "readbacks",
+        "geometryUploadBytes",
+      ];
+      const stats = Object.fromEntries(
+        Array.from(candidate.stats(), (n, i) => {
+          const delta = n - before[i];
+          // Preserve exact integers if a larger workload exceeds JSON number precision.
+          return [
+            counterNames[i],
+            delta <= BigInt(Number.MAX_SAFE_INTEGER)
+              ? Number(delta)
+              : delta.toString(),
+          ];
+        }),
+      );
+      const passes = samples * (ordered ? 2 : 1);
+      if (
+        stats.drawCalls !== samples * 100 ||
+        stats.drawRenderPasses !== passes ||
+        stats.drawBatchSubmissions !== passes ||
+        stats.readbacks !== 0
+      )
+        throw Error("unexpected measured counters " + JSON.stringify(stats));
       const gpu = [[], []];
       if (adapter.features.has("timestamp-query")) {
         for (let i = 0; i < warm + samples; i++) {
@@ -132,6 +186,14 @@ async function run() {
     limits: baseline.limits,
     warm,
     samples,
+    timingFields: [
+      "frameCallMs",
+      "submitAndPresentCallMs",
+      "queueCompletionMs",
+      "frameThroughQueueCompletionMs",
+      "cpuThroughSubmitMs",
+    ],
+    gpuTiming: "sumOfRenderPassDurationsMs",
     scenarios,
   };
 }

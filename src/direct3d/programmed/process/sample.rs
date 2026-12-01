@@ -1,5 +1,6 @@
 use super::{Device, Error, Member, Result, Texture, TextureBinding, TextureKind, rgba};
-use crate::graphics::PixelFormat;
+use crate::graphics::{Image, ImageError, PixelFormat};
+use std::collections::HashMap;
 
 type Color = [f32; 4];
 
@@ -65,7 +66,27 @@ fn cube_coordinates([x, y, z, _]: [f32; 4]) -> (usize, [f32; 3]) {
     (face, [(u / major + 1.) * 0.5, (v / major + 1.) * 0.5, 0.])
 }
 
+#[derive(Default)]
+pub(super) struct Reads {
+    pub(super) missing: Option<Image>,
+    pub(super) track: bool,
+    pub(super) revisions: HashMap<u64, (Image, u64)>,
+}
+impl Reads {
+    fn observe(&mut self, image: &Image) -> Result<()> {
+        if self.track && !self.revisions.contains_key(&image.id()) {
+            self.revisions
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            self.revisions
+                .insert(image.id(), (image.clone(), image.revision()));
+        }
+        Ok(())
+    }
+}
+
 struct Sampler<'a> {
+    reads: &'a mut Reads,
     device: &'a Device,
     texture: &'a Texture,
     address: [u32; 3],
@@ -73,33 +94,41 @@ struct Sampler<'a> {
     srgb: bool,
 }
 impl Sampler<'_> {
-    fn texel(&self, image: &crate::graphics::Image, x: usize, y: usize) -> Result<Color> {
+    fn texel(&mut self, image: &Image, x: usize, y: usize) -> Result<Color> {
+        self.reads.observe(image)?;
         let pixel_bytes = image.format().bytes_per_pixel() as usize;
         let at = y * image.pitch() as usize + x * pixel_bytes;
-        let mut color = image.try_read(|bytes| -> Result<Color> {
-            let texel = &bytes[at..at + pixel_bytes];
-            let color = match image.format() {
-                PixelFormat::Index8 => self.device.state.palettes.color(texel[0]),
-                PixelFormat::V8U8 => {
-                    return Ok([
-                        (i16::from(texel[0] as i8).max(-127) as f32) / 127.,
-                        (i16::from(texel[1] as i8).max(-127) as f32) / 127.,
-                        1.,
-                        1.,
-                    ]);
+        let mut color = image
+            .try_read(|bytes| -> Result<Color> {
+                let texel = &bytes[at..at + pixel_bytes];
+                let color = match image.format() {
+                    PixelFormat::Index8 => self.device.state.palettes.color(texel[0]),
+                    PixelFormat::V8U8 => {
+                        return Ok([
+                            (i16::from(texel[0] as i8).max(-127) as f32) / 127.,
+                            (i16::from(texel[1] as i8).max(-127) as f32) / 127.,
+                            1.,
+                            1.,
+                        ]);
+                    }
+                    PixelFormat::L6V5U5 => {
+                        let n = u16::from_le_bytes([texel[0], texel[1]]);
+                        let signed = |v: u16| f32::from(((v as i16) << 11 >> 11).max(-15)) / 15.;
+                        return Ok([signed(n), signed(n >> 5), f32::from(n >> 10) / 63., 1.]);
+                    }
+                    format => {
+                        let [b, g, r, a] = format.bgra(texel, &[]).ok_or(Error::NOT_AVAILABLE)?;
+                        [r, g, b, a]
+                    }
+                };
+                Ok(color.map(|v| f32::from(v) / 255.))
+            })
+            .map_err(|e| {
+                if e == ImageError::ReadbackRequired {
+                    self.reads.missing = Some(image.clone());
                 }
-                PixelFormat::L6V5U5 => {
-                    let n = u16::from_le_bytes([texel[0], texel[1]]);
-                    let signed = |v: u16| f32::from(((v as i16) << 11 >> 11).max(-15)) / 15.;
-                    return Ok([signed(n), signed(n >> 5), f32::from(n >> 10) / 63., 1.]);
-                }
-                format => {
-                    let [b, g, r, a] = format.bgra(texel, &[]).ok_or(Error::NOT_AVAILABLE)?;
-                    [r, g, b, a]
-                }
-            };
-            Ok(color.map(|v| f32::from(v) / 255.))
-        })??;
+                Error::from(e)
+            })??;
         if self.srgb {
             for c in &mut color[..3] {
                 *c = if *c <= 0.04045 {
@@ -111,7 +140,7 @@ impl Sampler<'_> {
         }
         Ok(color)
     }
-    fn level(&self, level: usize, face: usize, p: [f32; 3], linear: bool) -> Result<Color> {
+    fn level(&mut self, level: usize, face: usize, p: [f32; 3], linear: bool) -> Result<Color> {
         let images = &self.texture.levels[level];
         let shape = [
             images[0].image.width() as usize,
@@ -162,7 +191,11 @@ impl Sampler<'_> {
 }
 
 impl Device {
-    pub(super) fn sample_vertex(&self, slot: u8, p: [f32; 4]) -> Result<Color> {
+    #[cfg(test)]
+    fn sample_vertex(&self, slot: u8, p: [f32; 4]) -> Result<Color> {
+        self.sample_with(slot, p, &mut Reads::default())
+    }
+    pub(super) fn sample_with(&self, slot: u8, p: [f32; 4], reads: &mut Reads) -> Result<Color> {
         let i = 16 + usize::from(slot);
         let Some(binding) = self.state.textures.get(i).ok_or(Error::INVALID_CALL)? else {
             return Ok([0., 0., 0., 1.]);
@@ -192,7 +225,8 @@ impl Device {
         } else {
             (0, [p[0], p[1], p[2]])
         };
-        let sampler = Sampler {
+        let mut sampler = Sampler {
+            reads,
             device: self,
             texture,
             address: [state(1), state(2), state(3)],

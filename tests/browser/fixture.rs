@@ -33,6 +33,7 @@ mod browser {
     include!("shared_texture.rs");
     include!("programmed_raster.rs");
     include!("vertex_blending.rs");
+    include!("process_readback.rs");
     include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");

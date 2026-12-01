@@ -51,6 +51,95 @@ impl Device {
         output: Option<&Declaration>,
         flags: u32,
     ) -> Result<()> {
+        self.try_process_vertices(
+            first,
+            dest_index,
+            count,
+            dest,
+            output,
+            flags,
+            &mut sample::Reads::default(),
+        )
+    }
+
+    /// Runs a blocking guest call without holding a buffer lock while WebGPU reads back
+    /// a texture. The caller may park on this future. DONOTWAIT never schedules a readback.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn process_vertices_on(
+        &self,
+        renderer: &mut impl crate::graphics::Renderer,
+        first: u32,
+        dest_index: u32,
+        count: u32,
+        dest: &Buffer,
+        output: Option<&Declaration>,
+        flags: u32,
+    ) -> Result<()> {
+        if flags & LockFlags::DO_NOT_WAIT != 0 {
+            return self.process_vertices(first, dest_index, count, dest, output, flags);
+        }
+        let mut reads = sample::Reads {
+            track: true,
+            ..Default::default()
+        };
+        let mut buffers = Vec::new();
+        loop {
+            let result = self
+                .try_process_vertices(first, dest_index, count, dest, output, flags, &mut reads);
+            let Some(image) = reads.missing.take() else {
+                return result;
+            };
+            if result != Err(Error::WAS_STILL_DRAWING) {
+                return result;
+            }
+            if buffers.is_empty() {
+                // Shared buffers may be changed by another logical device while this call is parked.
+                buffers
+                    .try_reserve(1 + self.state.streams.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                buffers.push((dest, dest.snapshot()?));
+                let fields = self
+                    .state
+                    .layout
+                    .as_ref()
+                    .ok_or(Error::INVALID_CALL)?
+                    .layout()
+                    .attributes();
+                for (slot, stream) in self.state.streams.iter().enumerate() {
+                    if let Some(stream) = stream
+                        && fields.iter().any(|f| usize::from(f.stream) == slot)
+                    {
+                        buffers.push((&stream.buffer, stream.buffer.snapshot()?));
+                    }
+                }
+            }
+            renderer.synchronize_image(&image).await?;
+            self.live()?;
+            if !image.cpu_is_current()
+                || reads
+                    .revisions
+                    .values()
+                    .any(|(image, revision)| image.revision() != *revision || image.leased())
+                || buffers
+                    .iter()
+                    .any(|(buffer, old)| !buffer.snapshot().is_ok_and(|now| Rc::ptr_eq(&now, old)))
+            {
+                return Err(Error::WAS_STILL_DRAWING);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_process_vertices(
+        &self,
+        first: u32,
+        dest_index: u32,
+        count: u32,
+        dest: &Buffer,
+        output: Option<&Declaration>,
+        flags: u32,
+        reads: &mut sample::Reads,
+    ) -> Result<()> {
         self.live()?;
         self.validate(dest.life())?;
         self.check_processing_buffer(dest)?;
@@ -191,7 +280,7 @@ impl Device {
             return Ok(());
         }
         // The mapped bytes are private staging. An error on the last vertex drops it without publishing any prefix.
-        let mut dest = dest.lock(dst, len, LockFlags(flags & !1))?;
+        let mut dest = dest.lock_storage(dst, len, LockFlags(flags & !1))?;
         for (local, vertex) in dest.bytes_mut()?.chunks_exact_mut(stride).enumerate() {
             let index = first + local as u32;
             let mut copied = Vec::with_capacity(src.layout().attributes().len());
@@ -243,17 +332,20 @@ impl Device {
                     }
                 }
                 let mut err = None;
-                let v =
-                    s.inner
-                        .execute_vertex(&regs, &self.state.banks[0], |slot, p| {
-                            match self.sample_vertex(slot, p) {
-                                Ok(c) => c,
-                                Err(e) => {
-                                    err = Some(e);
-                                    [0.; 4]
-                                }
+                let v = s
+                    .inner
+                    .execute_vertex(&regs, &self.state.banks[0], |slot, p| {
+                        if err.is_some() {
+                            return [0.; 4];
+                        }
+                        match self.sample_with(slot, p, reads) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                err = Some(e);
+                                [0.; 4]
                             }
-                        })?;
+                        }
+                    })?;
                 if let Some(e) = err {
                     return Err(e);
                 }

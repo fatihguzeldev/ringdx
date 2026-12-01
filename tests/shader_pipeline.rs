@@ -133,3 +133,34 @@ fn conditional_forward_call_updates_the_callers_registers() {
             .unwrap(),
     );
 }
+#[test]
+fn fixed_vertex_lighting_and_independent_texture_stages_form_a_valid_pipeline() {
+    use ringdx::shaders::{FixedStage, SamplerDimension};
+    let layout = VertexLayout::from_fvf(D3d9, 0x252).unwrap();
+    let mut stages = [FixedStage::default(); 8];
+    stages[0] = FixedStage {
+        rgb: 4 | 2 << 8 | 1 << 16,
+        alpha: 2 | 2 << 8,
+        texture: Some(SamplerDimension::D2),
+        ..Default::default()
+    };
+    stages[1] = FixedStage {
+        rgb: 26 | 2 << 8 | 5 << 16 | 6 << 24,
+        alpha: 3 | 1 << 16,
+        coordinates: 3 << 16,
+        transform: 3 | 256,
+        texture: Some(SamplerDimension::Cube),
+        ..Default::default()
+    };
+    let s = PipelineShader::assemble_with_state(None, None, &layout, None, &stages).unwrap();
+    validate(&s);
+    assert_eq!(
+        s.textures()
+            .iter()
+            .map(|t| (t.register, t.dimension))
+            .collect::<Vec<_>>(),
+        [(0, SamplerDimension::D2), (1, SamplerDimension::Cube)]
+    );
+    stages[1].transform = 256 | 7;
+    assert!(PipelineShader::assemble_with_state(None, None, &layout, None, &stages).is_err());
+}

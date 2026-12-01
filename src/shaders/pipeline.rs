@@ -1,7 +1,7 @@
 use super::tokens::{Op, Read, Reg, SemanticBinding};
 use super::{
-    AttributeFormat as F, SamplerDimension, ShaderError, ShaderModule, ShaderStage, VertexField,
-    VertexLayout,
+    AttributeFormat as F, FixedStage, SamplerDimension, ShaderError, ShaderModule, ShaderStage,
+    VertexField, VertexLayout,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -119,7 +119,7 @@ impl PipelineShader {
         ps: Option<&ShaderModule>,
         layout: &VertexLayout,
     ) -> Result<Self, ShaderError> {
-        Self::build(vs, ps, layout, None)
+        Self::assemble_with_state(vs, ps, layout, None, &[FixedStage::default(); 8])
     }
     pub fn assemble_with_points(
         vs: Option<&ShaderModule>,
@@ -127,16 +127,17 @@ impl PipelineShader {
         layout: &VertexLayout,
         sprite: bool,
     ) -> Result<Self, ShaderError> {
-        Self::build(vs, ps, layout, Some(sprite))
+        Self::assemble_with_state(vs, ps, layout, Some(sprite), &[FixedStage::default(); 8])
     }
     pub fn point_expansion(&self) -> bool {
         self.points
     }
-    fn build(
+    pub fn assemble_with_state(
         vs: Option<&ShaderModule>,
         ps: Option<&ShaderModule>,
         layout: &VertexLayout,
         points: Option<bool>,
+        stages: &[FixedStage; 8],
     ) -> Result<Self, ShaderError> {
         let invalid = |msg| ShaderError::invalid(0, msg);
         if vs.is_some_and(|s| s.stage() != ShaderStage::Vertex)
@@ -150,6 +151,17 @@ impl PipelineShader {
                 "patch data must be tessellated before shader assembly",
             ));
         }
+        if stages.iter().any(|s| {
+            s.coordinates & 0xffff > 7
+                || s.coordinates >> 16 > 4
+                || s.transform & !0x107 != 0
+                || (s.transform & 7) > 4
+                || s.transform & 256 != 0 && s.transform & 7 < 2
+                || s.rgb & 255 > 26
+                || s.alpha & 255 > 26
+        }) {
+            return Err(invalid("invalid fixed texture stage"));
+        }
         let mut inputs = Vec::new();
         let mut textures = vec![];
         let mut source = String::from(
@@ -161,6 +173,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
 @group(0) @binding(2) var<uniform> vp:RasterViewport;
 ",
         );
+        source.push_str(include_str!("fixed.wgsl"));
         if points.is_some() {
             source.push_str("@group(0) @binding(3) var<uniform> point_raster:vec4f;\n");
         }
@@ -177,7 +190,15 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                         | Op::TexRegRgb
                 ) {
                     let (slot, dim) = if module.profile.major == 1 {
-                        (i.output.unwrap().reg.1 as u8, SamplerDimension::D2)
+                        {
+                            let slot = i.output.unwrap().reg.1 as u8;
+                            (
+                                slot,
+                                stages[slot as usize]
+                                    .texture
+                                    .unwrap_or(SamplerDimension::D2),
+                            )
+                        }
                     } else {
                         let slot = i.inputs[1].reg.1 as u8;
                         (slot, module.dimensions[&slot])
@@ -186,24 +207,25 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
             for (slot, dim) in used {
-                let group_binding = 2 * textures.len() as u32;
-                let suffix = match dim {
-                    SamplerDimension::D2 => "2d",
-                    SamplerDimension::Cube => "cube",
-                    SamplerDimension::Volume => "3d",
-                };
-                let prefix = stage_id(module.stage());
-                writeln!(source,"@group(1) @binding({group_binding}) var {prefix}t{slot}: texture_{suffix}<f32>;\n@group(1) @binding({}) var {prefix}s{slot}:sampler;",group_binding+1).unwrap();
-                textures.push(TextureSlot {
-                    stage: module.stage(),
-                    register: slot,
-                    binding: group_binding,
-                    dimension: dim,
-                });
+                texture_binding(&mut source, &mut textures, module.stage(), slot, dim);
             }
             emit_float_reader(&mut source, module);
         }
+        if ps.is_none() {
+            for (slot, s) in stages.iter().take_while(|s| s.rgb & 255 > 1).enumerate() {
+                if let Some(dim) = s.texture {
+                    texture_binding(
+                        &mut source,
+                        &mut textures,
+                        ShaderStage::Pixel,
+                        slot as u8,
+                        dim,
+                    )
+                }
+            }
+        }
         let mut vary = Vec::new();
+        let mut fixed_uvs = [None; 8];
         if let Some(ps) = ps {
             for r in accessed(ps) {
                 if !(r.0 == 1 || r.0 == 3 && ps.profile.major < 3) {
@@ -226,15 +248,26 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
         } else {
-            vary.push(Varying {
-                reg: Reg(1, 0),
-                binding: SemanticBinding {
-                    usage: 10,
-                    index: 0,
-                    mask: 15,
-                    centroid: false,
-                },
-            });
+            let mut add = |usage, index| {
+                let location = vary.len();
+                vary.push(Varying {
+                    reg: Reg(0, 0),
+                    binding: SemanticBinding {
+                        usage,
+                        index,
+                        mask: 15,
+                        centroid: false,
+                    },
+                });
+                location
+            };
+            add(10, 0);
+            add(10, 1);
+            for (slot, s) in stages.iter().take_while(|s| s.rgb & 255 > 1).enumerate() {
+                if s.texture.is_some() {
+                    fixed_uvs[slot] = Some(add(5, slot as u8))
+                }
+            }
         }
         source.push_str("struct Interpolants { @builtin(position) position:vec4f,\n");
         for (j, v) in vary.iter().enumerate() {
@@ -245,7 +278,13 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             };
             writeln!(source, "@location({j}) {qualifier} v{j}:vec4f,").unwrap();
         }
-        source.push_str("}\n");
+        writeln!(
+            source,
+            "@location({}) clip:vec4f, @location({}) fog:f32, }}",
+            vary.len(),
+            vary.len() + 1
+        )
+        .unwrap();
         let mut attr_by_semantic = BTreeMap::new();
         let mut stage_inputs =
             points.map_or_else(String::new, |_| "@builtin(vertex_index) corner:u32".into());
@@ -340,13 +379,36 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             writeln!(source,"let p={rhw}; let w=1./p.w; let xy=(p.xy-vp.rect.xy)/vp.rect.zw; let depth=(p.z-vp.depth.x)/max(vp.depth.y-vp.depth.x,1e-30);").unwrap();
             "vec4f(2.*xy.x-1.,1.-2.*xy.y,depth,1.)*w".to_string()
         } else {
-            get_vertex((0, 0)).ok_or_else(|| invalid("vertex stage lacks a position"))?
+            let p = get_vertex((0, 0)).ok_or_else(|| invalid("vertex stage lacks a position"))?;
+            if vs.is_none() {
+                format!("ff.wvp*{p}")
+            } else {
+                p
+            }
         };
+        let fixed_space = vs.is_none() && !attr_by_semantic.contains_key(&(9, 0));
+        if fixed_space {
+            let pos = &attr_by_semantic[&(0, 0)];
+            let normal = get_vertex((3, 0)).unwrap_or_else(|| "vec4f(0)".into());
+            let diffuse = get_vertex((10, 0)).unwrap_or_else(|| "vec4f(1)".into());
+            let spec = get_vertex((10, 1)).unwrap_or_else(|| "vec4f(0)".into());
+            writeln!(source,"let eye=(ff.world_view*{pos}).xyz; let normal=(ff.normal_view*vec4f(({normal}).xyz,0.)).xyz;let lit=light_at(eye,normal,{diffuse},{spec});").unwrap();
+        }
         writeln!(
             source,
             "let clip={pos}; out.position=clip+vec4f(clip.w/vp.rect.z,-clip.w/vp.rect.w,0.,0.);"
         )
         .unwrap();
+        source.push_str("out.clip=clip;\n");
+        if fixed_space {
+            source.push_str("out.fog=visibility(ff.modes.z,select(abs(eye.z),length(eye),(ff.modes.y&16u)!=0u));\n");
+        } else {
+            let fog = get_vertex((11, 0))
+                .map(|v| format!("({v}).x"))
+                .or_else(|| get_vertex((10, 1)).map(|v| format!("({v}).a")))
+                .unwrap_or_else(|| "1.".into());
+            writeln!(source, "out.fog={fog};").unwrap();
+        }
         if points.is_some() {
             let size = get_vertex((4, 0))
                 .map_or_else(|| "point_raster.x".to_string(), |s| format!("({s}).x"));
@@ -363,12 +425,58 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 writeln!(source, "out.v{j}=vec4f(uv,0,1);").unwrap();
                 continue;
             }
-            let value = match get_vertex(id) {
-                Some(value) => value,
-                None if vs.is_none() && id == (10, 0) => "vec4f(1)".into(),
-                None if ps.is_none() => "vec4f(0,0,0,1)".into(),
-                _ => return Err(invalid("unmatched stage input semantic")),
+            let mut attr = id;
+            let tex = if vs.is_none() && id.0 == 5 && id.1 < 8 {
+                Some(&stages[usize::from(id.1)])
+            } else {
+                None
             };
+            if let Some(stage) =
+                tex.filter(|s| s.rgb != 0 || s.transform != 0 || s.coordinates != 0)
+            {
+                attr.1 = stage.coordinates as u8;
+            }
+            let mut value = match (fixed_space, id) {
+                (true, (10, 0)) => "lit.diff".into(),
+                (true, (10, 1)) => "lit.spec".into(),
+                _ => match get_vertex(attr) {
+                    Some(v) => v,
+                    None if vs.is_none() && attr == (10, 0) => "vec4f(1)".into(),
+                    None if attr == (10, 1) => "vec4f(0)".into(),
+                    None if tex.is_some_and(|s| s.coordinates >> 16 != 0) || ps.is_none() => {
+                        "vec4f(0,0,0,1)".into()
+                    }
+                    _ => return Err(invalid("unmatched stage input semantic")),
+                },
+            };
+            if let Some(stage) = tex {
+                if fixed_space {
+                    value=match stage.coordinates>>16{
+                    1=>"vec4f(normalize(normal),1)".into(),2=>"vec4f(eye,1)".into(),3=>"vec4f(reflect(normalize(eye),normalize(normal)),1)".into(),
+                    4=>"vec4f(vec2f(.5)+reflect(normalize(eye),normalize(normal)).xy/(2.*max(length(reflect(normalize(eye),normalize(normal))+vec3f(0,0,1)),1e-20)),0,1)".into(),
+                    _=>value,
+                };
+                }
+                if stage.transform & 7 != 0 {
+                    if stage.coordinates >> 16 == 0
+                        && let Some(field) = layout
+                            .attributes()
+                            .iter()
+                            .find(|f| (f.usage, f.usage_index) == attr)
+                    {
+                        value = match field.format.components() {
+                            1 => format!("vec4f(({value}).x,1,0,0)"),
+                            2 => format!("vec4f(({value}).xy,1,0)"),
+                            3 => format!("vec4f(({value}).xyz,1)"),
+                            _ => value,
+                        };
+                    }
+                    value = format!("ff.texture_matrices[{}]*({value})", id.1);
+                }
+            }
+            if ps.is_some_and(|s| s.profile.major < 3) && id.0 == 10 {
+                value = format!("clamp({value},vec4f(0),vec4f(1))");
+            }
             writeln!(source, "out.v{j}={value};").unwrap();
         }
         source.push_str("return out;\n}\n");
@@ -426,7 +534,11 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
                 }
             }
         } else {
-            source.push_str("out.c0=input.v0;\n")
+            super::fixed::shade(&mut source, stages, fixed_uvs)
+        }
+        source.push_str("for(var p=0u;p<6u;p++){if ((ff.raster.x>>p)&1u)!=0u && dot(ff.clip_planes[p],input.clip)<0. {discard;}}\n");
+        if color_mask & 1 != 0 {
+            source.push_str("if fails_alpha(out.c0.a){discard;}\nif ff.modes.w!=0u || ff.modes.z!=0u || ff.raster.w!=0u {var f=input.fog;if ff.modes.w!=0u{f=visibility(ff.modes.w,input.position.z);}out.c0=vec4f(mix(ff.fog_color.rgb,out.c0.rgb,clamp(f,0.,1.)),out.c0.a); }\n");
         }
         let fragment_return = source.len();
         source.push_str("return out;\n}\n");
@@ -441,6 +553,29 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             fragment_return,
         })
     }
+}
+
+fn texture_binding(
+    source: &mut String,
+    textures: &mut Vec<TextureSlot>,
+    stage: ShaderStage,
+    slot: u8,
+    dim: SamplerDimension,
+) {
+    let group_binding = 2 * textures.len() as u32;
+    let suffix = match dim {
+        SamplerDimension::D2 => "2d",
+        SamplerDimension::Cube => "cube",
+        SamplerDimension::Volume => "3d",
+    };
+    let prefix = stage_id(stage);
+    writeln!(source,"@group(1) @binding({group_binding}) var {prefix}t{slot}: texture_{suffix}<f32>;\n@group(1) @binding({}) var {prefix}s{slot}:sampler;",group_binding+1).unwrap();
+    textures.push(TextureSlot {
+        stage,
+        register: slot,
+        binding: group_binding,
+        dimension: dim,
+    });
 }
 
 const LANES: [char; 4] = ['x', 'y', 'z', 'w'];

@@ -1,7 +1,7 @@
 use super::{ShaderError, ShaderStage, ShaderVersionPolicy};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum SamplerDimension {
     D2,
     Cube,

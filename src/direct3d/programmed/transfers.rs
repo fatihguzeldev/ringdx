@@ -1,5 +1,5 @@
 use super::*;
-use crate::graphics::{Rect, RenderError, Renderer};
+use crate::graphics::{Image, PixelFormat, Rect, RenderError, Renderer};
 
 fn full(s: &Surface) -> Rect {
     Rect {
@@ -149,7 +149,7 @@ impl Device {
         }
         Ok(())
     }
-    pub fn get_render_target_data(
+    pub async fn get_render_target_data(
         &self,
         r: &mut impl Renderer,
         from: &Surface,
@@ -163,6 +163,77 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
-        self.copy_surface(r, from, full(from), to, [0, 0])
+        self.checked_copy(from, full(from), to, [0, 0])?;
+        self.synchronize_copy(r, &from.image, to).await
+    }
+
+    /// The host supplies the compositor's retained image of this logical output.
+    /// In windowed mode this covers the desktop, including pixels outside the client area.
+    pub async fn get_front_buffer_data(
+        &self,
+        renderer: &mut impl Renderer,
+        display: &Image,
+        to: &Surface,
+    ) -> Result<()> {
+        self.live()?;
+        self.validate(to.life())?;
+        if to.pool() != Pool::SystemMemory
+            || to.image.format() != PixelFormat::Argb8888
+            || to.image.width() != display.width()
+            || to.image.height() != display.height()
+            || display.id() == to.image.id()
+            || display.leased()
+            || to.image.leased()
+            || display.format().is_depth()
+            || display.format().is_bump()
+            || display.format() == PixelFormat::Index8
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.synchronize_copy(renderer, display, to).await
+    }
+
+    async fn synchronize_copy(
+        &self,
+        renderer: &mut impl Renderer,
+        source: &Image,
+        to: &Surface,
+    ) -> Result<()> {
+        let expected = (source.revision(), to.image.revision());
+        if !source.cpu_is_current() {
+            renderer.synchronize_image(source).await?;
+        }
+        self.live()?;
+        if (source.revision(), to.image.revision()) != expected
+            || source.leased()
+            || to.image.leased()
+        {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        let format = source.format();
+        let width = source.width() as usize;
+        let bpp = format.bytes_per_pixel() as usize;
+        source.try_read(|bytes| {
+            to.image.try_write(|out| {
+                for (row, dst) in bytes
+                    .chunks_exact(source.pitch() as usize)
+                    .zip(out.chunks_exact_mut(to.image.pitch() as usize))
+                {
+                    if format == to.image.format() {
+                        dst[..width * bpp].copy_from_slice(&row[..width * bpp]);
+                    } else {
+                        for (pixel, bgra) in row
+                            .chunks_exact(bpp)
+                            .take(width)
+                            .zip(dst.chunks_exact_mut(4))
+                        {
+                            // The caller admitted only native RGB formats.
+                            bgra.copy_from_slice(&format.bgra(pixel, &[]).unwrap());
+                        }
+                    }
+                }
+            })
+        })??;
+        Ok(())
     }
 }

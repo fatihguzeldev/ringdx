@@ -560,6 +560,9 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    async fn synchronize_image(&mut self, image: &Image) -> Result<()> {
+        self.readback(image).await
+    }
     fn compact(&mut self) -> Result<()> {
         self.live()?;
         self.static_vertices.prune();

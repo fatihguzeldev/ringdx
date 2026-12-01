@@ -226,6 +226,52 @@ fn shared_subroutines_use_the_execution_budget_of_the_taken_arm() {
             [expected; 4]
         );
     }
+    // Two separate groups of callnz share the same boolean. The second group
+    // selects !b0: only one group runs, although the conservative maximum is 74k.
+    let conditional = |second_condition| {
+        let mut bytes = program(1, 256, 0);
+        let before_return = bytes.len() - 8;
+        bytes.splice(
+            before_return..before_return,
+            [0x02000001u32, 0xe00f0000, 0x80e40000]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        let mut calls = Vec::new();
+        for (count, condition) in [(150, 0xe0e40800), (140, second_condition)] {
+            for _ in 0..count {
+                calls.extend(
+                    [0x0200001au32, 0xa0e41000, condition]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes),
+                );
+            }
+        }
+        bytes.splice(7 * 4..9 * 4, calls);
+        ShaderModule::parse(D3d9, &bytes).unwrap()
+    };
+    let correlated = conditional(0xede40800);
+    validate(&PipelineShader::assemble(Some(&correlated), None, &layout).unwrap());
+    for (condition, expected) in [(1, 38400.), (0, 35840.)] {
+        uniforms.bool_[0][0] = condition;
+        assert_eq!(
+            correlated
+                .execute_vertex(&[[0.; 4]; 16], &uniforms, |_, _| unreachable!())
+                .unwrap()[0]
+                .value,
+            [expected; 4]
+        );
+    }
+    // With both groups testing b0 instead, a false branch is still legal and a
+    // true branch cannot run all 74,240 additions.
+    let excessive = conditional(0xe0e40800);
+    uniforms.bool_[0][0] = 1;
+    let output = excessive
+        .execute_vertex(&[[0.; 4]; 16], &uniforms, |_, _| unreachable!())
+        .unwrap()[0]
+        .value[0];
+    assert!((64000.0..65536.0).contains(&output));
+
     let error = ShaderModule::parse(D3d9, &program(512, 128, 0)).unwrap_err();
     assert_eq!(error.fault, ShaderFault::Unsupported);
 }
@@ -277,6 +323,21 @@ fn shared_pixel_calls_keep_branch_outputs_depth_and_uniform_gradients() {
     bank.bool_[0][0] = 1;
     assert_eq!(shader.active_color_outputs(&bank), 1);
     validate(&shader);
+    // Independent b0 and !b0 branches require runtime metering. Their WGSL
+    // derivative calls remain in uniform flow, and exactly one MRT is selected.
+    let mut correlated = words.clone();
+    let alternative = correlated.iter().position(|w| *w == 42).unwrap();
+    correlated.splice(alternative..=alternative, [43, 0x01000028, 0xede40800]);
+    let main_return = correlated.iter().position(|w| *w == 28).unwrap();
+    correlated.splice(
+        main_return..main_return,
+        [0x02000001, 0x90010800, 0xa0000000],
+    );
+    let pipeline = PipelineShader::assemble(None, Some(&module(&correlated)), &layout).unwrap();
+    validate(&pipeline);
+    assert_eq!(pipeline.active_color_outputs(&bank), 1);
+    bank.bool_[0][0] = 0;
+    assert_eq!(pipeline.active_color_outputs(&bank), 4);
     // The second arm now writes no depth, even though the first still does.
     let n = words.len();
     words.drain(n - 5..n - 2);

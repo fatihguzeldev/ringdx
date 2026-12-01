@@ -86,10 +86,27 @@ pub(super) struct SharedRoutine {
     pub writes: PixelWrites,
 }
 #[derive(Clone, Copy, Default)]
+struct PathCost {
+    min: usize,
+    max: usize,
+}
+impl PathCost {
+    fn add(&mut self, next: Self) {
+        self.min = self.min.saturating_add(next.min);
+        self.max = self.max.saturating_add(next.max);
+    }
+    fn choice(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+}
+#[derive(Clone, Copy, Default)]
 struct Expansion {
     visited: usize,
     emitted: usize,
-    path: usize,
+    path: PathCost,
     needs_inlining: bool,
     writes: PixelWrites,
     call_depth: usize,
@@ -109,11 +126,13 @@ fn expansion(
     use Op::*;
     let mut size = Expansion::default();
     let mut branches = Vec::new();
+    let mut loops = Vec::new();
+    let one = PathCost { min: 1, max: 1 };
     let varying_gradients =
         profile.stage == super::ShaderStage::Pixel && super::pixel_flow::may_diverge(code);
     for i in code.iter().rev() {
         match i.op {
-            Ret => size.path = 1,
+            Ret => size.path = one,
             Label => {
                 labels.get_mut(&i.inputs[0].reg.1).unwrap().size = Some(std::mem::take(&mut size))
             }
@@ -122,7 +141,12 @@ fn expansion(
                     .get(&i.inputs[0].reg.1)
                     .and_then(|f| f.size)
                     .ok_or_else(|| ShaderError::invalid(i.at, "unresolved forward call"))?;
-                size.path = size.path.saturating_add(1).saturating_add(callee.path);
+                size.path.add(one);
+                size.path.add(if i.op == Call {
+                    callee.path
+                } else {
+                    callee.path.choice(PathCost::default())
+                });
                 size.visited = size.visited.saturating_add(1);
                 size.emitted = size.emitted.saturating_add(usize::from(i.op == CallNz) * 2);
                 if callee.needs_inlining {
@@ -138,15 +162,18 @@ fn expansion(
             _ => {
                 // Native execution takes only one arm. Count each arm independently.
                 match i.op {
-                    EndIf => branches.push((std::mem::take(&mut size.path), 0)),
+                    EndIf => branches.push((std::mem::take(&mut size.path), PathCost::default())),
                     Else => branches.last_mut().unwrap().1 = std::mem::take(&mut size.path),
                     If | IfC => {
                         let (suffix, other) = branches.pop().unwrap();
-                        size.path = suffix.saturating_add(size.path.max(other));
+                        size.path = size.path.choice(other);
+                        size.path.add(suffix);
                     }
+                    EndLoop | EndRep => loops.push(size.path.min),
+                    Loop | Rep => size.path.min = loops.pop().unwrap(),
                     _ => (),
                 }
-                size.path = size.path.saturating_add(1);
+                size.path.add(one);
                 // Straight-line output writes summarize exactly. Leave predicated writes
                 // and mutable gradient inputs visible to the caller's path validation.
                 let writes = PixelWrites::instruction(i);
@@ -208,7 +235,13 @@ fn emit(
                 }
                 let mut call = node.clone();
                 call.op = Call;
-                call.jump = 1 + callee.size.unwrap().path;
+                // Over-budget transitive call graphs may exceed usize on wasm32.
+                // One unit beyond the device limit already prevents this call.
+                let body_cost = callee.size.unwrap().path.max;
+                // The IF emitted for CALLNZ already charges its condition.
+                call.jump = body_cost
+                    .saturating_add(usize::from(node.op == Call))
+                    .min(super::MAX_EXECUTED_INSTRUCTIONS as usize + 1);
                 call.inputs.truncate(1);
                 out.push(call);
             }
@@ -275,7 +308,7 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
     if plan.call_depth > if shader.version() == (2, 0) { 1 } else { 4 } {
         return Err(ShaderError::invalid(0, "invalid subroutine call depth"));
     }
-    if plan.path > limit {
+    if plan.path.min > limit {
         return Err(ShaderError::unsupported(
             0,
             "subroutine expansion exceeds instruction capacity",
@@ -291,6 +324,7 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
             "expanded shader exceeds compiler storage",
         ));
     }
+    shader.meter_entry = plan.path.max > limit;
     let mut flat = Vec::with_capacity(plan.emitted);
     emit(
         &shader.code,
@@ -304,20 +338,22 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
     Ok(())
 }
 
-// Charge a straight-line block once per loop iteration. The cost of a shared
+// Charge each executed straight-line block in loops or a budgeted entry point. A shared
 // subroutine includes its nested calls, so looping over a large function
 // cannot multiply the shader execution budget.
-pub(super) fn loop_costs(code: &[Instruction]) -> Vec<u32> {
+pub(super) fn block_costs(code: &[Instruction], meter_entry: bool) -> Vec<u32> {
     use Op::*;
-    if !code.iter().any(|i| matches!(i.op, Loop | Rep)) {
+    if !meter_entry && !code.iter().any(|i| matches!(i.op, Loop | Rep)) {
         return Vec::new();
     }
     let mut costs = vec![0u32; code.len()];
     let mut loops = 0;
     let mut start = None;
     for (pc, i) in code.iter().enumerate() {
+        let metered = loops != 0 || meter_entry;
         match i.op {
             Loop | Rep => {
+                costs[pc] = u32::from(metered);
                 loops += 1;
                 start = None;
             }
@@ -325,8 +361,12 @@ pub(super) fn loop_costs(code: &[Instruction]) -> Vec<u32> {
                 loops -= 1;
                 start = None;
             }
-            If | IfC | Else | EndIf | Break | BreakC | BreakP => start = None,
-            _ if loops != 0 => {
+            If | IfC | Break | BreakC | BreakP => {
+                costs[pc] = u32::from(metered);
+                start = None;
+            }
+            Else | EndIf => start = None,
+            _ if metered => {
                 let first = *start.get_or_insert(pc);
                 let cost = if i.op == Call { i.jump as u32 } else { 1 };
                 costs[first] = costs[first].saturating_add(cost);

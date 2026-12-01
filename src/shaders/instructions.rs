@@ -216,10 +216,14 @@ fn emit_body(
 ) -> Result<(), ShaderError> {
     use Op::*;
     let subroutine = entry_depth.is_none();
+    let meter_entry = !subroutine && m.meter_entry;
     let insertion = out.len();
     let mut gradients = String::new();
     if !subroutine {
         writeln!(out, "var remaining={}u;", super::MAX_EXECUTED_INSTRUCTIONS).unwrap();
+    }
+    if meter_entry {
+        out.push_str("loop {\n");
     }
     let mut nesting = 0;
     let mut deferred_writes = String::new();
@@ -233,8 +237,8 @@ fn emit_body(
             .join(",")
     };
     for (pc, i) in code.iter().enumerate() {
-        if nesting != 0 && m.loop_costs[pc] != 0 {
-            let cost = m.loop_costs[pc];
+        if (meter_entry || nesting != 0) && m.block_costs[pc] != 0 {
+            let cost = m.block_costs[pc];
             writeln!(
                 out,
                 "if remaining < {cost}u {{remaining=0u;break;}} remaining-={cost}u;"
@@ -593,6 +597,9 @@ fn emit_body(
         if w.indexed {
             writes.push_str("}\n");
         }
+    }
+    if meter_entry {
+        out.push_str("break;\n}\n");
     }
     if !gradients.is_empty() {
         out.insert_str(insertion, &gradients);

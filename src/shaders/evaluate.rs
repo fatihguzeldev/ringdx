@@ -157,11 +157,13 @@ impl ShaderModule {
                 pc = next;
                 continue;
             };
-            if !stack.is_empty() && callers.is_empty() {
-                let cost = self.loop_costs[pc];
+            if (self.meter_entry || !stack.is_empty()) && callers.is_empty() {
+                let cost = self.block_costs[pc];
                 if cost > nesting_budget {
                     nesting_budget = 0;
-                    let frame = stack.pop().unwrap();
+                    let Some(frame) = stack.pop() else {
+                        break;
+                    };
                     if frame.is_loop {
                         vm.scratch.insert(Reg(15, 0), (15, frame.prior));
                     }

@@ -111,6 +111,7 @@ impl PixelFlow {
         {
             return Ok(Self::default());
         }
+        let varying_budget = m.meter_entry && may_diverge(&m.code);
         let loops = varying_loops(&m.code);
         let mut varying = Vec::new();
         let mut ends = Vec::new();
@@ -191,7 +192,15 @@ impl PixelFlow {
                             "shader model 2 depth output inside flow",
                         ));
                     }
-                    if diverges && matches!(i.op, Tex | Ddx | Ddy) {
+                    if (diverges || varying_budget) && matches!(i.op, Tex | Ddx | Ddy) {
+                        // A budget exit may split lanes after they reconverged. Gradients
+                        // of interpolants can still be computed before the first branch.
+                        if !diverges && i.inputs[0].reg.0 == 0 {
+                            return Err(ShaderError::unsupported(
+                                i.at,
+                                "mutable gradient across per-pixel execution budget",
+                            ));
+                        }
                         if i.inputs[0].reg.0 == 0 {
                             return Err(ShaderError::invalid(
                                 i.at,

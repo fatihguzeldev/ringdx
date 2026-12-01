@@ -131,7 +131,8 @@ pub struct ShaderModule {
     pub(super) profile: Profile,
     pub(super) code: Vec<Instruction>,
     pub(super) subroutines: BTreeMap<u16, super::flow::SharedRoutine>,
-    pub(super) loop_costs: Vec<u32>,
+    pub(super) block_costs: Vec<u32>,
+    pub(super) meter_entry: bool,
     pub(super) semantics: BTreeMap<Reg, Vec<SemanticBinding>>,
     pub(super) dimensions: BTreeMap<u8, SamplerDimension>,
     pub(super) literals: BTreeMap<Reg, [u32; 4]>,
@@ -278,7 +279,8 @@ impl ShaderModule {
             profile: p,
             code: vec![],
             subroutines: BTreeMap::new(),
-            loop_costs: Vec::new(),
+            block_costs: Vec::new(),
+            meter_entry: false,
             semantics: BTreeMap::new(),
             dimensions: BTreeMap::new(),
             literals: BTreeMap::new(),
@@ -295,7 +297,7 @@ impl ShaderModule {
                     return Err(invalid(at, "invalid shader terminator"));
                 }
                 super::flow::resolve(&mut shader)?;
-                shader.loop_costs = super::flow::loop_costs(&shader.code);
+                shader.block_costs = super::flow::block_costs(&shader.code, shader.meter_entry);
                 if p.major == 1 {
                     super::model_one::validate(&shader)?;
                 }

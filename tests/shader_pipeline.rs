@@ -143,6 +143,50 @@ fn conditional_forward_call_updates_the_callers_registers() {
     );
 }
 #[test]
+fn repeated_forward_calls_can_exceed_eight_thousand_expanded_instructions() {
+    use ringdx::shaders::{ShaderFault, ShaderUniforms};
+    // vs_3_0: accumulate c1 in r0 in a shared subroutine, then output r0.
+    let program = |calls, additions| {
+        let mut words = vec![
+            0xfffe0300u32,
+            0x0200001f,
+            0x80000000,
+            0xe00f0000,
+            0x02000001,
+            0x800f0000,
+            0xa0e40000,
+        ];
+        for _ in 0..calls {
+            words.extend([0x01000019, 0xa0e41000]);
+        }
+        words.extend([
+            0x02000001, 0xe00f0000, 0x80e40000, 28, 0x0100001e, 0xa0e41000,
+        ]);
+        for _ in 0..additions {
+            words.extend([0x03000002, 0x800f0000, 0x80e40000, 0xa0e40001]);
+        }
+        words.extend([28, 0xffff]);
+        words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    let vs = ShaderModule::parse(D3d9, &program(128, 80)).unwrap();
+    let mut uniforms = ShaderUniforms::default();
+    uniforms.float[1] = [1.; 4];
+    assert_eq!(
+        vs.execute_vertex(&[[0.; 4]; 16], &uniforms, |_, _| unreachable!())
+            .unwrap()[0]
+            .value,
+        [10240.; 4]
+    );
+    let layout = VertexLayout::from_fvf(D3d9, 2).unwrap();
+    assert!(PipelineShader::assemble(Some(&vs), None, &layout).is_ok());
+    let error = ShaderModule::parse(D3d9, &program(512, 128)).unwrap_err();
+    assert_eq!(error.fault, ShaderFault::Unsupported);
+}
+
+#[test]
 fn fixed_vertex_lighting_and_independent_texture_stages_form_a_valid_pipeline() {
     use ringdx::shaders::{FixedStage, SamplerDimension};
     let layout = VertexLayout::from_fvf(D3d9, 0x252).unwrap();

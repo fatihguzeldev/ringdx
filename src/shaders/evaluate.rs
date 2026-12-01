@@ -144,7 +144,7 @@ impl ShaderModule {
         };
         let mut stack: Vec<Iteration> = vec![];
         let mut pc = 0;
-        let mut nesting_budget = 65536u32;
+        let mut nesting_budget = super::MAX_EXECUTED_INSTRUCTIONS;
         use Op::*;
         while let Some(i) = self.code.get(pc) {
             pc += 1;

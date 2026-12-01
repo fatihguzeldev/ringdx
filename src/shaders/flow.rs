@@ -55,62 +55,89 @@ fn block_targets(code: &mut [Instruction]) -> Result<(), ShaderError> {
     Ok(())
 }
 
-struct Functions<'a> {
-    code: &'a [Instruction],
-    labels: BTreeMap<u16, Range<usize>>,
-    depth: usize,
+#[derive(Clone, Copy, Default)]
+struct Expansion {
+    visited: usize,
+    emitted: usize,
+    call_depth: usize,
 }
-impl Functions<'_> {
-    fn emit(
-        &self,
-        body: Range<usize>,
-        level: usize,
-        budget: &mut usize,
-        out: &mut Vec<Instruction>,
-    ) -> Result<(), ShaderError> {
-        use Op::*;
-        for pc in body {
-            let node = &self.code[pc];
-            if *budget == 0 || out.len() >= 8192 {
-                return Err(ShaderError::unsupported(
-                    node.at,
-                    "inlined shader exceeds instruction capacity",
-                ));
+struct Subroutine {
+    body: Range<usize>,
+    size: Option<Expansion>,
+}
+
+// A forward call graph can multiply a short token stream many times. Count each
+// body once, in reverse definition order, before allocating any expanded IR.
+fn expansion(
+    code: &[Instruction],
+    labels: &mut BTreeMap<u16, Subroutine>,
+) -> Result<Expansion, ShaderError> {
+    use Op::*;
+    let mut size = Expansion::default();
+    for i in code.iter().rev() {
+        match i.op {
+            Ret => (),
+            Label => {
+                labels.get_mut(&i.inputs[0].reg.1).unwrap().size = Some(std::mem::take(&mut size))
             }
-            *budget -= 1;
-            if matches!(node.op, Call | CallNz) {
-                let target = self
-                    .labels
-                    .get(&node.inputs[0].reg.1)
-                    .ok_or_else(|| ShaderError::invalid(node.at, "unresolved subroutine"))?;
-                if target.start <= pc || level >= self.depth {
-                    return Err(ShaderError::invalid(
-                        node.at,
-                        "invalid call direction or call depth",
-                    ));
-                }
-                let branch = |op, inputs| Instruction {
-                    op,
-                    at: node.at,
-                    inputs,
-                    output: None,
-                    condition: None,
-                    control: 0,
-                    jump: 0,
-                    coissue: false,
-                };
-                if node.op == CallNz {
-                    out.push(branch(If, vec![node.inputs[1]]))
-                }
-                self.emit(target.clone(), level + 1, budget, out)?;
-                if node.op == CallNz {
-                    out.push(branch(EndIf, vec![]))
-                }
-            } else {
-                out.push(node.clone())
+            Call | CallNz => {
+                let callee = labels
+                    .get(&i.inputs[0].reg.1)
+                    .and_then(|f| f.size)
+                    .ok_or_else(|| ShaderError::invalid(i.at, "unresolved forward call"))?;
+                size.visited = size
+                    .visited
+                    .saturating_add(1)
+                    .saturating_add(callee.visited);
+                size.emitted = size
+                    .emitted
+                    .saturating_add(callee.emitted)
+                    .saturating_add(if i.op == CallNz { 2 } else { 0 });
+                size.call_depth = size.call_depth.max(1 + callee.call_depth);
+            }
+            _ => {
+                size.visited = size.visited.saturating_add(1);
+                size.emitted = size.emitted.saturating_add(1);
             }
         }
-        Ok(())
+    }
+    Ok(size)
+}
+
+fn emit(
+    code: &[Instruction],
+    body: Range<usize>,
+    labels: &BTreeMap<u16, Subroutine>,
+    out: &mut Vec<Instruction>,
+) {
+    use Op::*;
+    for node in &code[body] {
+        if matches!(node.op, Call | CallNz) {
+            let branch = |op, inputs| Instruction {
+                op,
+                at: node.at,
+                inputs,
+                output: None,
+                condition: None,
+                control: 0,
+                jump: 0,
+                coissue: false,
+            };
+            if node.op == CallNz {
+                out.push(branch(If, vec![node.inputs[1]]));
+            }
+            emit(
+                code,
+                labels[&node.inputs[0].reg.1].body.clone(),
+                labels,
+                out,
+            );
+            if node.op == CallNz {
+                out.push(branch(EndIf, vec![]));
+            }
+        } else {
+            out.push(node.clone());
+        }
     }
 }
 pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
@@ -143,7 +170,13 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
             .ok_or_else(|| ShaderError::invalid(marker.at, "missing subroutine return"))?;
         let range = start + 1..end;
         if labels
-            .insert(marker.inputs[0].reg.1, range.clone())
+            .insert(
+                marker.inputs[0].reg.1,
+                Subroutine {
+                    body: range.clone(),
+                    size: None,
+                },
+            )
             .is_some()
         {
             return Err(ShaderError::invalid(marker.at, "label already defined"));
@@ -157,26 +190,22 @@ pub(super) fn resolve(shader: &mut ShaderModule) -> Result<(), ShaderError> {
     if let Some(i) = shader.code[..first_ret].iter().find(|i| i.op == Label) {
         return Err(ShaderError::invalid(i.at, "label in main program"));
     }
-    for (pc, i) in shader
-        .code
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| matches!(i.op, Call | CallNz))
-    {
-        if labels
-            .get(&i.inputs[0].reg.1)
-            .is_none_or(|target| target.start <= pc)
-        {
-            return Err(ShaderError::invalid(i.at, "unresolved forward call"));
-        }
+    let plan = expansion(&shader.code, &mut labels)?;
+    let limit = super::MAX_EXECUTED_INSTRUCTIONS as usize;
+    if plan.call_depth > if shader.version() == (2, 0) { 1 } else { 4 } {
+        return Err(ShaderError::invalid(0, "invalid subroutine call depth"));
     }
-    let funcs = Functions {
-        code: &shader.code,
-        labels,
-        depth: if shader.version() == (2, 0) { 1 } else { 4 },
-    };
-    let mut flat = Vec::new();
-    funcs.emit(0..first_ret, 0, &mut 8192, &mut flat)?;
+    // Every visited instruction emits at most one IR node except CALLNZ, which
+    // emits its IF/ENDIF pair. Attribute the synthetic markers to that call.
+    if plan.visited > limit {
+        return Err(ShaderError::unsupported(
+            0,
+            "subroutine expansion exceeds instruction capacity",
+        ));
+    }
+    debug_assert!(plan.emitted <= 2 * limit);
+    let mut flat = Vec::with_capacity(plan.emitted);
+    emit(&shader.code, 0..first_ret, &labels, &mut flat);
     block_targets(&mut flat)?;
     shader.code = flat;
     Ok(())

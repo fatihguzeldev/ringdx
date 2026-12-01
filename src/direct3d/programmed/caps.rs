@@ -287,7 +287,7 @@ impl Factory {
             caps[62..66].copy_from_slice(&[1, 24, 32, 4]);
             caps[66..71].copy_from_slice(&[0x1f, 24, 32, 4, 512]);
             caps[71] = FILTERS; // VertexTextureFilterCaps
-            caps[72..74].fill(65536); // dynamic instruction execution
+            caps[72..74].fill(crate::shaders::MAX_EXECUTED_INSTRUCTIONS); // dynamic instruction execution
             caps[74] = 4096; // static vertex shader instruction slots
             caps[75] = if caps[51] >= 0xffff0300 { 4096 } else { 0 };
         }

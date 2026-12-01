@@ -175,7 +175,7 @@ pub(super) fn emit_code(
     use Op::*;
     let insertion = out.len();
     let mut gradients = String::new();
-    out.push_str("var remaining=65536u;\n");
+    writeln!(out, "var remaining={}u;", super::MAX_EXECUTED_INSTRUCTIONS).unwrap();
     let mut nesting = 0;
     let mut deferred_writes = String::new();
     for (pc, i) in m.code.iter().enumerate() {

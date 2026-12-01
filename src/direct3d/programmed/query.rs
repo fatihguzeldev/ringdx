@@ -19,12 +19,9 @@ enum EventState {
     Complete,
 }
 impl Device {
-    pub fn query_supported(&self, kind: QueryType) -> bool {
-        self.version != Version::D3d8 && kind == QueryType::Event
-    }
     pub fn create_event_query(&self) -> Result<EventQuery> {
         self.live()?;
-        if !self.query_supported(QueryType::Event) {
+        if self.version == Version::D3d8 {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(EventQuery {
@@ -123,23 +120,22 @@ enum TimerState {
     },
 }
 impl Device {
-    pub fn query_supported_on(&self, r: &impl Renderer, kind: QueryType) -> bool {
-        self.query_supported(kind)
-            || self.version != Version::D3d8
-                && matches!(
-                    kind,
-                    QueryType::Timestamp
-                        | QueryType::TimestampFrequency
-                        | QueryType::TimestampDisjoint
-                )
-                && r.timestamp_frequency().is_some()
+    pub fn query_supported(&self, r: &impl Renderer, kind: QueryType) -> bool {
+        self.version != Version::D3d8
+            && match kind {
+                QueryType::Event => true,
+                QueryType::Occlusion => false,
+                QueryType::Timestamp
+                | QueryType::TimestampDisjoint
+                | QueryType::TimestampFrequency => r.timestamp_frequency().is_some(),
+            }
     }
     pub fn create_timer_query(&self, r: &impl Renderer, kind: QueryType) -> Result<TimerQuery> {
         self.live()?;
         if !matches!(
             kind,
             QueryType::Timestamp | QueryType::TimestampDisjoint | QueryType::TimestampFrequency
-        ) || !self.query_supported_on(r, kind)
+        ) || !self.query_supported(r, kind)
         {
             return Err(Error::NOT_AVAILABLE);
         }

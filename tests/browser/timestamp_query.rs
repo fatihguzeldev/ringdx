@@ -10,7 +10,7 @@ impl Probe {
             )
             .map_err(js)?;
         let backend = &mut self.renderer;
-        if !d.query_supported_on(backend, QueryType::Timestamp) {
+        if !d.query_supported(backend, QueryType::Timestamp) {
             if d.create_timer_query(backend, QueryType::Timestamp).is_ok() {
                 return Err(js("timestamp probe and creation disagree"));
             }

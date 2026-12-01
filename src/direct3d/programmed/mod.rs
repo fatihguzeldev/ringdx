@@ -1,0 +1,54 @@
+//! Direct3D 8, 9 and 9Ex objects and their version-specific device rules.
+use crate::graphics::{ImageError, RenderError};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Version {
+    D3d8,
+    D3d9,
+    D3d9Ex,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Error(pub u32);
+pub type Result<T> = std::result::Result<T, Error>;
+impl Error {
+    pub const INVALID_CALL: Self = Self(0x8876086c);
+    pub const NOT_AVAILABLE: Self = Self(0x8876086a);
+    pub const DEVICE_LOST: Self = Self(0x88760868);
+    pub const DEVICE_NOT_RESET: Self = Self(0x88760869);
+    pub const DEVICE_REMOVED: Self = Self(0x88760870);
+    pub const DEVICE_HUNG: Self = Self(0x88760874);
+    pub const OUT_OF_VIDEO_MEMORY: Self = Self(0x8876017c);
+    pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+    pub const WAS_STILL_DRAWING: Self = Self(0x8876021c);
+}
+impl From<ImageError> for Error {
+    fn from(value: ImageError) -> Self {
+        match value {
+            ImageError::InvalidLayout => Self::INVALID_CALL,
+            ImageError::OutOfMemory => Self::OUT_OF_VIDEO_MEMORY,
+            ImageError::ReadbackRequired | ImageError::Busy => Self::WAS_STILL_DRAWING,
+        }
+    }
+}
+impl From<RenderError> for Error {
+    fn from(value: RenderError) -> Self {
+        match value {
+            RenderError::Unsupported => Self::NOT_AVAILABLE,
+            RenderError::InvalidCall => Self::INVALID_CALL,
+            RenderError::OutOfMemory => Self::OUT_OF_VIDEO_MEMORY,
+            RenderError::DeviceLost => Self::DEVICE_LOST,
+            RenderError::WouldBlock => Self::WAS_STILL_DRAWING,
+        }
+    }
+}
+fn new_id() -> Result<u64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| Error::OUT_OF_MEMORY)
+}
+
+mod resources;
+pub use resources::{
+    Buffer, BufferKind, LockFlags, Pool, Surface, SurfaceKind, Texture, TextureKind, Usage,
+};

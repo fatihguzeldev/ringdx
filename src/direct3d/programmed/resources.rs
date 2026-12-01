@@ -1,0 +1,505 @@
+use super::{Error, Result, new_id};
+use crate::graphics::{Image, ImageMapping, PixelFormat, Rect};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::{Rc, Weak},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Pool {
+    Default,
+    Managed,
+    SystemMemory,
+    Scratch,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Usage(pub u32);
+impl Usage {
+    pub const RENDER_TARGET: u32 = 1;
+    pub const DEPTH_STENCIL: u32 = 2;
+    pub const WRITE_ONLY: u32 = 8;
+    pub const DYNAMIC: u32 = 0x200;
+    pub const TEXT_API: u32 = 0x1000_0000;
+    pub fn contains(self, bit: u32) -> bool {
+        self.0 & bit != 0
+    }
+}
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub struct LockFlags(pub u32);
+impl LockFlags {
+    pub const READ_ONLY: u32 = 0x10;
+    pub const NO_OVERWRITE: u32 = 0x1000;
+    pub const DISCARD: u32 = 0x2000;
+    pub const DO_NOT_WAIT: u32 = 0x4000;
+    fn check(self, usage: Usage, buffer: bool) -> Result<()> {
+        if self.0
+            & !(Self::READ_ONLY | Self::DISCARD | Self::NO_OVERWRITE | Self::DO_NOT_WAIT | 0x8000)
+            != 0
+            || self.0 & Self::READ_ONLY != 0
+                && (usage.contains(Usage::WRITE_ONLY)
+                    || self.0 & (Self::DISCARD | Self::NO_OVERWRITE) != 0)
+            || self.0 & (Self::DISCARD | Self::NO_OVERWRITE) != 0 && !usage.contains(Usage::DYNAMIC)
+            || self.0 & Self::NO_OVERWRITE != 0 && (!buffer || self.0 & Self::DISCARD != 0)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+}
+
+// Reset counts guest-visible references independently of the device's own bindings.
+pub(super) struct Life {
+    pub owner: u64,
+    pub generation: u64,
+    pub pool: Pool,
+    pub implicit: bool,
+    pub external: Cell<usize>,
+    pub leases: Cell<usize>,
+    pub id: u64,
+}
+#[derive(Debug)]
+pub(super) struct Handle {
+    life: Rc<Life>,
+    external: bool,
+}
+impl std::fmt::Debug for Life {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Resource").field(&self.id).finish()
+    }
+}
+impl Handle {
+    pub fn new(owner: u64, generation: u64, pool: Pool, implicit: bool) -> Result<Self> {
+        Ok(Self {
+            life: Rc::new(Life {
+                owner,
+                generation,
+                pool,
+                implicit,
+                external: Cell::new(0),
+                leases: Cell::new(0),
+                id: new_id()?,
+            }),
+            external: false,
+        })
+    }
+    pub fn weak(&self) -> Weak<Life> {
+        Rc::downgrade(&self.life)
+    }
+    fn reference(&self, external: bool) -> Self {
+        if external {
+            self.life.external.set(self.life.external.get() + 1);
+        }
+        Self {
+            life: self.life.clone(),
+            external,
+        }
+    }
+}
+impl Clone for Handle {
+    fn clone(&self) -> Self {
+        self.reference(self.external)
+    }
+}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.external {
+            self.life.external.set(self.life.external.get() - 1)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BufferKind {
+    Vertex,
+    Index16,
+    Index32,
+}
+#[derive(Debug)]
+struct BufferData {
+    bytes: RefCell<Rc<[u8]>>,
+    locked: Cell<bool>,
+    usage: Usage,
+    kind: BufferKind,
+}
+#[derive(Clone, Debug)]
+pub struct Buffer {
+    handle: Handle,
+    data: Rc<BufferData>,
+}
+impl Buffer {
+    pub(super) fn new(handle: Handle, kind: BufferKind, len: usize, usage: Usage) -> Result<Self> {
+        if len == 0
+            || kind == BufferKind::Index16 && len % 2 != 0
+            || kind == BufferKind::Index32 && len % 4 != 0
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        bytes.resize(len, 0);
+        Ok(Self {
+            handle: handle.reference(true),
+            data: Rc::new(BufferData {
+                bytes: RefCell::new(bytes.into()),
+                locked: Cell::new(false),
+                usage,
+                kind,
+            }),
+        })
+    }
+    fn reference(&self, external: bool) -> Self {
+        Self {
+            handle: self.handle.reference(external),
+            data: self.data.clone(),
+        }
+    }
+    pub(super) fn retained(&self) -> Self {
+        self.reference(false)
+    }
+    pub(super) fn exposed(&self) -> Self {
+        self.reference(true)
+    }
+    pub(super) fn life(&self) -> &Life {
+        &self.handle.life
+    }
+    pub fn id(&self) -> u64 {
+        self.handle.life.id
+    }
+    pub fn usage(&self) -> Usage {
+        self.data.usage
+    }
+    pub fn owner_id(&self) -> u64 {
+        self.handle.life.owner
+    }
+    pub fn is_locked(&self) -> bool {
+        self.data.locked.get()
+    }
+    pub fn kind(&self) -> BufferKind {
+        self.data.kind
+    }
+    pub fn pool(&self) -> Pool {
+        self.handle.life.pool
+    }
+    pub fn len(&self) -> usize {
+        self.data.bytes.borrow().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn snapshot(&self) -> Result<Rc<[u8]>> {
+        if self.data.locked.get() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(self.data.bytes.borrow().clone())
+    }
+    pub fn lock(&self, offset: usize, size: usize, flags: LockFlags) -> Result<BufferLock> {
+        flags.check(self.data.usage, true)?;
+        let old = self.data.bytes.borrow();
+        let end = if size == 0 {
+            old.len()
+        } else {
+            offset.checked_add(size).ok_or(Error::INVALID_CALL)?
+        };
+        let slice = old
+            .get(offset..end)
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::INVALID_CALL)?;
+        if self.data.locked.get() {
+            return Err(Error::INVALID_CALL);
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(slice.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if flags.0 & LockFlags::DISCARD != 0 {
+            bytes.resize(slice.len(), 0)
+        } else {
+            bytes.extend_from_slice(slice)
+        }
+        self.data.locked.set(true);
+        self.handle.life.leases.set(1);
+        Ok(BufferLock {
+            buffer: self.retained(),
+            range: offset..end,
+            flags,
+            bytes,
+        })
+    }
+}
+pub struct BufferLock {
+    buffer: Buffer,
+    range: Range<usize>,
+    flags: LockFlags,
+    bytes: Vec<u8>,
+}
+impl BufferLock {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn bytes_mut(&mut self) -> Result<&mut [u8]> {
+        if self.flags.0 & LockFlags::READ_ONLY != 0 {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(&mut self.bytes)
+    }
+    pub fn unlock(self) -> Result<()> {
+        if self.flags.0 & LockFlags::READ_ONLY == 0 {
+            let mut data = self.buffer.data.bytes.borrow_mut();
+            if self.flags.0 & LockFlags::DISCARD != 0 || Rc::get_mut(&mut data).is_none() {
+                let mut next = Vec::new();
+                next.try_reserve_exact(data.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                if self.flags.0 & LockFlags::DISCARD != 0 {
+                    next.resize(data.len(), 0)
+                } else {
+                    next.extend_from_slice(&data)
+                }
+                next[self.range.clone()].copy_from_slice(&self.bytes);
+                *data = next.into();
+            } else {
+                Rc::get_mut(&mut data).unwrap()[self.range.clone()].copy_from_slice(&self.bytes)
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for BufferLock {
+    fn drop(&mut self) {
+        self.buffer.data.locked.set(false);
+        self.buffer.handle.life.leases.set(0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SurfaceKind {
+    Plain,
+    RenderTarget,
+    Depth,
+    Texture,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextureKind {
+    Texture2D,
+    Cube,
+    Volume,
+}
+#[derive(Clone, Debug)]
+pub struct Surface {
+    pub(super) handle: Handle,
+    pub(super) image: Image,
+    pub(super) kind: SurfaceKind,
+    pub(super) usage: Usage,
+    pub(super) lockable: bool,
+}
+impl Surface {
+    pub(super) fn new(
+        handle: Handle,
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        kind: SurfaceKind,
+        usage: Usage,
+        lockable: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            handle,
+            image: Image::new(width, height, format)?,
+            kind,
+            usage,
+            lockable,
+        })
+    }
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+    pub fn kind(&self) -> SurfaceKind {
+        self.kind
+    }
+    pub fn pool(&self) -> Pool {
+        self.handle.life.pool
+    }
+    pub fn id(&self) -> u64 {
+        self.image.id()
+    }
+    pub(super) fn life(&self) -> &Life {
+        &self.handle.life
+    }
+    pub(super) fn reference(&self, external: bool) -> Self {
+        Self {
+            handle: self.handle.reference(external),
+            image: self.image.clone(),
+            kind: self.kind,
+            usage: self.usage,
+            lockable: self.lockable,
+        }
+    }
+    pub fn lock(&self, rect: Option<Rect>, flags: LockFlags) -> Result<SurfaceLock> {
+        flags.check(self.usage, false)?;
+        if !self.lockable {
+            return Err(Error::INVALID_CALL);
+        }
+        let map = self.image.lock_region(
+            rect.unwrap_or(Rect {
+                left: 0,
+                top: 0,
+                right: self.image.width(),
+                bottom: self.image.height(),
+            }),
+            flags.0 & LockFlags::DISCARD != 0,
+        )?;
+        self.handle
+            .life
+            .leases
+            .set(self.handle.life.leases.get() + 1);
+        Ok(SurfaceLock {
+            surface: self.reference(false),
+            mapping: Some(map),
+            readonly: flags.0 & LockFlags::READ_ONLY != 0,
+        })
+    }
+}
+pub struct SurfaceLock {
+    surface: Surface,
+    mapping: Option<ImageMapping>,
+    readonly: bool,
+}
+impl SurfaceLock {
+    pub fn pitch(&self) -> u32 {
+        self.surface.image.pitch()
+    }
+    pub fn bytes(&self) -> &[u8] {
+        self.mapping.as_ref().unwrap().bytes()
+    }
+    pub fn bytes_mut(&mut self) -> Result<&mut [u8]> {
+        if self.readonly {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(self.mapping.as_mut().unwrap().bytes_mut())
+    }
+    pub fn unlock(mut self) -> Result<()> {
+        if !self.readonly {
+            self.mapping.take().unwrap().commit()?;
+        }
+        Ok(())
+    }
+}
+impl Drop for SurfaceLock {
+    fn drop(&mut self) {
+        let n = &self.surface.handle.life.leases;
+        n.set(n.get() - 1)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Texture {
+    handle: Handle,
+    pub(super) levels: Rc<[Vec<Surface>]>,
+    pub kind: TextureKind,
+    pub usage: Usage,
+}
+impl Texture {
+    pub(super) fn new(
+        handle: Handle,
+        kind: TextureKind,
+        width: u32,
+        height: u32,
+        depth: u32,
+        requested: u32,
+        format: PixelFormat,
+        usage: Usage,
+    ) -> Result<Self> {
+        if width == 0
+            || height == 0
+            || depth == 0
+            || kind == TextureKind::Cube && width != height
+            || kind != TextureKind::Volume && depth != 1
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let max = width.max(height).max(depth).ilog2() + 1;
+        let count = if requested == 0 { max } else { requested };
+        if count > max {
+            return Err(Error::INVALID_CALL);
+        }
+        let lockable = handle.life.pool != Pool::Default || usage.contains(Usage::DYNAMIC);
+        let mut levels = Vec::new();
+        for level in 0..count {
+            let mut images = Vec::new();
+            let slices = match kind {
+                TextureKind::Cube => 6,
+                TextureKind::Volume => (depth >> level).max(1),
+                TextureKind::Texture2D => 1,
+            };
+            images
+                .try_reserve_exact(slices as usize)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for _ in 0..slices {
+                images.push(Surface::new(
+                    handle.reference(false),
+                    (width >> level).max(1),
+                    (height >> level).max(1),
+                    format,
+                    SurfaceKind::Texture,
+                    usage,
+                    lockable,
+                )?)
+            }
+            levels.push(images);
+        }
+        Ok(Self {
+            handle: handle.reference(true),
+            levels: levels.into(),
+            kind,
+            usage,
+        })
+    }
+    pub fn level_count(&self) -> usize {
+        self.levels.len()
+    }
+    pub fn surface(&self, level: usize, slice: usize) -> Result<Surface> {
+        Ok(self
+            .levels
+            .get(level)
+            .and_then(|s| s.get(slice))
+            .ok_or(Error::INVALID_CALL)?
+            .reference(true))
+    }
+    pub fn pool(&self) -> Pool {
+        self.handle.life.pool
+    }
+    pub(super) fn life(&self) -> &Life {
+        &self.handle.life
+    }
+    pub(super) fn reference(&self, external: bool) -> Self {
+        Self {
+            handle: self.handle.reference(external),
+            levels: self.levels.clone(),
+            kind: self.kind,
+            usage: self.usage,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discard_renames_the_buffer_while_a_submitted_draw_keeps_its_bytes() {
+        let h = Handle::new(1, 1, Pool::Default, false).unwrap();
+        let b = Buffer::new(h, BufferKind::Vertex, 8, Usage(Usage::DYNAMIC)).unwrap();
+        let mut lock = b.lock(0, 0, LockFlags(0)).unwrap();
+        lock.bytes_mut().unwrap().fill(9);
+        assert!(b.snapshot().is_err());
+        lock.unlock().unwrap();
+        let before = b.snapshot().unwrap();
+        let mut lock = b.lock(4, 4, LockFlags(LockFlags::DISCARD)).unwrap();
+        lock.bytes_mut().unwrap().fill(3);
+        lock.unlock().unwrap();
+        assert_eq!(&*before, &[9; 8]);
+        assert_eq!(&*b.snapshot().unwrap(), &[0, 0, 0, 0, 3, 3, 3, 3]);
+        assert!(b.lock(5, usize::MAX, LockFlags::default()).is_err());
+    }
+}

@@ -125,7 +125,11 @@ impl Pipelines {
             },
             raster: {
                 let mut raster = draw.raster.clone();
+                let writes = draw.shader.active_color_outputs(draw.registers[1]);
                 for (i, color) in draw.colors.iter().enumerate() {
+                    if writes & (1 << i) == 0 {
+                        raster.write_mask[i] = 0;
+                    }
                     if color.as_ref().is_some_and(|c| {
                         matches!(
                             c.format(),

@@ -52,6 +52,7 @@ async function run() {
     "verify_d3d9_depth_bias",
     "verify_d3d9_sampler_borders",
     "verify_vertex_blending",
+    "verify_conditional_shader_outputs",
     "verify_native_copy",
     "verify_cull",
     "verify_dirty_upload",

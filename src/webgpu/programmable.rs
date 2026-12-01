@@ -399,9 +399,10 @@ impl Backend for Renderer {
 }
 impl Renderer {
     fn mark_program_targets(&mut self, draw: &Draw) {
+        let writes = draw.shader.active_color_outputs(draw.registers[1]);
         for (i, color) in draw.colors.iter().enumerate() {
             if let Some(color) = color
-                && draw.shader.color_output_mask() & (1 << i) != 0
+                && writes & (1 << i) != 0
                 && draw.raster.write_mask[i] != 0
             {
                 self.mark(color);

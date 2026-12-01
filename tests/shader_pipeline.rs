@@ -223,9 +223,9 @@ fn loop_index_routes_two_distinct_inputs_to_declared_outputs() {
     use ringdx::shaders::ShaderUniforms;
     let vs = module(&[
         0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x8000000a, 0x900f0001,
-        0x0200001f, 0x80000000, 0xe00f0000, 0x0200001f, 0x8000000a, 0xe00f0001, 0x0200001b,
-        0xf0e40800, 0xf0e40000, 0x04000001, 0xe00f2000, 0xf0000800, 0x90e42000, 0xf0000800, 29,
-        0xffff,
+        0x0200001f, 0x80000000, 0xe00f0000, 0x0200001f, 0x80000005, 0xe00f0001, 0x0200001f,
+        0x8000000a, 0xe00f0002, 0x02000001, 0xe00f0000, 0x90e40000, 0x0200001b, 0xf0e40800,
+        0xf0e40000, 0x04000001, 0xe00f2001, 0xf0000800, 0x90e42000, 0xf0000800, 29, 0xffff,
     ]);
     let mut u = ShaderUniforms::default();
     u.int[0] = [2, 0, 1, 0];
@@ -238,7 +238,7 @@ fn loop_index_routes_two_distinct_inputs_to_declared_outputs() {
             .iter()
             .map(|r| (r.usage, r.value))
             .collect::<Vec<_>>(),
-        [(0, v[0]), (10, v[1])]
+        [(0, v[0]), (5, v[0]), (10, v[1])]
     );
     validate(
         &PipelineShader::assemble(
@@ -326,4 +326,39 @@ fn fixed_vertex_matrices_are_visible_only_to_compatible_vertex_layouts() {
             bits != 0x42
         );
     }
+}
+
+#[test]
+fn pixel_flow_resolves_static_render_target_writes_and_uniform_derivatives() {
+    use ringdx::shaders::ShaderUniforms;
+    let layout = VertexLayout::from_fvf(D3d9, 0x44).unwrap();
+    // if b0: mov oC0,c0; else: rep i0; mov oC2,c1; endrep; endif
+    let ps = module(&[
+        0xffff0300, 0x01000028, 0xe0e40800, 0x02000001, 0x800f0800, 0xa0e40000, 42, 0x01000026,
+        0xf0e40000, 0x02000001, 0x800f0802, 0xa0e40001, 39, 43, 0xffff,
+    ]);
+    let pipeline = PipelineShader::assemble(None, Some(&ps), &layout).unwrap();
+    let mut bank = ShaderUniforms::default();
+    assert_eq!(pipeline.active_color_outputs(&bank), 0);
+    bank.int[0][0] = 6;
+    assert_eq!(pipeline.active_color_outputs(&bank), 4);
+    bank.bool_[0][0] = 1;
+    assert_eq!(pipeline.active_color_outputs(&bank), 1);
+    validate(&pipeline);
+    let mut code = [
+        0xffff0300, 0x0200001f, 0x8000000a, 0x900f0000, 0x02010029, 0xa0000000, 0xa0000001,
+        0x0200005b, 0x800f0000, 0x90e40000, 43, 0x02000001, 0x800f0800, 0x80e40000, 0xffff,
+    ];
+    validate(&PipelineShader::assemble(None, Some(&module(&code)), &layout).unwrap());
+    code[9] = 0x80e40000; // derivatives of mutable temporaries are illegal in a varying branch.
+    let parse = |c: &[u32]| {
+        ShaderModule::parse(
+            D3d9,
+            &c.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>(),
+        )
+    };
+    assert!(parse(&code).is_err());
+    code[7] = 0x02000001;
+    code[8] = 0x800f0800;
+    assert!(parse(&code).is_err());
 }

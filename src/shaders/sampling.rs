@@ -5,7 +5,7 @@ pub(super) enum Lod<'a> {
     Implicit,
     Bias(&'a str),
     Level(&'a str),
-    Grad(&'a str, &'a str),
+    Grad(&'a str, &'a str, &'a str),
 }
 
 fn dimension(dim: SamplerDimension) -> &'static str {
@@ -28,7 +28,7 @@ pub(super) fn read(slot: &TextureSlot, uv: &str, lod: Lod<'_>) -> String {
     };
     let (dx, dy, bias, level) = match lod {
         Lod::Level(l) => (format!("{vector}(0)"), format!("{vector}(0)"), l, "true"),
-        Lod::Grad(x, y) => (x.to_owned(), y.to_owned(), "0.", "false"),
+        Lod::Grad(x, y, b) => (x.to_owned(), y.to_owned(), b, "false"),
         Lod::Implicit | Lod::Bias(_) => (
             format!("dpdx({uv})"),
             format!("dpdy({uv})"),

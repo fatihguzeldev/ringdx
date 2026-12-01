@@ -114,6 +114,48 @@ fn source_expr(m: &ShaderModule, s: Read) -> String {
         _ => v,
     }
 }
+// Derivatives of interpolated inputs are well defined even when neighboring pixels
+// take different branches. WGSL evaluates them before entering those branches.
+fn hoist_gradient(
+    prefix: &mut String,
+    m: &ShaderModule,
+    pc: usize,
+    input: Read,
+    value: &str,
+    op: &str,
+) -> String {
+    let name = format!("{op}_{pc}");
+    if let Some((address, lane)) = input.relative {
+        let base = source_expr(m, input);
+        let count = m.profile.limit(input.reg.0);
+        let entries = (0..count)
+            .map(|n| {
+                let source = source_expr(
+                    m,
+                    Read {
+                        reg: Reg(input.reg.0, n),
+                        relative: None,
+                        ..input
+                    },
+                );
+                format!("{op}({})", value.replace(&base, &source))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        writeln!(prefix, "let {name}=array({entries});").unwrap();
+        let i = format!(
+            "({}+i32(clamp(b{}[{}].{},-1048576.,1048576.)))",
+            input.reg.1, address.0, address.1, LANES[lane as usize]
+        );
+        format!(
+            "({name}[clamp({i},0,{})]*f32({i}>=0 && {i}<{count}))",
+            count - 1
+        )
+    } else {
+        writeln!(prefix, "let {name}={op}({value});").unwrap();
+        name
+    }
+}
 fn compare(ctrl: u8) -> &'static str {
     match ctrl {
         1 => ">",
@@ -131,6 +173,8 @@ pub(super) fn emit_code(
     textures: &[TextureSlot],
 ) -> Result<(), ShaderError> {
     use Op::*;
+    let insertion = out.len();
+    let mut gradients = String::new();
     out.push_str("var remaining=65536u;\n");
     let mut nesting = 0;
     let mut deferred_writes = String::new();
@@ -298,8 +342,14 @@ pub(super) fn emit_code(
                 }
             ),
             Dp2Add => format!("vec4f(dot({}.xy,{}.xy)+{}.x)", a(), b(), c()),
-            Ddx => format!("dpdx({})", a()),
-            Ddy => format!("dpdy({})", a()),
+            Ddx | Ddy => {
+                let op = if i.op == Ddx { "dpdx" } else { "dpdy" };
+                if m.pixel_flow.gradients.contains(&pc) {
+                    hoist_gradient(&mut gradients, m, pc, i.inputs[0], a(), op)
+                } else {
+                    format!("{op}({})", a())
+                }
+            }
             SetP => format!("vec4f({}{}{})", a(), compare(i.control), b()),
             TexCoord if args.is_empty() => {
                 format!("clamp(iterator[{}],vec4f(0),vec4f(1))", w.reg.1)
@@ -365,7 +415,20 @@ pub(super) fn emit_code(
                         read(
                             texture,
                             &uv,
-                            Lod::Grad(&format!("{}.{axes}", c()), &format!("{}.{axes}", args[3])),
+                            Lod::Grad(
+                                &format!("{}.{axes}", c()),
+                                &format!("{}.{axes}", args[3]),
+                                "0.",
+                            ),
+                        )
+                    }
+                    Tex if m.pixel_flow.gradients.contains(&pc) => {
+                        let dx = hoist_gradient(&mut gradients, m, pc, i.inputs[0], &uv, "dpdx");
+                        let dy = hoist_gradient(&mut gradients, m, pc, i.inputs[0], &uv, "dpdy");
+                        read(
+                            texture,
+                            &uv,
+                            Lod::Grad(&dx, &dy, if i.control == 2 { &w } else { "0." }),
                         )
                     }
                     _ if i.control == 2 => read(texture, &uv, Lod::Bias(&w)),
@@ -457,6 +520,9 @@ pub(super) fn emit_code(
         if w.indexed {
             writes.push_str("}\n");
         }
+    }
+    if !gradients.is_empty() {
+        out.insert_str(insertion, &gradients);
     }
     Ok(())
 }

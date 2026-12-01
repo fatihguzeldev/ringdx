@@ -324,6 +324,7 @@ pub(super) struct SemanticBinding {
 #[derive(Debug, Clone)]
 pub struct ShaderModule {
     raw: Box<[u8]>,
+    pub(super) pixel_flow: super::pixel_flow::PixelFlow,
     pub(super) profile: Profile,
     pub(super) code: Vec<Instruction>,
     pub(super) semantics: BTreeMap<Reg, Vec<SemanticBinding>>,
@@ -460,6 +461,7 @@ impl ShaderModule {
             .ok_or_else(|| ShaderError::unsupported(0, "shader version outside device profile"))?;
         let mut shader = Self {
             raw: Box::default(),
+            pixel_flow: Default::default(),
             profile: p,
             code: vec![],
             semantics: BTreeMap::new(),
@@ -482,6 +484,7 @@ impl ShaderModule {
                     super::model_one::validate(&shader)?;
                 }
                 shader.validate_outputs()?;
+                shader.pixel_flow = super::pixel_flow::PixelFlow::analyze(&shader)?;
                 shader.raw = bytes.into();
                 return Ok(shader);
             }
@@ -827,12 +830,32 @@ impl ShaderModule {
     }
     fn validate_outputs(&self) -> Result<(), ShaderError> {
         let p = self.profile;
+        if p.stage == ShaderStage::Vertex
+            && p.major == 3
+            && self
+                .code
+                .iter()
+                .any(|i| i.output.is_some_and(|w| w.indexed))
+        {
+            for (reg, semantics) in self.semantics.iter().filter(|(reg, _)| reg.0 == 6) {
+                for semantic in semantics {
+                    if (semantic.usage, semantic.index) == (0, 0) && reg.1 != 0
+                        || (semantic.usage, semantic.index) == (4, 0) && reg.1 != 1
+                    {
+                        return Err(ShaderError::invalid(
+                            0,
+                            "indexed vertex output requires position o0 and point size o1",
+                        ));
+                    }
+                }
+            }
+        }
         let written = |reg| {
             self.code
                 .iter()
                 .filter(|i| !matches!(i.op, Op::Kill | Op::TexDepth | Op::Depth32))
                 .filter_map(|i| i.output)
-                .filter(|s| s.reg == reg || s.indexed && reg.0 == 6)
+                .filter(|s| s.reg == reg && !s.indexed)
                 .fold(0, |bits, s| bits | s.mask)
         };
         let valid = match (p.stage, p.major) {

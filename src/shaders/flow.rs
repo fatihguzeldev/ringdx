@@ -6,14 +6,26 @@ use std::{collections::BTreeMap, ops::Range};
 fn block_targets(code: &mut [Instruction]) -> Result<(), ShaderError> {
     use Op::*;
     let mut stack = Vec::new();
+    let mut depth = [0usize; 3];
     for pc in 0..code.len() {
         let op = code[pc].op;
         let at = code[pc].at;
         let fail = || ShaderError::invalid(at, "invalid shader control nesting");
         match op {
-            Loop | Rep | If | IfC => stack.push((op, pc)),
+            Loop | Rep | If | IfC => {
+                let class = match op {
+                    Loop | Rep => 2,
+                    If if code[pc].inputs[0].reg.0 == 14 => 0,
+                    _ => 1,
+                };
+                depth[class] += 1;
+                if depth[class] > [24, 24, 4][class] {
+                    return Err(fail());
+                }
+                stack.push((op, pc, class));
+            }
             EndIf | Else | EndRep | EndLoop => {
-                let (opened, first) = stack.pop().ok_or_else(fail)?;
+                let (opened, first, class) = stack.pop().ok_or_else(fail)?;
                 if !matches!(
                     (opened, op),
                     (Loop, EndLoop) | (Rep, EndRep) | (If | IfC, EndIf | Else) | (Else, EndIf)
@@ -23,7 +35,9 @@ fn block_targets(code: &mut [Instruction]) -> Result<(), ShaderError> {
                 code[first].jump = pc + 1;
                 code[pc].jump = first;
                 if op == Else {
-                    stack.push((Else, pc))
+                    stack.push((Else, pc, class))
+                } else {
+                    depth[class] -= 1;
                 }
             }
             Break | BreakC | BreakP if !stack.iter().any(|entry| matches!(entry.0, Loop | Rep)) => {
@@ -31,11 +45,8 @@ fn block_targets(code: &mut [Instruction]) -> Result<(), ShaderError> {
             }
             _ => (),
         }
-        if stack.len() > 24 {
-            return Err(fail());
-        }
     }
-    if let Some((_, pc)) = stack.pop() {
+    if let Some((_, pc, _)) = stack.pop() {
         return Err(ShaderError::invalid(
             code[pc].at,
             "unterminated control block",

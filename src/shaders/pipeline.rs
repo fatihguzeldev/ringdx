@@ -27,6 +27,7 @@ pub struct PipelineShader {
     inputs: Vec<InputSlot>,
     textures: Vec<TextureSlot>,
     color_mask: u8,
+    writes: super::pixel_flow::ColorWrites,
     depth: bool,
     points: bool,
     fragment_fields: usize,
@@ -127,6 +128,10 @@ impl PipelineShader {
     }
     pub fn color_output_mask(&self) -> u8 {
         self.color_mask
+    }
+    /// Static branches and loop counts may leave individual render targets untouched.
+    pub fn active_color_outputs(&self, bank: &super::ShaderUniforms) -> u8 {
+        self.writes.active(self.color_mask, bank)
     }
     pub fn depth_output(&self) -> bool {
         self.depth
@@ -603,6 +608,7 @@ struct RasterViewport { rect:vec4f, depth:vec4f };
             inputs,
             textures,
             color_mask,
+            writes: ps.map(|m| m.pixel_flow.colors.clone()).unwrap_or_default(),
             depth: depth || raster_depth,
             points: points.is_some(),
             fragment_fields,

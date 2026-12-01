@@ -87,3 +87,5 @@ mod fixed;
 pub use fixed::{FixedLight, FixedStage, FixedUniforms};
 
 mod sampling;
+
+mod pixel_flow;

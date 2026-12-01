@@ -269,7 +269,7 @@ impl Probe {
                     sampler: Default::default(),
                     address_w: AddressMode::Clamp,
                     mipmapped: false,
-                options: Default::default(),
+                    options: Default::default(),
                     srgb: false,
                 }],
                 raster: ringdx::graphics::programmable::Raster {
@@ -392,7 +392,7 @@ impl Probe {
                     sampler: Default::default(),
                     address_w: AddressMode::Clamp,
                     mipmapped: false,
-                options: Default::default(),
+                    options: Default::default(),
                     srgb: false,
                 }],
                 raster: Default::default(),
@@ -442,6 +442,106 @@ impl Probe {
             return Err(js(
                 "clear or discarded fragment modified the wrong depth texels",
             ));
+        }
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_conditional_shader_outputs(&mut self) -> Result<(), JsValue> {
+        use d3d::programmed::{
+            Factory, Pool, PresentationParameters, Primitive, SurfaceKind, Version,
+        };
+        use ringdx::shaders::ShaderStage::{Pixel, Vertex};
+        let mut d = Factory::new(Version::D3d9)
+            .create_device(
+                1,
+                1,
+                PresentationParameters::windowed(1, 1, PixelFormat::Argb8888),
+            )
+            .map_err(js)?;
+        let first = d.back_buffer(0).map_err(js)?;
+        let second = d
+            .create_surface(
+                1,
+                1,
+                PixelFormat::Argb8888,
+                SurfaceKind::RenderTarget,
+                Pool::Default,
+                false,
+            )
+            .map_err(js)?;
+        let read = d
+            .create_surface(
+                1,
+                1,
+                PixelFormat::Argb8888,
+                SurfaceKind::Plain,
+                Pool::SystemMemory,
+                true,
+            )
+            .map_err(js)?;
+        d.set_render_target(1, Some(&second)).map_err(js)?;
+        d.set_fvf(2).map_err(js)?;
+        let vs = d
+            .create_shader(
+                Vertex,
+                &shader_words(&[
+                    0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000000,
+                    0xe00f0000, 0x02000001, 0xe00f0000, 0x90e40000, 0xffff,
+                ]),
+            )
+            .map_err(js)?;
+        let ps = d
+            .create_shader(
+                Pixel,
+                &shader_words(&[
+                    0xffff0300, 0x01000028, 0xe0e40800, 0x02000001, 0x800f0800, 0xa0e40000, 42,
+                    0x02000001, 0x800f0801, 0xa0e40001, 43, 0xffff,
+                ]),
+            )
+            .map_err(js)?;
+        d.set_shader(Vertex, Some(&vs)).map_err(js)?;
+        d.set_shader(Pixel, Some(&ps)).map_err(js)?;
+        d.set_float_constants(Pixel, 0, &[[1., 0., 0., 1.], [0., 1., 0., 1.]])
+            .map_err(js)?;
+        for (k, v) in [(7, 0), (14, 0), (22, 1)] {
+            d.set_render_state(k, v).map_err(js)?;
+        }
+        d.clear(&mut self.renderer, &[], Some([0., 0., 1., 1.]), None, None)
+            .map_err(js)?;
+        let verts: Vec<u8> = [[-1., -3., 0.5], [-1., 3., 0.5], [3., 0., 0.5]]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        for b in [false, true] {
+            d.set_bool_constants(Pixel, 0, &[b]).map_err(js)?;
+            d.begin_scene().map_err(js)?;
+            d.draw_primitive_up(&mut self.renderer, Primitive::Triangles, 1, &verts, 12)
+                .map_err(js)?;
+            d.end_scene().map_err(js)?;
+            for (surface, expected) in [
+                (
+                    &first,
+                    if b {
+                        [0, 0, 255, 255]
+                    } else {
+                        [255, 0, 0, 255]
+                    },
+                ),
+                (&second, [0, 255, 0, 255]),
+            ] {
+                d.get_render_target_data(&mut self.renderer, surface, &read)
+                    .await
+                    .map_err(js)?;
+                if !read.image().try_read(|p| p[..4] == expected).map_err(js)? {
+                    return Err(js(
+                        "a conditional shader write changed the inactive render target",
+                    ));
+                }
+            }
         }
         Ok(())
     }

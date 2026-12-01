@@ -1,13 +1,14 @@
 mod batch;
-mod readback;
-mod stream;
-use stream::Stream;
 mod canvas;
+mod readback;
 mod copy;
 mod depth;
 mod image;
 mod indexed;
+mod packed;
 mod pipeline;
+mod stream;
+use stream::Stream;
 
 use crate::graphics::{
     Clear, Compare, Cull, Draw, DrawState, DrawVertex, Image, PixelFormat, Rect, RenderError,
@@ -59,13 +60,19 @@ struct Command {
 #[derive(Clone, Copy, Default)]
 pub struct Statistics {
     pub batches: u64,
+    pub render_passes: u64,
     pub draws: u64,
     pub texture_uploads: u64,
+    /// Host bytes passed to surface and palette texture uploads.
+    pub texture_bytes_uploaded: u64,
     pub readbacks: u64,
     pub geometry_bytes_uploaded: u64,
+    pub cached_pipelines: usize,
+    pub cached_indexed_bytes: u64,
 }
 
 pub struct Renderer {
+    limits: wgpu::Limits,
     device: wgpu::Device,
     queue: wgpu::Queue,
     fault: Arc<AtomicU8>,
@@ -76,7 +83,7 @@ pub struct Renderer {
     samplers: HashMap<SamplerState, wgpu::Sampler>,
     colors: HashMap<(u32, u32), wgpu::BindGroup>,
     images: HashMap<u64, Resident>,
-    pipelines: HashMap<Key, wgpu::RenderPipeline>,
+    pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
     batch: Option<Batch>,
     commands: Vec<Command>,
@@ -84,6 +91,7 @@ pub struct Renderer {
     vertices: Vec<DrawVertex>,
     indices: Vec<u32>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
+    packed_snapshot: Option<GpuImage>,
     vertex_stream: Stream<DrawVertex>,
     index_stream: Stream<u32>,
     stats: Statistics,
@@ -126,11 +134,12 @@ impl Renderer {
             };
             error.fetch_max(code, Ordering::Release);
         }));
+        let limits = device.limits();
         let shaders = Shaders::new(&device);
         let white = GpuImage::new(&device, &shaders, 1, 1, COLOR);
         image::write(&queue, white.texture.as_image_copy(), &[255; 4], 4, 1, 1);
         let canvas = if let (Some(html), Some(surface)) = (canvas, surface) {
-            let limit = device.limits().max_texture_dimension_2d;
+            let limit = limits.max_texture_dimension_2d;
             if html.width() > limit || html.height() > limit {
                 return Err(RenderError::InvalidCall);
             }
@@ -149,6 +158,7 @@ impl Renderer {
             None
         };
         Ok(Self {
+            limits,
             indexed: Default::default(),
             device,
             queue,
@@ -160,13 +170,14 @@ impl Renderer {
             samplers: Default::default(),
             colors: Default::default(),
             images: HashMap::new(),
-            pipelines: HashMap::new(),
+            pipelines: Default::default(),
             batch: None,
             commands: Vec::new(),
             sampled: HashSet::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
             depth_transfer: Default::default(),
+            packed_snapshot: None,
             vertex_stream: Stream::default(),
             index_stream: Stream::default(),
             stats: Statistics::default(),
@@ -195,7 +206,11 @@ impl Renderer {
     }
 
     pub fn statistics(&self) -> Statistics {
-        self.stats
+        Statistics {
+            cached_pipelines: self.pipelines.len(),
+            cached_indexed_bytes: self.indexed.cached_bytes(),
+            ..self.stats
+        }
     }
     fn live(&self) -> Result<()> {
         match self.fault.load(Ordering::Acquire) {
@@ -237,7 +252,7 @@ impl Renderer {
         if !img.cpu_is_current() {
             return Err(RenderError::WouldBlock);
         }
-        let limit = self.device.limits().max_texture_dimension_2d;
+        let limit = self.limits.max_texture_dimension_2d;
         if img.width() > limit || img.height() > limit {
             return Err(RenderError::Unsupported);
         }
@@ -266,7 +281,21 @@ impl Renderer {
                     format,
                 )
             });
-        image::upload(&self.device, &self.queue, img, &gpu, &self.depth_transfer)?;
+        let rect = if img.format().is_depth() {
+            img.bounds()
+        } else {
+            img.changed_region(self.images.get(&img.id()).map(|r| r.revision))
+        };
+        let bytes = image::upload(
+            &self.device,
+            &self.queue,
+            img,
+            &gpu,
+            &self.depth_transfer,
+            rect,
+        )?;
+        self.stats.texture_bytes_uploaded += bytes;
+        img.uploaded();
         self.images.insert(
             img.id(),
             Resident {
@@ -276,7 +305,7 @@ impl Renderer {
                 revision: img.revision(),
             },
         );
-        self.stats.texture_uploads += 1;
+        self.stats.texture_uploads += u64::from(bytes != 0);
         Ok(gpu)
     }
 
@@ -358,7 +387,6 @@ impl Renderer {
         wait.await.map_err(|_| RenderError::DeviceLost)?;
         self.live()
     }
-
 }
 
 fn ops<T: Copy>(clear: Option<T>) -> wgpu::Operations<T> {
@@ -395,23 +423,31 @@ fn full(img: &Image) -> Rect {
 }
 
 impl Render for Renderer {
+    fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
+        self.flush()?;
+        let pending = crate::graphics::BlitCompletion::default();
+        let finished = pending.clone();
+        self.queue
+            .on_submitted_work_done(move || finished.complete());
+        Ok(Some(pending))
+    }
     fn preload(&mut self, image: &Image) -> Result<()> {
         if image.format() == PixelFormat::Index8 {
             self.live()?;
             if image.leased() {
                 return Err(RenderError::WouldBlock);
             }
-            if image.width() > self.device.limits().max_texture_dimension_2d
-                || image.height() > self.device.limits().max_texture_dimension_2d
+            if image.width() > self.limits.max_texture_dimension_2d
+                || image.height() > self.limits.max_texture_dimension_2d
             {
                 return Err(RenderError::Unsupported);
             }
             self.indexed.prune(&self.queue);
-            self.stats.texture_uploads +=
-                u64::from(
-                    self.indexed
-                        .upload(&self.device, &self.queue, image, false)?,
-                );
+            let bytes = self
+                .indexed
+                .upload(&self.device, &self.queue, image, false)?;
+            self.stats.texture_bytes_uploaded += bytes;
+            self.stats.texture_uploads += u64::from(bytes != 0);
             return Ok(());
         }
         self.gpu(image).map(|_| ())
@@ -440,14 +476,6 @@ impl Render for Renderer {
         y: u32,
     ) -> Result<()> {
         Renderer::copy_rect(self, source, region, dest, x, y)
-    }
-    fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
-        self.flush()?;
-        let pending = crate::graphics::BlitCompletion::default();
-        let finished = pending.clone();
-        self.queue
-            .on_submitted_work_done(move || finished.complete());
-        Ok(Some(pending))
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<()> {
         if draw
@@ -479,17 +507,6 @@ impl Render for Renderer {
             return Ok(());
         }
         let green_bits = image::green_bits(draw.target.format());
-        if green_bits != 0
-            && draw.state.blend.is_some_and(|pair| {
-                pair != (
-                    crate::graphics::BlendFactor::One,
-                    crate::graphics::BlendFactor::Zero,
-                )
-            })
-        {
-            // Blended packed targets need quantization after each destination blend.
-            return Err(RenderError::Unsupported);
-        }
         let groups = [
             self.stage_group(draw.stages[0])?,
             self.stage_group(draw.stages[1])?,
@@ -504,16 +521,20 @@ impl Render for Renderer {
             packed_green_bits: green_bits,
             replace_stencil: false,
         };
-        self.command(
-            key,
-            groups,
-            draw.vertices,
-            draw.indices,
-            full(draw.target),
-            u32::from(draw.stencil_reference),
-        )?;
-        self.sampled
-            .extend(draw.stages.iter().filter_map(|s| s.image.map(Image::id)));
+        if key.packed_blend().is_some() {
+            self.packed_draw(&draw, key, groups)?;
+        } else {
+            self.command(
+                key,
+                groups,
+                draw.vertices,
+                draw.indices,
+                full(draw.target),
+                u32::from(draw.stencil_reference),
+            )?;
+            self.sampled
+                .extend(draw.stages.iter().filter_map(|s| s.image.map(Image::id)));
+        }
         self.mark(draw.target);
         if draw.state.depth_write || draw.state.stencil.is_some_and(|s| s.writes()) {
             self.mark(draw.depth.unwrap())

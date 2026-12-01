@@ -71,7 +71,7 @@ fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, texel:vec4f)->vec4f{
     let ops=Operands(input.color,current,texel,vec4f(input.specular_fog.rgb,0.));
     return clamp(vec4f(combine(rgb,ops).rgb,combine(alpha,ops).a),vec4f(0.),vec4f(1.));
 }
-@fragment fn fs(input: Vertex) -> @location(0) vec4f {
+fn shade(input: Vertex) -> vec4f {
     var color = input.color;
     if stage0_rgb != 0u {
         color=stage(stage0_rgb,stage0_a,input,color,textureSample(image,sample_state,input.uv));
@@ -82,11 +82,39 @@ fn stage(rgb:u32, alpha:u32, input:Vertex, current:vec4f, texel:vec4f)->vec4f{
     if specular_add!=0u {color=vec4f(clamp(color.rgb+input.specular_fog.rgb,vec3f(0.),vec3f(1.)),color.a);}
     color=vec4f(mix(colors.fog.rgb,color.rgb,input.specular_fog.a),color.a);
     if !test_alpha(u32(round(clamp(color.a, 0., 1.) * 255.))) { discard; }
-    if packed_green_bits != 0u {
-        let levels = vec3f(31., f32((1u << packed_green_bits) - 1u), 31.);
-        color = vec4f(round(clamp(color.rgb, vec3f(0.), vec3f(1.)) * levels) / levels, 1.);
-    }
     return color;
+}
+fn quantize(color:vec4f)->vec4f {
+    let levels=vec3f(31., f32((1u<<packed_green_bits)-1u),31.);
+    return vec4f(round(clamp(color.rgb,vec3f(0.),vec3f(1.))*levels)/levels,1.);
+}
+@fragment fn fs(input:Vertex)->@location(0) vec4f {
+    let color=shade(input);
+    if packed_green_bits != 0u {return quantize(color);}
+    return color;
+}
+@group(3) @binding(0) var destination:texture_2d<f32>;
+override src_blend:u32=2u;
+override dst_blend:u32=1u;
+fn blend_factor(id:u32,src:vec4f,dst:vec4f)->vec3f {
+    switch id {
+        case 1u:{return vec3f(0.);}
+        case 2u:{return vec3f(1.);}
+        case 3u:{return src.rgb;}
+        case 4u:{return vec3f(1.)-src.rgb;}
+        case 5u:{return vec3f(src.a);}
+        case 6u:{return vec3f(1.-src.a);}
+        case 7u:{return vec3f(dst.a);}
+        case 8u:{return vec3f(1.-dst.a);}
+        case 9u:{return dst.rgb;}
+        case 10u:{return vec3f(1.)-dst.rgb;}
+        default:{return vec3f(min(src.a,1.-dst.a));}
+    }
+}
+@fragment fn fs_packed_blend(input:Vertex)->@location(0) vec4f {
+    let src=shade(input);
+    let dst=quantize(textureLoad(destination,vec2i(input.position.xy),0));
+    return quantize(vec4f(src.rgb*blend_factor(src_blend,src,dst)+dst.rgb*blend_factor(dst_blend,src,dst),1.));
 }
 @vertex fn screen(@builtin(vertex_index) id: u32) -> Vertex {
     let uv = vec2f(f32((id << 1u) & 2u), f32(id & 2u));

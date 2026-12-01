@@ -14,11 +14,92 @@ pub(super) struct Key {
     pub replace_stencil: bool,
 }
 
+impl Key {
+    fn canonical(mut self) -> Self {
+        if matches!(self.state.alpha_test, Compare::Always | Compare::Never) {
+            self.state.alpha_ref = 0;
+        }
+        if self.state.blend == Some((BlendFactor::One, BlendFactor::Zero)) {
+            self.state.blend = None;
+        }
+        if self.state.topology != DrawTopology::TriangleList {
+            self.state.cull = Cull::None;
+        }
+        if let Some(mut stencil) = self.state.stencil {
+            if matches!(stencil.test, Compare::Always | Compare::Never) {
+                stencil.read_mask = 0;
+            }
+            if !stencil.writes() {
+                stencil.write_mask = 0;
+                stencil.fail = crate::graphics::StencilOp::Keep;
+                stencil.pass = crate::graphics::StencilOp::Keep;
+                stencil.depth_fail = crate::graphics::StencilOp::Keep;
+            }
+            self.state.stencil =
+                (stencil.test != Compare::Always || stencil.write_mask != 0).then_some(stencil);
+        }
+        fn operands(bits: u32) -> u32 {
+            match bits & 255 {
+                2 => bits & 0x3fff,
+                3 => bits & 0x3f00ff,
+                _ => bits,
+            }
+        }
+        for s in &mut self.stages {
+            if s.rgb == 0 {
+                s.alpha = 0;
+            } else {
+                s.rgb = operands(s.rgb);
+                s.alpha = operands(s.alpha);
+            }
+        }
+        self
+    }
+
+    pub fn packed_blend(self) -> Option<(BlendFactor, BlendFactor)> {
+        self.state.blend.filter(|pair| {
+            self.packed_green_bits != 0 && *pair != (BlendFactor::One, BlendFactor::Zero)
+        })
+    }
+}
+#[derive(Default)]
+pub(super) struct PipelineCache {
+    entries: std::collections::HashMap<Key, (wgpu::RenderPipeline, u64)>,
+    tick: u64,
+}
+impl PipelineCache {
+    pub fn get(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &Shaders,
+        key: Key,
+    ) -> wgpu::RenderPipeline {
+        const CAPACITY: usize = 128;
+        let key = key.canonical();
+        self.tick = self.tick.wrapping_add(1);
+        if let Some((pipeline, used)) = self.entries.get_mut(&key) {
+            *used = self.tick;
+            return pipeline.clone();
+        }
+        if self.entries.len() >= CAPACITY
+            && let Some((&old, _)) = self.entries.iter().min_by_key(|(_, (_, used))| *used)
+        {
+            self.entries.remove(&old);
+        }
+        let pipeline = shaders.pipeline(device, super::image::COLOR, Some(key));
+        self.entries.insert(key, (pipeline.clone(), self.tick));
+        pipeline
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 pub(super) struct Shaders {
     module: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     pub bindings: wgpu::BindGroupLayout,
     present_layout: wgpu::PipelineLayout,
+    packed_layout: wgpu::PipelineLayout,
     constants: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
 }
@@ -70,6 +151,16 @@ impl Shaders {
             bind_group_layouts: &[Some(&bindings), Some(&bindings), Some(&constants)],
             immediate_size: 0,
         });
+        let packed_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("packed destination blend"),
+            bind_group_layouts: &[
+                Some(&bindings),
+                Some(&bindings),
+                Some(&constants),
+                Some(&bindings),
+            ],
+            immediate_size: 0,
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -80,6 +171,7 @@ impl Shaders {
             layout,
             bindings,
             present_layout,
+            packed_layout,
             constants,
             sampler,
         }
@@ -163,7 +255,7 @@ impl Shaders {
         })];
         let state = key.map(|k| k.state).unwrap_or_default();
         let stages = key.map(|k| k.stages).unwrap_or_default();
-        let constants = [
+        let mut constants = vec![
             ("specular_add", f64::from(state.specular_add)),
             ("stage0_rgb", stages[0].rgb as f64),
             ("stage0_a", stages[0].alpha as f64),
@@ -179,18 +271,26 @@ impl Shaders {
                 key.map_or(0., |k| f64::from(k.packed_green_bits)),
             ),
         ];
-        let blend = state.blend.map(|(src, dst)| wgpu::BlendState {
-            color: BlendComponent {
-                src_factor: factor(src, false),
-                dst_factor: factor(dst, false),
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: BlendComponent {
-                src_factor: factor(src, true),
-                dst_factor: factor(dst, true),
-                operation: wgpu::BlendOperation::Add,
-            },
-        });
+        let packed = key.and_then(Key::packed_blend);
+        if let Some((src, dst)) = packed {
+            constants.push(("src_blend", blend_number(src)));
+            constants.push(("dst_blend", blend_number(dst)));
+        }
+        let blend = state
+            .blend
+            .filter(|_| packed.is_none())
+            .map(|(src, dst)| wgpu::BlendState {
+                color: BlendComponent {
+                    src_factor: factor(src, false),
+                    dst_factor: factor(dst, false),
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: factor(src, true),
+                    dst_factor: factor(dst, true),
+                    operation: wgpu::BlendOperation::Add,
+                },
+            });
         let mut stencil = state.stencil.map_or_else(wgpu::StencilState::default, |s| {
             let face = wgpu::StencilFaceState {
                 compare: compare(s.test),
@@ -219,7 +319,9 @@ impl Shaders {
         }
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("legacy pipeline"),
-            layout: Some(if key.is_some() {
+            layout: Some(if packed.is_some() {
+                &self.packed_layout
+            } else if key.is_some() {
                 &self.layout
             } else {
                 &self.present_layout
@@ -255,7 +357,13 @@ impl Shaders {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &self.module,
-                entry_point: Some(if key.is_some() { "fs" } else { "present" }),
+                entry_point: Some(if packed.is_some() {
+                    "fs_packed_blend"
+                } else if key.is_some() {
+                    "fs"
+                } else {
+                    "present"
+                }),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: if key.is_some() { &constants } else { &[] },
                     ..Default::default()
@@ -320,5 +428,22 @@ fn stencil_op(op: crate::graphics::StencilOp) -> wgpu::StencilOperation {
         S::Invert => W::Invert,
         S::IncrementWrap => W::IncrementWrap,
         S::DecrementWrap => W::DecrementWrap,
+    }
+}
+
+fn blend_number(f: BlendFactor) -> f64 {
+    use BlendFactor::*;
+    match f {
+        Zero => 1.,
+        One => 2.,
+        SrcColor => 3.,
+        InvSrcColor => 4.,
+        SrcAlpha => 5.,
+        InvSrcAlpha => 6.,
+        DstAlpha => 7.,
+        InvDstAlpha => 8.,
+        DstColor => 9.,
+        InvDstColor => 10.,
+        SrcAlphaSat => 11.,
     }
 }

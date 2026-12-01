@@ -18,7 +18,7 @@ impl Renderer {
         let last = first
             .checked_add(u32::try_from(indices.len()).map_err(|_| RenderError::OutOfMemory)?)
             .ok_or(RenderError::OutOfMemory)?;
-        let max = self.device.limits().max_buffer_size;
+        let max = self.limits.max_buffer_size;
         if end > i32::MAX as u32
             || u64::from(end) * size_of::<DrawVertex>() as u64 > max
             || u64::from(last) * 4 > max
@@ -34,11 +34,7 @@ impl Renderer {
         self.commands
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        let pipeline = self
-            .pipelines
-            .entry(key)
-            .or_insert_with(|| self.shaders.pipeline(&self.device, COLOR, Some(key)))
-            .clone();
+        let pipeline = self.pipelines.get(&self.device, &self.shaders, key);
         self.vertices.extend_from_slice(vertices);
         self.indices.extend_from_slice(indices);
         self.commands.push(Command {
@@ -57,6 +53,13 @@ impl Renderer {
         let Some(batch) = self.batch.take() else {
             return Ok(());
         };
+        if self.commands.is_empty()
+            && batch.color_clear.is_none()
+            && batch.depth_clear.is_none()
+            && batch.stencil_clear.is_none()
+        {
+            return Ok(());
+        }
         self.stats.geometry_bytes_uploaded += self.vertex_stream.upload(
             &self.device,
             &self.queue,
@@ -133,6 +136,7 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;
+        self.stats.render_passes += 1;
         self.stats.draws += self.commands.len() as u64;
         self.vertex_stream.recycle(&mut self.vertices);
         self.index_stream.recycle(&mut self.indices);

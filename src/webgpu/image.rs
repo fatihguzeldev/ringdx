@@ -65,25 +65,32 @@ pub(super) fn upload(
     image: &Image,
     gpu: &GpuImage,
     transfer: &std::cell::OnceCell<super::depth::Transfer>,
-) -> Result<(), RenderError> {
+    region: crate::graphics::Rect,
+) -> Result<u64, RenderError> {
     let pitch = image.pitch() as usize;
-    let width = image.width() as usize;
-    let height = image.height() as usize;
+    let width = (region.right - region.left) as usize;
+    let height = (region.bottom - region.top) as usize;
+    let block = image.format().bytes_per_pixel() as usize;
+    let start = region.top as usize * pitch + region.left as usize * block;
+    let mut target = gpu.texture.as_image_copy();
+    target.origin.x = region.left;
+    target.origin.y = region.top;
     image
         .try_read(|bytes| {
-            match image.format() {
+            let bytes = &bytes[start..start + (height - 1) * pitch + width * block];
+            let transferred = match image.format() {
                 PixelFormat::Z24S8 => {
                     // Portable depth24plus has no CPU-copy layout. A uniform packed surface
                     // can be restored exactly by clearing the two aspects.
                     let value = &bytes[..4];
                     if !bytes
-                        .chunks_exact(pitch)
+                        .chunks(pitch)
                         .all(|row| row[..width * 4].chunks_exact(4).all(|p| p == value))
                     {
-                        transfer
+                        return transfer
                             .get_or_init(|| super::depth::Transfer::new(device))
-                            .upload(device, queue, gpu, bytes, pitch as u32);
-                        return Ok(());
+                            .upload(device, queue, gpu, bytes, pitch as u32)
+                            .map(|()| (width * height * 5) as u64);
                     }
                     let n = u32::from_le_bytes(value.try_into().unwrap());
                     let mut encoder = device.create_command_encoder(&Default::default());
@@ -102,14 +109,15 @@ pub(super) fn upload(
                         ..Default::default()
                     }));
                     queue.submit([encoder.finish()]);
+                    0
                 }
                 PixelFormat::Z16 | PixelFormat::Argb8888 => {
-                    let mut dest = gpu.texture.as_image_copy();
+                    let mut dest = target;
                     if image.format() == PixelFormat::Z16 {
                         dest.aspect = wgpu::TextureAspect::DepthOnly;
                     }
                     let block = image.format().bytes_per_pixel() as usize;
-                    if pitch.is_multiple_of(block) {
+                    if pitch.is_multiple_of(block) && (height == 1 || pitch / 2 <= width * block) {
                         write(
                             queue,
                             dest,
@@ -118,13 +126,14 @@ pub(super) fn upload(
                             width as u32,
                             height as u32,
                         );
+                        bytes.len() as u64
                     } else {
                         let row = width * block;
                         let mut packed = Vec::new();
                         packed
                             .try_reserve_exact(row * height)
                             .map_err(|_| RenderError::OutOfMemory)?;
-                        for line in bytes.chunks_exact(pitch) {
+                        for line in bytes.chunks(pitch) {
                             packed.extend_from_slice(&line[..row]);
                         }
                         write(
@@ -135,12 +144,15 @@ pub(super) fn upload(
                             width as u32,
                             height as u32,
                         );
+                        packed.len() as u64
                     }
                 }
                 pixel_format => {
-                    let mut bgra = Vec::with_capacity(width * height * 4);
+                    let mut bgra = Vec::new();
+                    bgra.try_reserve_exact(width * height * 4)
+                        .map_err(|_| RenderError::OutOfMemory)?;
                     let bytes_per_pixel = pixel_format.bytes_per_pixel() as usize;
-                    for row in bytes.chunks_exact(pitch) {
+                    for row in bytes.chunks(pitch) {
                         for pixel in row[..width * bytes_per_pixel].chunks_exact(bytes_per_pixel) {
                             let bgr = match pixel_format {
                                 PixelFormat::Xrgb8888 | PixelFormat::Bgr24 => {
@@ -155,9 +167,11 @@ pub(super) fn upload(
                                     };
                                     let green_mask = (1 << green_bits) - 1;
                                     [
-                                        ((p & 31) * 255 / 31) as u8,
-                                        (((p >> 5) & green_mask) * 255 / green_mask) as u8,
-                                        (((p >> (5 + green_bits)) & 31) * 255 / 31) as u8,
+                                        (((p & 31) * 255 + 15) / 31) as u8,
+                                        ((((p >> 5) & green_mask) * 255 + green_mask / 2)
+                                            / green_mask)
+                                            as u8,
+                                        ((((p >> (5 + green_bits)) & 31) * 255 + 15) / 31) as u8,
                                     ]
                                 }
                                 _ => return Err(RenderError::Unsupported),
@@ -167,15 +181,16 @@ pub(super) fn upload(
                     }
                     write(
                         queue,
-                        gpu.texture.as_image_copy(),
+                        target,
                         &bgra,
                         width as u32 * 4,
                         width as u32,
                         height as u32,
                     );
+                    bgra.len() as u64
                 }
-            }
-            Ok(())
+            };
+            Ok(transferred)
         })
         .map_err(|_| RenderError::WouldBlock)?
 }

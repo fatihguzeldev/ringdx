@@ -18,7 +18,7 @@ impl Renderer {
         let row = image.width() * if depth { 2 } else { 4 };
         let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(pitch) * u64::from(image.height());
-        if size > self.device.limits().max_buffer_size {
+        if size > self.limits.max_buffer_size {
             return Err(RenderError::OutOfMemory);
         }
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -63,7 +63,12 @@ impl Renderer {
             .slice(..)
             .get_mapped_range()
             .map_err(|_| RenderError::DeviceLost)?;
-        let mut native = vec![0; image.pitch() as usize * image.height() as usize];
+        let length = image.pitch() as usize * image.height() as usize;
+        let mut native = Vec::new();
+        native
+            .try_reserve_exact(length)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        native.resize(length, 0);
         for (src, dst) in bytes
             .chunks_exact(pitch as usize)
             .zip(native.chunks_exact_mut(image.pitch() as usize))

@@ -73,7 +73,10 @@ impl Renderer {
         } else {
             encoder.copy_texture_to_texture(input, output, extent);
         }
-        self.queue.submit([encoder.finish()]);
+        let command = encoder.finish();
+        dest.copy_unused_bits(source, region, x, y)
+            .map_err(|_| RenderError::WouldBlock)?;
+        self.queue.submit([command]);
         self.mark(dest);
         Ok(())
     }

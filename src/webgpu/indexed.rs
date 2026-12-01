@@ -11,7 +11,10 @@ struct Input {
     colors: Vec<u8>,
 }
 
+const RESOLVED_BYTE_LIMIT: u64 = 64 * 1024 * 1024;
+
 struct Output {
+    used: u64,
     image: Image,
     revisions: (u64, u64, u64),
     group: wgpu::BindGroup,
@@ -22,9 +25,34 @@ pub(super) struct Cache {
     pipeline: Option<wgpu::RenderPipeline>,
     inputs: HashMap<u64, Input>,
     outputs: HashMap<(u64, u64), Output>,
+    tick: u64,
 }
 
 impl Cache {
+    pub(super) fn cached_bytes(&self) -> u64 {
+        self.outputs
+            .values()
+            .map(|o| u64::from(o.image.width()) * u64::from(o.image.height()) * 8)
+            .sum()
+    }
+    // Reserve space for both the RGBA GPU allocation and a possible native readback.
+    // An oversized result belongs to its caller and stays outside this reuse cache.
+    fn make_room(&mut self, bytes: u64) {
+        if bytes > RESOLVED_BYTE_LIMIT {
+            return;
+        }
+        let mut used = self.cached_bytes();
+        while used + bytes > RESOLVED_BYTE_LIMIT || self.outputs.len() >= 128 {
+            let Some((&old, _)) = self.outputs.iter().min_by_key(|(_, o)| o.used) else {
+                break;
+            };
+            let out = self.outputs.remove(&old).unwrap();
+            used -= u64::from(out.image.width()) * u64::from(out.image.height()) * 8;
+        }
+    }
+    pub(super) fn index_view(&self, id: u64) -> Option<wgpu::TextureView> {
+        self.inputs.get(&id).map(|entry| entry.view.clone())
+    }
     pub(super) fn prune(&mut self, queue: &wgpu::Queue) {
         self.retire(queue, |_, i| i.owner.upgrade().is_none());
     }
@@ -59,14 +87,14 @@ impl Cache {
         queue: &wgpu::Queue,
         image: &Image,
         colors: bool,
-    ) -> Result<bool> {
+    ) -> Result<u64> {
         let id = image.id();
         if self
             .inputs
             .get(&id)
             .is_some_and(|i| i.revision == image.revision())
         {
-            return Ok(false);
+            return Ok(0);
         }
         let reservation = image
             .reserve_video_memory()
@@ -100,6 +128,7 @@ impl Cache {
                 colors: Vec::new(),
             }
         });
+        let mut uploaded = 0;
         image
             .try_read(|bytes| {
                 if colors {
@@ -121,6 +150,7 @@ impl Cache {
                     }
                     if last > first {
                         dest.origin.x = first as u32;
+                        uploaded = ((last - first) * 4) as u64;
                         image::write(
                             queue,
                             dest,
@@ -133,19 +163,31 @@ impl Cache {
                     input.colors.clear();
                     input.colors.extend_from_slice(bytes);
                 } else {
+                    let region = image
+                        .changed_region((input.revision != u64::MAX).then_some(input.revision));
+                    let pitch = image.pitch() as usize;
+                    let start = region.top as usize * pitch + region.left as usize;
+                    let width = region.right - region.left;
+                    let height = region.bottom - region.top;
+                    let end = start + (height - 1) as usize * pitch + width as usize;
+                    uploaded = (end - start) as u64;
+                    let mut dest = input.texture.as_image_copy();
+                    dest.origin.x = region.left;
+                    dest.origin.y = region.top;
                     image::write(
                         queue,
-                        input.texture.as_image_copy(),
-                        bytes,
+                        dest,
+                        &bytes[start..end],
                         image.pitch(),
-                        image.width(),
-                        image.height(),
+                        width,
+                        height,
                     );
                 }
             })
             .map_err(|_| RenderError::WouldBlock)?;
         input.revision = image.revision();
-        Ok(true)
+        image.uploaded();
+        Ok(uploaded)
     }
 }
 
@@ -162,25 +204,33 @@ impl Renderer {
         if indices.leased() || palette.leased() {
             return Err(RenderError::WouldBlock);
         }
-        let limit = self.device.limits().max_texture_dimension_2d;
+        let limit = self.limits.max_texture_dimension_2d;
         if indices.width() > limit || indices.height() > limit {
             return Err(RenderError::Unsupported);
         }
         let key = (indices.id(), palette.id());
-        if let Some(out) = self.indexed.outputs.get(&key)
+        self.indexed.tick = self.indexed.tick.wrapping_add(1);
+        let tick = self.indexed.tick;
+        if let Some(out) = self.indexed.outputs.get_mut(&key)
             && out.revisions == (indices.revision(), palette.revision(), out.image.revision())
             && self.images.contains_key(&out.image.id())
         {
+            out.used = tick;
             return Ok(out.image.clone());
         }
         self.flush()?;
         self.indexed.prune(&self.queue);
         for (input, colors) in [(indices, false), (palette, true)] {
-            self.stats.texture_uploads +=
-                u64::from(
-                    self.indexed
-                        .upload(&self.device, &self.queue, input, colors)?,
-                );
+            let bytes = self
+                .indexed
+                .upload(&self.device, &self.queue, input, colors)?;
+            self.stats.texture_uploads += u64::from(bytes != 0);
+            self.stats.texture_bytes_uploaded += bytes;
+        }
+        let bytes = u64::from(indices.width()) * u64::from(indices.height()) * 8;
+        if !self.indexed.outputs.contains_key(&key) {
+            self.indexed.make_room(bytes);
+            self.retire_images(|_, r| r.owner.upgrade().is_none());
         }
         let pipeline = self.indexed.pipeline.get_or_insert_with(|| {
             let shader = self
@@ -216,7 +266,7 @@ impl Renderer {
         let output = match self.indexed.outputs.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let image = Image::new(indices.width(), indices.height(), PixelFormat::Argb8888)
+                let image = Image::gpu_color(indices.width(), indices.height())
                     .map_err(|_| RenderError::OutOfMemory)?;
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("indices and palette"),
@@ -237,12 +287,14 @@ impl Renderer {
                     ],
                 });
                 e.insert(Output {
+                    used: tick,
                     image,
                     revisions: (0, 0, 0),
                     group,
                 })
             }
         };
+        output.used = tick;
         let image = &output.image;
         let record = self.images.entry(image.id()).or_insert_with(|| Resident {
             reservation: None,
@@ -272,6 +324,10 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         record.revision = image.mark_gpu_write();
         output.revisions = (indices.revision(), palette.revision(), record.revision);
-        Ok(image.clone())
+        let result = image.clone();
+        if bytes > RESOLVED_BYTE_LIMIT {
+            self.indexed.outputs.remove(&key);
+        }
+        Ok(result)
     }
 }

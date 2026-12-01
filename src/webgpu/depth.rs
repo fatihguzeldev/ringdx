@@ -67,16 +67,22 @@ impl Transfer {
         gpu: &GpuImage,
         bytes: &[u8],
         pitch: u32,
-    ) {
+    ) -> super::Result<()> {
         let (w, h) = (gpu.texture.width(), gpu.texture.height());
         let packed = Self::words(
             device,
             gpu,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let mut words = Vec::with_capacity((w * h * 4) as usize);
-        let mut stencil = Vec::with_capacity((w * h) as usize);
-        for row in bytes.chunks_exact(pitch as usize) {
+        let mut words = Vec::new();
+        let mut stencil = Vec::new();
+        words
+            .try_reserve_exact((w * h * 4) as usize)
+            .map_err(|_| crate::graphics::RenderError::OutOfMemory)?;
+        stencil
+            .try_reserve_exact((w * h) as usize)
+            .map_err(|_| crate::graphics::RenderError::OutOfMemory)?;
+        for row in bytes.chunks(pitch as usize) {
             let row = &row[..w as usize * 4];
             words.extend_from_slice(row);
             stencil.extend(row.iter().step_by(4));
@@ -109,6 +115,7 @@ impl Transfer {
             pass.draw(0..3, 0..1);
         }
         queue.submit([encoder.finish()]);
+        Ok(())
     }
 
     pub fn pack(

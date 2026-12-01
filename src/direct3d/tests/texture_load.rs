@@ -183,3 +183,136 @@ fn device7_load_selects_cube_faces_and_validates_before_the_first_copy() {
     d.load(&mut r, &dst, None, &partial, None, mask).unwrap();
     assert_eq!(word(&dst, NegativeY, 2), 13);
 }
+
+#[test]
+fn device7_resumes_overlapping_faces_and_replaces_only_a_valid_load() {
+    use crate::directdraw::{Access, CubeFace};
+    struct Copy {
+        defer: Option<u64>,
+        issued: Vec<u64>,
+    }
+    impl Renderer for Copy {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn copy_rect(
+            &mut self,
+            _: &Image,
+            _: Rect,
+            dest: &Image,
+            _: u32,
+            _: u32,
+        ) -> std::result::Result<(), RenderError> {
+            if self.defer == Some(dest.id()) {
+                self.defer = None;
+                return Err(RenderError::WouldBlock);
+            }
+            self.issued.push(dest.id());
+            Err(RenderError::Unsupported)
+        }
+    }
+    let dd = factory();
+    let d = device(&dd, Version::V7);
+    let mask = CubeFace::PositiveX.caps() | CubeFace::NegativeZ.caps();
+    let desc = SurfaceDesc::cube_texture(4, PixelFormat::Index8, mask);
+    let tex = dd.create_surface(desc).unwrap();
+    let other = dd.create_surface(desc).unwrap();
+    let x = tex.texture_image().unwrap();
+    let z = tex.cube_face(CubeFace::NegativeZ).unwrap();
+    let zid = z.texture_image().unwrap().id();
+    let area = Rect {
+        left: 0,
+        top: 0,
+        right: 3,
+        bottom: 1,
+    };
+    let shift = |r: &mut Copy| d.load(r, &tex, Some([1, 0]), &tex, Some(area), mask);
+    let mut r = Copy {
+        defer: Some(zid),
+        issued: Vec::new(),
+    };
+    x.try_write(|b| b[..4].copy_from_slice(&[1, 2, 3, 4]))
+        .unwrap();
+    assert_eq!(shift(&mut r), Err(RenderError::WouldBlock.into()));
+    let invalid = Rect { right: 5, ..area };
+    assert_eq!(
+        d.load(&mut r, &other, None, &tex, Some(invalid), mask),
+        Err(Direct3dError::INVALID_PARAMETERS)
+    );
+    // The completed face can be locked while the other face resumes.
+    let held = tex.lock(None, Access::Read).unwrap();
+    shift(&mut r).unwrap();
+    drop(held);
+    assert_eq!(x.try_read(|b| b[..4].to_vec()).unwrap(), [1, 1, 2, 3]);
+    assert_eq!(r.issued, [x.id(), zid]);
+
+    // A locked unselected face must not prevent a new request on +X.
+    let held = z.lock(None, Access::Read).unwrap();
+    d.load(&mut r, &other, None, &tex, None, CubeFace::PositiveX.caps())
+        .unwrap();
+    assert_eq!(
+        other
+            .texture_image()
+            .unwrap()
+            .try_read(|b| b[..4].to_vec())
+            .unwrap(),
+        [1, 1, 2, 3]
+    );
+    drop(held);
+    r.defer = Some(zid);
+    assert_eq!(shift(&mut r), Err(RenderError::WouldBlock.into()));
+    d.load(&mut r, &tex, None, &other, None, CubeFace::PositiveX.caps())
+        .unwrap();
+    shift(&mut r).unwrap();
+    assert_eq!(x.try_read(|b| b[..4].to_vec()).unwrap(), [1, 1, 1, 2]);
+}
+
+#[test]
+fn preload_from_a_retained_plain_mip_uses_the_resource_lod() {
+    #[derive(Default)]
+    struct Uploads(Vec<u64>, Option<u64>);
+    impl Renderer for Uploads {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn preload(&mut self, image: &Image) -> std::result::Result<(), RenderError> {
+            if self.1 == Some(image.id()) {
+                self.1 = None;
+                return Err(RenderError::WouldBlock);
+            }
+            self.0.push(image.id());
+            Ok(())
+        }
+    }
+    let dd = factory();
+    let d = device(&dd, Version::V7);
+    let mut desc = SurfaceDesc::texture(8, 8, PixelFormat::Argb8888);
+    desc.managed = true;
+    desc.mip_levels = 4;
+    let top = dd.create_surface(desc).unwrap();
+    let ids: Vec<_> = (0..4)
+        .map(|n| top.mip_level(n).unwrap().texture_image().unwrap().id())
+        .collect();
+    let weak = top.texture_image().unwrap().downgrade();
+    let mip = top.mip_level(2).unwrap();
+    drop(top);
+    let mut r = Uploads::default();
+    mip.set_lod(3).unwrap();
+    d.preload(&mut r, &mip).unwrap();
+    assert_eq!(r.0, &ids[3..]);
+    mip.set_lod(0).unwrap();
+    r.0.clear();
+    r.1 = Some(ids[2]);
+    assert_eq!(d.preload(&mut r, &mip), Err(RenderError::WouldBlock.into()));
+    assert_eq!(r.0, &ids[..2]);
+    d.preload(&mut r, &mip).unwrap();
+    assert_eq!(r.0, ids);
+    drop(mip);
+    assert!(weak.upgrade().is_none());
+}

@@ -132,6 +132,7 @@ impl SurfaceDesc {
 pub struct Surface {
     pub(super) inner: Rc<Record>,
     cube: Option<Rc<Cube>>,
+    mip_owner: Option<Rc<Record>>,
     pub(super) version: Version,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,6 +151,7 @@ pub(super) struct Record {
     storage: RefCell<Rc<Storage>>,
     attachment: Attachment,
     cube: std::cell::OnceCell<Weak<Cube>>,
+    mip_root: std::cell::OnceCell<Weak<Record>>,
     backs: RefCell<Vec<Surface>>,
     mip: RefCell<Option<Surface>>,
     next_flip: RefCell<Weak<Record>>,
@@ -221,6 +223,7 @@ impl Surface {
         Ok(Self {
             version: dd.surface_version(),
             cube: None,
+            mip_owner: None,
             inner: Rc::new(Record {
                 id: next_id(),
                 creator: dd.clone(),
@@ -231,6 +234,7 @@ impl Surface {
                 storage: RefCell::new(storage),
                 attachment,
                 cube: Default::default(),
+                mip_root: Default::default(),
                 backs: RefCell::default(),
                 mip: RefCell::default(),
                 next_flip: RefCell::default(),
@@ -362,6 +366,9 @@ impl Surface {
                 ..desc
             };
             let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), Attachment::Mip)?;
+            // Internal parent-to-child handles do not pin their parent. Public
+            // mip views retain the whole resource in from_record.
+            let _ = child.inner.mip_root.set(Rc::downgrade(&root.inner));
             created.push(Rc::downgrade(&child.inner));
             *parent.inner.mip.borrow_mut() = Some(child.clone());
             parent = child;
@@ -411,10 +418,12 @@ impl Surface {
     }
     pub(super) fn from_record(inner: Rc<Record>, version: Version) -> Self {
         let cube = inner.cube.get().and_then(Weak::upgrade);
+        let mip_owner = inner.mip_root.get().and_then(Weak::upgrade);
         Self {
             version,
             inner,
             cube,
+            mip_owner,
         }
     }
     pub fn query_interface(&self, version: Version) -> Self {
@@ -536,6 +545,12 @@ impl Surface {
     }
     pub(super) fn is_first_back_buffer(&self) -> bool {
         self.inner.attachment == Attachment::FlipBuffer(0)
+    }
+    pub(crate) fn texture_root(&self) -> Self {
+        match &self.mip_owner {
+            Some(owner) => Self::from_record(owner.clone(), self.version),
+            None => self.clone(),
+        }
     }
     pub fn is_mip_sublevel(&self) -> bool {
         self.inner.attachment == Attachment::Mip

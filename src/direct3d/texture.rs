@@ -22,13 +22,19 @@ pub(super) struct Load {
     keys: ColorKeys,
 }
 
-impl Load {
-    pub fn plan(
+#[derive(Clone, Copy)]
+struct MipCopy {
+    source_level: u32,
+    rect: Rect,
+    point: [u32; 2],
+}
+impl MipCopy {
+    fn layout(
         dest: &Surface,
         source: &Surface,
         rect: Option<Rect>,
         mut point: [u32; 2],
-    ) -> Result<Self> {
+    ) -> Result<Vec<Self>> {
         let s = source.descriptor();
         let d = dest.descriptor();
         let mut region = rect.unwrap_or(Rect {
@@ -42,37 +48,40 @@ impl Load {
                 && r.top < r.bottom
                 && r.right <= w
                 && r.bottom <= h
-                && p[0].checked_add(r.right - r.left).is_some_and(|x| x <= w)
-                && p[1].checked_add(r.bottom - r.top).is_some_and(|y| y <= h)
+                && p[0]
+                    .checked_add(r.right - r.left)
+                    .is_some_and(|end| end <= w)
+                && p[1]
+                    .checked_add(r.bottom - r.top)
+                    .is_some_and(|end| end <= h)
         };
         if !source.same_device(dest)
+            || s.format != d.format
             || !fits(region, point, s.width, s.height)
-            || d.format != s.format
         {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
         let mut levels = Vec::new();
-        for level in 0..s.mip_levels {
-            if levels.len() == d.mip_levels as usize {
-                break;
-            }
-            let src = source.mip_level(level)?.texture_image()?;
-            let dst = dest.mip_level(levels.len() as u32)?.texture_image()?;
-            if src.width() == dst.width() && src.height() == dst.height() {
-                // Odd sizes saturate to one at the end of a mip chain.
-                region.right = region.right.min(src.width());
-                region.bottom = region.bottom.min(src.height());
-                if !fits(region, point, src.width(), src.height()) {
+        for n in 0..s.mip_levels {
+            let width = (s.width >> n).max(1);
+            let height = (s.height >> n).max(1);
+            let next = levels.len() as u32;
+            if (width, height) == ((d.width >> next).max(1), (d.height >> next).max(1)) {
+                region.right = region.right.min(width);
+                region.bottom = region.bottom.min(height);
+                if !fits(region, point, width, height) {
                     return Err(Direct3dError::INVALID_PARAMETERS);
                 }
-                levels.push(CopyLevel {
-                    source: src,
-                    dest: dst,
+                levels.push(Self {
+                    source_level: n,
                     rect: region,
                     point,
                 });
+                if levels.len() as u32 == d.mip_levels {
+                    return Ok(levels);
+                }
             }
-            point = point.map(|x| x / 2);
+            point = point.map(|v| v / 2);
             region = Rect {
                 left: region.left / 2,
                 top: region.top / 2,
@@ -80,8 +89,29 @@ impl Load {
                 bottom: region.bottom.div_ceil(2),
             };
         }
-        if levels.len() != d.mip_levels as usize {
-            return Err(Direct3dError::INVALID_PARAMETERS);
+        Err(Direct3dError::INVALID_PARAMETERS)
+    }
+}
+impl Load {
+    pub fn plan(
+        dest: &Surface,
+        source: &Surface,
+        rect: Option<Rect>,
+        point: [u32; 2],
+    ) -> Result<Self> {
+        let load = Self::capture(dest, source, &MipCopy::layout(dest, source, rect, point)?)?;
+        load.check_access()?;
+        Ok(load)
+    }
+    fn capture(dest: &Surface, source: &Surface, layout: &[MipCopy]) -> Result<Self> {
+        let mut levels = Vec::with_capacity(layout.len());
+        for (dest_level, part) in layout.iter().enumerate() {
+            levels.push(CopyLevel {
+                source: source.mip_level(part.source_level)?.backing_image()?,
+                dest: dest.mip_level(dest_level as u32)?.backing_image()?,
+                rect: part.rect,
+                point: part.point,
+            });
         }
         Ok(Self {
             source: source.clone(),
@@ -90,6 +120,26 @@ impl Load {
             levels,
             next: 0,
         })
+    }
+    fn check_access(&self) -> Result<()> {
+        if self.levels[self.next..]
+            .iter()
+            .any(|l| l.source.leased() || l.dest.leased())
+        {
+            return Err(directdraw::Error::SurfaceBusy.into());
+        }
+        Ok(())
+    }
+    fn same_request(&self, other: &Self) -> bool {
+        self.source.id() == other.source.id()
+            && self.dest.id() == other.dest.id()
+            && self.levels.len() == other.levels.len()
+            && self.levels.iter().zip(&other.levels).all(|(a, b)| {
+                a.source.id() == b.source.id()
+                    && a.dest.id() == b.dest.id()
+                    && a.rect == b.rect
+                    && a.point == b.point
+            })
     }
 
     pub fn plan_keys(&mut self, keys: &mut BTreeMap<u64, ColorKeys>) {
@@ -160,6 +210,50 @@ impl CopyLevel {
         Ok(())
     }
 }
+pub(super) struct PendingTransfers<T> {
+    items: Vec<T>,
+    next: usize,
+}
+impl<T> PendingTransfers<T> {
+    fn run(
+        slot: &RefCell<Option<Self>>,
+        requested: Vec<T>,
+        same: impl Fn(&T, &T) -> bool,
+        validate: impl Fn(&T) -> Result<()>,
+        mut issue: impl FnMut(&mut T) -> Result<()>,
+    ) -> Result<()> {
+        let mut saved = slot
+            .try_borrow_mut()
+            .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?;
+        // A replacement must validate before superseding the saved cursor.
+        let previous = saved.as_ref().filter(|batch| {
+            batch.items.len() == requested.len()
+                && batch.items.iter().zip(&requested).all(|(a, b)| same(a, b))
+        });
+        let remaining = previous.map_or(requested.as_slice(), |batch| &batch.items[batch.next..]);
+        for item in remaining {
+            validate(item)?;
+        }
+        if previous.is_none() {
+            *saved = Some(Self {
+                items: requested,
+                next: 0,
+            });
+        }
+        let batch = saved.as_mut().unwrap();
+        while let Some(item) = batch.items.get_mut(batch.next) {
+            if let Err(error) = issue(item) {
+                if error != Direct3dError::from(RenderError::WouldBlock) {
+                    *saved = None;
+                }
+                return Err(error);
+            }
+            batch.next += 1;
+        }
+        *saved = None;
+        Ok(())
+    }
+}
 impl Device {
     /// The exact native backing needed by a keyed draw that returned WASSTILLDRAWING.
     /// Read it back through the renderer, then retry the draw or execute buffer.
@@ -198,38 +292,53 @@ impl Device {
         if src.is_mip_sublevel() || dest.is_mip_sublevel() {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
-        self.check_texture(dest)?;
-        self.check_texture(src)?;
-        let point = point.unwrap_or([0, 0]);
+        for texture in [dest, src] {
+            self.check_load_texture(texture)?;
+        }
+        let layout = MipCopy::layout(dest, src, region, point.unwrap_or([0, 0]))?;
+        let mut copies = Vec::new();
         match (src.cube_face_kind(), dest.cube_face_kind()) {
-            (None, None) => Load::plan(dest, src, region, point)?.issue(r),
+            (None, None) => copies.push(Load::capture(dest, src, &layout)?),
             (Some(_), Some(_)) => {
-                // Validate every source face and mip subset before the first copy.
-                let mut copies = Vec::new();
+                // All faces in each cube share its descriptor. Check the face subset
+                // independently of storage, then capture only selected subresources.
                 for (face, source) in src.cube_faces() {
                     let target = dest
                         .cube_face(face)
                         .map_err(|_| Direct3dError::INVALID_PARAMETERS)?;
-                    let copy = Load::plan(&target, &source, region, point)?;
-                    if face.caps() & flags != 0 {
-                        copies.push(copy);
+                    if flags & face.caps() != 0 {
+                        copies.push(Load::capture(&target, &source, &layout)?);
                     }
                 }
-                for mut copy in copies {
-                    copy.issue(r)?;
-                }
-                Ok(())
             }
-            _ => Err(Direct3dError::INVALID_PARAMETERS),
+            _ => return Err(Direct3dError::INVALID_PARAMETERS),
         }
+        PendingTransfers::run(
+            &self.suspended_load,
+            copies,
+            Load::same_request,
+            Load::check_access,
+            |copy| copy.issue(r),
+        )
+    }
+    fn check_load_texture(&self, texture: &Surface) -> Result<()> {
+        if !self.target.same_device(texture) {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
+        if texture.descriptor().role != directdraw::Role::Texture {
+            return Err(directdraw::Error::InvalidCaps.into());
+        }
+        Ok(())
     }
     pub fn preload(&self, r: &mut impl Renderer, texture: &Surface) -> Result<()> {
         self.at_least(Version::V7)?;
-        self.check_texture(texture)?;
+        self.check_load_texture(texture)?;
+        let texture = texture.texture_root();
         let mut images = Vec::new();
         let mut collect = |face: &Surface| -> Result<()> {
             for n in face.lod().unwrap_or(0)..face.descriptor().mip_levels {
-                images.push(face.mip_level(n)?.texture_image()?);
+                let image = face.mip_level(n)?.backing_image()?;
+                images.push((image.revision(), image));
             }
             Ok(())
         };
@@ -238,12 +347,21 @@ impl Device {
                 collect(&face)?;
             }
         } else {
-            collect(texture)?;
+            collect(&texture)?;
         }
-        for image in images {
-            r.preload(&image)?;
-        }
-        Ok(())
+        PendingTransfers::run(
+            &self.suspended_preload,
+            images,
+            |(ra, a), (rb, b)| a.id() == b.id() && ra == rb,
+            |(_, img)| {
+                if img.leased() {
+                    Err(directdraw::Error::SurfaceBusy.into())
+                } else {
+                    Ok(())
+                }
+            },
+            |(_, img)| r.preload(img).map_err(Into::into),
+        )
     }
     pub fn evict_managed_textures(&self, r: &mut impl Renderer) -> Result<()> {
         self.at_least(Version::V3)?;

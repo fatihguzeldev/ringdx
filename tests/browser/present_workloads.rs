@@ -316,10 +316,8 @@ pub async fn verify_copy_rectangles(
     let region = PresentRequest {
         source: Some(SignedRect::new(-1, 0, 3, 2)),
         destination: Some(SignedRect::new(-2, 1, 6, 3)),
-        dirty_region: Some(vec![
-            SignedRect::new(0, 0, 1, 2),
-            SignedRect::new(2, 0, 3, 2),
-        ]),
+        dirty_region: (!eight)
+            .then(|| vec![SignedRect::new(0, 0, 1, 2), SignedRect::new(2, 0, 3, 2)]),
         ..Default::default()
     };
     device

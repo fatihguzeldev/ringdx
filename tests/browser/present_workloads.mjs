@@ -298,7 +298,7 @@ async function copyRectangles() {
         let expected = [176, 32, 48, 255];
         if (y === 1 || y === 2) {
           if (x < 2) expected = [48, 176, 64, 255];
-          if (x === 4 || x === 5) expected = [48, 64, 176, 255];
+          if (x >= (eight ? 2 : 4) && x < 6) expected = [48, 64, 176, 255];
         }
         const i = (8 * y + x) * 4;
         if (expected.some((byte, n) => rgba[i + n] !== byte))

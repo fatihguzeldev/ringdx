@@ -305,6 +305,28 @@ impl Device {
         };
         Ok(value.unwrap_or_else(|| Rc::new([std::array::from_fn(|n| n as u16 * 257); 3])))
     }
+    fn primary_window(&self) -> u64 {
+        if self.params.window != 0 {
+            self.params.window
+        } else {
+            self.creation.focus_window
+        }
+    }
+    /// For a null HWND the host checks fullscreen ownership. With a window it
+    /// reports client-area occlusion, which can include other logical windows.
+    pub fn check_device_state_on(
+        &self,
+        renderer: &impl Renderer,
+        window: u64,
+        host_occluded: bool,
+    ) -> Result<PresentStatus> {
+        let hidden = window != 0
+            && renderer
+                .output_hidden(window, self.primary_window())
+                .is_some_and(|signal| signal.is_complete());
+        self.checked_present_status(host_occluded || hidden)
+    }
+
     pub fn present(
         &mut self,
         render: &mut impl Renderer,
@@ -339,11 +361,7 @@ impl Device {
         };
         let periods = params.refresh_periods(self.version);
         let copies = params.swap_effect.copies();
-        let primary_window = if self.params.window != 0 {
-            self.params.window
-        } else {
-            self.creation.focus_window
-        };
+        let primary_window = self.primary_window();
         let pending_tick = pending_tick.filter(|tick| !tick.is_complete());
         let hidden = if self.version == Version::D3d9Ex {
             render.output_hidden(

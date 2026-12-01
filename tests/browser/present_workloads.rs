@@ -28,6 +28,7 @@ pub async fn setup_present_workload(
     let (width, height) = (canvas.width(), canvas.height());
     let factory = Factory::new(Version::D3d9Ex);
     let params = PresentationParameters {
+        window: 1,
         swap_effect: if copy {
             SwapEffect::Copy
         } else {
@@ -207,6 +208,10 @@ impl PresentWorkload {
             self.device.end_scene().map_err(js)?;
         }
         Ok(())
+    }
+    pub fn check_occluded(&self, window: u32, host_occluded: bool) -> Result<bool, JsValue> {
+        self.device.check_device_state_on(&self.gpu, u64::from(window), host_occluded)
+            .map(|status| status == ex::PresentStatus::Occluded).map_err(js)
     }
     pub fn try_present(&mut self, flags: u32) -> Result<bool, JsValue> {
         match self.device.present(

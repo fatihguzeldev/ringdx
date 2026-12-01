@@ -251,6 +251,9 @@ async function visibilityWait(teardown) {
       throw Error(
         "hidden window submitted work or retained a scheduled refresh",
       );
+    if (!fixture.check_occluded(1, false) || fixture.check_occluded(0, false)
+        || !fixture.check_occluded(0, true))
+      throw Error("CheckDeviceState lost the distinction between HWND and fullscreen ownership");
     if (teardown)
       window.dispatchEvent(
         new PageTransitionEvent("pageshow", { persisted: true }),

@@ -348,11 +348,15 @@ impl Device {
         }
     }
     pub fn check_device_state(&self) -> Result<PresentStatus> {
+        self.checked_present_status(self.occluded)
+    }
+
+    pub(super) fn checked_present_status(&self, occluded: bool) -> Result<PresentStatus> {
         if self.version != Version::D3d9Ex {
             return Err(Error::INVALID_CALL);
         }
         self.live()?;
-        Ok(if self.occluded {
+        Ok(if occluded {
             PresentStatus::Occluded
         } else if self.mode_changed {
             PresentStatus::ModeChanged

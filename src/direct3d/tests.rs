@@ -283,3 +283,75 @@ fn load_matches_mip_levels_and_handles_overlapping_coordinates() {
         [0, 0, 1, 2]
     );
 }
+
+#[test]
+fn visibility_uses_revision_specific_masks_and_tangency() {
+    let d = device(&factory(), Version::V7);
+    let spheres = [
+        ([0., 0., 0.5], 0.125),
+        ([-2., 0., 0.5], 0.125),
+        ([-0.75, 0., 0.5], 0.25),
+    ];
+    assert_eq!(
+        d.compute_sphere_visibility(Version::V3, &spheres).unwrap(),
+        [0, 2 | (2 << 2), 1 | (1 << 2)]
+    );
+    assert_eq!(
+        d.compute_sphere_visibility(Version::V7, &spheres).unwrap(),
+        [0, 0x1001, 0]
+    );
+}
+#[test]
+fn a_blocked_submission_resumes_without_replaying_accepted_primitives() {
+    struct BlockOnce {
+        next: usize,
+        blocked: usize,
+        submitted: usize,
+    }
+    impl Renderer for BlockOnce {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            self.next += 1;
+            if self.next == self.blocked {
+                return Err(RenderError::WouldBlock);
+            }
+            self.submitted += 1;
+            Ok(())
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            Ok(())
+        }
+    }
+    let dd = factory();
+    let mut d = device(&dd, Version::V2);
+    let v = ViewportObject::new(Viewport::full(32, 32)).unwrap();
+    d.add_viewport(&v).unwrap();
+    d.begin_scene().unwrap();
+    let tri = [3, 8, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0];
+    let mut bytes = tri.to_vec();
+    bytes.extend(tri);
+    bytes.extend([11, 0, 0, 0]);
+    let mut buf = execute_buffer(&bytes);
+    let mut r = BlockOnce {
+        next: 0,
+        blocked: 2,
+        submitted: 0,
+    };
+    assert_eq!(
+        d.execute(&mut r, &mut buf, &v),
+        Err(RenderError::WouldBlock.into())
+    );
+    assert_eq!(r.submitted, 1);
+    d.set_render_state(14, 0).unwrap();
+    d.execute(&mut r, &mut buf, &v).unwrap();
+    assert_eq!(r.submitted, 2);
+    assert_eq!(d.render_state(14).unwrap(), 0);
+    d.begin(Primitive::Triangles, VertexType::Transformed)
+        .unwrap();
+    for v in triangle().chunks_exact(32) {
+        d.vertex(v).unwrap();
+    }
+    r.blocked = r.next + 1;
+    assert_eq!(d.end(&mut r), Err(RenderError::WouldBlock.into()));
+    d.end(&mut r).unwrap();
+    assert_eq!(r.submitted, 3);
+}

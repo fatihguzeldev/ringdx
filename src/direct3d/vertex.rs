@@ -16,6 +16,7 @@ impl ShadedVertex {
             clip_position: self.position,
             color: self.diffuse,
             texcoord: [self.texcoords[coord][0], self.texcoords[coord][1]],
+            ..Default::default()
         }
     }
 }
@@ -919,7 +920,7 @@ pub(super) fn argb(value: u32) -> [f32; 4] {
     [16, 8, 0, 24].map(|shift| ((value >> shift) & 255) as f32 / 255.0)
 }
 
-fn pack_argb(value: [f32; 4]) -> u32 {
+pub(super) fn pack_argb(value: [f32; 4]) -> u32 {
     let [red, green, blue, alpha] = value.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
     (alpha << 24) | (red << 16) | (green << 8) | blue
 }

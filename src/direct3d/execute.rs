@@ -414,7 +414,7 @@ pub struct ExecuteBuffer {
     data: ExecuteData,
     locked: bool,
     plan: OnceCell<Arc<ExecutePlan>>,
-    pending:Option<(u32,u32,Execution)>,
+    pending: Option<(u32, u32, Execution)>,
 }
 impl ExecuteBuffer {
     pub fn new(size: usize) -> super::Result<Self> {
@@ -431,7 +431,7 @@ impl ExecuteBuffer {
             data: ExecuteData::default(),
             locked: false,
             plan: OnceCell::new(),
-            pending:None,
+            pending: None,
         })
     }
     pub fn lock(&mut self) -> super::Result<&mut [u8]> {
@@ -440,7 +440,7 @@ impl ExecuteBuffer {
         }
         self.locked = true;
         self.plan.take();
-        self.pending=None;
+        self.pending = None;
         Ok(&mut self.bytes)
     }
     pub fn unlock(&mut self) -> super::Result<()> {
@@ -458,7 +458,7 @@ impl ExecuteBuffer {
             .map_err(|_| E::INVALID_PARAMETERS)?;
         self.data = data;
         self.plan.take();
-        self.pending=None;
+        self.pending = None;
         Ok(())
     }
     pub fn data(&self) -> ExecuteData {
@@ -496,7 +496,7 @@ enum Work {
 struct Execution {
     work: Vec<Work>,
     next: usize,
-    writes:std::collections::BTreeSet<super::Key>,
+    writes: std::collections::BTreeSet<super::Key>,
     picks: Vec<PickRecord>,
     status: ExecuteStatus,
     processed: u64,
@@ -513,26 +513,35 @@ impl Device {
         if !self.scene {
             return Err(E::NOT_IN_SCENE);
         }
-        let mut run=match buffer.pending.take() {
-            Some((dev,vp,run)) if (dev,vp)==(self.id,viewport.id) => run,
-            Some(other) => { buffer.pending=Some(other); return Err(E::INVALID_PARAMETERS); }
-            None => self.plan_execute(buffer,viewport,None)?,
+        let mut run = match buffer.pending.take() {
+            Some((dev, vp, run)) if (dev, vp) == (self.id, viewport.id) => run,
+            Some(other) => {
+                buffer.pending = Some(other);
+                return Err(E::INVALID_PARAMETERS);
+            }
+            None => self.plan_execute(buffer, viewport, None)?,
         };
-        while let Some(w)=run.work.get_mut(run.next) {
-            let result=match w {
-                Work::Draw(packet)=>self.finish_packet(r,packet),
-                Work::Load(load)=>load.issue(r),
+        while let Some(w) = run.work.get_mut(run.next) {
+            let result = match w {
+                Work::Draw(packet) => self.finish_packet(r, packet),
+                Work::Load(load) => load.issue(r),
             };
-            if let Err(e)=result {
-                if e==E::from(crate::graphics::RenderError::WouldBlock) {
-                    buffer.pending=Some((self.id,viewport.id,run));
+            if let Err(e) = result {
+                if e == E::from(crate::graphics::RenderError::WouldBlock) {
+                    buffer.pending = Some((self.id, viewport.id, run));
                 }
                 return Err(e);
             }
-            run.next+=1;
+            run.next += 1;
         }
-        for k in run.writes {self.state.copy_key(&run.values,k);}
-        for (key,m) in run.matrices {if let Some(slot)=self.matrices.get_mut(&key){*slot=m;}}
+        for k in run.writes {
+            self.state.copy_key(&run.values, k);
+        }
+        for (key, m) in run.matrices {
+            if let Some(slot) = self.matrices.get_mut(&key) {
+                *slot = m;
+            }
+        }
         self.stats.processed_vertices += run.processed;
         buffer.data.status = run.status;
         Ok(())
@@ -636,23 +645,9 @@ impl Device {
                         Operation::SetRender { state, value } => {
                             self.set_render_state(state, value)?
                         }
-                        Operation::SetLight { state, value } => match state {
-                            1 => {
-                                self.write(super::Key::Material).material = self
-                                    .materials
-                                    .get(&value)
-                                    .copied()
-                                    .ok_or(E::INVALID_PARAMETERS)?
-                            }
-                            2 => self.set_render_state(139, value)?,
-                            3 if value == 1 => {}
-                            4 => self.set_render_state(140, value)?,
-                            5 => self.set_render_state(36, value)?,
-                            6 => self.set_render_state(37, value)?,
-                            7 => self.set_render_state(38, value)?,
-                            8 => self.set_render_state(29, value)?,
-                            _ => return Err(E::UNSUPPORTED),
-                        },
+                        Operation::SetLight { state, value } => {
+                            self.set_light_state(state, value)?
+                        }
                         Operation::LoadTexture {
                             destination,
                             source,
@@ -688,6 +683,8 @@ impl Device {
                                 transform_for(&self.state, vp.get(), &lights, &target);
                             transform.lighting = flags & 7 == 0;
                             let mut extent: Option<[i32; 4]> = None;
+                            let mut union = 0;
+                            let mut intersection = 0xfff;
                             for n in 0..count as usize {
                                 let idx = usize::from(destination) + n;
                                 let at = (usize::from(first) + n) * 32;
@@ -701,6 +698,15 @@ impl Device {
                                     v.specular = old.specular;
                                 }
                                 if flags & 8 != 0 {
+                                    let d = super::draw::clip_distances(
+                                        &self.state,
+                                        &p,
+                                        vp.get(),
+                                        kind == FVF_TLVERTEX,
+                                    );
+                                    let mask = super::draw::clip_mask(&d);
+                                    union |= mask;
+                                    intersection &= mask;
                                     let [x, y, ..] = v.position;
                                     let val = [
                                         x.floor() as i32,
@@ -720,7 +726,9 @@ impl Device {
                                 output[idx] = Some(v);
                             }
                             if let Some(e) = extent {
-                                status.flags |= 2;
+                                status.flags |= 3;
+                                status.status =
+                                    (status.status & !0x00ff_ffff) | union | intersection << 12;
                                 status.extent = e
                             }
                             processed += u64::from(count);
@@ -786,11 +794,13 @@ impl Device {
         })();
         let values = std::mem::replace(&mut self.state, original);
         let mut matrices = std::mem::replace(&mut self.matrices, original_matrices);
-        matrices.retain(|k, m|self.matrices.get(k) != Some(m));
+        matrices.retain(|k, m| self.matrices.get(k) != Some(m));
         let writes = self.execute_writes.take().unwrap();
         outcome?;
         Ok(Execution {
-            next:0, writes, work,
+            next: 0,
+            writes,
+            work,
             picks,
             status,
             processed,

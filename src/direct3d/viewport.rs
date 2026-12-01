@@ -1,0 +1,212 @@
+use super::*;
+
+impl Device {
+    /// D3D3 packs two bits per frustum plane and an overall classification.
+    /// D3D7 returns clip union/intersection masks and honors enabled user planes.
+    pub fn compute_sphere_visibility(
+        &self,
+        view: Version,
+        spheres: &[([f32; 3], f32)],
+    ) -> Result<Vec<u32>> {
+        if !matches!(view, Version::V3 | Version::V7) {
+            return Err(Direct3dError::NO_INTERFACE);
+        }
+        self.at_least(view)?;
+        let m = vertex::multiply(
+            vertex::multiply(self.state.world[0], self.state.view),
+            self.state.projection,
+        );
+        let [left, right, bottom, top] = self.viewport().viewport_bounds();
+        let mut planes = [[0.; 4]; 12];
+        for (i, row) in m.into_iter().enumerate() {
+            let [x, y, z, w] = row;
+            let distances = [
+                x - left * w,
+                right * w - x,
+                top * w - y,
+                y - bottom * w,
+                z,
+                w - z,
+            ];
+            for (j, d) in distances.into_iter().enumerate() {
+                planes[j][i] = d;
+            }
+        }
+        planes[6..].copy_from_slice(&self.state.planes);
+        let enabled = 0x3f
+            | if view == Version::V7 {
+                self.state.render[152] << 6
+            } else {
+                0
+            };
+        let mut normalized = Vec::new();
+        for (i, p) in planes.into_iter().enumerate() {
+            if enabled & (1 << i) == 0 {
+                continue;
+            }
+            let len = vertex::dot([p[0], p[1], p[2]], [p[0], p[1], p[2]]).sqrt();
+            if !len.is_finite() || len == 0. {
+                return Err(Direct3dError::INVALID_MATRIX);
+            }
+            normalized.push((i, p.map(|v| v / len)));
+        }
+        spheres
+            .iter()
+            .map(|&(pos, radius)| {
+                if !pos.into_iter().chain([radius]).all(f32::is_finite) || radius < 0. {
+                    return Err(Direct3dError::INVALID_PARAMETERS);
+                }
+                let mut mask = 0;
+                let mut overall = 0;
+                for &(i, p) in &normalized {
+                    let d = pos[0] * p[0] + pos[1] * p[1] + pos[2] * p[2] + p[3];
+                    let intersect = if view == Version::V3 {
+                        d.abs() <= radius
+                    } else {
+                        d.abs() < radius
+                    };
+                    let class = if intersect {
+                        1
+                    } else if d < -radius {
+                        2
+                    } else {
+                        0
+                    };
+                    if view == Version::V3 {
+                        mask |= class << (2 + 2 * i);
+                        overall = overall.max(class);
+                    } else if class != 0 {
+                        mask |= 1 << i;
+                        if class == 2 {
+                            mask |= 1 << (12 + i);
+                        }
+                    }
+                }
+                Ok(mask | overall)
+            })
+            .collect()
+    }
+    pub fn transform_vertices(
+        &self,
+        v: &ViewportObject,
+        kind: VertexType,
+        bytes: &[u8],
+        count: usize,
+        lighting: bool,
+    ) -> Result<Vec<u8>> {
+        if v.data.borrow().owner != Some(self.id) {
+            return Err(Direct3dError::INVALID_VIEWPORT);
+        }
+        let format = VertexFormat::new(kind.fvf())?;
+        let src = format.decode(bytes, count, format.size())?;
+        let target = self.target.render_image()?;
+        let lights = self.lights_for(&self.state, Some(v));
+        let mut transform = draw::transform_for(&self.state, v.get(), &lights, &target);
+        transform.lighting = lighting;
+        let output = VertexFormat::new(FVF_TLVERTEX)?;
+        let mut bytes = Vec::with_capacity(src.len() * output.size());
+        for v in src {
+            output.encode(&transform.process(v)?.transformed()?, &mut bytes);
+        }
+        Ok(bytes)
+    }
+    pub fn clear_viewport(
+        &self,
+        r: &mut impl Renderer,
+        viewport: &ViewportObject,
+        rects: &[Rect],
+        color: bool,
+        depth: bool,
+    ) -> Result<()> {
+        if viewport.data.borrow().owner != Some(self.id) {
+            return Err(Direct3dError::INVALID_VIEWPORT);
+        }
+        let rgba = if color {
+            Some(match viewport.data.borrow().background {
+                Some(h) => vertex::pack_argb(
+                    self.materials
+                        .get(&h)
+                        .ok_or(Direct3dError::INVALID_PARAMETERS)?
+                        .diffuse,
+                ),
+                None => 0,
+            })
+        } else {
+            None
+        };
+        self.clear_view(r, viewport.get(), rects, rgba, depth.then_some(1.), None)
+    }
+    pub fn clear_viewport2(
+        &self,
+        r: &mut impl Renderer,
+        viewport: &ViewportObject,
+        rects: &[Rect],
+        color: Option<u32>,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        self.at_least(Version::V3)?;
+        if viewport.data.borrow().owner != Some(self.id) {
+            return Err(Direct3dError::INVALID_VIEWPORT);
+        }
+        self.clear_view(r, viewport.get(), rects, color, depth, stencil)
+    }
+}
+
+impl ViewportObject {
+    pub fn update_light(&self, id: u32, light: Light) -> Result<()> {
+        light.validate()?;
+        self.data
+            .borrow_mut()
+            .lights
+            .iter_mut()
+            .find(|(n, _)| *n == id)
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?
+            .1 = light;
+        Ok(())
+    }
+    pub fn lights(&self) -> Vec<(u32, Light)> {
+        self.data.borrow().lights.clone()
+    }
+    pub fn background(&self) -> Option<u32> {
+        self.data.borrow().background
+    }
+}
+impl Device {
+    pub fn light_state(&self, key: u32) -> Result<u32> {
+        match key {
+            1 => Ok(self.state.material_handle),
+            2 => self.render_state(139),
+            3 => Ok(2),
+            4 => self.render_state(140),
+            5..=7 => self.render_state(key + 31),
+            8 => self.render_state(141),
+            _ => Err(Direct3dError::INVALID_PARAMETERS),
+        }
+    }
+    pub fn set_light_state(&mut self, key: u32, value: u32) -> Result<()> {
+        match key {
+            1 => {
+                let m = if value == 0 {
+                    Material::default()
+                } else {
+                    *self
+                        .materials
+                        .get(&value)
+                        .ok_or(Direct3dError::INVALID_PARAMETERS)?
+                };
+                let s = self.write(Key::Material);
+                s.material = m;
+                s.material_handle = value;
+                Ok(())
+            }
+            2 => self.set_render_state(139, value),
+            3 if value == 2 => Ok(()),
+            3 => Err(Direct3dError::UNSUPPORTED),
+            4 => self.set_render_state(140, value),
+            5..=7 => self.set_render_state(key + 31, value),
+            8 => self.set_render_state(141, value),
+            _ => Err(Direct3dError::INVALID_PARAMETERS),
+        }
+    }
+}

@@ -10,6 +10,7 @@ struct CopyLevel {
 
 pub(super) struct Load {
     levels: Vec<CopyLevel>,
+    next: usize,
     source: Surface,
     dest: Surface,
 }
@@ -79,16 +80,18 @@ impl Load {
             source: source.clone(),
             dest: dest.clone(),
             levels,
+            next: 0,
         })
     }
 
-    pub fn issue(&self, r: &mut impl Renderer) -> Result<()> {
-        for l in &self.levels {
+    pub fn issue(&mut self, r: &mut impl Renderer) -> Result<()> {
+        while let Some(l) = self.levels.get(self.next) {
             match r.copy_rect(&l.source, l.rect, &l.dest, l.point[0], l.point[1]) {
                 Ok(()) => (),
                 Err(RenderError::Unsupported) => l.copy_cpu()?,
                 Err(e) => return Err(e.into()),
             }
+            self.next += 1;
         }
         if let (Ok(from), Ok(to)) = (self.source.palette(), self.dest.palette()) {
             let entries = from.snapshot();
@@ -148,6 +151,9 @@ impl Device {
         self.at_least(Version::V7)?;
         if flags != 0 {
             return Err(Direct3dError::UNSUPPORTED);
+        }
+        if src.is_mip_sublevel() || dest.is_mip_sublevel() {
+            return Err(Direct3dError::INVALID_PARAMETERS);
         }
         self.check_texture(dest)?;
         self.check_texture(src)?;

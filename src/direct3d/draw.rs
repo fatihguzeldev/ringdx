@@ -1,42 +1,57 @@
 use super::*;
-use crate::graphics::{Draw, DrawState, DrawVertex, Image};
+use crate::graphics::{
+    AddressMode, Draw, DrawState, DrawVertex, Image, SamplerState, StageProgram, TextureStage,
+};
 use vertex::{InputVertex, Processed, Transform};
 
-pub(super) struct Texture {
-    image: Image,
+#[derive(Default)]
+pub(super) struct Stage {
+    pub image: Option<Image>,
     palette: Option<Image>,
+    pub program: StageProgram,
+    sampler: SamplerState,
     coordinates: u32,
-    replace_rgb: bool,
-    replace_alpha: bool,
 }
-
 pub(super) struct Packet {
     pub target: Image,
     pub depth: Option<Image>,
-    pub texture: Option<Texture>,
+    pub stages: [Stage; 2],
+    pub texture_factor: u32,
+    pub fog_color: u32,
+    pub stencil_reference: u8,
     pub vertices: Vec<DrawVertex>,
     pub indices: Vec<u32>,
     pub state: DrawState,
     pub count: u64,
     pub primitive: Primitive,
+    pub clip: Option<ClipStatus>,
 }
 impl Packet {
     pub fn submit(&self, r: &mut impl Renderer) -> Result<()> {
         if self.indices.is_empty() {
             return Ok(());
         }
-        let texture = self
-            .texture
-            .as_ref()
-            .map(|texture| match &texture.palette {
-                Some(palette) => r.resolve_indexed(&texture.image, palette),
-                None => Ok(texture.image.clone()),
-            })
-            .transpose()?;
+        let mut resolved: [Option<Image>; 2] = Default::default();
+        for (i, s) in self.stages.iter().enumerate() {
+            if let Some(img) = &s.image {
+                resolved[i] = Some(match &s.palette {
+                    Some(pal) => r.resolve_indexed(img, pal)?,
+                    None => img.clone(),
+                });
+            }
+        }
+        let stages = std::array::from_fn(|i| TextureStage {
+            image: resolved[i].as_ref(),
+            program: self.stages[i].program,
+            sampler: self.stages[i].sampler,
+        });
         r.draw(Draw {
             target: &self.target,
             depth: self.depth.as_ref(),
-            texture: texture.as_ref(),
+            stages,
+            texture_factor: self.texture_factor,
+            fog_color: self.fog_color,
+            stencil_reference: self.stencil_reference,
             vertices: &self.vertices,
             indices: &self.indices,
             state: self.state,
@@ -154,44 +169,67 @@ impl Device {
         }
         Ok(())
     }
-    fn texture_mode(&self, state: &Values) -> Result<Option<Texture>> {
-        let stage = &state.stages[0];
-        if stage[1] == 1 {
-            return Ok(None);
+    fn texture_stages(&self, state: &Values, target: &Image) -> Result<[Stage; 2]> {
+        let mut result: [Stage; 2] = Default::default();
+        for (i, stage) in state.stages.iter().enumerate() {
+            if stage[1] == 1 {
+                break;
+            }
+            let rgb = stage_channel(stage[1], stage[2], stage[3])?;
+            if matches!(stage[4], 18..=21) {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
+            let alpha = stage_channel(stage[4], stage[5], stage[6])?;
+            let needs_texture = uses_texture(rgb) || uses_texture(alpha);
+            let bound = state.textures[i].as_ref();
+            if needs_texture && bound.is_none() {
+                break;
+            }
+            if i >= result.len()
+                || state.render[41] != 0
+                || state.render[144] != 0
+                || state.render[4] == 0
+                || state.render[128 + i] != 0
+                || state.render[5] != 0
+                || state.render[6] != 0
+                || !matches!(stage[24], 0 | 2)
+                || !matches!(stage[16], 1 | 2)
+                || !matches!(stage[17], 1 | 2)
+                || stage[18] != 1
+            {
+                return Err(Direct3dError::UNSUPPORTED);
+            }
+            let sampler = SamplerState {
+                address_u: address_mode(stage[13])?,
+                address_v: address_mode(stage[14])?,
+                linear_min: stage[17] == 2,
+                linear_mag: stage[16] == 2,
+            };
+            let image = if needs_texture {
+                Some(bound.unwrap().texture_image()?)
+            } else {
+                None
+            };
+            if image.as_ref().is_some_and(|img| img.id() == target.id()) {
+                return Err(Direct3dError::CONFLICTING_RENDER_STATE);
+            }
+            let palette = if image
+                .as_ref()
+                .is_some_and(|img| img.format() == PixelFormat::Index8)
+            {
+                Some(bound.unwrap().palette()?.image().clone())
+            } else {
+                None
+            };
+            result[i] = Stage {
+                image,
+                palette,
+                sampler,
+                program: StageProgram { rgb, alpha },
+                coordinates: stage[11],
+            };
         }
-        let Some(t) = state.textures[0].as_ref() else {
-            return Ok(None);
-        };
-        if state.stages[1][1] != 1
-            || state.render[41] != 0
-            || !matches!(stage[1], 2 | 4)
-            || !matches!(stage[4], 2 | 4)
-            || stage[2] != 2
-            || stage[3] != 1
-            || stage[5] != 2
-            || stage[6] != 1
-            || stage[13] != 1
-            || stage[14] != 1
-            || stage[16] != 1
-            || stage[17] != 1
-            || stage[18] != 1
-            || !matches!(stage[24], 0 | 2)
-        {
-            return Err(Direct3dError::UNSUPPORTED);
-        }
-        let image = t.texture_image()?;
-        let palette = if image.format() == PixelFormat::Index8 {
-            Some(t.palette()?.image().clone())
-        } else {
-            None
-        };
-        Ok(Some(Texture {
-            image,
-            palette,
-            coordinates: stage[11],
-            replace_rgb: stage[1] == 2,
-            replace_alpha: stage[4] == 2,
-        }))
+        Ok(result)
     }
     pub fn validate_device(&self) -> Result<u32> {
         self.state.pipeline(DrawTopology::TriangleList)?;
@@ -199,12 +237,15 @@ impl Device {
         if self.state.render[7] != 0 && self.target.depth_image()?.is_none() {
             return Err(Direct3dError::DEPTH_MISSING);
         }
-        if self
-            .texture_mode(&self.state)?
-            .is_some_and(|t| t.image.id() == target.id())
+        if self.state.render[52] != 0
+            && self
+                .target
+                .depth_image()?
+                .is_none_or(|z| z.format() != PixelFormat::Z24S8)
         {
-            return Err(Direct3dError::CONFLICTING_RENDER_STATE);
+            return Err(Direct3dError::STENCIL_MISSING);
         }
+        self.texture_stages(&self.state, &target)?;
         Ok(1)
     }
     pub(super) fn lights_for(&self, state: &Values, object: Option<&ViewportObject>) -> Vec<Light> {
@@ -237,18 +278,15 @@ impl Device {
         if state.render[7] != 0 && depth.is_none() {
             return Err(Direct3dError::DEPTH_MISSING);
         }
-        let texture = self.texture_mode(state)?;
-        if texture
-            .as_ref()
-            .is_some_and(|v| v.image.id() == target.id())
+        if draw_state.stencil.is_some()
+            && depth
+                .as_ref()
+                .is_none_or(|z| z.format() != PixelFormat::Z24S8)
         {
-            return Err(Direct3dError::CONFLICTING_RENDER_STATE);
+            return Err(Direct3dError::STENCIL_MISSING);
         }
-        let (coord, replace_rgb, replace_alpha) = texture
-            .as_ref()
-            .map(|t| (t.coordinates, t.replace_rgb, t.replace_alpha))
-            .unwrap_or((0, false, false));
-        let indices = primitive_indices(primitive, inputs.len(), indices)?;
+        let stages = self.texture_stages(state, &target)?;
+        let mut indices = primitive_indices(primitive, inputs.len(), indices)?;
         let per = match primitive.topology() {
             DrawTopology::PointList => 1,
             DrawTopology::LineList => 2,
@@ -259,10 +297,19 @@ impl Device {
         let transform = transform_for(state, viewport, &lights, &target);
         let mut vertices = Vec::with_capacity(inputs.len());
         let mut distances = Vec::with_capacity(inputs.len());
+        let mut clip = (self.clip.flags != 0 && !inputs.is_empty()).then_some(self.clip);
+        let mut union = 0;
+        let mut intersection = 0xfff;
+        let mut extent = [f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN];
         for &input in inputs {
             let p = transform.process(input)?;
-            let mut vert = p.vertex.draw((coord & 0xffff) as usize);
-            if let Some(t) = &texture {
+            let mut vert = p.vertex.draw(0);
+            for (i, stage) in stages
+                .iter()
+                .enumerate()
+                .take_while(|(_, s)| s.program.rgb != 0)
+            {
+                let coord = stage.coordinates;
                 let mut uv = match coord >> 16 {
                     0 => p.vertex.texcoords[(coord & 0xffff) as usize],
                     _ if input.transformed => return Err(Direct3dError::UNSUPPORTED),
@@ -281,8 +328,8 @@ impl Device {
                     }
                     _ => return Err(Direct3dError::UNSUPPORTED),
                 };
-                if !input.transformed && state.stages[0][24] == 2 {
-                    if t.coordinates >> 16 == 0 {
+                if !input.transformed && state.stages[i][24] == 2 {
+                    if coord >> 16 == 0 {
                         // The texture matrix uses the first missing component as homogeneous 1.
                         let n = input.texcoord_sizes[(coord & 0xffff) as usize];
                         if n < 4 {
@@ -290,47 +337,84 @@ impl Device {
                             uv[usize::from(n)] = 1.;
                         }
                     }
-                    uv = vertex::transform(uv, state.texture_transform[0]);
+                    uv = vertex::transform(uv, state.texture_transform[i]);
                 }
-                vert.texcoord = [uv[0], uv[1]];
-            }
-            if state.render[28] != 0 {
-                let fog = vertex::argb(state.render[34]);
-                for (out, &f) in vert.color[..3].iter_mut().zip(fog.iter()) {
-                    *out = f + (*out - f) * p.vertex.fog
+                if i == 0 {
+                    vert.texcoord = [uv[0], uv[1]];
+                } else {
+                    vert.texcoord1 = [uv[0], uv[1]];
                 }
             }
-            if replace_rgb {
-                vert.color[..3].fill(1.)
-            }
-            if replace_alpha {
-                vert.color[3] = 1.
-            }
-            if state.render[29] != 0 && p.vertex.specular[..3].iter().any(|&x| x != 0.) {
-                if texture.is_some() {
-                    return Err(Direct3dError::UNSUPPORTED);
-                }
-                for (ch, add) in vert.color[..3].iter_mut().zip(p.vertex.specular) {
-                    *ch = (*ch + add).min(1.)
-                }
-            }
+            vert.specular_fog[..3].copy_from_slice(&p.vertex.specular[..3]);
+            vert.specular_fog[3] = if state.render[28] != 0 {
+                p.vertex.fog
+            } else {
+                1.
+            };
             vertices.push(vert);
-            distances.push(clip_distances(state, &p, viewport, input.transformed));
+            let d = clip_distances(state, &p, viewport, input.transformed);
+            if clip.is_some() {
+                let mask = clip_mask(&d);
+                union |= mask;
+                intersection &= mask;
+                let [x, y, z, w] = p.screen;
+                if w != 0. {
+                    for (i, f) in [x / w, y / w, z / w].into_iter().enumerate() {
+                        extent[i * 2] = extent[i * 2].min(f);
+                        extent[i * 2 + 1] = extent[i * 2 + 1].max(f);
+                    }
+                }
+            }
+            distances.push(d);
+        }
+        if let Some(c) = &mut clip {
+            if c.flags & 1 != 0 {
+                c.status = union | (intersection << 12);
+            }
+            let n = if c.flags & 4 != 0 {
+                6
+            } else if c.flags & 2 != 0 {
+                4
+            } else {
+                0
+            };
+            if extent[0] <= extent[1] {
+                c.extent[..n].copy_from_slice(&extent[..n]);
+            }
+        }
+        if state.render[9] == 1 && per > 1 {
+            for primitive in indices.chunks_exact_mut(per) {
+                let color = vertices[primitive[0] as usize].color;
+                for idx in primitive {
+                    let mut v = vertices[*idx as usize];
+                    v.color = color;
+                    distances.push(distances[*idx as usize]);
+                    *idx = vertices.len() as u32;
+                    vertices.push(v);
+                }
+            }
         }
         let indices = clip_indices(&mut vertices, &distances, indices, per);
         Ok(Packet {
             target,
             depth,
-            texture,
+            stages,
+            texture_factor: state.render[60],
+            fog_color: state.render[34],
+            stencil_reference: state.render[57] as u8,
             vertices,
             indices,
             state: draw_state,
             count,
             primitive,
+            clip,
         })
     }
     pub(super) fn finish_packet(&mut self, r: &mut impl Renderer, p: &Packet) -> Result<()> {
         p.submit(r)?;
+        if let Some(clip) = p.clip {
+            self.clip = clip;
+        }
         self.stats.draws += 1;
         match p.primitive.topology() {
             DrawTopology::PointList => self.stats.points += p.count,
@@ -499,14 +583,18 @@ impl Device {
     }
     pub fn end(&mut self, r: &mut impl Renderer) -> Result<()> {
         let d = self.pending.take().ok_or(Direct3dError::NOT_IN_BEGIN)?;
-        self.draw_format(
+        let result = self.draw_format(
             r,
             d.primitive,
             d.format,
             &d.data,
             d.data.len() / d.format.size(),
             d.indices.as_deref(),
-        )
+        );
+        if result == Err(RenderError::WouldBlock.into()) {
+            self.pending = Some(d);
+        }
+        result
     }
 }
 pub(super) fn transform_for<'a>(
@@ -575,6 +663,11 @@ fn primitive_indices(p: Primitive, count: usize, input: Option<&[u16]>) -> Resul
         _ => return Err(Direct3dError::INVALID_PRIMITIVE),
     })
 }
+pub(super) fn clip_mask(d: &[f32; 12]) -> u32 {
+    d.iter()
+        .enumerate()
+        .fold(0, |mask, (n, &dist)| mask | (u32::from(dist < 0.) << n))
+}
 pub(super) fn clip_distances(
     s: &Values,
     p: &Processed,
@@ -588,7 +681,7 @@ pub(super) fn clip_distances(
         v.viewport_bounds()
     };
     let mut d = [1.; 12];
-    d[..6].copy_from_slice(&[x - l * w, r * w - x, y - b * w, t * w - y, z, w - z]);
+    d[..6].copy_from_slice(&[x - l * w, r * w - x, t * w - y, y - b * w, z, w - z]);
     if !transformed {
         for (i, plane) in s.planes.iter().enumerate() {
             if s.render[152] & (1 << i) != 0 {
@@ -681,7 +774,33 @@ fn intersection(
             clip_position: lerp(a.0.clip_position, b.0.clip_position, t),
             color: lerp(a.0.color, b.0.color, t),
             texcoord: lerp(a.0.texcoord, b.0.texcoord, t),
+            texcoord1: lerp(a.0.texcoord1, b.0.texcoord1, t),
+            specular_fog: lerp(a.0.specular_fog, b.0.specular_fog, t),
         },
         lerp(a.1, b.1, t),
     )
+}
+
+fn stage_channel(op: u32, a: u32, b: u32) -> Result<u32> {
+    if op == 1 {
+        return Ok(0);
+    }
+    if !matches!(op,2..=16|18..=21|24) || [a, b].into_iter().any(|arg| arg & 15 > 4) {
+        return Err(Direct3dError::UNSUPPORTED);
+    }
+    Ok(op | a << 8 | b << 16)
+}
+fn uses_texture(program: u32) -> bool {
+    let op = program & 255;
+    (op != 0 && ((op != 3 && program >> 8 & 15 == 2) || (op != 2 && program >> 16 & 15 == 2)))
+        || op == 13
+        || op == 15
+}
+fn address_mode(value: u32) -> Result<AddressMode> {
+    match value {
+        1 => Ok(AddressMode::Wrap),
+        2 => Ok(AddressMode::Mirror),
+        3 => Ok(AddressMode::Clamp),
+        _ => Err(Direct3dError::UNSUPPORTED),
+    }
 }

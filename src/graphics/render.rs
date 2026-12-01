@@ -15,6 +15,9 @@ pub struct DrawVertex {
     pub clip_position: [f32; 4],
     pub color: [f32; 4],
     pub texcoord: [f32; 2],
+    pub texcoord1: [f32; 2],
+    /// Post-combiner specular RGB and vertex fog factor.
+    pub specular_fog: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -61,6 +64,34 @@ pub enum BlendFactor {
     SrcAlphaSat,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StencilOp {
+    Keep,
+    Zero,
+    Replace,
+    IncrementClamp,
+    DecrementClamp,
+    Invert,
+    IncrementWrap,
+    DecrementWrap,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StencilState {
+    pub test: Compare,
+    pub fail: StencilOp,
+    pub depth_fail: StencilOp,
+    pub pass: StencilOp,
+    pub read_mask: u8,
+    pub write_mask: u8,
+}
+impl StencilState {
+    pub fn writes(self) -> bool {
+        self.write_mask != 0
+            && [self.fail, self.depth_fail, self.pass]
+                .iter()
+                .any(|op| *op != StencilOp::Keep)
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DrawState {
     pub topology: DrawTopology,
@@ -70,13 +101,46 @@ pub struct DrawState {
     pub blend: Option<(BlendFactor, BlendFactor)>,
     pub alpha_test: Compare,
     pub alpha_ref: u8,
+    pub stencil: Option<StencilState>,
+    pub specular_add: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AddressMode {
+    #[default]
+    Wrap,
+    Mirror,
+    Clamp,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SamplerState {
+    pub address_u: AddressMode,
+    pub address_v: AddressMode,
+    pub linear_min: bool,
+    pub linear_mag: bool,
+}
+/// Each channel implements a D3DTEXTUREOP with two D3DTA operands.
+/// Zero disables this stage. Operand 1 occupies bits 8-13 and operand 2 bits 16-21.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StageProgram {
+    pub rgb: u32,
+    pub alpha: u32,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TextureStage<'a> {
+    pub image: Option<&'a Image>,
+    pub program: StageProgram,
+    pub sampler: SamplerState,
+}
 /// Resolved backing allocations, borrowed for the duration of an immediate draw.
 pub struct Draw<'a> {
     pub target: &'a Image,
     pub depth: Option<&'a Image>,
-    pub texture: Option<&'a Image>,
+    pub stages: [TextureStage<'a>; 2],
+    pub texture_factor: u32,
+    pub stencil_reference: u8,
+    pub fog_color: u32,
     pub vertices: &'a [DrawVertex],
     /// Empty for a non-indexed draw.
     pub indices: &'a [u32],

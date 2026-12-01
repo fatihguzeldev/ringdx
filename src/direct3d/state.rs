@@ -1,7 +1,9 @@
 use super::vertex::{IDENTITY, Light, Material, Matrix, Viewport};
 use super::{Direct3dError as E, Result};
 use crate::directdraw::Surface;
-use crate::graphics::{BlendFactor, Compare, Cull, DrawState, DrawTopology};
+use crate::graphics::{
+    BlendFactor, Compare, Cull, DrawState, DrawTopology, StencilOp, StencilState,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub(super) struct Values {
     pub texture_transform: [Matrix; 8],
     pub viewport: Viewport,
     pub material: Material,
+    pub material_handle: u32,
     pub lights: BTreeMap<u32, Light>,
     pub enabled: BTreeSet<u32>,
     pub planes: [[f32; 4]; 6],
@@ -130,6 +133,7 @@ impl Values {
             texture_transform: [IDENTITY; 8],
             viewport,
             material: Material::default(),
+            material_handle: 0,
             lights: Default::default(),
             enabled: Default::default(),
             planes: [[0.; 4]; 6],
@@ -176,7 +180,10 @@ impl Values {
             Key::Texture(n) => self.textures[n] = from.textures[n].clone(),
             Key::Matrix(s) => *self.matrix(s).unwrap() = from.get_matrix(s).unwrap(),
             Key::Viewport => self.viewport = from.viewport,
-            Key::Material => self.material = from.material,
+            Key::Material => {
+                self.material = from.material;
+                self.material_handle = from.material_handle;
+            }
             Key::Light(n) => {
                 if let Some(&v) = from.lights.get(&n) {
                     self.lights.insert(n, v);
@@ -196,37 +203,64 @@ impl Values {
     }
     pub fn pipeline(&self, topology: DrawTopology) -> Result<DrawState> {
         let r = &self.render;
-        if r[8] != 3 || r[52] != 0 || r[35] != 0 || r[9] != 2 {
+        if r[8] != 3
+            || r[9] == 3
+            || (r[28] != 0 && r[35] != 0)
+            || r[2] != 0
+            || r[11] != 0
+            || r[12] != 13
+            || r[13] != u32::MAX
+            || r[33] != 0
+            || r[39] != 0
+            || r[40] != 0
+            || r[47] != 0
+            || (topology == DrawTopology::LineList && (r[10] != 0 || r[16] == 0))
+        {
             return Err(E::UNSUPPORTED);
         }
-        let mut state = DrawState::default();
-        state.topology = topology;
-        state.depth_test = if r[7] != 0 {
-            compare(r[23])?
-        } else {
-            Compare::Always
-        };
-        state.depth_write = r[7] != 0 && r[14] != 0;
-        state.cull = match r[22] {
-            1 => Cull::None,
-            2 => Cull::Clockwise,
-            3 => Cull::CounterClockwise,
-            _ => return Err(E::INVALID_PARAMETERS),
-        };
-        state.alpha_test = if r[15] != 0 {
-            compare(r[25])?
-        } else {
-            Compare::Always
-        };
-        state.alpha_ref = r[24] as u8;
-        if r[27] != 0 {
-            state.blend = Some(match r[19] {
-                12 => (BlendFactor::SrcAlpha, BlendFactor::InvSrcAlpha),
-                13 => (BlendFactor::InvSrcAlpha, BlendFactor::SrcAlpha),
-                _ => (blend(r[19])?, blend(r[20])?),
-            })
-        }
-        Ok(state)
+        Ok(DrawState {
+            topology,
+            depth_test: if r[7] != 0 {
+                compare(r[23])?
+            } else {
+                Compare::Always
+            },
+            depth_write: r[7] != 0 && r[14] != 0,
+            cull: match r[22] {
+                1 => Cull::None,
+                2 => Cull::Clockwise,
+                3 => Cull::CounterClockwise,
+                _ => return Err(E::INVALID_PARAMETERS),
+            },
+            alpha_test: if r[15] != 0 {
+                compare(r[25])?
+            } else {
+                Compare::Always
+            },
+            alpha_ref: r[24] as u8,
+            specular_add: r[29] != 0,
+            stencil: if r[52] == 0 {
+                None
+            } else {
+                Some(StencilState {
+                    test: compare(r[56])?,
+                    fail: stencil(r[53])?,
+                    depth_fail: stencil(r[54])?,
+                    pass: stencil(r[55])?,
+                    read_mask: r[58] as u8,
+                    write_mask: r[59] as u8,
+                })
+            },
+            blend: if r[27] == 0 {
+                None
+            } else {
+                Some(match r[19] {
+                    12 => (BlendFactor::SrcAlpha, BlendFactor::InvSrcAlpha),
+                    13 => (BlendFactor::InvSrcAlpha, BlendFactor::SrcAlpha),
+                    _ => (blend(r[19])?, blend(r[20])?),
+                })
+            },
+        })
     }
 }
 pub(super) fn compare(v: u32) -> Result<Compare> {
@@ -277,4 +311,21 @@ impl Block {
         }
         Self { keys, values: copy }
     }
+}
+
+fn stencil(v: u32) -> Result<StencilOp> {
+    use StencilOp::*;
+    [
+        Keep,
+        Zero,
+        Replace,
+        IncrementClamp,
+        DecrementClamp,
+        Invert,
+        IncrementWrap,
+        DecrementWrap,
+    ]
+    .get(v.wrapping_sub(1) as usize)
+    .copied()
+    .ok_or(E::INVALID_PARAMETERS)
 }

@@ -7,6 +7,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod texture;
+mod viewport;
 mod views;
 pub use views::{DeviceView, Immediate1, Immediate2, Immediate3, Immediate7};
 mod vertex;
@@ -48,9 +49,9 @@ impl Direct3dError {
     pub const STENCIL_MISSING: Self = Self::legacy(2071);
     pub const CONFLICTING_RENDER_STATE: Self = Self::legacy(2081);
     pub const INVALID_MATRIX: Self = Self::legacy(2084);
-    pub const INVALID_STATE_BLOCK: Self=Self::legacy(2100);
-    pub const IN_STATE_BLOCK: Self=Self::legacy(2101);
-    pub const NOT_IN_STATE_BLOCK: Self=Self::legacy(2102);
+    pub const INVALID_STATE_BLOCK: Self = Self::legacy(2100);
+    pub const IN_STATE_BLOCK: Self = Self::legacy(2101);
+    pub const NOT_IN_STATE_BLOCK: Self = Self::legacy(2102);
     pub const TOO_MANY_VERTICES: Self = Self::legacy(2085);
     const fn legacy(code: u32) -> Self {
         Self(0x8876_0000 | code)
@@ -78,6 +79,26 @@ pub enum Version {
     V2,
     V3,
     V7,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub render_targets: &'static [PixelFormat],
+    pub textures: &'static [PixelFormat],
+    pub depth_formats: &'static [PixelFormat],
+    pub max_texture_stages: u32,
+    pub user_clip_planes: u32,
+}
+impl Version {
+    pub fn capabilities(self) -> Capabilities {
+        use PixelFormat::*;
+        Capabilities {
+            render_targets: &[Bgr24, Xrgb8888, Argb8888],
+            textures: &[Index8, Rgb555, Rgb565, Bgr24, Xrgb8888, Argb8888],
+            depth_formats: &[Z16, Z24S8],
+            max_texture_stages: 2,
+            user_clip_planes: if self == Version::V7 { 6 } else { 0 },
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primitive {
@@ -221,7 +242,17 @@ impl Drop for Device {
 }
 impl Device {
     pub fn new(version: Version, target: Surface) -> Result<Self> {
+        if version == Version::V7 && !target.creator().supports_d3d7() {
+            return Err(Direct3dError::NO_INTERFACE);
+        }
         let image = target.render_image()?;
+        if !version
+            .capabilities()
+            .render_targets
+            .contains(&image.format())
+        {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
         let depth = target.depth_image()?.is_some();
         Ok(Self {
             id: token()?,
@@ -264,7 +295,14 @@ impl Device {
         if !self.target.same_device(&target) {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
-        target.render_image()?;
+        if !self
+            .version
+            .capabilities()
+            .render_targets
+            .contains(&target.render_image()?.format())
+        {
+            return Err(Direct3dError::UNSUPPORTED);
+        }
         target.depth_image()?;
         self.target = target;
         Ok(())
@@ -340,7 +378,9 @@ impl Device {
             .map_or(self.state.viewport, ViewportObject::get)
     }
     fn write(&mut self, key: Key) -> &mut Values {
-        if let Some(changed) = &mut self.execute_writes { changed.insert(key); }
+        if let Some(changed) = &mut self.execute_writes {
+            changed.insert(key);
+        }
         if let Some(block) = &mut self.recording {
             block.keys.insert(key);
             &mut block.values
@@ -351,6 +391,9 @@ impl Device {
     pub fn set_viewport(&mut self, v: Viewport) -> Result<()> {
         self.at_least(Version::V7)?;
         v.validate()?;
+        if self.recording.is_none() {
+            self.current = None;
+        }
         self.write(Key::Viewport).viewport = v;
         Ok(())
     }
@@ -404,6 +447,26 @@ impl Device {
         self.materials.insert(h, m);
         Ok(h)
     }
+    pub fn update_material(&mut self, h: u32, material: Material) -> Result<()> {
+        material.validate()?;
+        *self
+            .materials
+            .get_mut(&h)
+            .ok_or(Direct3dError::INVALID_PARAMETERS)? = material;
+        Ok(())
+    }
+    pub fn release_material(&mut self, h: u32) -> Result<()> {
+        self.materials
+            .remove(&h)
+            .map(|_| ())
+            .ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
+    pub fn release_texture_handle(&mut self, h: u32) -> Result<()> {
+        self.textures
+            .remove(&h)
+            .map(|_| ())
+            .ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
     pub fn register_texture(&mut self, t: &Surface) -> Result<u32> {
         self.check_texture(t)?;
         let h = token()?;
@@ -423,6 +486,10 @@ impl Device {
             .ok_or(Direct3dError::INVALID_PARAMETERS)?;
         self.textures.insert(a, y);
         self.textures.insert(b, x);
+        let active = self.state.render[1];
+        if active == a || active == b {
+            self.state.textures[0] = self.textures.get(&active).cloned();
+        }
         Ok(())
     }
     fn check_texture(&self, t: &Surface) -> Result<()> {
@@ -453,7 +520,9 @@ impl Device {
     pub fn set_material(&mut self, m: Material) -> Result<()> {
         self.at_least(Version::V7)?;
         m.validate()?;
-        self.write(Key::Material).material = m;
+        let state = self.write(Key::Material);
+        state.material = m;
+        state.material_handle = 0;
         Ok(())
     }
     pub fn material(&self) -> Material {
@@ -556,6 +625,9 @@ impl Device {
             .blocks
             .get(&id)
             .ok_or(Direct3dError::INVALID_STATE_BLOCK)?;
+        if b.keys.contains(&Key::Viewport) {
+            self.current = None;
+        }
         for &k in &b.keys {
             self.state.copy_key(&b.values, k)
         }

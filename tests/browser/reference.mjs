@@ -71,7 +71,7 @@ export async function reference(adapter, code, canvas) {
       layout,
       entries: [
         { binding: 0, resource: view },
-      { binding: 2, resource: view },
+        { binding: 2, resource: view },
         { binding: 1, resource: sampler },
       ],
     });

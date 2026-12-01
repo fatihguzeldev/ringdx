@@ -33,32 +33,14 @@ impl Renderer {
             .map_err(|_| RenderError::OutOfMemory)?;
         let (static_buffer, vertices, indices) = match geometry {
             Geometry::Stream(vertices, indices, id) => {
-                let start = u32::try_from(self.vertex_stream.len::<DrawVertex>())
-                    .map_err(|_| RenderError::OutOfMemory)?;
-                let end = start
-                    .checked_add(
-                        u32::try_from(vertices.len()).map_err(|_| RenderError::OutOfMemory)?,
-                    )
-                    .ok_or(RenderError::OutOfMemory)?;
-                let first = u32::try_from(self.index_stream.len::<u32>())
-                    .map_err(|_| RenderError::OutOfMemory)?;
-                let last = first
-                    .checked_add(
-                        u32::try_from(indices.len()).map_err(|_| RenderError::OutOfMemory)?,
-                    )
-                    .ok_or(RenderError::OutOfMemory)?;
-                let max = self.limits.max_buffer_size;
-                if end > i32::MAX as u32
-                    || u64::from(end) * size_of::<DrawVertex>() as u64 > max
-                    || u64::from(last) * 4 > max
-                {
-                    return Err(RenderError::OutOfMemory);
-                }
+                let start = self.vertex_stream.len::<DrawVertex>() as u32;
+                let first = self.index_stream.len::<u32>() as u32;
                 let slot = id.map(|id| stream::PreparedSlot {
                     id,
                     first_vertex: start,
                     first_index: first,
                 });
+                // The same snapshot at both starts has the same previously checked ends.
                 if slot.is_some_and(|slot| self.prepared_slots.reuse(slot)) {
                     let vbytes = size_of_val(vertices);
                     let ibytes = size_of_val(indices);
@@ -66,15 +48,13 @@ impl Renderer {
                     self.index_stream.reuse(ibytes);
                     self.stats.geometry_bytes_reused += vbytes as u64 + ibytes as u64;
                 } else {
-                    self.vertex_stream.reserve::<DrawVertex>(end)?;
-                    self.index_stream.reserve::<u32>(last)?;
-                    self.stats.geometry_bytes_packed += self.vertex_stream.append(vertices);
-                    self.stats.geometry_bytes_packed += self.index_stream.append(indices);
-                    if let Some(slot) = slot {
-                        self.prepared_slots.record(slot);
-                    }
+                    self.append_geometry(start, first, vertices, indices, slot)?;
                 }
-                (None, start..end, first..last)
+                (
+                    None,
+                    start..start + vertices.len() as u32,
+                    first..first + indices.len() as u32,
+                )
             }
             Geometry::Resident(buffer, range) => {
                 self.stats.static_draws += 1;
@@ -82,20 +62,18 @@ impl Renderer {
             }
         };
         // A render pass retains bindings between draws. Record them only when they change.
-        let untextured = match &groups {
-            Groups::Untextured(colors) => Some((key, *colors)),
-            Groups::Bound(_) => None,
-        };
-        let last = &mut self.batch.as_mut().unwrap().last_untextured;
-        let unchanged = untextured.is_some() && *last == untextured;
-        *last = untextured;
-        let bindings = if unchanged {
+        let bindings = if let Groups::Untextured(colors) = &groups
+            && self
+                .batch
+                .as_ref()
+                .unwrap()
+                .last_untextured
+                .as_ref()
+                .is_some_and(|(last_key, last_colors)| key == *last_key && colors == last_colors)
+        {
             None
         } else {
-            Some(Bindings {
-                groups: groups.resolve(self),
-                pipeline: self.pipelines.get(&self.device, &self.shaders, key),
-            })
+            Some(self.record_bindings(key, groups))
         };
         self.commands.push(Command {
             bindings,
@@ -106,6 +84,50 @@ impl Renderer {
             stencil,
         });
         Ok(())
+    }
+
+    #[inline(never)]
+    fn append_geometry(
+        &mut self,
+        start: u32,
+        first: u32,
+        vertices: &[DrawVertex],
+        indices: &[u32],
+        slot: Option<stream::PreparedSlot>,
+    ) -> Result<()> {
+        let end = start
+            .checked_add(u32::try_from(vertices.len()).map_err(|_| RenderError::OutOfMemory)?)
+            .ok_or(RenderError::OutOfMemory)?;
+        let last = first
+            .checked_add(u32::try_from(indices.len()).map_err(|_| RenderError::OutOfMemory)?)
+            .ok_or(RenderError::OutOfMemory)?;
+        let max = self.limits.max_buffer_size;
+        if end > i32::MAX as u32
+            || u64::from(end) * size_of::<DrawVertex>() as u64 > max
+            || u64::from(last) * 4 > max
+        {
+            return Err(RenderError::OutOfMemory);
+        }
+        self.vertex_stream.reserve::<DrawVertex>(end)?;
+        self.index_stream.reserve::<u32>(last)?;
+        self.stats.geometry_bytes_packed += self.vertex_stream.append(vertices);
+        self.stats.geometry_bytes_packed += self.index_stream.append(indices);
+        if let Some(slot) = slot {
+            self.prepared_slots.record(slot);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn record_bindings(&mut self, key: Key, groups: Groups) -> Bindings {
+        self.batch.as_mut().unwrap().last_untextured = match &groups {
+            Groups::Untextured(colors) => Some((key, *colors)),
+            Groups::Bound(_) => None,
+        };
+        Bindings {
+            groups: groups.resolve(self),
+            pipeline: self.pipelines.get(&self.device, &self.shaders, key),
+        }
     }
 
     pub fn flush(&mut self) -> Result<()> {

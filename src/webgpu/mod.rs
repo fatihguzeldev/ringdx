@@ -349,7 +349,35 @@ impl Renderer {
         Ok(record)
     }
 
+    #[inline]
     fn attachments(
+        &mut self,
+        target: &Image,
+        depth: Option<&Image>,
+        overwrite_color: bool,
+    ) -> Result<()> {
+        let depth_id = depth.map(Image::id);
+        if let Some(batch) = &self.batch
+            && batch.target == target.id()
+            && batch.depth_id == depth_id
+        {
+            self.live()?;
+            let current = |img: &Image, record: &Resident| {
+                !img.leased() && record.revision.get() == img.revision()
+            };
+            if current(target, &batch.color)
+                && depth
+                    .zip(batch.depth.as_deref())
+                    .is_none_or(|(z, r)| current(z, r))
+            {
+                return Ok(());
+            }
+        }
+        self.change_attachments(target, depth, overwrite_color)
+    }
+
+    #[inline(never)]
+    fn change_attachments(
         &mut self,
         target: &Image,
         depth: Option<&Image>,
@@ -371,22 +399,6 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         let depth_id = depth.map(Image::id);
-        if let Some(batch) = &self.batch
-            && batch.target == target.id()
-            && batch.depth_id == depth_id
-        {
-            self.live()?;
-            let current = |img: &Image, record: &Resident| {
-                !img.leased() && record.revision.get() == img.revision()
-            };
-            if current(target, &batch.color)
-                && depth
-                    .zip(batch.depth.as_deref())
-                    .is_none_or(|(z, r)| current(z, r))
-            {
-                return Ok(());
-            }
-        }
         self.flush()?;
         let gpu_depth = depth.map(|z| self.realize(z, false)).transpose()?;
         let color = self.realize(target, overwrite_color)?;
@@ -403,6 +415,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[inline]
     fn mark(&mut self, img: &Image) {
         let active = self.batch.as_ref().and_then(|batch| {
             if batch.target == img.id() {

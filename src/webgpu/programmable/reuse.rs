@@ -17,9 +17,10 @@ pub(super) struct Reuse {
     streams: Vec<Stream>,
     indices: Option<Elements>,
     vertices: u64,
+    resident: bool,
 }
 impl Reuse {
-    pub fn new(draw: &Draw, command: usize) -> Self {
+    pub fn new(draw: &Draw, command: usize, resident: bool) -> Self {
         let vertices = draw
             .shader
             .inputs()
@@ -50,6 +51,7 @@ impl Reuse {
             streams: draw.streams.to_vec(),
             indices: draw.indices.cloned(),
             vertices,
+            resident,
         }
     }
     pub fn matches(&self, draw: &Draw, original: &Command) -> bool {
@@ -64,7 +66,12 @@ impl Reuse {
             return false;
         }
         let range_ok = match (&self.indices, draw.indices) {
-            (None, None) => u64::from(draw.range.end) <= self.vertices,
+            (None, None) => {
+                u64::from(draw.range.end) <= self.vertices
+                    && (self.resident
+                        || (draw.range.start >= original.range.start
+                            && draw.range.end <= original.range.end))
+            }
             (Some(old), Some(new)) => {
                 old.format == new.format
                     && old.byte_offset == new.byte_offset

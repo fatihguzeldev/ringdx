@@ -116,8 +116,37 @@ pub(super) fn format(v: AttributeFormat) -> wgpu::VertexFormat {
         A::Float16Four => F::Float16x4,
     }
 }
+struct Allocation {
+    owner: Weak<[u8]>,
+    buffer: wgpu::Buffer,
+    uploaded: std::ops::Range<usize>,
+}
 #[derive(Default)]
-pub(super) struct Geometry(HashMap<*const u8, (Weak<[u8]>, wgpu::Buffer)>);
+pub(super) struct Geometry(HashMap<*const u8, Allocation>);
+pub(super) fn fetch_window(
+    draw: &Draw,
+    stream: &crate::graphics::programmable::Stream,
+) -> std::ops::Range<usize> {
+    if draw.indices.is_some() || draw.points.is_some() {
+        return 0..stream.data.len();
+    }
+    let end = draw
+        .shader
+        .inputs()
+        .iter()
+        .filter(|i| u32::from(i.field.stream) == stream.slot)
+        .map(|i| usize::from(i.field.offset) + usize::from(i.field.format.bytes()))
+        .max()
+        .unwrap();
+    let range = if stream.per_instance {
+        0..draw.instances
+    } else {
+        draw.range.clone()
+    };
+    let at = stream.byte_offset as usize;
+    let stride = stream.stride as usize;
+    at + range.start as usize * stride..at + (range.end - 1) as usize * stride + end
+}
 impl Geometry {
     pub(super) fn resident(&self, data: &Rc<[u8]>) -> bool {
         self.0.contains_key(&data.as_ptr())
@@ -126,27 +155,74 @@ impl Geometry {
     pub(super) fn bind(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         data: &Rc<[u8]>,
-        uploaded: &mut u64,
-    ) -> wgpu::Buffer {
-        self.0
-            .entry(data.as_ptr())
-            .or_insert_with(|| {
-                *uploaded += data.len() as u64;
-                (
-                    Rc::downgrade(data),
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Direct3D vertex and index data"),
-                        contents: data,
-                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::VERTEX,
-                    }),
-                )
-            })
-            .1
-            .clone()
+        window: std::ops::Range<usize>,
+        bytes: &mut u64,
+    ) -> (wgpu::Buffer, bool) {
+        let capacity = data.len().next_multiple_of(4);
+        let window = (window.start & !3)..window.end.next_multiple_of(4);
+        let usage = wgpu::BufferUsages::INDEX | wgpu::BufferUsages::VERTEX;
+        let a = self.0.entry(data.as_ptr()).or_insert_with(|| {
+            let full = window == (0..capacity);
+            let buffer = if full {
+                *bytes += data.len() as u64;
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D vertex and index data"),
+                    contents: data,
+                    usage,
+                })
+            } else {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D vertex data"),
+                    size: capacity as u64,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            };
+            Allocation {
+                owner: Rc::downgrade(data),
+                buffer,
+                uploaded: if full {
+                    window.clone()
+                } else {
+                    window.start..window.start
+                },
+            }
+        });
+        let mut write = |region: std::ops::Range<usize>| {
+            if region.is_empty() {
+                return;
+            }
+            let end = region.end.min(data.len());
+            let source = &data[region.start..end];
+            if end == region.end {
+                queue.write_buffer(&a.buffer, region.start as u64, source);
+            } else {
+                let aligned = source.len() & !3;
+                if aligned != 0 {
+                    queue.write_buffer(&a.buffer, region.start as u64, &source[..aligned]);
+                }
+                let mut tail = [0; 4];
+                tail[..source.len() - aligned].copy_from_slice(&source[aligned..]);
+                queue.write_buffer(&a.buffer, (region.start + aligned) as u64, &tail);
+            }
+            *bytes += region.len() as u64;
+        };
+        // Copies fill an interval once. Later compatible ranges extend either edge, preserving
+        // every byte that a draw already recorded against this immutable allocation can read.
+        if window.start < a.uploaded.start {
+            write(window.start..a.uploaded.start);
+            a.uploaded.start = window.start;
+        }
+        if window.end > a.uploaded.end {
+            write(a.uploaded.end..window.end);
+            a.uploaded.end = window.end;
+        }
+        (a.buffer.clone(), a.uploaded == (0..capacity))
     }
     pub(super) fn retire(&mut self) {
-        self.0.retain(|_, (owner, _)| owner.strong_count() != 0);
+        self.0.retain(|_, a| a.owner.strong_count() != 0);
     }
 }
 

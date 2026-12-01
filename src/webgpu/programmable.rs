@@ -272,25 +272,31 @@ impl Backend for Renderer {
             .collect::<Result<Vec<_>>>()?;
         let depth = draw.depth.map(|z| Ok((z.id(), self.gpu(z)?))).transpose()?;
         let mut gpu_streams = Vec::new();
+        let mut all_resident = true;
         for (slot, _) in inputs.0.iter().enumerate().filter(|(_, s)| s.is_some()) {
             let source = streams.iter().find(|s| s.slot == slot as u32).unwrap();
-            gpu_streams.push((
-                source.slot,
-                self.program.geometry.bind(
-                    &self.device,
-                    &source.data,
-                    &mut self.stats.geometry_bytes_uploaded,
-                ),
-                u64::from(source.byte_offset),
-            ));
+            let (buffer, full) = self.program.geometry.bind(
+                &self.device,
+                &self.queue,
+                &source.data,
+                geometry::fetch_window(draw, source),
+                &mut self.stats.geometry_bytes_uploaded,
+            );
+            all_resident &= full;
+            gpu_streams.push((source.slot, buffer, u64::from(source.byte_offset)));
         }
         let index = draw.indices.filter(|_| expanded.is_none()).map(|i| {
             (
-                self.program.geometry.bind(
-                    &self.device,
-                    &i.data,
-                    &mut self.stats.geometry_bytes_uploaded,
-                ),
+                self.program
+                    .geometry
+                    .bind(
+                        &self.device,
+                        &self.queue,
+                        &i.data,
+                        0..i.data.len(),
+                        &mut self.stats.geometry_bytes_uploaded,
+                    )
+                    .0,
                 u64::from(i.byte_offset),
                 pipeline::index(i.format),
             )
@@ -333,7 +339,7 @@ impl Backend for Renderer {
         pass.calls.push((command, range.clone()));
         if reusable {
             pass.recent.rotate_right(1);
-            pass.recent[0] = Some(reuse::Reuse::new(draw, command));
+            pass.recent[0] = Some(reuse::Reuse::new(draw, command, all_resident));
         }
         pass.commands.push(Command {
             pipeline,

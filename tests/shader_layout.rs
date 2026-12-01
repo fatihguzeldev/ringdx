@@ -55,3 +55,24 @@ fn d3d8_stream_skip_and_inline_constants_retain_original_bytes() {
     assert_eq!(layout.stride(2), 24);
     assert!(VertexLayout::from_d3d8(&bytes[..bytes.len() - 4]).is_err());
 }
+
+#[test]
+fn validates_tessellator_inputs_and_reserved_declaration_semantics() {
+    fn accepts(element: [u8; 8]) -> bool {
+        VertexLayout::from_d3d9(
+            &[
+                [0, 0, 0, 0, 2, 0, 0, 0],
+                element,
+                [255, 0, 0, 0, 17, 0, 0, 0],
+            ]
+            .concat(),
+        )
+        .is_ok()
+    }
+    assert!(accepts([0, 0, 0, 0, 2, 3, 3, 0])); // normal from the declared position
+    assert!(!accepts([0, 0, 4, 0, 2, 3, 3, 0]));
+    assert!(!accepts([0, 0, 0, 0, 0, 0, 13, 0])); // SAMPLE requires displacement mapping
+    assert!(accepts([0, 0, 12, 0, 0, 0, 8, 0])); // FLOAT1 TESSFACTOR0
+    assert!(!accepts([0, 0, 12, 0, 1, 0, 8, 0]));
+    assert!(!accepts([0, 0, 12, 0, 0, 0, 8, 1]));
+}

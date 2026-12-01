@@ -150,6 +150,9 @@ impl VertexLayout {
             if stream >= 16 || offset % 4 != 0 || usage > 13 || usage_index > 15 || method > 6 {
                 return Err(invalid(at, "invalid declaration element"));
             }
+            if (usage == 13) != (method >= 5) || usage == 8 && (code != 0 || usage_index != 0) {
+                return Err(invalid(at, "invalid tessellation semantic"));
+            }
             let mask = 1u16 << usage_index;
             if seen[usage as usize] & mask != 0 {
                 return Err(invalid(at, "duplicate vertex usage"));
@@ -187,6 +190,25 @@ impl VertexLayout {
                 register: None,
                 method,
             });
+        }
+        for (i, f) in fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| matches!(f.method, 1..=3))
+        {
+            if !fields.iter().any(|src| {
+                src.method == 0
+                    && src.stream == f.stream
+                    && src.offset == f.offset
+                    && (src.format == f.format
+                        || (src.format == AttributeFormat::Float4
+                            && f.format == AttributeFormat::Float3))
+            }) {
+                return Err(invalid(
+                    i * 8,
+                    "patch derivative lacks a compatible source field",
+                ));
+            }
         }
         if seen[9] & 1 != 0
             && (seen[0] & 1 != 0

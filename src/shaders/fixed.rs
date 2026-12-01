@@ -142,10 +142,12 @@ pub(super) fn shade(
                 writeln!(source,"lum=clamp(sampled.b*ff.bump_luminance[{slot}].x+ff.bump_luminance[{slot}].y,0.,1.);").unwrap()
             }
         } else {
-            let prev = if slot > 0 && stages[slot - 1].rgb & 255 == 17 {
-                "current*sampled"
-            } else {
-                "current"
+            let prior = slot.checked_sub(1).map(|i| stages[i]).unwrap_or_default();
+            let prev = match (prior.rgb & 255 == 17, prior.alpha & 255 == 17) {
+                (true, true) => "current*sampled",
+                (true, false) => "vec4f(current.rgb*sampled.rgb,current.a)",
+                (false, true) => "vec4f(current.rgb,current.a*sampled.a)",
+                (false, false) => "current",
             };
             writeln!(source,"let arg=StageColors(input.v0,{prev},sampled,input.v1,tmp,ff.stage_constants[{slot}]);\n{}=clamp(vec4f(texture_op({}u,arg).rgb,texture_op({}u,arg).a),vec4f(0),vec4f(1));",if stage.write_temp{"tmp"}else{"current"},stage.rgb,stage.alpha).unwrap();
         }

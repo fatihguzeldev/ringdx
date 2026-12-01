@@ -167,28 +167,34 @@ impl Factory {
         caps[3] = 0x20000000; // DYNAMICTEXTURES
         caps[5] = 0x8000000f; // IMMEDIATE and refresh intervals one through four
         caps[7] = 0x00010000 | 0x00200000 | 0x00400000; // HWTRANSFORMANDLIGHT and RT patches
-        caps[8] = 0x70 | 0x80 | 0x800; // cull modes, per-channel write, blend operations
-        caps[9] = 0x10 | if eight { 0 } else { 0x01000000 };
+        caps[8] = 0x02 | 0x70 | 0x80 | 0x200 | 0x400 | 0x800; // depth/color masks, transformed clipping, temp combiner and blending
+        caps[9] = 0x10 | 0x80 | 0x100 | 0x2000 | 0x10000 | 0x20000 | 0x200000 | 0x400000;
+        if !eight {
+            caps[9] |= 0x01000000 | 0x02000000 | 0x04000000;
+        } // scissor, slope and constant depth bias
         caps[10] = 0xff; // ZCmpCaps
         caps[11] = 0x7ff; // SrcBlendCaps
         caps[12] = 0x7ff; // DestBlendCaps
         caps[13] = 0xff; // AlphaCmpCaps
-        caps[15] = 0x1e805 | if eight { 0x20000 } else { 0 }; // 2D, cube, volume and their mip chains
+        caps[14] = 0x8 | 0x200 | 0x4000 | 0x80000; // Gouraud color, specular, alpha and fog
+        caps[15] = 0x1ec45 | if eight { 0x20000 } else { 0 }; // 2D, cube, volume and their mip chains
         const FILTERS: u32 = 0x03030300;
         caps[16..19].fill(FILTERS);
-        caps[19..21].fill(0x17); // wrap, mirror, clamp, independent axes
+        caps[16] |= 0x04000400; // anisotropic minification and magnification on 2D textures
+        caps[19..21].fill(0x3f); // wrap, mirror, clamp, border, independent axes and mirror-once
         caps[22] = limits.texture_2d; // MaxTextureWidth
         caps[23] = limits.texture_2d; // MaxTextureHeight
         caps[24] = limits.texture_3d; // MaxVolumeExtent
         caps[25] = limits.texture_2d; // MaxTextureRepeat
         caps[26] = limits.texture_2d; // MaxTextureAspectRatio
-        caps[27] = 1; // MaxAnisotropy
+        caps[27] = 16; // MaxAnisotropy
         caps[28] = 1e10f32.to_bits(); // MaxVertexW
         caps[34] = 0xff; // stencil operators
-        caps[35] = 8; // FVFCaps
-        caps[36] = 0x03ff_ffff & !((1 << 21) | (1 << 22)); // exclude bump operations until their dependent sample is realized
+        caps[35] = 8 | 0x100000; // eight texture coordinates and per-vertex point size
+        caps[36] = 0x03ff_ffff; // fixed texture combiner operations
         caps[37] = 8; // MaxTextureBlendStages
         caps[38] = 8; // MaxSimultaneousTextures
+        caps[39] = 0x1 | 0x2 | 0x8 | 0x10 | 0x20; // texgen, material sources, directional/positional lighting and local viewer
         caps[40] = 8; // MaxActiveLights
         caps[41] = 6; // MaxUserClipPlanes
         caps[44] = 64f32.to_bits(); // MaxPointSize
@@ -209,16 +215,17 @@ impl Factory {
             caps[12] |= 0x2000;
             caps[34] |= 0x100; // Two-sided stencil
             caps[8] |= 0x000a4000; // MRT masks/blend and separate alpha
-            caps[53] = 0x10; // CAN_STRETCHRECT_FROM_TEXTURES
+            caps[53] = 0x10 | 0x40; // stretch from textures, arbitrary overlapping vertex elements
             caps[56] = adapter; // MasterAdapterOrdinal
             caps[58] = 1; // NumberOfAdaptersInGroup
             caps[59] = 0x3ff; // DeclTypes
             caps[60] = limits.render_targets; // NumSimultaneousRTs
             caps[61] = 0x03000300; // StretchRectFilterCaps
             caps[62..66].copy_from_slice(&[1, 24, 32, 4]);
-            caps[66..71].copy_from_slice(&[0, 24, 32, 4, 512]);
+            caps[66..71].copy_from_slice(&[0x1f, 24, 32, 4, 512]);
             caps[71] = FILTERS; // VertexTextureFilterCaps
-            caps[72..76].fill(4096);
+            caps[72..74].fill(65536); // dynamic instruction execution
+            caps[74..76].fill(4096); // static shader instruction slots
         }
         for (dst, value) in out.chunks_exact_mut(4).zip(caps) {
             dst.copy_from_slice(&value.to_le_bytes());

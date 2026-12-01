@@ -286,6 +286,22 @@ impl Device {
             .or(self.state.layout.as_ref())
             .ok_or(Error::INVALID_CALL)?;
         let stages = &self.state.shaders;
+        let vs = stages[0].as_ref().map(|s| s.inner.as_ref());
+        let ps = stages[1].as_ref().map(|s| s.inner.as_ref());
+        let vs3 = vs.filter(|s| {
+            s.version().0 == 3
+                && !decl
+                    .layout()
+                    .attributes()
+                    .iter()
+                    .any(|f| (f.usage, f.usage_index) == (9, 0))
+        });
+        let ps3 = ps.is_some_and(|s| s.version().0 == 3);
+        if vs3.is_some() != ps3
+            && !(self.software_vertex_processing() && vs3.is_some_and(|s| s.legacy_outputs()))
+        {
+            return Err(Error::INVALID_CALL);
+        }
         let flat_colors = self.state.scalar(Member::Render(9)) == 1;
         let key = [
             points.map_or(0, |sprite| 1 + u64::from(sprite))
@@ -305,8 +321,6 @@ impl Device {
         let made = if let Some(p) = self.programs.variants.get(&lookup) {
             p.clone()
         } else {
-            let vs = stages[0].as_ref().map(|s| s.inner.as_ref());
-            let ps = stages[1].as_ref().map(|s| s.inner.as_ref());
             let p = Rc::new(PipelineShader::assemble_with_state(
                 vs,
                 ps,
@@ -708,6 +722,57 @@ mod tests {
             self.shader = Some(d.shader.clone());
             Ok(())
         }
+    }
+    #[test]
+    fn switching_mixed_processing_rechecks_the_shader_model_pair_on_cached_draws() {
+        let mut d = Factory::new(Version::D3d9)
+            .create_device_on(
+                1,
+                1,
+                DeviceCreation {
+                    adapter: 0,
+                    device_type: 1,
+                    focus_window: 1,
+                    behavior: 0x80,
+                },
+                PresentationParameters::windowed(8, 8, g::PixelFormat::Argb8888),
+                None,
+            )
+            .unwrap();
+        let bytecode = [
+            0xfffe0300u32,
+            0x0200001f,
+            0x80000000,
+            0x900f0000,
+            0x0200001f,
+            0x80000000,
+            0xe00f0000,
+            0x02000001,
+            0xe00f0000,
+            0x90e40000,
+            0xffff,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+        let vs = d.create_shader(ShaderStage::Vertex, &bytecode).unwrap();
+        d.set_fvf(2).unwrap();
+        d.set_shader(ShaderStage::Vertex, Some(&vs)).unwrap();
+        let vb = d
+            .create_vertex_buffer(36, Usage(0), 0, Pool::Default)
+            .unwrap();
+        d.set_stream(0, Some(&vb), 0, 12).unwrap();
+        d.begin_scene().unwrap();
+        let mut backend = Recording::default();
+        d.set_software_vertex_processing(true).unwrap();
+        d.draw_primitive(&mut backend, Primitive::Triangles, 0, 1)
+            .unwrap();
+        d.set_software_vertex_processing(false).unwrap();
+        assert_eq!(
+            d.draw_primitive(&mut backend, Primitive::Triangles, 0, 1),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(backend.calls, 1);
     }
     #[test]
     fn cached_patches_materialize_multistream_tangents_without_changing_the_declaration() {

@@ -62,9 +62,7 @@ impl Device {
             return Err(Error::INVALID_CALL);
         }
         let shader = self.state.shaders[0].as_ref();
-        if self.version == Version::D3d8 && output.is_some()
-            || shader.is_some_and(|s| s.inner.version().0 >= 3) && output.is_none()
-        {
+        if output.is_some() != shader.is_some_and(|s| s.inner.version().0 >= 3) {
             return Err(Error::INVALID_CALL);
         }
         let fvf;
@@ -80,6 +78,22 @@ impl Device {
             .any(|f| f.stream != 0 || f.method != 0)
         {
             return Err(Error::INVALID_CALL);
+        }
+        if output.is_some() {
+            use crate::shaders::AttributeFormat::*;
+            let fields = layout.attributes();
+            for (i, f) in fields.iter().enumerate() {
+                let end = u32::from(f.offset) + u32::from(f.format.bytes());
+                if !matches!(f.format, Float1 | Float2 | Float3 | Float4 | D3dColor)
+                    || fields[..i].iter().any(|old| {
+                        u32::from(old.offset) < end
+                            && u32::from(f.offset)
+                                < u32::from(old.offset) + u32::from(old.format.bytes())
+                    })
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+            }
         }
         let stride = layout.stride(0) as usize;
         let dst = (dest_index as usize)

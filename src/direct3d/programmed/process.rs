@@ -333,6 +333,13 @@ impl Device {
             return Ok(rgba(sampler(4)));
         };
         let off = y * image.pitch() as usize + x * image.format().bytes_per_pixel() as usize;
+        if image.format() == crate::graphics::PixelFormat::Index8 {
+            return Ok(self
+                .state
+                .palettes
+                .color(image.try_read(|b| b[off])?)
+                .map(|b| f32::from(b) / 255.));
+        }
         let c = image
             .try_read(|b| {
                 image.format().bgra(

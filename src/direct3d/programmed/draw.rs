@@ -686,7 +686,12 @@ impl Device {
             {
                 return Err(Error::INVALID_CALL);
             }
-            let images: Vec<_> = t.levels.iter().flatten().map(|v| v.image.clone()).collect();
+            let images: Vec<_> = t
+                .levels
+                .iter()
+                .flatten()
+                .map(|v| self.state.palettes.resolve(&v.image))
+                .collect::<Result<_>>()?;
             if images.iter().any(|image| {
                 colors.iter().flatten().any(|c| c.id() == image.id())
                     || self

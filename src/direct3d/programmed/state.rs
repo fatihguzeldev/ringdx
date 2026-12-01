@@ -43,6 +43,7 @@ pub enum StateBlockKind {
 }
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum Member {
+    Palette,
     Material,
     Light(u32),
     LightEnable(u32),
@@ -84,6 +85,7 @@ pub(super) enum Value {
 }
 #[derive(Clone)]
 pub(super) struct State {
+    pub(super) palettes: super::palette::Palettes,
     pub(super) replay: super::replay::Replay,
     pub(super) resolved: super::fixed::Resolved,
     pub(super) material: Material,
@@ -108,6 +110,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(_v: Version, p: PresentationParameters) -> Self {
         Self {
+            palettes: Default::default(),
             replay: Default::default(),
             resolved: Default::default(),
             material: Material::default(),
@@ -137,6 +140,7 @@ impl State {
     }
     fn read(&self, m: Member) -> Value {
         match m {
+            Member::Palette => Value::U32(self.palettes.active.into()),
             Member::Material => Value::Material(self.material),
             Member::Light(i) => Value::Light(self.lights.get(&i).copied()),
             Member::LightEnable(i) => Value::U32(u32::from(self.enabled_lights.contains(&i))),
@@ -219,6 +223,7 @@ impl State {
         self.replay.invalidate(m);
 
         match (m, v) {
+            (Member::Palette, Value::U32(v)) => self.palettes.select(v as u16),
             (Member::Material, Value::Material(v)) => self.material = v,
             (Member::Light(i), Value::Light(v)) => {
                 if let Some(l) = v {
@@ -604,7 +609,7 @@ impl Device {
         }
         let mut members = BTreeSet::new();
         if kind != StateBlockKind::Vertex {
-            members.insert(Member::Kernel);
+            members.extend([Member::Kernel, Member::Palette]);
             for i in 0..16 {
                 members.insert(Member::Texture(i));
                 for k in 1..=13 {

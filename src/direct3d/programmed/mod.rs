@@ -91,3 +91,6 @@ mod process;
 mod fixed;
 
 mod replay;
+
+mod palette;
+pub use palette::TexturePalette;

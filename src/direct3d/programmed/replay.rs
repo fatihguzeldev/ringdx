@@ -122,6 +122,17 @@ pub(super) struct Record {
 }
 impl Record {
     pub(super) fn capture(key: BoundDraw, state: &State, d: &gpu::Draw) -> Option<Self> {
+        if d.shader.textures().iter().any(|s| {
+            let slot = s.register as usize
+                + usize::from(s.stage == crate::shaders::ShaderStage::Vertex) * 16;
+            state
+                .textures
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|t| t.levels[0][0].image.format() == g::PixelFormat::Index8)
+        }) {
+            return None;
+        }
         let mut buffers = Vec::with_capacity(d.streams.len() + usize::from(key.index.is_some()));
         for s in d.streams {
             let b = &state.streams[s.slot as usize].as_ref()?.buffer;

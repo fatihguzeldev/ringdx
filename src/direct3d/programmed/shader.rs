@@ -154,11 +154,11 @@ impl Device {
         self.bind_fvf(bits)
     }
     fn insert_token(&mut self, t: Token) -> Result<u32> {
-        let n = u32::try_from(new_id()?).map_err(|_| Error::OUT_OF_MEMORY)?;
-        let token = n
-            .checked_mul(2)
-            .and_then(|v| v.checked_add(1))
-            .ok_or(Error::OUT_OF_MEMORY)?;
+        let token = super::new_token8()?;
+        self.objects
+            .tokens
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
         self.objects.tokens.insert(token, t);
         Ok(token)
     }

@@ -57,6 +57,16 @@ fn new_id() -> Result<u64> {
         .map_err(|_| Error::OUT_OF_MEMORY)
 }
 
+// FVF identifiers always have bit zero clear. All generated D3D8 tokens share one
+// monotonic namespace, so deleted or wrong-kind tokens cannot address a later object.
+fn new_token8() -> Result<u32> {
+    u32::try_from(new_id()?)
+        .ok()
+        .and_then(|id| id.checked_mul(2))
+        .and_then(|id| id.checked_add(1))
+        .ok_or(Error::OUT_OF_MEMORY)
+}
+
 pub mod abi;
 mod caps;
 pub mod com;

@@ -708,6 +708,51 @@ impl Device {
                 .collect(),
         })
     }
+    fn reserve_block_token(&mut self) -> Result<u32> {
+        if self.version != Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        self.block_tokens
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        new_token8()
+    }
+    pub fn create_state_block8(&mut self, kind: StateBlockKind) -> Result<u32> {
+        let token = self.reserve_block_token()?;
+        let block = self.create_state_block(kind)?;
+        self.block_tokens.insert(token, block);
+        Ok(token)
+    }
+    pub fn end_state_block8(&mut self) -> Result<u32> {
+        let token = self.reserve_block_token()?;
+        let block = self.end_state_block()?;
+        self.block_tokens.insert(token, block);
+        Ok(token)
+    }
+    pub fn capture_state_block8(&mut self, token: u32) -> Result<()> {
+        let mut block = self
+            .block_tokens
+            .remove(&token)
+            .ok_or(Error::INVALID_CALL)?;
+        let result = self.capture_state_block(&mut block);
+        self.block_tokens.insert(token, block);
+        result
+    }
+    pub fn apply_state_block8(&mut self, token: u32) -> Result<()> {
+        let block = self
+            .block_tokens
+            .remove(&token)
+            .ok_or(Error::INVALID_CALL)?;
+        let result = self.apply_state_block(&block);
+        self.block_tokens.insert(token, block);
+        result
+    }
+    pub fn delete_state_block8(&mut self, token: u32) -> Result<()> {
+        self.block_tokens
+            .remove(&token)
+            .map(drop)
+            .ok_or(Error::INVALID_CALL)
+    }
     pub fn capture_state_block(&self, block: &mut StateBlock) -> Result<()> {
         self.validate(&block.handle.life)?;
         if self.recording.is_some() {
@@ -734,6 +779,28 @@ impl Device {
 mod tests {
     use super::*;
     use crate::graphics::PixelFormat;
+    #[test]
+    fn d3d8_state_tokens_are_device_local_and_never_reused_after_deletion() {
+        let params = PresentationParameters::windowed(8, 8, PixelFormat::Argb8888);
+        let factory = Factory::new(Version::D3d8);
+        let mut a = factory.create_device(1, 1, params).unwrap();
+        let mut b = factory.create_device(1, 1, params).unwrap();
+        a.begin_state_block().unwrap();
+        a.set_render_state(7, 0).unwrap();
+        let t = a.end_state_block8().unwrap();
+        a.set_render_state(7, 1).unwrap();
+        assert_eq!(b.apply_state_block8(t), Err(Error::INVALID_CALL));
+        a.apply_state_block8(t).unwrap();
+        assert_eq!(a.render_state(7), Ok(0));
+        a.set_render_state(7, 1).unwrap();
+        a.capture_state_block8(t).unwrap();
+        a.set_render_state(7, 0).unwrap();
+        a.apply_state_block8(t).unwrap();
+        assert_eq!(a.render_state(7), Ok(1));
+        a.delete_state_block8(t).unwrap();
+        assert_ne!(t, a.create_state_block8(StateBlockKind::Pixel).unwrap());
+        assert_eq!(a.capture_state_block8(t), Err(Error::INVALID_CALL));
+    }
     #[test]
     fn recorded_bindings_are_independent_of_live_state_and_a_failed_foreign_setter() {
         let p = PresentationParameters::windowed(8, 8, PixelFormat::Argb8888);

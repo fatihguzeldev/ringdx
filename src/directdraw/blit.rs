@@ -1,0 +1,379 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RasterOp {
+    #[default]
+    Copy,
+    Fill(u32),
+    Black,
+    White,
+    /// The eight ROP3 truth-table entries, indexed by (pattern, source, destination).
+    Rop3 {
+        table: u8,
+        pattern: u32,
+    },
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Blit {
+    pub op: RasterOp,
+    pub source_key: bool,
+    pub destination_key: bool,
+    pub mirror_x: bool,
+    pub mirror_y: bool,
+}
+impl RasterOp {
+    fn needs_source(self) -> bool {
+        match self {
+            Self::Copy => true,
+            Self::Rop3 { table, .. } => ((table ^ (table >> 2)) & 0x33) != 0,
+            _ => false,
+        }
+    }
+    fn apply(self, src: u32, dst: u32) -> u32 {
+        match self {
+            Self::Copy => src,
+            Self::Fill(v) => v,
+            Self::Black => 0,
+            Self::White => u32::MAX,
+            Self::Rop3 { table, pattern } => {
+                let mut result = 0;
+                for index in 0..8 {
+                    if table & (1 << index) != 0 {
+                        let p = if index & 4 != 0 { pattern } else { !pattern };
+                        let s = if index & 2 != 0 { src } else { !src };
+                        let d = if index & 1 != 0 { dst } else { !dst };
+                        result |= p & s & d;
+                    }
+                }
+                result
+            }
+        }
+    }
+}
+fn raw(bytes: &[u8], offset: usize, bpp: usize) -> u32 {
+    let mut value = [0; 4];
+    value[..bpp].copy_from_slice(&bytes[offset..offset + bpp]);
+    u32::from_le_bytes(value)
+}
+fn unpack(value: u32, f: PixelFormat, palette: Option<&[PaletteEntry]>) -> u32 {
+    let expand = |v: u32, max: u32| (v * 255 + max / 2) / max;
+    match f {
+        PixelFormat::Rgb555 => {
+            0xff000000
+                | expand((value >> 10) & 31, 31) << 16
+                | expand((value >> 5) & 31, 31) << 8
+                | expand(value & 31, 31)
+        }
+        PixelFormat::Rgb565 => {
+            0xff000000
+                | expand((value >> 11) & 31, 31) << 16
+                | expand((value >> 5) & 63, 63) << 8
+                | expand(value & 31, 31)
+        }
+        PixelFormat::Index8 => {
+            let e = palette
+                .and_then(|p| p.get(value as usize))
+                .copied()
+                .unwrap_or_default();
+            0xff000000 | u32::from(e.red) << 16 | u32::from(e.green) << 8 | u32::from(e.blue)
+        }
+        PixelFormat::Bgr24 | PixelFormat::Xrgb8888 => value | 0xff000000,
+        _ => value,
+    }
+}
+fn pack(value: u32, f: PixelFormat) -> u32 {
+    let bits = |shift: u32, mask: u32| (((value >> shift) & 255) * mask + 127) / 255;
+    match f {
+        PixelFormat::Rgb555 => bits(16, 31) << 10 | bits(8, 31) << 5 | bits(0, 31),
+        PixelFormat::Rgb565 => bits(16, 31) << 11 | bits(8, 63) << 5 | bits(0, 31),
+        PixelFormat::Xrgb8888 | PixelFormat::Bgr24 => value & 0xffffff,
+        _ => value,
+    }
+}
+fn keyed(value: u32, key: Option<(u32, u32)>) -> bool {
+    key.is_some_and(|(min, max)| value >= min && value <= max)
+}
+fn size(rect: Rect) -> (u64, u64) {
+    (
+        (i64::from(rect.right) - i64::from(rect.left)) as u64,
+        (i64::from(rect.bottom) - i64::from(rect.top)) as u64,
+    )
+}
+
+impl Surface {
+    fn checked_copy_rects(
+        &self,
+        dst: Rect,
+        source: &Surface,
+        src: Rect,
+    ) -> Result<(Image, Image), Error> {
+        if !self.same_device(source) {
+            return Err(Error::InvalidObject);
+        }
+        let dst_image = self.idle_image()?;
+        let src_image = source.idle_image()?;
+        if !dst.inside(Rect::full(&dst_image)) || !src.inside(Rect::full(&src_image)) {
+            return Err(Error::InvalidRect);
+        }
+        if size(src) != size(dst) || src_image.format() != dst_image.format() {
+            return Err(Error::Unsupported);
+        }
+        Ok((dst_image, src_image))
+    }
+    /// Encode an equal-format, unscaled copy through a backend that can access both images.
+    /// An attached clipper and overlapping aliases require the general blit path.
+    pub fn copy_with<E>(
+        &self,
+        dst: Rect,
+        source: &Surface,
+        src: Rect,
+        encode: impl FnOnce(&Image, Rect, &Image, Rect) -> Result<(), E>,
+    ) -> Result<Result<(), E>, Error> {
+        let (dest, from) = self.checked_copy_rects(dst, source, src)?;
+        if self.inner.clipper.borrow().is_some() || (dest.id() == from.id() && dst.intersects(src))
+        {
+            return Err(Error::Unsupported);
+        }
+        Ok(encode(&from, src, &dest, dst))
+    }
+    pub fn blt_fast(
+        &self,
+        x: i32,
+        y: i32,
+        source: &Surface,
+        src: Option<Rect>,
+        src_key: bool,
+        dst_key: bool,
+    ) -> Result<(), Error> {
+        if self.inner.clipper.borrow().is_some() {
+            return Err(Error::CantClip);
+        }
+        let from = source.idle_image()?;
+        let src = src.unwrap_or_else(|| Rect::full(&from));
+        if !src.inside(Rect::full(&from)) {
+            return Err(Error::InvalidRect);
+        }
+        let dst = Rect::new(
+            x,
+            y,
+            x.checked_add(src.right - src.left)
+                .ok_or(Error::InvalidRect)?,
+            y.checked_add(src.bottom - src.top)
+                .ok_or(Error::InvalidRect)?,
+        );
+        self.blt(
+            Some(dst),
+            Some(source),
+            Some(src),
+            Blit {
+                source_key: src_key,
+                destination_key: dst_key,
+                ..Blit::default()
+            },
+        )
+    }
+    pub fn blt(
+        &self,
+        dst: Option<Rect>,
+        source: Option<&Surface>,
+        src: Option<Rect>,
+        options: Blit,
+    ) -> Result<(), Error> {
+        let dest = self.idle_image()?;
+        let dst = dst.unwrap_or_else(|| Rect::full(&dest));
+        if !dst.valid() {
+            return Err(Error::InvalidRect);
+        }
+        if source.is_some_and(|s| !self.same_device(s)) {
+            return Err(Error::InvalidObject);
+        }
+        let source = match source {
+            Some(s) => Some((s, s.idle_image()?)),
+            None if options.op.needs_source() || options.source_key || src.is_some() => {
+                return Err(Error::InvalidParams);
+            }
+            None => None,
+        };
+        let from = source.as_ref().map(|(_, image)| image);
+        let src = src.or_else(|| from.map(Rect::full)).unwrap_or(dst);
+        if from.is_some_and(|i| !src.inside(Rect::full(i))) {
+            return Err(Error::InvalidRect);
+        }
+        if from.is_some_and(|i| {
+            i.format() != dest.format()
+                && (dest.format() == PixelFormat::Index8
+                    || depth_format(i.format())
+                    || depth_format(dest.format()))
+        }) {
+            return Err(Error::InvalidFormat);
+        }
+        let clipper = self.inner.clipper.borrow().clone();
+        if clipper.is_none() && !dst.inside(Rect::full(&dest)) {
+            return Err(Error::InvalidRect);
+        }
+        let Some(area) = dst.intersection(Rect::full(&dest)) else {
+            return Ok(());
+        };
+        let clips = clipper.map(|c| c.clip_list(Some(area))).transpose()?;
+        if clips.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(());
+        }
+        let source_key = if options.source_key {
+            Some(
+                source
+                    .as_ref()
+                    .ok_or(Error::InvalidParams)?
+                    .0
+                    .color_key(true)?,
+            )
+        } else {
+            None
+        };
+        let destination_key = if options.destination_key {
+            Some(self.color_key(false)?)
+        } else {
+            None
+        };
+        let palette = if from.is_some_and(|i| {
+            i.format() == PixelFormat::Index8 && dest.format() != PixelFormat::Index8
+        }) {
+            Some(source.as_ref().unwrap().0.palette()?)
+        } else {
+            None
+        };
+        if !dest.cpu_is_current() {
+            return Err(Error::ReadbackRequired(dest.id()));
+        }
+        if let Some(image) = from {
+            if !image.cpu_is_current() {
+                return Err(Error::ReadbackRequired(image.id()));
+            }
+            if options == Blit::default()
+                && clips.is_none()
+                && size(src) == size(dst)
+                && image.format() == dest.format()
+            {
+                return Self::copy_rows(&dest, dst, image, src);
+            }
+        }
+        let dest_bpp = dest.format().bytes_per_pixel() as usize;
+        let source_bpp = from.map_or(0, |i| i.format().bytes_per_pixel() as usize);
+        let row_bytes = (src.right as i64 - src.left as i64) as usize * source_bpp;
+        let source_pitch = from.map_or(0, |i| i.pitch() as usize);
+        let same = from.is_some_and(|i| i.id() == dest.id());
+        let snapshot = if same {
+            let rows = (src.bottom - src.top) as usize;
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(row_bytes * rows)
+                .map_err(|_| Error::OutOfVideoMemory)?;
+            let from = from.unwrap();
+            from.try_read(|data| {
+                for y in src.top..src.bottom {
+                    let start = y as usize * source_pitch + src.left as usize * source_bpp;
+                    bytes.extend_from_slice(&data[start..start + row_bytes]);
+                }
+            })
+            .map_err(|e| image_error(from, e))?;
+            Some(bytes)
+        } else {
+            None
+        };
+        let palette = palette.as_ref().map(|p| p.table());
+        let apply = |source_data: &[u8]| {
+            let (w, h) = size(dst);
+            let (sw, sh) = size(src);
+            dest.try_write(|data| {
+                for y in area.top..area.bottom {
+                    for x in area.left..area.right {
+                        if clips.as_ref().is_some_and(|v| {
+                            !v.iter()
+                                .any(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                        }) {
+                            continue;
+                        }
+                        let offset = y as usize * dest.pitch() as usize + x as usize * dest_bpp;
+                        let old = raw(data, offset, dest_bpp);
+                        if destination_key.is_some() && !keyed(old, destination_key) {
+                            continue;
+                        }
+                        let mut color = 0;
+                        if let Some(image) = from {
+                            let mut sx = (i64::from(x) - i64::from(dst.left)) as u64 * sw / w;
+                            let mut sy = (i64::from(y) - i64::from(dst.top)) as u64 * sh / h;
+                            if options.mirror_x {
+                                sx = sw - 1 - sx
+                            }
+                            if options.mirror_y {
+                                sy = sh - 1 - sy
+                            }
+                            let addr = if same {
+                                sy as usize * row_bytes + sx as usize * source_bpp
+                            } else {
+                                (src.top as usize + sy as usize) * source_pitch
+                                    + (src.left as usize + sx as usize) * source_bpp
+                            };
+                            color = raw(source_data, addr, source_bpp);
+                            if keyed(color, source_key) {
+                                continue;
+                            }
+                            if image.format() != dest.format() {
+                                color = pack(
+                                    unpack(
+                                        color,
+                                        image.format(),
+                                        palette.as_ref().map(|p| p.as_slice()),
+                                    ),
+                                    dest.format(),
+                                );
+                            }
+                        }
+                        let v = options.op.apply(color, old).to_le_bytes();
+                        data[offset..offset + dest_bpp].copy_from_slice(&v[..dest_bpp]);
+                    }
+                }
+            })
+            .map_err(|e| image_error(&dest, e))
+        };
+        if let Some(bytes) = snapshot {
+            apply(&bytes)
+        } else if let Some(image) = from {
+            image.try_read(apply).map_err(|e| image_error(image, e))?
+        } else {
+            apply(&[])
+        }
+    }
+    fn copy_rows(dest: &Image, dst: Rect, source: &Image, src: Rect) -> Result<(), Error> {
+        let bpp = dest.format().bytes_per_pixel() as usize;
+        let width = (dst.right - dst.left) as usize * bpp;
+        let rows = (dst.bottom - dst.top) as usize;
+        let dst_at =
+            |row: usize| (dst.top as usize + row) * dest.pitch() as usize + dst.left as usize * bpp;
+        let src_at = |row: usize| {
+            (src.top as usize + row) * source.pitch() as usize + src.left as usize * bpp
+        };
+        if dest.id() == source.id() {
+            dest.try_write(|bytes| {
+                for n in 0..rows {
+                    let row = if dst.top > src.top { rows - 1 - n } else { n };
+                    let start = src_at(row);
+                    bytes.copy_within(start..start + width, dst_at(row));
+                }
+            })
+            .map_err(|e| image_error(dest, e))
+        } else {
+            source
+                .try_read(|from| {
+                    dest.try_write(|to| {
+                        for row in 0..rows {
+                            let s = src_at(row);
+                            let d = dst_at(row);
+                            to[d..d + width].copy_from_slice(&from[s..s + width]);
+                        }
+                    })
+                    .map_err(|e| image_error(dest, e))
+                })
+                .map_err(|e| image_error(source, e))?
+        }
+    }
+}

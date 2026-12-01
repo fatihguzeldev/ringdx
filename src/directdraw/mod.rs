@@ -1,10 +1,14 @@
+mod blit;
 mod dc;
 mod display;
+mod flags;
 mod objects;
 mod surface;
 
+pub use blit::{Blit, RasterOp};
 pub use dc::DcLease;
 pub use display::{CooperativeLevel, DisplayMode, ModeTestResult, ModeVote, ScanPosition};
+pub use flags::{BlitEffects,FlipOptions,LockOptions,WaitPolicy};
 pub use objects::{Clipper, Palette, PaletteEntry, PrivateData};
 pub use surface::{Access, Lock, Role, Surface, SurfaceDesc};
 
@@ -315,7 +319,8 @@ fn depth_format(format: PixelFormat) -> bool {
     matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
 }
 
-
+#[cfg(test)]
+mod tests;
 
 fn image_error(image: &Image, e: crate::graphics::ImageError) -> Error {
     use crate::graphics::ImageError;

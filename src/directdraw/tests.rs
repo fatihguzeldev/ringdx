@@ -1,0 +1,313 @@
+use super::*;
+use crate::graphics::PixelFormat::*;
+
+fn factory() -> DirectDraw {
+    let dd = DirectDraw::new(Version::V7);
+    dd.set_cooperative_level(CooperativeLevel::Exclusive { window: 1 })
+        .unwrap();
+    dd
+}
+fn fill(surface: &Surface, color: u32) {
+    surface
+        .blt(
+            None,
+            None,
+            None,
+            Blit {
+                op: RasterOp::Fill(color),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+fn bytes(s: &Surface) -> Vec<u8> {
+    s.read_image().unwrap().read(|b| b.to_vec())
+}
+#[test]
+fn d3d_binding_remains_on_the_back_surface_after_two_flips() {
+    let dd = factory();
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 1, Xrgb8888, 1))
+        .unwrap();
+    let back = front.back_buffer(0).unwrap();
+    let first = back.render_image().unwrap();
+    first.write(|bytes| bytes[..4].copy_from_slice(&0x00ff0000u32.to_le_bytes()));
+    let red = front.flip(None).unwrap();
+    assert_eq!(red.id(), first.id());
+    let second = back.render_image().unwrap();
+    assert_ne!(first.id(), second.id());
+    second.write(|bytes| bytes[..4].copy_from_slice(&0x0000ff00u32.to_le_bytes()));
+    assert_eq!(
+        front.read_image().unwrap().read(|b| b[..4].to_vec()),
+        [0, 0, 255, 0]
+    );
+    let green = front.flip(None).unwrap();
+    assert_eq!(green.id(), second.id());
+    assert_eq!(&bytes(&front)[..4], &[0, 255, 0, 0]);
+    assert_eq!(&bytes(&back)[..4], &[0, 0, 255, 0]);
+    assert_eq!(dd.present_count(), 2);
+}
+#[test]
+fn busy_back_buffer_rejects_flip_without_changing_a_role() {
+    let dd = factory();
+    let front = dd
+        .create_surface(SurfaceDesc::flip_chain(2, 1, Xrgb8888, 2))
+        .unwrap();
+    let original = front.backing_image().unwrap();
+    let back = front.back_buffer(1).unwrap();
+    let lease = back.lock(None, Access::Read).unwrap();
+    assert!(matches!(front.flip(None), Err(Error::SurfaceBusy)));
+    assert_eq!(original.id(), front.backing_image().unwrap().id());
+    assert_eq!(dd.present_count(), 0);
+    drop(lease);
+    let target = back.render_image().unwrap().id();
+    assert_eq!(front.flip(Some(&back)).unwrap().id(), target);
+}
+#[test]
+fn memory_and_lock_lifetimes_follow_shared_storage() {
+    let dd = factory();
+    let a = dd
+        .create_surface(SurfaceDesc::offscreen(3, 2, Bgr24))
+        .unwrap();
+    let free = dd.available_video_memory().1;
+    let alias = dd.duplicate_surface(&a).unwrap();
+    assert_ne!(a.id(), alias.id());
+    assert_eq!(dd.available_video_memory().1, free);
+    let mut lock = a.lock(Some(Rect::new(1, 0, 3, 2)), Access::Write).unwrap();
+    assert_eq!(lock.pitch(), 12);
+    lock.bytes_mut().unwrap().fill(3);
+    assert!(matches!(alias.read_image(), Err(Error::SurfaceBusy)));
+    lock.unlock().unwrap();
+    assert_eq!(
+        bytes(&alias),
+        [
+            0, 0, 0, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 0, 0, 0
+        ]
+    );
+    let retained = alias.read_image().unwrap();
+    drop(a);
+    drop(alias);
+    assert_eq!(dd.available_video_memory().1, free);
+    drop(retained);
+    assert_eq!(dd.available_video_memory().0, dd.available_video_memory().1);
+}
+#[test]
+fn packed_color_key_is_tested_before_palette_expansion_and_scaling() {
+    let dd = factory();
+    let src = dd
+        .create_surface(SurfaceDesc::offscreen(2, 1, Index8))
+        .unwrap();
+    let dst = dd
+        .create_surface(SurfaceDesc::offscreen(4, 1, Rgb565))
+        .unwrap();
+    let mut entries = [PaletteEntry::default(); 256];
+    entries[1].red = 255;
+    entries[2].red = 255;
+    src.set_palette(Some(Palette::new(4, &entries).unwrap()))
+        .unwrap();
+    let mut lease = src.lock(None, Access::Write).unwrap();
+    lease.bytes_mut().unwrap()[..2].copy_from_slice(&[1, 2]);
+    lease.unlock().unwrap();
+    fill(&dst, 0x001f);
+    src.set_color_key(true, Some((1, 1))).unwrap();
+    let c = Clipper::new();
+    c.set_clip_list(Some(&[Rect::new(1, 0, 4, 1), Rect::new(3, 0, 4, 1)]))
+        .unwrap();
+    dst.set_clipper(Some(c));
+    dst.blt(
+        None,
+        Some(&src),
+        None,
+        Blit {
+            source_key: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(bytes(&dst), [31, 0, 31, 0, 0, 248, 0, 248]);
+    assert_eq!(
+        dst.blt_fast(0, 0, &src, None, false, false),
+        Err(Error::CantClip)
+    );
+}
+#[test]
+fn aliased_rectangle_copies_preserve_original_pixels() {
+    let dd = factory();
+    let a = dd
+        .create_surface(SurfaceDesc::offscreen(4, 1, Index8))
+        .unwrap();
+    let alias = dd.duplicate_surface(&a).unwrap();
+    let mut lock = a.lock(None, Access::Write).unwrap();
+    lock.bytes_mut().unwrap().copy_from_slice(&[1, 2, 3, 4]);
+    lock.unlock().unwrap();
+    a.blt(
+        Some(Rect::new(1, 0, 4, 1)),
+        Some(&alias),
+        Some(Rect::new(0, 0, 3, 1)),
+        Blit::default(),
+    )
+    .unwrap();
+    assert_eq!(bytes(&a), [1, 1, 2, 3]);
+    a.blt(
+        None,
+        Some(&alias),
+        None,
+        Blit {
+            mirror_x: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(bytes(&a), [3, 2, 1, 1]);
+}
+#[test]
+fn mode_transitions_preserve_creator_views_and_expire_old_leases() {
+    let dd = factory();
+    let dd4 = dd.query_interface(Version::V4);
+    let s = dd4
+        .create_surface(SurfaceDesc::offscreen(2, 2, Rgb565))
+        .unwrap()
+        .query_interface(Version::V2);
+    assert_eq!(s.creator().version(), Version::V4);
+    assert_eq!(dd4.id(), s.creator().id());
+    let l = s.lock(None, Access::Write).unwrap();
+    assert_eq!(
+        dd.set_display_mode(800, 600, 16, 60),
+        Err(Error::SurfaceBusy)
+    );
+    assert_eq!(dd.display_mode(), DisplayMode::new(640, 480, 32, 60));
+    dd.set_active(false);
+    assert!(s.is_lost());
+    dd.set_active(true);
+    dd.restore_all_surfaces().unwrap();
+    assert_eq!(l.unlock(), Err(Error::SurfaceLost));
+    assert_eq!(bytes(&s), [0; 8]);
+    s.set_private_data([3; 16], PrivateData::Bytes(vec![9]), true);
+    fill(&s, 0x1234);
+    assert!(matches!(s.private_data(&[3; 16]), Err(Error::Expired)));
+}
+#[test]
+fn virtual_mode_test_advances_by_refresh_and_resolution() {
+    let d = DisplayMode::new(640, 480, 16, 60);
+    let hi = DisplayMode::new(640, 480, 16, 75);
+    let next = DisplayMode::new(800, 600, 16, 60);
+    let dd = DirectDraw::with_modes(Version::V7, d, vec![d, hi, next], 1 << 20).unwrap();
+    assert_eq!(
+        dd.start_mode_test(&[(640, 480), (800, 600)], 0),
+        Ok(ModeTestResult::NewMode(hi))
+    );
+    assert_eq!(
+        dd.evaluate_mode(ModeVote::Poll, 14001),
+        Ok(ModeTestResult::Waiting(1))
+    );
+    assert_eq!(
+        dd.evaluate_mode(ModeVote::Poll, 15000),
+        Ok(ModeTestResult::NewMode(d))
+    );
+    assert_eq!(
+        dd.evaluate_mode(ModeVote::Passed, 15001),
+        Ok(ModeTestResult::NewMode(next))
+    );
+    assert_eq!(
+        dd.evaluate_mode(ModeVote::Failed, 15002),
+        Ok(ModeTestResult::Finished)
+    );
+}
+#[test]
+fn readback_and_alias_sensitive_gpu_copy_use_the_selected_images() {
+    let dd = factory();
+    let s = dd
+        .create_surface(SurfaceDesc::render_target(2, 1, Argb8888))
+        .unwrap();
+    let d = dd
+        .create_surface(SurfaceDesc::offscreen(2, 1, Argb8888))
+        .unwrap();
+    let gpu = s.render_image().unwrap();
+    let generation = gpu.mark_gpu_write();
+    assert!(matches!(s.lock(None,Access::Read),Err(Error::ReadbackRequired(id)) if id==gpu.id()));
+    let rect = Rect::new(0, 0, 2, 1);
+    let observed = d
+        .copy_with(rect, &s, rect, |from, _, to, _| {
+            Ok::<_, ()>(assert_ne!(from.id(), to.id()))
+        })
+        .unwrap();
+    assert!(observed.is_ok());
+    assert!(gpu.accept_readback(generation, &[0xff; 8]));
+    assert_eq!(bytes(&s), [0xff; 8]);
+}
+
+#[test]
+fn exact_operation_flags_preserve_wait_defaults_and_error_domains() {
+    assert_eq!(
+        LockOptions::decode(Version::V1, 0).unwrap().wait,
+        WaitPolicy::Poll
+    );
+    assert_eq!(
+        LockOptions::decode(Version::V7, 0).unwrap().wait,
+        WaitPolicy::Wait
+    );
+    assert_eq!(
+        LockOptions::decode(Version::V7, 0x4001),
+        Err(Error::InvalidParams)
+    );
+    assert_eq!(
+        FlipOptions::decode(Version::V7, 0x02000008),
+        Err(Error::InvalidParams)
+    );
+    assert_eq!(
+        Blit::decode(Version::V7, 1, None),
+        Err(Error::NoAlphaHardware)
+    );
+    assert_eq!(
+        Blit::decode(Version::V7, 0x80000, None),
+        Err(Error::NoDepthHardware)
+    );
+    let (op, wait) = Blit::decode(
+        Version::V7,
+        0x08020000,
+        Some(BlitEffects {
+            rop: 0x00cc0020,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(op.op, RasterOp::Copy);
+    assert_eq!(wait, WaitPolicy::Poll);
+}
+
+#[test]
+fn a_reused_dc_handle_cannot_release_a_replacement_mapping() {
+    let dd = factory();
+    let s = dd
+        .create_surface(SurfaceDesc::offscreen(2, 1, Xrgb8888))
+        .unwrap();
+    let first = s.acquire_dc(41).unwrap();
+    assert_eq!(dd.surface_from_dc(41).unwrap().id(), s.id());
+    s.lose();
+    assert!(matches!(dd.surface_from_dc(41), Err(Error::NotFound)));
+    s.restore().unwrap();
+    let mut next = s.acquire_dc(41).unwrap();
+    next.pixels()[0] = 23;
+    assert_eq!(first.release(), Err(Error::SurfaceLost));
+    assert_eq!(dd.surface_from_dc(41).unwrap().id(), s.id());
+    next.release().unwrap();
+    assert!(matches!(dd.surface_from_dc(41), Err(Error::NotFound)));
+    assert_eq!(bytes(&s)[0], 23);
+}
+
+#[test]
+fn full_write_lock_can_replace_gpu_authority_without_readback() {
+    let dd = factory();
+    let s = dd
+        .create_surface(SurfaceDesc::render_target(1, 2, Bgr24))
+        .unwrap();
+    let image = s.render_image().unwrap();
+    let rev = image.mark_gpu_write();
+    let mut lock = s.lock(None, Access::Write).unwrap();
+    lock.bytes_mut()
+        .unwrap()
+        .copy_from_slice(&[0, 1, 2, 0, 3, 4, 5, 0]);
+    lock.unlock().unwrap();
+    assert!(!image.accept_readback(rev, &[11; 8]));
+    assert_eq!(bytes(&s), [0, 1, 2, 0, 3, 4, 5, 0]);
+}

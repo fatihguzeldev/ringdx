@@ -173,8 +173,20 @@ pub struct Draw<'a> {
     pub blend_constant: Option<u32>,
 }
 
+mod prepared;
+pub use prepared::PreparedDraw;
+
 pub trait Backend {
     fn draw(&mut self, draw: &Draw<'_>) -> Result<(), RenderError>;
+
+    fn draw_prepared(
+        &mut self,
+        prepared: &Rc<PreparedDraw>,
+        range: Range<u32>,
+        registers: [&Rc<ShaderUniforms>; 2],
+    ) -> Result<(), RenderError> {
+        self.draw(&prepared.packet(range, registers))
+    }
 
     /// Caller-supplied geometry is a snapshot for this draw. Backends may stage it in the batch.
     fn draw_transient(&mut self, draw: &Draw<'_>) -> Result<(), RenderError> {

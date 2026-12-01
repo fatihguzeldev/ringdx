@@ -10,8 +10,9 @@ mod upload;
 use super::{Renderer, Resident, Result, attachment, image, ops};
 use crate::graphics::{
     Compare, Image, PixelFormat, Rect, RenderError,
-    programmable::{Backend, Draw, Viewport},
+    programmable::{Backend, Draw, PreparedDraw, Viewport},
 };
+use crate::shaders::ShaderUniforms;
 use std::{cell::OnceCell, collections::HashSet, ops::Range, rc::Rc};
 use wgpu::util::DeviceExt;
 
@@ -236,17 +237,42 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
 }
 impl Backend for Renderer {
     fn draw(&mut self, draw: &Draw) -> Result<()> {
-        self.draw_program(draw, false)
+        self.draw_program(draw, false, None)
     }
+    fn draw_prepared(
+        &mut self,
+        prepared: &Rc<PreparedDraw>,
+        range: Range<u32>,
+        registers: [&Rc<ShaderUniforms>; 2],
+    ) -> Result<()> {
+        if self.live().is_ok()
+            && let Some(p) = self.program.batch.as_mut()
+            && let Some(entry) = p.recent.iter().flatten().find(|entry| {
+                entry.matches_prepared(prepared, registers, &range, &p.commands[entry.command])
+            })
+            && p.targets_current(prepared.colors(), prepared.depth())
+        {
+            p.record_call(entry.command, range, prepared.colors(), prepared.depth());
+            return Ok(());
+        }
+        self.draw_program(&prepared.packet(range, registers), false, Some(prepared))
+    }
+
     fn draw_transient(&mut self, draw: &Draw) -> Result<()> {
-        self.draw_program(draw, true)
+        self.draw_program(draw, true, None)
     }
 }
 impl Renderer {
-    fn draw_program(&mut self, draw: &Draw, transient: bool) -> Result<()> {
-        self.record_program(draw, transient).inspect_err(|error| {
-            self.discard_rejected_draw(*error);
-        })
+    fn draw_program(
+        &mut self,
+        draw: &Draw,
+        transient: bool,
+        prepared: Option<&Rc<PreparedDraw>>,
+    ) -> Result<()> {
+        self.record_program(draw, transient, prepared)
+            .inspect_err(|error| {
+                self.discard_rejected_draw(*error);
+            })
     }
 
     #[cold]
@@ -263,7 +289,12 @@ impl Renderer {
         self.program.pipelines.retire();
     }
 
-    fn record_program(&mut self, draw: &Draw, transient: bool) -> Result<()> {
+    fn record_program(
+        &mut self,
+        draw: &Draw,
+        transient: bool,
+        prepared: Option<&Rc<PreparedDraw>>,
+    ) -> Result<()> {
         self.live()?;
         let (viewport, scissor) = validate(draw, &self.limits)?;
 
@@ -310,6 +341,8 @@ impl Renderer {
         } else {
             None
         };
+        // Rebased indices use backend-local ranges, which cannot certify the caller's range.
+        let prepared = prepared.filter(|_| indices.is_none());
         let normalized;
         let draw = if let Some(indices) = &indices {
             normalized = Draw {
@@ -328,13 +361,17 @@ impl Renderer {
         if reusable
             && let Some(p) = self.program.batch.as_mut()
             && p.matches(draw)
-            && let Some(entry) = p.recent.iter().flatten().find(|entry| {
+            && p.targets_current(draw.colors, draw.depth)
+            && let Some(entry) = p.recent.iter_mut().flatten().find(|entry| {
                 let cmd = &p.commands[entry.command];
                 cmd.viewport == viewport && cmd.scissor == scissor && entry.matches(draw, cmd)
             })
-            && p.targets_current(draw.colors, draw.depth)
         {
-            p.record_call(entry.command, draw.range.clone(), draw.colors, draw.depth);
+            if let Some(prepared) = prepared {
+                entry.prepared = Rc::downgrade(prepared);
+            }
+            let command = entry.command;
+            p.record_call(command, draw.range.clone(), draw.colors, draw.depth);
             return Ok(());
         }
         let mut inputs = geometry::layout(draw, &self.limits)?;
@@ -563,7 +600,11 @@ impl Renderer {
         };
         if reusable {
             pass.recent.rotate_right(1);
-            pass.recent[0] = Some(reuse::Reuse::new(draw, command, all_resident));
+            let mut entry = reuse::Reuse::new(draw, command, all_resident);
+            if let Some(prepared) = prepared {
+                entry.prepared = Rc::downgrade(prepared);
+            }
+            pass.recent[0] = Some(entry);
         }
         pass.commands.push(Command {
             writes: TargetWrites::new(draw),

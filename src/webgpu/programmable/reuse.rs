@@ -1,14 +1,18 @@
 use super::{Command, Draw};
 use crate::{
-    graphics::programmable::{Assembly, Elements, Raster, Stream},
+    graphics::programmable::{Assembly, Elements, PreparedDraw, Raster, Stream},
     shaders::{PipelineShader, ShaderUniforms},
 };
-use std::rc::Rc;
+use std::{
+    ops::Range,
+    rc::{Rc, Weak},
+};
 
 /// One fully checked untextured binding set in the current pass. The retained snapshots
 /// distinguish renamed buffers and constants even when allocator addresses are recycled.
 pub(super) struct Reuse {
     pub command: usize,
+    pub prepared: Weak<PreparedDraw>,
     shader: Rc<PipelineShader>,
     banks: [Rc<ShaderUniforms>; 2],
     fixed: Option<Rc<crate::graphics::programmable::FixedBindings>>,
@@ -43,6 +47,7 @@ impl Reuse {
             .unwrap_or(u64::MAX);
         Self {
             command,
+            prepared: Weak::new(),
             shader: draw.shader.clone(),
             banks: draw.registers.map(Rc::clone),
             fixed: draw.fixed.cloned(),
@@ -54,8 +59,31 @@ impl Reuse {
             resident,
         }
     }
+    pub fn matches_prepared(
+        &self,
+        prepared: &Rc<PreparedDraw>,
+        registers: [&Rc<ShaderUniforms>; 2],
+        range: &Range<u32>,
+        original: &Command,
+    ) -> bool {
+        std::ptr::eq(self.prepared.as_ptr(), Rc::as_ptr(prepared))
+            && Rc::ptr_eq(&self.banks[0], registers[0])
+            && Rc::ptr_eq(&self.banks[1], registers[1])
+            && self.covers(range, original)
+    }
+    fn covers(&self, range: &Range<u32>, original: &Command) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        if self.indices.is_some() {
+            return *range == original.range;
+        }
+        u64::from(range.end) <= self.vertices
+            && (self.resident
+                || (range.start >= original.range.start && range.end <= original.range.end))
+    }
     pub fn matches(&self, draw: &Draw, original: &Command) -> bool {
-        if draw.range.end < draw.range.start
+        if !self.covers(&draw.range, original)
             || !Rc::ptr_eq(&self.shader, draw.shader)
             || self.assembly != draw.primitive
             || self.raster != draw.raster
@@ -66,22 +94,16 @@ impl Reuse {
         {
             return false;
         }
-        let range_ok = match (&self.indices, draw.indices) {
-            (None, None) => {
-                u64::from(draw.range.end) <= self.vertices
-                    && (self.resident
-                        || (draw.range.start >= original.range.start
-                            && draw.range.end <= original.range.end))
-            }
+        let same_indices = match (&self.indices, draw.indices) {
+            (None, None) => true,
             (Some(old), Some(new)) => {
                 old.format == new.format
                     && old.byte_offset == new.byte_offset
                     && Rc::ptr_eq(&old.data, &new.data)
-                    && original.range == draw.range
             }
             _ => false,
         };
-        range_ok
+        same_indices
             && self.streams.len() == draw.streams.len()
             && self.streams.iter().zip(draw.streams).all(|(a, b)| {
                 a.slot == b.slot

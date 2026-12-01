@@ -3,10 +3,7 @@ use super::{
     state::{Member, State},
     *,
 };
-use crate::{
-    graphics::{self as g, programmable as gpu},
-    shaders::PipelineShader,
-};
+use crate::graphics::{self as g, programmable as gpu};
 use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,25 +105,10 @@ pub(super) struct Record {
     key: BoundDraw,
     vertex_limit: Option<u64>,
     buffers: Vec<(Buffer, Rc<[u8]>)>,
-    colors: Vec<Option<g::Image>>,
-    depth: Option<g::Image>,
-    shader: Rc<PipelineShader>,
-    fixed: Option<Rc<crate::graphics::programmable::FixedBindings>>,
-    streams: Vec<gpu::Stream>,
-    indices: Option<gpu::Elements>,
-    textures: Vec<gpu::Samples>,
     managed_lods: Vec<(Texture, u32)>,
-    sample_images: Vec<g::Image>,
-    primitive: gpu::Assembly,
+    leased_images: Vec<g::Image>,
+    prepared: Rc<gpu::PreparedDraw>,
     range: Range<u32>,
-    base_vertex: i32,
-    instances: u32,
-    points: Option<gpu::PointSize>,
-    raster: gpu::Raster,
-    viewport: Option<gpu::Viewport>,
-    scissor: Option<g::Rect>,
-    stencil_reference: u32,
-    blend_constant: Option<u32>,
 }
 impl Record {
     pub(super) fn capture(key: BoundDraw, state: &State, d: &gpu::Draw) -> Option<Self> {
@@ -136,7 +118,7 @@ impl Record {
             buffers.push((b.retained(), b.snapshot().ok()?))
         }
         let mut managed_lods = Vec::new();
-        let mut sample_images = Vec::new();
+        let mut leased_images: Vec<_> = d.colors.iter().flatten().chain(d.depth).cloned().collect();
         for (module_slot, samples) in d.shader.textures().iter().zip(d.textures) {
             let i = usize::from(module_slot.register)
                 + if module_slot.stage == crate::shaders::ShaderStage::Vertex {
@@ -155,12 +137,12 @@ impl Record {
                     if t.pool() == Pool::Managed && t.level_count() > 1 {
                         managed_lods.push((t.reference(false), t.lod()));
                     }
-                    sample_images.extend(t.levels.iter().flatten().map(|s| s.image.clone()));
+                    leased_images.extend(t.levels.iter().flatten().map(|s| s.image.clone()));
                     continue;
                 }
                 None => (),
             }
-            sample_images.extend_from_slice(&samples.images);
+            leased_images.extend_from_slice(&samples.images);
         }
         if key.index.is_some() {
             let b = &state.indices.as_ref()?.0;
@@ -194,25 +176,10 @@ impl Record {
             key,
             vertex_limit,
             buffers,
-            colors: d.colors.to_vec(),
-            depth: d.depth.cloned(),
-            shader: d.shader.clone(),
-            fixed: d.fixed.cloned(),
-            streams: d.streams.to_vec(),
-            indices: d.indices.cloned(),
-            textures: d.textures.to_vec(),
             managed_lods,
-            sample_images,
-            primitive: d.primitive,
+            leased_images,
+            prepared: Rc::new(gpu::PreparedDraw::capture(d)),
             range: d.range.clone(),
-            base_vertex: d.base_vertex,
-            instances: d.instances,
-            points: d.points,
-            raster: d.raster.clone(),
-            viewport: d.viewport,
-            scissor: d.scissor,
-            stencil_reference: d.stencil_reference,
-            blend_constant: d.blend_constant,
         })
     }
     pub(super) fn submit(
@@ -221,36 +188,10 @@ impl Record {
         range: Range<u32>,
         b: &mut impl gpu::Backend,
     ) -> Result<()> {
-        if self
-            .colors
-            .iter()
-            .flatten()
-            .chain(self.depth.iter())
-            .chain(&self.sample_images)
-            .any(g::Image::leased)
-        {
+        if self.leased_images.iter().any(g::Image::leased) {
             return Err(Error::INVALID_CALL);
         }
-        b.draw(&gpu::Draw {
-            colors: &self.colors,
-            depth: self.depth.as_ref(),
-            shader: &self.shader,
-            fixed: self.fixed.as_ref(),
-            registers: [&state.banks[0], &state.banks[1]],
-            streams: &self.streams,
-            indices: self.indices.as_ref(),
-            primitive: self.primitive,
-            range,
-            base_vertex: self.base_vertex,
-            instances: self.instances,
-            points: self.points,
-            textures: &self.textures,
-            raster: self.raster.clone(),
-            viewport: self.viewport,
-            scissor: self.scissor,
-            stencil_reference: self.stencil_reference,
-            blend_constant: self.blend_constant,
-        })?;
+        b.draw_prepared(&self.prepared, range, [&state.banks[0], &state.banks[1]])?;
         Ok(())
     }
 }

@@ -1,4 +1,8 @@
 use super::*;
+#[path = "cube.rs"]
+mod cube;
+use cube::Cube;
+pub use cube::CubeFace;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +27,8 @@ pub struct SurfaceDesc {
     pub managed: bool,
     pub back_buffers: u32,
     pub mip_levels: u32,
+    /// DDSCAPS2 cube face bits. A returned descriptor names only its own face.
+    pub cube_faces: Option<u32>,
 }
 impl SurfaceDesc {
     pub fn offscreen(width: u32, height: u32, format: PixelFormat) -> Self {
@@ -37,6 +43,7 @@ impl SurfaceDesc {
             managed: false,
             back_buffers: 0,
             mip_levels: 1,
+            cube_faces: None,
         }
     }
     pub fn render_target(w: u32, h: u32, f: PixelFormat) -> Self {
@@ -93,6 +100,17 @@ impl SurfaceDesc {
         {
             return Err(Error::InvalidCaps);
         }
+        if let Some(faces) = self.cube_faces {
+            if faces == 0 {
+                return Err(Error::InvalidParams);
+            }
+            if self.role != Role::Texture
+                || self.width != self.height
+                || faces & !CubeFace::ALL_CAPS != 0
+            {
+                return Err(Error::InvalidCaps);
+            }
+        }
         self.checked_pitch()?;
         Ok(())
     }
@@ -112,7 +130,15 @@ impl SurfaceDesc {
 #[derive(Clone)]
 pub struct Surface {
     pub(super) inner: Rc<Record>,
+    cube: Option<Rc<Cube>>,
     pub(super) version: Version,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attachment {
+    Root,
+    FlipBuffer(u32),
+    Mip,
+    CubeFace,
 }
 pub(super) struct Record {
     id: u64,
@@ -121,7 +147,8 @@ pub(super) struct Record {
     creation_mode: super::DisplayMode,
     pub(super) mapped_address: Cell<Option<u64>>,
     storage: RefCell<Rc<Storage>>,
-    implicit: bool,
+    attachment: Attachment,
+    cube: std::cell::OnceCell<Weak<Cube>>,
     backs: RefCell<Vec<Surface>>,
     mip: RefCell<Option<Surface>>,
     next_flip: RefCell<Weak<Record>>,
@@ -133,8 +160,7 @@ pub(super) struct Record {
     src_key: Cell<Option<(u32, u32)>>,
     dst_key: Cell<Option<(u32, u32)>>,
     pin_count: Cell<u32>,
-    priority: Cell<u32>,
-    lod: Cell<u32>,
+    management: std::cell::OnceCell<Rc<TextureManagement>>,
     unique: Cell<u32>,
     private: RefCell<HashMap<[u8; 16], PrivateEntry>>,
 }
@@ -142,6 +168,12 @@ pub(super) struct Record {
 struct Storage {
     blit: RefCell<Option<crate::graphics::BlitCompletion>>,
     image: RefCell<Option<Image>>,
+}
+struct TextureManagement {
+    caps: Cell<u32>,
+    priority: Cell<u32>,
+    lod: Cell<u32>,
+    levels: u32,
 }
 impl Storage {
     fn new(image: Image) -> Rc<Self> {
@@ -177,7 +209,7 @@ impl Surface {
         dd: &DirectDraw,
         desc: SurfaceDesc,
         storage: Rc<Storage>,
-        implicit: bool,
+        attachment: Attachment,
     ) -> Result<Self, Error> {
         let image_id = storage
             .image
@@ -187,6 +219,7 @@ impl Surface {
             .id();
         Ok(Self {
             version: dd.surface_version(),
+            cube: None,
             inner: Rc::new(Record {
                 id: next_id(),
                 creator: dd.clone(),
@@ -195,7 +228,8 @@ impl Surface {
                 creation_mode: dd.display_mode(),
                 original_gdi: Cell::new(image_id),
                 storage: RefCell::new(storage),
-                implicit,
+                attachment,
+                cube: Default::default(),
                 backs: RefCell::default(),
                 mip: RefCell::default(),
                 next_flip: RefCell::default(),
@@ -206,8 +240,7 @@ impl Surface {
                 src_key: Cell::default(),
                 dst_key: Cell::default(),
                 pin_count: Cell::default(),
-                priority: Cell::default(),
-                lod: Cell::default(),
+                management: Default::default(),
                 unique: Cell::new(1),
                 private: RefCell::default(),
             }),
@@ -223,6 +256,12 @@ impl Surface {
     ) -> Result<Self, Error> {
         dd.test_cooperative_level()?;
         desc.validate()?;
+        if desc.cube_faces.is_some() {
+            if dd.version() < Version::V4 || image.is_some() {
+                return Err(Error::InvalidCaps);
+            }
+            return Self::create_cube(dd, desc);
+        }
         if desc.role == Role::Primary
             && dd
                 .live_surfaces()
@@ -252,16 +291,21 @@ impl Surface {
             Some(mapped) => mapped,
             None => Self::allocate(dd, desc)?,
         };
-        let root = Self::record(dd, desc, Storage::new(image), false)?;
+        let root = Self::record(dd, desc, Storage::new(image), Attachment::Root)?;
         let mut created = vec![Rc::downgrade(&root.inner)];
         let mut previous = root.clone();
-        for _ in 0..desc.back_buffers {
+        for index in 0..desc.back_buffers {
             let d = SurfaceDesc {
                 role: Role::BackBuffer,
                 back_buffers: 0,
                 ..desc
             };
-            let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), true)?;
+            let child = Self::record(
+                dd,
+                d,
+                Storage::new(Self::allocate(dd, d)?),
+                Attachment::FlipBuffer(index),
+            )?;
             created.push(Rc::downgrade(&child.inner));
             *previous.inner.next_flip.borrow_mut() = Rc::downgrade(&child.inner);
             previous = child.clone();
@@ -276,6 +320,37 @@ impl Surface {
                 let _ = s.inner.flip_timeline.set(timeline.clone());
             }
         }
+        Self::create_mips(dd, &root, desc, &mut created)?;
+        if desc.role == Role::Primary && !desc.system_memory {
+            dd.inner
+                .adapter
+                .primaries
+                .borrow_mut()
+                .push(Rc::downgrade(&root.inner));
+        }
+        Self::publish(dd, desc, created);
+        Ok(root)
+    }
+    fn publish(dd: &DirectDraw, desc: SurfaceDesc, created: Vec<Weak<Record>>) {
+        if desc.managed {
+            let management = Rc::new(TextureManagement {
+                caps: Cell::new(super::descriptor::MANAGE),
+                priority: Cell::default(),
+                lod: Cell::default(),
+                levels: desc.mip_levels,
+            });
+            for member in created.iter().filter_map(Weak::upgrade) {
+                let _ = member.management.set(management.clone());
+            }
+        }
+        dd.inner.surfaces.borrow_mut().extend(created);
+    }
+    fn create_mips(
+        dd: &DirectDraw,
+        root: &Self,
+        desc: SurfaceDesc,
+        created: &mut Vec<Weak<Record>>,
+    ) -> Result<(), Error> {
         let mut parent = root.clone();
         for level in 1..desc.mip_levels {
             let d = SurfaceDesc {
@@ -285,30 +360,35 @@ impl Surface {
                 mip_levels: desc.mip_levels - level,
                 ..desc
             };
-            let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), true)?;
+            let child = Self::record(dd, d, Storage::new(Self::allocate(dd, d)?), Attachment::Mip)?;
             created.push(Rc::downgrade(&child.inner));
             *parent.inner.mip.borrow_mut() = Some(child.clone());
             parent = child;
         }
-        if desc.role == Role::Primary && !desc.system_memory {
-            dd.inner
-                .adapter
-                .primaries
-                .borrow_mut()
-                .push(Rc::downgrade(&root.inner));
-        }
-        dd.inner.surfaces.borrow_mut().extend(created);
-        Ok(root)
+        Ok(())
     }
     pub(super) fn duplicate(dd: &DirectDraw, source: &Self) -> Result<Self, Error> {
         if dd.id() != source.inner.creator.id() {
             return Err(Error::InvalidObject);
         }
         let d = source.descriptor();
-        if source.inner.implicit || d.render_target || d.role == Role::Primary || d.mip_levels > 1 {
+        if source.inner.attachment != Attachment::Root
+            || d.render_target
+            || d.role == Role::Primary
+            || d.mip_levels > 1
+            || d.cube_faces.is_some()
+        {
             return Err(Error::CantDuplicate);
         }
-        let surface = Self::record(dd, d, source.inner.storage.borrow().clone(), false)?;
+        let surface = Self::record(
+            dd,
+            d,
+            source.inner.storage.borrow().clone(),
+            Attachment::Root,
+        )?;
+        if let Some(management) = source.inner.management.get() {
+            let _ = surface.inner.management.set(management.clone());
+        }
         surface
             .inner
             .mapped_address
@@ -328,11 +408,16 @@ impl Surface {
     pub fn same_device(&self, other: &Self) -> bool {
         self.inner.creator.id() == other.inner.creator.id()
     }
-    pub fn query_interface(&self, version: Version) -> Self {
+    pub(super) fn from_record(inner: Rc<Record>, version: Version) -> Self {
+        let cube = inner.cube.get().and_then(Weak::upgrade);
         Self {
             version,
-            inner: self.inner.clone(),
+            inner,
+            cube,
         }
+    }
+    pub fn query_interface(&self, version: Version) -> Self {
+        Self::from_record(self.inner.clone(), version)
     }
     pub fn creator(&self) -> DirectDraw {
         self.inner.creator.clone()
@@ -413,15 +498,26 @@ impl Surface {
         mut visit: impl FnMut(Surface) -> bool,
     ) -> Result<(), Error> {
         self.backing_image()?;
-        let flip = self.inner.next_flip.borrow().upgrade().map(|inner| Self {
-            inner,
-            version: self.version,
-        });
+        let flip = self
+            .inner
+            .next_flip
+            .borrow()
+            .upgrade()
+            .map(|inner| Self::from_record(inner, self.version));
         let attached = [
             flip,
             self.inner.mip.borrow().clone(),
             self.inner.depth.borrow().clone(),
         ];
+        if let Some(group) = &self.cube
+            && group.faces[0].id() == self.id()
+        {
+            for face in group.faces[1..].iter().rev() {
+                if !visit(face.query_interface(self.version)) {
+                    return Ok(());
+                }
+            }
+        }
         for surface in attached.into_iter().flatten() {
             if !visit(surface.query_interface(self.version)) {
                 break;
@@ -437,8 +533,11 @@ impl Surface {
             .map(|s| s.query_interface(self.version))
             .ok_or(Error::NotFound)
     }
+    pub(super) fn is_first_back_buffer(&self) -> bool {
+        self.inner.attachment == Attachment::FlipBuffer(0)
+    }
     pub fn is_mip_sublevel(&self) -> bool {
-        self.inner.implicit && self.descriptor().role == Role::Texture
+        self.inner.attachment == Attachment::Mip
     }
     pub fn mip_level(&self, level: u32) -> Result<Self, Error> {
         let mut current = self.clone();
@@ -539,7 +638,7 @@ impl Surface {
         self.inner.storage.borrow().image.borrow_mut().take();
     }
     pub fn restore(&self) -> Result<(), Error> {
-        if self.inner.implicit {
+        if self.inner.attachment != Attachment::Root {
             return Err(Error::ImplicitlyCreated);
         }
         self.restore_group()
@@ -562,14 +661,21 @@ impl Surface {
             }
             Ok(())
         };
-        prepare(self)?;
         for back in self.inner.backs.borrow().iter() {
             prepare(back)?;
         }
-        let mut next = self.inner.mip.borrow().clone();
-        while let Some(level) = next {
-            prepare(&level)?;
-            next = level.inner.mip.borrow().clone();
+        let faces = self
+            .cube
+            .as_ref()
+            .filter(|cube| cube.faces[0].id() == self.id())
+            .map_or_else(|| std::slice::from_ref(self), |cube| cube.faces.as_slice());
+        for face in faces {
+            prepare(face)?;
+            let mut next = face.inner.mip.borrow().clone();
+            while let Some(level) = next {
+                prepare(&level)?;
+                next = level.inner.mip.borrow().clone();
+            }
         }
         for (s, image) in replacements {
             s.inner.original_gdi.set(image.id());
@@ -582,8 +688,9 @@ impl Surface {
         if self.version < Version::V3
             || !d.system_memory
             || !matches!(d.role, Role::Offscreen | Role::Texture)
-            || self.inner.implicit
+            || self.inner.attachment != Attachment::Root
             || d.mip_levels != 1
+            || d.cube_faces.is_some()
             || image.format().is_depth()
             || image.width() != d.width
             || image.height() != d.height
@@ -630,6 +737,10 @@ impl Surface {
         Ok(())
     }
     pub fn set_palette(&self, palette: Option<Palette>) -> Result<(), Error> {
+        if self.version() == Version::V7 && self.is_mip_sublevel() {
+            return Err(Error::NotOnMipSublevel);
+        }
+        self.backing_image()?;
         if self.descriptor().format != PixelFormat::Index8 {
             return Err(Error::InvalidFormat);
         }
@@ -637,6 +748,7 @@ impl Surface {
         Ok(())
     }
     pub fn palette(&self) -> Result<Palette, Error> {
+        self.backing_image()?;
         self.inner.palette.borrow().clone().ok_or(Error::NoPalette)
     }
     pub fn set_clipper(&self, clipper: Option<Clipper>) {
@@ -646,6 +758,9 @@ impl Surface {
         self.inner.clipper.borrow().clone().ok_or(Error::NoClipper)
     }
     pub fn set_color_key(&self, source: bool, key: Option<(u32, u32)>) -> Result<(), Error> {
+        if self.version() == Version::V7 && self.is_mip_sublevel() {
+            return Err(Error::NotOnMipSublevel);
+        }
         if key.is_some_and(|(lo, hi)| lo > hi) {
             return Err(Error::InvalidParams);
         }
@@ -707,31 +822,54 @@ impl Surface {
             .map(|_| ())
             .ok_or(Error::NotFound)
     }
-    pub fn set_priority(&self, priority: u32) -> Result<(), Error> {
-        if !self.descriptor().managed {
-            return Err(Error::InvalidCaps);
+    pub(super) fn set_managed_caps(&self, caps: u32) {
+        if let Some(m) = self.inner.management.get() {
+            m.caps.set(caps);
         }
-        self.inner.priority.set(priority);
+    }
+    pub(super) fn managed_caps(&self) -> u32 {
+        self.inner.management.get().map_or(0, |m| m.caps.get())
+    }
+    fn priority_state(&self) -> Result<&TextureManagement, Error> {
+        if self.version != Version::V7 {
+            return Err(Error::Unsupported);
+        }
+        if self.inner.attachment != Attachment::Root {
+            return Err(Error::InvalidParams);
+        }
+        self.inner
+            .management
+            .get()
+            .map(Rc::as_ref)
+            .ok_or(Error::InvalidParams)
+    }
+    pub fn set_priority(&self, priority: u32) -> Result<(), Error> {
+        self.priority_state()?.priority.set(priority);
         Ok(())
     }
     pub fn priority(&self) -> Result<u32, Error> {
-        if !self.descriptor().managed {
-            return Err(Error::InvalidCaps);
+        if self.version == Version::V7 && self.descriptor().role == Role::Offscreen {
+            return Err(Error::InvalidObject);
         }
-        Ok(self.inner.priority.get())
+        Ok(self.priority_state()?.priority.get())
+    }
+    fn lod_state(&self) -> Result<&TextureManagement, Error> {
+        if self.version != Version::V7 {
+            return Err(Error::Unsupported);
+        }
+        self.inner
+            .management
+            .get()
+            .map(Rc::as_ref)
+            .filter(|m| m.caps.get() & super::descriptor::MANAGE != 0)
+            .ok_or(Error::InvalidObject)
     }
     pub fn set_lod(&self, lod: u32) -> Result<(), Error> {
-        let d = self.descriptor();
-        if !d.managed {
-            return Err(Error::InvalidCaps);
-        }
-        self.inner.lod.set(lod.min(d.mip_levels - 1));
+        let m = self.lod_state()?;
+        m.lod.set(lod.min(m.levels - 1));
         Ok(())
     }
     pub fn lod(&self) -> Result<u32, Error> {
-        if !self.descriptor().managed {
-            return Err(Error::InvalidCaps);
-        }
-        Ok(self.inner.lod.get())
+        Ok(self.lod_state()?.lod.get())
     }
 }

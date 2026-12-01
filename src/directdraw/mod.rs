@@ -28,7 +28,7 @@ pub use flags::{BlitEffects, FlipOptions, LockOptions, WaitPolicy};
 pub use lock::{Access, Lock, LockAttempt, PendingLock, UnlockKey};
 pub use objects::{Clipper, Palette, PaletteEntry, PrivateData};
 pub use presentation::{DisplayFrame, DisplayLayer, GammaRamp, OverlayZ};
-pub use surface::{Role, Surface, SurfaceDesc};
+pub use surface::{CubeFace, Role, Surface, SurfaceDesc};
 
 use crate::graphics::{Image, PixelFormat};
 use std::cell::{Cell, RefCell};
@@ -122,6 +122,7 @@ pub enum Error {
     InvalidSurfaceType,
     NotLocked,
     NotPageLocked,
+    NotOnMipSublevel,
     CantClip,
     NoClipList,
     NoColorKey,
@@ -170,6 +171,7 @@ impl Error {
             Self::InvalidSurfaceType => 592,
             Self::NotLocked => 584,
             Self::NotPageLocked => 680,
+            Self::NotOnMipSublevel => 603,
             Self::ReadbackRequired(_) => 540,
             Self::CantClip => 574,
             Self::NoClipList => 205,
@@ -277,10 +279,7 @@ impl DirectDraw {
         let mut live = Vec::new();
         self.inner.surfaces.borrow_mut().retain(|weak| {
             if let Some(inner) = weak.upgrade() {
-                live.push(Surface {
-                    inner,
-                    version: self.surface_version(),
-                });
+                live.push(Surface::from_record(inner, self.surface_version()));
                 true
             } else {
                 false

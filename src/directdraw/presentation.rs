@@ -194,10 +194,7 @@ impl Surface {
             let Some(inner) = o.surface.upgrade() else {
                 continue;
             };
-            let s = Self {
-                inner,
-                version: self.version,
-            };
+            let s = Self::from_record(inner, self.version);
             let palette = s.display_palette()?;
             overlays.push(DisplayLayer {
                 image: s.idle_image()?,

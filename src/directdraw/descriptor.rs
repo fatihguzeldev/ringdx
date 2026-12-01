@@ -1,4 +1,4 @@
-use super::{DirectDraw, DisplayMode, Error, Role, Surface, SurfaceDesc, Version};
+use super::{CubeFace, DirectDraw, DisplayMode, Error, Role, Surface, SurfaceDesc, Version};
 use crate::graphics::{Image, PixelFormat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +69,10 @@ const DEVICE: u32 = 0x2000;
 const VIDEO: u32 = 0x4000;
 const ZBUFFER: u32 = 0x20000;
 const MIPMAP: u32 = 0x400000;
-const MANAGE: u32 = 0x10;
+pub(super) const MANAGE: u32 = 0x10;
 const D3D_MANAGE: u32 = 0x20000;
+const CUBEMAP: u32 = 0x200;
+const MIP_SUBLEVEL: u32 = 0x10000;
 
 // Flags, bit count and the four DDPIXELFORMAT union words starting at dwRBitMask.
 fn format_words(format: PixelFormat) -> [u32; 6] {
@@ -83,6 +85,15 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         PixelFormat::Argb8888 => [0x41, 32, 0xff0000, 0xff00, 0xff, 0xff000000],
         PixelFormat::Z16 => [0x400, 16, 0, 0xffff, 0, 0],
         PixelFormat::Z24S8 => [0x4400, 32, 8, 0xffffff00, 0xff, 0],
+    }
+}
+pub(super) fn write_format(data: &mut [u8], at: usize, format: PixelFormat) {
+    put(data, at, 32);
+    for (offset, value) in [4, 12, 16, 20, 24, 28]
+        .into_iter()
+        .zip(format_words(format))
+    {
+        put(data, at + offset, value);
     }
 }
 pub(super) fn decode_format(bytes: &[u8]) -> Result<PixelFormat, Error> {
@@ -123,6 +134,7 @@ pub(super) fn decode_format(bytes: &[u8]) -> Result<PixelFormat, Error> {
 }
 
 struct Creation {
+    managed_caps: u32,
     desc: SurfaceDesc,
     src_key: Option<(u32, u32)>,
     dest_key: Option<(u32, u32)>,
@@ -171,17 +183,33 @@ impl Creation {
                 | ZBUFFER
                 | MIPMAP)
             != 0
-            || caps2 & !(MANAGE | D3D_MANAGE) != 0
+            || caps2 & !(MANAGE | D3D_MANAGE | CUBEMAP | CubeFace::ALL_CAPS | MIP_SUBLEVEL) != 0
             || layout.extended
                 && (word(data, layout.pixel + 40) != 0 || word(data, layout.pixel + 44) != 0)
         {
             return Err(Error::Unsupported);
         }
         if caps & (SYSTEM | VIDEO) == SYSTEM | VIDEO
+            || caps2 & (MANAGE | D3D_MANAGE) != 0 && caps & (SYSTEM | VIDEO) != 0
             || (caps & (PRIMARY | BACK | OVERLAY | TEXTURE | OFFSCREEN | ZBUFFER)).count_ones() > 1
         {
             return Err(Error::InvalidCaps);
         }
+        let face_bits = caps2 & CubeFace::ALL_CAPS;
+        let cube_faces = if caps2 & CUBEMAP != 0 {
+            if face_bits == 0 {
+                return Err(Error::InvalidParams);
+            }
+            if caps & (TEXTURE | COMPLEX) != TEXTURE | COMPLEX {
+                return Err(Error::InvalidCaps);
+            }
+            Some(face_bits)
+        } else {
+            if face_bits != 0 {
+                return Err(Error::InvalidCaps);
+            }
+            None
+        };
         let role = match caps & (PRIMARY | BACK | OVERLAY | TEXTURE | ZBUFFER) {
             PRIMARY => Role::Primary,
             BACK => Role::BackBuffer,
@@ -255,6 +283,7 @@ impl Creation {
             Ok(Some(pair))
         };
         Ok(Self {
+            managed_caps: caps2 & (MANAGE | D3D_MANAGE),
             desc: SurfaceDesc {
                 width,
                 height,
@@ -263,7 +292,8 @@ impl Creation {
                 role,
                 render_target: caps & DEVICE != 0,
                 system_memory: caps & SYSTEM != 0,
-                managed: caps2 != 0,
+                managed: caps2 & (MANAGE | D3D_MANAGE) != 0,
+                cube_faces,
                 back_buffers,
                 mip_levels,
             },
@@ -344,6 +374,7 @@ impl DirectDraw {
             if !desc.system_memory
                 || desc.back_buffers != 0
                 || desc.mip_levels != 1
+                || desc.cube_faces.is_some()
                 || !matches!(desc.role, Role::Offscreen | Role::Texture)
             {
                 return Err(Error::InvalidCaps);
@@ -354,6 +385,7 @@ impl DirectDraw {
         };
         let image = request.map(|request| request.resolve(map)).transpose()?;
         let surface = Surface::create_with_image(self, creation.desc, image)?;
+        surface.set_managed_caps(creation.managed_caps);
         surface.inner.mapped_address.set(request.map(|r| r.address));
         surface.set_color_key(true, creation.src_key)?;
         surface.set_color_key(false, creation.dest_key)?;
@@ -382,6 +414,7 @@ impl Surface {
         if !desc.system_memory
             || !matches!(desc.role, Role::Offscreen | Role::Texture)
             || desc.mip_levels != 1
+            || desc.cube_faces.is_some()
         {
             return Err(Error::InvalidCaps);
         }
@@ -410,6 +443,74 @@ impl Surface {
         self.inner.mapped_address.set(Some(request.address));
         Ok(())
     }
+    fn native_caps(&self) -> [u32; 4] {
+        let desc = self.descriptor();
+        let mut caps = match desc.role {
+            Role::Primary => PRIMARY,
+            Role::Offscreen => OFFSCREEN,
+            Role::Texture => TEXTURE,
+            Role::BackBuffer if self.is_first_back_buffer() => BACK,
+            Role::BackBuffer => 0,
+            Role::Depth => ZBUFFER,
+            Role::Overlay => OVERLAY,
+        };
+        caps |= if desc.system_memory || desc.managed {
+            SYSTEM
+        } else {
+            VIDEO
+        };
+        if desc.render_target {
+            caps |= DEVICE;
+        }
+        if desc.role == Role::BackBuffer {
+            caps |= FLIP | COMPLEX;
+        }
+        if desc.back_buffers != 0 {
+            caps |= FLIP | COMPLEX | 0x20; // DDSCAPS_FRONTBUFFER
+        }
+        if desc.cube_faces.is_some() {
+            caps |= COMPLEX;
+        }
+        if self.is_mip_sublevel() {
+            caps |= MIPMAP | COMPLEX;
+        }
+        if desc.mip_levels > 1 {
+            caps |= COMPLEX | MIPMAP;
+        }
+        let caps2 = self.managed_caps()
+            | if self.is_mip_sublevel() {
+                MIP_SUBLEVEL
+            } else {
+                0
+            }
+            | desc.cube_faces.map_or(0, |f| CUBEMAP | f);
+        [caps, caps2, 0, 0]
+    }
+    /// Return the one directly attached surface covering the requested DDSCAPS/DDSCAPS2 flags.
+    pub fn attached_surface(&self, caps: &[u8]) -> Result<Surface, Error> {
+        let count = if self.version() >= Version::V4 { 4 } else { 1 };
+        if caps.len() < count * 4 {
+            return Err(Error::InvalidParams);
+        }
+        let mut found = None;
+        self.enumerate_attachments(|surface| {
+            if surface
+                .native_caps()
+                .iter()
+                .take(count)
+                .enumerate()
+                .all(|(i, native)| word(caps, i * 4) & !native == 0)
+            {
+                if found.is_some() {
+                    found = None;
+                    return false;
+                }
+                found = Some(surface);
+            }
+            true
+        })?;
+        found.ok_or(Error::NotFound)
+    }
     /// Write only this view's structure. The caller supplies dwSize.
     pub fn write_descriptor(&self, pointers: PointerWidth, bytes: &mut [u8]) -> Result<(), Error> {
         let layout = Layout::new(self.version(), pointers);
@@ -428,31 +529,11 @@ impl Surface {
         let data = &mut bytes[..layout.size];
         data.fill(0);
         let mut flags = CAPS | HEIGHT | WIDTH | PITCH | FORMAT;
-        let mut caps = match desc.role {
-            Role::Primary => PRIMARY,
-            Role::Offscreen => OFFSCREEN,
-            Role::Texture => TEXTURE,
-            Role::BackBuffer => BACK,
-            Role::Depth => ZBUFFER,
-            Role::Overlay => OVERLAY,
-        };
-        caps |= if desc.system_memory { SYSTEM } else { VIDEO };
-        if desc.render_target {
-            caps |= DEVICE;
-        }
-        if desc.role == Role::BackBuffer {
-            caps |= FLIP | COMPLEX;
-        }
         if desc.back_buffers != 0 {
-            caps |= FLIP | COMPLEX | 0x20; // DDSCAPS_FRONTBUFFER
             flags |= BACKS;
             put(data, 20, desc.back_buffers);
         }
-        if self.is_mip_sublevel() {
-            caps |= MIPMAP;
-        }
-        if desc.mip_levels > 1 {
-            caps |= COMPLEX | MIPMAP;
+        if desc.mip_levels > 1 || self.is_mip_sublevel() {
             flags |= MIPS;
             put(data, 24, desc.mip_levels);
         }
@@ -460,15 +541,10 @@ impl Surface {
         put(data, 8, desc.height);
         put(data, 12, desc.width);
         put(data, 16, pitch);
-        put(data, layout.pixel, 32);
-        let fields = format_words(desc.format);
-        for (offset, v) in [4, 12, 16, 20, 24, 28].into_iter().zip(fields) {
-            put(data, layout.pixel + offset, v);
-        }
+        write_format(data, layout.pixel, desc.format);
+        let [caps, caps2, _, _] = self.native_caps();
         put(data, layout.pixel + 32, caps);
         if layout.extended {
-            let caps2 = if desc.managed { MANAGE } else { 0 }
-                | if self.is_mip_sublevel() { 0x10000 } else { 0 };
             put(data, layout.pixel + 36, caps2);
         }
         for (source, flag, offset) in [

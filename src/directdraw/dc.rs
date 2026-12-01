@@ -57,10 +57,10 @@ impl DirectDraw {
     pub fn surface_from_dc(&self, handle: u64) -> Result<Surface, Error> {
         let table = self.inner.dcs.borrow();
         let entry = table.get(&handle).ok_or(Error::NotFound)?;
-        let surface = Surface {
-            inner: entry.surface.upgrade().ok_or(Error::NotFound)?,
-            version: self.surface_version(),
-        };
+        let surface = Surface::from_record(
+            entry.surface.upgrade().ok_or(Error::NotFound)?,
+            self.surface_version(),
+        );
         if !surface
             .backing_image()
             .is_ok_and(|i| i.id() == entry.image && i.leased())

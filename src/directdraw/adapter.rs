@@ -288,11 +288,8 @@ impl DirectDraw {
                 let Some(inner) = weak.upgrade() else {
                     return false;
                 };
-                if let Ok(image) = (super::Surface {
-                    inner,
-                    version: self.surface_version(),
-                })
-                .backing_image()
+                if let Ok(image) =
+                    super::Surface::from_record(inner, self.surface_version()).backing_image()
                 {
                     capacity = capacity
                         .saturating_sub(u64::from(image.pitch()) * u64::from(image.height()));

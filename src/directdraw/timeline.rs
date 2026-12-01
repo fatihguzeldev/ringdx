@@ -144,11 +144,7 @@ impl Surface {
         match flags {
             1 => {
                 let inner = timeline.root.upgrade().ok_or(Error::SurfaceLost)?;
-                Surface {
-                    inner,
-                    version: self.version(),
-                }
-                .flip_index(None)?;
+                Surface::from_record(inner, self.version()).flip_index(None)?;
                 self.check_flip_access()
             }
             2 if timeline.state.get().pending => Err(Error::WasStillDrawing),

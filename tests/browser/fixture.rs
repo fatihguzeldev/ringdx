@@ -14,7 +14,9 @@ mod browser {
     }
     #[wasm_bindgen]
     pub fn corpus_shader(variant: u16) -> Result<String, JsValue> {
-        use ringdx::shaders::{PipelineShader, ShaderModule, ShaderVersionPolicy::D3d8, VertexLayout};
+        use ringdx::shaders::{
+            PipelineShader, ShaderModule, ShaderVersionPolicy::D3d8, VertexLayout,
+        };
         if variant >= 4096 {
             return Err(js("variant out of range"));
         }

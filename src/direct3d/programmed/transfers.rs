@@ -256,7 +256,12 @@ impl Device {
         }
         let plain =
             dest.kind() == SurfaceKind::Plain && source.kind() == SurfaceKind::Plain && equal;
-        if !plain && !dest.usage.contains(Usage::RENDER_TARGET) {
+        let full_ex_copy = self.version == Version::D3d9Ex
+            && equal
+            && source.image.format() == dest.image.format()
+            && from == full(source)
+            && to == full(dest);
+        if !plain && !full_ex_copy && !dest.usage.contains(Usage::RENDER_TARGET) {
             return Err(Error::INVALID_CALL);
         }
         if equal && source.image.format() == dest.image.format() {
@@ -360,7 +365,7 @@ mod tests {
     use crate::graphics::{Clear, Draw};
 
     #[test]
-    fn stretch_depth_rejects_discardable_attachments_at_either_end_before_copy() {
+    fn stretch_rect_checks_discardable_depth_and_full_color_copy_exceptions() {
         struct Copies(u32);
         impl Renderer for Copies {
             fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
@@ -419,5 +424,32 @@ mod tests {
         );
         d.stretch_rect(&mut copies, &a, None, &b, None, 0).unwrap();
         assert_eq!(copies.0, 1);
+        let source = d.back_buffer(0).unwrap();
+        let texture = d
+            .create_texture(
+                TextureKind::Texture2D,
+                2,
+                2,
+                1,
+                1,
+                PixelFormat::Argb8888,
+                Usage(0),
+                Pool::Default,
+            )
+            .unwrap();
+        let dest = texture.surface(0, 0).unwrap();
+        d.stretch_rect(&mut copies, &source, None, &dest, None, 0)
+            .unwrap();
+        let one = Some(Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        });
+        assert_eq!(
+            d.stretch_rect(&mut copies, &source, one, &dest, one, 0),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(copies.0, 2);
     }
 }

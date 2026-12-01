@@ -68,6 +68,31 @@ impl Factory {
         }
         Ok(())
     }
+    pub fn check_device_format_conversion(
+        &self,
+        adapter: u32,
+        devtype: u32,
+        source_format: u32,
+        target_format: u32,
+    ) -> Result<()> {
+        self.check_adapter(adapter, devtype)?;
+        if self.version() == Version::D3d8 {
+            return Err(Error::INVALID_CALL);
+        }
+        let source = pixel_format(source_format).ok_or(Error::NOT_AVAILABLE)?;
+        let dest = pixel_format(target_format).ok_or(Error::NOT_AVAILABLE)?;
+        if !(target(source) || matches!(source, PixelFormat::Rgb555 | PixelFormat::Rgb565))
+            || !(target(dest)
+                || matches!(
+                    dest,
+                    PixelFormat::Bgr24 | PixelFormat::Rgb555 | PixelFormat::Rgb565
+                ))
+        {
+            return Err(Error::NOT_AVAILABLE);
+        }
+        Ok(())
+    }
+
     pub fn check_depth_stencil_match(
         &self,
         adapter: u32,
@@ -302,6 +327,11 @@ mod tests {
         assert_eq!(query(0x100000, 3, 118), Err(Error::NOT_AVAILABLE));
         assert_eq!(query(0x20000, 6, 100), Err(Error::NOT_AVAILABLE));
         assert_eq!(query(Usage::TEXT_API, 6, 100), Ok(()));
+        assert_eq!(factory.check_device_format_conversion(0, 1, 21, 23), Ok(()));
+        assert_eq!(
+            factory.check_device_format_conversion(0, 1, 75, 21),
+            Err(Error::NOT_AVAILABLE)
+        );
         let mut bytes = [0xcc; 312];
         factory.get_device_caps(0, 1, &mut bytes).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[88..92].try_into().unwrap()), 32);

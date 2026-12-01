@@ -1,12 +1,7 @@
 mod vertices;
+use super::clear::ClearDepth;
 use super::*;
-use crate::graphics::Image;
 pub use vertices::TransformData;
-
-pub(super) enum ClearDepth {
-    Value(f32),
-    Field(Surface),
-}
 
 impl Device {
     /// D3D3 packs two bits per frustum plane and an overall classification.
@@ -281,68 +276,4 @@ impl Device {
             _ => Err(Direct3dError::INVALID_PARAMETERS),
         }
     }
-}
-
-pub(super) fn restore_depth_field(
-    renderer: &mut impl Renderer,
-    field: &Surface,
-    dest: &Image,
-    rects: &[Rect],
-) -> Result<()> {
-    let src = field.backing_image()?;
-    if src.leased() {
-        return Err(directdraw::Error::SurfaceBusy.into());
-    }
-    if rects
-        .iter()
-        .any(|r| r.right > src.width() || r.bottom > src.height())
-    {
-        return Err(Direct3dError::INVALID_PARAMETERS);
-    }
-    if src.id() == dest.id() {
-        return Ok(());
-    }
-    match renderer.copy_depth_field(&src, dest, rects) {
-        Ok(()) => return Ok(()),
-        Err(RenderError::Unsupported) => {}
-        Err(e) => return Err(e.into()),
-    }
-    let from = src.format().bytes_per_pixel() as usize;
-    let to = dest.format().bytes_per_pixel() as usize;
-    src.try_read(|source| {
-        dest.try_write(|destination| {
-            for r in rects {
-                for y in r.top..r.bottom {
-                    let origin = y as usize * src.pitch() as usize;
-                    let start = y as usize * dest.pitch() as usize;
-                    let row =
-                        &source[origin + r.left as usize * from..origin + r.right as usize * from];
-                    let result = &mut destination
-                        [start + r.left as usize * to..start + r.right as usize * to];
-                    if from == 2 && to == 2 {
-                        result.copy_from_slice(row);
-                        continue;
-                    }
-                    for (s, d) in row.chunks_exact(from).zip(result.chunks_exact_mut(to)) {
-                        match (from, to) {
-                            (4, 4) => d[1..].copy_from_slice(&s[1..]),
-                            (2, 4) => {
-                                let z = u64::from(u16::from_le_bytes(s.try_into().unwrap()));
-                                let z = ((z * 0xff_ffff + 0x7fff) / 0xffff) as u32;
-                                d[1..].copy_from_slice(&z.to_le_bytes()[..3]);
-                            }
-                            (4, 2) => {
-                                let z = u64::from(u32::from_le_bytes(s.try_into().unwrap()) >> 8);
-                                let z = ((z * 0xffff + 0x7f_ffff) / 0xff_ffff) as u16;
-                                d.copy_from_slice(&z.to_le_bytes());
-                            }
-                            _ => unreachable!(),
-                        }
-                    }
-                }
-            }
-        })
-    })
-    .map_err(|_| Direct3dError::from(RenderError::WouldBlock))?
-    .map_err(|_| Direct3dError::from(RenderError::WouldBlock))
 }

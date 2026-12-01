@@ -1,6 +1,6 @@
 use super::*;
 use crate::directdraw::{CooperativeLevel, DirectDraw, SurfaceDesc};
-use crate::graphics::{Draw, DrawVertex};
+use crate::graphics::{Clear, Draw, DrawVertex};
 #[derive(Default)]
 struct Recorder {
     targets: Vec<u64>,

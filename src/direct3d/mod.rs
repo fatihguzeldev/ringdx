@@ -2,6 +2,7 @@
 //! commands resolve that surface's current allocation when they are accepted.
 mod buffer;
 mod caps;
+mod clear;
 pub use caps::{HAL_GUID, RGB_GUID};
 mod draw;
 mod execute;
@@ -18,7 +19,7 @@ pub use views::{DeviceView, Immediate1, Immediate2, Immediate3, Immediate7};
 mod transform;
 mod vertex;
 use crate::directdraw::{self, Surface};
-use crate::graphics::{Clear, DrawTopology, PixelFormat, Rect, RenderError, Renderer};
+use crate::graphics::{DrawTopology, PixelFormat, Rect, RenderError, Renderer};
 pub use buffer::{BufferCaps, VertexBuffer, VertexBufferDesc};
 pub use execute::{
     DecodeStatistics, ExecuteBuffer, ExecuteData, ExecuteFault, ExecuteRuntime, ExecuteStatus,
@@ -431,17 +432,6 @@ impl Device {
             .as_ref()
             .map_or(self.state.viewport, ViewportObject::get)
     }
-    fn write(&mut self, key: Key) -> &mut Values {
-        if let Some(changed) = &mut self.execute_writes {
-            changed.insert(key);
-        }
-        if let Some(block) = &mut self.recording {
-            block.keys.insert(key);
-            &mut block.values
-        } else {
-            &mut self.state
-        }
-    }
     pub fn set_viewport(&mut self, v: Viewport) -> Result<()> {
         self.at_least(Version::V7)?;
         v.validate()?;
@@ -449,66 +439,6 @@ impl Device {
             self.current = None;
         }
         self.write(Key::Viewport).viewport = v;
-        Ok(())
-    }
-    pub fn transform(&self, slot: u32) -> Result<Matrix> {
-        self.state.get_matrix(slot)
-    }
-    pub fn set_transform(&mut self, slot: u32, m: Matrix) -> Result<()> {
-        self.state.get_matrix(slot)?;
-        if !m.iter().flatten().all(|f| f.is_finite()) {
-            return Err(Direct3dError::INVALID_MATRIX);
-        }
-        let state = self.write(Key::Matrix(slot));
-        *state.matrix(slot)? = m;
-        if (1..=3).contains(&slot) {
-            state.matrix_handles[slot as usize - 1] = None;
-        }
-        Ok(())
-    }
-    pub fn multiply_transform(&mut self, slot: u32, m: Matrix) -> Result<()> {
-        self.set_transform(slot, transform::multiply(m, self.transform(slot)?))
-    }
-    pub fn register_matrix(&mut self, m: Matrix) -> Result<u32> {
-        self.legacy()?;
-        if !m.iter().flatten().all(|f| f.is_finite()) {
-            return Err(Direct3dError::INVALID_MATRIX);
-        }
-        let k = token()?;
-        self.matrices.insert(k, m);
-        Ok(k)
-    }
-    pub fn matrix_value(&self, k: u32) -> Result<Matrix> {
-        self.matrices
-            .get(&k)
-            .copied()
-            .ok_or(Direct3dError::INVALID_MATRIX)
-    }
-    pub fn update_matrix(&mut self, k: u32, m: Matrix) -> Result<()> {
-        if !m.iter().flatten().all(|f| f.is_finite()) {
-            return Err(Direct3dError::INVALID_MATRIX);
-        }
-        *self
-            .matrices
-            .get_mut(&k)
-            .ok_or(Direct3dError::INVALID_MATRIX)? = m;
-        for (slot, handle) in self.state.matrix_handles.into_iter().enumerate() {
-            if handle == Some(k) {
-                let slot = slot as u32 + 1;
-                *self.write(Key::Matrix(slot)).matrix(slot)? = m;
-            }
-        }
-        Ok(())
-    }
-    pub fn delete_matrix(&mut self, k: u32) -> Result<()> {
-        self.matrices
-            .remove(&k)
-            .ok_or(Direct3dError::INVALID_MATRIX)?;
-        for handle in &mut self.state.matrix_handles {
-            if *handle == Some(k) {
-                *handle = None;
-            }
-        }
         Ok(())
     }
     pub fn register_material(&mut self, m: Material) -> Result<u32> {
@@ -656,173 +586,5 @@ impl Device {
             .get(n)
             .copied()
             .ok_or(Direct3dError::INVALID_PARAMETERS)
-    }
-    pub fn begin_state_block(&mut self) -> Result<()> {
-        self.at_least(Version::V7)?;
-        if self.recording.is_some() {
-            return Err(Direct3dError::IN_STATE_BLOCK);
-        }
-        self.recording = Some(Block::capture(&self.state, BTreeSet::new()));
-        Ok(())
-    }
-    pub fn end_state_block(&mut self) -> Result<u32> {
-        let id = token()?;
-        let b = self
-            .recording
-            .take()
-            .ok_or(Direct3dError::NOT_IN_STATE_BLOCK)?;
-        self.blocks.insert(id, b);
-        Ok(id)
-    }
-    pub fn create_state_block(&mut self, kind: BlockKind) -> Result<u32> {
-        self.at_least(Version::V7)?;
-        if self.recording.is_some() {
-            return Err(Direct3dError::IN_STATE_BLOCK);
-        }
-        let keys = self.state.keys().filter(|k| k.included(kind)).collect();
-        let id = token()?;
-        self.blocks.insert(id, Block::capture(&self.state, keys));
-        Ok(id)
-    }
-    pub fn capture_state_block(&mut self, id: u32) -> Result<()> {
-        if self.recording.is_some() {
-            return Err(Direct3dError::IN_STATE_BLOCK);
-        }
-        let block = self
-            .blocks
-            .get_mut(&id)
-            .ok_or(Direct3dError::INVALID_STATE_BLOCK)?;
-        for &k in &block.keys {
-            block.values.copy_key(&self.state, k)
-        }
-        Ok(())
-    }
-    pub fn apply_state_block(&mut self, id: u32) -> Result<()> {
-        if self.recording.is_some() {
-            return Err(Direct3dError::IN_STATE_BLOCK);
-        }
-        let b = self
-            .blocks
-            .get(&id)
-            .ok_or(Direct3dError::INVALID_STATE_BLOCK)?;
-        let mut active = self.state.enabled.clone();
-        for &key in &b.keys {
-            if let Key::LightEnabled(n) = key {
-                if b.values.enabled.contains(&n) {
-                    active.insert(n);
-                } else {
-                    active.remove(&n);
-                }
-            }
-        }
-        if active.len() > 8 {
-            return Err(Direct3dError::UNSUPPORTED);
-        }
-        if b.keys.contains(&Key::Viewport) {
-            self.current = None;
-        }
-        for &k in &b.keys {
-            self.state.copy_key(&b.values, k)
-        }
-        Ok(())
-    }
-    pub fn delete_state_block(&mut self, id: u32) -> Result<()> {
-        self.blocks
-            .remove(&id)
-            .map(|_| ())
-            .ok_or(Direct3dError::INVALID_STATE_BLOCK)
-    }
-    pub fn clear(
-        &self,
-        renderer: &mut impl Renderer,
-        rects: &[Rect],
-        color: Option<u32>,
-        z: Option<f32>,
-        stencil: Option<u8>,
-    ) -> Result<()> {
-        let v = self.viewport();
-        self.clear_view(
-            renderer,
-            v,
-            rects,
-            color,
-            z.map(viewport::ClearDepth::Value),
-            stencil,
-        )
-    }
-    fn clear_view(
-        &self,
-        renderer: &mut impl Renderer,
-        v: Viewport,
-        rects: &[Rect],
-        color: Option<u32>,
-        z: Option<viewport::ClearDepth>,
-        stencil: Option<u8>,
-    ) -> Result<()> {
-        let target = self.target.render_image()?;
-        let depth = self.target.depth_image()?;
-        if matches!(&z, Some(viewport::ClearDepth::Value(n)) if !(0.0..=1.0).contains(n)) {
-            return Err(Direct3dError::INVALID_PARAMETERS);
-        }
-        if z.is_some() && depth.is_none() {
-            return Err(Direct3dError::DEPTH_MISSING);
-        }
-        if stencil.is_some()
-            && depth
-                .as_ref()
-                .is_none_or(|d| d.format() != PixelFormat::Z24S8)
-        {
-            return Err(Direct3dError::STENCIL_MISSING);
-        }
-        let bound = Rect {
-            left: v.x,
-            top: v.y,
-            right: (v.x + v.width).min(target.width()),
-            bottom: (v.y + v.height).min(target.height()),
-        };
-        let mut visible = Vec::new();
-        let input = if rects.is_empty() {
-            std::slice::from_ref(&bound)
-        } else {
-            rects
-        };
-        for r in input {
-            let part = Rect {
-                left: r.left.max(bound.left),
-                top: r.top.max(bound.top),
-                right: r.right.min(bound.right),
-                bottom: r.bottom.min(bound.bottom),
-            };
-            if part.left < part.right && part.top < part.bottom {
-                visible.push(part)
-            }
-        }
-        if !visible.is_empty() {
-            let z = match z {
-                Some(viewport::ClearDepth::Field(field)) => {
-                    viewport::restore_depth_field(
-                        renderer,
-                        &field,
-                        depth.as_ref().unwrap(),
-                        &visible,
-                    )?;
-                    None
-                }
-                Some(viewport::ClearDepth::Value(value)) => Some(value),
-                None => None,
-            };
-            if color.is_none() && stencil.is_none() && z.is_none() {
-                return Ok(());
-            }
-            renderer.clear(Clear {
-                target: &target,
-                depth: depth.as_ref(),
-                rects: &visible,
-                color: color.map(transform::argb),
-                z,
-                stencil,
-            })?;
-        }
-        Ok(())
     }
 }

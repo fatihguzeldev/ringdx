@@ -51,6 +51,9 @@ impl Direct3dError {
     pub const NOT_IN_SCENE: Self = Self::legacy(761);
     pub const IN_BEGIN: Self = Self::legacy(770);
     pub const NOT_IN_BEGIN: Self = Self::legacy(771);
+    pub const VIEWPORT_DATA_NOT_SET: Self = Self::legacy(773);
+    pub const VIEWPORT_HAS_NO_DEVICE: Self = Self::legacy(774);
+    pub const NO_CURRENT_VIEWPORT: Self = Self::legacy(775);
     pub const INVALID_VERTEX: Self = Self::legacy(2048);
     pub const BUFFER_LOCKED: Self = Self::legacy(2062);
     pub const DEPTH_MISSING: Self = Self::legacy(2070);
@@ -168,7 +171,7 @@ pub struct ViewportObject {
 }
 struct ViewportData {
     owner: Option<u32>,
-    viewport: Viewport,
+    viewport: Option<Viewport>,
     background: Option<u32>,
     background_depth: Option<Surface>,
     lights: Vec<(u32, Light)>,
@@ -176,6 +179,9 @@ struct ViewportData {
 impl ViewportObject {
     pub fn new(viewport: Viewport) -> Result<Self> {
         viewport.validate()?;
+        Self::with_viewport(Some(viewport))
+    }
+    fn with_viewport(viewport: Option<Viewport>) -> Result<Self> {
         Ok(Self {
             id: token()?,
             data: Rc::new(RefCell::new(ViewportData {
@@ -191,11 +197,17 @@ impl ViewportObject {
         self.id
     }
     pub fn get(&self) -> Viewport {
-        self.data.borrow().viewport
+        self.data.borrow().viewport.unwrap_or(Viewport::full(0, 0))
+    }
+    fn configured(&self) -> Result<Viewport> {
+        self.data
+            .borrow()
+            .viewport
+            .ok_or(Direct3dError::VIEWPORT_DATA_NOT_SET)
     }
     pub fn set(&self, viewport: Viewport) -> Result<()> {
         viewport.validate()?;
-        self.data.borrow_mut().viewport = viewport;
+        self.data.borrow_mut().viewport = Some(viewport);
         Ok(())
     }
     pub fn set_background(&self, material: Option<u32>) {
@@ -445,6 +457,10 @@ impl Device {
     pub fn set_viewport(&mut self, v: Viewport) -> Result<()> {
         self.at_least(Version::V7)?;
         v.validate()?;
+        let target = self.target.descriptor();
+        if v.x + v.width > target.width || v.y + v.height > target.height {
+            return Err(Direct3dError::INVALID_PARAMETERS);
+        }
         if self.recording.is_none() {
             self.current = None;
         }

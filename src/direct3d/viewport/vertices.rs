@@ -56,7 +56,8 @@ impl Device {
         if count > u16::MAX as usize {
             return Err(E::TOO_MANY_VERTICES);
         }
-        let view = object.get();
+        let view = object.configured()?;
+        view.validate()?;
         let matrix = transform::multiply(
             transform::multiply(self.state.world[0], self.state.view),
             self.state.projection,

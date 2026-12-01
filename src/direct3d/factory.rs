@@ -87,6 +87,12 @@ impl Direct3D {
         }
         Ok(())
     }
+    pub fn create_viewport(&self) -> Result<ViewportObject> {
+        if self.version == Version::V7 {
+            return Err(Direct3dError::NO_INTERFACE);
+        }
+        ViewportObject::with_viewport(None)
+    }
     pub fn create_vertex_buffer(&self, desc: VertexBufferDesc) -> Result<VertexBuffer> {
         if self.version < Version::V3 {
             return Err(Direct3dError::NO_INTERFACE);

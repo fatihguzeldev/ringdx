@@ -329,7 +329,9 @@ impl Device {
     ) -> Result<Packet> {
         let target = self.target.render_image()?;
         let depth = self.target.depth_image()?;
-        if viewport.x + viewport.width > target.width()
+        if viewport.width == 0
+            || viewport.height == 0
+            || viewport.x + viewport.width > target.width()
             || viewport.y + viewport.height > target.height()
         {
             return Err(Direct3dError::INVALID_VIEWPORT);

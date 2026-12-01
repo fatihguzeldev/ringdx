@@ -11,7 +11,7 @@ use crate::graphics::{Cull, Rect, Renderer};
 use std::collections::BTreeMap;
 
 // Host-side preparation and CPU-visible picking must remain bounded even when
-// small point/span records repeatedly reference the complete vertex array.
+// small process, point or span records repeatedly reference the complete vertex array.
 const MAX_PREPARED_VERTICES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +129,7 @@ impl Device {
         if self.recording.is_some() || self.pending.is_some() {
             return Err(E::IN_BEGIN);
         }
+        let viewport = vp.configured()?;
         let plan = buffer.decoded().map_err(|_| E::EXECUTE_FAILED)?;
         let original = self.state.clone();
         let original_matrices = self.matrices.clone();
@@ -148,7 +149,11 @@ impl Device {
                 pc += 1;
                 for op in &instruction.operations {
                     let count = match op {
-                        Operation::Point { count, .. } | Operation::Span { count, .. } => {
+                        Operation::ProcessVertices { count, .. } => *count as usize,
+                        Operation::Point { count, .. } => usize::from(*count),
+                        Operation::Span { count, .. }
+                            if self.execute_runtime != ExecuteRuntime::DirectX7 =>
+                        {
                             usize::from(*count)
                         }
                         Operation::Line(_) => 2,
@@ -184,7 +189,7 @@ impl Device {
                     });
                     work.push(Work::Draw(self.prepare(
                         &self.state,
-                        vp.get(),
+                        viewport,
                         Some(vp),
                         run.primitive,
                         vertices,
@@ -277,7 +282,7 @@ impl Device {
                             let fmt = VertexFormat::new(kind)?;
                             let lights = self.lights_for(&self.state, Some(vp));
                             let mut transform =
-                                transform_for(&self.state, vp.get(), &lights, &target);
+                                transform_for(&self.state, viewport, &lights, &target);
                             transform.lighting = flags & 7 == 0;
                             let mut extent: Option<[i32; 4]> = None;
                             let mut union = 0;
@@ -298,7 +303,7 @@ impl Device {
                                     let d = d3d::draw::clip_distances(
                                         &self.state,
                                         &p,
-                                        vp.get(),
+                                        viewport,
                                         kind == FVF_TLVERTEX,
                                     );
                                     let mask = d3d::draw::clip_mask(&d);
@@ -344,12 +349,12 @@ impl Device {
                                 });
                             }
                             let pixels =
-                                span_pixels(&input, vp.get(), MAX_PREPARED_VERTICES - prepared)?;
+                                span_pixels(&input, viewport, MAX_PREPARED_VERTICES - prepared)?;
                             prepared += pixels.len();
                             for chunk in pixels.chunks(u16::MAX as usize) {
                                 let packet = self.prepare(
                                     &self.state,
-                                    vp.get(),
+                                    viewport,
                                     Some(vp),
                                     Primitive::Points,
                                     chunk.iter().copied().map(Ok),
@@ -402,7 +407,7 @@ impl Device {
                                 .collect::<d3d::Result<Vec<_>>>()?;
                             let mut packet = self.prepare(
                                 &self.state,
-                                vp.get(),
+                                viewport,
                                 Some(vp),
                                 primitive,
                                 verts.iter().copied().map(Ok),

@@ -1,3 +1,4 @@
+mod descriptor;
 mod vertices;
 use super::clear::ClearDepth;
 use super::*;
@@ -104,7 +105,7 @@ impl Device {
         let src = format.decode(bytes, count, format.size())?;
         let target = self.target.render_image()?;
         let lights = self.lights_for(&self.state, Some(v));
-        let mut transform = draw::transform_for(&self.state, v.get(), &lights, &target);
+        let mut transform = draw::transform_for(&self.state, v.configured()?, &lights, &target);
         transform.lighting = lighting;
         let output = VertexFormat::new(FVF_TLVERTEX)?;
         let mut bytes = Vec::with_capacity(src.len() * output.size());
@@ -121,8 +122,11 @@ impl Device {
         color: bool,
         depth: bool,
     ) -> Result<()> {
+        if rects.is_empty() {
+            return Ok(());
+        }
         if viewport.data.borrow().owner != Some(self.id) {
-            return Err(Direct3dError::INVALID_VIEWPORT);
+            return Err(Direct3dError::VIEWPORT_HAS_NO_DEVICE);
         }
         let rgba = if color {
             Some(match viewport.data.borrow().background {
@@ -139,7 +143,7 @@ impl Device {
         };
         self.clear_view(
             r,
-            viewport.get(),
+            viewport.configured()?,
             rects,
             rgba,
             viewport.depth_clear(depth.then_some(1.)),
@@ -156,15 +160,18 @@ impl Device {
         stencil: Option<u8>,
     ) -> Result<()> {
         self.at_least(Version::V3)?;
+        if rects.is_empty() {
+            return Ok(());
+        }
         if viewport.data.borrow().owner != Some(self.id) {
-            return Err(Direct3dError::INVALID_VIEWPORT);
+            return Err(Direct3dError::VIEWPORT_HAS_NO_DEVICE);
         }
         if depth.is_some_and(|n| !(0.0..=1.0).contains(&n)) {
             return Err(Direct3dError::INVALID_PARAMETERS);
         }
         self.clear_view(
             r,
-            viewport.get(),
+            viewport.configured()?,
             rects,
             color,
             viewport.depth_clear(depth),
@@ -198,6 +205,10 @@ impl Device {
 }
 
 impl ViewportObject {
+    /// DirectX 3 and later retain this vtable slot, but do not implement it.
+    pub fn light_elements(&self, _count: u32, _native_data: &mut [u8]) -> Result<()> {
+        Err(Direct3dError::UNSUPPORTED)
+    }
     pub fn background_depth(&self) -> Option<Surface> {
         self.data
             .borrow()
@@ -232,6 +243,19 @@ impl ViewportObject {
             .1 = light;
         Ok(())
     }
+    pub fn next_light(&self, current: Option<u32>, flags: u32) -> Result<(u32, Light)> {
+        let v = self.data.borrow();
+        let lights = &v.lights;
+        let found = match flags {
+            1 => current
+                .and_then(|id| lights.iter().position(|item| item.0 == id))
+                .and_then(|i| lights.get(i + 1)),
+            2 => lights.first(),
+            4 => lights.last(),
+            _ => None,
+        };
+        found.copied().ok_or(Direct3dError::INVALID_PARAMETERS)
+    }
     pub fn lights(&self) -> Vec<(u32, Light)> {
         self.data.borrow().lights.clone()
     }
@@ -240,6 +264,34 @@ impl ViewportObject {
     }
 }
 impl Device {
+    pub fn next_viewport(
+        &self,
+        current: Option<&ViewportObject>,
+        flags: u32,
+    ) -> Result<Option<ViewportObject>> {
+        self.legacy()?;
+        let current = current.ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        let index = self
+            .viewports
+            .iter()
+            .position(|vp| vp.id == current.id)
+            .ok_or(Direct3dError::INVALID_PARAMETERS)?;
+        // AddViewport inserts at the native list head; our storage appends.
+        let next = match flags {
+            1 => index.checked_sub(1).map(|i| &self.viewports[i]),
+            2 => self.viewports.last(),
+            4 => self.viewports.first(),
+            _ => return Err(Direct3dError::INVALID_PARAMETERS),
+        };
+        Ok(next.cloned())
+    }
+    pub fn get_current_viewport(&self) -> Result<ViewportObject> {
+        self.legacy()?;
+        self.at_least(Version::V2)?;
+        self.current
+            .clone()
+            .ok_or(Direct3dError::NO_CURRENT_VIEWPORT)
+    }
     pub fn light_state(&self, key: u32) -> Result<u32> {
         match key {
             1 => Ok(self.state.material_handle),

@@ -124,7 +124,15 @@ struct V { @builtin(position) p:vec4f, @location(0) c:vec4f };
           ? [pipeline(false), pipeline(true)]
           : [pipeline(false)];
       const slot = streaming ? f % 4 : 0;
-      if (streaming) device.queue.writeBuffer(vb, 60 * slot, bytes);
+      if (streaming) {
+        for (let i = 0; i < 3; i++)
+          vertices.setUint32(
+            20 * i + 16,
+            Math.floor(f / 4) % 2 == 0 ? 0xff1e5080 : 0xffbe4a03,
+            true,
+          );
+        device.queue.writeBuffer(vb, 60 * slot, bytes);
+      }
       encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view, loadOp: "load", storeOp: "store" }],
@@ -167,9 +175,9 @@ struct V { @builtin(position) p:vec4f, @location(0) c:vec4f };
         for (let x = 0; x < dims[0]; x++) {
           const o = pitch * y + 4 * x;
           if (
-            b[o] !== 128 ||
-            b[o + 1] !== 80 ||
-            b[o + 2] !== 30 ||
+            b[o] !== vertices.getUint8(16) ||
+            b[o + 1] !== vertices.getUint8(17) ||
+            b[o + 2] !== vertices.getUint8(18) ||
             b[o + 3] !== 255
           )
             throw Error(
@@ -244,6 +252,18 @@ async function run() {
       throw Error(name + " draw counts " + JSON.stringify(stats));
     if (![4, 5, 7].includes(mode) && stats.geometryUploadBytes !== 0)
       throw Error(name + " resident geometry uploaded on warm draw");
+    if ([4, 5, 7].includes(mode)) {
+      if (stats.geometryUploadBytes > 60 * pair.samples)
+        throw Error(name + " uploaded unrelated ring slots");
+      for (const p of paths) {
+        for (const i of [0, 4, 1, 5]) {
+          p.frame(i);
+          p.submit();
+          await p.wait();
+          await p.verify();
+        }
+      }
+    }
     scenarios.push({
       name,
       baseline: rows[0],

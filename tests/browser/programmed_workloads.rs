@@ -168,6 +168,14 @@ impl ProgrammedWorkload {
         let stream = matches!(self.mode, 4 | 5 | 7);
         let slot = if stream { frame % 4 } else { 0 };
         if stream {
+            let color = if frame / 4 % 2 == 0 {
+                [128, 80, 30, 255]
+            } else {
+                [3, 74, 190, 255]
+            };
+            for vertex in self.payload.chunks_exact_mut(20) {
+                vertex[16..20].copy_from_slice(&color);
+            }
             let flags = if self.mode == 7 {
                 0
             } else if slot == 0 {
@@ -240,7 +248,7 @@ impl ProgrammedWorkload {
         self.gpu.readback(&self.target).await.map_err(js)?;
         if !self
             .target
-            .try_read(|b| b.chunks_exact(4).all(|p| p == [128, 80, 30, 255]))
+            .try_read(|b| b.chunks_exact(4).all(|p| p == &self.payload[16..20]))
             .map_err(js)?
         {
             return Err(js((

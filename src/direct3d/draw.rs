@@ -60,12 +60,7 @@ enum Geometry<'a> {
 }
 
 impl Packet {
-    fn geometry_layout(
-        &self,
-        viewport: Viewport,
-        fog: bool,
-        clipping: bool,
-    ) -> GeometryLayout {
+    fn geometry_layout(&self, viewport: Viewport, fog: bool, clipping: bool) -> GeometryLayout {
         GeometryLayout {
             viewport,
             target_size: [self.target.width(), self.target.height()],

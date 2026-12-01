@@ -303,15 +303,72 @@ impl VolumeLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn system_texture_leases_share_host_memory_and_volume_boxes_keep_slice_pitch() {
-        let mut d = Factory::new(Version::D3d9Ex)
+    use crate::graphics::{self as g, CallerImageMemory, ImageError};
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Allocation {
+        bytes: RefCell<Vec<u8>>,
+        revision: Cell<u64>,
+        released: Cell<bool>,
+        busy: Cell<bool>,
+    }
+    struct Pin(Rc<Allocation>);
+    impl Drop for Pin {
+        fn drop(&mut self) {
+            self.0.released.set(true);
+        }
+    }
+    impl CallerImageMemory for Pin {
+        fn revision(&self) -> u64 {
+            self.0.revision.get()
+        }
+        fn read(&self, dst: &mut [u8]) -> std::result::Result<(), ImageError> {
+            if self.0.busy.get() {
+                return Err(ImageError::Busy);
+            }
+            dst.copy_from_slice(&self.0.bytes.borrow());
+            Ok(())
+        }
+        fn write_rows(
+            &self,
+            offset: usize,
+            pitch: usize,
+            width: usize,
+            src: &[u8],
+        ) -> std::result::Result<(), ImageError> {
+            if self.0.busy.get() {
+                return Err(ImageError::Busy);
+            }
+            let mut bytes = self.0.bytes.borrow_mut();
+            for (dst, row) in bytes[offset..].chunks_mut(pitch).zip(src.chunks(pitch)) {
+                dst[..width].copy_from_slice(&row[..width]);
+            }
+            self.0.revision.set(self.revision() + 1);
+            Ok(())
+        }
+    }
+    struct Cpu;
+    impl Renderer for Cpu {
+        fn clear(&mut self, _: g::Clear<'_>) -> std::result::Result<(), g::RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: g::Draw<'_>) -> std::result::Result<(), g::RenderError> {
+            unreachable!()
+        }
+    }
+    fn device() -> Device {
+        Factory::new(Version::D3d9Ex)
             .create_device(
                 1,
                 7,
                 PresentationParameters::windowed(2, 2, PixelFormat::Argb8888),
             )
-            .unwrap();
+            .unwrap()
+    }
+    #[test]
+    fn caller_memory_survives_views_and_locks_and_external_writes_reach_transfers() {
+        let mut d = device();
         let desc = TextureCreate {
             width: 3,
             height: 2,
@@ -320,7 +377,8 @@ mod tests {
             usage: Usage(0),
             pool: Pool::SystemMemory,
         };
-        let host = Image::with_pitch(3, 2, PixelFormat::Bgr24, 9).unwrap();
+        let host = Rc::new(Allocation::default());
+        host.bytes.borrow_mut().resize(18, 0);
         let mut pointer = 0x2000;
         let tex = d
             .create_texture_with_handle(
@@ -330,18 +388,81 @@ mod tests {
                 &mut SharedResources::new(),
                 |span| {
                     assert_eq!((span.address, span.byte_len, span.pitch), (0x2000, 18, 9));
-                    Ok(host.clone())
+                    Ok(Image::from_caller_memory(
+                        span.width,
+                        span.height,
+                        span.format,
+                        span.pitch,
+                        Box::new(Pin(host.clone())),
+                    )?)
                 },
             )
             .unwrap();
-        host.try_write(|data| data[12] = 0xde).unwrap();
-        let lock = tex
-            .surface(0, 0)
-            .unwrap()
-            .lock(None, LockFlags(LockFlags::READ_ONLY))
+        let level = tex.surface(0, 0).unwrap();
+        host.bytes.borrow_mut()[12] = 0xde;
+        host.revision.set(1);
+        let dst = d
+            .create_texture(
+                TextureKind::Texture2D,
+                3,
+                2,
+                1,
+                1,
+                PixelFormat::Bgr24,
+                Usage(0),
+                Pool::Default,
+            )
             .unwrap();
-        assert_eq!(lock.bytes()[12], 0xde);
-        lock.unlock().unwrap();
+        let dest = dst.surface(0, 0).unwrap();
+        d.update_texture(&mut Cpu, &tex, &dst).unwrap();
+        assert_eq!(dest.image().try_read(|b| b[15]).unwrap(), 0xde);
+        // A caller may remap its physical bytes at the same guest address.
+        let mut replacement = host.bytes.borrow().clone();
+        replacement[12] = 0x6a;
+        host.bytes.replace(replacement);
+        host.revision.set(2);
+        d.update_texture(&mut Cpu, &tex, &dst).unwrap();
+        assert_eq!(dest.image().try_read(|b| b[15]).unwrap(), 0x6a);
+        let rect = Rect {
+            left: 1,
+            top: 0,
+            right: 2,
+            bottom: 2,
+        };
+        let mut held = level.lock(Some(rect), LockFlags(0)).unwrap();
+        assert_eq!(held.bytes()[9], 0x6a);
+        held.bytes_mut().unwrap().fill(0xfa);
+        host.bytes.borrow_mut()[6] = 0xba;
+        host.revision.set(3);
+        held.unlock().unwrap();
+        let data = host.bytes.borrow();
+        assert_eq!(
+            (&data[3..6], data[6], &data[12..15]),
+            (&[0xfa; 3][..], 0xba, &[0xfa; 3][..])
+        );
+        drop(data);
+        let mut rejected = level.lock(None, LockFlags(0)).unwrap();
+        rejected.bytes_mut().unwrap().fill(9);
+        host.busy.set(true);
+        assert_eq!(rejected.unlock(), Err(Error::WAS_STILL_DRAWING));
+        assert_eq!(host.bytes.borrow()[12], 0xfa);
+        assert!(matches!(
+            level.lock(None, LockFlags(0)),
+            Err(Error::WAS_STILL_DRAWING)
+        ));
+        host.busy.set(false);
+        let last = level.lock(None, LockFlags(LockFlags::READ_ONLY)).unwrap();
+        assert_eq!(last.bytes()[12], 0xfa);
+        drop(tex);
+        drop(level);
+        assert!(!host.released.get());
+        last.unlock().unwrap();
+        assert!(host.released.get());
+    }
+
+    #[test]
+    fn volume_boxes_keep_slice_pitch() {
+        let mut d = device();
         let volume = d
             .create_texture(
                 TextureKind::Volume,

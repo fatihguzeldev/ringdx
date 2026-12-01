@@ -1,30 +1,46 @@
 use super::{Error, Pool, Result, Surface, Texture, TextureKind, VolumeBox};
-use crate::graphics::Rect;
+use crate::graphics::{Image, Rect};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct DirtyRegion(Option<Rc<Cell<Option<Rect>>>>);
+pub(super) struct DirtyRegion(Option<Rc<Dirty>>);
+#[derive(Debug)]
+struct Dirty {
+    rect: Cell<Option<Rect>>,
+    caller_change: Cell<u64>,
+}
 impl DirtyRegion {
     pub(super) fn full(w: u32, h: u32) -> Self {
-        Self(Some(Rc::new(Cell::new(Some(Rect {
-            left: 0,
-            top: 0,
-            right: w,
-            bottom: h,
-        })))))
+        Self(Some(Rc::new(Dirty {
+            caller_change: Cell::new(0),
+            rect: Cell::new(Some(Rect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            })),
+        })))
     }
     pub(super) fn add(&self, rect: Rect) {
         if let Some(cell) = &self.0 {
-            cell.set(Some(cell.get().map_or(rect, |other| union(other, rect))));
+            cell.rect.set(Some(
+                cell.rect.get().map_or(rect, |other| union(other, rect)),
+            ));
         }
     }
     pub(super) fn clear(&self) {
         if let Some(cell) = &self.0 {
-            cell.set(None);
+            cell.rect.set(None);
         }
     }
-    fn current(&self) -> Option<Rect> {
-        self.0.as_ref()?.get()
+    fn current(&self, image: &Image) -> Option<Rect> {
+        let state = self.0.as_ref()?;
+        let stamp = image.caller_change();
+        if state.caller_change.get() != stamp {
+            state.caller_change.set(stamp);
+            state.rect.set(Some(image.bounds()));
+        }
+        state.rect.get()
     }
 }
 fn union(a: Rect, b: Rect) -> Rect {
@@ -101,7 +117,7 @@ impl Texture {
         };
         let r = top[range]
             .iter()
-            .filter_map(|s| s.dirty.current())
+            .filter_map(|s| s.dirty.current(&s.image))
             .reduce(union)?;
         let scale = scale as u32;
         Some(Rect {

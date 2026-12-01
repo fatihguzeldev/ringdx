@@ -1,3 +1,7 @@
+#[path = "caller_memory.rs"]
+mod caller_memory;
+use caller_memory::CallerBacking;
+pub use caller_memory::CallerImageMemory;
 #[path = "image_lock.rs"]
 mod image_lock;
 use super::{Rect, VideoMemory, VideoReservation, memory::ImageBudget};
@@ -135,6 +139,7 @@ impl WeakImage {
 }
 
 struct Storage {
+    caller: Option<Box<CallerBacking>>,
     budget: Option<ImageBudget>,
     id: u64,
     width: u32,
@@ -298,6 +303,9 @@ impl Image {
     }
     /// Materialize native storage only for a CPU access or a format's retained unused bits.
     fn ensure_native_storage(&self) -> Result<(), ImageError> {
+        if let Some(backing) = &self.0.caller {
+            return self.refresh_caller(backing);
+        }
         if !self
             .0
             .bytes
@@ -365,6 +373,7 @@ impl Image {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ImageError::OutOfMemory)?;
         Ok(Self(Rc::new(Storage {
+            caller: None,
             budget,
             id,
             width,
@@ -400,6 +409,7 @@ impl Image {
         self.0.format
     }
     pub fn revision(&self) -> u64 {
+        self.caller_change();
         self.0.revision.get()
     }
     pub fn cpu_is_current(&self) -> bool {
@@ -446,8 +456,14 @@ impl Image {
             .bytes
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
+        let result = f(&mut bytes);
+        if self.0.caller.is_some() {
+            let offset = region.top as usize * self.pitch() as usize
+                + region.left as usize * self.format().bytes_per_pixel() as usize;
+            self.publish_caller(region, &bytes[offset..])?;
+        }
         self.cpu_write(region);
-        Ok(f(&mut bytes))
+        Ok(result)
     }
 
     /// Replace the complete native allocation, including pitch padding.
@@ -463,7 +479,9 @@ impl Image {
         if self.storage_len() != bytes.len() {
             return Err(ImageError::InvalidLayout);
         }
-        if dst.is_empty() {
+        if self.0.caller.is_some() {
+            self.publish_caller(self.bounds(), bytes)?;
+        } else if dst.is_empty() {
             dst.try_reserve_exact(bytes.len())
                 .map_err(|_| ImageError::OutOfMemory)?;
             dst.extend_from_slice(bytes);
@@ -559,7 +577,9 @@ impl Image {
     }
     fn advance_revision(&self) -> u64 {
         let revision = self
-            .revision()
+            .0
+            .revision
+            .get()
             .checked_add(1)
             .expect("exhausted image revisions");
         self.0.revision.set(revision);
@@ -663,6 +683,9 @@ impl Image {
                     }
                 }
             }
+        }
+        if self.publish_caller(self.bounds(), &bytes).is_err() {
+            return false;
         }
         *data = bytes;
         self.0.cpu_current.set(true);

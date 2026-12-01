@@ -6,7 +6,7 @@ pub mod programmable;
 pub use memory::{VideoMemory, VideoReservation};
 
 pub(crate) use image::ImageMapping;
-pub use image::{Image, ImageError, PixelFormat, WeakImage};
+pub use image::{CallerImageMemory, Image, ImageError, PixelFormat, WeakImage};
 
 /// Pointer width of the Windows caller, independent of the Rust target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

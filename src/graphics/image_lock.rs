@@ -83,6 +83,7 @@ impl ImageMapping {
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
         let r = self.rect;
+        image.publish_caller(r, &self.bytes)?;
         if r.left == 0 && r.top == 0 && r.right == image.width() && r.bottom == image.height() {
             *dst = std::mem::take(&mut self.bytes);
         } else {

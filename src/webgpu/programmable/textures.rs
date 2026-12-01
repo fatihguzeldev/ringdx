@@ -7,6 +7,8 @@ use crate::{
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
+const CACHE_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Hash, Eq, PartialEq)]
 struct SampleKey {
     dimension: wgpu::TextureViewDimension,
@@ -35,6 +37,11 @@ pub(super) struct Textures {
     )>,
 }
 impl Textures {
+    pub fn contains(&self, image: &Image) -> bool {
+        self.views
+            .keys()
+            .any(|key| key.images.contains(&(image.id(), image.revision())))
+    }
     pub fn prune(&mut self, resident: impl Fn(&u64) -> bool) {
         self.views
             .retain(|key, _| key.images.iter().all(|(id, _)| resident(id)));
@@ -162,6 +169,9 @@ impl Renderer {
         if samples.images.iter().any(Image::leased) {
             return Err(RenderError::WouldBlock);
         }
+        if image::format(head)? != COLOR {
+            return Err(RenderError::Unsupported);
+        }
         let depth = samples.layers;
         let (native, view_dimension) = match dimension {
             SamplerDimension::D2 if depth == 1 => {
@@ -200,6 +210,15 @@ impl Renderer {
             COLOR.add_srgb_suffix()
         } else {
             COLOR
+        };
+        let bytes = if standalone {
+            0
+        } else {
+            samples
+                .images
+                .iter()
+                .map(|i| u64::from(i.width()) * u64::from(i.height()) * 4)
+                .sum()
         };
         let view = if standalone {
             let gpu = self.gpu(head)?;
@@ -247,7 +266,7 @@ impl Renderer {
                     {
                         return Err(RenderError::InvalidCall);
                     }
-                    planes.push((self.gpu(plane)?, levels, z, extent));
+                    planes.push((plane, levels, z, extent));
                 }
                 levels += 1;
             }
@@ -267,14 +286,7 @@ impl Renderer {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[COLOR.add_srgb_suffix()],
             });
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            for (gpu, mip, layer, extent) in planes {
-                let mut to = texture.as_image_copy();
-                to.mip_level = mip;
-                to.origin.z = layer;
-                encoder.copy_texture_to_texture(gpu.texture.as_image_copy(), to, extent);
-            }
-            self.queue.submit([encoder.finish()]);
+            self.copy_sample_planes(&texture, planes, bytes <= CACHE_BYTES)?;
             texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(format),
                 dimension: Some(view_dimension),
@@ -282,16 +294,6 @@ impl Renderer {
             })
         };
         let cache = &mut self.program.textures.views;
-        let bytes = if standalone {
-            0
-        } else {
-            samples
-                .images
-                .iter()
-                .map(|i| u64::from(i.width()) * u64::from(i.height()) * 4)
-                .sum()
-        };
-        const CACHE_BYTES: u64 = 64 * 1024 * 1024;
         if bytes <= CACHE_BYTES {
             if cache.len() >= 64
                 || bytes + cache.values().map(|(_, bytes)| bytes).sum::<u64>() > CACHE_BYTES
@@ -301,6 +303,80 @@ impl Renderer {
             cache.insert(key, (view.clone(), bytes));
         }
         Ok(view)
+    }
+    fn copy_sample_planes(
+        &mut self,
+        texture: &wgpu::Texture,
+        planes: Vec<(&Image, u32, u32, wgpu::Extent3d)>,
+        cacheable: bool,
+    ) -> Result<()> {
+        let volume = texture.dimension() == wgpu::TextureDimension::D3;
+        let mut encoder = None;
+        let mut bridge = None;
+        for (plane, mip, layer, extent) in planes {
+            let mut to = texture.as_image_copy();
+            to.mip_level = mip;
+            to.origin.z = layer;
+            // Budgeted or noncacheable subresources keep their independently evictable GPU backing.
+            if volume
+                && cacheable
+                && plane.cpu_is_current()
+                && !plane.has_video_budget()
+                && self
+                    .images
+                    .get(&plane.id())
+                    .is_none_or(|r| r.revision.get() != plane.revision())
+            {
+                if !plane.zero_gpu_initialization() {
+                    let bytes = image::upload(
+                        &self.device,
+                        &self.queue,
+                        plane,
+                        image::UploadTarget::ColorLayer(to),
+                        plane.bounds(),
+                    )?;
+                    self.stats.texture_bytes_uploaded += bytes;
+                    self.stats.texture_uploads += 1;
+                }
+                continue;
+            }
+            let gpu = self.gpu(plane)?;
+            let enc = encoder
+                .get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
+            if volume {
+                // A 2D-to-3D texture copy can lose nonzero z slices on Metal.
+                // Consecutive GPU copies reuse one buffer, sized for the largest remaining mip.
+                let pitch = (extent.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+                let size = u64::from(pitch) * u64::from(extent.height);
+                if size > self.limits.max_buffer_size {
+                    return Err(RenderError::OutOfMemory);
+                }
+                let buffer = bridge.get_or_insert_with(|| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("volume slice transfer"),
+                        size,
+                        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                });
+                let transfer = wgpu::TexelCopyBufferInfo {
+                    buffer: &*buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: None,
+                    },
+                };
+                enc.copy_texture_to_buffer(gpu.texture.as_image_copy(), transfer, extent);
+                enc.copy_buffer_to_texture(transfer, to, extent);
+            } else {
+                enc.copy_texture_to_texture(gpu.texture.as_image_copy(), to, extent);
+            }
+        }
+        if let Some(encoder) = encoder {
+            self.queue.submit([encoder.finish()]);
+        }
+        Ok(())
     }
 }
 fn sampler(device: &wgpu::Device, key: SamplerKey) -> wgpu::Sampler {

@@ -62,12 +62,20 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum UploadTarget<'a> {
+    Surface(
+        &'a GpuImage,
+        &'a std::cell::OnceCell<super::depth::Transfer>,
+    ),
+    ColorLayer(wgpu::TexelCopyTextureInfo<'a>),
+}
+
 pub(super) fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     image: &Image,
-    gpu: &GpuImage,
-    transfer: &std::cell::OnceCell<super::depth::Transfer>,
+    destination: UploadTarget<'_>,
     region: crate::graphics::Rect,
 ) -> Result<u64, RenderError> {
     let pitch = image.pitch() as usize;
@@ -75,7 +83,10 @@ pub(super) fn upload(
     let height = (region.bottom - region.top) as usize;
     let block = image.format().bytes_per_pixel() as usize;
     let start = region.top as usize * pitch + region.left as usize * block;
-    let mut target = gpu.texture.as_image_copy();
+    let mut target = match destination {
+        UploadTarget::Surface(gpu, _) => gpu.texture.as_image_copy(),
+        UploadTarget::ColorLayer(target) => target,
+    };
     target.origin.x = region.left;
     target.origin.y = region.top;
     image
@@ -83,6 +94,9 @@ pub(super) fn upload(
             let bytes = &bytes[start..start + (height - 1) * pitch + width * block];
             let transferred = match image.format() {
                 PixelFormat::Z24S8 => {
+                    let UploadTarget::Surface(gpu, transfer) = destination else {
+                        return Err(RenderError::Unsupported);
+                    };
                     // Portable depth24plus has no CPU-copy layout. A uniform packed surface
                     // can be restored exactly by clearing the two aspects.
                     let value = &bytes[..4];

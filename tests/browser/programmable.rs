@@ -113,10 +113,11 @@ impl Probe {
             }
         }
         // ps_2_0 dcl t0; dcl_{2d,cube,volume} s0; texld oC0,t0,s0.
-        for (kind, layers, uv, expected_layer) in [
-            (2u32, 1, [0.5, 0.5, 0.], 0),
-            (3, 6, [0., 0., 1.], 4),
-            (4, 2, [0.5, 0.5, 0.75], 1),
+        for (kind, layers, uv, expected_layer, gpu_write) in [
+            (2u32, 1, [0.5, 0.5, 0.], 0, false),
+            (3, 6, [0., 0., 1.], 4, false),
+            (4, 2, [0.5, 0.5, 0.75], 1, false),
+            (4, 2, [0.5, 0.5, 0.75], 1, true),
         ] {
             shader = make_shader(
                 &[
@@ -148,6 +149,13 @@ impl Probe {
                     Ok::<_, JsValue>(plane)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if gpu_write {
+                // Leave the second slice on the GPU while the first is still CPU-authored.
+                self.renderer.clear(Clear {
+                    target: &samples[1], depth: None, rects: &[],
+                    color: Some([0., 1., 0., 1.]), z: None, stencil: None,
+                }).map_err(js)?;
+            }
             let textures = [Samples {
                 images: samples,
                 layers,
@@ -203,8 +211,19 @@ impl Probe {
             let actual = target
                 .try_read(|b| <[u8; 4]>::try_from(&b[..4]).unwrap())
                 .map_err(js)?;
-            if actual != [10 + expected_layer, 20 + expected_layer, 31, 255] {
-                return Err(js(("sampled slice", kind, actual)));
+            let expected = if gpu_write { [0, 255, 0, 255] } else { [10 + expected_layer, 20 + expected_layer, 31, 255] };
+            if actual != expected {
+                return Err(js(("sampled slice", kind, gpu_write, actual)));
+            }
+            if kind == 4 {
+                let plane = &textures[0].images[0];
+                if !self.renderer.image_resident(plane) {
+                    return Err(js("sampled volume slice lost residency"));
+                }
+                self.renderer.evict(plane).map_err(js)?;
+                if self.renderer.image_resident(plane) {
+                    return Err(js("evicted volume slice still resident"));
+                }
             }
         }
         // An indexed two-pixel point sprite covers four pixel centers, with a different texel at each.

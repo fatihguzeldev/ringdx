@@ -55,6 +55,9 @@ impl State {
     pub(super) fn cached_pipelines(&self) -> usize {
         self.pipelines.len()
     }
+    pub(super) fn sample_resident(&self, image: &Image) -> bool {
+        self.textures.contains(image)
+    }
     pub(super) fn prune_views(&mut self, resident: impl Fn(&u64) -> bool) {
         self.textures.prune(resident)
     }

@@ -220,19 +220,20 @@ impl Renderer {
     // of logical video memory until the queue has retired its references.
     fn retire_images(&mut self, mut remove: impl FnMut(&u64, &Resident) -> bool) {
         let mut reservations = Vec::new();
-        let before = self.images.len();
+        let mut retired = HashSet::new();
         self.images.retain(|id, record| {
             if !remove(id, record) {
                 return true;
             }
+            retired.insert(*id);
             if let Some(reservation) = record.reservation.clone() {
                 reservations.push(reservation);
             }
             false
         });
-        if before != self.images.len() {
+        if !retired.is_empty() {
             self.mip_views.prune(|id| self.images.contains_key(id));
-            self.program.prune_views(|id| self.images.contains_key(id));
+            self.program.prune_views(|id| !retired.contains(id));
             self.sampler_groups.clear();
         }
         if !reservations.is_empty() {
@@ -334,8 +335,7 @@ impl Renderer {
                     &self.device,
                     &self.queue,
                     img,
-                    &gpu,
-                    &self.depth_transfer,
+                    image::UploadTarget::Surface(&gpu, &self.depth_transfer),
                     rect,
                 )
             })?
@@ -588,6 +588,7 @@ impl Render for Renderer {
         self.images
             .get(&image.id())
             .is_some_and(|r| r.revision.get() == image.revision())
+            || self.program.sample_resident(image)
     }
     fn evict_buffer(&mut self, data: &Rc<[u8]>) -> Result<()> {
         self.flush()?;
@@ -735,6 +736,11 @@ impl Render for Renderer {
         if self.images.contains_key(&image.id()) {
             self.flush()?;
             self.retire_images(|id, _| *id == image.id());
+        } else {
+            if self.pending_use(image.id()) {
+                self.flush()?;
+            }
+            self.program.prune_views(|id| *id != image.id());
         }
         Ok(())
     }

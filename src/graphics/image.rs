@@ -237,6 +237,10 @@ impl Image {
         Self::allocate(width, height, format, pitch, Some(budget))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_video_budget(&self) -> bool {
+        self.0.budget.is_some()
+    }
     pub fn reserve_video_memory(&self) -> Result<Option<VideoReservation>, ImageError> {
         self.0.budget.as_ref().map(ImageBudget::reserve).transpose()
     }

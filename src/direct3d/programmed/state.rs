@@ -1,34 +1,520 @@
 use super::*;
-use std::collections::BTreeSet;
+use crate::graphics::Rect;
+use std::collections::{BTreeMap, BTreeSet};
 
+const STREAMS: usize = 16;
+const SAMPLERS: usize = 20;
+
+#[derive(Clone, Debug)]
+pub struct StreamBinding {
+    pub buffer: Buffer,
+    pub offset: u32,
+    pub stride: u32,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateBlockKind {
+    All,
+    Vertex,
+    Pixel,
+}
+#[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
+pub(super) enum Member {
+    Kernel,
+    Viewport,
+    Scissor,
+    Indices,
+    Stream(usize),
+    Frequency(usize),
+    Texture(usize),
+    Render(u32),
+    Stage(u32, u32),
+    Sampler(usize, u32),
+    Transform(u32),
+    ClipPlane(u32),
+}
+#[derive(Clone, Debug)]
+enum Value {
+    U32(u32),
+    Kernel([u8; 2]),
+    Viewport([u32; 4], [f32; 2]),
+    Scissor(Rect),
+    Indices(Option<(Buffer, u32)>),
+    Stream(Option<StreamBinding>),
+    Texture(Option<Texture>),
+    Matrix([[f32; 4]; 4]),
+    Plane([f32; 4]),
+}
 #[derive(Clone)]
 pub(super) struct State {
     pub(super) viewport: [u32; 4],
+    pub(super) z_range: [f32; 2],
+    pub(super) scissor: Rect,
     pub(super) mono_kernel: [u8; 2],
+    pub(super) streams: [Option<StreamBinding>; STREAMS],
+    pub(super) frequency: [u32; STREAMS],
+    pub(super) textures: [Option<Texture>; SAMPLERS],
+    pub(super) indices: Option<(Buffer, u32)>,
+    scalars: BTreeMap<Member, u32>,
+    matrices: BTreeMap<u32, [[f32; 4]; 4]>,
+    planes: [[f32; 4]; 6],
 }
 impl State {
-    pub(super) fn new(_version: Version, p: PresentationParameters) -> Self {
+    pub(super) fn new(_v: Version, p: PresentationParameters) -> Self {
         Self {
             viewport: [0, 0, p.width, p.height],
+            z_range: [0., 1.],
+            scissor: Rect {
+                left: 0,
+                top: 0,
+                right: p.width,
+                bottom: p.height,
+            },
             mono_kernel: [1, 1],
+            streams: Default::default(),
+            frequency: [1; STREAMS],
+            textures: Default::default(),
+            indices: None,
+            scalars: BTreeMap::from([(Member::Render(7), u32::from(p.auto_depth.is_some()))]),
+            matrices: BTreeMap::new(),
+            planes: [[0.; 4]; 6],
+        }
+    }
+    fn read(&self, m: Member) -> Value {
+        match m {
+            Member::Kernel => Value::Kernel(self.mono_kernel),
+            Member::Viewport => Value::Viewport(self.viewport, self.z_range),
+            Member::Scissor => Value::Scissor(self.scissor),
+            Member::Indices => Value::Indices(self.indices.clone()),
+            Member::Stream(i) => Value::Stream(self.streams[i].clone()),
+            Member::Frequency(i) => Value::U32(self.frequency[i]),
+            Member::Texture(i) => Value::Texture(self.textures[i].clone()),
+            Member::Transform(i) => {
+                Value::Matrix(*self.matrices.get(&i).unwrap_or(&crate::direct3d::IDENTITY))
+            }
+            Member::ClipPlane(i) => Value::Plane(self.planes[i as usize]),
+            _ => Value::U32(self.scalar(m)),
+        }
+    }
+    pub(super) fn scalar(&self, m: Member) -> u32 {
+        self.scalars.get(&m).copied().unwrap_or_else(|| match m {
+            Member::Render(key) => match key {
+                14 | 16 | 53 | 54 | 55 | 136 | 137 | 141 | 142 | 145 | 161 => 1,
+                19 | 146 | 207 => 2,
+                23 => 4,
+                8 => 3,
+                9 => 2,
+                20 | 208 => 1,
+                22 => 3,
+                25 | 56 => 8,
+                58 | 59 | 60 | 162 => u32::MAX,
+                37 | 38 | 154 | 158 | 166 | 178 => 1.0f32.to_bits(),
+                168 | 190..=192 => 15,
+                171 | 209 => 1,
+                _ => 0,
+            },
+            Member::Stage(stage, key) => match key {
+                1 => {
+                    if stage == 0 {
+                        4
+                    } else {
+                        1
+                    }
+                }
+                4 => {
+                    if stage == 0 {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                2 | 5 => 2,
+                3 | 6 | 28 => 1,
+                11 => stage,
+                _ => 0,
+            },
+            Member::Sampler(_, key) => match key {
+                1..=3 | 5 | 6 | 10 => 1,
+                _ => 0,
+            },
+            _ => 0,
+        })
+    }
+    fn write(&mut self, m: Member, v: Value) {
+        match (m, v) {
+            (Member::Kernel, Value::Kernel(k)) => self.mono_kernel = k,
+            (Member::Viewport, Value::Viewport(v, z)) => {
+                self.viewport = v;
+                self.z_range = z
+            }
+            (Member::Scissor, Value::Scissor(v)) => self.scissor = v,
+            (Member::Indices, Value::Indices(v)) => self.indices = v,
+            (Member::Stream(i), Value::Stream(v)) => self.streams[i] = v,
+            (Member::Frequency(i), Value::U32(v)) => self.frequency[i] = v,
+            (Member::Texture(i), Value::Texture(v)) => self.textures[i] = v,
+            (Member::Transform(i), Value::Matrix(v)) => {
+                self.matrices.insert(i, v);
+            }
+            (Member::ClipPlane(i), Value::Plane(v)) => self.planes[i as usize] = v,
+            (k, Value::U32(v)) => {
+                self.scalars.insert(k, v);
+            }
+            _ => unreachable!("device setter and captured state disagree"),
         }
     }
 }
-#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
-pub(super) enum Member {
-    Kernel,
-}
 pub(super) struct Capture {
-    values: State,
-    members: BTreeSet<Member>,
+    changes: BTreeMap<Member, Value>,
+}
+pub struct StateBlock {
+    handle: resources::Handle,
+    changes: BTreeMap<Member, Value>,
+}
+fn pixel_render(key: u32) -> bool {
+    matches!(key,7|14|15|19|20|23..=29|34..=38|52..=60|161|162|168|171|174..=176|185..=195|206..=209)
+}
+fn known_render(key: u32) -> bool {
+    matches!(key,7..=9|14..=16|19|20|22..=29|34..=38|48|52..=60|128..=137|139..=143|145..=148|151|152|154..=163|165..=168|170..=176|178..=185|186..=195|198..=209)
+}
+fn sampler_slot(slot: u32, version: Version) -> Result<usize> {
+    match slot {
+        0..=7 => Ok(slot as usize),
+        8..=15 if version != Version::D3d8 => Ok(slot as usize),
+        257..=260 if version != Version::D3d8 => Ok((slot - 257 + 16) as usize),
+        _ => Err(Error::INVALID_CALL),
+    }
 }
 impl Device {
-    pub(super) fn set_mono_kernel(&mut self, k: [u8; 2]) {
+    fn assign(&mut self, m: Member, v: Value) {
         if let Some(capture) = &mut self.recording {
-            capture.values.mono_kernel = k;
-            capture.members.insert(Member::Kernel);
+            capture.changes.insert(m, v);
         } else {
-            self.state.mono_kernel = k
+            self.state.write(m, v)
         }
+    }
+    pub(super) fn set_mono_kernel(&mut self, k: [u8; 2]) {
+        self.assign(Member::Kernel, Value::Kernel(k))
+    }
+    pub fn set_render_state(&mut self, key: u32, value: u32) -> Result<()> {
+        if !known_render(key) || self.version == Version::D3d8 && key >= 175 {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Render(key), Value::U32(value));
+        Ok(())
+    }
+    pub fn render_state(&self, key: u32) -> Result<u32> {
+        if !known_render(key) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(self.state.scalar(Member::Render(key)))
+    }
+    pub fn set_stage_state(&mut self, stage: u32, key: u32, value: u32) -> Result<()> {
+        if stage >= 8 || !matches!(key,1..=11|22..=24|26..=28|32) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Stage(stage, key), Value::U32(value));
+        Ok(())
+    }
+    pub fn stage_state(&self, stage: u32, key: u32) -> Result<u32> {
+        if stage >= 8 || !matches!(key,1..=11|22..=24|26..=28|32) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(self.state.scalar(Member::Stage(stage, key)))
+    }
+    pub fn set_sampler_state(&mut self, slot: u32, key: u32, value: u32) -> Result<()> {
+        let i = sampler_slot(slot, self.version)?;
+        if self.version == Version::D3d8 || !(1..=13).contains(&key) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Sampler(i, key), Value::U32(value));
+        Ok(())
+    }
+    pub fn sampler_state(&self, slot: u32, key: u32) -> Result<u32> {
+        let i = sampler_slot(slot, self.version)?;
+        if self.version == Version::D3d8 || !(1..=13).contains(&key) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(self.state.scalar(Member::Sampler(i, key)))
+    }
+    pub fn set_stream(
+        &mut self,
+        slot: usize,
+        buf: Option<&Buffer>,
+        offset: u32,
+        stride: u32,
+    ) -> Result<()> {
+        if slot >= STREAMS || self.version == Version::D3d8 && offset != 0 {
+            return Err(Error::INVALID_CALL);
+        }
+        let stream = if let Some(b) = buf {
+            self.validate(b.life())?;
+            if b.kind() != BufferKind::Vertex
+                || b.usage().contains(Usage::TEXT_API)
+                || offset as usize > b.len()
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            Some(StreamBinding {
+                buffer: b.retained(),
+                offset,
+                stride,
+            })
+        } else {
+            None
+        };
+        self.assign(Member::Stream(slot), Value::Stream(stream));
+        Ok(())
+    }
+    pub fn stream(&self, slot: usize) -> Result<Option<StreamBinding>> {
+        Ok(self
+            .state
+            .streams
+            .get(slot)
+            .ok_or(Error::INVALID_CALL)?
+            .as_ref()
+            .map(|s| StreamBinding {
+                buffer: s.buffer.exposed(),
+                offset: s.offset,
+                stride: s.stride,
+            }))
+    }
+    pub fn set_stream_frequency(&mut self, slot: usize, frequency: u32) -> Result<()> {
+        let flags = frequency >> 30;
+        if slot >= STREAMS
+            || self.version == Version::D3d8
+            || frequency & 0x3fff_ffff == 0
+            || flags == 3
+            || flags == 1 && slot != 0
+            || flags == 2 && slot == 0
+            || flags == 0 && slot == 0 && frequency != 1
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Frequency(slot), Value::U32(frequency));
+        Ok(())
+    }
+    pub fn stream_frequency(&self, slot: usize) -> Result<u32> {
+        self.state
+            .frequency
+            .get(slot)
+            .copied()
+            .ok_or(Error::INVALID_CALL)
+    }
+    pub fn set_indices(&mut self, buf: Option<&Buffer>, base: u32) -> Result<()> {
+        if self.version != Version::D3d8 && base != 0 {
+            return Err(Error::INVALID_CALL);
+        }
+        let value = if let Some(b) = buf {
+            self.validate(b.life())?;
+            if b.kind() == BufferKind::Vertex {
+                return Err(Error::INVALID_CALL);
+            }
+            Some((b.retained(), base))
+        } else {
+            None
+        };
+        self.assign(Member::Indices, Value::Indices(value));
+        Ok(())
+    }
+    pub fn indices(&self) -> Option<(Buffer, u32)> {
+        self.state.indices.as_ref().map(|(b, n)| (b.exposed(), *n))
+    }
+    pub fn set_texture(&mut self, slot: u32, texture: Option<&Texture>) -> Result<()> {
+        let i = sampler_slot(slot, self.version)?;
+        if let Some(t) = texture {
+            self.validate(t.life())?;
+            if matches!(t.pool(), Pool::Scratch | Pool::SystemMemory) {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        self.assign(
+            Member::Texture(i),
+            Value::Texture(texture.map(|t| t.reference(false))),
+        );
+        Ok(())
+    }
+    pub fn texture(&self, slot: u32) -> Result<Option<Texture>> {
+        Ok(self.state.textures[sampler_slot(slot, self.version)?]
+            .as_ref()
+            .map(|t| t.reference(true)))
+    }
+    pub fn set_viewport(&mut self, xywh: [u32; 4], z: [f32; 2]) -> Result<()> {
+        let t = self.render_target(0)?.ok_or(Error::INVALID_CALL)?;
+        if xywh[2] == 0
+            || xywh[3] == 0
+            || xywh[0]
+                .checked_add(xywh[2])
+                .is_none_or(|v| v > t.image.width())
+            || xywh[1]
+                .checked_add(xywh[3])
+                .is_none_or(|v| v > t.image.height())
+            || !z.iter().all(|v| v.is_finite())
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Viewport, Value::Viewport(xywh, z));
+        Ok(())
+    }
+    pub fn viewport(&self) -> ([u32; 4], [f32; 2]) {
+        (self.state.viewport, self.state.z_range)
+    }
+    pub fn set_scissor(&mut self, rect: Rect) -> Result<()> {
+        if rect.left > rect.right || rect.top > rect.bottom {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Scissor, Value::Scissor(rect));
+        Ok(())
+    }
+    pub fn scissor(&self) -> Rect {
+        self.state.scissor
+    }
+    pub fn set_transform(&mut self, key: u32, matrix: [[f32; 4]; 4]) -> Result<()> {
+        if !matches!(key,2|3|16..=23|256..=511) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::Transform(key), Value::Matrix(matrix));
+        Ok(())
+    }
+    pub fn transform(&self, key: u32) -> Result<[[f32; 4]; 4]> {
+        if !matches!(key,2|3|16..=23|256..=511) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(*self
+            .state
+            .matrices
+            .get(&key)
+            .unwrap_or(&crate::direct3d::IDENTITY))
+    }
+    pub fn set_clip_plane(&mut self, index: u32, plane: [f32; 4]) -> Result<()> {
+        if index >= 6 {
+            return Err(Error::INVALID_CALL);
+        }
+        self.assign(Member::ClipPlane(index), Value::Plane(plane));
+        Ok(())
+    }
+    pub fn begin_state_block(&mut self) -> Result<()> {
+        if self.recording.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.recording = Some(Capture {
+            changes: BTreeMap::new(),
+        });
+        Ok(())
+    }
+    pub fn end_state_block(&mut self) -> Result<StateBlock> {
+        if self.recording.is_none() {
+            return Err(Error::INVALID_CALL);
+        }
+        let h = self.new_handle(Pool::Default)?;
+        Ok(StateBlock {
+            handle: h.reference(true),
+            changes: self.recording.take().unwrap().changes,
+        })
+    }
+    pub fn create_state_block(&mut self, kind: StateBlockKind) -> Result<StateBlock> {
+        if self.recording.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        let mut members = BTreeSet::new();
+        if kind != StateBlockKind::Vertex {
+            members.insert(Member::Kernel);
+            for i in 0..16 {
+                members.insert(Member::Texture(i));
+                for k in 1..=13 {
+                    members.insert(Member::Sampler(i, k));
+                }
+            }
+            for stage in 0..8 {
+                for key in [
+                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 22, 23, 24, 26, 27, 28, 32,
+                ] {
+                    members.insert(Member::Stage(stage, key));
+                }
+            }
+        }
+        if kind != StateBlockKind::Pixel {
+            members.extend([Member::Viewport, Member::Indices, Member::Scissor]);
+            for slot in 0..STREAMS {
+                members.insert(Member::Stream(slot));
+                members.insert(Member::Frequency(slot));
+            }
+            for key in [2, 3].into_iter().chain(16..=23).chain(256..=511) {
+                members.insert(Member::Transform(key));
+            }
+            for i in 0..6 {
+                members.insert(Member::ClipPlane(i));
+            }
+        }
+        for key in (0..=209).filter(|k| known_render(*k)) {
+            if kind == StateBlockKind::All || (kind == StateBlockKind::Pixel) == pixel_render(key) {
+                members.insert(Member::Render(key));
+            }
+        }
+        let h = self.new_handle(Pool::Default)?;
+        Ok(StateBlock {
+            handle: h.reference(true),
+            changes: members
+                .into_iter()
+                .map(|m| (m, self.state.read(m)))
+                .collect(),
+        })
+    }
+    pub fn capture_state_block(&self, block: &mut StateBlock) -> Result<()> {
+        self.validate(&block.handle.life)?;
+        if self.recording.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        for (m, v) in &mut block.changes {
+            *v = self.state.read(*m)
+        }
+        Ok(())
+    }
+    pub fn apply_state_block(&mut self, block: &StateBlock) -> Result<()> {
+        self.validate(&block.handle.life)?;
+        if self.recording.is_some() {
+            return Err(Error::INVALID_CALL);
+        }
+        for (m, v) in &block.changes {
+            self.state.write(*m, v.clone())
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::PixelFormat;
+    #[test]
+    fn recorded_bindings_are_independent_of_live_state_and_a_failed_foreign_setter() {
+        let p = PresentationParameters::windowed(8, 8, PixelFormat::Argb8888);
+        let make = || Factory::new(Version::D3d9).create_device(1, 1, p).unwrap();
+        let mut a = make();
+        let mut b = make();
+        let buffer = a
+            .create_buffer(BufferKind::Vertex, 32, Usage(0), Pool::Managed)
+            .unwrap();
+        let foreign = b
+            .create_buffer(BufferKind::Vertex, 32, Usage(0), Pool::Managed)
+            .unwrap();
+        a.begin_state_block().unwrap();
+        a.set_stream(0, Some(&buffer), 8, 12).unwrap();
+        a.set_render_state(27, 1).unwrap();
+        assert_eq!(
+            a.set_stream(0, Some(&foreign), 0, 4),
+            Err(Error::INVALID_CALL)
+        );
+        let block = a.end_state_block().unwrap();
+        assert!(a.stream(0).unwrap().is_none());
+        assert_eq!(a.render_state(27), Ok(0));
+        assert_eq!(b.apply_state_block(&block), Err(Error::INVALID_CALL));
+        a.apply_state_block(&block).unwrap();
+        let bound = a.stream(0).unwrap().unwrap();
+        assert_eq!(bound.buffer.id(), buffer.id());
+        assert_eq!(bound.offset, 8);
+        assert_eq!(a.render_state(27), Ok(1));
+        drop(block);
+        drop(bound);
+        drop(buffer);
+        a.reset(1, p).unwrap();
     }
 }

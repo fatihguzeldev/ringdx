@@ -60,3 +60,5 @@ pub use device::{
     Device, DeviceStatus, Factory, PresentRequest, PresentStatus, PresentationParameters,
     Presented, SwapEffect,
 };
+
+pub use state::{StateBlock, StateBlockKind, StreamBinding};

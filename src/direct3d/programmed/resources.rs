@@ -60,7 +60,7 @@ pub(super) struct Life {
 }
 #[derive(Debug)]
 pub(super) struct Handle {
-    life: Rc<Life>,
+    pub(super) life: Rc<Life>,
     external: bool,
 }
 impl std::fmt::Debug for Life {
@@ -86,7 +86,7 @@ impl Handle {
     pub fn weak(&self) -> Weak<Life> {
         Rc::downgrade(&self.life)
     }
-    fn reference(&self, external: bool) -> Self {
+    pub(super) fn reference(&self, external: bool) -> Self {
         if external {
             self.life.external.set(self.life.external.get() + 1);
         }

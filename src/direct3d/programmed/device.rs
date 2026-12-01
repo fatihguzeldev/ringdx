@@ -400,7 +400,11 @@ impl Device {
         usage: Usage,
         pool: Pool,
     ) -> Result<Buffer> {
-        if pool == Pool::Scratch
+        if usage.contains(Usage::TEXT_API)
+            && (self.version != Version::D3d9Ex
+                || kind != BufferKind::Vertex
+                || pool != Pool::Default)
+            || pool == Pool::Scratch
             || pool == Pool::Managed && usage.contains(Usage::DYNAMIC)
             || usage.0
                 & !(Usage::DYNAMIC

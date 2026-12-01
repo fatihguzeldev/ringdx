@@ -30,3 +30,7 @@ crate-type = ["cdylib"]
 [[bench]]
 name = "legacy"
 harness = false
+
+[[bench]]
+name = "shader_corpus"
+harness = false

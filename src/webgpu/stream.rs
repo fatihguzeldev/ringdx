@@ -160,25 +160,13 @@ impl Stream {
     }
 }
 
-// Wasm's bytewise memcmp dominates small unchanged draws. Geometry streams
-// are whole words, and unaligned 64-bit loads also work at 4-byte offsets.
-fn same_words(a: &[u8], b: &[u8]) -> bool {
-    let (words_a, tail_a) = a.as_chunks::<8>();
-    let (words_b, tail_b) = b.as_chunks::<8>();
-    words_a
-        .iter()
-        .zip(words_b)
-        .all(|(x, y)| u64::from_ne_bytes(*x) == u64::from_ne_bytes(*y))
-        && tail_a == tail_b
-}
-
 // Both geometry streams consist of 4-byte words. Compare only bytes at the
 // same buffer offset, including when a batch grows or shrinks between frames.
 fn changed_range(previous: &[u8], next: &[u8]) -> Range<usize> {
     let common = previous.len().min(next.len());
     let before = &previous[..common];
     let after = &next[..common];
-    if same_words(before, after) {
+    if crate::graphics::same_bytes(before, after) {
         return common..next.len();
     }
     // Use wide memcmp blocks on the unchanged vertices surrounding a small edit.

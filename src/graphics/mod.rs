@@ -7,3 +7,35 @@ pub use image::{Image, ImageError, PixelFormat, WeakImage};
 
 mod render;
 pub use render::*;
+
+// Wasm's bytewise memcmp dominates small, frequently reused geometry. Read
+// whole words without imposing alignment on caller streams or their strides.
+pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let (words_a, tail_a) = a.as_chunks::<8>();
+    let (words_b, tail_b) = b.as_chunks::<8>();
+    words_a
+        .iter()
+        .zip(words_b)
+        .all(|(x, y)| u64::from_ne_bytes(*x) == u64::from_ne_bytes(*y))
+        && tail_a == tail_b
+}
+
+#[cfg(test)]
+#[test]
+fn geometry_comparison_includes_unaligned_words_trailing_bytes_and_length() {
+    let source = [0x5a; 40];
+    for len in 0..24 {
+        let input = &source[1..1 + len];
+        let mut snapshot = source[3..3 + len].to_vec();
+        assert!(same_bytes(input, &snapshot));
+        assert!(!same_bytes(input, &source[..len + 8]));
+        for i in 0..len {
+            snapshot[i] ^= 1;
+            assert!(!same_bytes(input, &snapshot));
+            snapshot[i] ^= 1;
+        }
+    }
+}

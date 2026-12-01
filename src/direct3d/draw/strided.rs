@@ -34,8 +34,8 @@ struct Entry {
 impl Entry {
     fn matches(&self, layout: Layout, positions: &[u8], colors: &[u8], order: &[u16]) -> bool {
         self.layout == layout
-            && self.position == positions
-            && self.diffuse == colors
+            && crate::graphics::same_bytes(&self.position, positions)
+            && crate::graphics::same_bytes(&self.diffuse, colors)
             && self.order == order
     }
 

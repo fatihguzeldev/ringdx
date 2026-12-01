@@ -277,7 +277,7 @@ fn indexed_fan_preserves_snapshot_and_invalid_up_preserves_both_bindings() {
     };
     d.draw_indexed_primitive(&mut rec, Primitive::TriangleFan, range, 2)
         .unwrap();
-    assert_eq!(rec.indices, [1, 2, 4, 1, 4, 3]);
+    assert_eq!(rec.indices, [2, 4, 1, 4, 3, 1]);
     let expanded = rec.index_data.clone().unwrap();
     assert_eq!(rec.base, -1);
     let old = rec.bytes.clone().unwrap();
@@ -298,7 +298,7 @@ fn indexed_fan_preserves_snapshot_and_invalid_up_preserves_both_bindings() {
     map.unlock().unwrap();
     d.draw_indexed_primitive(&mut rec, Primitive::TriangleFan, range, 2)
         .unwrap();
-    assert_eq!(rec.indices, [1, 3, 4, 1, 4, 3]);
+    assert_eq!(rec.indices, [3, 4, 1, 4, 3, 1]);
     assert!(!Rc::ptr_eq(&expanded, rec.index_data.as_ref().unwrap()));
 
     let result = d.draw_indexed_primitive_up(

@@ -79,7 +79,8 @@ fn fan_indices(first: u32, count: u32, src: Option<&gpu::Elements>) -> Result<gp
     out.try_reserve_exact(len)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
     for i in 2..count {
-        for x in [v(0), v(i - 1), v(i)] {
+        // Native fans shade each face from its advancing rim vertex.
+        for x in [v(i - 1), v(i), v(0)] {
             out.extend_from_slice(&x.to_le_bytes())
         }
     }

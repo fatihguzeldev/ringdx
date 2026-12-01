@@ -1,3 +1,4 @@
+mod vertex_buffer;
 use super::*;
 use crate::graphics::{
     AddressMode, Draw, DrawState, DrawVertex, Image, SamplerState, StageProgram, TextureStage,
@@ -29,7 +30,14 @@ pub(super) struct Packet {
 }
 impl Packet {
     pub fn submit(&self, r: &mut impl Renderer) -> Result<()> {
-        if self.indices.is_empty() {
+        self.submit_geometry(r, None)
+    }
+    fn submit_geometry(
+        &self,
+        r: &mut impl Renderer,
+        storage: Option<(&Rc<[DrawVertex]>, std::ops::Range<usize>)>,
+    ) -> Result<()> {
+        if self.indices.is_empty() && storage.is_none() {
             return Ok(());
         }
         let mut resolved: [Option<Image>; 2] = Default::default();
@@ -46,17 +54,26 @@ impl Packet {
             program: self.stages[i].program,
             sampler: self.stages[i].sampler,
         });
-        r.draw(Draw {
+        let draw = Draw {
             target: &self.target,
             depth: self.depth.as_ref(),
             stages,
             texture_factor: self.texture_factor,
             fog_color: self.fog_color,
             stencil_reference: self.stencil_reference,
-            vertices: &self.vertices,
+            vertices: storage
+                .as_ref()
+                .map_or(self.vertices.as_slice(), |(data, range)| {
+                    &data[range.clone()]
+                }),
             indices: &self.indices,
             state: self.state,
-        })?;
+        };
+        if let Some((data, range)) = storage {
+            r.draw_static(draw, data, range.start as u32)?;
+        } else {
+            r.draw(draw)?;
+        }
         Ok(())
     }
 }
@@ -259,14 +276,11 @@ impl Device {
             .filter_map(|n| state.lights.get(n).copied())
             .collect()
     }
-    pub(super) fn prepare(
+    fn resolve_packet(
         &self,
         state: &Values,
         viewport: Viewport,
-        object: Option<&ViewportObject>,
         primitive: Primitive,
-        inputs: impl ExactSizeIterator<Item = Result<InputVertex>>,
-        indices: Option<&[u16]>,
     ) -> Result<Packet> {
         let target = self.target.render_image()?;
         let depth = self.target.depth_image()?;
@@ -287,6 +301,33 @@ impl Device {
             return Err(Direct3dError::STENCIL_MISSING);
         }
         let stages = self.texture_stages(state, &target)?;
+        Ok(Packet {
+            target,
+            depth,
+            stages,
+            texture_factor: state.render[60],
+            fog_color: state.render[34],
+            stencil_reference: state.render[57] as u8,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            state: draw_state,
+            count: 0,
+            primitive,
+            clip: None,
+        })
+    }
+    pub(super) fn prepare(
+        &self,
+        state: &Values,
+        viewport: Viewport,
+        object: Option<&ViewportObject>,
+        primitive: Primitive,
+        inputs: impl ExactSizeIterator<Item = Result<InputVertex>>,
+        indices: Option<&[u16]>,
+    ) -> Result<Packet> {
+        let mut packet = self.resolve_packet(state, viewport, primitive)?;
+        let target = &packet.target;
+        let stages = &packet.stages;
         let mut indices = primitive_indices(primitive, inputs.len(), indices)?;
         let per = match primitive.topology() {
             DrawTopology::PointList => 1,
@@ -295,7 +336,7 @@ impl Device {
         };
         let count = (indices.len() / per) as u64;
         let lights = self.lights_for(state, object);
-        let transform = transform_for(state, viewport, &lights, &target);
+        let transform = transform_for(state, viewport, &lights, target);
         let mut vertices = Vec::with_capacity(inputs.len());
         let mut distances = Vec::with_capacity(inputs.len());
         let mut clip = (self.clip.flags != 0 && inputs.len() != 0).then_some(self.clip);
@@ -398,23 +439,18 @@ impl Device {
             }
         }
         let indices = clip_indices(&mut vertices, &distances, indices, per);
-        Ok(Packet {
-            target,
-            depth,
-            stages,
-            texture_factor: state.render[60],
-            fog_color: state.render[34],
-            stencil_reference: state.render[57] as u8,
-            vertices,
-            indices,
-            state: draw_state,
-            count,
-            primitive,
-            clip,
-        })
+        packet.vertices = vertices;
+        packet.indices = indices;
+        packet.count = count;
+        packet.clip = clip;
+        Ok(packet)
     }
     pub(super) fn finish_packet(&mut self, r: &mut impl Renderer, p: &Packet) -> Result<()> {
         p.submit(r)?;
+        self.record_packet(p);
+        Ok(())
+    }
+    fn record_packet(&mut self, p: &Packet) {
         if let Some(clip) = p.clip {
             self.clip = clip;
         }
@@ -424,7 +460,6 @@ impl Device {
             DrawTopology::LineList => self.stats.lines += p.count,
             DrawTopology::TriangleList => self.stats.triangles += p.count,
         }
-        Ok(())
     }
     fn input_draw(
         &mut self,
@@ -505,44 +540,6 @@ impl Device {
         let vertices =
             VertexFormat::for_version(fvf, self.version)?.decode_strided(streams, count)?;
         self.input_draw(r, p, vertices.into_iter().map(Ok), indices)
-    }
-    pub fn draw_vertex_buffer(
-        &mut self,
-        r: &mut impl Renderer,
-        p: Primitive,
-        buffer: &VertexBuffer,
-        first: usize,
-        count: usize,
-        indices: Option<&[u16]>,
-    ) -> Result<()> {
-        self.at_least(Version::V3)?;
-        if self.class == DeviceClass::Rgb
-            && buffer.descriptor().caps & BufferCaps::SYSTEM_MEMORY == 0
-        {
-            return Err(Direct3dError::INVALID_PARAMETERS);
-        }
-        if buffer
-            .owner
-            .is_some_and(|id| id != self.target.creator().id())
-        {
-            return Err(Direct3dError::INVALID_PARAMETERS);
-        }
-        VertexFormat::for_version(buffer.descriptor().fvf, self.version)?;
-        let vertices = buffer.decoded()?;
-        let end = first
-            .checked_add(count)
-            .ok_or(Direct3dError::INVALID_VERTEX)?;
-        self.input_draw(
-            r,
-            p,
-            vertices
-                .get(first..end)
-                .ok_or(Direct3dError::INVALID_VERTEX)?
-                .iter()
-                .copied()
-                .map(Ok),
-            indices,
-        )
     }
     pub fn begin(&mut self, p: Primitive, kind: VertexType) -> Result<()> {
         self.begin_stream(p, VertexFormat::new(kind.fvf())?, Vec::new(), None)

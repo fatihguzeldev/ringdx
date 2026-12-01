@@ -174,6 +174,16 @@ pub trait Renderer {
     fn blit_completion(&mut self) -> Result<Option<BlitCompletion>, RenderError> {
         Ok(None)
     }
+    /// Draw a slice of immutable vertex storage. The first vertex is relative to
+    /// the allocation; an immediate renderer can consume the supplied slice.
+    fn draw_static(
+        &mut self,
+        draw: Draw<'_>,
+        _storage: &std::rc::Rc<[DrawVertex]>,
+        _first: u32,
+    ) -> Result<(), RenderError> {
+        self.draw(draw)
+    }
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
     fn preload(&mut self, _image: &Image) -> Result<(), RenderError> {

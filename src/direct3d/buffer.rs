@@ -16,7 +16,23 @@ pub struct VertexBufferDesc {
     pub fvf: u32,
     pub vertex_count: u32,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct GeometryLayout {
+    pub viewport: Viewport,
+    pub target_size: [u32; 2],
+    pub texcoords: [Option<u32>; 2],
+    pub fog: bool,
+}
+
+type ReadyVertices = Rc<[crate::graphics::DrawVertex]>;
+struct Prepared {
+    layout: GeometryLayout,
+    // Vertices crossing the viewport need per-primitive clipping.
+    vertices: Option<ReadyVertices>,
+}
+
 pub struct VertexBuffer {
+    prepared: RefCell<Option<Prepared>>,
     pub(super) owner: Option<u64>,
     desc: VertexBufferDesc,
     format: VertexFormat,
@@ -46,6 +62,7 @@ impl VertexBuffer {
             .map_err(|_| Direct3dError::OUT_OF_MEMORY)?;
         bytes.resize(len, 0);
         Ok(Self {
+            prepared: RefCell::default(),
             owner: None,
             desc,
             format,
@@ -54,6 +71,26 @@ impl VertexBuffer {
             revision: 0,
             decoded: OnceCell::new(),
         })
+    }
+    pub(super) fn prepared_vertices(
+        &self,
+        layout: GeometryLayout,
+        build: impl FnOnce() -> Option<ReadyVertices>,
+    ) -> Option<ReadyVertices> {
+        if let Some(entry) = self
+            .prepared
+            .borrow()
+            .as_ref()
+            .filter(|p| p.layout == layout)
+        {
+            return entry.vertices.clone();
+        }
+        let vertices = build();
+        self.prepared.replace(Some(Prepared {
+            layout,
+            vertices: vertices.clone(),
+        }));
+        vertices
     }
     pub fn descriptor(&self) -> VertexBufferDesc {
         self.desc
@@ -67,6 +104,7 @@ impl VertexBuffer {
         }
         self.locked = true;
         self.decoded.take();
+        self.prepared.get_mut().take();
         Ok(&mut self.bytes)
     }
     pub fn unlock(&mut self) -> Result<()> {
@@ -170,6 +208,7 @@ impl VertexBuffer {
         self.bytes[at..at + output.len()].copy_from_slice(&output);
         self.revision += 1;
         self.decoded.take();
+        self.prepared.get_mut().take();
         Ok(())
     }
 }

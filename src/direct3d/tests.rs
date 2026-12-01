@@ -6,16 +6,33 @@ struct Recorder {
     targets: Vec<u64>,
     vertices: Vec<Vec<DrawVertex>>,
     clear_targets: Vec<u64>,
+    static_draws: Vec<(std::rc::Weak<[DrawVertex]>, u32)>,
 }
 impl Renderer for Recorder {
     fn draw(&mut self, draw: Draw<'_>) -> std::result::Result<(), RenderError> {
         self.targets.push(draw.target.id());
-        self.vertices.push(
+        self.vertices.push(if draw.indices.is_empty() {
+            draw.vertices.to_vec()
+        } else {
             draw.indices
                 .iter()
                 .map(|&i| draw.vertices[i as usize])
-                .collect(),
-        );
+                .collect()
+        });
+        Ok(())
+    }
+    fn draw_static(
+        &mut self,
+        draw: Draw<'_>,
+        storage: &Rc<[DrawVertex]>,
+        first: u32,
+    ) -> std::result::Result<(), RenderError> {
+        assert!(std::ptr::eq(
+            draw.vertices,
+            &storage[first as usize..first as usize + draw.vertices.len()]
+        ));
+        self.static_draws.push((Rc::downgrade(storage), first));
+        self.draw(draw)?;
         Ok(())
     }
     fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
@@ -625,4 +642,38 @@ fn flat_strips_and_fans_use_the_d3d_leading_vertex_for_diffuse_and_specular() {
             );
         }
     }
+}
+
+#[test]
+fn optimized_vertex_ranges_keep_storage_until_a_write_or_layout_change() {
+    let mut d = device(&factory(), Version::V3);
+    let mut vb = VertexBuffer::new(VertexBufferDesc {
+        size: 16,
+        caps: 0,
+        fvf: FVF_TLVERTEX,
+        vertex_count: 6,
+    })
+    .unwrap();
+    vb.lock().unwrap().copy_from_slice(&triangle().repeat(2));
+    vb.unlock().unwrap();
+    vb.optimize().unwrap();
+    d.begin_scene().unwrap();
+    let mut r = Recorder::default();
+    let issue = |d: &mut Device, r: &mut Recorder, b: &VertexBuffer, first| {
+        d.draw_vertex_buffer(r, Primitive::Triangles, b, first, 3, None)
+            .unwrap()
+    };
+    issue(&mut d, &mut r, &vb, 3);
+    issue(&mut d, &mut r, &vb, 0);
+    assert_eq!((r.static_draws[0].1, r.static_draws[1].1), (3, 0));
+    assert!(r.static_draws[0].0.ptr_eq(&r.static_draws[1].0));
+    vb.lock().unwrap()[16..20].copy_from_slice(&0xff330000u32.to_le_bytes());
+    vb.unlock().unwrap();
+    issue(&mut d, &mut r, &vb, 0);
+    assert!(r.static_draws[0].0.upgrade().is_none());
+    assert_ne!(r.vertices[1][0].color, r.vertices[2][0].color);
+    d.set_render_state(28, 1).unwrap();
+    issue(&mut d, &mut r, &vb, 0);
+    assert!(r.static_draws[2].0.upgrade().is_none());
+    assert_eq!(r.static_draws.len(), 4);
 }

@@ -232,7 +232,7 @@ fn readback_and_alias_sensitive_gpu_copy_use_the_selected_images() {
         })
         .unwrap();
     assert!(observed.is_ok());
-    assert!(gpu.accept_readback(generation, &[0xff; 8]));
+    assert!(gpu.accept_readback(generation, vec![0xff; 8]));
     assert_eq!(bytes(&s), [0xff; 8]);
 }
 
@@ -308,7 +308,7 @@ fn full_write_lock_can_replace_gpu_authority_without_readback() {
         .unwrap()
         .copy_from_slice(&[0, 1, 2, 0, 3, 4, 5, 0]);
     lock.unlock().unwrap();
-    assert!(!image.accept_readback(rev, &[11; 8]));
+    assert!(!image.accept_readback(rev, vec![11; 8]));
     assert_eq!(bytes(&s), [0, 1, 2, 0, 3, 4, 5, 0]);
 }
 

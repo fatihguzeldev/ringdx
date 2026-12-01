@@ -1,3 +1,4 @@
+use super::{VideoMemory, VideoReservation, memory::ImageBudget};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -54,6 +55,7 @@ impl WeakImage {
 }
 
 struct Storage {
+    budget: Option<ImageBudget>,
     id: u64,
     width: u32,
     height: u32,
@@ -92,25 +94,84 @@ impl Image {
         format: PixelFormat,
         pitch: u32,
     ) -> Result<Self, ImageError> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self::allocate(width, height, format, pitch, None)
+    }
+
+    pub(crate) fn with_video_memory(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        pitch: u32,
+        pool: &VideoMemory,
+        managed: bool,
+    ) -> Result<Self, ImageError> {
+        let budget = ImageBudget::new(pool, u64::from(pitch) * u64::from(height), managed)?;
+        Self::allocate(width, height, format, pitch, Some(budget))
+    }
+
+    pub fn reserve_video_memory(&self) -> Result<Option<VideoReservation>, ImageError> {
+        self.0.budget.as_ref().map(ImageBudget::reserve).transpose()
+    }
+
+    fn allocate(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        pitch: u32,
+        budget: Option<ImageBudget>,
+    ) -> Result<Self, ImageError> {
+        let length = Self::byte_len(width, height, format, pitch)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|_| ImageError::OutOfMemory)?;
+        bytes.resize(length, 0);
+        Self::from_parts(width, height, format, pitch, bytes, budget)
+    }
+
+    fn byte_len(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        pitch: u32,
+    ) -> Result<usize, ImageError> {
         let row = width
             .checked_mul(format.bytes_per_pixel())
             .ok_or(ImageError::InvalidLayout)?;
         if width == 0 || height == 0 || pitch < row {
             return Err(ImageError::InvalidLayout);
         }
-        let length = (pitch as usize)
+        (pitch as usize)
             .checked_mul(height as usize)
-            .ok_or(ImageError::InvalidLayout)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| ImageError::OutOfMemory)?;
-        bytes.resize(length, 0);
+            .ok_or(ImageError::InvalidLayout)
+    }
+    pub fn from_bytes(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        pitch: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Self, ImageError> {
+        if Self::byte_len(width, height, format, pitch)? != bytes.len() {
+            return Err(ImageError::InvalidLayout);
+        }
+        Self::from_parts(width, height, format, pitch, bytes, None)
+    }
+
+    fn from_parts(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        pitch: u32,
+        bytes: Vec<u8>,
+        budget: Option<ImageBudget>,
+    ) -> Result<Self, ImageError> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ImageError::OutOfMemory)?;
         Ok(Self(Rc::new(Storage {
+            budget,
             id,
             width,
             height,
@@ -204,11 +265,13 @@ impl Image {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
         self.try_read(f)
             .expect("image CPU read must be synchronized")
     }
 
+    #[cfg(test)]
     pub(crate) fn write<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> R {
         self.try_write(f)
             .expect("image CPU write must be synchronized")
@@ -229,7 +292,7 @@ impl Image {
     }
 
     /// Install a completed transfer only while its original contents are current.
-    pub(crate) fn accept_readback(&self, revision: u64, bytes: &[u8]) -> bool {
+    pub(crate) fn accept_readback(&self, revision: u64, mut bytes: Vec<u8>) -> bool {
         if self.revision() != revision || self.cpu_is_current() {
             return false;
         }
@@ -239,7 +302,14 @@ impl Image {
         if bytes.len() != data.len() {
             return false;
         }
-        data.copy_from_slice(bytes);
+        let pitch = self.pitch() as usize;
+        let used = (self.width() * self.format().bytes_per_pixel()) as usize;
+        if used < pitch {
+            for (dest, old) in bytes.chunks_exact_mut(pitch).zip(data.chunks_exact(pitch)) {
+                dest[used..].copy_from_slice(&old[used..]);
+            }
+        }
+        *data = bytes;
         self.0.cpu_current.set(true);
         true
     }
@@ -261,16 +331,17 @@ mod tests {
         let first = image.mark_gpu_write();
         let next = alias.mark_gpu_write();
         assert_eq!(image.try_read(|_| ()), Err(ImageError::ReadbackRequired));
-        assert!(!alias.accept_readback(first, &[1; 4]));
-        assert!(!alias.accept_readback(next, &[2; 3]));
-        assert!(alias.accept_readback(next, &[2; 4]));
+        assert!(!alias.accept_readback(first, vec![1; 4]));
+        assert!(!alias.accept_readback(next, vec![2; 3]));
+        assert!(alias.accept_readback(next, vec![2; 4]));
+        assert_eq!(image.try_read(|p| p[3]), Ok(0));
         let previous = image.mark_gpu_write();
         assert_eq!(image.replace_bytes(&[4; 3]), Err(ImageError::InvalidLayout));
         assert_eq!(image.revision(), previous);
         image.replace_bytes(&[3; 4]).unwrap();
-        assert!(!image.accept_readback(previous, &[9; 4]));
+        assert!(!image.accept_readback(previous, vec![9; 4]));
         image.write(|p| p[0] = 3);
-        assert!(!image.accept_readback(next, &[2; 4]));
+        assert!(!image.accept_readback(next, vec![2; 4]));
         assert_eq!(image.read(|p| p[0]), 3);
     }
 }

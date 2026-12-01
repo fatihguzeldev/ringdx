@@ -592,6 +592,13 @@ impl Image {
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn mark_gpu_write(&self) -> u64 {
+        // Consecutive GPU writes have no new CPU dirt to clear. Each still
+        // invalidates older readbacks and other renderers' partial uploads.
+        if !self.cpu_is_current() && self.0.caller.is_none() {
+            let revision = self.advance_revision();
+            self.0.dirty_since.set(revision);
+            return revision;
+        }
         self.0.cpu_current.set(false);
         if self.0.gpu_preferred
             && self.unused_bits().is_none()
@@ -720,6 +727,12 @@ mod tests {
         image.lock_region(r, false).unwrap().commit().unwrap();
         assert_eq!(image.changed_region(Some(initial)), image.bounds());
         assert_eq!(image.changed_region(Some(last)), r);
+        let first_draw = image.mark_gpu_write();
+        let second_draw = image.mark_gpu_write();
+        assert!(image.accept_readback(second_draw, vec![7; 8 * 8 * 4]));
+        image.lock_region(r, false).unwrap().commit().unwrap();
+        assert_eq!(image.changed_region(Some(first_draw)), image.bounds());
+        assert_eq!(image.changed_region(Some(second_draw)), r);
     }
     #[test]
     fn row_ordered_xrgb_updates_preserve_sparse_coverage_and_stale_renderers() {

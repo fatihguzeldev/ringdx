@@ -10,7 +10,13 @@ pub enum SwapEffect {
     Discard,
     Flip,
     Copy,
+    CopyVsync,
     FlipEx,
+}
+impl SwapEffect {
+    pub(super) fn copies(self) -> bool {
+        matches!(self, Self::Copy | Self::CopyVsync)
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PresentationParameters {
@@ -46,6 +52,18 @@ impl PresentationParameters {
             quality: 0,
         }
     }
+    pub(super) fn refresh_periods(self, version: Version) -> u8 {
+        if self.windowed && version == Version::D3d8 {
+            return u8::from(self.swap_effect == SwapEffect::CopyVsync);
+        }
+        match self.interval {
+            0x8000_0000 => u8::from(self.swap_effect == SwapEffect::CopyVsync),
+            2 => 2,
+            4 => 3,
+            8 => 4,
+            _ => 1,
+        }
+    }
     pub(super) fn checked(mut self, version: Version) -> Result<Self> {
         self.back_buffer_count = self.back_buffer_count.max(1);
         if self.width == 0
@@ -53,7 +71,9 @@ impl PresentationParameters {
             || self.back_buffer_count > if version == Version::D3d9Ex { 30 } else { 3 }
             || self.swap_effect == SwapEffect::FlipEx
                 && (version != Version::D3d9Ex || !self.windowed || self.flags & 1 != 0)
-            || self.swap_effect == SwapEffect::Copy && self.back_buffer_count != 1
+            || self.swap_effect.copies() && self.back_buffer_count != 1
+            || self.swap_effect == SwapEffect::CopyVsync && version != Version::D3d8
+            || version == Version::D3d8 && self.windowed && self.interval != 0
             || self.windowed && self.refresh_hz != 0
             || !matches!(self.interval, 0 | 1 | 2 | 4 | 8 | 0x80000000)
             || self.windowed && matches!(self.interval, 2 | 4 | 8)
@@ -96,7 +116,7 @@ pub(super) struct Chain {
 impl Chain {
     pub(super) fn new(id: u64, generation: u64, p: PresentationParameters) -> Result<Self> {
         let mut buffers = Vec::new();
-        for _ in 0..p.back_buffer_count + u32::from(p.swap_effect != SwapEffect::Copy) {
+        for _ in 0..p.back_buffer_count + u32::from(!p.swap_effect.copies()) {
             buffers.push(Surface::new(
                 Handle::new(id, generation, Pool::Default)?,
                 p.width,

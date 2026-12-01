@@ -54,3 +54,26 @@ impl Renderer {
         Ok(())
     }
 }
+
+pub(super) fn request_refresh(
+    periods: u8,
+    tick: crate::graphics::BlitCompletion,
+    fault: std::sync::Arc<std::sync::atomic::AtomicU8>,
+) -> Result<()> {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let window = web_sys::window().ok_or(RenderError::Unsupported)?;
+    let callback = Closure::once(move |_: f64| {
+        if periods > 1 {
+            if request_refresh(periods - 1, tick.clone(), fault.clone()).is_ok() {
+                return;
+            }
+            fault.fetch_max(1, std::sync::atomic::Ordering::Release);
+        }
+        tick.complete();
+    });
+    window
+        .request_animation_frame(callback.as_ref().unchecked_ref())
+        .map_err(|_| RenderError::Unsupported)?;
+    callback.forget();
+    Ok(())
+}

@@ -58,6 +58,7 @@ impl PresentLayout {
             1 => SwapEffect::Discard,
             2 => SwapEffect::Flip,
             3 => SwapEffect::Copy,
+            4 if eight => SwapEffect::CopyVsync,
             5 if self.version == Version::D3d9Ex => SwapEffect::FlipEx,
             _ => return Err(Error::INVALID_CALL),
         };
@@ -356,6 +357,32 @@ impl Factory {
 mod tests {
     use super::*;
 
+    #[test]
+    fn d3d8_copy_vsync_requires_one_backbuffer_and_observes_native_refresh_rules() {
+        let mut bytes = [0; 64];
+        bytes[20] = 4;
+        bytes[8] = 22;
+        bytes[28] = 1;
+        let eight = Version::D3d8;
+        let layout = PresentLayout::new(eight, PointerWidth::Bits32);
+        let mut p = layout
+            .decode(&bytes, [20, 20], PixelFormat::Xrgb8888)
+            .unwrap();
+        assert_eq!(
+            (p.swap_effect, p.refresh_periods(eight)),
+            (SwapEffect::CopyVsync, 1)
+        );
+        p.back_buffer_count = 2;
+        assert_eq!(p.checked(eight), Err(Error::INVALID_CALL));
+        p.back_buffer_count = 1;
+        p.interval = 0x8000_0000;
+        assert_eq!(p.checked(eight), Err(Error::INVALID_CALL));
+        p.windowed = false;
+        assert_eq!(p.checked(eight).unwrap().refresh_periods(eight), 1);
+        p.interval = 4;
+        assert_eq!(p.checked(eight).unwrap().refresh_periods(eight), 3);
+        assert_eq!(p.checked(Version::D3d9), Err(Error::INVALID_CALL));
+    }
     #[test]
     fn guest_present_fields_preserve_handle_width_padding_and_writeback_bounds() {
         for (version, width, size, hwnd, tail) in [

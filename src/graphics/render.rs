@@ -308,7 +308,10 @@ pub trait Renderer {
     }
 
     /// A canvas rendering opportunity. This receipt cannot confirm physical scanout.
-    fn next_display_refresh(&mut self) -> Result<Option<BlitCompletion>, RenderError> {
+    fn next_display_refresh(
+        &mut self,
+        _periods: u8,
+    ) -> Result<Option<BlitCompletion>, RenderError> {
         Ok(None)
     }
 

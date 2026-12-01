@@ -608,19 +608,15 @@ impl Render for Renderer {
     fn present_image(&mut self, image: &Image) -> Result<()> {
         self.present(image)
     }
-    fn next_display_refresh(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
-        use wasm_bindgen::{JsCast, closure::Closure};
+    fn next_display_refresh(
+        &mut self,
+        periods: u8,
+    ) -> Result<Option<crate::graphics::BlitCompletion>> {
         if self.canvas.is_none() {
             return Err(RenderError::Unsupported);
         }
-        let window = web_sys::window().ok_or(RenderError::Unsupported)?;
         let tick = crate::graphics::BlitCompletion::default();
-        let ready = tick.clone();
-        let callback = Closure::once(move |_: f64| ready.complete());
-        window
-            .request_animation_frame(callback.as_ref().unchecked_ref())
-            .map_err(|_| RenderError::Unsupported)?;
-        callback.forget();
+        canvas::request_refresh(periods, tick.clone(), self.fault.clone())?;
         Ok(Some(tick))
     }
     fn present_gamma_image(&mut self, image: &Image, gamma: &Rc<[[u16; 256]; 3]>) -> Result<()> {

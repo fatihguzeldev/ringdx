@@ -239,10 +239,7 @@ impl Device {
         request: &PresentRequest,
     ) -> Result<PresentAttempt> {
         let gamma = self.chain.gamma.clone();
-        // Windowed FlipEx permits DEFAULT, ONE, and IMMEDIATE. Forced frames can replace the
-        // last canvas image before the compositor consumes it, even during an outstanding tick.
-        let paced =
-            self.params.swap_effect == SwapEffect::FlipEx && self.params.interval != 0x8000_0000;
+        let periods = self.params.refresh_periods(self.version);
         let pending_tick = self
             .chain
             .next_refresh
@@ -251,16 +248,16 @@ impl Device {
             .cloned();
         let mut next_tick = None;
         let frame = self.attempt_with(None, request, |image, req, _| {
-            if paced
+            if periods > 0
                 && req.flags & FORCEIMMEDIATE == 0
                 && let Some(tick) = &pending_tick
             {
                 return Ok(Submission::Wait(tick.clone()));
             }
-            if paced {
+            if periods > 0 {
                 next_tick = match pending_tick {
                     Some(ref tick) => Some(tick.clone()),
-                    None => render.next_display_refresh()?,
+                    None => render.next_display_refresh(periods)?,
                 };
             }
             output_frame(render, image, req, gamma.as_ref()).map(Submission::Sent)
@@ -338,7 +335,7 @@ impl Device {
         let mut external = extra.map(|e| e.0.chain.borrow_mut());
         let chain = external.as_deref_mut().unwrap_or(&mut self.chain);
         let flip_ex = p.swap_effect == SwapEffect::FlipEx;
-        let copy = p.swap_effect == SwapEffect::Copy;
+        let copy = p.swap_effect.copies();
         let touches_rects = request.source.is_some()
             || request.destination.is_some()
             || request.dirty_region.is_some();

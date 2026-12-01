@@ -332,6 +332,28 @@ pub async fn verify_copy_rectangles(
     if device.back_buffer(0).map_err(js)?.id() != back.id() || device.last_present_count() != 2 {
         return Err(js("copy effect rotated back buffer or lost receipt"));
     }
+    if eight {
+        let dest = device.create_surface(4, 2, PixelFormat::Argb8888, SurfaceKind::Plain, Pool::SystemMemory, true).map_err(js)?;
+        let rects = [Rect { left: 0, top: 0, right: 1, bottom: 1 }, Rect { left: 2, top: 1, right: 3, bottom: 2 }];
+        let before = gpu.statistics().readbacks;
+        device.copy_rects(&mut gpu, &back, &dest, &rects, None).await.map_err(js)?;
+        let lock = dest.lock(None, LockFlags(LockFlags::READ_ONLY)).map_err(js)?;
+        for (y, row) in lock.bytes().chunks_exact(lock.pitch() as usize).enumerate() {
+            for (x, pixel) in row[..16].chunks_exact(4).enumerate() {
+                let expected = match (x,y) {
+                    (0,0) => [64,176,48,255],
+                    (2,1) => [176,64,48,255],
+                    _ => [0;4],
+                };
+                if pixel != expected {
+                    return Err(js("CopyRects copied the wrong native pixels"));
+                }
+            }
+        }
+        if gpu.statistics().readbacks - before != 1 {
+            return Err(js("CopyRects must synchronize the source once for both rectangles"));
+        }
+    }
     Ok(())
 }
 

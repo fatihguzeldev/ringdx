@@ -25,6 +25,26 @@ pub struct MonoSurface {
     texture: bool,
 }
 
+pub(super) struct SharedMono {
+    data: Rc<super::resources::BufferData>,
+    cache: Rc<RefCell<Option<SampleCache>>>,
+}
+impl SharedMono {
+    pub(super) fn open(
+        &self,
+        handle: super::resources::Handle,
+        width: u32,
+        height: u32,
+        texture: bool,
+    ) -> MonoSurface {
+        let buffer = Buffer {
+            handle: handle.reference(true),
+            data: self.data.clone(),
+        };
+        MonoSurface::from_buffer(buffer, width, height, texture, self.cache.clone())
+    }
+}
+
 #[repr(u32)]
 #[derive(Clone, Copy)]
 pub enum ComposeOp {
@@ -35,14 +55,26 @@ pub enum ComposeOp {
 }
 
 impl MonoSurface {
-    pub(super) fn from_buffer(backing: Buffer, width: u32, height: u32, texture: bool) -> Self {
+    fn from_buffer(
+        backing: Buffer,
+        width: u32,
+        height: u32,
+        texture: bool,
+        cache: Rc<RefCell<Option<SampleCache>>>,
+    ) -> Self {
         Self {
             backing,
             width,
             height,
             texture,
             pitch: width.div_ceil(32) as usize * 4,
-            cache: Default::default(),
+            cache,
+        }
+    }
+    pub(super) fn shared(&self) -> SharedMono {
+        SharedMono {
+            data: self.backing.data.clone(),
+            cache: self.cache.clone(),
         }
     }
     pub(super) fn resident(&self, renderer: &impl crate::graphics::Renderer) -> bool {
@@ -102,7 +134,13 @@ impl Device {
         let usage = Usage(if text_api { Usage::TEXT_API } else { 0 });
         let backing =
             self.create_buffer(BufferKind::Vertex, pitch * height as usize, usage, pool)?;
-        Ok(MonoSurface::from_buffer(backing, width, height, texture))
+        Ok(MonoSurface::from_buffer(
+            backing,
+            width,
+            height,
+            texture,
+            Default::default(),
+        ))
     }
 
     pub fn set_convolution_mono_kernel(
@@ -223,7 +261,7 @@ impl Device {
         self.validate(source.backing.life())?;
         self.validate(dest.backing.life())?;
         if self.version() != Version::D3d9Ex
-            || source.backing.id() == dest.backing.id()
+            || Rc::ptr_eq(&source.backing.data, &dest.backing.data)
             || source.backing.pool() != Pool::Default
             || !source.backing.usage().contains(Usage::TEXT_API)
             || !dest.texture

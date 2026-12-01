@@ -75,6 +75,7 @@ enum Desc {
     },
 }
 enum Storage {
+    Mono(mono::SharedMono),
     Texture(Vec<Vec<Image>>),
     Surface(Image),
     Buffer(Rc<resources::BufferData>),
@@ -257,30 +258,24 @@ impl Device {
         if let Some(token) = handle.as_deref()
             && *token != 0
         {
-            self.factory()
-                .limits()
-                .check_extent(TextureKind::Texture2D, width, height, 1)?;
-            let (h, b) = registry.open(self, SharedToken(*token), desc)?;
-            let Storage::Buffer(data) = &b.storage else {
+            self.factory().check_device_format(
+                self.creation.adapter,
+                self.creation.device_type,
+                self.factory().display_mode(self.creation.adapter)?.format,
+                Usage(if text_api { Usage::TEXT_API } else { 0 }),
+                if texture { 3 } else { 1 },
+                118,
+            )?;
+            let (h, backing) = registry.open(self, SharedToken(*token), desc)?;
+            let Storage::Mono(shared) = &backing.storage else {
                 return Err(Error::INVALID_CALL);
             };
-            let backing = Buffer {
-                handle: h.reference(true),
-                data: data.clone(),
-            };
-            return Ok(mono::MonoSurface::from_buffer(
-                backing, width, height, texture,
-            ));
+            return Ok(shared.open(h, width, height, texture));
         }
         let m = self.create_mono_surface(width, height, pool, text_api, texture)?;
         if let Some(handle) = handle {
             *handle = registry
-                .publish(
-                    self,
-                    desc,
-                    Storage::Buffer(m.backing.data.clone()),
-                    m.backing.life(),
-                )?
+                .publish(self, desc, Storage::Mono(m.shared()), m.backing.life())?
                 .0;
         }
         Ok(m)
@@ -478,6 +473,46 @@ mod tests {
             Err(Error::INVALID_CALL)
         ));
     }
+    #[test]
+    fn shared_mono_views_reuse_sampled_pixels_until_the_packed_bits_change() {
+        let factory = Factory::new(Version::D3d9Ex);
+        let p = PresentationParameters::windowed(2, 2, PixelFormat::Argb8888);
+        let mut a = factory.create_device(1, 1, p).unwrap();
+        let mut b = factory.create_device(1, 2, p).unwrap();
+        let mut registry = SharedResources::new();
+        let mut token = 0;
+        let mut open = |d: &mut Device| {
+            d.create_mono_with_handle(
+                &mut registry,
+                9,
+                1,
+                Pool::Default,
+                false,
+                true,
+                false,
+                Some(&mut token),
+            )
+            .unwrap()
+        };
+        let owned = open(&mut a);
+        let imported = open(&mut b);
+        assert!(imported.lock(LockFlags(0)).is_err());
+        let old = a.resolve_mono_texture(&owned, false).unwrap();
+        assert_eq!(
+            old.id(),
+            b.resolve_mono_texture(&imported, false).unwrap().id()
+        );
+        b.color_fill_mono(&imported, None, true).unwrap();
+        let new = b.resolve_mono_texture(&imported, false).unwrap();
+        assert_ne!(old.id(), new.id());
+        assert_eq!(
+            new.id(),
+            a.resolve_mono_texture(&owned, false).unwrap().id()
+        );
+        assert!(new.try_read(|v| v[..36].iter().all(|&p| p == 255)).unwrap());
+        assert!(old.try_read(|v| v[..36].iter().all(|&p| p == 0)).unwrap());
+    }
+
     #[test]
     fn tokens_follow_resource_objects_across_clients_and_outlive_neither() {
         let make = |p| {

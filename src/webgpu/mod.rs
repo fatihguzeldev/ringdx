@@ -46,6 +46,7 @@ struct Canvas {
     pipeline: wgpu::RenderPipeline,
 }
 struct Batch {
+    last_untextured: Option<(Key, [u32; 4])>,
     target: u64,
     depth_id: Option<u64>,
     color: Rc<Resident>,
@@ -103,7 +104,6 @@ pub struct Renderer {
     indexed: indexed::Cache,
     batch: Option<Batch>,
     commands: Vec<Command>,
-    last_untextured: Option<(Key, [u32; 4])>,
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
     compositor: Option<composite::Compositor>,
@@ -193,7 +193,6 @@ impl Renderer {
             pipelines: Default::default(),
             batch: None,
             commands: Vec::new(),
-            last_untextured: None,
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
             compositor: None,
@@ -383,6 +382,7 @@ impl Renderer {
         let gpu_depth = depth.map(|z| self.realize(z, false)).transpose()?;
         let color = self.realize(target, overwrite_color)?;
         self.batch = Some(Batch {
+            last_untextured: None,
             target: target.id(),
             depth_id,
             color,

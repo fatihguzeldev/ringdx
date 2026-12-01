@@ -70,7 +70,10 @@ impl Renderer {
             Groups::Untextured(colors) => Some((key, *colors)),
             Groups::Bound(_) => None,
         };
-        let bindings = if untextured.is_some() && self.last_untextured == untextured {
+        let last = &mut self.batch.as_mut().unwrap().last_untextured;
+        let unchanged = untextured.is_some() && *last == untextured;
+        *last = untextured;
+        let bindings = if unchanged {
             None
         } else {
             Some(Bindings {
@@ -78,7 +81,6 @@ impl Renderer {
                 pipeline: self.pipelines.get(&self.device, &self.shaders, key),
             })
         };
-        self.last_untextured = untextured;
         self.commands.push(Command {
             bindings,
             static_buffer,
@@ -188,7 +190,6 @@ impl Renderer {
         self.vertex_stream.rewind();
         self.index_stream.rewind();
         self.commands.clear();
-        self.last_untextured = None;
         self.static_vertices.prune();
         self.sampled.clear();
         self.retire_images(|_, entry| entry.owner.upgrade().is_none());

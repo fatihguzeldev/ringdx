@@ -455,6 +455,7 @@ async function run() {
     }
     try {
       await verify(limited, "verify_d3d11_compute_combined_bindings");
+      await verify(limited, "verify_sampled_texture_atlas");
     } finally {
       limited.free();
     }

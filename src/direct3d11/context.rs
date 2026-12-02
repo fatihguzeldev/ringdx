@@ -151,7 +151,7 @@ impl Bindings {
                 .iter()
                 .flatten()
                 .chain(self.depth.iter())
-                .any(|target| view.covers(target.image()))
+                .any(|target| target.writes_view(view))
     }
 
     pub(super) fn unbind_for_compute_write(

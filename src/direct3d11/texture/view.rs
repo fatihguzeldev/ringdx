@@ -28,6 +28,10 @@ impl ViewState {
         }
     }
 
+    pub(in crate::direct3d11) fn aspect(&self) -> TextureAspect {
+        self.aspect
+    }
+
     pub(super) fn array_size(&self) -> u32 {
         self.layers.end - self.layers.start
     }

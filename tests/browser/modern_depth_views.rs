@@ -9,7 +9,7 @@ impl Probe {
             dxgi,
             graphics::{
                 Compare, Cull, StencilOp, StencilState, TypedFormat,
-                modern::{TextureAspect, VertexFormat, Viewport},
+                modern::{DepthReadOnly, TextureAspect, VertexFormat, Viewport},
                 programmable::Assembly,
             },
             shaders::ShaderStage,
@@ -172,6 +172,13 @@ impl Probe {
                 let shader_count = if samples == 8 { 0 } else { samples };
                 ctx.clear_depth_stencil_view(renderer, &dsv, Some(0.75), stencil.map(|_| 5))
                     .map_err(fail)?;
+                let readonly = match (format, samples) {
+                    (PixelFormat::Z24S8, 4) => Some((DepthReadOnly::DEPTH, TextureAspect::Depth)),
+                    (PixelFormat::Z32FloatS8, 1) => {
+                        Some((DepthReadOnly::STENCIL, TextureAspect::Stencil))
+                    }
+                    _ => None,
+                };
                 for after_draw in [false, true] {
                     if after_draw {
                         ctx.set_render_targets(Some(&draw_rtv), Some(&dsv))
@@ -183,8 +190,102 @@ impl Probe {
                             .map_err(fail)?;
                         ctx.set_blend_state(None, None, 1 << read_sample)
                             .map_err(fail)?;
-                        ctx.set_pixel_shader(Some(&draw_shader)).map_err(fail)?;
-                        ctx.draw(renderer, 3, 0).map_err(fail)?;
+                        if let Some((flags, aspect)) = readonly {
+                            let readonly_view = device
+                                .create_depth_stencil_view_at_layer(&depth, 0, 0, flags)
+                                .map_err(fail)?;
+                            let clear = match aspect {
+                                TextureAspect::Depth => (Some(1.), None),
+                                TextureAspect::Stencil => (None, Some(99)),
+                                TextureAspect::Color => unreachable!(),
+                            };
+                            if ctx.clear_depth_stencil_view(
+                                renderer,
+                                &readonly_view,
+                                clear.0,
+                                clear.1,
+                            ) != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+                            {
+                                return Err(js("Cleared an aspect marked read-only"));
+                            }
+                            let stencil_plane = stencil_plane.as_ref().unwrap();
+                            let (read, write) = if aspect == TextureAspect::Depth {
+                                (&depth_plane, stencil_plane)
+                            } else {
+                                (stencil_plane, &depth_plane)
+                            };
+                            ctx.set_render_targets(None, None).map_err(fail)?;
+                            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(read))
+                                .map_err(fail)?;
+                            ctx.set_shader_resource(ShaderStage::Pixel, 5, Some(write))
+                                .map_err(fail)?;
+                            ctx.set_render_targets(Some(&draw_rtv), Some(&readonly_view))
+                                .map_err(fail)?;
+                            if ctx.shader_resource(ShaderStage::Pixel, 4).is_none()
+                                || ctx.shader_resource(ShaderStage::Pixel, 5).is_some()
+                            {
+                                return Err(js("Read-only DSV did not apply hazards per aspect"));
+                            }
+                            let bytes = if aspect == TextureAspect::Depth {
+                                modern_shader_bytes::multisample_texture_load_shader(
+                                    shader_count,
+                                    read_sample,
+                                )
+                            } else {
+                                modern_shader_bytes::check_integer_texture_shader(
+                                    false,
+                                    [0, 5, 0, 1],
+                                )
+                            };
+                            let shader = device.create_pixel_shader(&bytes).map_err(fail)?;
+                            ctx.set_pixel_shader(Some(&shader)).map_err(fail)?;
+                            ctx.clear_render_target_view(renderer, &draw_rtv, [0.; 4])
+                                .map_err(fail)?;
+                            ctx.draw(renderer, 3, 0).map_err(fail)?;
+                            let resolve_desc = Texture2DDesc {
+                                format: PixelFormat::Abgr8888,
+                                ..desc
+                            };
+                            let resolved = if samples == 1 {
+                                color.clone()
+                            } else {
+                                let resolved =
+                                    device.create_texture_2d(resolve_desc, None).map_err(fail)?;
+                                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&color, 0, 0))
+                                    .map_err(fail)?;
+                                resolved
+                            };
+                            let rgb = device
+                                .create_texture_2d(
+                                    Texture2DDesc {
+                                        format: PixelFormat::Abgr8888,
+                                        ..stage_desc
+                                    },
+                                    None,
+                                )
+                                .map_err(fail)?;
+                            ctx.copy_texture_2d(renderer, &rgb, &resolved)
+                                .map_err(fail)?;
+                            let map = ctx
+                                .map_texture_2d(renderer, &rgb, 0, 0, MapMode::Read)
+                                .await
+                                .map_err(fail)?;
+                            let expected = if aspect == TextureAspect::Depth {
+                                [48, 0, 0, 64]
+                            } else {
+                                [255; 4]
+                            };
+                            if map.bytes().unwrap()[..4] != expected {
+                                return Err(js(format!(
+                                    "Simultaneous {aspect:?} Load returned {:?}, expected {expected:?}",
+                                    &map.bytes().unwrap()[..4]
+                                )));
+                            }
+                            map.unmap().map_err(fail)?;
+                        } else {
+                            ctx.set_pixel_shader(Some(&draw_shader)).map_err(fail)?;
+                            ctx.draw(renderer, 3, 0).map_err(fail)?;
+                        }
                     }
                     ctx.set_render_target(Some(&rtv)).map_err(fail)?;
                     ctx.set_depth_stencil_state(None, 0).map_err(fail)?;
@@ -196,7 +297,10 @@ impl Probe {
                     };
                     for &sample in sample_indices {
                         let changed = after_draw && sample == read_sample;
-                        let exact: f32 = if changed { 0.5 } else { 0.75 };
+                        let changed_depth = changed
+                            && readonly
+                                .is_none_or(|(flags, _)| !flags.contains(TextureAspect::Depth));
+                        let exact: f32 = if changed_depth { 0.5 } else { 0.75 };
                         let maximum = match format {
                             PixelFormat::Z16 => 65535.,
                             PixelFormat::Z24S8 => 16777215.,
@@ -245,7 +349,11 @@ impl Probe {
                         mapped.unmap().map_err(fail)?;
 
                         if let Some(stencil_plane) = &stencil_plane {
-                            let count = if changed { 17 } else { 5 };
+                            let changed_stencil = changed
+                                && readonly.is_none_or(|(flags, _)| {
+                                    !flags.contains(TextureAspect::Stencil)
+                                });
+                            let count = if changed_stencil { 17 } else { 5 };
                             let expected = [0u32, count, 0, 1];
                             let integer = samples > 1;
                             let (target, output, staging) = if integer {

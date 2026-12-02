@@ -1,7 +1,10 @@
 use crate::{
     direct3d::programmed::{self as legacy, interop::SharedTextureLease},
     dxgi,
-    graphics::{Clear, Image, PixelFormat, RenderError, Renderer, modern::TextureDimension},
+    graphics::{
+        Clear, Image, PixelFormat, RenderError, Renderer,
+        modern::{DepthReadOnly, TextureDimension},
+    },
 };
 use std::rc::Rc;
 
@@ -203,6 +206,7 @@ impl Device {
                 resource: resource.storage.clone(),
                 mip,
                 layer,
+                read_only: DepthReadOnly::default(),
             }),
         ))
     }
@@ -282,6 +286,7 @@ struct AttachmentState {
     resource: TextureStorage,
     mip: u32,
     layer: u32,
+    read_only: DepthReadOnly,
 }
 
 impl AttachmentState {
@@ -289,6 +294,10 @@ impl AttachmentState {
         self.resource
             .subresource(self.mip, self.layer)
             .expect("attachment subresource was validated")
+    }
+
+    fn writes_view(&self, view: &texture::ViewState) -> bool {
+        view.covers(self.image()) && !self.read_only.contains(view.aspect())
     }
 
     fn dimension(&self) -> TextureDimension {

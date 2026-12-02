@@ -10,7 +10,7 @@ use crate::{
     },
     graphics::{
         PixelFormat,
-        modern::{TextureAspect, TextureDimension},
+        modern::{DepthReadOnly, TextureAspect, TextureDimension},
     },
 };
 
@@ -142,8 +142,8 @@ impl Process {
                 )
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
-                let (mip, layer) = if desc == 0 {
-                    (0, 0)
+                let (mip, layer, _) = if desc == 0 {
+                    (0, 0, DepthReadOnly::default())
                 } else {
                     attachment(host, desc, resource.format(), false, None)?
                 };
@@ -153,11 +153,11 @@ impl Process {
             }
             (DeviceMethod::CreateDepthStencilView, Object::Texture2D(resource)) => {
                 let typeless = resource.typeless_depth_format();
-                let (mip, layer) = if desc == 0 {
+                let (mip, layer, read_only) = if desc == 0 {
                     if typeless.is_some() {
                         return Err(Error::INVALID_ARGUMENT);
                     }
-                    (0, 0)
+                    (0, 0, DepthReadOnly::default())
                 } else {
                     attachment(
                         host,
@@ -167,10 +167,9 @@ impl Process {
                         typeless.map(|_| resource.dimension()),
                     )?
                 };
-                if layer != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
-                Object::DepthStencil(device.create_depth_stencil_view(&resource, mip)?)
+                Object::DepthStencil(
+                    device.create_depth_stencil_view_at_layer(&resource, mip, layer, read_only)?,
+                )
             }
             (DeviceMethod::CreateShaderResourceView, Object::Texture2D(resource)) => {
                 if desc == 0 {
@@ -376,7 +375,14 @@ impl Process {
                     _ => (3, [view.1.mip, 0, 0]),
                 };
                 let [a, b, c] = data;
-                let words = [raw_format(texture.format())?, dimension, 0, a, b, c];
+                let words = [
+                    raw_format(texture.format())?,
+                    dimension,
+                    view.read_only().bits(),
+                    a,
+                    b,
+                    c,
+                ];
                 memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
             }
             (Object::TextureSrv(view), 8) => {
@@ -616,7 +622,7 @@ fn attachment(
     format: PixelFormat,
     depth: bool,
     typeless_dimension: Option<TextureDimension>,
-) -> Result<(u32, u32)> {
+) -> Result<(u32, u32, DepthReadOnly)> {
     let (flags, offset, bytes) = if depth {
         let bytes = memory::read::<24>(host, address)?;
         (memory::at_u32(&bytes, 8), 12, bytes)
@@ -636,16 +642,18 @@ fn attachment(
     {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if flags != 0 || word(0) != 0 && word(0) != raw_format(format)? {
+    if word(0) != 0 && word(0) != raw_format(format)? {
         return Err(Error::UNSUPPORTED);
     }
-    Ok(match (depth, kind) {
+    let flags = DepthReadOnly::from_bits(flags).ok_or(Error::INVALID_ARGUMENT)?;
+    let (mip, layer) = match (depth, kind) {
         (true, 1 | 3) | (false, 2 | 4) => (word(offset), 0),
         (true, 2 | 4) | (false, 3 | 5) if word(offset + 8) == 1 => (word(offset), word(offset + 4)),
         (true, 5) | (false, 6) => (0, 0),
         (true, 6) | (false, 7) if word(offset + 4) == 1 => (0, word(offset)),
         _ => return Err(Error::UNSUPPORTED),
-    })
+    };
+    Ok((mip, layer, flags))
 }
 
 struct Srv {

@@ -142,7 +142,7 @@ pub(super) fn validate(
             if view
                 .levels
                 .iter()
-                .any(|level| draw.attachments().any(|target| level.id() == target.id()))
+                .any(|level| draw.conflicts_texture(level, view.aspect))
             {
                 return Err(RenderError::InvalidCall);
             }
@@ -612,7 +612,7 @@ impl Renderer {
                 && view
                     .levels
                     .iter()
-                    .any(|level| draw.attachments().any(|target| level.id() == target.id()))
+                    .any(|level| draw.conflicts_texture(level, view.aspect))
             {
                 return Err(RenderError::InvalidCall);
             }

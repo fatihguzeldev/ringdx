@@ -300,6 +300,31 @@ fn guest_typeless_depth_and_stencil_views_preserve_descriptors_and_resource_iden
                     assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
                 }
             }
+            let read_only = [45, dsv_dimension, 3, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat();
+            let input = host.store(0, &read_only);
+            ready(process.invoke(&mut host, &mut backend, device, 10, &[texture, input, out]))
+                .unwrap();
+            let view = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
+            assert_eq!(&host.memory[128..152], read_only);
+            let unknown = host.store(
+                0,
+                &[45, dsv_dimension, 4, 0, 0, 0]
+                    .map(u32::to_le_bytes)
+                    .concat(),
+            );
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    10,
+                    &[texture, unknown, out]
+                )),
+                Err(Error::INVALID_ARGUMENT)
+            );
         }
     }
 }

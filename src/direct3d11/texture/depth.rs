@@ -6,7 +6,7 @@ use crate::{
     direct3d11::AttachmentState,
     graphics::{
         PixelFormat, Renderer,
-        modern::{TextureAspect, TextureDimension},
+        modern::{DepthReadOnly, TextureAspect, TextureDimension},
     },
 };
 use std::rc::Rc;
@@ -90,6 +90,10 @@ impl DepthStencilView {
         self.0.clone()
     }
 
+    pub fn read_only(&self) -> DepthReadOnly {
+        self.1.read_only
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }
@@ -132,10 +136,21 @@ impl Device {
         resource: &Texture2D,
         mip: u32,
     ) -> Result<DepthStencilView> {
+        self.create_depth_stencil_view_at_layer(resource, mip, 0, DepthReadOnly::default())
+    }
+
+    pub fn create_depth_stencil_view_at_layer(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+        layer: u32,
+        read_only: DepthReadOnly,
+    ) -> Result<DepthStencilView> {
         self.dxgi_device().check_live()?;
         if !self.same_object(&resource.device)
             || !resource.desc().bind.contains(TextureBind::DEPTH_STENCIL)
-            || mip >= resource.desc().mip_levels
+            || resource.storage.subresource(mip, layer).is_none()
+            || read_only.contains(TextureAspect::Stencil) && !resource.format().has_stencil()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -144,7 +159,8 @@ impl Device {
             Rc::new(AttachmentState {
                 resource: resource.storage.clone(),
                 mip,
-                layer: 0,
+                layer,
+                read_only,
             }),
         ))
     }
@@ -160,8 +176,12 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         if !self.0.same_object(&view.0)
-            || depth.is_some_and(f32::is_nan)
-            || stencil.is_some() && !view.1.image().format().has_stencil()
+            || depth.is_some_and(|value| {
+                value.is_nan() || view.read_only().contains(TextureAspect::Depth)
+            })
+            || stencil.is_some()
+                && (!view.1.image().format().has_stencil()
+                    || view.read_only().contains(TextureAspect::Stencil))
         {
             return Err(Error::INVALID_ARGUMENT);
         }

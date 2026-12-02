@@ -2,7 +2,8 @@ use super::{Device, Error, ImmediateContext, Result, replace};
 use crate::{
     direct3d11::{FeatureLevel, state_cache::StateCache},
     graphics::{
-        BlendFactor, Compare, Cull, Rect, SignedRect, StencilState, modern::COLOR_TARGET_SLOTS,
+        BlendFactor, Compare, Cull, Rect, SignedRect, StencilState,
+        modern::{COLOR_TARGET_SLOTS, DepthReadOnly, TextureAspect},
         programmable::Raster,
     },
 };
@@ -179,6 +180,7 @@ impl OutputBindings {
         cull_override: Option<Cull>,
         depth: Option<crate::graphics::PixelFormat>,
         samples: u32,
+        read_only: DepthReadOnly,
     ) -> DrawOutput {
         let RasterizerConfig {
             desc: rasterizer,
@@ -201,11 +203,16 @@ impl OutputBindings {
         };
         if depth.is_some() && depth_state.depth_enable {
             raster.depth_test = depth_state.depth_compare;
-            raster.depth_write = depth_state.depth_write;
+            raster.depth_write =
+                depth_state.depth_write && !read_only.contains(TextureAspect::Depth);
         }
         if depth.is_some_and(crate::graphics::PixelFormat::has_stencil)
-            && let Some([front, back]) = depth_state.stencil
+            && let Some([mut front, mut back]) = depth_state.stencil
         {
+            if read_only.contains(TextureAspect::Stencil) {
+                front.write_mask = 0;
+                back.write_mask = 0;
+            }
             let (cw, ccw) = if rasterizer.front_counter_clockwise {
                 (back, front)
             } else {

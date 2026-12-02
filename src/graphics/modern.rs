@@ -687,10 +687,40 @@ pub enum TextureMutation<'a> {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DepthReadOnly(u32);
+
+impl DepthReadOnly {
+    pub const DEPTH: Self = Self(1);
+    pub const STENCIL: Self = Self(2);
+
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !3 == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn contains(self, aspect: TextureAspect) -> bool {
+        let bit = match aspect {
+            TextureAspect::Depth => Self::DEPTH.0,
+            TextureAspect::Stencil => Self::STENCIL.0,
+            TextureAspect::Color => 0,
+        };
+        self.0 & bit != 0
+    }
+}
+
 pub struct Draw<'a> {
     pub predicate: Option<&'a Predicate>,
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
+    pub depth_read_only: DepthReadOnly,
     pub pipeline: &'a Rc<Pipeline>,
     pub geometry: Option<GeometryDraw<'a>>,
     pub occlusion_counts: &'a [BufferMemory],
@@ -722,5 +752,15 @@ pub struct Draw<'a> {
 impl<'a> Draw<'a> {
     pub fn attachments(&self) -> impl Iterator<Item = &'a Image> {
         self.targets.into_iter().flatten().chain(self.depth)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn conflicts_texture(&self, image: &Image, aspect: TextureAspect) -> bool {
+        self.targets
+            .into_iter()
+            .flatten()
+            .any(|target| target.id() == image.id())
+            || self.depth.is_some_and(|target| target.id() == image.id())
+                && !self.depth_read_only.contains(aspect)
     }
 }

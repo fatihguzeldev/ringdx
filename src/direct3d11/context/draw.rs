@@ -448,6 +448,11 @@ impl ContextState {
                     .next()
                     .or(bindings.depth.as_ref())
                     .map_or(1, |view| view.image().sample_count()),
+                bindings
+                    .depth
+                    .as_ref()
+                    .map(|view| view.read_only)
+                    .unwrap_or_default(),
             ),
         });
         bindings.prepared = Some(prepared.clone());
@@ -718,6 +723,11 @@ impl PreparedDraw {
                 self.targets[slot].as_ref().map(|view| view.image())
             }),
             depth: self.depth.as_ref().map(|depth| depth.image()),
+            depth_read_only: self
+                .depth
+                .as_ref()
+                .map(|depth| depth.read_only)
+                .unwrap_or_default(),
             pipeline: &self.pipeline,
             occlusion_counts: &[],
             geometry: self.geometry.as_ref().map(|pass| modern::GeometryDraw {

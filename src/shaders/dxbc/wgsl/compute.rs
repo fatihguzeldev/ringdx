@@ -73,6 +73,12 @@ pub(super) fn storage_load(
     format!("cs_load{binding}({address}, {offset}, {read}u).{swizzle}")
 }
 
+pub(super) fn buffer_info(shader: &Shader, resource: Source) -> String {
+    let storage = shader.program.storage_at(resource.register).unwrap();
+    let label = shader_storage_label(shader.stage, storage);
+    format!("{BITS}(cs_info{label}())")
+}
+
 fn shader_storage_label(stage: Stage, storage: Storage) -> String {
     if stage == Stage::Vertex {
         format!("v{}", storage_label(storage))
@@ -255,6 +261,16 @@ fn emit_access(
     writable: bool,
     atomic: bool,
 ) {
+    let count = match kind {
+        StorageKind::Raw => "range.y * 4u".into(),
+        StorageKind::Structured { stride } => format!("range.y / {}u", stride / 4),
+        StorageKind::Typed { .. } => "range.y / max(1u, range.z)".into(),
+    };
+    writeln!(
+        result,
+        "fn cs_info{binding}() -> u32 {{ let range = {bounds}; return {count}; }}"
+    )
+    .unwrap();
     writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
     match kind {
         StorageKind::Raw => write!(

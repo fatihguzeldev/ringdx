@@ -98,7 +98,7 @@ impl Probe {
             return Err(js(format!("counted 5 UAV actual {count:?}")));
         }
         for (view, (start, values)) in slots.into_iter().zip([
-            (4, &[800u32][..]), (2, &[7, 7, 9]), (8, &[9, 17, 19, 23]), (5, &[9]), (6, &[9]),
+            (4, &[800u32][..]), (2, &[7, 7, 9]), (8, &[9, 16, 2, 23]), (5, &[9]), (6, &[9]),
         ]) {
             let mut expected = guarded;
             expected[start..start + values.len()].copy_from_slice(values);

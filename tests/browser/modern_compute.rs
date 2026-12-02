@@ -146,9 +146,101 @@ impl Probe {
         mapping.unmap().map_err(js)?;
         verify_gpu_uniform_draws(&mut self.renderer, &device).await?;
         verify_compute_atomics(&mut self.renderer, &device).await?;
+        verify_compute_buffer_dimensions(&mut self.renderer, &device).await?;
         verify_bit_operations(&mut self.renderer, &device).await?;
         verify_indirect_dispatch(&mut self.renderer, &device).await
     }
+}
+
+async fn verify_compute_buffer_dimensions(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode},
+        graphics::TypedFormat,
+    };
+
+    let desc = BufferDesc {
+        byte_width: 96,
+        bind: BufferBind::SHADER_RESOURCE,
+        usage: BufferUsage::Default,
+    };
+    let raw = device
+        .create_storage_buffer(desc, BufferLayout::Raw, None)
+        .map_err(js)?;
+    let structured = device
+        .create_storage_buffer(desc, BufferLayout::Structured { stride: 12 }, None)
+        .map_err(js)?;
+    let typed = device.create_buffer(desc, None).map_err(js)?;
+    let views = [
+        device
+            .create_buffer_shader_resource_view(&raw, 4..7)
+            .map_err(js)?,
+        device
+            .create_buffer_shader_resource_view(&structured, 1..4)
+            .map_err(js)?,
+        device
+            .create_typed_buffer_shader_resource_view(&typed, TypedFormat::Rgba32Uint, 2..4)
+            .map_err(js)?,
+    ];
+    let guard = [[777u32; 4]; 6];
+    let output = device
+        .create_buffer(
+            BufferDesc {
+                bind: BufferBind::UNORDERED_ACCESS,
+                ..desc
+            },
+            Some(bytemuck::bytes_of(&guard)),
+        )
+        .map_err(js)?;
+    let output_view = device
+        .create_typed_buffer_unordered_access_view(&output, TypedFormat::Rgba32Uint, 1..5)
+        .map_err(js)?;
+    let staging = device
+        .create_buffer(
+            BufferDesc {
+                bind: BufferBind(0),
+                usage: BufferUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    let shader = device
+        .create_compute_shader(&modern_shader_bytes::compute_buffer_dimensions_shader())
+        .map_err(js)?;
+    let context = device.immediate_context();
+    context.set_compute_shader(Some(&shader)).map_err(js)?;
+    context
+        .set_compute_unordered_access_view(0, Some(&output_view))
+        .map_err(js)?;
+    for (bound, raw_count, mixed_counts) in [(true, 12, [3, 2, 4, 12]), (false, 0, [0, 0, 4, 0])] {
+        for (slot, view) in (2..).zip(&views) {
+            context
+                .set_compute_shader_resource(slot, bound.then_some(view))
+                .map_err(js)?;
+        }
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .copy_buffer_with_renderer(renderer, &staging, &output)
+            .map_err(js)?;
+        let read = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let mut expected = guard;
+        expected[1] = [raw_count; 4];
+        expected[2] = mixed_counts;
+        if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "buffer dimensions with SRVs bound={bound}: {:?}",
+                read.bytes()
+            )));
+        }
+        read.unmap().map_err(js)?;
+    }
+    Ok(())
 }
 
 async fn verify_bit_operations(

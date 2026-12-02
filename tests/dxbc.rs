@@ -2077,3 +2077,34 @@ fn raster_buffer_t0_does_not_alias_the_other_stage_or_vertex_capture() {
         }
     }
 }
+
+#[test]
+fn buffer_info_keeps_query_only_views_live_and_validates_extensions() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    let mut bytes = fixtures::compute_buffer_dimensions_shader();
+    let source = ComputeShader::parse(&bytes).unwrap();
+    assert_eq!(
+        source
+            .storage_buffers()
+            .iter()
+            .map(|buffer| buffer.slot)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 0],
+    );
+    let module = naga::front::wgsl::parse_str(source.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+
+    let opcode = 0x8600_0079u32.to_le_bytes();
+    let extension = bytes.windows(4).position(|word| word == opcode).unwrap() + 4;
+    bytes[extension..extension + 4].copy_from_slice(&(2 | (12u32 << 6)).to_le_bytes());
+    assert_eq!(
+        ComputeShader::parse(&bytes).unwrap_err().reason,
+        "DXBC buffer query shape"
+    );
+}

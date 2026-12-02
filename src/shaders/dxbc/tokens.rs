@@ -280,6 +280,7 @@ pub(super) enum Derivative {
 pub(super) enum Op {
     Add,
     And,
+    BufferInfo,
     BitExtract(bool),
     BitInsert,
     BitReverse,
@@ -421,6 +422,7 @@ impl Op {
         !matches!(
             self,
             Self::And
+                | Self::BufferInfo
                 | Self::BitCount
                 | Self::BitExtract(_)
                 | Self::BitInsert
@@ -1538,7 +1540,7 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 69 | 72..=74 | 163..=165 | 167) {
+                if !matches!(code, 45 | 46 | 69 | 72..=74 | 121 | 163..=165 | 167) {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
                 operands.resource_extensions(token)?
@@ -2908,6 +2910,57 @@ impl Program {
                         address,
                         value,
                         compare,
+                    }));
+                }
+                121 if version == (5, 0) && controls == 0 => {
+                    declarations = false;
+                    let destination = operands.operand()?;
+                    let mask = destination.write_mask(at)?;
+                    let resource = operands.operand()?;
+                    let Some(binding @ Storage::External(storage)) =
+                        program.storage_at(resource.register)
+                    else {
+                        return Err(ShaderError::invalid(at, "undeclared DXBC buffer query"));
+                    };
+                    if !matches!(resource.modifier, Modifier::Identity)
+                        || matches!(resource.selection, Selection::Mask(_))
+                        || resource_extensions.offset.is_some()
+                    {
+                        return Err(ShaderError::invalid(at, "invalid DXBC buffer query"));
+                    }
+                    let shape = match storage.kind {
+                        StorageKind::Raw => (11, 0),
+                        StorageKind::Structured { stride } => (12, stride),
+                        StorageKind::Typed { .. } => {
+                            typed_buffer_extensions(binding, &resource_extensions, at)?;
+                            (1, 0)
+                        }
+                    };
+                    if resource_extensions
+                        .shape
+                        .is_some_and(|actual| actual != shape)
+                    {
+                        return Err(ShaderError::invalid(at, "DXBC buffer query shape"));
+                    }
+                    binding.mark_use(&mut used_storage, &mut used_shared);
+                    program.write_destination(
+                        &mut defined,
+                        (destination.register, mask),
+                        &output_masks,
+                        at,
+                    )?;
+                    program.instructions.push(Step::Write(Instruction {
+                        operation: Op::BufferInfo,
+                        destination: destination.register,
+                        mask,
+                        sources: [Source {
+                            register: resource.register,
+                            swizzle: [0; 4],
+                            modifier: Modifier::Identity,
+                        }; 5],
+                        source_count: 1,
+                        saturate: false,
+                        texture_offset: None,
                     }));
                 }
                 190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0 => {

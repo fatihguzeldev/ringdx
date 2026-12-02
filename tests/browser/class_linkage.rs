@@ -4,7 +4,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
+                SamplerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureUsage,
+                VolumeData,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -292,6 +293,53 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
         }
+        let linkage = device.create_class_linkage().map_err(js)?;
+        let mixed = device
+            .create_pixel_shader_with_linkage(
+                &modern_shader_bytes::class_linked_mixed_resource_shader(),
+                Some(&linkage),
+            )
+            .map_err(js)?;
+        let map = linkage.create_class_instance("Map", 0, 0, 4, 2).map_err(js)?;
+        let volume = linkage.create_class_instance("Vol", 0, 0, 5, 6).map_err(js)?;
+        system(&mixed, &[map, volume])?;
+
+        let layer = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 1,
+                    height: 1,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                Some(&[TextureData { bytes: &[32, 0, 0, 255], row_pitch: 4 }]),
+            )
+            .map_err(js)?;
+        let volume = device
+            .create_texture_3d(
+                Texture3DDesc {
+                    width: 1,
+                    height: 1,
+                    depth: 1,
+                    mip_levels: 1,
+                    format: desc.format,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Default,
+                },
+                Some(&[VolumeData { bytes: &[192, 0, 0, 255], row_pitch: 4, slice_pitch: 4 }]),
+            )
+            .map_err(js)?;
+        let layer = device.create_shader_resource_view(&layer, 0, 1).map_err(js)?;
+        let volume = device.create_volume_shader_resource_view(&volume, 0, 1).map_err(js)?;
+        context.set_shader_resource(ShaderStage::Pixel, 4, Some(&layer)).map_err(js)?;
+        context.set_shader_resource(ShaderStage::Pixel, 5, Some(&volume)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.copy_texture_2d(renderer, &staging, &target).map_err(js)?;
+        let read = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        if read.bytes().unwrap()[..4] != [32, 192, 255, 255] {
+            return Err(js(format!("Mixed Texture2D and Texture3D classes rendered {:?}", &read.bytes().unwrap()[..4])));
+        }
+        read.unmap().map_err(js)?;
         Ok(())
     }
 }

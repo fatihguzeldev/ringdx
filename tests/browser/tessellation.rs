@@ -27,7 +27,10 @@ pub fn tessellation_mesh_sources() -> js_sys::Array {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_modern_tessellation(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_modern_tessellation(
+        &mut self,
+        count_allocations: &js_sys::Function,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
@@ -132,6 +135,7 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
 
+        let allocations = count_allocations.call0(&JsValue::UNDEFINED)?;
         let geometry = device
             .create_geometry_shader(&modern_shader_bytes::tessellated_triangle_geometry_shader())
             .map_err(js)?;
@@ -141,6 +145,10 @@ impl Probe {
         context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
         let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
             .await.map_err(js)?;
+        let repeated = count_allocations.call0(&JsValue::UNDEFINED)?;
+        if repeated != allocations {
+            return Err(js(format!("tessellation allocated fresh work buffers for an unchanged scratch layout ({allocations:?} to {repeated:?})")));
+        }
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
         context.set_geometry_shader(None).map_err(js)?;

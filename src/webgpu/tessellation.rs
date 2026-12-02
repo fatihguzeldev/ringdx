@@ -35,6 +35,7 @@ const SCRATCH_BUDGET: u64 = 32 << 20;
 pub(super) struct State {
     meshes: HashMap<TessellationDomain, wgpu::ComputePipeline>,
     finish: Option<Finish>,
+    scratch: Option<(ScratchLayout, Rc<Scratch>)>,
     programs: HashMap<*const TessellationPipeline, Compiled>,
 }
 
@@ -48,6 +49,12 @@ struct Compiled {
     owner: Weak<TessellationPipeline>,
     hull: Stage,
     domain: Stage,
+}
+
+#[derive(PartialEq, Eq)]
+struct ScratchLayout {
+    patches: u32,
+    bytes_per_patch: [u32; 10],
 }
 
 struct Scratch {
@@ -202,7 +209,18 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let factors = factor_addresses(plan);
-        let scratch = Scratch::allocate(self, max_patches, bytes)?;
+        let layout = ScratchLayout {
+            patches: max_patches,
+            bytes_per_patch: bytes,
+        };
+        let scratch = match &self.tessellation.scratch {
+            Some((cached, scratch)) if *cached == layout => scratch.clone(),
+            _ => {
+                let scratch = Rc::new(Scratch::allocate(self, max_patches, bytes)?);
+                self.tessellation.scratch = Some((layout, scratch.clone()));
+                scratch
+            }
+        };
         // Retain just the currently live program variants, as geometry does.
         self.tessellation
             .programs
@@ -262,6 +280,7 @@ impl Renderer {
         let [_, control, patch] = plan.hull.register_counts();
         let registers = plan.domain.output_register_count();
         let count = page.count;
+        // Finish raster reads of the shared scratch before queuing any writes.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.assemble_capture(

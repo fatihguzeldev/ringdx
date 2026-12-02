@@ -253,7 +253,17 @@ async function run() {
   };
   try {
     await candidate.verify_modern_geometry(() => geometrySubmissions);
-    await candidate.verify_modern_tessellation();
+    let allocations = 0;
+    const createBuffer = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (descriptor) {
+      if (descriptor.label === "Direct3D tessellation work arguments") allocations++;
+      return createBuffer.call(this, descriptor);
+    };
+    try {
+      await candidate.verify_modern_tessellation(() => allocations);
+    } finally {
+      GPUDevice.prototype.createBuffer = createBuffer;
+    }
   } finally {
     GPUQueue.prototype.submit = submit;
   }

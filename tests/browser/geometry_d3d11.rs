@@ -7,13 +7,14 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
-                MapMode, RasterizerDesc, Texture2DDesc, TextureBind, TextureUsage,
+                MapMode, RasterizerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureUsage,
             },
             graphics::{
                 Cull, SignedRect,
                 modern::{VertexFormat, Viewport},
                 programmable::{Assembly, IndexWidth},
             },
+            shaders::ShaderStage,
         };
 
         let renderer = &mut self.renderer;
@@ -514,6 +515,57 @@ impl Probe {
             context.set_pixel_shader(Some(&raw_index)).map_err(js)?;
             context.draw(renderer, 1, 3).map_err(|error| fail("index draw", error))?;
             check_layers(renderer, [[0; 4], green, green, blue]).await?;
+        }
+
+        let volume = device.create_texture_3d(Texture3DDesc {
+            width: desc.width * 2, height: desc.height * 2, depth: 8, mip_levels: 2,
+            format: desc.format, bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        }, None).map_err(js)?;
+        let selected = device.create_volume_render_target_view(&volume, 1, 1, u32::MAX).map_err(js)?;
+        let base_srv = device.create_volume_shader_resource_view(&volume, 0, 1).map_err(js)?;
+        let selected_srv = device.create_volume_shader_resource_view(&volume, 1, 1).map_err(js)?;
+        context.set_shader_resource(ShaderStage::Pixel, 3, Some(&base_srv)).map_err(js)?;
+        context.set_shader_resource(ShaderStage::Pixel, 4, Some(&selected_srv)).map_err(js)?;
+        context.set_render_target(Some(&selected)).map_err(js)?;
+        if context.shader_resource(ShaderStage::Pixel, 4).is_some()
+            || !context.shader_resource(ShaderStage::Pixel, 3).is_some_and(|view| view.same_object(&base_srv))
+        {
+            return Err(js("Volume RTV did not evict only the selected mip's SRV"));
+        }
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.clear_render_target_view(&selected, [0., 0., 1., 1.]).map_err(js)?;
+        let work = deferred.finish_command_list().map_err(js)?;
+        context.execute_command_list_with_state(renderer, &work, true).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.draw(renderer, 2, 0).map_err(js)?;
+        context.set_render_target(None).map_err(js)?;
+
+        let output = device.create_storage_buffer(
+            BufferDesc {byte_width: 16, usage: BufferUsage::Default, bind: BufferBind::UNORDERED_ACCESS},
+            BufferLayout::Structured {stride: 16}, None,
+        ).map_err(js)?;
+        let output_view = device.create_buffer_unordered_access_view(&output, 0..1).map_err(js)?;
+        let staging = device.create_buffer(
+            BufferDesc {byte_width: 16, usage: BufferUsage::Staging(CpuAccess::Read), bind: BufferBind(0)}, None,
+        ).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&output_view)).map_err(js)?;
+        for (srv, slice, expected) in [
+            (&base_srv, 1, [0; 4]), (&selected_srv, 0, [0; 4]),
+            (&selected_srv, 1, red), (&selected_srv, 2, green), (&selected_srv, 3, blue),
+        ] {
+            let load = modern_shader_bytes::compute_integer_texture_load_at(5, [3, 3, slice], 0x5555);
+            let shader = device.create_compute_shader(&load).map_err(js)?;
+            context.set_compute_shader(Some(&shader)).map_err(js)?;
+            context.set_compute_texture_resource(4, Some(srv)).map_err(js)?;
+            context.dispatch(renderer, [1,1,1]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let words = expected.map(|byte| (f32::from(byte) / 255.0).to_bits());
+            if map.bytes().unwrap() != bytemuck::bytes_of(&words) {
+                return Err(js(format!("Volume RTV mip {}, slice {slice}: {:?}", srv.most_detailed_mip(), map.bytes())));
+            }
+            map.unmap().map_err(js)?;
         }
         Ok(())
     }

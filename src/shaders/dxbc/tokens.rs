@@ -2,6 +2,7 @@ use super::{
     ComputeConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, Stage, StorageAccess,
     StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension, TextureUse,
     container::Chunk,
+    geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
 };
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
@@ -17,6 +18,9 @@ pub(super) enum Register {
     Temp(u32),
     IndexableTemp { bank: u32, index: RegisterIndex },
     Input(u32),
+    GeometryInput { vertex: u32, register: u32 },
+    GeometryId(GeometryId),
+    Stream(u32),
     Output(u32),
     OutputDepth,
     ConstantBuffer { slot: u32, register: u32 },
@@ -53,6 +57,12 @@ pub(super) struct TempArray {
     pub bank: u32,
     pub registers: u32,
     mask: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GeometryId {
+    Primitive,
+    Instance,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -273,6 +283,11 @@ pub(super) enum Step {
         value: Source,
         mask: u8,
     },
+    GeometryOutput {
+        emit: bool,
+        cut: bool,
+        stream: u32,
+    },
     Barrier {
         shared: bool,
         storage: bool,
@@ -320,6 +335,7 @@ pub(super) struct Program {
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
+    pub geometry: GeometryDeclarations,
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
@@ -480,8 +496,10 @@ impl Cursor<'_> {
         };
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
-            (0, 0) if matches!(file, 6 | 7 | 13 | 30 | 36) && word & 0xff0 == 0 => Selection::Empty,
-            (1, 0) if matches!(file, 1 | 4 | 12 | 36) => Selection::Swizzle([0; 4]),
+            (0, 0) if matches!(file, 6 | 7 | 11 | 13 | 16 | 30 | 36 | 37) && word & 0xff0 == 0 => {
+                Selection::Empty
+            }
+            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 36 | 37) => Selection::Swizzle([0; 4]),
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
             (2, 1) => {
                 Selection::Swizzle(std::array::from_fn(|i| ((word >> (4 + i * 2)) & 3) as u8))
@@ -492,6 +510,16 @@ impl Cursor<'_> {
         let register = match (file, dimensions) {
             (0, 1) => Register::Temp(self.take()?),
             (1, 1) => Register::Input(self.take()?),
+            (1, 2) => Register::GeometryInput {
+                vertex: self.take()?,
+                register: self.take()?,
+            },
+            (11 | 37, 0) => Register::GeometryId(if file == 11 {
+                GeometryId::Primitive
+            } else {
+                GeometryId::Instance
+            }),
+            (16, 1) => Register::Stream(self.take()?),
             (2, 1) => Register::Output(self.take()?),
             (4, 0) if components == 1 => Register::Immediate([self.take()?; 4]),
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
@@ -524,7 +552,7 @@ impl Cursor<'_> {
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=4 | 6..=8 | 12..=13 | 30 | 32..=34 | 36, _) => {
+            (0..=4 | 6..=8 | 11..=13 | 16 | 30 | 32..=34 | 36..=37, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -587,6 +615,18 @@ impl Cursor<'_> {
             return Ok(None);
         }
         Ok(Some((operand.register, operand.write_mask(at)?)))
+    }
+}
+
+fn geometry_stream(operands: &mut Cursor<'_>, at: usize) -> Result<u32, ShaderError> {
+    let operand = operands.operand()?;
+    match operand {
+        Operand {
+            register: Register::Stream(stream @ 0..=3),
+            selection: Selection::Empty,
+            modifier: Modifier::Identity,
+        } => Ok(stream),
+        _ => Err(ShaderError::invalid(at, "invalid DXBC geometry stream")),
     }
 }
 
@@ -724,6 +764,23 @@ impl Program {
                 .get(index as usize)
                 .copied()
                 .unwrap_or_default(),
+            Register::GeometryInput { vertex, register } => {
+                let index = register as usize;
+                if !self
+                    .geometry
+                    .input_rows
+                    .get(index)
+                    .is_some_and(|&rows| vertex < rows)
+                {
+                    return Err(ShaderError::invalid(at, "DXBC geometry input out of range"));
+                }
+                self.input_read[index] |= required;
+                self.input_masks[index]
+            }
+            Register::GeometryId(id) if self.geometry.declared_ids[id as usize] => {
+                self.geometry.read_ids[id as usize] = true;
+                1
+            }
             Register::ComputeInput(input) => self.compute_inputs[input as usize],
             Register::IndexableTemp { bank, index } => {
                 self.indexed_temp_mask(bank, index, defined, at)?
@@ -797,6 +854,7 @@ impl Program {
             Stage::Pixel => 0,
             Stage::Vertex => 1,
             Stage::Compute => 5,
+            Stage::Geometry => 2,
         };
         if version_token >> 16 != stage_code || version_token & 0xff00 != 0 {
             return Err(ShaderError::invalid(
@@ -829,6 +887,7 @@ impl Program {
             textures: Vec::new(),
             samplers: Vec::new(),
             sample_pairs: Vec::new(),
+            geometry: GeometryDeclarations::default(),
             compute_inputs: [0; 4],
             workgroup_size: None,
             storage: Vec::new(),
@@ -842,6 +901,7 @@ impl Program {
         let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
+        let mut geometry_streams = 0u8;
         let mut defined = Defined::default();
         let mut flow = Flow::default();
         let mut declarations = true;
@@ -889,11 +949,72 @@ impl Program {
                 None
             };
             match code {
-                88..=90 | 95..=106 | 155 | 157..=158 | 161..=162 if !declarations => {
+                88..=90 | 92..=106 | 143 | 155 | 157..=158 | 161..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
                     ));
+                }
+                92 if stage == Stage::Geometry => {
+                    let topology = match controls >> 11 {
+                        1 => GeometryOutput::PointList,
+                        3 => GeometryOutput::LineStrip,
+                        5 => GeometryOutput::TriangleStrip,
+                        _ => return Err(ShaderError::invalid(at, "DXBC geometry output topology")),
+                    };
+                    if program.geometry.output.replace(topology).is_some() {
+                        return Err(ShaderError::invalid(at, "duplicate DXBC geometry topology"));
+                    }
+                }
+                93 if stage == Stage::Geometry => {
+                    let primitive = match controls >> 11 {
+                        1 => GeometryInput::Point,
+                        2 => GeometryInput::Line,
+                        3 => GeometryInput::Triangle,
+                        6 => GeometryInput::LineAdjacency,
+                        7 => GeometryInput::TriangleAdjacency,
+                        _ => return Err(ShaderError::invalid(at, "DXBC geometry input primitive")),
+                    };
+                    if program.geometry.input.replace(primitive).is_some() {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "duplicate DXBC geometry input primitive",
+                        ));
+                    }
+                }
+                94 if stage == Stage::Geometry => {
+                    let vertices = operands.take()?;
+                    if controls != 0
+                        || !(1..=1024).contains(&vertices)
+                        || program.geometry.max_vertices.replace(vertices).is_some()
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC geometry maximum vertex count",
+                        ));
+                    }
+                }
+                143 if stage == Stage::Geometry && version.0 == 5 => {
+                    let stream = geometry_stream(&mut operands, at)?;
+                    if controls != 0 || geometry_streams & (1 << stream) != 0 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC geometry stream declaration",
+                        ));
+                    }
+                    geometry_streams |= 1 << stream;
+                }
+                206 if stage == Stage::Geometry && version.0 == 5 => {
+                    let instances = operands.take()?;
+                    if controls != 0
+                        || !(1..=32).contains(&instances)
+                        || program.geometry.instances.replace(instances).is_some()
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC geometry instance count",
+                        ));
+                    }
                 }
                 155 if stage == Stage::Compute => {
                     let size = [operands.take()?, operands.take()?, operands.take()?];
@@ -977,11 +1098,8 @@ impl Program {
                     }
                 }
                 88 | 90 => {
-                    if stage == Stage::Compute {
-                        return Err(ShaderError::unsupported(
-                            at,
-                            "DXBC compute sampled textures",
-                        ));
+                    if matches!(stage, Stage::Compute | Stage::Geometry) {
+                        return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
                     let operand = operands.operand()?;
                     if !matches!(operand.selection, Selection::Empty)
@@ -1084,6 +1202,31 @@ impl Program {
                         File::Output
                     };
                     let operand = operands.operand()?;
+                    if let Register::GeometryId(id) = operand.register {
+                        if code != 95
+                            || stage != Stage::Geometry
+                            || controls != 0
+                            || id == GeometryId::Instance && version.0 < 5
+                            || !matches!(operand.modifier, Modifier::Identity)
+                            || !matches!(
+                                operand.selection,
+                                Selection::Empty
+                                    | Selection::Swizzle([0, 0, 0, 0])
+                                    | Selection::Mask(1)
+                            )
+                            || std::mem::replace(
+                                &mut program.geometry.declared_ids[id as usize],
+                                true,
+                            )
+                            || operands.position != operands.words.len()
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC geometry system input",
+                            ));
+                        }
+                        continue;
+                    }
                     if operand.register == Register::OutputDepth {
                         if code != 101
                             || stage != Stage::Pixel
@@ -1107,8 +1250,28 @@ impl Program {
                     }
                     let mask = operand.write_mask(at)?;
                     let (signature, masks, register) = match (file, operand.register) {
+                        (File::Input, Register::GeometryInput { vertex, register })
+                            if stage == Stage::Geometry && code <= 97 =>
+                        {
+                            let rows = program
+                                .geometry
+                                .input_rows
+                                .get_mut(register as usize)
+                                .ok_or_else(|| {
+                                    ShaderError::invalid(at, "DXBC geometry input register")
+                                })?;
+                            if !(1..=6).contains(&vertex) || *rows != 0 && *rows != vertex {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC geometry input row count",
+                                ));
+                            }
+                            *rows = vertex;
+                            (input, &mut program.input_masks, register)
+                        }
                         (File::Input, Register::Input(index))
-                            if (code <= 97) == (stage == Stage::Vertex) =>
+                            if (stage == Stage::Vertex && code <= 97)
+                                || (stage == Stage::Pixel && code >= 98) =>
                         {
                             (input, &mut program.input_masks, index)
                         }
@@ -1216,6 +1379,26 @@ impl Program {
                         return Err(ShaderError::unsupported(at, "DXBC global flags"));
                     }
                     global_flags_declared = true;
+                }
+                9 | 19 | 20 | 117..=119 if stage == Stage::Geometry && controls == 0 => {
+                    declarations = false;
+                    let stream = if code >= 117 {
+                        let stream = geometry_stream(&mut operands, at)?;
+                        if version.0 < 5 || geometry_streams & (1 << stream) == 0 {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "undeclared DXBC geometry stream",
+                            ));
+                        }
+                        stream
+                    } else {
+                        0
+                    };
+                    program.instructions.push(Step::GeometryOutput {
+                        emit: matches!(code, 19 | 20 | 117 | 119),
+                        cut: matches!(code, 9 | 20 | 118 | 119),
+                        stream,
+                    });
                 }
                 13 | 31 if controls & !0x0004_0000 == 0 => {
                     declarations = false;
@@ -1416,11 +1599,10 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if stage == Stage::Compute && matches!(operation, Op::Load) {
-                        return Err(ShaderError::unsupported(
-                            at,
-                            "DXBC compute sampled textures",
-                        ));
+                    if matches!(stage, Stage::Compute | Stage::Geometry)
+                        && matches!(operation, Op::Load)
+                    {
+                        return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
                     if operation.samples() && stage != Stage::Pixel {
                         return Err(ShaderError::invalid(
@@ -1583,6 +1765,28 @@ impl Program {
                 chunk.offset,
                 "missing DXBC thread group declaration",
             ));
+        }
+        if stage == Stage::Geometry {
+            let geometry = &program.geometry;
+            let (Some(input), Some(_), Some(vertices)) =
+                (geometry.input, geometry.output, geometry.max_vertices)
+            else {
+                return Err(ShaderError::invalid(
+                    chunk.offset,
+                    "missing DXBC geometry declaration",
+                ));
+            };
+            if geometry
+                .input_rows
+                .iter()
+                .any(|&rows| rows != 0 && rows != input.vertices())
+                || vertices * geometry.instances.unwrap_or(1) > 1024
+            {
+                return Err(ShaderError::invalid(
+                    chunk.offset,
+                    "inconsistent DXBC geometry declarations",
+                ));
+            }
         }
         let temp_registers = program
             .temp_arrays

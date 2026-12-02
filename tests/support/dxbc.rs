@@ -3,6 +3,56 @@ pub fn vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn geometry_point_to_triangle_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0100_085d, // dcl_input_primitive point
+        0x0100_285c, // dcl_output_topology trianglestrip
+        0x0200_005e, 3, // dcl_maxOutputVertexCount 3
+        0x0500_0061, 0x0020_10f2, 1, 0, 1, // dcl_input_siv v[1][0], position
+        0x0400_005f, 0x0020_10f2, 1, 1, // dcl_input v[1][1]
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, 0, 1, // mov o1, v[0][1]
+        0x0b00_0000, 0x0010_20f2, 0, 0x0020_1e46, 0, 0, 0x0000_4002, 0xbf00_0000, 0xbf00_0000, 0, 0,
+        0x0100_0013, // emit
+        0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, 0, 1, // mov o1, v[0][1]
+        0x0b00_0000, 0x0010_20f2, 0, 0x0020_1e46, 0, 0, 0x0000_4002, 0x3f00_0000, 0xbf00_0000, 0, 0,
+        0x0100_0013, // emit
+        0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, 0, 1, // mov o1, v[0][1]
+        0x0b00_0000, 0x0010_20f2, 0, 0x0020_1e46, 0, 0, 0x0000_4002, 0, 0x3f00_0000, 0, 0,
+        0x0100_0014, // emitThenCut
+        0x0100_003e,
+    ];
+    shader(
+        0x0002_0040,
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
+pub fn geometry_system_ids_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0100_085d, // dcl_input_primitive point
+        0x0100_085c, // dcl_output_topology pointlist
+        0x0200_005e, 1, // dcl_maxOutputVertexCount 1
+        0x0200_00ce, 2, // dcl_gs_instance_count 2
+        0x0200_005f, 0x0000_b001, // dcl_input vPrim
+        0x0200_005f, 0x0002_5001, // dcl_input vGSInstanceID
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0400_0036, 0x0010_2012, 0, 0x0000_b001, // mov o0.x, vPrim
+        0x0400_0036, 0x0010_2022, 0, 0x0002_5001, // mov o0.y, vGSInstanceID
+        0x0500_0036, 0x0010_20c2, 0, 0x0000_4001, 0, // mov o0.zw, l(0)
+        0x0100_0013, // emit
+        0x0100_003e,
+    ];
+    shader(0x0002_0050, &[], &[("VALUE", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_fill_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

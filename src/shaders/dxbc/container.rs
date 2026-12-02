@@ -237,10 +237,15 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         let system_value = match part.word(entry + 8)? {
             0 if semantic.eq_ignore_ascii_case("SV_Target") => SystemValue::Target,
             0 if semantic.eq_ignore_ascii_case("SV_Depth") => SystemValue::Depth,
+            0 if semantic.eq_ignore_ascii_case("SV_PrimitiveID") => SystemValue::PrimitiveId,
+            0 if semantic.eq_ignore_ascii_case("SV_GSInstanceID") => {
+                SystemValue::GeometryInstanceId
+            }
             0 => SystemValue::Arbitrary,
             1 => SystemValue::Position,
             6 => SystemValue::VertexId,
             8 => SystemValue::InstanceId,
+            7 => SystemValue::PrimitiveId,
             64 => SystemValue::Target,
             65 => SystemValue::Depth,
             _ => return Err(ShaderError::unsupported(at + 8, "DXBC system semantic")),
@@ -258,10 +263,12 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         };
         let location = part.word(entry + 16)?;
         let mask = part.word(entry + 20)? as u8;
-        let valid_location = if system_value == SystemValue::Depth {
-            tag.starts_with(b"OS") && location == u32::MAX
-        } else {
-            location < 32
+        let valid_location = match system_value {
+            SystemValue::Depth => tag.starts_with(b"OS") && location == u32::MAX,
+            SystemValue::PrimitiveId | SystemValue::GeometryInstanceId => {
+                location < 32 || tag.starts_with(b"IS") && location == u32::MAX
+            }
+            _ => location < 32,
         };
         if !valid_location || !(1..=15).contains(&mask) {
             return Err(ShaderError::invalid(

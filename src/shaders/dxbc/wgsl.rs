@@ -2,19 +2,21 @@ use super::{
     ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, Stage,
     SystemValue, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
     tokens::{
-        Compare, Modifier, Op, Register, RegisterIndex, RelativeIndex, RelativeRegister, Source,
-        Step,
+        Compare, GeometryId, Modifier, Op, Register, RegisterIndex, RelativeIndex,
+        RelativeRegister, Source, Step,
     },
 };
 use std::fmt::Write;
 
 mod compute;
+mod geometry;
 mod vertex_capture;
 pub(super) use vertex_capture::{
     INPUT as CAPTURE_INPUT, OUTPUT as CAPTURE_OUTPUT, emit_vertex_capture,
 };
 
 pub(super) use compute::emit_compute;
+pub(super) use geometry::emit_geometry;
 
 const LANES: &[u8; 4] = b"xyzw";
 const FLOAT: &str = "vec4<f32>";
@@ -47,6 +49,7 @@ fn scoped_constant(stage: Stage, slot: u32) -> String {
         Stage::Vertex => "vs",
         Stage::Pixel => "ps",
         Stage::Compute => "cs",
+        Stage::Geometry => "gs",
     };
     format!("cb_{stage}_{slot}")
 }
@@ -76,6 +79,17 @@ fn register(reg: Register, stage: Stage) -> String {
             ..
         } => unreachable!(),
         Register::Input(n) => format!("v{n}"),
+        Register::GeometryInput { vertex, register } => {
+            format!("geom_input[geom_input_base + {vertex}u * geom_input_registers + {register}u]")
+        }
+        Register::GeometryId(id) => {
+            let value = match id {
+                GeometryId::Primitive => "geom_primitive",
+                GeometryId::Instance => "geom_instance",
+            };
+            format!("{BITS}({value}, 0u, 0u, 0u)")
+        }
+        Register::Output(n) if stage == Stage::Geometry => format!("geom_registers[{n}]"),
         Register::Output(n) => format!("o{n}"),
         Register::OutputDepth => "o_depth".into(),
         Register::ConstantBuffer { slot, register } => {
@@ -89,7 +103,11 @@ fn register(reg: Register, stage: Stage) -> String {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
         }
         Register::ComputeInput(input) => compute::input_vector(input),
-        Register::Sampler(_) | Register::Resource(_) | Register::Uav(_) | Register::Null => {
+        Register::Sampler(_)
+        | Register::Resource(_)
+        | Register::Uav(_)
+        | Register::Stream(_)
+        | Register::Null => {
             unreachable!()
         }
     }
@@ -476,6 +494,16 @@ fn emit_program(result: &mut String, shader: &Shader) {
             }
             Step::Discard { condition, nonzero } => {
                 writeln!(result, "if {} {{ discard; }}", test(*condition, *nonzero)).unwrap();
+                continue;
+            }
+            Step::GeometryOutput { emit, cut, stream } => {
+                if *emit {
+                    writeln!(result, "geom_count = geom_emit(geom_invocation, geom_count, {stream}u, geom_restart[{stream}], &geom_registers);").unwrap();
+                    writeln!(result, "geom_restart[{stream}] = false;").unwrap();
+                }
+                if *cut {
+                    writeln!(result, "geom_restart[{stream}] = true;").unwrap();
+                }
                 continue;
             }
             Step::Barrier { shared, storage } => {
@@ -896,7 +924,11 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
 }
 
 fn emit_constants(result: &mut String, shader: &Shader) {
-    let start = if shader.stage == Stage::Pixel { 14 } else { 0 };
+    let start = match shader.stage {
+        Stage::Pixel => 14,
+        Stage::Geometry => super::GEOMETRY_CONSTANT_BINDING_BASE,
+        _ => 0,
+    };
     for cb in &shader.program.constants {
         let binding = start + cb.slot;
         let name = scoped_constant(shader.stage, cb.slot);

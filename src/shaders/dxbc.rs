@@ -1,14 +1,21 @@
 use super::{ShaderError, ShaderStage};
 
 mod container;
+mod geometry;
 mod tokens;
 mod wgsl;
+
+pub use geometry::{
+    GEOMETRY_CONSTANT_BINDING_BASE, GEOMETRY_WORKGROUP_SIZE, GeometryInput, GeometryOutput,
+    GeometryShader,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Stage {
     Vertex,
     Pixel,
     Compute,
+    Geometry,
 }
 
 impl Stage {
@@ -16,7 +23,7 @@ impl Stage {
         match self {
             Self::Vertex => Some(ShaderStage::Vertex),
             Self::Pixel => Some(ShaderStage::Pixel),
-            Self::Compute => None,
+            Self::Compute | Self::Geometry => None,
         }
     }
 }
@@ -53,6 +60,8 @@ pub enum SystemValue {
     Depth,
     VertexId,
     InstanceId,
+    PrimitiveId,
+    GeometryInstanceId,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -306,7 +315,10 @@ impl Shader {
             && (stage == ShaderStage::Vertex && !program.textures.is_empty()
                 || input.iter().any(|param| {
                     param.system_value != SystemValue::Arbitrary
-                        && program.input_read[param.location as usize] & param.mask != 0
+                        && program
+                            .input_read
+                            .get(param.location as usize)
+                            .is_some_and(|&mask| mask & param.mask != 0)
                 }))
         {
             return Err(ShaderError::unsupported(

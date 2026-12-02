@@ -181,6 +181,55 @@ fn emits_original_fxc_loop_and_conditional_break() {
 }
 
 #[test]
+fn expands_geometry_stream_records_with_restart_and_register_masks() {
+    use ringdx::shaders::dxbc::{GeometryInput, GeometryOutput, GeometryShader};
+
+    let shader = GeometryShader::parse(&fixtures::geometry_point_to_triangle_shader()).unwrap();
+    assert_eq!(shader.input_primitive(), GeometryInput::Point);
+    assert_eq!(shader.output_topology(), GeometryOutput::TriangleStrip);
+    assert_eq!(shader.max_vertices(), 3);
+    assert_eq!(shader.instances(), 1);
+    assert_eq!(shader.input_register_count(), 2);
+    assert_eq!(shader.output_register_count(), 2);
+    assert_eq!(shader.input_read_masks(), [15, 15]);
+    assert!(!shader.uses_primitive_id());
+    assert!(!shader.uses_instance_id());
+    let source = shader.source();
+    assert_eq!(source.matches("geom_count = geom_emit(").count(), 3);
+    assert!(source.contains("geom_restart[0] = true;"));
+    assert!(source.contains("vec4<u32>(select(0u, 1u, restart), stream, 0u, 0u)"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert_eq!(module.entry_points[0].name, "geometry_main");
+}
+
+#[test]
+fn geometry_primitive_id_resets_for_each_graphics_instance() {
+    use ringdx::shaders::dxbc::GeometryShader;
+
+    let shader = GeometryShader::parse(&fixtures::geometry_system_ids_shader()).unwrap();
+    assert_eq!(shader.instances(), 2);
+    assert!(shader.uses_primitive_id());
+    assert!(shader.uses_instance_id());
+    let source = shader.source();
+    assert!(source.contains("geom_primitive_row = geom_invocation / 2u"));
+    assert!(source.contains("geom_primitive_row % max(geom_config.z, 1u)"));
+    assert!(source.contains("geom_instance = geom_invocation % 2u"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

@@ -36,6 +36,7 @@ mod browser {
     include!("vertex_blending.rs");
     include!("process_readback.rs");
     include!("draw_uploads.rs");
+    include!("dxgi_d3d11.rs");
     include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");

@@ -29,6 +29,74 @@ async function measureDrawUploads(probe) {
   }
 }
 
+async function verifyDxgiD3d11(probe) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 4;
+  canvas.height = 2;
+  const expected = [[255, 64, 0, 255], [0, 128, 255, 255], [64, 255, 0, 255]];
+  const original = GPUDevice.prototype.createTexture;
+  let failAfter = 0;
+  let captures = 0;
+  GPUDevice.prototype.createTexture = function (descriptor) {
+    if (failAfter && --failAfter === 0) {
+      descriptor = {
+        ...descriptor,
+        size: { width: this.limits.maxTextureDimension2D + 1, height: 1 },
+      };
+    }
+    return original.call(this, descriptor);
+  };
+  try {
+    await probe.verify_dxgi_d3d11(canvas, (frame) => {
+      const copy = new OffscreenCanvas(canvas.width, canvas.height);
+      const context = copy.getContext("2d");
+      context.drawImage(canvas, 0, 0);
+      const pixels = context.getImageData(0, 0, copy.width, copy.height).data;
+      const mismatch = pixels.findIndex((byte, i) => byte !== expected[frame][i % 4]);
+      if (mismatch !== -1)
+        throw Error(`DXGI frame ${frame}, byte ${mismatch}: ${pixels[mismatch]}`);
+      captures++;
+    }, () => { failAfter = 2; });
+    if (failAfter || captures !== 4)
+      throw Error("DXGI fixture missed a frame or the replacement allocation failure");
+  } finally {
+    GPUDevice.prototype.createTexture = original;
+  }
+}
+
+async function verifyRendererLoss(setup) {
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  for (const internalError of [false, true]) {
+    let gpu;
+    GPUAdapter.prototype.requestDevice = async function (...args) {
+      gpu = await requestDevice.apply(this, args);
+      return gpu;
+    };
+    let probe;
+    try {
+      probe = await setup();
+    } finally {
+      GPUAdapter.prototype.requestDevice = requestDevice;
+    }
+    try {
+      if (probe.removed()) throw Error("new device already removed");
+      if (internalError) {
+        gpu.dispatchEvent(new GPUUncapturedErrorEvent("uncapturederror", {
+          error: new GPUInternalError("injected renderer failure"),
+        }));
+      } else {
+        gpu.destroy();
+        await gpu.lost;
+      }
+      if (!probe.removed())
+        throw Error(`renderer still reports ready after ${internalError ? "internal failure" : "GPU loss"}`);
+    } finally {
+      gpu.destroy();
+      probe.free();
+    }
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe } = await import(
     "./generated/browser_fixture.js"
@@ -37,23 +105,7 @@ async function run() {
   const code = await (await fetch("fixed.wgsl")).text();
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw Error("no WebGPU adapter");
-  let isolatedDevice;
-  const requestDevice = GPUAdapter.prototype.requestDevice;
-  GPUAdapter.prototype.requestDevice = async function (...args) {
-    isolatedDevice = await requestDevice.apply(this, args);
-    return isolatedDevice;
-  };
-  let lossProbe;
-  try {
-    lossProbe = await setup_loss_probe();
-  } finally {
-    GPUAdapter.prototype.requestDevice = requestDevice;
-  }
-  if (lossProbe.removed()) throw Error("new device already removed");
-  isolatedDevice.destroy();
-  await isolatedDevice.lost;
-  if (!lossProbe.removed()) throw Error("lost GPUDevice still reports ready");
-  lossProbe.free();
+  await verifyRendererLoss(setup_loss_probe);
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
   for (const check of [
@@ -89,6 +141,7 @@ async function run() {
       throw Error(check + " failed: " + cause);
     }
   }
+  await verifyDxgiD3d11(candidate);
   const drawUploads = await measureDrawUploads(candidate);
   const keyedFlipBlitGpuMs = await timeGpu(
     () => candidate.verify_flips(),

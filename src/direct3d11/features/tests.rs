@@ -53,7 +53,15 @@ fn compute_and_tessellation_distinguish_qualified_level_11_from_level_10() {
     let v10 = FeatureLevel::Level10_0;
     let mut coverage = Coverage(v11.required_paths());
     assert!(coverage.qualifies(v11, LIMITS));
-    for required in [Path::Tessellation, Path::Compute, Path::CountedOcclusion] {
+    for required in [
+        Path::Tessellation,
+        Path::Compute,
+        Path::CountedOcclusion,
+        Path::TextureTransfers,
+        Path::BufferMapping,
+        Path::RasterAndOutputMerger,
+        Path::TextureAddressing,
+    ] {
         let bit = required.bit();
         coverage.0 &= !bit;
         assert!(!coverage.qualifies(v11, LIMITS));
@@ -120,7 +128,12 @@ fn a_qualified_path_still_needs_a_nonfallback_draw_backend() {
     let requested = [level as u32];
     for (fallback, draws) in [(Some(true), true), (None, true), (Some(false), false)] {
         assert_eq!(
-            qualify_with(&Candidate { fallback, draws }, &coverage, Some(&requested)),
+            qualify_with(
+                &Candidate { fallback, draws },
+                &coverage,
+                Some(&requested),
+                |_, _| true
+            ),
             Err(Error::UNSUPPORTED)
         );
     }
@@ -128,7 +141,10 @@ fn a_qualified_path_still_needs_a_nonfallback_draw_backend() {
         fallback: Some(false),
         draws: true,
     };
-    assert_eq!(qualify_with(&gpu, &coverage, Some(&requested)), Ok(level));
+    assert_eq!(
+        qualify_with(&gpu, &coverage, Some(&requested), |_, _| true),
+        Ok(level)
+    );
     assert_eq!(
         qualify_feature_level(&gpu, Some(&requested)),
         Err(Error::UNSUPPORTED)
@@ -186,4 +202,34 @@ fn level_nine_one_requires_the_full_format_floor_independently_of_optional_msaa(
     let exact = Coverage(level.required_paths());
     assert!(exact.qualifies(level, limits));
     assert_eq!(level.minimum_limits().texture_cube, 512);
+}
+
+#[test]
+fn feature_level_eleven_requires_every_mandatory_sample_format_and_operation() {
+    use crate::direct3d11::queries::{
+        FORMAT_MULTISAMPLE_LOAD, FORMAT_MULTISAMPLE_RENDERTARGET, FORMAT_MULTISAMPLE_RESOLVE,
+    };
+    let all =
+        FORMAT_MULTISAMPLE_RENDERTARGET | FORMAT_MULTISAMPLE_LOAD | FORMAT_MULTISAMPLE_RESOLVE;
+    assert!(level11_0::sample_paths_qualify(|_| all, |_| true));
+    for &format in level11_0::REQUIRED_EIGHT_SAMPLE {
+        assert!(!level11_0::sample_paths_qualify(
+            |_| all,
+            |candidate| candidate != format
+        ));
+    }
+    assert!(level11_0::sample_paths_qualify(
+        |_| all,
+        |format| format != 2
+    ));
+    for (format, bit) in [
+        (2, FORMAT_MULTISAMPLE_RENDERTARGET),
+        (47, FORMAT_MULTISAMPLE_LOAD),
+        (115, FORMAT_MULTISAMPLE_RESOLVE),
+    ] {
+        assert!(!level11_0::sample_paths_qualify(
+            |candidate| if candidate == format { all & !bit } else { all },
+            |_| true,
+        ));
+    }
 }

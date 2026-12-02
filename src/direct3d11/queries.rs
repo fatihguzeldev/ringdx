@@ -282,6 +282,13 @@ impl FormatSupport {
             .any(|(&(_, known), (_, available))| known == format && available)
     }
 
+    pub(super) fn supports_eight_dxgi(&self, format: u32) -> bool {
+        TEXTURE_FORMATS
+            .iter()
+            .zip(self.textures)
+            .any(|(&(dxgi, _), (_, available))| dxgi == format && available)
+    }
+
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
         let texture = TEXTURE_FORMATS
             .iter()
@@ -370,10 +377,7 @@ impl Device {
             8 => {
                 self.feature_level()
                     .is_none_or(|level| level > FeatureLevel::Level9_3)
-                    && TEXTURE_FORMATS
-                        .iter()
-                        .zip(self.2.formats.textures)
-                        .any(|(&(dxgi, _), (_, available))| dxgi == format && available)
+                    && self.2.formats.supports_eight_dxgi(format)
             }
             _ => false,
         };

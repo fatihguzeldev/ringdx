@@ -4,6 +4,7 @@ use crate::{
     shaders::dxbc::DownlevelProfile,
 };
 
+mod level11_0;
 mod level9_1;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -101,14 +102,14 @@ impl FeatureLevel {
     fn required_paths(self) -> u32 {
         use FeatureLevel::*;
         use Path::*;
-        let mut required = CoreResourcesAndFormats.bit() | CorePipeline.bit();
+        let mut required = CoreResourcesAndFormats.bit()
+            | CorePipeline.bit()
+            | TextureTransfers.bit()
+            | BufferMapping.bit()
+            | RasterAndOutputMerger.bit()
+            | TextureAddressing.bit();
         if self <= Level9_3 {
-            required |= DownlevelShader.bit()
-                | ConditionalNpot.bit()
-                | TextureTransfers.bit()
-                | BufferMapping.bit()
-                | RasterAndOutputMerger.bit()
-                | TextureAddressing.bit();
+            required |= DownlevelShader.bit() | ConditionalNpot.bit();
         }
         if self >= Level9_2 {
             required |= CountedOcclusion.bit();
@@ -202,7 +203,10 @@ impl Coverage {
             && available.texture_3d >= required.texture_3d
             && available.streams >= required.streams
             && available.render_targets >= required.render_targets
-            && (level < FeatureLevel::Level11_0 || available.buffer_bytes >= 128 << 20)
+            && (level < FeatureLevel::Level11_0
+                || (available.buffer_bytes >= 128 << 20
+                    && available.stride >= 2048
+                    && available.texture_array_layers >= 2048))
             && (level < FeatureLevel::Level10_1 || available.multisample_four)
             && level.required_paths() & !self.0 == 0
     }
@@ -221,13 +225,16 @@ pub fn qualify_feature_level(
     renderer: &impl Renderer,
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
-    qualify_with(renderer, &Coverage::RINGDX, requested)
+    qualify_with(renderer, &Coverage::RINGDX, requested, |level, formats| {
+        level < FeatureLevel::Level11_0 || level11_0::formats_qualify(formats, level)
+    })
 }
 
 fn qualify_with(
     renderer: &impl Renderer,
     coverage: &Coverage,
     requested: Option<&[u32]>,
+    additional: impl Fn(FeatureLevel, &super::queries::FormatSupport) -> bool,
 ) -> Result<FeatureLevel> {
     let limits = DeviceLimits {
         streams: renderer.modern_vertex_streams(),
@@ -240,6 +247,7 @@ fn qualify_with(
     select(requested, |level| {
         executable
             && coverage.qualifies(level, limits)
+            && additional(level, &formats)
             && (level != FeatureLevel::Level9_1
                 || level9_1::formats_qualify(|format| formats.supports(Some(level), format)))
     })

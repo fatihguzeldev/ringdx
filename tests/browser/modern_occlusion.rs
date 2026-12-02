@@ -207,7 +207,6 @@ impl Probe {
 
         let mut deferred = device.create_deferred_context().map_err(js)?;
         deferred.begin_occlusion_predicate(&visible).map_err(js)?;
-        deferred.end_occlusion_predicate(&visible).map_err(js)?;
         let empty = deferred.finish_command_list().map_err(js)?;
         context.begin_occlusion_predicate(&visible).map_err(js)?;
         if context.execute_command_list(renderer, &empty) != Err(Error::INVALID_CALL) {

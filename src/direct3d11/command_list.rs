@@ -282,12 +282,14 @@ impl DeferredContext {
 
     pub fn finish_command_list_with_state(&mut self, restore_state: bool) -> Result<CommandList> {
         self.context.0.dxgi_device().check_live()?;
-        if !self.open_predicates.is_empty() {
-            return Err(Error::INVALID_CALL);
-        }
+        self.commands
+            .try_reserve(self.open_predicates.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
         if !restore_state {
             self.clear_state()?;
         }
+        self.commands
+            .extend(self.open_predicates.drain(..).map(Command::EndOcclusion));
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             commands: std::mem::take(&mut self.commands),

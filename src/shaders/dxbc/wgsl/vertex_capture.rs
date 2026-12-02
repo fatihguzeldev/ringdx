@@ -24,6 +24,7 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
 ) -> String {
     let mut result = String::new();
     emit_constants(&mut result, vertex);
+    super::textures::emit(&mut result, &[vertex], vertex.uses_texture_load());
     emit_numeric_helpers(&mut result, &[vertex]);
     writeln!(
         result,

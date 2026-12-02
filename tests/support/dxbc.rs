@@ -389,6 +389,41 @@ pub fn geometry_vertex_shader() -> Vec<u8> {
     vertex(false, "POSITION", true)
 }
 
+#[allow(dead_code)]
+pub fn textured_vertex_shader(sample: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_1858, 0x0010_7000, 4, 0x5555, // texture2D<float4> t4
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1, color
+    ];
+    if sample {
+        instructions.extend([0x0300_005a, 0x0010_6000, 2]); // dcl_sampler s2
+    }
+    instructions.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0]); // mov o0, v0
+    if sample {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0e00_0048, 0x0010_20f2, 1, 0x0000_4002, 0x3f00_0000, 0x3f00_0000, 0, 0,
+            0x0010_7e46, 4, 0x0010_6000, 2, 0x0000_4001, 0x3f80_0000, // sample_l o1, l(.5,.5,0,0), t4, s2, l(1)
+        ]);
+    } else {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0a00_002d, 0x0010_20f2, 1, 0x0000_4002, 32, 0, 0, 0,
+            0x0010_7e46, 4, // ld o1, l(32,0,0,0), t4
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        0x0001_0040,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
 fn vertex(use_constant: bool, position_name: &str, unused_output: bool) -> Vec<u8> {
     let mut instructions = Vec::new();
     if use_constant {

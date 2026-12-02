@@ -435,9 +435,6 @@ impl Shader {
                 "vertex capture requires a DXBC vertex shader",
             ));
         }
-        if !self.program.textures.is_empty() {
-            return Err(ShaderError::unsupported(0, "vertex capture texture access"));
-        }
         let input_registers = self
             .program
             .input_read
@@ -462,10 +459,10 @@ impl Shader {
                 constants: self.program.constants.clone(),
                 storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
                 counters: Vec::new(),
-                textures: Vec::new(),
-                samplers: Vec::new(),
-                pairs: Vec::new(),
-                uses_texture_load: false,
+                textures: self.program.textures.clone(),
+                samplers: self.program.samplers.clone(),
+                pairs: self.program.sample_pairs.clone(),
+                uses_texture_load: self.uses_texture_load(),
                 #[cfg(target_arch = "wasm32")]
                 storage_suffix: 0,
                 storage_textures: Vec::new(),

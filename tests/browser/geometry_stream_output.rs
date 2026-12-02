@@ -498,10 +498,11 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
+                SamplerDesc, StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
             dxgi,
-            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
+            graphics::{AddressMode, Cull, modern::{Filter, VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
+            shaders::ShaderStage,
         };
 
         let renderer = &mut self.renderer;
@@ -662,6 +663,65 @@ impl Probe {
                 return Err(js(format!("NULL GS {topology:?} primitive order: {:x?}", map.bytes().unwrap())));
             }
             map.unmap().map_err(js)?;
+        }
+        let texture = device.create_texture_2d(Texture2DDesc {
+            width: 2, height: 2, mip_levels: 2, format: PixelFormat::Xrgb8888,
+            bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+        }, Some(&[
+            TextureData { bytes: &[0; 16], row_pitch: 8 },
+            TextureData { bytes: &[255; 4], row_pitch: 4 },
+        ])).map_err(js)?;
+        let srv = device.create_shader_resource_view(&texture, 0, 2).map_err(js)?;
+        let sampler = device.create_sampler_state(SamplerDesc {
+            min: Filter::Point, mag: Filter::Point, mip: Filter::Point,
+            u: AddressMode::Clamp, v: AddressMode::Clamp, w: AddressMode::Clamp,
+            lod_min: 0., lod_max: f32::MAX,
+        }).map_err(js)?;
+        context.set_shader_resource(ShaderStage::Vertex, 4, Some(&srv)).map_err(js)?;
+        context.set_sampler(ShaderStage::Vertex, 2, Some(&sampler)).map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(1.);
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let output = StreamOutputElement { first_component: 0, components: 4, output_slot: 0, ..elements[2] };
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for tessellated in [false, true] {
+            if tessellated {
+                context.update_texture_2d(renderer, &texture, 1, None, TextureData {
+                    bytes: &[255, 0, 255, 0], row_pitch: 4,
+                }).map_err(js)?;
+                context.set_hull_shader(Some(&hull)).map_err(js)?;
+                context.set_domain_shader(Some(&domain)).map_err(js)?;
+                context.set_patch_topology(Some(3)).map_err(js)?;
+            } else {
+                context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+            }
+            for sample in [false, true] {
+                let bytecode = modern_shader_bytes::textured_vertex_shader(sample);
+                let vertex = device.create_vertex_shader(&bytecode).map_err(js)?;
+                let layout = device.create_input_layout(&[InputElement {
+                    semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                    format: VertexFormat::Float3, per_instance: false,
+                }], &vertex).map_err(js)?;
+                let capture = device.create_geometry_shader_with_stream_output(&bytecode, &[output], &[16], false).map_err(js)?;
+                let feedback = buffer(bytemuck::bytes_of(&[marker; 16]), BufferBind::STREAM_OUTPUT)?;
+                context.set_input_layout(Some(&layout)).map_err(js)?;
+                context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+                context.set_geometry_shader(Some(&capture)).map_err(js)?;
+                context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+                let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                let color = [f32::from(u8::from(sample)), f32::from(u8::from(sample && !tessellated)), f32::from(u8::from(sample)), 1.];
+                let mut expected = [[marker; 4]; 4];
+                expected[..3].fill(color.map(f32::to_bits));
+                if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!("Textured VS capture (tessellated {tessellated}, sample {sample}): {:x?}", map.bytes().unwrap())));
+                }
+                map.unmap().map_err(js)?;
+            }
         }
         Ok(())
     }

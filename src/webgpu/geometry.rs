@@ -425,8 +425,8 @@ impl Renderer {
         };
         let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
         self.prepare_compute(&Dispatch {
-            textures: &[],
-            samplers: &[],
+            textures: draw.textures[0],
+            samplers: draw.samplers[0],
             predicate: draw.predicate,
             shader: &plan.capture,
             groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),

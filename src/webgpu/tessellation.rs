@@ -297,8 +297,8 @@ impl Renderer {
             self.limits.max_compute_workgroups_per_dimension,
         )?;
         self.prepare_compute(&Dispatch {
-            textures: &[],
-            samplers: &[],
+            textures: draw.textures[0],
+            samplers: draw.samplers[0],
             predicate: None,
             shader: &plan.capture,
             groups: DispatchGroups::Direct([groups[0], groups[1], 1]),

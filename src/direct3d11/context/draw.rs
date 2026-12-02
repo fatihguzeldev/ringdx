@@ -298,8 +298,16 @@ impl ContextState {
                 .map(|resource| resource.draw_data())
                 .transpose()?;
         }
+        let vertex_capture = tessellation
+            .as_ref()
+            .map(|plan| plan.capture.as_ref())
+            .or_else(|| geometry.as_ref().map(|plan| plan.capture.as_ref()));
         let mut textures: [Vec<_>; 2] = Default::default();
-        for texture in pipeline.textures() {
+        for texture in pipeline.textures().iter().chain(
+            vertex_capture
+                .into_iter()
+                .flat_map(dxbc::ComputeShader::textures),
+        ) {
             let (stage, slot) = (
                 stage_index(texture.stage.graphics().unwrap()),
                 texture.slot as usize,
@@ -318,7 +326,11 @@ impl ContextState {
             }
         }
         let mut samplers = [[None; SAMPLER_SLOTS]; 2];
-        for sampler in pipeline.samplers() {
+        for sampler in pipeline.samplers().iter().chain(
+            vertex_capture
+                .into_iter()
+                .flat_map(dxbc::ComputeShader::samplers),
+        ) {
             let (stage, slot) = (
                 stage_index(sampler.stage.graphics().unwrap()),
                 sampler.slot as usize,

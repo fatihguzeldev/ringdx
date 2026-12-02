@@ -219,17 +219,21 @@ fn validate_view(
 }
 
 pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::BindGroupLayout> {
-    resource_layout(device, program.into())
+    resource_layout(device, program.into(), visibility)
 }
 
 pub(in crate::webgpu) fn compute_layout(
     device: &wgpu::Device,
     program: &ComputeShader,
 ) -> Option<wgpu::BindGroupLayout> {
-    resource_layout(device, program.into())
+    resource_layout(device, program.into(), |_| wgpu::ShaderStages::COMPUTE)
 }
 
-fn resource_layout(device: &wgpu::Device, program: Resources<'_>) -> Option<wgpu::BindGroupLayout> {
+fn resource_layout(
+    device: &wgpu::Device,
+    program: Resources<'_>,
+    visibility: fn(ResourceStage) -> wgpu::ShaderStages,
+) -> Option<wgpu::BindGroupLayout> {
     let textures = program.textures;
     let samplers = program.samplers;
     if textures.is_empty() && samplers.is_empty() {

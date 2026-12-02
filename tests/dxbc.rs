@@ -50,6 +50,31 @@ fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
 }
 
 #[test]
+fn vertex_capture_reflects_sampled_resources_in_compute_wgsl() {
+    for sample in [false, true] {
+        let vertex = Shader::parse(
+            &fixtures::textured_vertex_shader(sample),
+            ShaderStage::Vertex,
+        )
+        .unwrap();
+        let capture = vertex.vertex_capture().unwrap();
+        let program = capture.program;
+        assert_eq!(program.textures().len(), 1);
+        assert_eq!(program.textures()[0].stage, ResourceStage::Vertex);
+        assert_eq!(program.textures()[0].slot, 4);
+        assert_eq!(program.samplers().len(), usize::from(sample));
+        assert_eq!(program.uses_texture_load(), !sample);
+        let module = naga::front::wgsl::parse_str(program.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn compute_uses_dispatch_thread_and_structured_uav_bounds() {
     use ringdx::shaders::dxbc::{ComputeShader, StorageAccess, StorageKind, StorageUse};
     let code = fixtures::compute_fill_shader();

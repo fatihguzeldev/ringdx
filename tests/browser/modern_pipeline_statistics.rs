@@ -154,6 +154,51 @@ impl Probe {
                 return Err(js(format!("Measured {topology:?}: {actual:?}, occlusion {samples:?}, expected {expected:?}")));
             }
         }
+
+        let blocked = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&blocked).map_err(js)?;
+        context.end_occlusion_predicate(renderer, &blocked).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        for (factor, use_geometry, enabled) in [
+            (1., false, true),
+            (0., false, true),
+            (1., true, true),
+            (1., true, false),
+        ] {
+            let (hs, ds) = modern_shader_bytes::triangle_tessellation_shaders(factor);
+            let hs = device.create_hull_shader(&hs).map_err(js)?;
+            let ds = device.create_domain_shader(&ds).map_err(js)?;
+            context.set_hull_shader(Some(&hs)).map_err(js)?;
+            context.set_domain_shader(Some(&ds)).map_err(js)?;
+            context.set_geometry_shader(use_geometry.then_some(&geometry)).map_err(js)?;
+            context.set_predication((!enabled).then_some(&blocked), false).map_err(js)?;
+            let query = device.create_pipeline_statistics_query().map_err(js)?;
+            context.begin_pipeline_statistics(&query).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.end_pipeline_statistics(renderer, &query).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let patches = u64::from(enabled);
+            let visible = u64::from(enabled && factor != 0.);
+            let geometry = u64::from(use_geometry) * visible;
+            let expected = PipelineStatistics {
+                ia_vertices: patches * 3,
+                ia_primitives: patches,
+                vs_invocations: patches * 3,
+                gs_invocations: geometry,
+                gs_primitives: geometry,
+                clipping_invocations: visible,
+                clipping_primitives: visible,
+                ps_invocations: visible,
+                hs_invocations: patches,
+                ds_invocations: visible * 3,
+                ..Default::default()
+            };
+            let actual = context.get_pipeline_statistics(&query).map_err(js)?;
+            if actual != Some(expected) {
+                return Err(js(format!("Measured tessellation factor {factor}, enabled={enabled}: {actual:?}, expected {expected:?}")));
+            }
+        }
         Ok(())
     }
 }

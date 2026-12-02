@@ -1951,7 +1951,7 @@ impl Probe {
                 (true, Some(&highest_view), 92),
                 (true, None, 84),
             ];
-            for (counted, last_slot, green) in draws.into_iter().skip(usize::from(vertex_slots.len() == 128)) {
+            for (counted, last_slot, green) in draws {
                 ctx.set_stage_buffer_resource(ResourceStage::Vertex, 127, last_slot)
                     .map_err(js)?;
                 if last_slot.is_some() {

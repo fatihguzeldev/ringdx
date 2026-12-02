@@ -32,6 +32,42 @@ fn bytes(buffer: ConstantBuffer) -> u64 {
     u64::from(buffer.registers) * 16
 }
 
+pub(super) fn needs_buffer_packing(
+    draw: &Draw<'_>,
+    limits: &wgpu::Limits,
+    pull_varyings: bool,
+) -> bool {
+    let pipeline = draw.pipeline;
+    if pipeline.software.is_none()
+        || pipeline.buffer_srvs.iter().all(Vec::is_empty) && pipeline.pixel_uavs.is_empty()
+    {
+        return false;
+    }
+    let storage_atomics = pipeline
+        .pixel_storage_textures
+        .iter()
+        .filter(|binding| {
+            binding.atomic()
+                && draw
+                    .pixel_storage_textures
+                    .get(binding.slot as usize)
+                    .is_some_and(Option::is_some)
+        })
+        .count() as u32;
+    let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);
+    matches!(
+        storage_bindings(
+            pipeline,
+            limits,
+            pulled,
+            false,
+            pull_varyings,
+            storage_atomics
+        ),
+        Err(RenderError::Unsupported)
+    )
+}
+
 pub(super) fn storage_bindings(
     pipeline: &Pipeline,
     limits: &wgpu::Limits,

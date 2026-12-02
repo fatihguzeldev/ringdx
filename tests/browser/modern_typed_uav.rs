@@ -470,7 +470,7 @@ impl Probe {
             let shader = std::rc::Rc::new(ComputeShader::parse(&code).map_err(js)?);
             self.renderer.dispatch_modern(&Dispatch {
                 pipeline_statistics: &[],
-                shader: &shader, predicate: None, pipeline_statistics: &[], groups: DispatchGroups::Direct([1; 3]),
+                shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]),
                 constants: &[], shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
                 storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],
             }).map_err(js)?;
@@ -562,7 +562,7 @@ impl Probe {
             let code = modern_shader_bytes::compute_store_texture_value(component, values);
             let shader = std::rc::Rc::new(ComputeShader::parse(&code).map_err(js)?);
             self.renderer.dispatch_modern(&Dispatch {
-                shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]),
+                shader: &shader, predicate: None, pipeline_statistics: &[], groups: DispatchGroups::Direct([1; 3]),
                 constants: &[], shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
                 storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],
             }).map_err(|error| js(format!("D3D11 UAV store {format:?}: {error:?}")))?;

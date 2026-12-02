@@ -87,7 +87,11 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         if has_color { colors[i] = software_unpack_color(target_color[base + i]); }
         if has_depth {
             let raw = target_depth[base + i];
-            depths[i] = RasterDepthStencilSample(raw & 0xffffffu, raw >> 24u);
+            let packed_stencil = depth_format == RASTER_DEPTH_D24;
+            depths[i] = RasterDepthStencilSample(
+                select(raw, raw & 0xffffffu, packed_stencil),
+                select(0u, raw >> 24u, packed_stencil)
+            );
         }
     }
     var passed = 0u;
@@ -177,7 +181,10 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     }
     for (var i = 0u; i < samples; i++) {
         if has_color { target_color[base + i] = software_pack_color(colors[i]); }
-        if has_depth { target_depth[base + i] = depths[i].depth | (depths[i].stencil << 24u); }
+        if has_depth {
+            target_depth[base + i] = depths[i].depth
+                | select(0u, depths[i].stencil << 24u, depth_format == RASTER_DEPTH_D24);
+        }
     }
     return passed;
 }

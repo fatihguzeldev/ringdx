@@ -294,33 +294,85 @@ impl Probe {
         ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
             .map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        for (samples, expected) in [(1, [0, 255, 0, 255]), (4, [191, 64, 0, 255])] {
+        for (samples, depth_format, expected) in [
+            (1, PixelFormat::Z24S8, [0, 255, 0, 255]),
+            (4, PixelFormat::Z16, [191, 64, 0, 255]),
+            (8, PixelFormat::Z32Float, [223, 32, 0, 255]),
+        ] {
+            let fail = |error| {
+                js(format!(
+                    "{samples}x {depth_format:?} native sample bridge: {error:?}"
+                ))
+            };
             let native = if samples == 1 {
                 device.create_texture_2d(desc, None)
             } else {
                 device.create_multisampled_texture_2d(desc, samples)
             }
-            .map_err(js)?;
-            let target = device.create_render_target_view(&native).map_err(js)?;
-            ctx.set_render_target(Some(&target)).map_err(js)?;
+            .map_err(fail)?;
+            let target = device.create_render_target_view(&native).map_err(fail)?;
+            let with_stencil = depth_format.has_stencil();
+            let depth_desc = Texture2DDesc {
+                format: depth_format,
+                bind: TextureBind::DEPTH_STENCIL,
+                ..desc
+            };
+            let depth = if samples == 1 {
+                device.create_texture_2d(depth_desc, None)
+            } else {
+                device.create_multisampled_texture_2d(depth_desc, samples)
+            }
+            .map_err(fail)?;
+            let depth = device.create_depth_stencil_view(&depth, 0).map_err(fail)?;
+            ctx.set_render_targets(Some(&target), Some(&depth))
+                .map_err(fail)?;
+            ctx.clear_depth_stencil_view(
+                renderer,
+                &depth,
+                Some(if samples == 8 {
+                    f32::from_bits(0.5f32.to_bits() + 1)
+                } else {
+                    0.75
+                }),
+                with_stencil.then_some(3),
+            )
+            .map_err(fail)?;
+            ctx.set_depth_stencil_state(with_stencil.then_some(&replace), 7)
+                .map_err(fail)?;
             ctx.clear_render_target_view(renderer, &target, [1., 0., 0., 1.])
-                .map_err(js)?;
+                .map_err(fail)?;
             ctx.set_blend_state(None, None, 1 << (samples - 1))
-                .map_err(js)?;
-            ctx.begin_occlusion_query(&query).map_err(js)?;
-            ctx.draw(renderer, 3, 0).map_err(js)?;
-            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
-            if samples == 4 {
+                .map_err(fail)?;
+            ctx.begin_occlusion_query(&query).map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(fail)?;
+            let depth_equal = if with_stencil {
+                equal.clone()
+            } else {
+                device
+                    .create_depth_stencil_state(DepthStencilDesc {
+                        depth_compare: Compare::Equal,
+                        ..Default::default()
+                    })
+                    .map_err(fail)?
+            };
+            ctx.set_depth_stencil_state(Some(&depth_equal), 7)
+                .map_err(fail)?;
+            ctx.begin_occlusion_predicate(&predicate).map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.end_occlusion_predicate(renderer, &predicate)
+                .map_err(fail)?;
+            if samples != 1 {
                 ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&native, 0, 0))
-                    .map_err(js)?;
+                    .map_err(fail)?;
             }
             let source = if samples == 1 { &native } else { &resolved };
             ctx.copy_texture_2d(renderer, &staging, source)
-                .map_err(js)?;
+                .map_err(fail)?;
             let read = ctx
                 .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
                 .await
-                .map_err(js)?;
+                .map_err(fail)?;
             if read
                 .bytes()
                 .unwrap()
@@ -332,10 +384,12 @@ impl Probe {
                     read.bytes().unwrap(),
                 )));
             }
-            read.unmap().map_err(js)?;
-            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
+            read.unmap().map_err(fail)?;
+            if ctx.get_occlusion_query_data(&query).map_err(fail)? != Some(4)
+                || ctx.get_occlusion_predicate_data(&predicate).map_err(fail)? != Some(true)
+            {
                 return Err(js(format!(
-                    "software {samples}x counted occlusion differed"
+                    "software {samples}x counted occlusion or restored depth/stencil differed"
                 )));
             }
         }

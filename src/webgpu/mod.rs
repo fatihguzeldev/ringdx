@@ -822,7 +822,10 @@ impl Render for Renderer {
                 texture_2d: true,
                 depth_stencil: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
-                sample_count_eight: format == wgpu::TextureFormat::Depth16Unorm,
+                sample_count_eight: matches!(
+                    format,
+                    wgpu::TextureFormat::Depth16Unorm | wgpu::TextureFormat::Depth32Float
+                ),
                 ..Default::default()
             };
         }

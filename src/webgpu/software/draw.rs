@@ -1,7 +1,7 @@
-use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_kind, encode, kernel, uniform};
+use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_kind, depth_kind, encode, kernel, uniform};
 use crate::{
     graphics::{
-        Cull, Image, PixelFormat, Rect, RenderError, StencilState,
+        Cull, Image, Rect, RenderError, StencilState,
         modern::{
             BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, Pipeline, SoftwareStages,
             StorageView,
@@ -164,9 +164,6 @@ impl Renderer {
         }
         let first_attachment = draw.attachments().next().ok_or(RenderError::InvalidCall)?;
         let samples = first_attachment.sample_count();
-        if samples != SAMPLES && draw.depth.is_some() {
-            return Err(RenderError::Unsupported);
-        }
         let triangle_count = (draw.range.end - draw.range.start) / 3;
         let total = triangle_count
             .checked_mul(draw.instances.end - draw.instances.start)
@@ -224,9 +221,17 @@ impl Renderer {
             (None, Some(image)) => self.software_surface(image)?,
             _ => empty.clone(),
         };
-        let depth = match draw.depth {
-            Some(image) => self.software_surface(image)?,
-            None => empty,
+        let native_depth = if samples == SAMPLES {
+            None
+        } else {
+            draw.depth
+                .map(|image| self.software_native_depth(image))
+                .transpose()?
+        };
+        let depth = match (&native_depth, draw.depth) {
+            (Some(native), _) => native.words.clone(),
+            (None, Some(image)) => self.software_surface(image)?,
+            _ => empty,
         };
         let count = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software passed samples"),
@@ -287,6 +292,9 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(native) = &native_color {
             native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
+        if let Some(native) = &native_depth {
+            native.read(&mut self.software.native_depth, &self.device, &mut encoder);
         }
         for first in (0..total).step_by(length as usize) {
             let triangles = (total - first).min(length);
@@ -357,6 +365,21 @@ impl Renderer {
         }
         if let Some(native) = &native_color {
             native.write(&mut self.software.native, &self.device, &mut encoder);
+        }
+        if let Some(native) = &native_depth {
+            let stencil_write = draw
+                .raster
+                .stencil
+                .into_iter()
+                .chain(draw.raster.ccw_stencil)
+                .any(StencilState::writes);
+            native.write(
+                &mut self.software.native_depth,
+                &self.device,
+                &mut encoder,
+                draw.raster.depth_write,
+                stencil_write,
+            );
         }
         for (pending, counted) in [(scopes, false), (draw.occlusion_counts, true)] {
             for scope in pending {
@@ -447,11 +470,10 @@ fn params(
 ) -> Vec<u32> {
     let viewport = draw.viewport;
     let color = draw.color_outputs[0];
-    let depth_format = match draw.depth.map(|image| image.format()) {
-        Some(PixelFormat::Z16) => 1,
-        Some(PixelFormat::Z24S8) => 2,
-        _ => 0,
-    };
+    let depth_format = draw
+        .depth
+        .and_then(|image| depth_kind(image.format()))
+        .unwrap_or(0);
     let stencil = |state: Option<StencilState>| {
         state.map_or([0; 8], |state| {
             [

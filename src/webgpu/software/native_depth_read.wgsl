@@ -1,0 +1,15 @@
+@group(0) @binding(0) var<storage, read_write> words: array<u32>;
+@group(0) @binding(1) var<uniform> size: vec4<u32>;
+@group(0) @binding(2) var native_depth: DEPTH_TYPE;
+STENCIL_BINDING
+
+@compute @workgroup_size(8, 8)
+fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= size.xy) { return; }
+    let pixel = vec2<i32>(id.xy);
+    let base = (id.x + id.y * size.x) * size.z;
+    for (var sample = 0u; sample < size.z; sample++) {
+        let depth = raster_store_depth(textureLoad(native_depth, pixel, SAMPLE_ARG), DEPTH_KIND);
+        words[base + sample] = depth | (STENCIL_READ);
+    }
+}

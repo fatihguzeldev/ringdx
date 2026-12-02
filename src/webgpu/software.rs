@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 
 mod draw;
 mod native;
+mod native_depth;
 
 pub(super) const SAMPLES: u32 = 8;
 const RASTER: &str = include_str!("software_raster.wgsl");
@@ -19,6 +20,7 @@ pub(super) struct State {
     sampled: [Option<wgpu::ComputePipeline>; 3],
     draw: draw::State,
     native: native::State,
+    native_depth: native_depth::State,
 }
 
 struct Surface {
@@ -28,7 +30,16 @@ struct Surface {
 }
 
 pub(super) fn format_supported(format: PixelFormat) -> bool {
-    color_kind(format).is_some() || matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
+    color_kind(format).is_some() || depth_kind(format).is_some()
+}
+
+fn depth_kind(format: PixelFormat) -> Option<u32> {
+    Some(match format {
+        PixelFormat::Z16 => 1,
+        PixelFormat::Z24S8 => 2,
+        PixelFormat::Z32Float => 3,
+        _ => return None,
+    })
 }
 
 pub(super) fn color_kind(format: PixelFormat) -> Option<u32> {
@@ -295,15 +306,20 @@ impl Renderer {
         depth: Option<f32>,
         stencil: Option<u8>,
     ) -> Result<()> {
-        let limit = if image.format() == PixelFormat::Z16 {
-            65535
-        } else {
-            16777215
+        let depth_mask = match image.format() {
+            PixelFormat::Z16 => 0xffff,
+            PixelFormat::Z24S8 => 0xffffff,
+            PixelFormat::Z32Float => u32::MAX,
+            _ => return Err(RenderError::Unsupported),
         };
         let value = depth.map_or(0, |value| {
-            (f64::from(value) * f64::from(limit)).round_ties_even() as u32
+            if depth_mask == u32::MAX {
+                value.to_bits()
+            } else {
+                (f64::from(value) * f64::from(depth_mask)).round_ties_even() as u32
+            }
         }) | (u32::from(stencil.unwrap_or(0)) << 24);
-        let mask = if depth.is_some() { limit } else { 0 }
+        let mask = if depth.is_some() { depth_mask } else { 0 }
             | if stencil.is_some() { 0xff000000 } else { 0 };
         self.clear_software_words(image, value, mask)
     }

@@ -242,7 +242,7 @@ fn checked_desc(renderer: &impl Renderer, mut desc: SwapChainDesc) -> Result<Swa
                 | PixelFormat::Abgr8888
                 | PixelFormat::Argb8888Srgb
                 | PixelFormat::Abgr8888Srgb
-        ) && !(desc.format == PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+        ) && !(matches!(desc.format, PixelFormat::Typed(format) if format.displayable())
             && renderer.modern_texture_support(desc.format).display)
     {
         return Err(Error::UNSUPPORTED);

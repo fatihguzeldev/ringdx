@@ -189,10 +189,7 @@ impl Renderer {
                     &chain.texture,
                     layer,
                     mip,
-                    Some((
-                        pipeline,
-                        src.sampled.as_ref().ok_or(RenderError::Unsupported)?,
-                    )),
+                    Some((pipeline, src.sampled.get().ok_or(RenderError::Unsupported)?)),
                 );
             }
         } else {

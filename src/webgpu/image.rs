@@ -1,5 +1,6 @@
 use super::pipeline::Shaders;
-use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat};
+use crate::graphics::{Image, PixelFormat, RenderError};
+use std::cell::OnceCell;
 
 pub(super) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
@@ -7,7 +8,7 @@ pub(super) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 pub(super) struct GpuImage {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
-    pub sampled: Option<wgpu::BindGroup>,
+    pub sampled: OnceCell<wgpu::BindGroup>,
 }
 
 impl GpuImage {
@@ -30,22 +31,15 @@ impl GpuImage {
     ) -> Self {
         let texture = surface_texture(device, extent(width, height), format, 1);
         let view = texture.create_view(&Default::default());
-        let sampled = (format == COLOR).then(|| shaders.texture(device, &view));
+        let sampled = if format == COLOR {
+            OnceCell::from(shaders.texture(device, &view))
+        } else {
+            OnceCell::new()
+        };
         Self {
             texture,
             view,
             sampled,
-        }
-    }
-
-    pub(super) fn prepare_xr_present(
-        &mut self,
-        device: &wgpu::Device,
-        shaders: &Shaders,
-        format: PixelFormat,
-    ) {
-        if format == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias) && self.sampled.is_none() {
-            self.sampled = Some(shaders.texture(device, &self.view));
         }
     }
 
@@ -64,7 +58,7 @@ impl GpuImage {
         Self {
             texture,
             view,
-            sampled: None,
+            sampled: OnceCell::new(),
         }
     }
 }
@@ -132,7 +126,7 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
         PixelFormat::Z24S8 => wgpu::TextureFormat::Depth24PlusStencil8,
         PixelFormat::Z32Float => wgpu::TextureFormat::Depth32Float,
         PixelFormat::Z32FloatS8 => wgpu::TextureFormat::Depth32FloatStencil8,
-        PixelFormat::Typed(format @ TypedFormat::Rgb10A2XrBias) => {
+        PixelFormat::Typed(format) if format.displayable() => {
             super::typed::raw_format(format).ok_or(RenderError::Unsupported)?
         }
         f if matches!(

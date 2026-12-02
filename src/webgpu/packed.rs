@@ -90,7 +90,7 @@ impl Renderer {
                 for (slot, group) in groups.iter().enumerate() {
                     pass.set_bind_group(slot as u32, group, &[]);
                 }
-                pass.set_bind_group(3, snapshot.sampled.as_ref().unwrap(), &[]);
+                pass.set_bind_group(3, snapshot.sampled.get().unwrap(), &[]);
                 pass.set_vertex_buffer(0, vertex.slice(..));
                 if draw.state.stencil.is_some() {
                     pass.set_stencil_reference(u32::from(draw.stencil_reference));

@@ -25,7 +25,7 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_dxgi_xr(
+    pub async fn verify_dxgi_display_formats(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,
         capture: &js_sys::Function,
@@ -35,7 +35,11 @@ impl Probe {
         self.renderer
             .register_present_window(window, canvas)
             .map_err(js)?;
-        let result = verify_xr_presentation(&mut self.renderer, window, extent, capture).await;
+        let result = async {
+            verify_xr_presentation(&mut self.renderer, window, extent, capture).await?;
+            verify_other_display_formats(&mut self.renderer, window, extent, capture).await
+        }
+        .await;
         let cleanup = self.renderer.unregister_present_window(window).map_err(js);
         result.and(cleanup)
     }
@@ -58,8 +62,13 @@ async fn verify_xr_presentation(
     let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
     let format = PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
     let roles = device.check_format_support(89).map_err(js)?;
-    if roles != FORMAT_TEXTURE2D | FORMAT_CPU_LOCKABLE | FORMAT_DISPLAY
-        | FORMAT_CAST_WITHIN_BIT_LAYOUT | FORMAT_BACK_BUFFER_CAST {
+    if roles
+        != FORMAT_TEXTURE2D
+            | FORMAT_CPU_LOCKABLE
+            | FORMAT_DISPLAY
+            | FORMAT_CAST_WITHIN_BIT_LAYOUT
+            | FORMAT_BACK_BUFFER_CAST
+    {
         return Err(js(format!("XR format roles {roles:#x}")));
     }
     let mut chain = factory
@@ -84,9 +93,13 @@ async fn verify_xr_presentation(
         .texture_from_back_buffer(chain.get_buffer(0).map_err(js)?)
         .map_err(js)?;
     if device.create_render_target_view(&back).is_ok()
-        || device.create_color_render_target_view(&back, 89, 0, 0..1).is_ok()
+        || device
+            .create_color_render_target_view(&back, 89, 0, 0..1)
+            .is_ok()
     {
-        return Err(js("The XR type is only supported through a renderable view"));
+        return Err(js(
+            "The XR type is only supported through a renderable view",
+        ));
     }
     let norm = device
         .create_color_render_target_view(&back, 24, 0, 0..1)
@@ -149,6 +162,133 @@ async fn verify_xr_presentation(
         return Err(js(format!("XR earlier flip buffer: {:?}", map.bytes())));
     }
     map.unmap().map_err(js)
+}
+
+async fn verify_other_display_formats(
+    renderer: &mut Renderer,
+    window: u64,
+    extent: [u32; 2],
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+            queries::{FORMAT_BACK_BUFFER_CAST, FORMAT_DISPLAY},
+        },
+        dxgi::{AdapterDesc, Factory, Output, SwapChainDesc, SwapEffect},
+        graphics::TypedFormat,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(142)]).map_err(js)?;
+    let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let context = device.immediate_context();
+    let half = [0x3400u16, 0x3800, 0x3c00, 0x3c00]
+        .map(u16::to_le_bytes)
+        .concat();
+    let packed = (245u32 | 514 << 10 | 668 << 20 | 3 << 30).to_le_bytes();
+    for (dxgi, format, view_format, clear, raw) in [
+        (
+            10,
+            PixelFormat::Typed(TypedFormat::Rgba16Float),
+            None,
+            [0.25, 0.5, 1., 1.],
+            Some(half.as_slice()),
+        ),
+        (
+            24,
+            PixelFormat::Typed(TypedFormat::Rgb10A2Unorm),
+            Some(25),
+            [245., 514., 668., 3.],
+            Some(packed.as_slice()),
+        ),
+        (28, PixelFormat::Abgr8888, Some(29), [0., 0.5, 1., 1.], None),
+        (
+            29,
+            PixelFormat::Abgr8888Srgb,
+            Some(28),
+            [0., 0.5, 1., 1.],
+            None,
+        ),
+        (87, PixelFormat::Argb8888, Some(91), [0., 0.5, 1., 1.], None),
+        (
+            91,
+            PixelFormat::Argb8888Srgb,
+            Some(87),
+            [0., 0.5, 1., 1.],
+            None,
+        ),
+    ] {
+        let support = device.check_format_support(dxgi).map_err(js)?;
+        let required = FORMAT_DISPLAY
+            | if view_format.is_some() {
+                FORMAT_BACK_BUFFER_CAST
+            } else {
+                0
+            };
+        if support & required != required {
+            return Err(js(format!("DXGI {dxgi} display roles {support:#x}")));
+        }
+        let mut chain = factory
+            .create_swap_chain(
+                device.dxgi_device(),
+                renderer,
+                SwapChainDesc {
+                    width: extent[0],
+                    height: extent[1],
+                    format,
+                    buffer_count: 1,
+                    effect: SwapEffect::Discard,
+                    output: Output::Window {
+                        handle: window,
+                        extent,
+                    },
+                },
+            )
+            .await
+            .map_err(|error| js(format!("create swap chain for {dxgi}: {error:?}")))?;
+        let back = device
+            .texture_from_back_buffer(chain.get_buffer(0).map_err(js)?)
+            .map_err(js)?;
+        let view = match view_format {
+            Some(typed) => device.create_color_render_target_view(&back, typed, 0, 0..1),
+            None => device.create_render_target_view(&back),
+        }
+        .map_err(|error| js(format!("create RTV for {dxgi}: {error:?}")))?;
+        context
+            .clear_render_target_view(renderer, &view, clear)
+            .map_err(js)?;
+        if let Some(expected) = raw {
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        width: extent[0],
+                        height: extent[1],
+                        format,
+                        mip_levels: 1,
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &back)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if &map.bytes().unwrap()[..expected.len()] != expected {
+                return Err(js(format!(
+                    "DXGI {dxgi} raw swap chain data {:?}",
+                    map.bytes()
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        chain.present(renderer, 0, 0).await.map_err(js)?;
+        capture.call0(&JsValue::NULL)?;
+    }
+    Ok(())
 }
 
 async fn verify_dxbc_draw(
@@ -216,6 +356,7 @@ async fn verify_dxbc_draw(
         | FORMAT_BUFFER
         | FORMAT_IA_VERTEX_BUFFER
         | FORMAT_DISPLAY
+        | FORMAT_BACK_BUFFER_CAST
         | storage_role(PixelFormat::Abgr8888);
     let depth_roles = FORMAT_CPU_LOCKABLE
         | FORMAT_TEXTURE1D

@@ -126,22 +126,28 @@ impl ColorFamily {
             .ok_or(Error::INVALID_ARGUMENT)
     }
 
-    pub(in crate::direct3d11) fn copy_compatible(source: PixelFormat, dest: PixelFormat) -> bool {
-        fn family(format: PixelFormat) -> Option<u32> {
-            if let PixelFormat::Typed(typed) = format {
-                if typed == Rgb10A2XrBias {
-                    return Some(23);
-                }
-                FAMILIES
-                    .iter()
-                    .find_map(|(id, members)| members.contains(&typed).then_some(*id))
-            } else {
-                NON_TYPED_MEMBERS
-                    .iter()
-                    .find_map(|&(id, _, member)| (format == member).then_some(id))
+    fn storage_family(format: PixelFormat) -> Option<u32> {
+        if let PixelFormat::Typed(typed) = format {
+            if typed == Rgb10A2XrBias {
+                return Some(23);
             }
+            FAMILIES
+                .iter()
+                .find_map(|(id, members)| members.contains(&typed).then_some(*id))
+        } else {
+            NON_TYPED_MEMBERS
+                .iter()
+                .find_map(|&(id, _, member)| (format == member).then_some(id))
         }
-        source == dest || family(source).is_some_and(|id| family(dest) == Some(id))
+    }
+
+    pub(in crate::direct3d11) fn copy_compatible(source: PixelFormat, dest: PixelFormat) -> bool {
+        source == dest
+            || Self::storage_family(source).is_some_and(|id| Self::storage_family(dest) == Some(id))
+    }
+
+    pub(in crate::direct3d11) fn casts_back_buffer(self) -> bool {
+        matches!(self.id, 23 | 27 | 90)
     }
 
     pub(in crate::direct3d11) fn view_images(
@@ -164,8 +170,13 @@ impl TextureStorage {
     }
 
     pub(in crate::direct3d11) fn color_view_family(&self) -> Option<ColorFamily> {
-        if self.image().format() == PixelFormat::Typed(Rgb10A2XrBias) {
+        let format = self.image().format();
+        if format == PixelFormat::Typed(Rgb10A2XrBias) {
             ColorFamily::from_dxgi(23)
+        } else if matches!(self, Self::BackBuffer(_)) {
+            ColorFamily::storage_family(format)
+                .and_then(ColorFamily::from_dxgi)
+                .filter(|family| family.casts_back_buffer())
         } else {
             self.color_family()
         }

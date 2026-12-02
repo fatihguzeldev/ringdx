@@ -305,7 +305,7 @@ impl Renderer {
             device_loss,
             outputs: canvas::Outputs::new(instance, adapter, canvas),
             shaders,
-            white: white.sampled.unwrap(),
+            white: white.sampled.into_inner().unwrap(),
             sampler_groups: Default::default(),
             mip_views: Default::default(),
             samplers: Default::default(),
@@ -477,7 +477,7 @@ impl Renderer {
         let compatible = previous
             .as_ref()
             .filter(|record| record.gpu.texture.format() == format);
-        let (mut gpu, multisampled_color) = if let Some(r) = compatible {
+        let (gpu, multisampled_color) = if let Some(r) = compatible {
             (r.gpu.clone(), r.multisampled_color.clone())
         } else if multisampled
             && !flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
@@ -520,7 +520,6 @@ impl Renderer {
             });
             (gpu, color)
         };
-        gpu.prepare_xr_present(&self.device, &self.shaders, img.format());
         let previous_revision = compatible
             .filter(|_| !img.format().is_depth())
             .map(|r| r.revision.get());
@@ -655,7 +654,11 @@ impl Renderer {
             && stage.coverage.is_none()
             && stage.sampler == SamplerState::default()
         {
-            return self.gpu(img)?.sampled.ok_or(RenderError::Unsupported);
+            return self
+                .gpu(img)?
+                .sampled
+                .into_inner()
+                .ok_or(RenderError::Unsupported);
         }
         let (view, reuse) = self.mip_view(img, stage.mips, stage.cube_faces, false)?;
         let (mask, mask_reuse) = match stage.coverage {
@@ -863,6 +866,7 @@ impl Render for Renderer {
                     || software_eight && !format.is_integer(),
                 multisample_load: flags.contains(Flags::MULTISAMPLE_X4) || software_eight,
                 cpu_lockable: true,
+                display: color && format.displayable(),
                 ..Default::default()
             };
         }

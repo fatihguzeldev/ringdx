@@ -379,19 +379,25 @@ async function run() {
   }
   await verifyDxgiD3d11(candidate);
   await verifyModernD3d11(candidate);
-  const xrCanvas = document.createElement("canvas");
-  xrCanvas.width = 2;
-  xrCanvas.height = 2;
-  const captureXr = new OffscreenCanvas(2, 2).getContext("2d");
-  let xrFrames = 0;
-  await verify(candidate, "verify_dxgi_xr", xrCanvas, () => {
-    captureXr.drawImage(xrCanvas, 0, 0);
-    const actual = Array.from(captureXr.getImageData(0, 0, 1, 1).data);
-    const expected = [[0, 128, 255, 255], [255, 0, 128, 255]][xrFrames++];
+  const displayCanvas = document.createElement("canvas");
+  displayCanvas.width = 2;
+  displayCanvas.height = 2;
+  const displayCapture = new OffscreenCanvas(2, 2).getContext("2d");
+  const displayColors = [
+    [0, 128, 255, 255], [255, 0, 128, 255],
+    [137, 188, 255, 255], [61, 128, 167, 255],
+    [0, 188, 255, 255], [0, 128, 255, 255],
+    [0, 188, 255, 255], [0, 128, 255, 255],
+  ];
+  let displayFrames = 0;
+  await verify(candidate, "verify_dxgi_display_formats", displayCanvas, () => {
+    displayCapture.drawImage(displayCanvas, 0, 0);
+    const actual = Array.from(displayCapture.getImageData(0, 0, 1, 1).data);
+    const expected = displayColors[displayFrames++];
     if (actual.some((channel, index) => channel !== expected[index]))
-      throw Error(`XR display frame ${xrFrames}: ${actual} expected ${expected}`);
+      throw Error(`DXGI display frame ${displayFrames}: ${actual} expected ${expected}`);
   });
-  if (xrFrames !== 2) throw Error(`XR display captured ${xrFrames} frames`);
+  if (displayFrames !== displayColors.length) throw Error(`DXGI display captured ${displayFrames} frames`);
   await verify(candidate, "verify_modern_constant_slots");
   await verify(candidate, "verify_modern_instance_steps");
   await verify(candidate, "verify_software_msaa");

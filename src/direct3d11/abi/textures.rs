@@ -211,12 +211,19 @@ impl Process {
                 )?)
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
-                let format = require_view_format(
-                    host,
-                    desc,
-                    resource.format(),
-                    resource.storage.color_view_family(),
-                )?;
+                let storage = resource.format();
+                let requested = read_view_format(host, desc)?;
+                let default = requested == 0
+                    && !matches!(
+                        storage,
+                        PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+                    )
+                    && resource.storage.color_family().is_none();
+                let format = if default {
+                    storage
+                } else {
+                    view_format(requested, storage, resource.storage.color_view_family())?
+                };
                 let (mip, layers, dimension, _) = attachment(host, desc, &resource, false)?;
                 let mut view = device
                     .create_render_target_view_dimension(&resource, mip, layers, dimension)?;
@@ -854,12 +861,15 @@ fn require_view_format(
     storage: PixelFormat,
     family: Option<ColorFamily>,
 ) -> Result<PixelFormat> {
-    let format = if address == 0 {
-        0
+    view_format(read_view_format(host, address)?, storage, family)
+}
+
+fn read_view_format(host: &impl Host, address: u64) -> Result<u32> {
+    if address == 0 {
+        Ok(0)
     } else {
-        u32::from_le_bytes(memory::read(host, address)?)
-    };
-    view_format(format, storage, family)
+        memory::read(host, address).map(u32::from_le_bytes)
+    }
 }
 
 fn view_format(

@@ -8,14 +8,22 @@ pub(super) struct Canvas {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
-    xr_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
+    converted: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
+}
+
+#[derive(Clone, Copy)]
+enum Encoding {
+    Display,
+    Linear,
+    Xr,
 }
 
 impl Renderer {
     pub fn present(&mut self, image: &Image) -> Result<()> {
         let canvas = self.outputs.current().ok_or(RenderError::Unsupported)?;
-        let xr = image.format() == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
-        if !xr
+        let typed_display =
+            matches!(image.format(), PixelFormat::Typed(format) if format.displayable());
+        if !typed_display
             && canvas
                 .copy_front
                 .as_ref()
@@ -23,15 +31,26 @@ impl Renderer {
         {
             return self.present_copy(image, None, None, None, None);
         }
-        let gpu = self.gpu(image)?;
-        let sampled = gpu.sampled.as_ref().ok_or(RenderError::Unsupported)?;
-        self.show_with_format(sampled, xr)
+        let encoding = match image.format() {
+            PixelFormat::Typed(TypedFormat::Rgba16Float) => Encoding::Linear,
+            PixelFormat::Typed(TypedFormat::Rgb10A2XrBias) => Encoding::Xr,
+            _ => Encoding::Display,
+        };
+        let resident = self.realize(image, false)?;
+        let gpu = &resident.gpu;
+        let sampled = if typed_display {
+            gpu.sampled
+                .get_or_init(|| self.shaders.texture(&self.device, &gpu.view))
+        } else {
+            gpu.sampled.get().ok_or(RenderError::Unsupported)?
+        };
+        self.show_encoded(sampled, encoding)
     }
     pub(super) fn show(&mut self, sampled: &wgpu::BindGroup) -> Result<()> {
-        self.show_with_format(sampled, false)
+        self.show_encoded(sampled, Encoding::Display)
     }
 
-    fn show_with_format(&mut self, sampled: &wgpu::BindGroup, xr: bool) -> Result<()> {
+    fn show_encoded(&mut self, sampled: &wgpu::BindGroup, encoding: Encoding) -> Result<()> {
         self.flush()?;
         let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
         let (w, h) = (canvas.html.width(), canvas.html.height());
@@ -66,13 +85,16 @@ impl Renderer {
                 color_attachments: &[Some(attachment(&view, Some(wgpu::Color::BLACK)))],
                 ..Default::default()
             });
-            let pipeline = if xr {
-                canvas.xr_pipeline.get_or_init(|| {
+            let convert = |slot: usize, entry| {
+                canvas.converted[slot].get_or_init(|| {
                     self.shaders
-                        .xr_present_pipeline(&self.device, canvas.config.format)
+                        .presentation_pipeline(&self.device, canvas.config.format, entry)
                 })
-            } else {
-                &canvas.pipeline
+            };
+            let pipeline = match encoding {
+                Encoding::Display => &canvas.pipeline,
+                Encoding::Linear => convert(0, "present_linear"),
+                Encoding::Xr => convert(1, "present_xr"),
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, sampled, &[]);
@@ -165,7 +187,7 @@ impl Canvas {
             surface,
             config,
             pipeline,
-            xr_pipeline: std::cell::OnceCell::new(),
+            converted: Default::default(),
             copy_front: None,
         })
     }

@@ -489,10 +489,13 @@ impl FormatSupport {
         {
             texture |= FORMAT_CAST_WITHIN_BIT_LAYOUT;
         }
-        if format == Typed::Rgb10A2XrBias as u32
-            && texture & FORMAT_DISPLAY != 0
-            && self.texture_roles(PixelFormat::Typed(Typed::Rgb10A2Unorm)) & FORMAT_RENDER_TARGET
-                != 0
+        if texture & FORMAT_DISPLAY != 0
+            && ColorFamily::for_typed_view(format).is_some_and(|family| {
+                family.casts_back_buffer()
+                    && family
+                        .views()
+                        .all(|view| self.texture_roles(view) & FORMAT_RENDER_TARGET != 0)
+            })
         {
             texture |= FORMAT_BACK_BUFFER_CAST;
         }

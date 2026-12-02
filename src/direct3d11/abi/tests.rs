@@ -21,7 +21,7 @@ impl Renderer for Backend {
     ) -> crate::graphics::modern::TextureSupport {
         use crate::graphics::{PixelFormat, TypedFormat};
         let depth = format == PixelFormat::Z24S8;
-        let color = format == PixelFormat::Abgr8888;
+        let color = matches!(format, PixelFormat::Abgr8888 | PixelFormat::Abgr8888Srgb);
         let xr = format == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
         let xr_view = matches!(
             format,
@@ -1062,6 +1062,72 @@ fn guest_volume_render_targets_keep_the_resource_and_normalize_w_slices() {
                 Err(Error::INVALID_ARGUMENT)
             );
             assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+        }
+    }
+}
+
+#[test]
+fn guest_fully_typed_back_buffer_exposes_default_and_cast_views() {
+    use crate::{
+        dxgi::{Output, SwapChainDesc, SwapEffect},
+        graphics::PixelFormat,
+    };
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let chain = ready(factory.create_swap_chain(
+            device.dxgi_device(),
+            &mut backend,
+            SwapChainDesc {
+                width: 2,
+                height: 1,
+                format: PixelFormat::Abgr8888,
+                output: Output::Headless,
+                buffer_count: 2,
+                effect: SwapEffect::Sequential,
+            },
+        ))
+        .unwrap();
+        let texture = device
+            .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+            .unwrap();
+        let out = host.base + 64;
+        let metadata = host.base + 128;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Texture2D(texture),
+                Interface::Texture2D,
+            )
+            .unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        let srgb = host.store(0, &[29u32, 4, 0, 0, 0].map(u32::to_le_bytes).concat());
+        for (desc, expected) in [(0, 28), (srgb, 29)] {
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                DeviceMethod::CreateRenderTargetView as u32,
+                &[texture, desc, out],
+            ))
+            .unwrap();
+            let view = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, view, 8, &[metadata])).unwrap();
+            assert_eq!(
+                u32::from_le_bytes(memory::read(&host, metadata).unwrap()),
+                expected
+            );
+            ready(process.invoke(&mut host, &mut backend, view, 7, &[out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), texture);
         }
     }
 }

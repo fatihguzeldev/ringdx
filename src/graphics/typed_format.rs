@@ -155,6 +155,13 @@ impl TypedFormat {
         matches!(self, Self::Rgb32Float | Self::Rgb32Uint | Self::Rgb32Sint)
     }
 
+    pub(crate) const fn displayable(self) -> bool {
+        matches!(
+            self,
+            Self::Rgba16Float | Self::Rgb10A2Unorm | Self::Rgb10A2XrBias
+        )
+    }
+
     pub const fn is_integer(self) -> bool {
         matches!(
             self,

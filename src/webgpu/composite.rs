@@ -265,7 +265,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
         }
-        let sample = out.sampled.as_ref().unwrap().clone();
+        let sample = out.sampled.get().unwrap().clone();
         self.queue.submit([encoder.finish()]);
         self.show(&sample)?;
         Ok(true)

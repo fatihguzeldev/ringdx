@@ -337,6 +337,55 @@ fn geometry_buffers_validate_size_usage_and_device_ownership() {
 }
 
 #[test]
+fn creates_null_geometry_stream_output_from_output_signatures() {
+    use ringdx::direct3d11::StreamOutputElement;
+
+    let renderer = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let vertex = dxbc_fixtures::geometry_vertex_shader();
+    let (_, domain) = dxbc_fixtures::triangle_tessellation_shaders(2.0);
+    let word = |offset| u32::from_le_bytes(vertex[offset..offset + 4].try_into().unwrap());
+    let output = (0..word(28) as usize)
+        .map(|index| word(32 + index * 4) as usize)
+        .find(|&part| &vertex[part..part + 4] == b"OSGN")
+        .unwrap();
+    let mut signature = vertex[..36].to_vec();
+    signature.extend_from_slice(&vertex[output..output + 8 + word(output + 4) as usize]);
+    let size = signature.len() as u32;
+    signature[24..28].copy_from_slice(&size.to_le_bytes());
+    signature[28..32].copy_from_slice(&1u32.to_le_bytes());
+    signature[32..36].copy_from_slice(&36u32.to_le_bytes());
+    let element = StreamOutputElement {
+        semantic: Some("COLOR"),
+        semantic_index: 0,
+        first_component: 0,
+        components: 1,
+        output_slot: 0,
+    };
+    for bytecode in [&vertex, &domain, &signature] {
+        let shader = device
+            .create_geometry_shader_with_stream_output(bytecode, &[element], &[4], false)
+            .unwrap();
+        assert!(shader.device().same_object(&device));
+    }
+    assert!(matches!(
+        device.create_geometry_shader_with_stream_output(
+            &dxbc_fixtures::pixel_shader(),
+            &[element],
+            &[4],
+            false,
+        ),
+        Err(Error::UNSUPPORTED)
+    ));
+    signature.pop();
+    assert!(matches!(
+        device.create_geometry_shader_with_stream_output(&signature, &[element], &[4], false),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+}
+
+#[test]
 fn assembler_and_constant_slots_retain_current_objects_and_clear_to_defaults() {
     use ringdx::{
         direct3d11::{BufferBind, BufferDesc, BufferUsage},

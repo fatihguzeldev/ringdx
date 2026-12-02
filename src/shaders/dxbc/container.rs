@@ -21,7 +21,7 @@ pub(super) struct Chunk<'a> {
 }
 
 impl Chunk<'_> {
-    fn word(self, offset: usize) -> Result<u32, ShaderError> {
+    pub(super) fn word(self, offset: usize) -> Result<u32, ShaderError> {
         let bytes = self
             .bytes
             .get(offset..offset + 4)
@@ -105,7 +105,39 @@ impl Chunk<'_> {
     }
 }
 
+type TaggedChunk<'a> = (Chunk<'a>, &'a [u8]);
+
+#[derive(Default)]
+pub(super) struct Parts<'a> {
+    pub(super) program: Option<TaggedChunk<'a>>,
+    aon9: Option<TaggedChunk<'a>>,
+    input: Option<TaggedChunk<'a>>,
+    output: Option<TaggedChunk<'a>>,
+    patch: Option<TaggedChunk<'a>>,
+}
+
 impl<'a> Container<'a> {
+    pub(super) fn parse(bytes: &'a [u8]) -> Result<Self, ShaderError> {
+        let parts = Parts::parse(bytes)?;
+        let (program, _) = parts
+            .program
+            .ok_or_else(|| ShaderError::unsupported(0, "no tokenized DXBC program"))?;
+        let (input, input_tag) = parts
+            .input
+            .ok_or_else(|| ShaderError::invalid(0, "missing DXBC input signature"))?;
+        Ok(Self {
+            program,
+            aon9: parts.aon9.map(|(part, _)| part),
+            input: signature(input, input_tag)?,
+            output: parts.output_signature()?,
+            patch: parts
+                .patch
+                .map_or_else(|| Ok(Vec::new()), |(part, tag)| signature(part, tag))?,
+        })
+    }
+}
+
+impl<'a> Parts<'a> {
     pub(super) fn parse(bytes: &'a [u8]) -> Result<Self, ShaderError> {
         if bytes.len() > MAX_CONTAINER_BYTES {
             return Err(ShaderError::unsupported(
@@ -146,11 +178,7 @@ impl<'a> Container<'a> {
             parts.push((offset, start, end));
         }
         parts.sort_unstable_by_key(|p| p.0);
-        let mut program = None;
-        let mut aon9 = None;
-        let mut input = None;
-        let mut output = None;
-        let mut patch = None;
+        let mut parsed = Self::default();
         let mut previous_end = table_end;
         for (offset, start, end) in parts {
             if offset < previous_end {
@@ -163,30 +191,25 @@ impl<'a> Container<'a> {
             };
             let tag = &bytes[offset..offset + 4];
             let entry = match tag {
-                b"SHDR" | b"SHEX" => &mut program,
-                b"Aon9" => &mut aon9,
-                b"ISGN" | b"ISG1" => &mut input,
-                b"OSGN" | b"OSG5" | b"OSG1" => &mut output,
-                b"PCSG" => &mut patch,
+                b"SHDR" | b"SHEX" => &mut parsed.program,
+                b"Aon9" => &mut parsed.aon9,
+                b"ISGN" | b"ISG1" => &mut parsed.input,
+                b"OSGN" | b"OSG5" | b"OSG1" => &mut parsed.output,
+                b"PCSG" => &mut parsed.patch,
                 _ => continue,
             };
             if entry.replace((part, tag)).is_some() {
                 return Err(ShaderError::invalid(offset, "duplicate DXBC shader part"));
             }
         }
-        let (program, _) =
-            program.ok_or_else(|| ShaderError::unsupported(0, "no tokenized DXBC program"))?;
-        let (input, input_tag) =
-            input.ok_or_else(|| ShaderError::invalid(0, "missing DXBC input signature"))?;
-        let (output, output_tag) =
-            output.ok_or_else(|| ShaderError::invalid(0, "missing DXBC output signature"))?;
-        Ok(Self {
-            program,
-            aon9: aon9.map(|(part, _)| part),
-            input: signature(input, input_tag)?,
-            output: signature(output, output_tag)?,
-            patch: patch.map_or_else(|| Ok(Vec::new()), |(part, tag)| signature(part, tag))?,
-        })
+        Ok(parsed)
+    }
+
+    pub(super) fn output_signature(&self) -> Result<Vec<Input>, ShaderError> {
+        let (output, tag) = self
+            .output
+            .ok_or_else(|| ShaderError::invalid(0, "missing DXBC output signature"))?;
+        signature(output, tag)
     }
 }
 

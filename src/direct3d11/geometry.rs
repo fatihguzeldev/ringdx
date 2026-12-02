@@ -61,11 +61,17 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let stage = match self.parse_geometry_shader(bytecode) {
-            Ok(shader) => GeometryStage::Shader(Rc::new(shader)),
-            Err(error) => {
-                let vertex = self.create_vertex_shader(bytecode).map_err(|_| error)?;
-                GeometryStage::Passthrough(Rc::from(vertex.1.outputs()))
+        let stage = match dxbc::StreamOutputSource::parse(bytecode).map_err(shader_error)? {
+            dxbc::StreamOutputSource::Geometry => {
+                GeometryStage::Shader(Rc::new(self.parse_geometry_shader(bytecode)?))
+            }
+            dxbc::StreamOutputSource::Producer { outputs, model } => {
+                if self.feature_level().is_some_and(|level| {
+                    model.is_some_and(|model| !level.accepts_standard_shader_model(model))
+                }) {
+                    return Err(Error::UNSUPPORTED);
+                }
+                GeometryStage::Passthrough(Rc::from(outputs))
             }
         };
         let stream_output = stream_output::layout(stage.outputs(), elements, strides, rasterized)?;

@@ -48,6 +48,50 @@ pub(super) struct GeometryDeclarations {
     pub read_ids: [bool; 2],
 }
 
+pub(crate) enum StreamOutputSource {
+    Geometry,
+    Producer {
+        outputs: Vec<Input>,
+        model: Option<(u8, u8)>,
+    },
+}
+
+impl StreamOutputSource {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        let parts = super::container::Parts::parse(bytes)?;
+        let model = if let Some((program, _)) = parts.program {
+            let token = program.word(0)?;
+            let declared_words = program.word(4)? as usize;
+            if !program.bytes.len().is_multiple_of(4) || declared_words != program.bytes.len() / 4 {
+                return Err(ShaderError::invalid(
+                    program.offset + 4,
+                    "DXBC program length mismatch",
+                ));
+            }
+            let stage = token >> 16;
+            let model = (((token >> 4) & 15) as u8, (token & 15) as u8);
+            if token & 0xff00 != 0
+                || !matches!((stage, model), (1 | 2, (4, 0 | 1) | (5, 0)) | (4, (5, 0)))
+            {
+                return Err(ShaderError::unsupported(
+                    program.offset,
+                    "DXBC stream output stage or model",
+                ));
+            }
+            if stage == 2 {
+                return Ok(Self::Geometry);
+            }
+            Some(model)
+        } else {
+            None
+        };
+        Ok(Self::Producer {
+            outputs: parts.output_signature()?,
+            model,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct GeometryShader {
     shader: Shader,

@@ -66,9 +66,8 @@ impl Probe {
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         let (hull, _) = modern_shader_bytes::triangle_tessellation_shaders(2.);
         let hull = device.create_hull_shader(&hull).map_err(js)?;
-        let domain = device
-            .create_domain_shader(&modern_shader_bytes::triangle_tessellation_patch_id_shader(2.))
-            .map_err(js)?;
+        let domain_bytecode = modern_shader_bytes::triangle_tessellation_patch_id_shader(2.);
+        let domain = device.create_domain_shader(&domain_bytecode).map_err(js)?;
         let (culled, _) = modern_shader_bytes::triangle_tessellation_shaders(0.);
         let culled = device.create_hull_shader(&culled).map_err(js)?;
         let element = |semantic, offset, format| InputElement {
@@ -188,15 +187,15 @@ impl Probe {
         context.set_geometry_shader(None).map_err(js)?;
         context.set_render_target(Some(&target)).map_err(js)?;
 
-        let feedback_shader = device.create_geometry_shader_with_stream_output(
-            &modern_shader_bytes::tessellated_triangle_geometry_shader(),
+        let feedback_shader = |bytecode: &[u8]| device.create_geometry_shader_with_stream_output(
+            bytecode,
             &[StreamOutputElement {
                 semantic: Some("COLOR"), semantic_index: 0, first_component: 3,
                 components: 1, output_slot: 0,
             }],
             &[4],
             false,
-        ).map_err(js)?;
+        ).map_err(js);
         let marker = 0x8123_4567u32;
         let feedback_desc = BufferDesc {
             byte_width: 80 * 4,
@@ -214,29 +213,33 @@ impl Probe {
         context.begin_occlusion_predicate(&predicate).map_err(js)?;
         context.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
         context.set_render_target(None).map_err(js)?;
-        context.set_geometry_shader(Some(&feedback_shader)).map_err(js)?;
-        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })])
-            .map_err(js)?;
-        for draw_enabled in [false, true] {
-            context.set_predication((!draw_enabled).then_some(&predicate), false).map_err(js)?;
-            context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
-            context.set_predication(None, false).map_err(js)?;
-            context.copy_buffer_with_renderer(renderer, &feedback_read, &feedback).map_err(js)?;
-            let map = context.map_buffer_with_renderer(renderer, &feedback_read, MapMode::Read)
-                .await.map_err(js)?;
-            let expected = std::array::from_fn::<_, 80, _>(|vertex| {
-                if !draw_enabled || vertex >= 72 {
-                    marker
-                } else {
-                    f32::from(((vertex / 18) % 2) as u8).to_bits()
+        for bytecode in [modern_shader_bytes::tessellated_triangle_geometry_shader(), domain_bytecode] {
+            context.update_buffer_with_renderer(renderer, &feedback, bytemuck::bytes_of(&[marker; 80])).map_err(js)?;
+            let shader = feedback_shader(&bytecode)?;
+            context.set_geometry_shader(Some(&shader)).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })])
+                .map_err(js)?;
+            for draw_enabled in [false, true] {
+                context.set_predication((!draw_enabled).then_some(&predicate), false).map_err(js)?;
+                context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
+                context.set_predication(None, false).map_err(js)?;
+                context.copy_buffer_with_renderer(renderer, &feedback_read, &feedback).map_err(js)?;
+                let map = context.map_buffer_with_renderer(renderer, &feedback_read, MapMode::Read)
+                    .await.map_err(js)?;
+                let expected = std::array::from_fn::<_, 80, _>(|vertex| {
+                    if !draw_enabled || vertex >= 72 {
+                        marker
+                    } else {
+                        f32::from(((vertex / 18) % 2) as u8).to_bits()
+                    }
+                });
+                if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!("tessellated geometry feedback (enabled {draw_enabled}) bytes: {:?}", map.bytes())));
                 }
-            });
-            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
-                return Err(js(format!("tessellated geometry feedback (enabled {draw_enabled}) bytes: {:?}", map.bytes())));
+                map.unmap().map_err(js)?;
             }
-            map.unmap().map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
         }
-        context.set_stream_output_targets(&[]).map_err(js)?;
         context.set_geometry_shader(None).map_err(js)?;
         context.set_render_target(Some(&target)).map_err(js)?;
 

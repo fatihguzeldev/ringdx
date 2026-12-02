@@ -55,6 +55,7 @@ pub(super) enum Op {
     Fract,
     IAdd,
     IToF,
+    Load,
     Log2,
     Mad,
     Min,
@@ -93,6 +94,7 @@ impl Op {
             34 => (Self::CompareInt(Compare::Less, true), 2),
             39 => (Self::CompareInt(Compare::NotEqual, false), 2),
             43 => (Self::IToF, 1),
+            45 => (Self::Load, 2),
             47 => (Self::Log2, 1),
             49 => (Self::CompareFloat(Compare::Less), 2),
             50 => (Self::Mad, 3),
@@ -127,6 +129,7 @@ impl Op {
                 | Self::CompareInt(..)
                 | Self::IAdd
                 | Self::IToF
+                | Self::Load
                 | Self::Not
                 | Self::Or
                 | Self::Sample
@@ -797,29 +800,42 @@ impl Program {
                     {
                         return Err(ShaderError::invalid(at, "DXBC movc condition modifier"));
                     }
-                    let (read, values) = if matches!(operation, Op::Sample) {
-                        let (Register::Resource(texture), Register::Sampler(sampler)) =
-                            (sources[1].register, sources[2].register)
-                        else {
-                            return Err(ShaderError::invalid(at, "invalid DXBC sample resource"));
+                    let (read, values) = if matches!(operation, Op::Load | Op::Sample) {
+                        let Register::Resource(texture) = sources[1].register else {
+                            return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
                         };
                         let dimension = declared_textures
                             .get(texture as usize)
                             .copied()
                             .flatten()
-                            .ok_or_else(|| {
-                                ShaderError::invalid(at, "undeclared DXBC sampled texture")
-                            })?;
-                        if !declared_samplers
-                            .get(sampler as usize)
-                            .copied()
-                            .unwrap_or_default()
-                        {
-                            return Err(ShaderError::invalid(at, "undeclared DXBC sampler"));
-                        }
+                            .ok_or_else(|| ShaderError::invalid(at, "undeclared DXBC texture"))?;
                         read_textures[texture as usize] = true;
-                        read_samplers[sampler as usize] = true;
-                        (dimension.coordinate_mask(), &sources[..1])
+                        let mut mask = dimension.coordinate_mask();
+                        if matches!(operation, Op::Load) {
+                            if dimension == TextureDimension::Cube {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC ld does not accept a texture cube",
+                                ));
+                            }
+                            mask |= 8; // Mip level is the fourth address component.
+                        } else {
+                            let Register::Sampler(sampler) = sources[2].register else {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "invalid DXBC sampler operand",
+                                ));
+                            };
+                            if !declared_samplers
+                                .get(sampler as usize)
+                                .copied()
+                                .unwrap_or_default()
+                            {
+                                return Err(ShaderError::invalid(at, "undeclared DXBC sampler"));
+                            }
+                            read_samplers[sampler as usize] = true;
+                        }
+                        (mask, &sources[..1])
                     } else {
                         (operation.read_mask(mask), &sources[..source_count])
                     };

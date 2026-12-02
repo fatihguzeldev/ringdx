@@ -87,6 +87,36 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
 }
 
 #[test]
+fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (dimension, lanes) in [(3, "xy"), (5, "xyz")] {
+        let bytes = fixtures::load_pixel_shader(dimension, [0, 1, u32::MAX, 99]);
+        let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert!(pipeline.samplers().is_empty());
+        assert_eq!(pipeline.textures()[0].slot, 4);
+        let source = pipeline.source();
+        assert!(source.contains("address.w >= textureNumLevels(tex)"));
+        assert!(source.contains(&format!(
+            "address.{lanes} >= textureDimensions(tex, address.w)"
+        )));
+        assert!(source.contains("0x00000063u)).zyxw"));
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    let cube = fixtures::load_pixel_shader(6, [0; 4]);
+    assert_eq!(
+        Shader::parse(&cube, ShaderStage::Pixel).unwrap_err().fault,
+        ShaderFault::Invalid
+    );
+}
+
+#[test]
 fn compares_float_lanes_and_selects_raw_register_bits() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::conditional_pixel_shader(), ShaderStage::Pixel).unwrap();

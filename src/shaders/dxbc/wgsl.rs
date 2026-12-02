@@ -73,10 +73,8 @@ fn source_bits(src: Source, stage: ShaderStage) -> String {
 
 fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
     let stage = shader.stage;
-    if matches!(op, Op::Sample) {
-        let (Register::Resource(texture), Register::Sampler(sampler)) =
-            (source[1].register, source[2].register)
-        else {
+    if matches!(op, Op::Load | Op::Sample) {
+        let Register::Resource(texture) = source[1].register else {
             unreachable!()
         };
         let index = shader
@@ -85,11 +83,6 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
             .binary_search_by_key(&texture, |texture| texture.slot)
             .unwrap();
         let texture = shader.program.textures[index];
-        let sampler = SamplerUse {
-            stage,
-            slot: sampler,
-        }
-        .binding();
         let coordinates = source_bits(source[0], stage);
         let coordinate_lanes = if texture.dimension == TextureDimension::D2 {
             "xy"
@@ -98,6 +91,19 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
         };
         let swizzle: String = source[1].swizzle.into_iter().map(lane).collect();
         let texture = texture.binding();
+        if matches!(op, Op::Load) {
+            return format!(
+                "bitcast<{BITS}>(dx_load_{coordinate_lanes}(dx_tex{texture}, {coordinates}).{swizzle})"
+            );
+        }
+        let Register::Sampler(sampler) = source[2].register else {
+            unreachable!()
+        };
+        let sampler = SamplerUse {
+            stage,
+            slot: sampler,
+        }
+        .binding();
         return format!(
             "bitcast<{BITS}>(textureSample(dx_tex{texture}, dx_samp{sampler}, bitcast<{FLOAT}>({coordinates}).{coordinate_lanes}).{swizzle})"
         );
@@ -468,6 +474,34 @@ pub(super) fn link(
         for sampler in &shader.program.samplers {
             let binding = sampler.binding();
             writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
+        }
+    }
+    if [vertex, pixel].iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .filter_map(Step::write)
+            .any(|inst| matches!(inst.operation, Op::Load))
+    }) {
+        for (dimension, count, lanes) in [
+            (TextureDimension::D2, 2, "xy"),
+            (TextureDimension::D3, 3, "xyz"),
+        ] {
+            if [vertex, pixel].iter().any(|shader| {
+                shader
+                    .program
+                    .textures
+                    .iter()
+                    .any(|texture| texture.dimension == dimension)
+            }) {
+                // D3D requires zero for out-of-range texels, while WGSL may also choose an in-range value.
+                writeln!(result, "fn dx_load_{lanes}(tex: texture_{count}d<f32>, address: {BITS}) -> {FLOAT} {{
+                    if address.w >= textureNumLevels(tex) {{ return {FLOAT}(0.0); }}
+                    if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return {FLOAT}(0.0); }}
+                    return textureLoad(tex, vec{count}<i32>(address.{lanes}), i32(address.w));
+                }}").unwrap();
+            }
         }
     }
     if [vertex, pixel].iter().any(|shader| {

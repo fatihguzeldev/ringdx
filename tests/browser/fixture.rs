@@ -45,6 +45,7 @@ mod browser {
     include!("software_msaa.rs");
     include!("tessellation.rs");
     include!("modern_occlusion.rs");
+    include!("modern_predication.rs");
     include!("modern_null_input.rs");
     include!("modern_vertex_bounds.rs");
     include!("modern_streams.rs");

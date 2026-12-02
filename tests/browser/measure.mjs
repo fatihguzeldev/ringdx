@@ -253,6 +253,7 @@ async function run() {
     GPUQueue.prototype.submit = submit;
   }
   await candidate.verify_d3d11_occlusion();
+  await candidate.verify_d3d11_predication();
   await candidate.verify_d3d11_stream_output();
   await candidate.verify_d3d11_null_input();
   await candidate.verify_d3d11_vertex_bounds();

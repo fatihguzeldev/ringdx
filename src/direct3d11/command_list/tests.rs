@@ -238,3 +238,123 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
         .unwrap();
     assert_eq!(backend.0, [11, 22, 11, 22, 33]);
 }
+
+#[test]
+fn predication_uses_the_issued_generation_and_restores_context_binding() {
+    use crate::graphics::{GpuPredicate, modern::BufferMemory};
+
+    struct PredicateBackend {
+        result: bool,
+        colors: Vec<[f32; 4]>,
+    }
+
+    impl Renderer for PredicateBackend {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+            self.colors.push(clear.color.unwrap());
+            Ok(())
+        }
+
+        fn supports_occlusion_predicates(&self) -> bool {
+            true
+        }
+
+        fn finish_occlusion(
+            &mut self,
+            _: &BufferMemory,
+        ) -> std::result::Result<GpuPredicate, RenderError> {
+            let query = GpuPredicate::default();
+            query.finish(Ok(self.result));
+            Ok(query)
+        }
+    }
+
+    let mut backend = PredicateBackend {
+        result: false,
+        colors: Vec::new(),
+    };
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+    let context = device.immediate_context();
+    assert!(!context.predication().1);
+    let predicate = device.create_occlusion_predicate().unwrap();
+    let texture = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let target = device.create_render_target_view(&texture).unwrap();
+    assert_eq!(
+        context.set_predication(Some(&predicate), false),
+        Err(Error::INVALID_CALL)
+    );
+    context.begin_occlusion_predicate(&predicate).unwrap();
+    assert_eq!(
+        context.set_predication(Some(&predicate), true),
+        Err(Error::INVALID_CALL)
+    );
+    context
+        .end_occlusion_predicate(&mut backend, &predicate)
+        .unwrap();
+    context.set_predication(Some(&predicate), false).unwrap();
+    let (bound, value) = context.predication();
+    assert!(bound.unwrap().same_object(&predicate));
+    assert!(!value);
+    assert_eq!(
+        context.begin_occlusion_predicate(&predicate),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(
+        context.end_occlusion_predicate(&mut backend, &predicate),
+        Err(Error::INVALID_CALL)
+    );
+    let blue = [0., 0., 1., 1.];
+    let green = [0., 1., 0., 1.];
+    context
+        .clear_render_target_view(&mut backend, &target, blue)
+        .unwrap();
+    assert!(backend.colors.is_empty());
+    context.set_predication(None, true).unwrap();
+    let (bound, value) = context.predication();
+    assert!(bound.is_none() && value);
+
+    let mut deferred = device.create_deferred_context().unwrap();
+    let replayed = device.create_occlusion_predicate().unwrap();
+    deferred.begin_occlusion_predicate(&replayed).unwrap();
+    assert_eq!(
+        deferred.set_predication(Some(&replayed), false),
+        Err(Error::INVALID_CALL)
+    );
+    deferred.end_occlusion_predicate(&replayed).unwrap();
+    deferred.set_predication(Some(&replayed), false).unwrap();
+    assert_eq!(
+        deferred.begin_occlusion_predicate(&replayed),
+        Err(Error::INVALID_CALL)
+    );
+    deferred.clear_render_target_view(&target, blue).unwrap();
+    deferred.set_predication(Some(&replayed), true).unwrap();
+    deferred.clear_render_target_view(&target, green).unwrap();
+    let commands = deferred.finish_command_list().unwrap();
+    context
+        .execute_command_list(&mut backend, &commands)
+        .unwrap();
+    assert_eq!(backend.colors, [green]);
+    assert!(context.predication().0.is_none() && context.predication().1);
+    backend.result = true;
+    context
+        .execute_command_list_with_state(&mut backend, &commands, false)
+        .unwrap();
+    assert_eq!(backend.colors, [green, blue]);
+    assert!(context.predication().0.is_none() && !context.predication().1);
+}

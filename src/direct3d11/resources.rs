@@ -98,6 +98,7 @@ impl ImmediateContext {
         }
         let replacement = copy_contents(buffer.desc().byte_width, Some(bytes))?;
         *buffer.1.bytes.borrow_mut() = replacement;
+        self.0.context_state().buffer_updated(&buffer.1);
         Ok(())
     }
 }

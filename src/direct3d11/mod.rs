@@ -3,7 +3,7 @@ use crate::{
     dxgi,
     graphics::{Clear, Image, PixelFormat, RenderError, Renderer},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 mod command_list;
 mod context;
@@ -44,10 +44,7 @@ impl Device {
     pub fn new(adapter: dxgi::Adapter, renderer: &impl Renderer) -> Self {
         Self(
             dxgi::Device::new(adapter, renderer),
-            Rc::new(context::ContextState {
-                bindings: RefCell::default(),
-                limits: renderer.device_limits(),
-            }),
+            Rc::new(context::ContextState::new(renderer.device_limits())),
             creation::Profile::for_renderer(renderer),
         )
     }

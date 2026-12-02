@@ -1,6 +1,7 @@
 use super::{
-    Buffer, BufferBind, Error, ImmediateContext, RenderTargetView, Result, TextureStorage,
-    resources::BufferStorage,
+    Buffer, BufferBind, Device, Error, ImmediateContext, InputLayout, PixelShader,
+    RenderTargetView, Result, TextureStorage, VertexShader, resources::BufferStorage,
+    shader::LayoutState,
 };
 use crate::{
     graphics::{
@@ -8,9 +9,11 @@ use crate::{
         modern::Viewport,
         programmable::{Assembly, IndexWidth},
     },
-    shaders::ShaderStage,
+    shaders::{ShaderStage, dxbc},
 };
 use std::{cell::RefCell, rc::Rc};
+
+mod draw;
 
 pub(super) const VERTEX_SLOTS: usize = 32;
 const CONSTANT_SLOTS: usize = 14;
@@ -18,6 +21,44 @@ const CONSTANT_SLOTS: usize = 14;
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
     pub(super) limits: DeviceLimits,
+    programs: RefCell<Vec<draw::ProgramVariant>>,
+}
+
+impl ContextState {
+    pub(super) fn new(limits: DeviceLimits) -> Self {
+        Self {
+            bindings: RefCell::default(),
+            limits,
+            programs: RefCell::default(),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Bindings) -> bool) {
+        let mut bindings = self.bindings.borrow_mut();
+        if change(&mut bindings) {
+            bindings.prepared = None;
+        }
+    }
+
+    pub(super) fn buffer_updated(&self, resource: &Rc<BufferStorage>) {
+        self.update(|bindings| {
+            bindings
+                .vertex
+                .iter()
+                .flatten()
+                .any(|bound| Rc::ptr_eq(&bound.resource, resource))
+                || bindings
+                    .index
+                    .as_ref()
+                    .is_some_and(|bound| Rc::ptr_eq(&bound.resource, resource))
+                || bindings
+                    .constants
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|bound| Rc::ptr_eq(bound, resource))
+        });
+    }
 }
 
 #[derive(Default)]
@@ -30,6 +71,10 @@ pub(super) struct Bindings {
     viewport: Option<Viewport>,
     topology: Option<Assembly>,
     cull: Option<Cull>,
+    vertex_shader: Option<Rc<dxbc::Shader>>,
+    pixel_shader: Option<Rc<dxbc::Shader>>,
+    layout: Option<Rc<LayoutState>>,
+    prepared: Option<Rc<draw::PreparedDraw>>,
 }
 
 struct VertexBinding {
@@ -57,7 +102,13 @@ impl ImmediateContext {
         if target.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().bindings.borrow_mut().target = target.map(|view| view.1.clone());
+        self.0.context_state().update(|bindings| {
+            replace(
+                &mut bindings.target,
+                target.map(|view| view.1.clone()),
+                Rc::ptr_eq,
+            )
+        });
         Ok(())
     }
 
@@ -82,12 +133,16 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        state.bindings.borrow_mut().vertex[slot as usize] =
-            resource.map(|resource| VertexBinding {
-                resource,
-                stride,
-                offset,
-            });
+        let binding = resource.map(|resource| VertexBinding {
+            resource,
+            stride,
+            offset,
+        });
+        state.update(|bindings| {
+            replace(&mut bindings.vertex[slot as usize], binding, |a, b| {
+                a.stride == b.stride && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
+            })
+        });
         Ok(())
     }
 
@@ -117,12 +172,16 @@ impl ImmediateContext {
         }) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().bindings.borrow_mut().index =
-            resource.map(|resource| IndexBinding {
-                resource,
-                format,
-                offset,
-            });
+        let binding = resource.map(|resource| IndexBinding {
+            resource,
+            format,
+            offset,
+        });
+        self.0.context_state().update(|bindings| {
+            replace(&mut bindings.index, binding, |a, b| {
+                a.format == b.format && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
+            })
+        });
         Ok(())
     }
 
@@ -146,8 +205,13 @@ impl ImmediateContext {
         if slot as usize >= CONSTANT_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().bindings.borrow_mut().constants[stage_index(stage)][slot as usize] =
-            resource;
+        self.0.context_state().update(|bindings| {
+            replace(
+                &mut bindings.constants[stage_index(stage)][slot as usize],
+                resource,
+                Rc::ptr_eq,
+            )
+        });
         Ok(())
     }
 
@@ -198,7 +262,9 @@ impl ImmediateContext {
         }) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().bindings.borrow_mut().viewport = viewport;
+        self.0
+            .context_state()
+            .update(|bindings| replace(&mut bindings.viewport, viewport, PartialEq::eq));
         Ok(())
     }
 
@@ -208,7 +274,9 @@ impl ImmediateContext {
 
     pub fn set_topology(&self, topology: Option<Assembly>) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        self.0.context_state().bindings.borrow_mut().topology = topology;
+        self.0
+            .context_state()
+            .update(|bindings| replace(&mut bindings.topology, topology, PartialEq::eq));
         Ok(())
     }
 
@@ -218,7 +286,9 @@ impl ImmediateContext {
 
     pub fn set_cull_mode(&self, cull: Cull) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        self.0.context_state().bindings.borrow_mut().cull = Some(cull);
+        self.0
+            .context_state()
+            .update(|bindings| replace(&mut bindings.cull, Some(cull), PartialEq::eq));
         Ok(())
     }
 
@@ -231,9 +301,100 @@ impl ImmediateContext {
             .unwrap_or(Cull::CounterClockwise)
     }
 
+    pub fn set_vertex_shader(&self, shader: Option<&VertexShader>) -> Result<()> {
+        self.set_shader(shader.map(|shader| (&shader.0, &shader.1)), |bindings| {
+            &mut bindings.vertex_shader
+        })
+    }
+
+    pub fn vertex_shader(&self) -> Option<VertexShader> {
+        Some(VertexShader(
+            self.0.clone(),
+            self.0
+                .context_state()
+                .bindings
+                .borrow()
+                .vertex_shader
+                .clone()?,
+        ))
+    }
+
+    pub fn set_pixel_shader(&self, shader: Option<&PixelShader>) -> Result<()> {
+        self.set_shader(shader.map(|shader| (&shader.0, &shader.1)), |bindings| {
+            &mut bindings.pixel_shader
+        })
+    }
+
+    pub fn pixel_shader(&self) -> Option<PixelShader> {
+        Some(PixelShader(
+            self.0.clone(),
+            self.0
+                .context_state()
+                .bindings
+                .borrow()
+                .pixel_shader
+                .clone()?,
+        ))
+    }
+
+    fn set_shader(
+        &self,
+        shader: Option<(&Device, &Rc<dxbc::Shader>)>,
+        slot: impl FnOnce(&mut Bindings) -> &mut Option<Rc<dxbc::Shader>>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if shader.is_some_and(|(device, _)| !self.0.same_object(device)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.context_state().update(|bindings| {
+            replace(
+                slot(bindings),
+                shader.map(|(_, program)| program.clone()),
+                Rc::ptr_eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn set_input_layout(&self, layout: Option<&InputLayout>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if layout.is_some_and(|layout| !self.0.same_object(&layout.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.context_state().update(|bindings| {
+            replace(
+                &mut bindings.layout,
+                layout.map(|layout| layout.1.clone()),
+                Rc::ptr_eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn input_layout(&self) -> Option<InputLayout> {
+        Some(InputLayout(
+            self.0.clone(),
+            self.0.context_state().bindings.borrow().layout.clone()?,
+        ))
+    }
+
     pub fn clear_state(&self) -> Result<()> {
         self.0.dxgi_device().check_live()?;
         *self.0.context_state().bindings.borrow_mut() = Bindings::default();
         Ok(())
     }
+}
+
+fn replace<T>(
+    current: &mut Option<T>,
+    replacement: Option<T>,
+    same: impl FnOnce(&T, &T) -> bool,
+) -> bool {
+    match (current.as_ref(), replacement.as_ref()) {
+        (None, None) => return false,
+        (Some(a), Some(b)) if same(a, b) => return false,
+        _ => {}
+    }
+    *current = replacement;
+    true
 }

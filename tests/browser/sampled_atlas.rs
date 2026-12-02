@@ -194,6 +194,28 @@ impl Probe {
                         -weight,
                     )
                 }
+                _ if slot == 3 => {
+                    let pixels = [weight as f32; 17];
+                    let texture = device
+                        .create_texture_2d(
+                            Texture2DDesc {
+                                height: 17,
+                                format: PixelFormat::Typed(F::R32Float),
+                                ..desc
+                            },
+                            Some(&[TextureData {
+                                bytes: bytemuck::bytes_of(&pixels),
+                                row_pitch: 4,
+                            }]),
+                        )
+                        .map_err(js)?;
+                    (
+                        device
+                            .create_shader_resource_view(&texture, 0, 1)
+                            .map_err(js)?,
+                        weight,
+                    )
+                }
                 _ => {
                     let mip = weight as f32;
                     let texture = device
@@ -218,7 +240,7 @@ impl Probe {
                             ]),
                         )
                         .map_err(js)?;
-                    if slot == 3 {
+                    if slot == 7 {
                         mutated = Some(
                             device
                                 .create_render_target_view_at_mip(&texture, 1)
@@ -242,9 +264,19 @@ impl Probe {
             }
         }
         let (last, last_term) = last.unwrap();
-        let check = async |renderer: &mut Renderer, expected: i32| {
+        let check = async |renderer: &mut Renderer, expected: i32, counted: bool| {
+            let query = counted
+                .then(|| device.create_occlusion_query())
+                .transpose()
+                .map_err(js)?;
+            if let Some(query) = &query {
+                ctx.begin_occlusion_query(query).map_err(js)?;
+            }
             ctx.draw(renderer, 3, 0)
                 .map_err(|error| js(format!("128-slot sampled draw: {error:?}")))?;
+            if let Some(query) = &query {
+                ctx.end_occlusion_query(renderer, query).map_err(js)?;
+            }
             ctx.copy_texture_2d(renderer, &read, &target).map_err(js)?;
             let map = ctx
                 .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
@@ -257,15 +289,25 @@ impl Probe {
                     map.bytes()
                 )));
             }
-            map.unmap().map_err(js)
+            map.unmap().map_err(js)?;
+            if let Some(query) = &query {
+                let covered = ctx.get_occlusion_query_data(query).map_err(js)?;
+                if covered != Some(1) {
+                    return Err(js(format!(
+                        "128-slot sampled query: {covered:?}, expected 1"
+                    )));
+                }
+            }
+            Ok(())
         };
-        check(renderer, expected).await?;
+        check(renderer, expected, false).await?;
         ctx.set_shader_resource(ShaderStage::Pixel, 127, Some(&last))
             .map_err(js)?;
-        check(renderer, expected + last_term).await?;
+        check(renderer, expected + last_term, false).await?;
+        check(renderer, expected + last_term, true).await?;
         // A resident GPU write must invalidate the sampled atlas even when every SRV stays bound.
         ctx.clear_render_target_view(renderer, &mutated.unwrap(), [11., 0., 0., 1.])
             .map_err(js)?;
-        check(renderer, expected + last_term + (11 - 4) * 4).await
+        check(renderer, expected + last_term + (11 - 8) * 8, false).await
     }
 }

@@ -405,6 +405,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_linked_shader_tables");
   await verify(candidate, "verify_d3d11_uniform_shader_indices");
   await verify(candidate, "verify_d3d11_resource_lod");
+  await verify(candidate, "verify_sampled_texture_atlas");
   await verify(candidate, "verify_d3d11_vertex_capture_bindings");
   await verify(candidate, "verify_d3d11_all_capture_srvs");
   await verify(candidate, "verify_modern_depth_views");

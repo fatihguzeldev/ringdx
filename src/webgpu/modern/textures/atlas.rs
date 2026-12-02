@@ -139,7 +139,7 @@ fn place(
     rows: &mut [[u32; 4]],
     limits: &wgpu::Limits,
 ) -> Result<wgpu::Extent3d> {
-    let max_size = limits.max_texture_dimension_2d;
+    let max = limits.max_texture_dimension_2d;
     let mut width = 1;
     let mut height = 1;
     let mut area = 0u64;
@@ -148,18 +148,52 @@ fn place(
         height = height.max(plane.image.height());
         area += u64::from(plane.image.width()) * u64::from(plane.image.height());
     }
-    if width > max_size || height > max_size {
+    if width > max || height > max {
         return Err(RenderError::Unsupported);
     }
-    let side = (area.isqrt() + 1)
-        .next_power_of_two()
-        .min(u64::from(max_size)) as u32;
-    width = width.max(side);
-    height = height.max(side);
     planes.sort_unstable_by_key(|plane| {
         std::cmp::Reverse((plane.image.height(), plane.image.width()))
     });
+    let square = (area.isqrt() + 1).clamp(u64::from(width), u64::from(max)) as u32;
+    let widths = [width, square, square.saturating_mul(2).min(max), max];
+    let (best_width, _) = widths
+        .into_iter()
+        .filter_map(|width| {
+            let extent = pack(
+                planes,
+                width,
+                max,
+                limits.max_texture_array_layers,
+                |_, _| {},
+            )?;
+            let texels = u64::from(extent.width)
+                * u64::from(extent.height)
+                * u64::from(extent.depth_or_array_layers);
+            Some((width, texels))
+        })
+        .min_by_key(|&(_, texels)| texels)
+        .ok_or(RenderError::Unsupported)?;
+    pack(
+        planes,
+        best_width,
+        max,
+        limits.max_texture_array_layers,
+        |row, position| {
+            rows[row] = position;
+        },
+    )
+    .ok_or(RenderError::Unsupported)
+}
+
+fn pack(
+    planes: &[Plane<'_>],
+    width: u32,
+    height: u32,
+    layers: u32,
+    mut position: impl FnMut(usize, [u32; 4]),
+) -> Option<wgpu::Extent3d> {
     let [mut layer, mut x, mut y, mut bottom] = [0u32; 4];
+    let [mut used_width, mut used_height] = [1u32; 2];
     for plane in planes {
         let w = plane.image.width();
         let h = plane.image.height();
@@ -171,17 +205,20 @@ fn place(
             layer += 1;
             x = 0;
             y = 0;
+            bottom = 0;
+            if layer >= layers {
+                return None;
+            }
         }
-        bottom = y + h;
-        rows[plane.row] = [x, y, layer, 0];
+        bottom = bottom.max(y + h);
+        position(plane.row, [x, y, layer, 0]);
         x += w;
+        used_width = used_width.max(x);
+        used_height = used_height.max(bottom);
     }
-    if layer >= limits.max_texture_array_layers {
-        return Err(RenderError::Unsupported);
-    }
-    Ok(wgpu::Extent3d {
-        width,
-        height,
+    Some(wgpu::Extent3d {
+        width: used_width,
+        height: used_height,
         depth_or_array_layers: layer + 1,
     })
 }

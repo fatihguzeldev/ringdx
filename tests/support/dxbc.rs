@@ -251,6 +251,28 @@ pub fn load_pixel_shader(dimension: u32, address: [u32; 4]) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn check_integer_texture_shader(signed: bool, expected: [u32; 4]) -> Vec<u8> {
+    let [x, y, z, w] = expected;
+    let resource_type = if signed { 0x3333 } else { 0x4444 };
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_1858, 0x0010_7000, 4, resource_type, // dcl_resource Texture2D t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0200_0068, 1, // dcl_temps 1
+        // ld r0, l(0,0,0,0), t4.xyzw
+        0x0a00_002d, 0x0010_00f2, 0, 0x0000_4002, 0, 0, 0, 0, 0x0010_7e46, 4,
+        // ieq r0, r0, l(x,y,z,w)
+        0x0a00_0020, 0x0010_00f2, 0, 0x0010_0e46, 0, 0x0000_4002, x, y, z, w,
+        // movc o0, r0, l(1,1,1,1), l(0,0,0,1)
+        0x0f00_0037, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0000_4002, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
+        0x0000_4002, 0, 0, 0, 0x3f800000,
+        0x0100_003e,
+    ];
+    shader(0x40, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn load_vertex_shader(slot: u32) -> Vec<u8> {
     load_shader(3, [0; 4], slot, true)
 }

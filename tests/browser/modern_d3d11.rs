@@ -953,6 +953,68 @@ async fn verify_bc_mip_sampling(
         )));
     }
     map.unmap().map_err(js)?;
+    let previous_shader = context.pixel_shader().unwrap();
+    context.set_render_target(Some(&target)).map_err(js)?;
+    for (signed, format, value) in [
+        (false, TypedFormat::R32Uint, 0xffff_fffe),
+        (true, TypedFormat::R32Sint, (-123456i32) as u32),
+    ] {
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::check_integer_texture_shader(
+                signed,
+                [value, 0, 0, 1],
+            ))
+            .map_err(js)?;
+        let bytes = value.to_le_bytes();
+        let integer = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 1,
+                    height: 1,
+                    mip_levels: 1,
+                    format: PixelFormat::Typed(format),
+                    bind: TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Immutable,
+                },
+                Some(&[TextureData {
+                    bytes: &bytes,
+                    row_pitch: 4,
+                }]),
+            )
+            .map_err(js)?;
+        let sr = device
+            .create_shader_resource_view(&integer, 0, 1)
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&sr))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, None)
+            .map_err(js)?;
+        context.draw(renderer, 3, 3).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &readback, &color)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let offset = |x| ((height * 3 / 4) * map.row_pitch() + x * 4) as usize;
+        let bound = &map.bytes().unwrap()[offset(width / 8)..][..4];
+        let unbound = &map.bytes().unwrap()[offset(width * 7 / 8)..][..4];
+        if bound != [255; 4] || unbound != [0, 255, 255, 255] {
+            return Err(js(format!(
+                "Typed or unbound integer texture load differed: {bound:?} {unbound:?}"
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+    context
+        .set_pixel_shader(Some(&previous_shader))
+        .map_err(js)?;
+
     context
         .set_render_target(Some(restore_target))
         .map_err(js)?;

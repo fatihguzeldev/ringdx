@@ -4,12 +4,13 @@ use crate::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
             Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc,
-            TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureView,
+            TEXTURE_LOAD_DEFAULTS_BINDING, TextureComponent, TextureDimension, TextureView,
         },
     },
     shaders::{SamplerDimension, ShaderStage},
 };
 use std::{
+    collections::HashMap,
     num::NonZeroU64,
     rc::{Rc, Weak},
 };
@@ -88,15 +89,23 @@ pub(super) fn validate(
             if view.dimension != binding.dimension || view.levels.is_empty() {
                 return Err(RenderError::InvalidCall);
             }
+            let filter = needs_filtering(draw.pipeline, binding.stage, binding.slot);
             if let PixelFormat::Typed(format) = view.levels[0].format() {
                 let layout = crate::webgpu::typed::Layout::select(format, features)
                     .ok_or(RenderError::Unsupported)?;
-                if format.is_integer()
-                    || needs_filtering(draw.pipeline, binding.stage, binding.slot)
-                        && !layout.filterable(features)
-                {
-                    return Err(RenderError::Unsupported);
+                let actual = layout.format().sample_type(None, Some(features));
+                match (binding.component, actual) {
+                    (
+                        TextureComponent::Float,
+                        Some(wgpu::TextureSampleType::Float { filterable }),
+                    ) if !filter || filterable => {}
+                    (TextureComponent::Uint, Some(wgpu::TextureSampleType::Uint))
+                    | (TextureComponent::Sint, Some(wgpu::TextureSampleType::Sint))
+                        if !filter => {}
+                    _ => return Err(RenderError::InvalidCall),
                 }
+            } else if binding.component != TextureComponent::Float {
+                return Err(RenderError::InvalidCall);
             }
             for level in view.levels.iter() {
                 if level.leased() {
@@ -155,8 +164,12 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
         binding: texture.binding(),
         visibility: visibility(texture.stage),
         ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float {
-                filterable: needs_filtering(program, texture.stage, texture.slot),
+            sample_type: match texture.component {
+                TextureComponent::Float => wgpu::TextureSampleType::Float {
+                    filterable: needs_filtering(program, texture.stage, texture.slot),
+                },
+                TextureComponent::Uint => wgpu::TextureSampleType::Uint,
+                TextureComponent::Sint => wgpu::TextureSampleType::Sint,
             },
             view_dimension: view_dimension(texture.dimension),
             multisampled: false,
@@ -247,7 +260,7 @@ impl Bindings {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    zero: [Option<wgpu::TextureView>; 3],
+    zero: HashMap<(TextureDimension, TextureComponent), wgpu::TextureView>,
     samplers: Vec<(SamplerDesc, wgpu::Sampler)>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
 }
@@ -356,8 +369,11 @@ impl Renderer {
                     )?
                 }
             } else {
-                self.modern.texture_cache.zero[binding.dimension as usize]
-                    .get_or_insert_with(|| {
+                self.modern
+                    .texture_cache
+                    .zero
+                    .entry((binding.dimension, binding.component))
+                    .or_insert_with(|| {
                         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                             label: Some("Unbound Direct3D shader resource"),
                             size: wgpu::Extent3d {
@@ -377,7 +393,11 @@ impl Renderer {
                             } else {
                                 wgpu::TextureDimension::D2
                             },
-                            format: image::COLOR,
+                            format: match binding.component {
+                                TextureComponent::Float => image::COLOR,
+                                TextureComponent::Uint => wgpu::TextureFormat::Rgba8Uint,
+                                TextureComponent::Sint => wgpu::TextureFormat::Rgba8Sint,
+                            },
                             usage: wgpu::TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
                         });

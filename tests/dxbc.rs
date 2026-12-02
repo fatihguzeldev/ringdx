@@ -778,3 +778,23 @@ fn rejects_stage_and_signature_mismatches() {
         ShaderFault::Invalid
     );
 }
+
+#[test]
+fn integer_texture_probe_links_signed_and_unsigned_comparisons() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for signed in [false, true] {
+        let pixel = Shader::parse(
+            &fixtures::check_integer_texture_shader(signed, [0xffff_fffe, 0, 0, 1]),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}

@@ -725,7 +725,7 @@ impl Render for Renderer {
             use wgpu::TextureFormatFeatureFlags as Flags;
             let features = self.device.features();
             let layout = typed::Layout::select(format, features);
-            let color = layout.is_some() && !format.is_integer();
+            let color = layout.is_some();
             let attachment = typed::Layout::color_attachment(format, features);
             let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
             return TextureSupport {

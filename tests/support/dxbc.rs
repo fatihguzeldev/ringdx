@@ -1972,6 +1972,18 @@ pub fn load_vertex_shader(slot: u32) -> Vec<u8> {
     load_shader(3, [0; 4], slot, true)
 }
 
+#[allow(dead_code)]
+pub fn raw_buffer_position_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_00a1, 0x0010_7000, 4, // dcl_resource_raw t4
+        0x0400_0067, 0x0010_20f2, 0, 1, // SV_Position
+        0x0700_00a5, 0x0010_20f2, 0, 0x4001, 0, 0x0010_7e46, 4, // ld_raw o0, l(0), t4
+        0x0100_003e,
+    ];
+    shader(0x0001_0050, &[], &[("SV_Position", 1, 0)], &code)
+}
+
 fn load_shader(dimension: u32, address: [u32; 4], slot: u32, vertex: bool) -> Vec<u8> {
     let [x, y, z, mip] = address;
     let mut instructions = vec![0x0400_0058 | dimension << 11, 0x0010_7000, slot, 0x5555];

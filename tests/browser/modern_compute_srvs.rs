@@ -1,5 +1,46 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_large_vertex_buffer_srv(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::{modern::Viewport, programmable::Assembly},
+            shaders::dxbc::ResourceStage,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(290)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let mut data = vec![0u8; 144 << 20];
+        data[12..16].copy_from_slice(&1f32.to_le_bytes());
+        let source = device.create_storage_buffer(BufferDesc {
+            byte_width: data.len() as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+        }, BufferLayout::Raw, Some(&data)).map_err(js)?;
+        let view = device.create_buffer_shader_resource_view(&source, 0..data.len() as u32/4).map_err(js)?;
+        drop(data);
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::raw_buffer_position_vertex_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([0.25, 0.5, 1., 1.])).map_err(js)?;
+        let desc = Texture2DDesc { width: 1, height: 1, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_stage_buffer_resource(ResourceStage::Vertex, 4, Some(&view)).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 1., height: 1., near: 0., far: 1.})).map_err(js)?;
+        context.draw(renderer, 1, 0).map_err(js)?;
+        context.set_render_target(None).map_err(js)?;
+        context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap()[..4] != [64, 128, 255, 255] {
+            return Err(js(format!("large vertex SRV yielded {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d11_large_compute_buffer_srvs(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode},

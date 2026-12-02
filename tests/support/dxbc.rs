@@ -1388,29 +1388,72 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(factor, false, false, false)
+    triangle_tessellation_pair(factor, false, false, false, false)
 }
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_patch_id_shader(factor: f32) -> Vec<u8> {
-    triangle_tessellation_pair(factor, true, false, false).1
+    triangle_tessellation_pair(factor, true, false, false, false).1
 }
 
 #[allow(dead_code)]
 pub fn wide_tessellation_domain() -> Vec<u8> {
-    triangle_tessellation_pair(2., false, true, false).1
+    triangle_tessellation_pair(2., false, true, false, false).1
 }
 
 #[allow(dead_code)]
 pub fn tessellation_interpolation_domain() -> Vec<u8> {
-    triangle_tessellation_pair(2., false, true, true).1
+    triangle_tessellation_pair(2., false, true, true, false).1
 }
+
+#[allow(dead_code)]
+pub fn sampled_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_pair(1., false, false, false, true)
+}
+
+fn sample_level(destination: u32) -> [u32; 14] {
+    [
+        0x0e00_0048,
+        destination,
+        1,
+        0x0000_4002,
+        0x3f00_0000,
+        0x3f00_0000,
+        0,
+        0,
+        0x0010_7e46,
+        4,
+        0x0010_6000,
+        2,
+        0x0000_4001,
+        0x3f80_0000,
+    ]
+}
+
+fn texture_load(destination: u32, output: u32) -> [u32; 10] {
+    [
+        0x0a00_002d,
+        destination,
+        output,
+        0x0000_4002,
+        0,
+        0,
+        0,
+        0,
+        0x0010_7e46,
+        4,
+    ]
+}
+
+const TEXTURE_T4: [u32; 4] = [0x0400_1858, 0x0010_7000, 4, 0x5555];
+const SAMPLER_S2: [u32; 3] = [0x0300_005a, 0x0010_6000, 2];
 
 fn triangle_tessellation_pair(
     factor: f32,
     primitive_id: bool,
     wide: bool,
     interpolate: bool,
+    sampled: bool,
 ) -> (Vec<u8>, Vec<u8>) {
     let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
     let patch = [
@@ -1466,7 +1509,24 @@ fn triangle_tessellation_pair(
         0x0900_0032, 0x0010_20f2, 1, 0x0021_9e46, 2, 1, 0x0001_c02a, 0x0010_0e46, 0,
         0x0100_003e,
     ];
+    let mut hull = hull.to_vec();
     let mut domain = domain_program.to_vec();
+    if sampled {
+        let color = hull
+            .windows(3)
+            .position(|words| words == [0x0700_0036, 0x0010_20f2, 1])
+            .unwrap();
+        hull.splice(color..color + 7, sample_level(0x0010_20f2));
+        let factor = hull
+            .windows(3)
+            .position(|words| words == [0x0500_0036, 0x0010_2012, 0])
+            .unwrap();
+        hull.splice(factor..factor + 5, texture_load(0x0010_2012, 0));
+        hull.splice(6..6, TEXTURE_T4.into_iter().chain(SAMPLER_S2));
+        domain.splice(2..2, TEXTURE_T4);
+        let ret = domain.len() - 1;
+        domain.splice(ret..ret, texture_load(0x0010_2012, 1));
+    }
     if primitive_id {
         domain.splice(2..2, [0x0200_005f, 0x0000_b001]); // dcl_input vPrim
         let ret = domain.len() - 1;
@@ -1637,15 +1697,20 @@ pub fn compute_counter_shader(order_preserving: bool, consume: bool) -> Vec<u8> 
 
 #[allow(dead_code)]
 pub fn tessellated_triangle_geometry_shader() -> Vec<u8> {
-    control_point_geometry_shader(3, 3)
+    control_point_geometry_shader(3, 3, false)
 }
 
 #[allow(dead_code)]
 pub fn geometry_shader_for_patch(rows: u32) -> Vec<u8> {
-    control_point_geometry_shader(rows, 7 + rows)
+    control_point_geometry_shader(rows, 7 + rows, false)
 }
 
-fn control_point_geometry_shader(rows: u32, primitive: u32) -> Vec<u8> {
+#[allow(dead_code)]
+pub fn sampled_geometry_shader() -> Vec<u8> {
+    control_point_geometry_shader(3, 3, true)
+}
+
+fn control_point_geometry_shader(rows: u32, primitive: u32, sampled: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut program = vec![
         0x0100_005d | (primitive << 11), // dcl_input_primitive triangle or patch
@@ -1657,6 +1722,10 @@ fn control_point_geometry_shader(rows: u32, primitive: u32) -> Vec<u8> {
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
         0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
     ];
+    if sampled {
+        program.extend(TEXTURE_T4);
+        program.extend(SAMPLER_S2);
+    }
     for vertex in [0, 1, rows - 1] {
         program.extend([
             0x0600_0036,
@@ -1675,8 +1744,11 @@ fn control_point_geometry_shader(rows: u32, primitive: u32) -> Vec<u8> {
             0x0010_2082,
             1,
             0x0000_b001,
-            0x0100_0013,
         ]);
+        if sampled {
+            program.extend(sample_level(0x0010_2042));
+        }
+        program.push(0x0100_0013);
     }
     program.push(0x0100_003e);
     let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];

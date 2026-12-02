@@ -1196,7 +1196,7 @@ fn guest_private_data_owns_interface_references_and_reports_output_sizes() {
 }
 
 #[test]
-fn guest_compute_sampled_bindings_keep_native_identity() {
+fn guest_sampled_bindings_keep_native_identity_and_stage_ownership() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);
         let mut process = Process::new(factory());
@@ -1301,6 +1301,68 @@ fn guest_compute_sampled_bindings_keep_native_identity() {
             ))
             .unwrap();
             assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        }
+        use ContextMethod::*;
+        let stages = [
+            [
+                GSSetShaderResources,
+                GSGetShaderResources,
+                GSSetSamplers,
+                GSGetSamplers,
+            ],
+            [
+                HSSetShaderResources,
+                HSGetShaderResources,
+                HSSetSamplers,
+                HSGetSamplers,
+            ],
+            [
+                DSSetShaderResources,
+                DSGetShaderResources,
+                DSSetSamplers,
+                DSGetSamplers,
+            ],
+        ];
+        for (active, [set_srv, _, set_sampler, _]) in stages.into_iter().enumerate() {
+            let pointer_size = memory::pointer_bytes(&host);
+            let reset = host.store(168, &[0; 8]);
+            for (setter, slot, object) in [(set_srv, 4, view), (set_sampler, 2, sampler)] {
+                let pointer = host.store(160, &object.to_le_bytes()[..pointer_size]);
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    setter as u32,
+                    &[slot, 1, pointer],
+                ))
+                .unwrap();
+            }
+            for (bound, [_, get_srv, _, get_sampler]) in stages.into_iter().enumerate() {
+                for (getter, slot, object) in [(get_srv, 4, view), (get_sampler, 2, sampler)] {
+                    ready(process.invoke(
+                        &mut host,
+                        &mut backend,
+                        context,
+                        getter as u32,
+                        &[slot, 1, out],
+                    ))
+                    .unwrap();
+                    assert_eq!(
+                        memory::pointer(&host, out).unwrap(),
+                        if active == bound { object } else { 0 }
+                    );
+                }
+            }
+            for (setter, slot) in [(set_srv, 4), (set_sampler, 2)] {
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    setter as u32,
+                    &[slot, 1, reset],
+                ))
+                .unwrap();
+            }
         }
         ready(process.invoke(
             &mut host,

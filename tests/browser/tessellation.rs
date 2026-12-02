@@ -468,3 +468,91 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_extended_stage_textures(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::{AddressMode, Cull, modern::{Filter, VertexFormat, Viewport}},
+            shaders::dxbc::ResourceStage,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(114)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let (hull, domain) = modern_shader_bytes::sampled_tessellation_shaders();
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let geometry = device.create_geometry_shader(&modern_shader_bytes::sampled_geometry_shader()).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let input_layout = device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12,
+                format: VertexFormat::Float4, per_instance: false },
+        ], &vertex).map_err(js)?;
+        let vertices: [[f32; 7]; 3] = [
+            [-1., 1., 0.5, 0., 0., 0., 1.],
+            [0., 1., 0.5, 0., 0., 0., 1.],
+            [-1., -1., 0.5, 0., 0., 0., 1.],
+        ];
+        let source = device.create_buffer(BufferDesc {
+            byte_width: size_of_val(&vertices) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
+        let make_image = |base: [u8;4], mip: [u8;4]| {
+            let base = base.repeat(4);
+            device.create_texture_2d(Texture2DDesc {
+                width: 2, height: 2, mip_levels: 2, format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+            }, Some(&[TextureData { bytes: &base, row_pitch: 8 }, TextureData { bytes: &mip, row_pitch: 4 }])).map_err(js)
+        };
+        let hs = make_image([255, 0, 0, 255], [0, 255, 0, 255])?;
+        let ds = make_image([255, 0, 0, 255], [0, 0, 0, 255])?;
+        let gs = make_image([0, 0, 0, 255], [0, 0, 255, 255])?;
+        let sampler = device.create_sampler_state(SamplerDesc {
+            min: Filter::Point, mag: Filter::Point, mip: Filter::Point,
+            u: AddressMode::Clamp, v: AddressMode::Clamp, w: AddressMode::Clamp,
+            lod_min: 0., lod_max: f32::MAX,
+        }).map_err(js)?;
+        for (stage, texture) in [(ResourceStage::Hull, &hs), (ResourceStage::Domain, &ds), (ResourceStage::Geometry, &gs)] {
+            let srv = device.create_shader_resource_view(texture, 0, 2).map_err(js)?;
+            context.set_stage_shader_resource(stage, 4, Some(&srv)).map_err(js)?;
+            if stage != ResourceStage::Domain {
+                context.set_stage_sampler(stage, 2, Some(&sampler)).map_err(js)?;
+            }
+        }
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_viewport(Some(Viewport { x:0., y:0., width:8., height:8., near:0., far:1. })).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_input_layout(Some(&input_layout)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&source), 28, 0).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        for (gs, expected) in [(None, [255, 255, 0, 255]), (Some(&geometry), [255, 255, 255, 0])] {
+            context.set_geometry_shader(gs).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let offset = map.row_pitch() as usize + 4;
+            if map.bytes().unwrap()[offset..offset+4] != expected {
+                return Err(js(format!("Extended-stage texture commands (GS {}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

@@ -402,6 +402,52 @@ fn geometry_stream_signatures_can_alias_physical_output_registers() {
 }
 
 #[test]
+fn geometry_hull_and_domain_reflect_texture_reads_in_compute_wgsl() {
+    use ringdx::shaders::dxbc::{DomainShader, GeometryShader, HullShader};
+    let (hull_code, domain_code) = fixtures::sampled_tessellation_shaders();
+    let hull = HullShader::parse(&hull_code).unwrap();
+    let domain = DomainShader::parse(&domain_code).unwrap();
+    let geometry = GeometryShader::parse(&fixtures::sampled_geometry_shader()).unwrap();
+    for (source, resources, stage, samples, loads) in [
+        (
+            geometry.source(),
+            geometry.sampled_resources(),
+            ResourceStage::Geometry,
+            true,
+            false,
+        ),
+        (
+            hull.source(),
+            hull.sampled_resources(),
+            ResourceStage::Hull,
+            true,
+            true,
+        ),
+        (
+            domain.source(),
+            domain.sampled_resources(),
+            ResourceStage::Domain,
+            false,
+            true,
+        ),
+    ] {
+        assert_eq!(resources.textures.len(), 1);
+        assert_eq!(resources.textures[0].stage, stage);
+        assert_eq!(resources.textures[0].slot, 4);
+        assert_eq!(resources.samplers.len(), usize::from(samples));
+        assert_eq!(resources.uses_texture_load, loads);
+        assert_eq!(source.matches("var dx_tex4").count(), 1);
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn geometry_output_limit_counts_declared_components() {
     use ringdx::shaders::dxbc::GeometryShader;
 

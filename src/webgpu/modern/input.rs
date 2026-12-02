@@ -149,7 +149,7 @@ pub(super) fn validate(
         |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
     );
     let gather = may_gather && gpu_indices;
-    let pulls_attributes = draw.geometry.is_some();
+    let pulls_attributes = draw.geometry.is_some() || draw.tessellation.is_some();
     let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
@@ -184,10 +184,14 @@ pub(super) fn validate(
         u64::from(draw.range.start)..u64::from(draw.range.end)
     };
 
-    let inputs = draw.geometry.map_or(draw.pipeline.inputs(), |geometry| {
-        geometry.pipeline.inputs.as_slice()
-    });
-    let attribute_limit = if draw.geometry.is_some() {
+    let inputs = if let Some(geometry) = draw.geometry {
+        &geometry.pipeline.inputs
+    } else if let Some(tessellation) = draw.tessellation {
+        &tessellation.pipeline.inputs
+    } else {
+        draw.pipeline.inputs()
+    };
+    let attribute_limit = if pulls_attributes {
         32
     } else {
         limits.max_vertex_attributes.min(32)

@@ -4,7 +4,7 @@ use crate::{
         RenderError,
         modern::{
             BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
-            VertexFormat, VertexStream,
+            VertexFormat, VertexInput, VertexStream,
         },
         programmable::IndexWidth,
     },
@@ -21,11 +21,17 @@ mod stream_output;
 const THREADS: u32 = 64;
 const SCRATCH_BYTES: u64 = 32 << 20;
 
-struct Page {
-    count: u32,
-    first_primitive: u32,
-    first_instance: u32,
-    primitives_per_instance: u32,
+pub(super) struct Page {
+    pub(super) count: u32,
+    pub(super) first_primitive: u32,
+    pub(super) first_instance: u32,
+    pub(super) primitives_per_instance: u32,
+}
+
+pub(super) struct AssemblyInput<'a> {
+    pub(super) streams: &'a [VertexInput],
+    pub(super) corners: u32,
+    pub(super) registers: u32,
 }
 
 struct Scratch {
@@ -200,11 +206,14 @@ impl Renderer {
         // Raster must consume the previous page before this page can reuse its buffers.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.assemble_geometry(
+        self.assemble_capture(
             &mut encoder,
             draw,
-            &plan.inputs,
-            [corners, plan.input_register_count()],
+            AssemblyInput {
+                streams: &plan.inputs,
+                corners,
+                registers: plan.input_register_count(),
+            },
             &page,
             &scratch.vertex_input,
         )?;
@@ -361,11 +370,14 @@ impl Renderer {
         dest: &wgpu::Buffer,
     ) -> Result<()> {
         let per_instance = (draw.range.end - draw.range.start) / 3;
-        self.assemble_geometry(
+        self.assemble_capture(
             encoder,
             draw,
-            &draw.pipeline.inputs,
-            [3, input_registers],
+            AssemblyInput {
+                streams: &draw.pipeline.inputs,
+                corners: 3,
+                registers: input_registers,
+            },
             &Page {
                 count,
                 first_primitive: first % per_instance,
@@ -376,15 +388,15 @@ impl Renderer {
         )
     }
 
-    fn assemble_geometry(
+    pub(super) fn assemble_capture(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
-        inputs: &[crate::graphics::modern::VertexInput],
-        [corners, input_registers]: [u32; 2],
+        input: AssemblyInput<'_>,
         page: &Page,
         dest: &wgpu::Buffer,
     ) -> Result<()> {
+        let corners = input.corners;
         let records = page.count * corners;
         let empty = self
             .geometry
@@ -412,7 +424,8 @@ impl Renderer {
         } else {
             (empty.clone(), 0, 0, 0)
         };
-        let sources: Vec<_> = inputs
+        let sources: Vec<_> = input
+            .streams
             .iter()
             .map(|input| {
                 let stream = draw.streams[input.slot as usize]
@@ -460,23 +473,23 @@ impl Renderer {
             params[1] = [
                 page.primitives_per_instance,
                 corners,
-                input_registers + 1,
+                input.registers + 1,
                 records,
             ];
             params[3] = [offset, width, page.first_instance, index_len];
             params[4] = [0, groups[0] * THREADS, 1, 0];
             put(&empty, &params);
-            for (input, stream, gpu) in sources {
+            for (layout, stream, gpu) in sources {
                 params[2] = [
                     stream.byte_offset,
                     stream.stride,
-                    u32::from(input.per_instance),
+                    u32::from(layout.per_instance),
                     stream.data.size(),
                 ];
-                let attrs = input
+                let attrs = layout
                     .attributes
                     .iter()
-                    .filter(|attribute| attribute.location < input_registers);
+                    .filter(|attribute| attribute.location < input.registers);
                 params[4] = [attrs.clone().count() as u32, groups[0] * THREADS, 0, 0];
                 for (i, attribute) in attrs.enumerate() {
                     let format = match attribute.format {
@@ -694,7 +707,7 @@ impl State {
     }
 }
 
-fn kernel(
+pub(super) fn kernel(
     device: &wgpu::Device,
     label: &str,
     source: &str,
@@ -715,7 +728,7 @@ fn kernel(
     })
 }
 
-fn bind<const N: usize>(
+pub(super) fn bind<const N: usize>(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffers: [&wgpu::Buffer; N],
@@ -731,7 +744,7 @@ fn bind<const N: usize>(
     })
 }
 
-fn encode(
+pub(super) fn encode(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::ComputePipeline,
     group: &wgpu::BindGroup,
@@ -743,7 +756,7 @@ fn encode(
     pass.dispatch_workgroups(x, y, 1);
 }
 
-fn grid(count: u32, limit: u32) -> Result<[u32; 2]> {
+pub(super) fn grid(count: u32, limit: u32) -> Result<[u32; 2]> {
     let groups = count.div_ceil(THREADS);
     let x = groups.min(limit);
     let y = groups.div_ceil(x);

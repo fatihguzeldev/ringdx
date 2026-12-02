@@ -38,7 +38,7 @@ fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, inpu
             writeln!(source, "out.colors[{slot}] = o{slot};").unwrap();
         }
     }
-    source.push_str(if shader.program.declared_depth {
+    source.push_str(if shader.program.depth_output.is_some() {
         "out.depth = bitcast<f32>(o_depth.x);\n"
     } else {
         "out.depth = interpolated_depth;\n"

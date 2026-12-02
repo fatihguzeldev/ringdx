@@ -804,6 +804,40 @@ impl Probe {
             far: 1.,
         }))
         .map_err(js)?;
+        for samples in [4, 8] {
+            let texture = device
+                .create_multisampled_texture_2d(
+                    Texture2DDesc {
+                        format: PixelFormat::Z16,
+                        bind: TextureBind::DEPTH_STENCIL,
+                        ..desc
+                    },
+                    samples,
+                )
+                .map_err(js)?;
+            let target = device.create_depth_stencil_view(&texture, 0).map_err(js)?;
+            ctx.set_render_targets(None, Some(&target)).map_err(js)?;
+            for (greater_equal, clear, expected) in [(true, 0.625, false), (false, 0.375, true)] {
+                let shader = device
+                    .create_pixel_shader(&modern_shader_bytes::conservative_depth_pixel_shader(
+                        greater_equal,
+                    ))
+                    .map_err(js)?;
+                ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+                ctx.clear_depth_stencil_view(renderer, &target, Some(clear), None)
+                    .map_err(js)?;
+                ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.end_occlusion_predicate(renderer, &predicate)
+                    .map_err(js)?;
+                renderer.wait().await.map_err(js)?;
+                if ctx.get_occlusion_predicate_data(&predicate).map_err(js)? != Some(expected) {
+                    return Err(js(format!(
+                        "{samples}x conservative depth output: greater_equal={greater_equal}"
+                    )));
+                }
+            }
+        }
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         let points: [[f32; 8]; 2] = [
             [0., 0., 0.5, 1., 0., 1., 0., 1.],

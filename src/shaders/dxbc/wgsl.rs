@@ -203,7 +203,7 @@ fn register(reg: Register, stage: Stage) -> String {
         }
         Register::RelativeOutput(_) => unreachable!(),
         Register::Output(n) => format!("o{n}"),
-        Register::OutputDepth => "o_depth".into(),
+        Register::OutputDepth(_) => "o_depth".into(),
         Register::InputCoverage => "vec4<u32>(input_coverage)".into(),
         Register::OutputCoverage => "o_coverage".into(),
         Register::ConstantBuffer { slot, register } => {
@@ -695,7 +695,7 @@ fn emit_registers(result: &mut String, shader: &Shader) {
     {
         writeln!(result, "var o{index}: {BITS};").unwrap();
     }
-    if shader.program.declared_depth {
+    if shader.program.depth_output.is_some() {
         writeln!(result, "var o_depth: {BITS};").unwrap();
     }
     if shader.program.output_coverage {
@@ -803,7 +803,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
             };
             Some((slot, ty))
         });
-    let depth = shader.program.declared_depth;
+    let depth = shader.program.depth_output.is_some();
     let coverage = shader.program.output_coverage;
     let outputs = depth || coverage || targets.clone().next().is_some();
     if outputs {

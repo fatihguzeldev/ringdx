@@ -44,7 +44,7 @@ pub(super) enum Register {
     DomainLocation,
     Stream(u32),
     Output(u32),
-    OutputDepth,
+    OutputDepth(SystemValue),
     InputCoverage,
     OutputCoverage,
     ConstantBuffer {
@@ -532,7 +532,7 @@ pub(super) struct Program {
     pub interpolation: [[u8; 4]; MAX_SIGNATURE_REGISTERS],
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub declared_outputs: [u8; MAX_SIGNATURE_REGISTERS],
-    pub declared_depth: bool,
+    pub depth_output: Option<SystemValue>,
     pub input_coverage: bool,
     pub output_coverage: bool,
     pub force_early_depth_stencil: bool,
@@ -580,13 +580,9 @@ impl Defined {
         &mut self,
         target: (Register, u8),
         output_masks: &[u8; MAX_SIGNATURE_REGISTERS],
-        depth_declared: bool,
         at: usize,
     ) -> Result<(), ShaderError> {
         let (register, mask) = target;
-        if register == Register::OutputDepth && depth_declared {
-            return Ok(());
-        }
         let defined = match register {
             Register::Temp(index) => self.temps.get_mut(index as usize),
             Register::Output(index)
@@ -803,7 +799,7 @@ impl Cursor<'_> {
             {
                 Selection::Empty
             }
-            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 15 | 35..=37) || hull_instance => {
+            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 15 | 35..=39) || hull_instance => {
                 Selection::Swizzle([0; 4])
             }
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
@@ -852,7 +848,9 @@ impl Cursor<'_> {
                 }
             }
             (13, 0) if components == 0 => Register::Null,
-            (12, 0) if components == 1 => Register::OutputDepth,
+            (12, 0) if components == 1 => Register::OutputDepth(SystemValue::Depth),
+            (38, 0) if components == 1 => Register::OutputDepth(SystemValue::DepthGreaterEqual),
+            (39, 0) if components == 1 => Register::OutputDepth(SystemValue::DepthLessEqual),
             (15, 0) if components == 1 => Register::OutputCoverage,
             (35, 0) if components == 1 => Register::InputCoverage,
             (30, 1) => Register::Uav(self.take()?),
@@ -863,7 +861,7 @@ impl Cursor<'_> {
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=4 | 6..=8 | 11..=13 | 15..=16 | 30..=37, _) => {
+            (0..=4 | 6..=8 | 11..=13 | 15..=16 | 30..=39, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -957,7 +955,7 @@ impl Operand {
     fn write_mask(&self, at: usize) -> Result<u8, ShaderError> {
         if matches!(
             self.register,
-            Register::OutputDepth | Register::OutputCoverage
+            Register::OutputDepth(_) | Register::OutputCoverage
         ) && matches!(self.modifier, Modifier::Identity)
         {
             return Ok(1);
@@ -1106,7 +1104,12 @@ impl Program {
         if target == (Register::OutputCoverage, 1) && self.output_coverage {
             return Ok(());
         }
-        defined.write(target, output_masks, self.declared_depth, at)
+        if let (Register::OutputDepth(mode), 1) = target
+            && self.depth_output == Some(mode)
+        {
+            return Ok(());
+        }
+        defined.write(target, output_masks, at)
     }
 
     fn read(
@@ -2043,19 +2046,18 @@ impl Program {
                         }
                         continue;
                     }
-                    if operand.register == Register::OutputDepth {
+                    if let Register::OutputDepth(mode) = operand.register {
                         if code != 101
                             || stage != Stage::Pixel
                             || controls != 0
-                            || program.declared_depth
-                            || !output
-                                .iter()
-                                .any(|param| param.system_value == SystemValue::Depth)
+                            || program.depth_output.is_some()
+                            || mode != SystemValue::Depth && version < (5, 0)
+                            || !output.iter().any(|param| param.system_value == mode)
                         {
                             return Err(ShaderError::invalid(at, "invalid DXBC depth declaration"));
                         }
                         operand.write_mask(at)?;
-                        program.declared_depth = true;
+                        program.depth_output = Some(mode);
                         if operands.position != operands.words.len() {
                             return Err(ShaderError::invalid(
                                 at,

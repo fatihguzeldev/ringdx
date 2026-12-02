@@ -677,6 +677,30 @@ pub fn position_depth_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn conservative_depth_pixel_shader(greater_equal: bool) -> Vec<u8> {
+    let (reg, semantic, name, depth) = if greater_equal {
+        (38, 67, "SV_DepthGreaterEqual", 0.75_f32)
+    } else {
+        (39, 68, "SV_DepthLessEqual", 0.25_f32)
+    };
+    let scalar = (reg << 12) | 1;
+    shader(
+        0x50,
+        &[],
+        &[(name, semantic, u32::MAX)],
+        &[
+            0x0200_0065,
+            scalar,
+            0x0400_0036,
+            scalar,
+            0x0000_4001,
+            depth.to_bits(),
+            0x0100_003e,
+        ],
+    )
+}
+
+#[allow(dead_code)]
 pub fn coverage_input_pixel_shader(expected: u32, per_sample: bool) -> Vec<u8> {
     let mut inputs = vec![("SV_Coverage", 66, u32::MAX)];
     let mut program = vec![0x0200_0062, 0x0002_3001];
@@ -1331,7 +1355,7 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
             (6 | 8..=10 | 66, _) => (0, 1, 1),
-            (14 | 65, _) => (0, 3, 1),
+            (14 | 65 | 67 | 68, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),
             (64, target) => (target, 3, 15),

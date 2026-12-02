@@ -76,6 +76,8 @@ pub enum SystemValue {
     Position,
     Target,
     Depth,
+    DepthGreaterEqual,
+    DepthLessEqual,
     VertexId,
     InstanceId,
     PrimitiveId,
@@ -603,7 +605,12 @@ impl Shader {
                         && param.location < 8
                         && param.semantic_index == param.location
                 }
-                (ShaderStage::Pixel, SystemValue::Depth) => {
+                (
+                    ShaderStage::Pixel,
+                    SystemValue::Depth
+                    | SystemValue::DepthGreaterEqual
+                    | SystemValue::DepthLessEqual,
+                ) => {
                     param.component_type == ComponentType::Float
                         && param.mask == 1
                         && param.semantic_index == 0
@@ -916,7 +923,7 @@ impl Pipeline {
                 .iter()
                 .filter(|counter| counter.increment.is_some())
                 .fold(0, |mask, counter| mask | (1 << counter.slot)),
-            writes_depth: pixel.program.declared_depth,
+            writes_depth: pixel.program.depth_output.is_some(),
             writes_coverage: pixel.program.output_coverage,
             reads_coverage: pixel.program.input_coverage,
             force_early_depth_stencil: pixel.program.force_early_depth_stencil,

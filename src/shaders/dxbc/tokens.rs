@@ -2031,6 +2031,8 @@ impl Program {
                             1 => (SystemValue::Position, None),
                             6 => (SystemValue::VertexId, None),
                             8 => (SystemValue::InstanceId, None),
+                            9 if stage == Stage::Pixel => (SystemValue::FrontFace, None),
+                            10 if stage == Stage::Pixel => (SystemValue::SampleIndex, None),
                             factor if matches!(stage, Stage::Hull(Fork | Join)) => {
                                 let (system, index) = program
                                     .domain

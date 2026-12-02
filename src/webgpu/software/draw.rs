@@ -99,7 +99,7 @@ impl Program {
             }".to_owned()
         };
         fragment.push_str("
-fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>) -> DxSoftwareFragment {
+fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32) -> DxSoftwareFragment {
     let center = raster_interpolate(triangle, pixel, reciprocal);
     let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
     var at_sample = raster_interpolate(triangle, sample, reciprocal);
@@ -116,6 +116,20 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
                         "values[{slot}] = bitcast<vec4<u32>>(at_sample.position);"
                     )
                     .unwrap();
+                    continue;
+                }
+                if matches!(
+                    input.system_value,
+                    SystemValue::FrontFace | SystemValue::SampleIndex
+                ) {
+                    let lane = read.trailing_zeros();
+                    let value = if input.system_value == SystemValue::SampleIndex {
+                        sample_frequency = true;
+                        "sample_index"
+                    } else {
+                        "select(0u, 0xffffffffu, front_facing)"
+                    };
+                    writeln!(fragment, "values[{slot}][{lane}] = {value};").unwrap();
                     continue;
                 }
                 let output = outputs

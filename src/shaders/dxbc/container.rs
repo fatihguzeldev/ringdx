@@ -273,6 +273,8 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
             6 => SystemValue::VertexId,
             8 => SystemValue::InstanceId,
             7 => SystemValue::PrimitiveId,
+            9 => SystemValue::FrontFace,
+            10 => SystemValue::SampleIndex,
             11 | 13 | 15 | 16 if tag == b"PCSG" => SystemValue::TessFactor,
             12 | 14 if tag == b"PCSG" => SystemValue::InsideTessFactor,
             64 => SystemValue::Target,

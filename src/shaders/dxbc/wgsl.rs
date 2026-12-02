@@ -811,19 +811,46 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         result.push_str("}\n");
     }
     let return_type = if outputs { " -> PixelOutputs" } else { "" };
+    let mut builtin_params = String::new();
+    let mut builtin_inputs = String::new();
+    let mut builtin_args = String::new();
+    for (system, builtin, ty) in [
+        (SystemValue::FrontFace, "front_facing", "bool"),
+        (SystemValue::SampleIndex, "sample_index", "u32"),
+    ] {
+        if shader.input.iter().any(|param| {
+            param.system_value == system
+                && shader.program.input_read[param.location as usize] & param.mask != 0
+        }) {
+            write!(builtin_params, ", {builtin}: {ty}").unwrap();
+            write!(builtin_inputs, ", @builtin({builtin}) {builtin}: {ty}").unwrap();
+            write!(builtin_args, ", {builtin}").unwrap();
+        }
+    }
     writeln!(
         result,
-        "fn dx_pixel_body(input: LinkedVaryings){return_type} {{"
+        "fn dx_pixel_body(input: LinkedVaryings{builtin_params}){return_type} {{"
     )
     .unwrap();
     emit_registers(result, shader);
-    for param in shader
-        .input
-        .iter()
-        .filter(|param| param.system_value == SystemValue::Position)
-    {
+    for param in &shader.input {
         let read = shader.program.input_read[param.location as usize] & param.mask;
-        emit_unpack(result, param, "input.position", read, 15);
+        match param.system_value {
+            SystemValue::Position => emit_unpack(result, param, "input.position", read, 15),
+            SystemValue::FrontFace => {
+                emit_unpack(
+                    result,
+                    param,
+                    "select(0u, 0xffffffffu, front_facing)",
+                    read,
+                    param.mask,
+                );
+            }
+            SystemValue::SampleIndex => {
+                emit_unpack(result, param, "sample_index", read, param.mask)
+            }
+            _ => {}
+        }
     }
     for (index, varying) in varyings.iter().enumerate() {
         let value = if pull_varyings {
@@ -846,7 +873,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
     }
     result.push_str("}\n");
     let return_value = if outputs { "return " } else { "" };
-    writeln!(result, "@fragment fn pixel_main(input: LinkedVaryings){return_type} {{ {return_value}dx_pixel_body(input); }}").unwrap();
+    writeln!(result, "@fragment fn pixel_main(input: LinkedVaryings{builtin_inputs}){return_type} {{ {return_value}dx_pixel_body(input{builtin_args}); }}").unwrap();
 
     result.push_str(include_str!("../../graphics/depth24.wgsl"));
     result.push_str(include_str!("wgsl/depth24.wgsl"));
@@ -862,21 +889,25 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
     };
     writeln!(
         result,
-        "@fragment fn pixel_depth24_main(input: LinkedVaryings) -> {depth_result} {{"
+        "@fragment fn pixel_depth24_main(input: LinkedVaryings{builtin_inputs}) -> {depth_result} {{"
     )
     .unwrap();
     result.push_str("var biased = input;\nbiased.position = dx_bias_position(input.position);\n");
     if depth {
-        result.push_str("var out = dx_pixel_body(biased);\nout.depth = dx_depth24(out.depth);\n");
+        writeln!(
+            result,
+            "var out = dx_pixel_body(biased{builtin_args});\nout.depth = dx_depth24(out.depth);"
+        )
+        .unwrap();
     } else {
         writeln!(result, "var out: {depth_result};").unwrap();
         if outputs {
-            result.push_str("let colors = dx_pixel_body(biased);\n");
+            writeln!(result, "let colors = dx_pixel_body(biased{builtin_args});").unwrap();
             for (slot, _) in targets {
                 writeln!(result, "out.color{slot} = colors.color{slot};").unwrap();
             }
         } else {
-            result.push_str("dx_pixel_body(biased);\n");
+            writeln!(result, "dx_pixel_body(biased{builtin_args});").unwrap();
         }
         result.push_str("out.depth = dx_depth24(biased.position.z);\n");
     }

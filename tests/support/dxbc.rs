@@ -571,6 +571,27 @@ pub fn sample_level_pixel_shader(level: f32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_0863, 0x0010_1012, 0, system,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0700_0020, 0x0010_0012, 0, 0x0010_100a, 0, 0x0000_4001, expected,
+        0x0f00_0037, 0x0010_20f2, 0, 0x0010_000a, 0,
+        0x0000_4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x0000_4002, 0x3f80_0000, 0, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[(semantic, system, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
@@ -1155,7 +1176,7 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
-            (6 | 8, _) => (0, 1, 1),
+            (6 | 8..=10, _) => (0, 1, 1),
             (14 | 65, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),

@@ -983,6 +983,72 @@ impl Probe {
         }
         ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
             .map_err(js)?;
+        let sample = device
+            .create_pixel_shader(&modern_shader_bytes::system_value_pixel_shader(
+                "SV_SampleIndex",
+                10,
+                0,
+            ))
+            .map_err(js)?;
+        let face = device
+            .create_pixel_shader(&modern_shader_bytes::system_value_pixel_shader(
+                "SV_IsFrontFace",
+                9,
+                u32::MAX,
+            ))
+            .map_err(js)?;
+        let native = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+        let native_view = device.create_render_target_view(&native).map_err(js)?;
+        for (samples, texture, view) in [(4, &native, &native_view), (8, &multisample, &rtv)] {
+            ctx.set_render_targets(Some(view), None).map_err(js)?;
+            for (shader, front_counter_clockwise, expected) in [
+                (
+                    &sample,
+                    false,
+                    if samples == 4 {
+                        [191, 64, 0, 255]
+                    } else {
+                        [223, 32, 0, 255]
+                    },
+                ),
+                (&face, false, [0, 255, 0, 255]),
+                (&face, true, [255, 0, 0, 255]),
+            ] {
+                let state = device
+                    .create_rasterizer_state(RasterizerDesc {
+                        cull: Cull::None,
+                        front_counter_clockwise,
+                        ..Default::default()
+                    })
+                    .map_err(js)?;
+                ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+                ctx.set_pixel_shader(Some(shader)).map_err(js)?;
+                ctx.clear_render_target_view(renderer, view, [0., 0., 1., 1.])
+                    .map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (texture, 0, 0))
+                    .map_err(js)?;
+                ctx.copy_texture_2d(renderer, &staging, &resolved)
+                    .map_err(js)?;
+                let read = ctx
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                if read
+                    .bytes()
+                    .unwrap()
+                    .chunks_exact(4)
+                    .any(|pixel| pixel != expected)
+                {
+                    return Err(js(format!(
+                        "{samples}x pixel system value expected {expected:?}, got {:?}",
+                        read.bytes()
+                    )));
+                }
+                read.unmap().map_err(js)?;
+            }
+        }
+        ctx.set_rasterizer_state(None).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         for (format, components, samples) in [
             (TypedFormat::R16Float, 1, 8),

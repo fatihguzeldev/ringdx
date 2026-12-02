@@ -18,6 +18,7 @@ pub(super) struct Key {
     depth_bias_slope: u32,
     depth_bias_clamp: u32,
     depth_clip_enable: bool,
+    front_counter_clockwise: bool,
     depth: Option<wgpu::TextureFormat>,
     colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
     pub(super) write_masks: [u8; COLOR_TARGET_SLOTS],
@@ -72,6 +73,7 @@ impl Key {
                 draw.depth_bias_clamp.to_bits()
             },
             depth_clip_enable: draw.depth_clip_enable,
+            front_counter_clockwise: draw.front_counter_clockwise,
             depth,
             colors,
             write_masks,
@@ -310,10 +312,19 @@ impl State {
                 topology: primitive_topology(program.topology),
                 strip_index_format: key.strip_index.map(index_format),
                 unclipped_depth: !key.depth_clip_enable,
-                cull_mode: match key.raster.cull {
-                    Cull::None => None,
-                    Cull::Clockwise => Some(wgpu::Face::Back),
-                    Cull::CounterClockwise => Some(wgpu::Face::Front),
+                front_face: if key.front_counter_clockwise {
+                    wgpu::FrontFace::Ccw
+                } else {
+                    wgpu::FrontFace::Cw
+                },
+                cull_mode: match (key.raster.cull, key.front_counter_clockwise) {
+                    (Cull::None, _) => None,
+                    (Cull::Clockwise, true) | (Cull::CounterClockwise, false) => {
+                        Some(wgpu::Face::Back)
+                    }
+                    (Cull::Clockwise, false) | (Cull::CounterClockwise, true) => {
+                        Some(wgpu::Face::Front)
+                    }
                 },
                 ..Default::default()
             },
@@ -326,7 +337,14 @@ impl State {
                     stencil: key
                         .raster
                         .stencil
-                        .map(|back| stencil_state(key.raster.ccw_stencil.unwrap_or(back), back))
+                        .map(|cw| {
+                            let ccw = key.raster.ccw_stencil.unwrap_or(cw);
+                            if key.front_counter_clockwise {
+                                stencil_state(ccw, cw)
+                            } else {
+                                stencil_state(cw, ccw)
+                            }
+                        })
                         .unwrap_or_default(),
                     bias: if quantize_depth {
                         Default::default()

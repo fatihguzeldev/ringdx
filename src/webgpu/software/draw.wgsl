@@ -278,6 +278,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             center, center_sampled_line || covered == full_mask
         );
         let facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
+        let front_facing = facing != (draw_params.raster_state.y != 0u);
         let stencil = software_stencil(facing);
         let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
         var incoming_depth: array<f32, 8>;
@@ -285,7 +286,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         let sample_frequency = SOFTWARE_SAMPLE_FREQUENCY;
         var pixel_result: DxSoftwareFragment;
         if !sample_frequency {
-            pixel_result = software_fragment(row, representative, original_w, center, centroid, center);
+            pixel_result = software_fragment(row, representative, original_w, center, centroid, center, front_facing, 0u);
             if !pixel_result.survives { continue; }
             for (var slot = 0u; slot < SOFTWARE_COLOR_SLOTS; slot++) {
                 shader_colors[slot][0] = pixel_result.colors[slot];
@@ -308,7 +309,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             }
             let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             if sample_frequency {
-                let result = software_fragment(row, triangle, original_w, center, centroid, location);
+                let result = software_fragment(row, triangle, original_w, center, centroid, location, front_facing, index);
                 var color = result.colors[0];
                 if alpha_line { color = line_color(color, coverage_alpha); }
                 if !result.survives || (alpha_to_coverage && (alpha_coverage(color.a, samples) & bit) == 0u) {

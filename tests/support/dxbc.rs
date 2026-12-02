@@ -683,6 +683,124 @@ pub fn read_only_compute_fence_shader(varying_address: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_ordinary_subroutine_shader(
+    fence: bool,
+    conditional_target: u32,
+    nested_target: u32,
+) -> Vec<u8> {
+    const LABEL: u32 = 0x0010_a000;
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0400_009e, 0x0011_e000, 0, 4, // structured u0
+        0x0200_005f, 0x0002_4000,
+        0x0200_0068, 1,
+        0x0400_009b, 2, 1, 1,
+        0x0600_001e, 0x0010_0012, 0, 0x0002_400a, 0x4001, 1,
+        0x0300_0004, LABEL, 0, // call l0
+        0x0404_0005, 0x0002_400a, LABEL, conditional_target, // callc_nz local_index, l1
+        0x0800_00a8, 0x0011_e012, 0, 0x0002_400a, 0x4001, 0, 0x0010_000a, 0,
+        0x0100_003e,
+        0x0300_002c, LABEL, 0,
+    ];
+    if fence {
+        code.push(0x0100_48be);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 10,
+        0x0100_003e,
+        0x0300_002c, LABEL, 1,
+        0x0300_0004, LABEL, nested_target, // nested call l2
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 100,
+        0x0100_003e,
+        0x0300_002c, LABEL, 2,
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 20,
+        0x0204_003f, 0x0002_400a, // retc_nz local_index
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 1000,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
+pub fn compute_subroutine_stack_limit_shader() -> Vec<u8> {
+    const LABEL: u32 = 0x0010_a000;
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0400_009e, 0x0011_e000, 0, 4,
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+        0x0500_0036, 0x0010_0012, 0, 0x4001, 0,
+        0x0300_0004, LABEL, 0,
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 0, 0x4001, 0, 0x0010_000a, 0,
+        0x0100_003e,
+    ];
+    for label in 0..33 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0300_002c, LABEL, label,
+            0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 1,
+        ]);
+        if label < 32 {
+            code.extend([0x0300_0004, LABEL, label + 1]);
+        }
+        code.push(0x0100_003e);
+    }
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
+pub fn position_subroutine_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_005f, 0x0010_10f2, 0,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0004, 0x0010_a000, 73,
+        0x0100_003e,
+        0x0300_002c, 0x0010_a000, 73,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0)],
+        &code,
+    )
+}
+
+#[allow(dead_code)]
+pub fn derivative_subroutine_pixel_shader() -> Vec<u8> {
+    const LABEL: u32 = 0x0010_a000;
+    #[rustfmt::skip]
+    let code = [
+        0x0400_2064, 0x0010_1012, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_1006, 0,
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 0,
+        0x0504_0005, 0x0010_000a, 0, LABEL, 11,
+        0x0500_007a, 0x0010_2012, 0, 0x0010_0006, 1, // deriv_rtx_coarse after reconvergence
+        0x0800_0036, 0x0010_20e2, 0, 0x4002, 0, 0, 0, 1f32.to_bits(),
+        0x0100_003e,
+        0x0300_002c, LABEL, 11,
+        0x0300_0004, LABEL, 13,
+        0x0100_003e,
+        0x0300_002c, LABEL, 13,
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 0.25f32.to_bits(),
+        0x0304_003f, 0x0010_000a, 0,
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 100f32.to_bits(),
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &code,
+    )
+}
+
+#[allow(dead_code)]
 pub fn divergent_loop_fence_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let code = [

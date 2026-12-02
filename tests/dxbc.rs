@@ -131,6 +131,53 @@ fn recognizes_workgroup_uniform_reads_from_read_only_resources() {
 }
 
 #[test]
+fn translates_ordinary_subroutines_with_bounded_returns_and_shader_registers() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for bytes in [
+        fixtures::compute_ordinary_subroutine_shader(false, 1, 2),
+        fixtures::compute_ordinary_subroutine_shader(true, 1, 2),
+        fixtures::compute_subroutine_stack_limit_shader(),
+    ] {
+        let compute = ComputeShader::parse(&bytes).unwrap();
+        let module = naga::front::wgsl::parse_str(compute.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    for (conditional, nested, reason) in [
+        (7, 2, "unknown DXBC subroutine label"),
+        (1, 1, "recursive DXBC subroutine"),
+    ] {
+        assert_eq!(
+            ComputeShader::parse(&fixtures::compute_ordinary_subroutine_shader(
+                false,
+                conditional,
+                nested
+            ))
+            .unwrap_err()
+            .reason,
+            reason,
+        );
+    }
+    let vertex = Shader::parse(
+        &fixtures::position_subroutine_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    assert!(vertex.vertex_capture().is_ok());
+    let pixel = Shader::parse(
+        &fixtures::derivative_subroutine_pixel_shader(),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+}
+
+#[test]
 fn schedules_compute_fences_after_divergent_loops_switches_and_returns() {
     use ringdx::shaders::dxbc::ComputeShader;
     for (bytecode, shared_bytes) in [

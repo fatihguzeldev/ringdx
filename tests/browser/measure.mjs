@@ -430,6 +430,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_typed_uav_atomics");
   await verify(candidate, "verify_d3d11_float_uav_exchange");
   await verify(candidate, "verify_d3d11_coherent_compute");
+  await verify(candidate, "verify_d3d11_ordinary_subroutines");
   await verify(candidate, "verify_d3d11_compute_buffer_srvs");
   const computeBindingLimits = {
     maxStorageBuffersPerShaderStage: 10,

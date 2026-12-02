@@ -1,5 +1,83 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_ordinary_subroutines(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(290)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 8, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for (bytecode, expected) in [
+            (modern_shader_bytes::compute_ordinary_subroutine_shader(false, 1, 2), [11u32, 132]),
+            (modern_shader_bytes::compute_ordinary_subroutine_shader(true, 1, 2), [11, 132]),
+            (modern_shader_bytes::compute_subroutine_stack_limit_shader(), [32, 0]),
+        ] {
+            let output = device.create_storage_buffer(BufferDesc {
+                byte_width: 8, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
+            let view = device.create_buffer_unordered_access_view(&output, 0..2).map_err(js)?;
+            let cs = device.create_compute_shader(&bytecode).map_err(js)?;
+            context.set_compute_shader(Some(&cs)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+            context.dispatch(renderer, [1,1,1]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Compute subroutines expected {expected:?}, got {:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
+        }
+
+        let geometry: [[f32; 4]; 3] = [[-1., 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+        let vertices = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&geometry))).map_err(js)?;
+        let vs = device.create_vertex_shader(&modern_shader_bytes::position_subroutine_vertex_shader()).map_err(js)?;
+        let ps = device.create_pixel_shader(&modern_shader_bytes::derivative_subroutine_pixel_shader()).map_err(js)?;
+        let input = device.create_input_layout(&[InputElement {
+            semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
+            slot: 0, offset: 0, per_instance: false,
+        }], &vs).map_err(js)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_pixel_shader(Some(&ps)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&vertices), 16, 0).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 4., height: 2., near: 0., far: 1.})).map_err(js)?;
+        let color_desc = Texture2DDesc {
+            width: 4, height: 2, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        };
+        let image = device.create_texture_2d(color_desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&image).map_err(js)?;
+        context.set_output_merger(Some((&[Some(&target)], None)), None).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..color_desc
+        }, None).map_err(js)?;
+        context.copy_texture_2d(renderer, &staging, &image).map_err(js)?;
+        let read = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let expected = [[64u8, 0, 0, 255], [64, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]];
+        for y in 0..2 {
+            let row = (y * read.row_pitch()) as usize;
+            if &read.bytes().unwrap()[row..row + 16] != expected.as_flattened() {
+                return Err(js(format!("Subroutine derivative row {y}: {:?}", &read.bytes().unwrap()[row..row + 16])));
+            }
+        }
+        read.unmap().map_err(js)?;
+        Ok(())
+    }
+
     pub async fn verify_d3d11_coherent_compute(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, PipelineStatistics, Texture2DDesc, TextureBind, TextureUsage},

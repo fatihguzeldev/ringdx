@@ -376,7 +376,9 @@ impl Probe {
             ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
             ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
             let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-            if map.bytes().unwrap() != bytemuck::bytes_of(&[[23u32, 0, 0, 1]; 2]) {
+            let mut expected_after_read = expected;
+            expected_after_read[0] = [23, 0, 0, 1];
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected_after_read) {
                 return Err(js(format!("{format:?} compact volume scatter differed: {:?}", map.bytes())));
             }
             map.unmap().map_err(js)?;

@@ -20,7 +20,7 @@ pub(super) mod typed;
 const BOUNDS_COUNT: usize = 136;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
-const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
+pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -42,13 +42,13 @@ pub(super) struct Command {
 }
 
 // All counter UAVs share one shader binding while retaining independent view storage.
-struct CounterCopies {
+pub(super) struct CounterCopies {
     scratch: wgpu::Buffer,
     views: [Option<wgpu::Buffer>; COUNTER_SLOTS],
 }
 
 impl CounterCopies {
-    fn transfer(&self, encoder: &mut wgpu::CommandEncoder, to_scratch: bool) {
+    pub(super) fn transfer(&self, encoder: &mut wgpu::CommandEncoder, to_scratch: bool) {
         for (slot, view) in self.views.iter().enumerate() {
             if let Some(view) = view {
                 let offset = slot as u64 * 4;
@@ -311,14 +311,25 @@ impl Renderer {
         if counters.clone().next().is_none() {
             return Ok(None);
         }
+        self.prepare_counter_copies(counters).map(Some)
+    }
+
+    pub(super) fn prepare_counter_copies<'a>(
+        &mut self,
+        counters: impl Iterator<Item = (usize, Option<&'a BufferMemory>)>,
+    ) -> Result<CounterCopies> {
         let mut views = std::array::from_fn(|_| None);
         for (slot, counters) in counters {
             if let Some(counter) = counters {
                 views[slot] = Some(self.realize_buffer_memory(counter)?);
             }
         }
-        let scratch = self
-            .compute
+        let scratch = self.counter_scratch();
+        Ok(CounterCopies { scratch, views })
+    }
+
+    pub(super) fn counter_scratch(&mut self) -> wgpu::Buffer {
+        self.compute
             .counter_scratch
             .get_or_insert_with(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -330,8 +341,7 @@ impl Renderer {
                     mapped_at_creation: false,
                 })
             })
-            .clone();
-        Ok(Some(CounterCopies { scratch, views }))
+            .clone()
     }
 
     fn compute_workgroups(&mut self, dispatch: &Dispatch<'_>) -> Result<Workgroups> {

@@ -4,8 +4,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device, Error,
-                InputElement, MapMode, OutputUav, OutputUavSlot, SamplerDesc, Texture1DDesc,
-                Texture2DDesc, TextureBind, TextureUsage,
+                InputElement, MapMode, OutputUav, OutputUavSlot, SamplerDesc, SamplerOptions,
+                Texture1DDesc, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
             graphics::{
@@ -69,6 +69,24 @@ impl Probe {
             .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
             .map_err(js)?;
 
+        let comparison = device
+            .create_sampler_state_with_options(
+                SamplerDesc {
+                    min: Filter::Point,
+                    mag: Filter::Point,
+                    mip: Filter::Point,
+                    u: AddressMode::Clamp,
+                    v: AddressMode::Clamp,
+                    w: AddressMode::Clamp,
+                    lod_min: 0.0,
+                    lod_max: f32::MAX,
+                },
+                SamplerOptions {
+                    comparison: Some(Compare::Equal),
+                    ..Default::default()
+                },
+            )
+            .map_err(js)?;
         for (format, typed, sample_counts) in [
             (PixelFormat::Z24S8, 45, &[1, 4, 8][..]),
             (PixelFormat::Z32Float, 40, &[1, 4, 8][..]),
@@ -350,6 +368,59 @@ impl Probe {
                             )));
                         }
                         mapped.unmap().map_err(fail)?;
+
+                        if samples == 1 {
+                            ctx.set_sampler(ShaderStage::Pixel, 2, Some(&comparison))
+                                .map_err(fail)?;
+                            for (bytes, expected) in [
+                                (
+                                    modern_shader_bytes::comparison_pixel_shader(
+                                        3, [0.5; 4], exact, true,
+                                    ),
+                                    1.0f32,
+                                ),
+                                (
+                                    modern_shader_bytes::gather_pixel_shader(
+                                        3,
+                                        [0.5; 4],
+                                        0,
+                                        Some(exact),
+                                        None,
+                                        false,
+                                    ),
+                                    1.0,
+                                ),
+                                (
+                                    modern_shader_bytes::comparison_pixel_shader(
+                                        3,
+                                        [0.5; 4],
+                                        exact - 0.005,
+                                        true,
+                                    ),
+                                    0.0,
+                                ),
+                            ] {
+                                let shader = device.create_pixel_shader(&bytes).map_err(fail)?;
+                                ctx.set_pixel_shader(Some(&shader)).map_err(fail)?;
+                                ctx.draw(renderer, 3, 0).map_err(fail)?;
+                                ctx.copy_texture_2d(renderer, &staging, &output)
+                                    .map_err(fail)?;
+                                let mapped = ctx
+                                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                                    .await
+                                    .map_err(fail)?;
+                                if &mapped.bytes().unwrap()[..16]
+                                    != bytemuck::bytes_of(&[expected; 4])
+                                {
+                                    return Err(js(format!(
+                                        "{format:?} depth comparison at {exact} produced {:?}, expected {expected}",
+                                        &mapped.bytes().unwrap()[..16]
+                                    )));
+                                }
+                                mapped.unmap().map_err(fail)?;
+                            }
+                            ctx.set_sampler(ShaderStage::Pixel, 2, None).map_err(fail)?;
+                        }
 
                         if let Some(stencil_plane) = &stencil_plane {
                             let changed_stencil = changed

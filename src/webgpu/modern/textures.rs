@@ -1200,7 +1200,7 @@ impl Renderer {
         sampler: impl Fn(SamplerUse) -> Option<SamplerBinding>,
         storage: StorageInputs<'_, '_>,
     ) -> Result<Rc<Bindings>> {
-        let feature = self.device.features();
+        let feature = self.features;
         for &binding in program.textures {
             if binding.dimension.is_multisampled() && !matches!(binding.samples, 0 | 4 | 8) {
                 return Err(RenderError::Unsupported);

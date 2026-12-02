@@ -299,11 +299,8 @@ impl Renderer {
                 || matches!(target.format(), PixelFormat::Typed(format) if format.packed16_channels().is_some())
         });
         let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
-        let software_depth_clip = !draw.depth_clip_enable
-            && !self
-                .device
-                .features()
-                .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+        let software_depth_clip =
+            !draw.depth_clip_enable && !self.features.contains(wgpu::Features::DEPTH_CLIP_CONTROL);
         let software_lines = matches!(
             draw.pipeline.topology,
             Assembly::Lines | Assembly::LineStrip
@@ -441,8 +438,7 @@ impl Renderer {
         }
         if draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
             || !self
-                .device
-                .features()
+                .features
                 .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
         {
             return Err(RenderError::Unsupported);
@@ -833,7 +829,7 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let features = self.device.features();
+        let features = self.features;
         let mut colors = [None; COLOR_TARGET_SLOTS];
         let mut attachment_bytes = 0u32;
         let target_components = draw.pipeline.pixel_target_components();
@@ -968,7 +964,7 @@ impl Renderer {
                 true,
             );
         }
-        textures::validate(draw, &self.limits, self.device.features())?;
+        textures::validate(draw, &self.limits, self.features)?;
         self.prepare_raster_buffer_srvs(draw, 0..2)?;
         let storage_textures = self.prepare_pixel_textures(draw, textures::GROUP)?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
@@ -1144,8 +1140,7 @@ impl Renderer {
         }
         if draw.instances.start != 0
             && !self
-                .device
-                .features()
+                .features
                 .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
         {
             return Err(RenderError::Unsupported);

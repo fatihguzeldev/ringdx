@@ -117,6 +117,7 @@ const D3D11_MIN_ATOMIC_WINDOW_BYTES: u64 = 8 * D3D11_MIN_ATOMIC_RESOURCE_BYTES;
 
 pub struct Renderer {
     limits: wgpu::Limits,
+    features: wgpu::Features,
     atomic_storage_binding_size: u64,
     fallback_adapter: bool,
     read_write_storage_textures: bool,
@@ -274,6 +275,7 @@ impl Renderer {
             device_loss.clone(),
         );
         let actual = device.limits();
+        let features = device.features();
         let atomic_storage_binding_size = actual
             .max_storage_buffer_binding_size
             .min(actual.max_buffer_size);
@@ -294,6 +296,7 @@ impl Renderer {
         };
         Ok(Self {
             limits,
+            features,
             atomic_storage_binding_size,
             fallback_adapter,
             read_write_storage_textures: instance

@@ -249,10 +249,6 @@ impl State {
     }
 }
 
-fn needs_cpu_indirect(draw: &Draw<'_>) -> bool {
-    draw.tessellation.is_some() || draw.geometry.is_some() || draw.pipeline.has_stepped_instances()
-}
-
 fn indirect_argument_range(
     draw: &Draw<'_>,
     arguments: &BufferMemory,
@@ -267,6 +263,75 @@ fn indirect_argument_range(
 }
 
 impl Renderer {
+    fn uses_software_raster(
+        &self,
+        draw: &Draw<'_>,
+        scopes: &[BufferMemory],
+        captured: bool,
+    ) -> bool {
+        let first_attachment = draw.attachments().next();
+        let samples = first_attachment.map_or(1, Image::sample_count);
+        let wide_varyings =
+            draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables;
+        let v = draw.viewport;
+        let right = v.x + v.width;
+        let bottom = v.y + v.height;
+        let software_target = draw.targets.iter().flatten().any(|target| {
+            super::software::emulates_color(target.format())
+                || matches!(target.format(), PixelFormat::Typed(format) if format.packed16_channels().is_some())
+        });
+        let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
+        let software_depth_clip = !draw.depth_clip_enable
+            && !self
+                .device
+                .features()
+                .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+        let software_lines = matches!(
+            draw.pipeline.topology,
+            Assembly::Lines | Assembly::LineStrip
+        ) && draw.line_rasterization
+            != crate::graphics::modern::LineRasterization::Aliased;
+        let wireframe = draw.raster.fill == FillMode::Wireframe
+            && matches!(
+                draw.pipeline.topology,
+                Assembly::Triangles | Assembly::TriangleStrip
+            );
+        let extent = self.limits.max_texture_dimension_2d as f32;
+        let headroom = 2.0 * extent;
+        let software_viewport = v.width > extent
+            || v.height > extent
+            || v.x < -headroom
+            || v.y < -headroom
+            || right > headroom - 1.0
+            || bottom > headroom - 1.0;
+        let unbound_coverage_target = draw.alpha_to_coverage
+            && samples > 1
+            && !draw.pipeline.writes_coverage()
+            && draw.targets[0].is_none();
+        first_attachment.is_none()
+            || (wide_varyings && !capture_stage && !captured)
+            || software_depth_clip
+            || software_lines
+            || wireframe
+            || software_viewport
+            || samples > 1 && draw.sample_pattern != SamplePattern::Default
+            || unbound_coverage_target
+            || draw
+                .attachments()
+                .any(|image| self.uses_packed_samples(image))
+            || !draw.occlusion_counts.is_empty()
+            || (draw.pipeline.forces_early_depth_stencil()
+                && (draw.depth.is_some() || !scopes.is_empty()))
+            || software_target
+    }
+
+    fn needs_cpu_indirect(&self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> bool {
+        draw.tessellation.is_some()
+            || draw.geometry.is_some()
+            || draw.pipeline.has_stepped_instances()
+            || self.uses_software_raster(draw, scopes, false)
+    }
+
     pub(super) async fn render_indirect_with_readback(
         &mut self,
         draw: &Draw<'_>,
@@ -274,7 +339,7 @@ impl Renderer {
         offset: u32,
         scopes: &[BufferMemory],
     ) -> Result<()> {
-        if !needs_cpu_indirect(draw)
+        if !self.needs_cpu_indirect(draw, scopes)
             || arguments.is_initial_zero()
             || arguments.cpu_contents().is_some()
         {
@@ -328,7 +393,7 @@ impl Renderer {
         let indexed = draw.indices.is_some();
         let size = range.end - range.start;
         let cpu = arguments.cpu_contents();
-        if needs_cpu_indirect(draw)
+        if self.needs_cpu_indirect(draw, scopes)
             || cpu.is_some()
                 && (draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
                     || input::needs_vertex_pull(draw.pipeline.inputs(), &self.limits))
@@ -647,55 +712,8 @@ impl Renderer {
             return Ok(());
         };
         let samples = first_attachment.map_or(1, Image::sample_count);
-        let software_target = draw.targets.iter().flatten().any(|target| {
-            super::software::emulates_color(target.format())
-                || matches!(target.format(), PixelFormat::Typed(format) if format.packed16_channels().is_some())
-        });
-        let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
         let captured = indirect.is_some_and(|args| args.captured.is_some());
-        let software_depth_clip = !draw.depth_clip_enable
-            && !self
-                .device
-                .features()
-                .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
-        let software_lines = matches!(
-            draw.pipeline.topology,
-            Assembly::Lines | Assembly::LineStrip
-        ) && draw.line_rasterization
-            != crate::graphics::modern::LineRasterization::Aliased;
-        let wireframe = draw.raster.fill == FillMode::Wireframe
-            && matches!(
-                draw.pipeline.topology,
-                Assembly::Triangles | Assembly::TriangleStrip
-            );
-        let extent = self.limits.max_texture_dimension_2d as f32;
-        let headroom = 2.0 * extent;
-        let software_viewport = v.width > extent
-            || v.height > extent
-            || v.x < -headroom
-            || v.y < -headroom
-            || right > headroom - 1.0
-            || bottom > headroom - 1.0;
-        let unbound_coverage_target = draw.alpha_to_coverage
-            && samples > 1
-            && !draw.pipeline.writes_coverage()
-            && draw.targets[0].is_none();
-        if first_attachment.is_none()
-            || (wide_varyings && !capture_stage && !captured)
-            || software_depth_clip
-            || software_lines
-            || wireframe
-            || software_viewport
-            || samples > 1 && draw.sample_pattern != SamplePattern::Default
-            || unbound_coverage_target
-            || draw
-                .attachments()
-                .any(|image| self.uses_packed_samples(image))
-            || !draw.occlusion_counts.is_empty()
-            || (draw.pipeline.forces_early_depth_stencil()
-                && (draw.depth.is_some() || !scopes.is_empty()))
-            || software_target
-        {
+        if self.uses_software_raster(draw, scopes, captured) {
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
                 || remap.is_some()
             {

@@ -7,7 +7,11 @@ impl Probe {
                 Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
-            graphics::{Cull, modern::VertexFormat, programmable::Assembly},
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
             shaders::ShaderStage,
         };
         let renderer = &mut self.renderer;
@@ -84,6 +88,15 @@ impl Probe {
             )
             .map_err(js)?;
         ctx.set_render_target(Some(&target)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
         ctx.draw(renderer, 3, 0).map_err(js)?;
         let ready = renderer.statistics();
         ctx.draw(renderer, 3, 0).map_err(js)?;

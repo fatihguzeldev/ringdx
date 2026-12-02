@@ -1,4 +1,4 @@
-use super::{Renderer, Result, compute};
+use super::{Renderer, Result, compute, modern::IndirectRaster};
 use crate::{
     graphics::{
         RenderError,
@@ -280,7 +280,7 @@ impl Renderer {
                 ..*draw
             },
             scopes,
-            Some(&scratch.arguments),
+            Some(&IndirectRaster::geometry(&scratch.arguments)),
         )
     }
 

@@ -558,6 +558,15 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn draw_modern_indirect(
+        &mut self,
+        _draw: &super::modern::Draw<'_>,
+        _arguments: &super::modern::BufferMemory,
+        _offset: u32,
+        _scopes: &[super::modern::BufferMemory],
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn finish_occlusion(
         &mut self,
         _scope: &super::modern::BufferMemory,

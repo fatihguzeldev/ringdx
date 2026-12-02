@@ -8,14 +8,13 @@ use std::{
 const SIZE: u64 = 16;
 
 pub(super) struct Binding {
-    values: [u32; 2],
-    slice: Slice,
+    upload: Option<([u32; 2], Slice)>,
     pub group: wgpu::BindGroup,
 }
 
 impl Binding {
     pub(super) fn offset(&self) -> u32 {
-        self.slice.offset
+        self.upload.as_ref().map_or(0, |(_, slice)| slice.offset)
     }
 }
 
@@ -68,7 +67,10 @@ impl Cache {
             if instance { draw.instances.start } else { 0 },
         ];
         if let Some(binding) = &self.last
-            && binding.values == values
+            && binding
+                .upload
+                .as_ref()
+                .is_some_and(|(previous, _)| *previous == values)
         {
             return Ok(Some(binding.clone()));
         }
@@ -108,12 +110,30 @@ impl Cache {
             group
         };
         let binding = Rc::new(Binding {
-            values,
-            slice,
+            upload: Some((values, slice)),
             group,
         });
         self.last = Some(binding.clone());
         Ok(Some(binding))
+    }
+
+    pub(super) fn gpu_binding(
+        &mut self,
+        device: &wgpu::Device,
+        values: &wgpu::Buffer,
+    ) -> Rc<Binding> {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D indirect draw system values"),
+            layout: self.layout(device),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: values.as_entire_binding(),
+            }],
+        });
+        Rc::new(Binding {
+            upload: None,
+            group,
+        })
     }
 
     pub(super) fn flush(&mut self, queue: &wgpu::Queue) {

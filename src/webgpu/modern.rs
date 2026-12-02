@@ -20,6 +20,7 @@ use std::{
     ops::Range,
     rc::{Rc, Weak},
 };
+use wgpu::util::DeviceExt;
 
 // WebGPU budgets BGRA8 render targets at eight bytes per sample.
 pub(super) const COLOR_ATTACHMENT_COST: u32 = 8;
@@ -34,6 +35,7 @@ pub(super) struct State {
     packed: input::pack::Cache,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
+    indirect_ids: Option<wgpu::ComputePipeline>,
     texture_cache: textures::Cache,
     occlusion: occlusion::State,
 }
@@ -145,11 +147,28 @@ impl Bindings {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct IndirectRaster {
+    buffer: wgpu::Buffer,
+    offset: u64,
+    ids: Option<Rc<draw_ids::Binding>>,
+}
+
+impl IndirectRaster {
+    pub(super) fn geometry(buffer: &wgpu::Buffer) -> Self {
+        Self {
+            buffer: buffer.clone(),
+            offset: 0,
+            ids: None,
+        }
+    }
+}
+
 struct Command {
     bindings: Rc<Bindings>,
     viewport: Viewport,
     range: Range<u32>,
-    indirect: Option<wgpu::Buffer>,
+    indirect: Option<IndirectRaster>,
     base_vertex: i32,
     instances: Range<u32>,
     ids: Option<Rc<draw_ids::Binding>>,
@@ -215,11 +234,122 @@ impl Renderer {
         self.render_modern_draw(draw, scopes, None)
     }
 
+    pub(super) fn render_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        offset: u32,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        self.live()?;
+        if draw.geometry.is_some()
+            || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
+            || !self
+                .device
+                .features()
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let indexed = draw.indices.is_some();
+        let size = if indexed { 20 } else { 16 };
+        if !offset.is_multiple_of(4)
+            || offset
+                .checked_add(size)
+                .is_none_or(|end| end > arguments.size())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+
+        let buffer = self.realize_buffer_memory(arguments)?;
+        let ids = if draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id() {
+            self.flush()?;
+            let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
+            let start = u64::from(offset) / alignment * alignment;
+            let words = ((u64::from(offset) - start) / 4) as u32;
+            let source_size = u64::from(words * 4 + size);
+            let parameters = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D indirect draw argument location"),
+                    contents: bytemuck::bytes_of(&[words, u32::from(indexed), 0, 0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let values = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D indirect draw system offsets"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let pipeline = self.modern.indirect_ids.get_or_insert_with(|| {
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Direct3D indirect draw system offsets"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            include_str!("modern/indirect_ids.wgsl").into(),
+                        ),
+                    });
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("Direct3D indirect draw system offsets"),
+                        module: &module,
+                        entry_point: Some("prepare_ids"),
+                        cache: None,
+                        layout: None,
+                        compilation_options: Default::default(),
+                    })
+            });
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D indirect draw system offset resources"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &buffer,
+                            offset: start,
+                            size: wgpu::BufferSize::new(source_size),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: values.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: parameters.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            self.queue.submit([encoder.finish()]);
+            Some(self.modern.draw_ids.gpu_binding(&self.device, &values))
+        } else {
+            None
+        };
+        self.render_modern_draw(
+            draw,
+            scopes,
+            Some(&IndirectRaster {
+                buffer,
+                offset: u64::from(offset),
+                ids,
+            }),
+        )
+    }
+
     pub(super) fn render_modern_draw(
         &mut self,
         draw: &Draw<'_>,
         scopes: &[BufferMemory],
-        indirect: Option<&wgpu::Buffer>,
+        indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
         self.live()?;
         if draw.range.start > draw.range.end
@@ -228,7 +358,7 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        if draw.range.is_empty() || draw.instances.is_empty() {
+        if indirect.is_none() && (draw.range.is_empty() || draw.instances.is_empty()) {
             return Ok(());
         }
         if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
@@ -400,12 +530,16 @@ impl Renderer {
             .commands
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        let ids = self.modern.draw_ids.record(
-            &self.device,
-            &self.limits,
-            draw,
-            &mut self.stats.geometry_bytes_uploaded,
-        )?;
+        let ids = if let Some(indirect) = indirect {
+            indirect.ids.clone()
+        } else {
+            self.modern.draw_ids.record(
+                &self.device,
+                &self.limits,
+                draw,
+                &mut self.stats.geometry_bytes_uploaded,
+            )?
+        };
         let occlusion_run = self.record_occlusion(scopes)?;
         let pass = self.modern.pass.as_mut().unwrap();
         if let Some(textures) = &bindings.textures
@@ -711,8 +845,12 @@ impl Renderer {
                         ids = current;
                     }
                 }
-                if let Some(buffer) = &command.indirect {
-                    pass.draw_indirect(buffer, 0);
+                if let Some(indirect) = &command.indirect {
+                    if command.bindings.index.is_some() {
+                        pass.draw_indexed_indirect(&indirect.buffer, indirect.offset);
+                    } else {
+                        pass.draw_indirect(&indirect.buffer, indirect.offset);
+                    }
                 } else if command.bindings.index.is_some() {
                     pass.draw_indexed(
                         command.range.clone(),

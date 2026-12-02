@@ -37,6 +37,11 @@ enum Work {
     },
     Dispatch([u32; 3]),
     DispatchIndirect(Rc<BufferStorage>, u32),
+    DrawIndirect {
+        arguments: Rc<BufferStorage>,
+        offset: u32,
+        indexed: bool,
+    },
 }
 
 pub struct DeferredContext {
@@ -234,6 +239,33 @@ impl DeferredContext {
             Some(base_vertex),
             draw_range(start_instance, instance_count)?,
         )
+    }
+
+    pub fn draw_instanced_indirect(&mut self, arguments: &Buffer, offset: u32) -> Result<()> {
+        self.record_indirect_draw(arguments, offset, false)
+    }
+
+    pub fn draw_indexed_instanced_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u32,
+    ) -> Result<()> {
+        self.record_indirect_draw(arguments, offset, true)
+    }
+
+    fn record_indirect_draw(
+        &mut self,
+        arguments: &Buffer,
+        offset: u32,
+        indexed: bool,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        arguments.check_indirect(&self.context.0, offset, if indexed { 20 } else { 16 })?;
+        self.record_work(Work::DrawIndirect {
+            arguments: arguments.1.clone(),
+            offset,
+            indexed,
+        })
     }
 
     pub fn dispatch(&mut self, groups: [u32; 3]) -> Result<()> {
@@ -434,6 +466,20 @@ impl ImmediateContext {
                                 *base_vertex,
                                 instances.clone(),
                             )?;
+                        }
+                        Work::DrawIndirect {
+                            arguments,
+                            offset,
+                            indexed,
+                        } => {
+                            let arguments = Buffer(self.0.clone(), arguments.clone());
+                            if *indexed {
+                                self.draw_indexed_instanced_indirect(
+                                    renderer, &arguments, *offset,
+                                )?;
+                            } else {
+                                self.draw_instanced_indirect(renderer, &arguments, *offset)?;
+                            }
                         }
                         Work::Dispatch(groups) => self.dispatch(renderer, *groups)?,
                         Work::DispatchIndirect(buffer, offset) => {

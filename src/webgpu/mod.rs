@@ -219,7 +219,8 @@ impl Renderer {
                         | wgpu::Features::FLOAT32_FILTERABLE
                         | wgpu::Features::FLOAT32_BLENDABLE
                         | wgpu::Features::RG11B10UFLOAT_RENDERABLE
-                        | wgpu::Features::DEPTH32FLOAT_STENCIL8),
+                        | wgpu::Features::DEPTH32FLOAT_STENCIL8
+                        | wgpu::Features::INDIRECT_FIRST_INSTANCE),
                 required_limits: limits,
                 ..Default::default()
             })
@@ -854,6 +855,16 @@ impl Render for Renderer {
         scopes: &[crate::graphics::modern::BufferMemory],
     ) -> Result<()> {
         self.render_modern(draw, scopes)
+    }
+
+    fn draw_modern_indirect(
+        &mut self,
+        draw: &crate::graphics::modern::Draw<'_>,
+        arguments: &crate::graphics::modern::BufferMemory,
+        offset: u32,
+        scopes: &[crate::graphics::modern::BufferMemory],
+    ) -> Result<()> {
+        self.render_indirect(draw, arguments, offset, scopes)
     }
 
     fn finish_occlusion(

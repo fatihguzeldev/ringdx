@@ -406,6 +406,55 @@ impl ImmediateContext {
         )
     }
 
+    pub fn draw_instanced_indirect(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+    ) -> Result<()> {
+        self.submit_indirect_draw(renderer, arguments, offset, false)
+    }
+
+    pub fn draw_indexed_instanced_indirect(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+    ) -> Result<()> {
+        self.submit_indirect_draw(renderer, arguments, offset, true)
+    }
+
+    fn submit_indirect_draw(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+        indexed: bool,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        arguments.check_indirect(&self.0, offset, if indexed { 20 } else { 16 })?;
+        let Some(prepared) = self.context_state().prepared(false)? else {
+            return Ok(());
+        };
+        let indices = if indexed {
+            Some(
+                prepared
+                    .indices
+                    .as_ref()
+                    .map_err(|&error| error)?
+                    .as_ref()
+                    .ok_or(Error::UNSUPPORTED)?,
+            )
+        } else {
+            None
+        };
+        let draw = prepared.packet(indices, 0..0, 0, 0..0);
+        let scopes = self.context_state().occlusion.borrow().clone();
+        renderer
+            .draw_modern_indirect(&draw, &arguments.1.memory, offset, &scopes)
+            .map_err(|error| self.0.render_error(error))
+    }
+
     pub(in crate::direct3d11) fn submit_draw(
         &self,
         renderer: &mut impl Renderer,
@@ -437,34 +486,7 @@ impl ImmediateContext {
         } else {
             (None, range)
         };
-        let draw = modern::Draw {
-            targets: std::array::from_fn(|slot| {
-                prepared.targets[slot].as_ref().map(|view| view.image())
-            }),
-            depth: prepared.depth.as_ref().map(|depth| depth.image()),
-            pipeline: &prepared.pipeline,
-            geometry: prepared.geometry.as_ref().map(|pass| modern::GeometryDraw {
-                pipeline: &pass.plan,
-                vertex_constants: &pass.vertex_constants,
-                geometry_constants: &pass.geometry_constants,
-            }),
-            streams: &prepared.streams,
-            indices,
-            constants: [&prepared.constants[0], &prepared.constants[1]],
-            textures: [&prepared.textures[0], &prepared.textures[1]],
-            samplers: [&prepared.samplers[0], &prepared.samplers[1]],
-            range,
-            base_vertex: base_vertex.unwrap_or(0),
-            instances,
-            viewport: prepared.viewport,
-            raster: prepared.output.raster.clone(),
-            color_outputs: prepared.output.color_outputs,
-            alpha_to_coverage: prepared.output.alpha_to_coverage,
-            depth_bias_slope: prepared.output.depth_bias_slope,
-            stencil_reference: prepared.output.stencil_reference,
-            blend_constant: prepared.output.blend_constant,
-            scissor: prepared.output.scissor,
-        };
+        let draw = prepared.packet(indices, range, base_vertex.unwrap_or(0), instances);
         let scopes = {
             let active = self.context_state().occlusion.borrow();
             (!active.is_empty()).then(|| active.clone())
@@ -474,6 +496,45 @@ impl ImmediateContext {
             Some(scopes) => renderer.draw_modern_with_occlusion(&draw, &scopes),
         };
         result.map_err(|error| self.0.render_error(error))
+    }
+}
+
+impl PreparedDraw {
+    fn packet<'a>(
+        &'a self,
+        indices: Option<&'a modern::IndexBuffer>,
+        range: Range<u32>,
+        base_vertex: i32,
+        instances: Range<u32>,
+    ) -> modern::Draw<'a> {
+        modern::Draw {
+            targets: std::array::from_fn(|slot| {
+                self.targets[slot].as_ref().map(|view| view.image())
+            }),
+            depth: self.depth.as_ref().map(|depth| depth.image()),
+            pipeline: &self.pipeline,
+            geometry: self.geometry.as_ref().map(|pass| modern::GeometryDraw {
+                pipeline: &pass.plan,
+                vertex_constants: &pass.vertex_constants,
+                geometry_constants: &pass.geometry_constants,
+            }),
+            streams: &self.streams,
+            indices,
+            constants: [&self.constants[0], &self.constants[1]],
+            textures: [&self.textures[0], &self.textures[1]],
+            samplers: [&self.samplers[0], &self.samplers[1]],
+            range,
+            base_vertex,
+            instances,
+            viewport: self.viewport,
+            raster: self.output.raster.clone(),
+            color_outputs: self.output.color_outputs,
+            alpha_to_coverage: self.output.alpha_to_coverage,
+            depth_bias_slope: self.output.depth_bias_slope,
+            stencil_reference: self.output.stencil_reference,
+            blend_constant: self.output.blend_constant,
+            scissor: self.output.scissor,
+        }
     }
 }
 

@@ -127,6 +127,29 @@ pub fn geometry_system_ids_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn geometry_select_line_vertex_shader(index: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0100_105d, // dcl_input_primitive line
+        0x0100_085c, // dcl_output_topology pointlist
+        0x0200_005e, 1, // dcl_maxOutputVertexCount 1
+        0x0500_0061, 0x0020_10f2, 2, 0, 1, // dcl_input_siv v[2][0], position
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0200_0068, 1, // dcl_temps 1
+        0x0500_0036, 0x0010_0012, 0, 0x0000_4001, index, // mov r0.x, l(index)
+        0x0800_0036, 0x0010_20f2, 0, 0x00e0_1e46, 1, 0x0010_000a, 0, 0, // mov o0, v[1+r0.x][0]
+        0x0100_0013, // emit
+        0x0100_003e,
+    ];
+    shader(
+        0x0002_0040,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Position", 1, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn compute_fill_shader() -> Vec<u8> {
     compute_fill_shader_from(7)
 }

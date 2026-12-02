@@ -41,6 +41,7 @@ pub(super) struct GeometryDeclarations {
     pub max_vertices: Option<u32>,
     pub instances: Option<u32>,
     pub input_rows: [u32; 32],
+    pub relative_vertices: bool,
     pub declared_ids: [bool; 2],
     pub read_ids: [bool; 2],
 }

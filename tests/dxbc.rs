@@ -275,6 +275,25 @@ fn geometry_primitive_id_resets_for_each_graphics_instance() {
 }
 
 #[test]
+fn geometry_relative_vertex_access_is_bounded_to_its_primitive() {
+    use ringdx::shaders::dxbc::{GeometryInput, GeometryShader};
+
+    let shader = GeometryShader::parse(&fixtures::geometry_select_line_vertex_shader(0)).unwrap();
+    assert_eq!(shader.input_primitive(), GeometryInput::Line);
+    assert_eq!(shader.input_read_masks(), [15]);
+    let source = shader.source();
+    assert!(source.contains("if vertex >= 2u { return vec4<u32>(0u); }"));
+    assert!(source.contains("geom_read(geom_input_base, geom_input_stride, (r0.x + 1u), 0u)"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

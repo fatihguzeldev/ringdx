@@ -79,8 +79,18 @@ fn register(reg: Register, stage: Stage) -> String {
             ..
         } => unreachable!(),
         Register::Input(n) => format!("v{n}"),
-        Register::GeometryInput { vertex, register } => {
+        Register::GeometryInput {
+            vertex: RegisterIndex::Immediate(vertex),
+            register,
+        } => {
             format!("geom_input[geom_input_base + {vertex}u * geom_input_stride + {register}u]")
+        }
+        Register::GeometryInput {
+            vertex: RegisterIndex::Relative(vertex),
+            register,
+        } => {
+            let vertex = relative_index(vertex);
+            format!("geom_read(geom_input_base, geom_input_stride, {vertex}, {register}u)")
         }
         Register::GeometryId(id) => {
             let value = match id {

@@ -16,15 +16,27 @@ const MAX_STORAGE_BINDINGS: usize = 136;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Register {
     Temp(u32),
-    IndexableTemp { bank: u32, index: RegisterIndex },
+    IndexableTemp {
+        bank: u32,
+        index: RegisterIndex,
+    },
     Input(u32),
-    GeometryInput { vertex: u32, register: u32 },
+    GeometryInput {
+        vertex: RegisterIndex,
+        register: u32,
+    },
     GeometryId(GeometryId),
     Stream(u32),
     Output(u32),
     OutputDepth,
-    ConstantBuffer { slot: u32, register: u32 },
-    RelativeConstantBuffer { slot: u32, index: RelativeIndex },
+    ConstantBuffer {
+        slot: u32,
+        register: u32,
+    },
+    RelativeConstantBuffer {
+        slot: u32,
+        index: RelativeIndex,
+    },
     Resource(u32),
     Sampler(u32),
     Uav(u32),
@@ -525,7 +537,8 @@ impl Cursor<'_> {
         let indices = (word >> 22) & 511;
         let dynamic_index =
             !relative && matches!(file, 3 | 8) && dimensions == 2 && matches!(indices, 16 | 24);
-        if indices != 0 && !dynamic_index {
+        let dynamic_vertex = !relative && file == 1 && dimensions == 2 && matches!(indices, 2 | 3);
+        if indices != 0 && !dynamic_index && !dynamic_vertex {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -559,7 +572,7 @@ impl Cursor<'_> {
             (0, 1) => Register::Temp(self.take()?),
             (1, 1) => Register::Input(self.take()?),
             (1, 2) => Register::GeometryInput {
-                vertex: self.take()?,
+                vertex: self.index(indices)?,
                 register: self.take()?,
             },
             (11 | 37, 0) => Register::GeometryId(if file == 11 {
@@ -575,12 +588,7 @@ impl Cursor<'_> {
             (7, 1) => Register::Resource(self.take()?),
             (3 | 8, 2) => {
                 let slot = self.take()?;
-                let index = if dynamic_index {
-                    let base = if indices == 24 { self.take()? } else { 0 };
-                    RegisterIndex::Relative(self.relative_index(base)?)
-                } else {
-                    RegisterIndex::Immediate(self.take()?)
-                };
+                let index = self.index(indices >> 3)?;
                 match (file, index) {
                     (3, index) => Register::IndexableTemp { bank: slot, index },
                     (_, RegisterIndex::Immediate(register)) => {
@@ -612,6 +620,18 @@ impl Cursor<'_> {
             register,
             selection,
             modifier,
+        })
+    }
+
+    fn index(&mut self, representation: u32) -> Result<RegisterIndex, ShaderError> {
+        Ok(match representation {
+            0 => RegisterIndex::Immediate(self.take()?),
+            2 => RegisterIndex::Relative(self.relative_index(0)?),
+            3 => {
+                let base = self.take()?;
+                RegisterIndex::Relative(self.relative_index(base)?)
+            }
+            _ => unreachable!(),
         })
     }
 
@@ -814,14 +834,19 @@ impl Program {
                 .unwrap_or_default(),
             Register::GeometryInput { vertex, register } => {
                 let index = register as usize;
-                if !self
-                    .geometry
-                    .input_rows
-                    .get(index)
-                    .is_some_and(|&rows| vertex < rows)
-                {
+                let available = self.geometry.input_rows.get(index).is_some_and(|&rows| {
+                    rows != 0
+                        && match vertex {
+                            RegisterIndex::Immediate(vertex) => vertex < rows,
+                            RegisterIndex::Relative(relative) => {
+                                self.relative_available(relative, defined)
+                            }
+                        }
+                });
+                if !available {
                     return Err(ShaderError::invalid(at, "DXBC geometry input out of range"));
                 }
+                self.geometry.relative_vertices |= matches!(vertex, RegisterIndex::Relative(_));
                 self.input_read[index] |= required;
                 self.input_masks[index]
             }
@@ -1290,9 +1315,13 @@ impl Program {
                     }
                     let mask = operand.write_mask(at)?;
                     let (signature, masks, register) = match (file, operand.register) {
-                        (File::Input, Register::GeometryInput { vertex, register })
-                            if stage == Stage::Geometry && code <= 97 =>
-                        {
+                        (
+                            File::Input,
+                            Register::GeometryInput {
+                                vertex: RegisterIndex::Immediate(vertex),
+                                register,
+                            },
+                        ) if stage == Stage::Geometry && code <= 97 => {
                             let rows = program
                                 .geometry
                                 .input_rows

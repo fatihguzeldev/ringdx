@@ -37,6 +37,16 @@ fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: pt
 }}
 "
     );
+    if program.geometry.relative_vertices {
+        writeln!(
+            result,
+            "fn geom_read(base: u32, stride: u32, vertex: u32, slot: u32) -> {BITS} {{
+    if vertex >= {vertices_in}u {{ return {BITS}(0u); }}
+    return geom_input[base + vertex * stride + slot];
+}}"
+        )
+        .unwrap();
+    }
     emit_constants(&mut result, shader);
     emit_numeric_helpers(&mut result, &[shader]);
     writeln!(

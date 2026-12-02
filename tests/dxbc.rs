@@ -19,6 +19,45 @@ fn reflects_live_interstage_locations_without_counting_builtins() {
 }
 
 #[test]
+fn extrema_are_lowered_as_bit_operations_before_fragment_output() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::extrema_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert!(pipeline.source().contains("dx_extremum("));
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
+fn applies_offsets_only_to_accessed_vertex_and_instance_ids() {
+    let vertex = Shader::parse(&fixtures::id_vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::flat_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert!(pipeline.uses_vertex_id() && pipeline.uses_instance_id());
+    let source = pipeline.source();
+    assert!(source.contains("@group(1) @binding(0) var<uniform> dx_draw_offsets"));
+    assert!(source.contains("a1 - dx_draw_offsets.x"));
+    assert!(source.contains("a2 - dx_draw_offsets.y"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+
+    let basic = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&basic, &pixel).unwrap();
+    assert!(!pipeline.uses_vertex_id() && !pipeline.uses_instance_id());
+    assert!(!pipeline.source().contains("dx_draw_offsets"));
+}
+
+#[test]
 fn links_same_slot_constant_buffers_as_distinct_uniforms() {
     let vertex = Shader::parse(&fixtures::constant_vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::constant_pixel_shader(), ShaderStage::Pixel).unwrap();

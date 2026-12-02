@@ -99,6 +99,68 @@ fn pixel(use_constant: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn extrema_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        // min o0.xy, l(NaN,0.25,0,0), l(0.125,NaN,0,0)
+        0x0d00_0033, 0x0010_2032, 0, 0x0000_4002, 0x7fc0_0000, 0x3e80_0000, 0, 0,
+        0x0000_4002, 0x3e00_0000, 0x7fc0_0001, 0, 0,
+        // max o0.zw, l(0,0,NaN,1), l(0,0,0.75,NaN)
+        0x0d00_0034, 0x0010_20c2, 0, 0x0000_4002, 0, 0, 0x7fc0_0000, 0x3f80_0000,
+        0x0000_4002, 0, 0, 0x3f40_0000, 0x7fc0_0001,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn id_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
+        0x0400_0060, 0x0010_1012, 1, 6, // dcl_input_sgv v1.x, vertex_id
+        0x0400_0060, 0x0010_1012, 2, 8, // dcl_input_sgv v2.x, instance_id
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0200_0068, 1, // dcl_temps 1
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, // mov o0, v0
+        0x0500_0056, 0x0010_0012, 0, 0x0010_100a, 1, // utof r0.x, v1.x
+        0x0500_0056, 0x0010_0022, 0, 0x0010_100a, 2, // utof r0.y, v2.x
+        0x0700_0038, 0x0010_2032, 1, 0x0010_0e46, 0, 0x0000_4001, 0x3e00_0000, // mul o1.xy, r0, l(0.125)
+        0x0800_0036, 0x0010_20c2, 1, 0x0000_4002, 0, 0, 0x3f00_0000, 0x3f80_0000, // mov o1.zw, l(0,0,0.5,1)
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0040,
+        &[
+            ("POSITION", 0, 0),
+            ("SV_VertexID", 6, 1),
+            ("SV_InstanceID", 8, 2),
+        ],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
+pub fn flat_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0862, 0x0010_10f2, 1, // dcl_input_ps constant v1.xyzw
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 1, // mov o0, v1
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("COLOR", 0, 1)],
+        &[("SV_Target", 0, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
     assert!((1..32).contains(&count));
     let names: Vec<_> = (1..=count).map(|index| format!("VARY{index}")).collect();
@@ -187,14 +249,19 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
     for (index, (name, system_value, register)) in elements.iter().enumerate() {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
-        let used = if is_input { 0x0f00 } else { 0 };
+        let (component, mask) = if matches!(system_value, 6 | 8) {
+            (1, 1)
+        } else {
+            (3, 15)
+        };
+        let used = if is_input { mask << 8 } else { 0 };
         data[entry..entry + 24].copy_from_slice(&words(&[
             name_offset,
             0,
             *system_value,
-            3,
+            component,
             *register,
-            15 | used,
+            mask | used,
         ]));
         data.extend_from_slice(name.as_bytes());
         data.push(0);

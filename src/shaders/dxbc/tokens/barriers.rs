@@ -6,6 +6,8 @@ use crate::shaders::ShaderError;
 
 const DIVERGENT: usize = 0;
 const ENTRY: usize = 1;
+const MUTABLE_MEMORY: usize = 2;
+const TEMP_BASE: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Block {
@@ -38,7 +40,7 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
         return Ok(());
     }
 
-    let mut dependence = Dependence(vec![Vec::new(); 2 + 4 * program.temporaries]);
+    let mut dependence = Dependence(vec![Vec::new(); TEMP_BASE + 4 * program.temporaries]);
     let mut frames: Vec<Frame> = Vec::new();
     let mut blocks: Vec<usize> = Vec::new();
     let mut returned = ENTRY;
@@ -140,9 +142,17 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                 // therefore be uniform if every lane uses the same address and inputs.
                 let mutable =
                     resource.is_some_and(|register| !matches!(register, Register::Resource(_)));
+                let value = if mutable {
+                    let value = dependence.node();
+                    dependence.link(control, value);
+                    dependence.link(MUTABLE_MEMORY, value);
+                    value
+                } else {
+                    control
+                };
                 dependence.assign(
                     Some((inst.destination, inst.mask)),
-                    if mutable { DIVERGENT } else { control },
+                    value,
                     sources,
                     resource.is_some()
                         || inst.operation.samples()
@@ -181,25 +191,29 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
         }
     }
 
-    let divergent = dependence.divergent();
+    let divergent = dependence.affected(DIVERGENT);
+    let mutable = dependence.affected(MUTABLE_MEMORY);
+    let uniform = |node: usize| !divergent[node] && !mutable[node];
     for (index, scope, control, returned, rendezvous, offset) in sites {
-        if !divergent[control] && !divergent[returned] {
+        if uniform(control) && uniform(returned) {
             continue;
         }
-        if rendezvous {
+        if rendezvous && !mutable[control] && !mutable[returned] {
             return Err(ShaderError::unsupported(
                 offset,
                 "DXBC thread-group barrier requires provably uniform control",
             ));
         }
-        if divergent[returned] {
+        // A shared or UAV load can be uniform after a preceding fence. Let the
+        // GPU verify rendezvous dynamically when static control depends on it.
+        if rendezvous || !uniform(returned) {
             program.schedule_fences = true;
             continue;
         }
         let mut branches = Vec::new();
         for frame in std::iter::successors(scope, |&frame| frames[frame].parent)
             .map(|frame| frames[frame])
-            .take_while(|frame| divergent[frame.node])
+            .take_while(|frame| !uniform(frame.node))
         {
             if frame.kind != Block::If {
                 program.schedule_fences = true;
@@ -216,7 +230,7 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
     program.uniform_controls = candidates
         .into_iter()
         .filter_map(|(index, condition, returned)| {
-            (!divergent[condition] && !divergent[returned]).then_some(index)
+            (uniform(condition) && uniform(returned)).then_some(index)
         })
         .collect();
     Ok(())
@@ -239,7 +253,7 @@ impl Dependence {
 
     fn index(&mut self, index: RelativeIndex, to: usize) {
         if let RelativeRegister::Temp(register) = index.register {
-            self.link(2 + 4 * register as usize + index.lane as usize, to);
+            self.link(TEMP_BASE + 4 * register as usize + index.lane as usize, to);
         } else {
             self.link(DIVERGENT, to);
         }
@@ -247,13 +261,16 @@ impl Dependence {
 
     fn value(&mut self, value: Register, lane: u8, to: usize) {
         match value {
-            Register::Temp(register) => self.link(2 + 4 * register as usize + lane as usize, to),
+            Register::Temp(register) => {
+                self.link(TEMP_BASE + 4 * register as usize + lane as usize, to)
+            }
             Register::Immediate(_)
             | Register::ComputeInput(ComputeInput::Group)
             | Register::ConstantBuffer { .. }
             | Register::Resource(_)
             | Register::Sampler(_)
             | Register::Uav(_)
+            | Register::GroupShared(_)
             | Register::Rasterizer => {}
             Register::RelativeConstantBuffer { index, .. } => self.index(index, to),
             Register::LiteralBuffer { index, .. } => {
@@ -285,7 +302,7 @@ impl Dependence {
             if mask & (1 << lane) == 0 {
                 continue;
             }
-            let node = 2 + 4 * register as usize + lane;
+            let node = TEMP_BASE + 4 * register as usize + lane;
             self.link(control, node);
             for source in sources {
                 if vector {
@@ -299,10 +316,10 @@ impl Dependence {
         }
     }
 
-    fn divergent(self) -> Vec<bool> {
+    fn affected(&self, root: usize) -> Vec<bool> {
         let mut marked = vec![false; self.0.len()];
-        marked[DIVERGENT] = true;
-        let mut pending = vec![DIVERGENT];
+        marked[root] = true;
+        let mut pending = vec![root];
         while let Some(node) = pending.pop() {
             for &target in &self.0[node] {
                 if !std::mem::replace(&mut marked[target], true) {

@@ -119,6 +119,24 @@ fn splits_divergent_if_arms_at_pure_memory_fences() {
 }
 
 #[test]
+fn schedules_workgroup_collectives_selected_by_shared_memory() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for varying_address in [false, true] {
+        let shader =
+            ComputeShader::parse(&fixtures::shared_selector_compute_fence(varying_address))
+                .unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), 24);
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn recognizes_workgroup_uniform_reads_from_read_only_resources() {
     use ringdx::shaders::dxbc::ComputeShader;
     assert!(ComputeShader::parse(&fixtures::read_only_compute_fence_shader(false)).is_ok());

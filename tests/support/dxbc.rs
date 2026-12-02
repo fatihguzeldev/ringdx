@@ -688,6 +688,30 @@ pub fn read_only_compute_fence_shader(varying_address: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn shared_selector_compute_fence(varying_address: bool) -> Vec<u8> {
+    let address = if varying_address { 0x0010_000a } else { 0x4001 };
+    #[rustfmt::skip]
+    let code = [
+        0x0400_009e, 0x0011_e000, 0, 4,
+        0x0400_009f, 0x0011_f000, 0, 16,
+        0x0200_005f, 0x0002_4000,
+        0x0200_0068, 1,
+        0x0400_009b, 2, 1, 1,
+        0x0600_0029, 0x0010_0012, 0, 0x0002_400a, 0x4001, 2,
+        0x0600_0020, 0x0010_0022, 0, 0x0002_400a, 0x4001, 0,
+        0x0700_00a6, 0x0011_f012, 0, 0x0010_000a, 0, 0x0010_001a, 0,
+        0x0100_18be, // all lanes publish their initial shared words
+        0x0700_00a5, 0x0010_0022, 0, address, 0, 0x0011_f006, 0,
+        0x0304_001f, 0x0010_001a, 0,
+        0x0100_18be, // all lanes enter when they read the same shared value
+        0x0800_00a8, 0x0011_e012, 0, 0x0002_400a, 0x4001, 0, 0x4001, 77,
+        0x0100_0015,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn compute_ordinary_subroutine_shader(
     fence: bool,
     conditional_target: u32,

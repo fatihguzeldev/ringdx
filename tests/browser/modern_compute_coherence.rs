@@ -197,6 +197,25 @@ impl Probe {
             return Err(js(format!("SRV-selected group barrier chose the wrong groups: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+        for (varying_address, expected) in [
+            (false, [77u32,77,0,0,0,0,0,0,0,0]),
+            // A runtime-disagreeing rendezvous has undefined D3D output. The
+            // workgroup must finish rather than stall while waiting for a retired lane.
+            (true, [0;10]),
+        ] {
+            let payload = make(&[0;10])?;
+            let shared_out = device.create_buffer_unordered_access_view(&payload, 0..10).map_err(js)?;
+            let shared_shader = device.create_compute_shader(&modern_shader_bytes::shared_selector_compute_fence(varying_address)).map_err(js)?;
+            ctx.set_compute_shader(Some(&shared_shader)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&shared_out)).map_err(js)?;
+            ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staged, &payload).map_err(js)?;
+            let read = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Shared-memory rendezvous expected {expected:?}: {:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
+        }
         let image = device.create_texture_2d(Texture2DDesc {
             width: 10, height: 1, mip_levels: 1,
             format: PixelFormat::Typed(ringdx::graphics::TypedFormat::R32Uint),

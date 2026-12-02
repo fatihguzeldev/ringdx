@@ -1083,16 +1083,15 @@ fn geometry_vertex_capture_preserves_the_builtin_input_lanes() {
     .unwrap();
     let pixel = Shader::parse(&fixtures::flat_pixel_shader(), ShaderStage::Pixel).unwrap();
     let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let linked = pipeline.source();
+    assert!(linked.contains("dx_run_vertex(a0,a1 - dx_draw_offsets.x,a2 - dx_draw_offsets.y)"));
     assert!(
-        pipeline
-            .source()
-            .contains("v1.z = bitcast<u32>((a1 - dx_draw_offsets.x));")
+        linked.contains(
+            "dx_run_vertex(a0,dx_ia_index(a1, dx_ia_index_bounds),a2 - dx_draw_offsets.y)"
+        )
     );
-    assert!(
-        pipeline
-            .source()
-            .contains("v2.w = bitcast<u32>((a2 - dx_draw_offsets.y));")
-    );
+    assert!(linked.contains("v1.z = bitcast<u32>(a1);"));
+    assert!(linked.contains("v2.w = bitcast<u32>(a2);"));
 
     let capture = vertex.vertex_capture().unwrap();
     let source = capture.program.source();

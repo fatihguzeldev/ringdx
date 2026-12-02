@@ -564,26 +564,61 @@ fn vertex_binding(input: &Input) -> String {
 }
 
 fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings: &[Varying<'_>]) {
-    write!(result, "@vertex fn vertex_main(").unwrap();
+    let uses_vertex_id = shader
+        .input
+        .iter()
+        .any(|input| input.system_value == SystemValue::VertexId);
+    if uses_vertex_id {
+        result.push_str(
+            "@group(3) @binding(0) var<storage, read> dx_ia_indices: array<u32>;\n\
+             @group(3) @binding(1) var<uniform> dx_ia_index_bounds: vec4u;\n",
+        );
+        result.push_str(include_str!("../../graphics/ia_index.wgsl"));
+    }
+    for remapped in [false, true]
+        .into_iter()
+        .take(if uses_vertex_id { 2 } else { 1 })
+    {
+        let name = if remapped {
+            "vertex_remapped"
+        } else {
+            "vertex_main"
+        };
+        write!(result, "@vertex fn {name}(").unwrap();
+        for (index, input) in shader.input.iter().enumerate() {
+            write!(
+                result,
+                "{} a{index}: {},",
+                vertex_binding(input),
+                ty(input, input.mask)
+            )
+            .unwrap();
+        }
+        writeln!(result, ") -> LinkedVaryings {{ return dx_run_vertex(").unwrap();
+        for (index, input) in shader.input.iter().enumerate() {
+            if index != 0 {
+                result.push(',');
+            }
+            match input.system_value {
+                SystemValue::VertexId if remapped => {
+                    write!(result, "dx_ia_index(a{index}, dx_ia_index_bounds)").unwrap();
+                }
+                SystemValue::VertexId => write!(result, "a{index} - dx_draw_offsets.x").unwrap(),
+                SystemValue::InstanceId => write!(result, "a{index} - dx_draw_offsets.y").unwrap(),
+                _ => write!(result, "a{index}").unwrap(),
+            }
+        }
+        result.push_str("); }\n");
+    }
+    result.push_str("fn dx_run_vertex(");
     for (index, input) in shader.input.iter().enumerate() {
-        write!(
-            result,
-            "{} a{index}: {},",
-            vertex_binding(input),
-            ty(input, input.mask)
-        )
-        .unwrap();
+        write!(result, "a{index}: {},", ty(input, input.mask)).unwrap();
     }
     writeln!(result, ") -> LinkedVaryings {{").unwrap();
     emit_registers(result, shader);
     for (index, input) in shader.input.iter().enumerate() {
         let read = shader.program.input_read[input.location as usize] & input.mask;
-        let argument = match input.system_value {
-            SystemValue::VertexId => format!("(a{index} - dx_draw_offsets.x)"),
-            SystemValue::InstanceId => format!("(a{index} - dx_draw_offsets.y)"),
-            _ => format!("a{index}"),
-        };
-        emit_unpack(result, input, &argument, read, input.mask);
+        emit_unpack(result, input, &format!("a{index}"), read, input.mask);
     }
     emit_program(result, shader);
     writeln!(result, "var out: LinkedVaryings;").unwrap();

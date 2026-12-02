@@ -645,6 +645,7 @@ fn texture_dimension(token: u32, at: usize) -> Result<TextureDimension, ShaderEr
         6 => TextureDimension::Cube,
         7 => TextureDimension::D1Array,
         8 => TextureDimension::D2Array,
+        9 => TextureDimension::D2MsArray,
         10 => TextureDimension::CubeArray,
         _ => return Err(ShaderError::unsupported(at, "DXBC texture dimension")),
     })
@@ -1809,8 +1810,8 @@ impl Program {
                         (88, Register::Resource(slot)) => {
                             let dimension = texture_dimension(controls >> 11 & 31, at)?;
                             let samples = controls >> 16;
-                            if dimension != TextureDimension::D2Ms && samples != 0
-                                || dimension == TextureDimension::D2Ms && samples > 127
+                            if !dimension.is_multisampled() && samples != 0
+                                || dimension.is_multisampled() && samples > 127
                                 || version == (4, 0) && dimension == TextureDimension::CubeArray
                             {
                                 return Err(ShaderError::invalid(at, "DXBC texture controls"));
@@ -2824,22 +2825,20 @@ impl Program {
                                 {
                                     return Err(ShaderError::invalid(at, "DXBC SM4 sample index"));
                                 }
-                                if dimension == TextureDimension::D2Ms {
+                                if dimension.is_multisampled() {
                                     program.read(sample, 1, &defined, &mut read_constants, at)?;
                                 }
-                            } else if dimension == TextureDimension::D2Ms {
+                            } else if dimension.is_multisampled() {
                                 return Err(ShaderError::unsupported(
                                     at,
                                     "DXBC multisample load without sample index",
                                 ));
                             }
-                            if dimension != TextureDimension::D2Ms {
+                            if !dimension.is_multisampled() {
                                 mask |= 8;
                             }
                         } else {
-                            if component != TextureComponent::Float
-                                || dimension == TextureDimension::D2Ms
-                            {
+                            if component != TextureComponent::Float || dimension.is_multisampled() {
                                 return Err(ShaderError::invalid(
                                     at,
                                     "DXBC texture does not support filtering",

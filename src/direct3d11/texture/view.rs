@@ -337,7 +337,8 @@ fn compatible_view(
         | (D::D2, D::D2 | D::D2Array)
         | (D::D2Array | D::Cube | D::CubeArray, D::D2Array)
         | (D::D3, D::D3)
-        | (D::D2Ms, D::D2Ms) => true,
+        | (D::D2Ms, D::D2Ms | D::D2MsArray)
+        | (D::D2MsArray, D::D2MsArray) => true,
         (D::Cube | D::CubeArray, D::Cube) => {
             layers.start.is_multiple_of(6) && layers.end - layers.start == 6
         }

@@ -606,6 +606,78 @@ impl Probe {
             }
             mapped.unmap().map_err(fail)?;
         }
+        for samples in [4, 8] {
+            let fail = |error| js(format!("Depth multisample array {samples}x: {error:?}"));
+            let array = device
+                .create_typeless_depth_texture_2d_layers(
+                    Texture2DDesc {
+                        width: 2,
+                        height: 2,
+                        mip_levels: 1,
+                        ..desc
+                    },
+                    samples,
+                    3,
+                    false,
+                )
+                .map_err(fail)?;
+            for layer in 0..3 {
+                let dsv = device
+                    .create_depth_stencil_view_at_layer(&array, 0, layer, DepthReadOnly::default())
+                    .map_err(fail)?;
+                ctx.clear_depth_stencil_view(renderer, &dsv, Some((layer + 1) as f32 * 0.25), None)
+                    .map_err(fail)?;
+            }
+            let draw = device
+                .create_depth_stencil_view_at_layer(&array, 0, 2, DepthReadOnly::default())
+                .map_err(fail)?;
+            ctx.set_render_targets(None, Some(&draw)).map_err(fail)?;
+            ctx.set_depth_stencil_state(None, 0).map_err(fail)?;
+            ctx.set_blend_state(None, None, 1 << 2).map_err(fail)?;
+            ctx.set_pixel_shader(Some(&draw_shader)).map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.set_blend_state(None, None, u32::MAX).map_err(fail)?;
+            ctx.set_render_target(Some(&rtv)).map_err(fail)?;
+            let srv = device
+                .create_depth_shader_resource_view_at_layers(
+                    &array,
+                    TextureDimension::D2MsArray,
+                    0,
+                    1,
+                    1..3,
+                    TextureAspect::Depth,
+                )
+                .map_err(fail)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&srv))
+                .map_err(fail)?;
+            for (layer, sample, expected) in [
+                (0, 0, 8388608. / 16777215.),
+                (1, 0, 12582911. / 16777215.),
+                (1, 2, 8388608. / 16777215.),
+                (1, samples, 0.),
+                (2, 0, 0.),
+            ] {
+                let declared = if samples == 4 { 0 } else { 8 };
+                let bytes =
+                    modern_shader_bytes::multisample_array_load_shader(declared, layer, sample);
+                let shader = device.create_pixel_shader(&bytes).map_err(fail)?;
+                ctx.set_pixel_shader(Some(&shader)).map_err(fail)?;
+                ctx.draw(renderer, 3, 0).map_err(fail)?;
+                ctx.copy_texture_2d(renderer, &staging, &output)
+                    .map_err(fail)?;
+                let mapped = ctx
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(fail)?;
+                let actual = f32::from_le_bytes(mapped.bytes().unwrap()[..4].try_into().unwrap());
+                if actual != expected {
+                    return Err(js(format!(
+                        "{samples}x array layer {layer} sample {sample} was {actual}, expected {expected}"
+                    )));
+                }
+                mapped.unmap().map_err(fail)?;
+            }
+        }
         Ok(())
     }
 }

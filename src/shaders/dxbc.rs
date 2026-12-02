@@ -302,17 +302,22 @@ pub enum TextureDimension {
     D2,
     D2Array,
     D2Ms,
+    D2MsArray,
     D3,
     Cube,
     CubeArray,
 }
 
 impl TextureDimension {
+    pub(crate) const fn is_multisampled(self) -> bool {
+        matches!(self, Self::D2Ms | Self::D2MsArray)
+    }
+
     fn coordinate_mask(self) -> u8 {
         match self {
             Self::D1 => 1,
             Self::D1Array | Self::D2 | Self::D2Ms => 3,
-            Self::D2Array | Self::D3 | Self::Cube => 7,
+            Self::D2Array | Self::D2MsArray | Self::D3 | Self::Cube => 7,
             Self::CubeArray => 15,
         }
     }
@@ -367,12 +372,26 @@ impl TextureUse {
     pub const SLOTS: usize = 128;
 
     pub(crate) const fn uses_array_samples(self) -> bool {
-        matches!(self.dimension, TextureDimension::D2Ms)
-            && (self.samples == 8 || self.array_samples)
+        matches!(self.dimension, TextureDimension::D2MsArray)
+            || matches!(self.dimension, TextureDimension::D2Ms)
+                && (self.samples == 8 || self.array_samples)
     }
 
     pub const fn binding(self) -> u32 {
         resource_binding_base(self.stage) + self.slot
+    }
+}
+
+pub(crate) fn texture_load_vectors(textures: impl IntoIterator<Item = TextureUse>) -> usize {
+    // Each stage has one 128-slot absent-alpha bitset. MS arrays need one
+    // additional bitset per stage to distinguish the bound sample counts.
+    if textures
+        .into_iter()
+        .any(|texture| texture.dimension == TextureDimension::D2MsArray)
+    {
+        4
+    } else {
+        2
     }
 }
 

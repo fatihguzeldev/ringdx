@@ -1,12 +1,12 @@
 use super::{BITS, FLOAT, lane, source_bits};
 use crate::shaders::dxbc::{
     ComponentType, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage,
-    TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
+    TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse, texture_load_vectors,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
 
-use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D3};
+use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};
 
 fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
     let Register::Resource(slot) = source[1].register else {
@@ -23,7 +23,7 @@ fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
 fn binding_type(texture: TextureUse) -> &'static str {
     match texture.dimension {
         D1 | D2 => "texture_2d",
-        D1Array | D2Array => "texture_2d_array",
+        D1Array | D2Array | D2MsArray => "texture_2d_array",
         D2Ms if texture.uses_array_samples() => "texture_2d_array",
         D2Ms => "texture_multisampled_2d",
         D3 => "texture_3d",
@@ -44,7 +44,7 @@ fn coordinates(bits: &str, dimension: TextureDimension, row: &str) -> String {
     let floats = format!("bitcast<{FLOAT}>({bits})");
     match dimension {
         D1 | D1Array => format!("vec2<f32>({floats}.x, {row})"),
-        D2 | D2Array | D2Ms => format!("{floats}.xy"),
+        D2 | D2Array | D2Ms | D2MsArray => format!("{floats}.xy"),
         D3 | Cube | CubeArray => format!("{floats}.xyz"),
     }
 }
@@ -70,6 +70,7 @@ fn load_helper_name(texture: TextureUse) -> &'static str {
         D2Array => "xy_array",
         D2Ms if texture.uses_array_samples() => "xy_ms8",
         D2Ms => "xy_ms",
+        D2MsArray => "xy_ms_array",
         D3 => "xyz",
         Cube | CubeArray => unreachable!(),
     }
@@ -78,7 +79,7 @@ fn load_helper_name(texture: TextureUse) -> &'static str {
 fn spatial_offset(dimension: TextureDimension, [x, y, z]: [i8; 3]) -> [i8; 3] {
     match dimension {
         D1 | D1Array => [x, 0, 0],
-        D2 | D2Array | D2Ms => [x, y, 0],
+        D2 | D2Array | D2Ms | D2MsArray => [x, y, 0],
         D3 => [x, y, z],
         Cube | CubeArray => unreachable!(),
     }
@@ -102,11 +103,18 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
         let (scalar, suffix) = texture_type(texture.component);
         let fallback = format!("{scalar}((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
         let name = load_helper_name(texture);
-        let sample = if texture.dimension == D2Ms {
-            format!(", {}.x", source_bits(source[2], shader.stage))
-        } else {
-            String::new()
-        };
+        let mut sample = String::new();
+        if texture.dimension.is_multisampled() {
+            write!(sample, ", {}.x", source_bits(source[2], shader.stage)).unwrap();
+        }
+        if texture.dimension == D2MsArray {
+            let metadata = stage + 2;
+            write!(
+                sample,
+                ", select(8u, 4u, ((dx_load_alpha[{metadata}].{word} >> {bit}u) & 1u) != 0u)"
+            )
+            .unwrap();
+        }
         return format!(
             "bitcast<{BITS}>(dx_load_{name}{suffix}(dx_tex{binding}, {bits}, {fallback}{sample}).{swizzle})"
         );
@@ -206,7 +214,12 @@ pub(super) fn emit_group(
     if !uses_texture_load {
         return;
     }
-    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
+    let vectors = texture_load_vectors(
+        shaders
+            .iter()
+            .flat_map(|shader| shader.program.textures.iter().copied()),
+    );
+    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {vectors}>;").unwrap();
     let mut helpers = HashSet::new();
     let mut offsets = false;
     for shader in shaders {
@@ -265,6 +278,11 @@ fn emit_load(result: &mut String, texture: TextureUse) {
             "vec2<i32>(address.xy)",
             "",
         ),
+        D2MsArray => (
+            "any(address.xy >= textureDimensions(tex, 0)) || sample >= samples || address.z >= textureNumLayers(tex) / samples",
+            "vec2<i32>(address.xy)",
+            "",
+        ),
         D3 => (
             "any(address.xyz >= textureDimensions(tex, address.w))",
             "vec3<i32>(address.xyz)",
@@ -272,7 +290,13 @@ fn emit_load(result: &mut String, texture: TextureUse) {
         ),
         Cube | CubeArray => unreachable!(),
     };
-    let (sample, level, level_check) = if texture.uses_array_samples() {
+    let (sample, level, level_check) = if dimension == D2MsArray {
+        (
+            ", sample: u32, samples: u32",
+            "i32(address.z * samples + sample), 0",
+            "",
+        )
+    } else if texture.uses_array_samples() {
         (", sample: u32", "i32(sample), 0", "")
     } else if dimension == D2Ms {
         (", sample: u32", "i32(sample)", "")

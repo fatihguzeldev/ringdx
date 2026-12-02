@@ -1,5 +1,6 @@
 use super::super::{Renderer, Result, image};
 use super::uav;
+use crate::shaders::dxbc::texture_load_vectors;
 use crate::{
     graphics::{
         AddressMode, Image, PixelFormat, RenderError,
@@ -127,7 +128,7 @@ pub(super) fn validate(
         if binding.binding() >= limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
-        let multisampled = binding.dimension == TextureDimension::D2Ms;
+        let multisampled = binding.dimension.is_multisampled();
         if multisampled && !matches!(binding.samples, 0 | 4 | 8) {
             return Err(RenderError::Unsupported);
         }
@@ -182,12 +183,15 @@ fn validate_view(
     filter: bool,
     features: wgpu::Features,
 ) -> Result<()> {
-    let multisampled = binding.dimension == TextureDimension::D2Ms;
+    let multisampled = binding.dimension.is_multisampled();
     if view.dimension != binding.dimension || view.levels.is_empty() {
         return Err(RenderError::InvalidCall);
     }
     if view.aspect != TextureAspect::Color {
         return validate_depth_view(binding, view, filter, features);
+    }
+    if binding.dimension == TextureDimension::D2MsArray {
+        return Err(RenderError::Unsupported);
     }
     if let PixelFormat::Typed(format) = view.levels[0].format() {
         let layout = crate::webgpu::typed::Layout::select(format, features)
@@ -248,12 +252,12 @@ fn validate_depth_view(
         D::D2Array => samples == 1,
         D::Cube => samples == 1 && layers == 6 && first.width() == first.height(),
         D::CubeArray => samples == 1 && layers.is_multiple_of(6) && first.width() == first.height(),
-        D::D2Ms => {
+        D::D2Ms | D::D2MsArray => {
             matches!(samples, 4 | 8)
                 && (binding.samples == 0 || binding.samples == samples)
                 && binding.uses_array_samples()
-                && view.levels.len() == 1
-                && layers == 1
+                && view.levels.len() == layers
+                && (binding.dimension == D::D2MsArray || layers == 1)
         }
         D::D3 => false,
     };
@@ -346,7 +350,9 @@ fn resource_layout(
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(32),
+                min_binding_size: NonZeroU64::new(
+                    (texture_load_vectors(textures.iter().copied()) * 16) as u64,
+                ),
             },
             count: None,
         });
@@ -645,8 +651,7 @@ impl Renderer {
     ) -> Result<Rc<Bindings>> {
         let feature = self.device.features();
         for &binding in program.textures {
-            if binding.dimension == TextureDimension::D2Ms && !matches!(binding.samples, 0 | 4 | 8)
-            {
+            if binding.dimension.is_multisampled() && !matches!(binding.samples, 0 | 4 | 8) {
                 return Err(RenderError::Unsupported);
             }
             if let Some(view) = view(binding) {
@@ -693,7 +698,7 @@ impl Renderer {
         }
         let mut views = Vec::with_capacity(program.textures.len());
         let mut textures = Vec::with_capacity(views.capacity());
-        let mut load_defaults = [[0u32; 4]; 2];
+        let mut load_defaults = [[0u32; 4]; 4];
         let loads = program.defaults.is_some();
         for &binding in program.textures {
             let view = view(binding);
@@ -726,6 +731,13 @@ impl Renderer {
                 {
                     let slot = binding.slot as usize;
                     load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
+                }
+                if loads
+                    && binding.dimension == TextureDimension::D2MsArray
+                    && view.levels[0].sample_count() == 4
+                {
+                    let slot = binding.slot as usize;
+                    load_defaults[stage_index(binding.stage) + 2][slot / 32] |= 1 << (slot % 32);
                 }
                 if view.aspect != TextureAspect::Color {
                     self.depth_shader_view(view)?
@@ -845,7 +857,9 @@ impl Renderer {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D texture load channel defaults"),
-                    contents: bytemuck::bytes_of(&load_defaults),
+                    contents: bytemuck::cast_slice(
+                        &load_defaults[..texture_load_vectors(program.textures.iter().copied())],
+                    ),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             entries.push(wgpu::BindGroupEntry {
@@ -879,7 +893,7 @@ fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {
         TextureDimension::D1 | TextureDimension::D2 | TextureDimension::D2Ms => {
             wgpu::TextureViewDimension::D2
         }
-        TextureDimension::D1Array | TextureDimension::D2Array => {
+        TextureDimension::D1Array | TextureDimension::D2Array | TextureDimension::D2MsArray => {
             wgpu::TextureViewDimension::D2Array
         }
         TextureDimension::D3 => wgpu::TextureViewDimension::D3,

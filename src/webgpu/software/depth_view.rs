@@ -192,9 +192,10 @@ impl Renderer {
         let texture = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(match view.dimension {
                 TextureDimension::D1 | TextureDimension::D2 => Dimension::D2,
-                TextureDimension::D1Array | TextureDimension::D2Array | TextureDimension::D2Ms => {
-                    Dimension::D2Array
-                }
+                TextureDimension::D1Array
+                | TextureDimension::D2Array
+                | TextureDimension::D2Ms
+                | TextureDimension::D2MsArray => Dimension::D2Array,
                 TextureDimension::Cube => Dimension::Cube,
                 TextureDimension::CubeArray => Dimension::CubeArray,
                 TextureDimension::D3 => unreachable!("3D depth views are invalid"),

@@ -380,6 +380,44 @@ fn guest_depth_arrays_keep_explicit_mip_and_slice_ranges() {
 }
 
 #[test]
+fn guest_msaa_depth_array_get_desc_preserves_slice_offset_and_count() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+
+        let texture = [4, 4, 1, 3, 44, 4, 0, 0, 0x48, 0, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let input = host.store(0, &texture);
+        ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        let descriptor = host.base + 128;
+        for (slot, words) in [(7, [46, 7, 1, 2, 0, 0]), (10, [45, 6, 1, 2, 1, 0])] {
+            let bytes = words.map(u32::to_le_bytes).concat();
+            let input = host.store(0, &bytes);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                slot,
+                &[texture, input, out],
+            ))
+            .unwrap();
+            let view = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
+            assert_eq!(&host.memory[128..152], bytes);
+        }
+    }
+}
+
+#[test]
 fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

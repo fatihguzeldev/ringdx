@@ -122,6 +122,7 @@ impl Device {
             (1, layers, true) if layers.is_multiple_of(6) => D::CubeArray,
             (1, _, false) => D::D2Array,
             (_, 1, false) => D::D2Ms,
+            (_, _, false) => D::D2MsArray,
             _ => return Err(Error::UNSUPPORTED),
         };
         self.create_typeless_depth_texture(desc, dimension, layers, samples)

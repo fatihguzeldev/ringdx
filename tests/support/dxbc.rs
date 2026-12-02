@@ -735,6 +735,19 @@ pub fn multisample_texture_load_shader(samples: u32, sample: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn multisample_array_load_shader(samples: u32, layer: u32, sample: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_4858 | samples << 16, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2dmsarray t4
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0c00_002e, 0x0010_20f2, 0, 0x0000_4002, 0, 0, layer, 0, // ld_ms o0, l(0,0,layer,0), t4, sample
+        0x0010_7e46, 4, 0x0000_4001, sample,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn integer_multisample_load_shader(samples: u32, sample: u32, signed: bool) -> Vec<u8> {
     integer_target_signature(
         multisample_texture_load(samples, sample, Some(signed)),

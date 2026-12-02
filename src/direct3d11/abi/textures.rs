@@ -397,6 +397,7 @@ impl Process {
                     | TextureDimension::Cube
                     | TextureDimension::CubeArray => (4, [view.1.mip, view.1.layer, 1]),
                     TextureDimension::D2Ms => (5, [0; 3]),
+                    TextureDimension::D2MsArray => (6, [view.1.layer, 1, 0]),
                     _ => (3, [view.1.mip, 0, 0]),
                 };
                 let [a, b, c] = data;
@@ -431,6 +432,7 @@ impl Process {
                     TextureDimension::D2 => (4, [mip, levels, 0, 0]),
                     TextureDimension::D2Array => (5, [mip, levels, layer, layers]),
                     TextureDimension::D2Ms => (6, [0; 4]),
+                    TextureDimension::D2MsArray => (7, [layer, layers, 0, 0]),
                     TextureDimension::D3 => (8, [mip, levels, 0, 0]),
                     TextureDimension::Cube => (9, [mip, levels, 0, 0]),
                     TextureDimension::CubeArray => (10, [mip, levels, layer, layers / 6]),
@@ -679,6 +681,7 @@ fn attachment(
                             | TextureDimension::CubeArray
                     )
                     | (5, TextureDimension::D2Ms)
+                    | (6, TextureDimension::D2MsArray)
             ))
     {
         return Err(Error::INVALID_ARGUMENT);
@@ -728,6 +731,7 @@ impl Srv {
                 word(20),
             ),
             6 => (TextureDimension::D2Ms, 0, 1, 0, 1),
+            7 => (TextureDimension::D2MsArray, 0, 1, word(8), word(12)),
             8 => (TextureDimension::D3, word(8), word(12), 0, 1),
             9 => (TextureDimension::Cube, word(8), word(12), 0, 6),
             10 => (

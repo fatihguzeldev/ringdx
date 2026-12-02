@@ -1,5 +1,47 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_large_compute_buffer_srvs(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode},
+            dxgi::{AdapterDesc, Factory},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(289)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let shader = device.create_compute_shader(&modern_shader_bytes::compute_all_buffer_srvs_shader()).map_err(js)?;
+        let range = 16 * 1024 * 1024;
+        let mut data = vec![0u8; range * 9];
+        for slot in 0..9 {
+            data[range * slot..range * slot + 4].copy_from_slice(&((slot as u32 + 1) * 7).to_le_bytes());
+        }
+        let buffer = device.create_storage_buffer(BufferDesc {
+            byte_width: data.len() as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+        }, BufferLayout::Raw, Some(&data)).map_err(js)?;
+        drop(data);
+        let words = range as u32 / 4;
+        for slot in 0..9 {
+            let view = device.create_buffer_shader_resource_view(&buffer, slot * words..(slot + 1) * words).map_err(js)?;
+            ctx.set_compute_shader_resource(slot, Some(&view)).map_err(js)?;
+        }
+        let output = device.create_storage_buffer(BufferDesc {
+            byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, BufferLayout::Structured {stride: 4}, None).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&output, 0..1).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        ctx.dispatch(renderer, [1,1,1]).map_err(|error| js(format!("144 MiB compute resource file: {error:?}")))?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 4, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != 315u32.to_le_bytes() {
+            return Err(js(format!("144 MiB paged resource file returned {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d11_compute_combined_bindings(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage, UavCounter},

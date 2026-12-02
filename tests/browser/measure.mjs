@@ -316,6 +316,7 @@ async function verifyLimitedAtomicPaging(setup) {
   };
   try {
     await verify(portable, "verify_d3d11_atomic_paging");
+    await verify(portable, "verify_d3d11_large_compute_buffer_srvs");
   } finally {
     GPUDevice.prototype.createBuffer = createBuffer;
     portable.free();

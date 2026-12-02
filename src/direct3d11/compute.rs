@@ -1,11 +1,11 @@
 use super::{
-    Buffer, BufferBind, BufferLayout, Device, Error, FeatureLevel, ImmediateContext, Result,
-    resources::BufferStorage, shader::shader_error,
+    Buffer, BufferBind, BufferLayout, BufferUsage, Device, Error, FeatureLevel, ImmediateContext,
+    Result, resources::BufferStorage, shader::shader_error,
 };
 use crate::{
     graphics::{
         Renderer,
-        modern::{Dispatch, DispatchGroups, StorageView},
+        modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
     },
     shaders::dxbc,
 };
@@ -32,6 +32,7 @@ struct View {
     storage: Rc<BufferStorage>,
     elements: Range<u32>,
     layout: BufferLayout,
+    counter: Option<(dxbc::CounterMode, BufferMemory)>,
 }
 
 #[derive(Clone)]
@@ -51,6 +52,14 @@ impl BufferShaderResourceView {
 }
 
 impl BufferUnorderedAccessView {
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+
+    pub fn counter_mode(&self) -> Option<dxbc::CounterMode> {
+        self.1.counter.as_ref().map(|(mode, _)| *mode)
+    }
+
     pub fn resource(&self) -> Buffer {
         Buffer(self.0.clone(), self.1.storage.clone())
     }
@@ -61,7 +70,11 @@ impl BufferUnorderedAccessView {
 }
 
 impl View {
-    fn packet(&self, kind: dxbc::StorageKind) -> Result<StorageView> {
+    fn packet(
+        &self,
+        kind: dxbc::StorageKind,
+        counter: Option<dxbc::CounterUse>,
+    ) -> Result<StorageView> {
         let matches = match (self.layout, kind) {
             (BufferLayout::Raw, dxbc::StorageKind::Raw) => true,
             (
@@ -70,12 +83,19 @@ impl View {
             ) => a == b,
             _ => false,
         };
-        if !matches || self.storage.is_mapped() {
+        let mode = self.counter.as_ref().map(|(mode, _)| *mode);
+        let compatible_counter = if let Some(counter) = counter {
+            mode == Some(counter.mode)
+        } else {
+            mode != Some(dxbc::CounterMode::Append)
+        };
+        if !matches || !compatible_counter || self.storage.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
         let stride = self.layout.stride();
         Ok(StorageView {
             buffer: self.storage.memory.clone(),
+            counter: self.counter.as_ref().map(|(_, memory)| memory.clone()),
             offset: self.elements.start * stride,
             size: (self.elements.end - self.elements.start) * stride,
         })
@@ -133,7 +153,7 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
     ) -> Result<BufferShaderResourceView> {
-        let view = self.create_buffer_view(buffer, elements, BufferBind::SHADER_RESOURCE)?;
+        let view = self.create_buffer_view(buffer, elements, BufferBind::SHADER_RESOURCE, None)?;
         Ok(BufferShaderResourceView(self.clone(), view))
     }
 
@@ -142,7 +162,23 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
     ) -> Result<BufferUnorderedAccessView> {
-        let view = self.create_buffer_view(buffer, elements, BufferBind::UNORDERED_ACCESS)?;
+        let view = self.create_buffer_view(buffer, elements, BufferBind::UNORDERED_ACCESS, None)?;
+        Ok(BufferUnorderedAccessView(self.clone(), view))
+    }
+
+    pub fn create_buffer_unordered_access_view_with_counter(
+        &self,
+        buffer: &Buffer,
+        elements: Range<u32>,
+        counter: dxbc::CounterMode,
+    ) -> Result<BufferUnorderedAccessView> {
+        self.check_compute()?;
+        let view = self.create_buffer_view(
+            buffer,
+            elements,
+            BufferBind::UNORDERED_ACCESS,
+            Some(counter),
+        )?;
         Ok(BufferUnorderedAccessView(self.clone(), view))
     }
 
@@ -151,12 +187,14 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
         bind: BufferBind,
+        counter: Option<dxbc::CounterMode>,
     ) -> Result<Rc<View>> {
         self.dxgi_device().check_live()?;
         let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
         let stride = layout.stride();
         if !self.same_object(&buffer.0)
             || !buffer.desc().bind.contains(bind)
+            || counter.is_some() && !matches!(layout, BufferLayout::Structured { .. })
             || elements.start >= elements.end
             || elements.end > buffer.desc().byte_width / stride
             || matches!(layout, BufferLayout::Raw) && !elements.start.is_multiple_of(4)
@@ -167,6 +205,7 @@ impl Device {
             storage: buffer.1.clone(),
             elements,
             layout,
+            counter: counter.map(|mode| (mode, BufferMemory::new(Rc::from([0u8; 4])))),
         }))
     }
 }
@@ -248,6 +287,27 @@ impl ImmediateContext {
         slot: u32,
         view: Option<&BufferUnorderedAccessView>,
     ) -> Result<()> {
+        self.set_compute_unordered_access_view_with_initial_count(slot, view, u32::MAX)
+    }
+
+    pub fn set_compute_unordered_access_view_with_initial_count(
+        &self,
+        slot: u32,
+        view: Option<&BufferUnorderedAccessView>,
+        initial_count: u32,
+    ) -> Result<()> {
+        if let Some(counter) = self.bind_compute_unordered_access_view(slot, view, initial_count)? {
+            counter.replace_cpu_contents(Rc::from(initial_count.to_le_bytes()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind_compute_unordered_access_view(
+        &self,
+        slot: u32,
+        view: Option<&BufferUnorderedAccessView>,
+        initial_count: u32,
+    ) -> Result<Option<BufferMemory>> {
         self.0.check_compute()?;
         let slot = slot as usize;
         if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
@@ -273,6 +333,62 @@ impl ImmediateContext {
             }
         }
         compute.outputs[slot] = view.map(|view| view.1.clone());
+        Ok(view
+            .and_then(|view| view.1.counter.as_ref())
+            .filter(|_| initial_count != u32::MAX)
+            .map(|(_, memory)| memory.clone()))
+    }
+
+    pub(super) fn check_structure_count<'a>(
+        &self,
+        destination: &Buffer,
+        byte_offset: u32,
+        view: &'a BufferUnorderedAccessView,
+    ) -> Result<&'a BufferMemory> {
+        self.0.check_compute()?;
+        if !self.0.same_object(&view.0)
+            || !self.0.same_object(&destination.0)
+            || destination.desc().usage == BufferUsage::Immutable
+            || !byte_offset.is_multiple_of(4)
+            || byte_offset
+                .checked_add(4)
+                .is_none_or(|end| end > destination.desc().byte_width)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if destination.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        view.1
+            .counter
+            .as_ref()
+            .map(|(_, memory)| memory)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub fn copy_structure_count(
+        &self,
+        renderer: &mut impl Renderer,
+        destination: &Buffer,
+        byte_offset: u32,
+        view: &BufferUnorderedAccessView,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        let source = self.check_structure_count(destination, byte_offset, view)?;
+        let result = if let Some(predicate) = self.active_predication()? {
+            renderer.copy_modern_buffer_predicated(
+                source,
+                0,
+                &destination.1.memory,
+                byte_offset,
+                4,
+                &predicate,
+            )
+        } else {
+            renderer.copy_modern_buffer(source, 0, &destination.1.memory, byte_offset, 4)
+        };
+        result.map_err(|error| self.0.render_error(error))?;
+        self.context_state().buffer_updated(&destination.1);
         Ok(())
     }
 
@@ -337,7 +453,18 @@ impl ImmediateContext {
                     (compute.outputs[slot].as_ref(), &mut unordered_access[slot])
                 }
             };
-            *target = view.map(|view| view.packet(reflected.kind)).transpose()?;
+            let counter = if reflected.access == dxbc::StorageAccess::ReadWrite {
+                shader
+                    .counters()
+                    .iter()
+                    .find(|counter| counter.slot == reflected.slot)
+                    .copied()
+            } else {
+                None
+            };
+            *target = view
+                .map(|view| view.packet(reflected.kind, counter))
+                .transpose()?;
         }
         let predicate = self.active_predication()?;
         renderer

@@ -285,6 +285,7 @@ impl Renderer {
             )?;
             let view = |buffer: &BufferMemory, bytes| {
                 Some(StorageView {
+                    counter: None,
                     buffer: buffer.clone(),
                     offset: 0,
                     size: triangles * 3 * bytes,

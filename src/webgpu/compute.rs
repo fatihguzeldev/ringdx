@@ -4,7 +4,9 @@ use crate::{
         RenderError,
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
     },
-    shaders::dxbc::{ComputeShader, STORAGE_BOUNDS_BINDING, StorageAccess, StorageUse},
+    shaders::dxbc::{
+        ComputeShader, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
+    },
 };
 use std::{
     collections::HashMap,
@@ -15,6 +17,8 @@ use wgpu::util::DeviceExt;
 
 const BOUNDS_COUNT: usize = 136;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
+const COUNTER_SLOTS: usize = 8;
+const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -22,6 +26,7 @@ pub(super) struct State {
     zero_uniform: Option<wgpu::Buffer>,
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
+    counter_scratch: Option<wgpu::Buffer>,
     commands: Vec<Command>,
 }
 
@@ -29,6 +34,28 @@ pub(super) struct Command {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     groups: Workgroups,
+    counters: Option<CounterCopies>,
+}
+
+// All counter UAVs share one shader binding while retaining independent view storage.
+struct CounterCopies {
+    scratch: wgpu::Buffer,
+    views: [Option<wgpu::Buffer>; COUNTER_SLOTS],
+}
+
+impl CounterCopies {
+    fn transfer(&self, encoder: &mut wgpu::CommandEncoder, to_scratch: bool) {
+        for (slot, view) in self.views.iter().enumerate() {
+            if let Some(view) = view {
+                let offset = slot as u64 * 4;
+                if to_scratch {
+                    encoder.copy_buffer_to_buffer(view, 0, &self.scratch, offset, 4);
+                } else {
+                    encoder.copy_buffer_to_buffer(&self.scratch, offset, view, 0, 4);
+                }
+            }
+        }
+    }
 }
 
 enum Workgroups {
@@ -86,6 +113,11 @@ impl Renderer {
                 && let Some(view) = storage_view(dispatch, storage)
             {
                 self.mark_buffer_memory_written(&view.buffer);
+            }
+        }
+        for (_, counter) in active_counters(dispatch) {
+            if let Some(counter) = counter {
+                self.mark_buffer_memory_written(counter);
             }
         }
         Ok(())
@@ -169,6 +201,15 @@ impl Renderer {
                 size,
             });
         }
+        let counters = self.prepare_counters(dispatch)?;
+        if let Some(counters) = &counters {
+            buffers.push(BoundBuffer {
+                binding: STORAGE_COUNTERS_BINDING,
+                buffer: counters.scratch.clone(),
+                offset: 0,
+                size: COUNTER_BYTES,
+            });
+        }
         let compiled = self.compute.pipeline(&self.device, shader)?;
         let group = if let Some(last) = &compiled.last
             && last.buffers == buffers
@@ -217,7 +258,36 @@ impl Renderer {
             pipeline: compiled.pipeline.clone(),
             group,
             groups,
+            counters,
         })
+    }
+
+    fn prepare_counters(&mut self, dispatch: &Dispatch<'_>) -> Result<Option<CounterCopies>> {
+        let counters = active_counters(dispatch);
+        if counters.clone().next().is_none() {
+            return Ok(None);
+        }
+        let mut views = std::array::from_fn(|_| None);
+        for (slot, counters) in counters {
+            if let Some(counter) = counters {
+                views[slot] = Some(self.realize_buffer_memory(counter)?);
+            }
+        }
+        let scratch = self
+            .compute
+            .counter_scratch
+            .get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D hidden UAV counter scratch"),
+                    size: COUNTER_BYTES,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone();
+        Ok(Some(CounterCopies { scratch, views }))
     }
 
     fn compute_workgroups(&mut self, dispatch: &Dispatch<'_>) -> Result<Workgroups> {
@@ -266,14 +336,19 @@ impl Renderer {
             return;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        let mut queued = self.compute.commands.iter().peekable();
+        while let Some(command) = queued.peek() {
+            if command.counters.is_some() {
+                queued.next().unwrap().encode(&mut encoder);
+                continue;
+            }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Direct3D compute dispatches"),
                 timestamp_writes: None,
             });
             let mut pipeline = None;
             let mut group = None;
-            for command in &self.compute.commands {
+            while let Some(command) = queued.next_if(|command| command.counters.is_none()) {
                 if pipeline != Some(&command.pipeline) {
                     pass.set_pipeline(&command.pipeline);
                     pipeline = Some(&command.pipeline);
@@ -346,10 +421,18 @@ impl Renderer {
 
 impl Command {
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
-        self.dispatch(&mut pass);
+        if let Some(counters) = &self.counters {
+            counters.transfer(encoder, true);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.group, &[]);
+            self.dispatch(&mut pass);
+        }
+        if let Some(counters) = &self.counters {
+            counters.transfer(encoder, false);
+        }
     }
 
     fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
@@ -402,6 +485,13 @@ impl State {
                     STORAGE_BOUNDS_BINDING,
                     wgpu::BufferBindingType::Uniform,
                     BOUNDS_BYTES,
+                ));
+            }
+            if uses_counters(shader) {
+                entries.push(buffer_layout(
+                    STORAGE_COUNTERS_BINDING,
+                    wgpu::BufferBindingType::Storage { read_only: false },
+                    COUNTER_BYTES,
                 ));
             }
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -464,6 +554,34 @@ fn storage_view<'a>(dispatch: &'a Dispatch<'_>, storage: StorageUse) -> Option<&
     slots.get(storage.slot as usize)?.as_ref()
 }
 
+fn uses_counters(shader: &ComputeShader) -> bool {
+    shader
+        .counters()
+        .iter()
+        .any(|counter| counter.increment.is_some())
+}
+
+fn active_counters<'a>(
+    dispatch: &'a Dispatch<'_>,
+) -> impl Iterator<Item = (usize, Option<&'a BufferMemory>)> + Clone {
+    dispatch
+        .shader
+        .counters()
+        .iter()
+        .filter(|counter| counter.increment.is_some())
+        .map(|counter| {
+            let slot = counter.slot as usize;
+            (
+                slot,
+                dispatch
+                    .unordered_access
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .and_then(|view| view.counter.as_ref()),
+            )
+        })
+}
+
 fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     let shader = dispatch.shader;
     let group_limits = [
@@ -473,6 +591,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     ];
     let group = shader.workgroup_size();
     let storage_count = shader.storage_buffers().len() as u32;
+    let counters = uses_counters(shader);
     let bounds = u32::from(storage_count != 0);
     if group
         .into_iter()
@@ -482,7 +601,10 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         || shader.workgroup_storage_bytes() > limits.max_compute_workgroup_storage_size
         || matches!(dispatch.groups, DispatchGroups::Direct(groups)
             if groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension))
-        || storage_count > limits.max_storage_buffers_per_shader_stage
+        || storage_count + u32::from(counters) > limits.max_storage_buffers_per_shader_stage
+        || counters
+            && (STORAGE_COUNTERS_BINDING >= limits.max_bindings_per_bind_group
+                || COUNTER_BYTES > limits.max_storage_buffer_binding_size)
         || shader.constant_buffers().len() as u32 + bounds
             > limits.max_uniform_buffers_per_shader_stage
         || storage_count != 0
@@ -490,6 +612,15 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
                 || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group)
     {
         return Err(RenderError::Unsupported);
+    }
+    if active_counters(dispatch).any(|(slot, counter)| {
+        dispatch
+            .unordered_access
+            .get(slot)
+            .is_some_and(Option::is_some)
+            && counter.is_none_or(|buffer| buffer.size() != 4)
+    }) {
+        return Err(RenderError::InvalidCall);
     }
     if let DispatchGroups::Indirect { buffer, offset } = dispatch.groups
         && (!offset.is_multiple_of(4)

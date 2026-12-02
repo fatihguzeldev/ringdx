@@ -219,6 +219,7 @@ impl Renderer {
         )?;
         let view = |buffer: BufferMemory| {
             Some(StorageView {
+                counter: None,
                 size: buffer.size(),
                 buffer,
                 offset: 0,

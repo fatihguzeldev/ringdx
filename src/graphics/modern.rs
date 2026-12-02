@@ -53,6 +53,7 @@ pub struct IndexBuffer {
 #[derive(Clone, Debug)]
 pub struct StorageView {
     pub buffer: BufferMemory,
+    pub counter: Option<BufferMemory>,
     pub offset: u32,
     pub size: u32,
 }

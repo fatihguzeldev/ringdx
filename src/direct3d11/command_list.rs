@@ -13,7 +13,7 @@ use super::{
 use crate::{
     graphics::{
         Cull, Rect, Renderer, SignedRect,
-        modern::Viewport,
+        modern::{BufferMemory, Viewport},
         programmable::{Assembly, IndexWidth},
     },
     shaders::ShaderStage,
@@ -30,9 +30,11 @@ enum Command {
     EndCountedOcclusion(OcclusionQuery),
     StreamOutputs(stream_output::Targets),
     Predication(Predication),
+    UavCounter(BufferMemory, u32),
 }
 
 enum Work {
+    CopyStructureCount(Buffer, u32, BufferUnorderedAccessView),
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
     UpdateTexture(TextureUpdate),
@@ -404,6 +406,43 @@ impl DeferredContext {
         })
     }
 
+    pub fn set_compute_unordered_access_view_with_initial_count(
+        &mut self,
+        slot: u32,
+        view: Option<&BufferUnorderedAccessView>,
+        initial_count: u32,
+    ) -> Result<()> {
+        if initial_count != u32::MAX {
+            self.commands
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+        }
+        if let Some(counter) =
+            self.context
+                .bind_compute_unordered_access_view(slot, view, initial_count)?
+        {
+            self.commands
+                .push(Command::UavCounter(counter, initial_count));
+        }
+        self.snapshot = None;
+        Ok(())
+    }
+
+    pub fn copy_structure_count(
+        &mut self,
+        destination: &Buffer,
+        byte_offset: u32,
+        view: &BufferUnorderedAccessView,
+    ) -> Result<()> {
+        self.context
+            .check_structure_count(destination, byte_offset, view)?;
+        self.record_work(Work::CopyStructureCount(
+            destination.clone(),
+            byte_offset,
+            view.clone(),
+        ))
+    }
+
     pub fn dispatch(&mut self, groups: [u32; 3]) -> Result<()> {
         self.context.0.check_compute()?;
         if groups.into_iter().any(|count| count > 65_535) {
@@ -612,6 +651,9 @@ impl ImmediateContext {
         for command in commands {
             match command {
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
+                Command::UavCounter(memory, value) => {
+                    memory.replace_cpu_contents(Rc::from(value.to_le_bytes()))
+                }
                 Command::Predication(binding) => {
                     if !binding.valid() {
                         return Err(Error::INVALID_CALL);
@@ -632,6 +674,9 @@ impl ImmediateContext {
                         previous_state = Some(state);
                     }
                     match work {
+                        Work::CopyStructureCount(destination, offset, view) => {
+                            self.copy_structure_count(renderer, destination, *offset, view)?
+                        }
                         Work::Clear(view, color) => self.clear_view(renderer, view, *color)?,
                         Work::UpdateBuffer(buffer, data) => {
                             self.apply_update(buffer, data.clone())?

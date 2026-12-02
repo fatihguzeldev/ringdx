@@ -88,6 +88,23 @@ impl ShaderResourceView {
         }
     }
 
+    pub(in crate::direct3d11) fn reinterpret_color(
+        &mut self,
+        format: crate::graphics::PixelFormat,
+    ) -> Result<()> {
+        if self.1.levels[0].format() != format {
+            if self.0.2.formats.texture_roles(format)
+                & crate::direct3d11::queries::FORMAT_SHADER_LOAD
+                == 0
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            let state = Rc::get_mut(&mut self.1).unwrap();
+            state.levels = super::ColorFamily::view_images(&state.levels, format)?;
+        }
+        Ok(())
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }

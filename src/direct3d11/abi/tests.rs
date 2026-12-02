@@ -164,6 +164,71 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn typeless_color_view_descriptors_keep_the_original_guest_resource() {
+    use crate::graphics::{PixelFormat, TypedFormat, modern::TextureSupport};
+
+    struct CastViews;
+    impl Renderer for CastViews {
+        fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+            let typed = matches!(
+                format,
+                PixelFormat::Typed(
+                    TypedFormat::Rgba32Float | TypedFormat::Rgba32Uint | TypedFormat::Rgba32Sint
+                )
+            );
+            TextureSupport {
+                texture_2d: typed,
+                render_target: typed,
+                shader_load: typed,
+                ..Default::default()
+            }
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = CastViews;
+        let out = host.base + 128;
+        let desc = host.base + 256;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let args = [4u32, 4, 1, 1, 1, 1, 0, 0, 0x28, 0, 0].map(u32::to_le_bytes);
+        let input = host.store(0, args.as_flattened());
+        ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, texture, 10, &[desc])).unwrap();
+        assert_eq!(&host.memory[256..300], args.as_flattened());
+        for (slot, words) in [(7, [3u32, 4, 0, 1, 0, 0]), (9, [4u32, 4, 0, 0, 0, 0])] {
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, device, slot, &[texture, 0, out])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            let words = words.map(u32::to_le_bytes);
+            let args = host.store(0, words.as_flattened());
+            ready(process.invoke(&mut host, &mut backend, device, slot, &[texture, args, out]))
+                .unwrap();
+            let view = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, view, 8, &[desc])).unwrap();
+            assert_eq!(&host.memory[256..260], words[0].as_slice());
+            ready(process.invoke(&mut host, &mut backend, view, 7, &[out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), texture);
+        }
+    }
+}
+
+#[test]
 fn mip_generation_obeys_guest_creation_flags_and_volume_extents() {
     use crate::graphics::{Image, PixelFormat, modern::TextureSupport};
 

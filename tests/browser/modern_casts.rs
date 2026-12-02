@@ -1,0 +1,134 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_color_casts(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+        };
+        let renderer = &mut self.renderer;
+        let adapter = Factory::new(vec![AdapterDesc::new(336)])
+            .and_then(|factory| factory.enum_adapter(0))
+            .map_err(js)?;
+        let device = Device::new(adapter, renderer);
+        let context = device.immediate_context();
+        let texture = device
+            .create_typeless_color_texture_2d(
+                Texture2DDesc {
+                    width: 2,
+                    height: 2,
+                    mip_levels: 1,
+                    format: PixelFormat::Abgr8888,
+                    bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Default,
+                },
+                1,
+                1,
+                None,
+            )
+            .map_err(js)?;
+        let float_target = device
+            .create_color_render_target_view(&texture, 2, 0, 0..1)
+            .map_err(js)?;
+        let uint_target = device
+            .create_color_render_target_view(&texture, 3, 0, 0..1)
+            .map_err(js)?;
+        let floats = device
+            .create_color_shader_resource_view(&texture, 2, 0, 1)
+            .map_err(js)?;
+        let uints = device
+            .create_color_shader_resource_view(&texture, 3, 0, 1)
+            .map_err(js)?;
+        let signed = device
+            .create_color_shader_resource_view(&texture, 4, 0, 1)
+            .map_err(js)?;
+        if device
+            .create_color_shader_resource_view(&texture, 10, 0, 1)
+            .is_ok()
+        {
+            return Err(js(
+                "An unrelated view format was accepted on a typeless color resource",
+            ));
+        }
+        let desc = BufferDesc {
+            byte_width: 48,
+            usage: BufferUsage::Default,
+            bind: BufferBind::UNORDERED_ACCESS,
+        };
+        let results = device
+            .create_storage_buffer(desc, BufferLayout::Structured { stride: 16 }, None)
+            .map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                    bind: BufferBind(0),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let uint_shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_uint_texture_load_at(
+                3, [0; 3],
+            ))
+            .map_err(js)?;
+        let sint_shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(
+                3, [0; 3], 0x3333,
+            ))
+            .map_err(js)?;
+        let float_shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_texture_shader(false))
+            .map_err(js)?;
+        let read = |renderer: &mut Renderer, resource, shader, slot| -> Result<(), JsValue> {
+            let output = device
+                .create_buffer_unordered_access_view(&results, slot..slot + 1)
+                .map_err(js)?;
+            context
+                .set_compute_texture_resource(4, Some(resource))
+                .map_err(js)?;
+            context.set_compute_shader(Some(shader)).map_err(js)?;
+            context
+                .set_compute_unordered_access_view(0, Some(&output))
+                .map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)
+        };
+        let initial = [0.25f32, -0.5, 0.75, 1.];
+        let updated = [1.0f32, 0.5, 0.25, 0.125];
+        context
+            .clear_render_target_view(renderer, &float_target, initial)
+            .map_err(js)?;
+        read(renderer, &uints, &uint_shader, 0)?;
+        read(renderer, &signed, &sint_shader, 1)?;
+        context
+            .clear_render_target_view(
+                renderer,
+                &uint_target,
+                updated.map(|value| value.to_bits() as f32),
+            )
+            .map_err(js)?;
+        read(renderer, &floats, &float_shader, 2)?;
+        context
+            .copy_buffer_with_renderer(renderer, &staging, &results)
+            .map_err(js)?;
+        let map = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let expected = [
+            initial.map(f32::to_bits),
+            initial.map(f32::to_bits),
+            updated.map(f32::to_bits),
+        ];
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "Typeless color GPU alias reads: {:?}",
+                map.bytes()
+            )));
+        }
+        map.unmap().map_err(js)
+    }
+}

@@ -210,14 +210,19 @@ pub enum ImageError {
 /// A particular storage allocation. A DirectDraw flip changes the surface's
 /// reference to this object; it never changes the meaning of a retained image.
 #[derive(Clone, Debug)]
-pub struct Image(Rc<Storage>);
+pub struct Image(Rc<Storage>, Option<PixelFormat>);
 
 #[derive(Clone, Debug)]
-pub struct WeakImage(Weak<Storage>);
+pub struct WeakImage(Weak<Storage>, Option<PixelFormat>);
 
 impl WeakImage {
     pub fn upgrade(&self) -> Option<Image> {
-        self.0.upgrade().map(Image)
+        self.0.upgrade().map(|storage| Image(storage, self.1))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn same_interpretation(&self, image: &Image) -> bool {
+        self.1 == image.1
     }
 }
 
@@ -489,26 +494,29 @@ impl Image {
         let id = NEXT_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ImageError::OutOfMemory)?;
-        Ok(Self(Rc::new(Storage {
-            caller: None,
-            budget,
-            id,
-            width,
-            height,
-            pitch,
-            format,
-            samples: 1,
-            revision: Cell::new(0),
-            #[cfg(any(target_arch = "wasm32", test))]
-            dirty_since: Cell::new(0),
-            dirty: Cell::new(None),
-            #[cfg(any(target_arch = "wasm32", test))]
-            rows: RefCell::default(),
-            cpu_current: Cell::new(true),
-            gpu_preferred: false,
-            leases: RefCell::default(),
-            bytes: RefCell::new(bytes),
-        })))
+        Ok(Self(
+            Rc::new(Storage {
+                caller: None,
+                budget,
+                id,
+                width,
+                height,
+                pitch,
+                format,
+                samples: 1,
+                revision: Cell::new(0),
+                #[cfg(any(target_arch = "wasm32", test))]
+                dirty_since: Cell::new(0),
+                dirty: Cell::new(None),
+                #[cfg(any(target_arch = "wasm32", test))]
+                rows: RefCell::default(),
+                cpu_current: Cell::new(true),
+                gpu_preferred: false,
+                leases: RefCell::default(),
+                bytes: RefCell::new(bytes),
+            }),
+            None,
+        ))
     }
 
     pub fn id(&self) -> u64 {
@@ -524,7 +532,18 @@ impl Image {
         self.0.pitch
     }
     pub fn format(&self) -> PixelFormat {
-        self.0.format
+        self.1.unwrap_or(self.0.format)
+    }
+
+    pub(crate) fn reinterpret(&self, format: PixelFormat) -> Result<Self, ImageError> {
+        let original = self.0.format;
+        if original.block_extent() != format.block_extent()
+            || original.block_bytes() != format.block_bytes()
+            || original.is_depth() != format.is_depth()
+        {
+            return Err(ImageError::InvalidLayout);
+        }
+        Ok(Self(self.0.clone(), (original != format).then_some(format)))
     }
     pub fn sample_count(&self) -> u32 {
         u32::from(self.0.samples)
@@ -537,7 +556,7 @@ impl Image {
         self.0.cpu_current.get()
     }
     pub fn downgrade(&self) -> WeakImage {
-        WeakImage(Rc::downgrade(&self.0))
+        WeakImage(Rc::downgrade(&self.0), self.1)
     }
 
     pub fn leased(&self) -> bool {

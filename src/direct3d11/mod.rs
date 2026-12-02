@@ -368,6 +368,7 @@ struct AttachmentState {
     layers: Range<u32>,
     dimension: TextureDimension,
     read_only: DepthReadOnly,
+    interpretation: Option<Rc<[Image]>>,
 }
 
 impl AttachmentState {
@@ -397,6 +398,7 @@ impl AttachmentState {
             layers,
             dimension,
             read_only,
+            interpretation: None,
         })
     }
 
@@ -405,9 +407,19 @@ impl AttachmentState {
     }
 
     fn images(&self) -> &[Image] {
+        if let Some(images) = &self.interpretation {
+            return images;
+        }
         self.resource
             .subresources(self.mip, self.layers.clone())
             .expect("attachment subresources were validated")
+    }
+
+    fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
+        if self.image().format() != format {
+            self.interpretation = Some(texture::ColorFamily::view_images(self.images(), format)?);
+        }
+        Ok(())
     }
 
     fn writes_view(&self, view: &texture::ViewState) -> bool {

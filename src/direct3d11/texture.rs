@@ -13,6 +13,8 @@ use std::{
 
 mod array;
 pub use array::{Texture1D, Texture1DDesc};
+mod cast;
+pub(super) use cast::ColorFamily;
 mod depth;
 mod mapping;
 pub use mapping::TextureMapping;
@@ -87,6 +89,7 @@ pub(super) struct Allocation {
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
     typeless_depth: Option<DepthTextureFormat>,
+    pub(super) typeless_color: Option<ColorFamily>,
     pub(super) sample_pattern: SamplePattern,
     pub(super) guest_generate_mips: Option<bool>,
     dimension: TextureDimension,
@@ -454,6 +457,7 @@ impl Device {
             desc,
             levels: Vec::new(),
             typeless_depth,
+            typeless_color: None,
             sample_pattern: pattern,
             guest_generate_mips: None,
             dimension,

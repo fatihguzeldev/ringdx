@@ -61,7 +61,9 @@ struct Pass {
 impl Pass {
     fn matches(&self, draw: &Draw<'_>) -> bool {
         let current = |id, resident: &Resident, image: &Image| {
-            id == image.id() && resident.revision.get() == image.revision()
+            id == image.id()
+                && resident.revision.get() == image.revision()
+                && resident.owner.same_interpretation(image)
         };
         self.colors
             .iter()

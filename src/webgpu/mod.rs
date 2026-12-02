@@ -2,6 +2,7 @@ mod batch;
 mod browser_errors;
 mod canvas;
 mod canvas_copy;
+mod cast;
 mod composite;
 mod compressed;
 mod compute;
@@ -397,12 +398,18 @@ impl Renderer {
         if img.leased() {
             return Err(RenderError::WouldBlock);
         }
-        if let Some(record) = self.images.get(&img.id())
+        let previous = self.images.get(&img.id());
+        if let Some(record) = previous
             && record.revision.get() == img.revision()
+            && record.owner.same_interpretation(img)
         {
-            return Ok(Rc::clone(record));
+            return Ok(record.clone());
         }
-        if !overwrite && !img.cpu_is_current() {
+        let previous = previous.cloned();
+        let current = previous
+            .as_ref()
+            .filter(|record| record.revision.get() == img.revision());
+        if !overwrite && !img.cpu_is_current() && current.is_none() {
             return Err(RenderError::WouldBlock);
         }
         let limit = self.limits.max_texture_dimension_2d;
@@ -432,12 +439,12 @@ impl Renderer {
         if multisampled && !flags.sample_count_supported(img.sample_count()) {
             return Err(RenderError::Unsupported);
         }
-        if multisampled && !overwrite && img.revision() != 0 {
+        if multisampled && !overwrite && img.revision() != 0 && current.is_none() {
             // Sample contents cannot be restored from resolved CPU bytes.
             return Err(RenderError::Unsupported);
         }
         // A queue upload must follow all previously recorded consumers of the old bytes.
-        if self.images.contains_key(&img.id()) {
+        if previous.is_some() {
             if self.pending_use(img.id()) {
                 self.flush()?;
             }
@@ -447,7 +454,10 @@ impl Renderer {
         let reservation = img
             .reserve_video_memory()
             .map_err(|_| RenderError::OutOfMemory)?;
-        let (gpu, multisampled_color) = if let Some(r) = self.images.get(&img.id()) {
+        let compatible = previous
+            .as_ref()
+            .filter(|record| record.gpu.texture.format() == format);
+        let (gpu, multisampled_color) = if let Some(r) = compatible {
             (r.gpu.clone(), r.multisampled_color.clone())
         } else if multisampled
             && !flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
@@ -490,15 +500,24 @@ impl Renderer {
             });
             (gpu, color)
         };
-        let previous = self
-            .images
-            .get(&img.id())
+        let previous_revision = compatible
             .filter(|_| !img.format().is_depth())
             .map(|r| r.revision.get());
-        let bytes = if overwrite || multisampled || img.zero_gpu_initialization() {
+        let bytes = if overwrite {
+            0
+        } else if let Some(previous) = current {
+            if previous.gpu.texture.format() != format {
+                if multisampled {
+                    return Err(RenderError::Unsupported);
+                }
+                let old = previous.owner.upgrade().ok_or(RenderError::WouldBlock)?;
+                self.copy_cast(&old, &previous.gpu, img, &gpu)?;
+            }
+            0
+        } else if multisampled || img.zero_gpu_initialization() {
             0
         } else {
-            img.upload_changes(previous, |rect| {
+            img.upload_changes(previous_revision, |rect| {
                 image::upload(
                     &self.device,
                     &self.queue,
@@ -542,7 +561,9 @@ impl Renderer {
         {
             self.live()?;
             let current = |img: &Image, record: &Resident| {
-                !img.leased() && record.revision.get() == img.revision()
+                !img.leased()
+                    && record.revision.get() == img.revision()
+                    && record.owner.same_interpretation(img)
             };
             if current(target, &batch.color)
                 && depth

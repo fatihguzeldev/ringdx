@@ -7,7 +7,7 @@ use crate::{
     direct3d11::{
         AttachmentState, BufferUsage, DepthTextureFormat, Device, Texture1DDesc, Texture2D,
         Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource, TextureStorage,
-        TextureUsage, VolumeData, queries,
+        TextureUsage, VolumeData, queries, texture::ColorFamily,
     },
     graphics::{
         PixelFormat,
@@ -36,7 +36,7 @@ impl Process {
         if args[1] != 0
             && matches!(
                 &descriptor,
-                Descriptor::One(_, true, _)
+                Descriptor::One(_, true, _, _)
                     | Descriptor::Two(Two {
                         typeless_depth: true,
                         ..
@@ -46,12 +46,13 @@ impl Process {
             return Err(Error::UNSUPPORTED);
         }
         let generate_mips = descriptor.generate_mips()?;
+        let family = descriptor.color_family();
         let initial = descriptor.initial_data(host, args[1])?;
         let mut texture = match descriptor {
-            Descriptor::One(desc, true, _) => {
+            Descriptor::One(desc, true, _, _) => {
                 Object::Texture2D(device.create_typeless_depth_texture_1d(desc)?)
             }
-            Descriptor::One(desc, false, _) => Object::Texture2D(
+            Descriptor::One(desc, false, _, _) => Object::Texture2D(
                 device.create_texture_1d(desc, initial.as_ref().map(rows).as_deref())?,
             ),
             Descriptor::Two(Two {
@@ -61,6 +62,7 @@ impl Process {
                 pattern,
                 misc,
                 typeless_depth,
+                ..
             }) => {
                 if typeless_depth {
                     if misc & !4 != 0 {
@@ -96,7 +98,7 @@ impl Process {
                 };
                 Object::Texture2D(texture)
             }
-            Descriptor::Three(desc, _) => {
+            Descriptor::Three(desc, _, _) => {
                 let volumes = initial.as_ref().map(|data| {
                     data.iter()
                         .map(|data| VolumeData {
@@ -117,7 +119,9 @@ impl Process {
             Object::Texture3D(texture) => &mut texture.1,
             _ => unreachable!(),
         };
-        Rc::get_mut(allocation).unwrap().guest_generate_mips = Some(generate_mips);
+        let allocation = Rc::get_mut(allocation).unwrap();
+        allocation.guest_generate_mips = Some(generate_mips);
+        allocation.typeless_color = family;
         self.publish_texture(host, args[2], texture)
     }
 
@@ -180,13 +184,25 @@ impl Process {
                 )
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
+                let format = require_view_format(
+                    host,
+                    desc,
+                    resource.format(),
+                    resource.storage.color_family(),
+                )?;
                 let (mip, layers, dimension, _) = attachment(host, desc, &resource, false)?;
-                Object::RenderTarget(
-                    device
-                        .create_render_target_view_dimension(&resource, mip, layers, dimension)?,
-                )
+                let mut view = device
+                    .create_render_target_view_dimension(&resource, mip, layers, dimension)?;
+                view.reinterpret_color(format)?;
+                Object::RenderTarget(view)
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture3D(resource)) => {
+                let format = require_view_format(
+                    host,
+                    desc,
+                    resource.desc().format,
+                    resource.1.typeless_color,
+                )?;
                 let (mip, first, count) = if desc == 0 {
                     (0, 0, u32::MAX)
                 } else {
@@ -195,14 +211,12 @@ impl Process {
                     if word(4) != 8 {
                         return Err(Error::INVALID_ARGUMENT);
                     }
-                    if word(0) != 0 && word(0) != raw_format(resource.desc().format)? {
-                        return Err(Error::UNSUPPORTED);
-                    }
                     (word(8), word(12), word(16))
                 };
-                Object::RenderTarget(
-                    device.create_volume_render_target_view(&resource, mip, first, count)?,
-                )
+                let mut view =
+                    device.create_volume_render_target_view(&resource, mip, first, count)?;
+                view.reinterpret_color(format)?;
+                Object::RenderTarget(view)
             }
             (DeviceMethod::CreateDepthStencilView, Object::Texture2D(resource)) => {
                 let (mip, layers, dimension, read_only) = attachment(host, desc, &resource, true)?;
@@ -212,6 +226,9 @@ impl Process {
             }
             (DeviceMethod::CreateShaderResourceView, Object::Texture2D(resource)) => {
                 if desc == 0 {
+                    if resource.storage.color_family().is_some() {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
                     Object::TextureSrv(device.create_shader_resource_view(
                         &resource,
                         0,
@@ -237,31 +254,43 @@ impl Process {
                             aspect,
                         )?
                     } else {
-                        view.require_format(resource.format())?;
-                        device.create_shader_resource_view_at_layers(
+                        let format =
+                            view.view_format(resource.format(), resource.storage.color_family())?;
+                        let mut srv = device.create_shader_resource_view_at_layers(
                             &resource,
                             view.dim,
                             view.mip,
                             view.mips,
                             view.layer,
                             view.layers,
-                        )?
+                        )?;
+                        srv.reinterpret_color(format)?;
+                        srv
                     };
                     Object::TextureSrv(srv)
                 }
             }
             (DeviceMethod::CreateShaderResourceView, Object::Texture3D(resource)) => {
-                let (mip, mips) = if desc == 0 {
-                    (0, u32::MAX)
+                let (mip, mips, format) = if desc == 0 {
+                    let format = require_view_format(
+                        host,
+                        desc,
+                        resource.desc().format,
+                        resource.1.typeless_color,
+                    )?;
+                    (0, u32::MAX, format)
                 } else {
                     let view = Srv::read(host, desc)?;
-                    view.require_format(resource.desc().format)?;
+                    let format =
+                        view.view_format(resource.desc().format, resource.1.typeless_color)?;
                     if view.dim != TextureDimension::D3 {
                         return Err(Error::INVALID_ARGUMENT);
                     }
-                    (view.mip, view.mips)
+                    (view.mip, view.mips, format)
                 };
-                Object::TextureSrv(device.create_volume_shader_resource_view(&resource, mip, mips)?)
+                let mut view = device.create_volume_shader_resource_view(&resource, mip, mips)?;
+                view.reinterpret_color(format)?;
+                Object::TextureSrv(view)
             }
             _ => return Err(Error::UNSUPPORTED),
         };
@@ -333,7 +362,11 @@ impl Process {
                 let (usage, access) = encode_usage(buffer_usage(desc.usage));
                 let format = match texture.typeless_depth_format() {
                     Some(format) => format as u32,
-                    None => raw_format(desc.format)?,
+                    None => texture
+                        .storage
+                        .color_family()
+                        .map(|family| family.id)
+                        .map_or_else(|| raw_format(desc.format), Ok)?,
                 };
                 let array = texture.array_size();
                 let cube = u32::from(matches!(
@@ -396,7 +429,11 @@ impl Process {
                     desc.height,
                     desc.depth,
                     desc.mip_levels,
-                    raw_format(desc.format)?,
+                    texture
+                        .1
+                        .typeless_color
+                        .map(|family| family.id)
+                        .map_or_else(|| raw_format(desc.format), Ok)?,
                     usage,
                     desc.bind.0,
                     access,
@@ -443,11 +480,7 @@ impl Process {
                 let format = if let Some(format) = view.depth_view_format() {
                     format
                 } else {
-                    raw_format(match view.resource() {
-                        TextureResource::Texture1D(texture)
-                        | TextureResource::Texture2D(texture) => texture.format(),
-                        TextureResource::Texture3D(texture) => texture.desc().format,
-                    })?
+                    raw_format(view.1.levels[0].format())?
                 };
                 let mip = view.most_detailed_mip();
                 let levels = view.mip_levels();
@@ -501,12 +534,13 @@ struct Two {
     pattern: SamplePattern,
     misc: u32,
     typeless_depth: bool,
+    typeless_color: Option<ColorFamily>,
 }
 
 enum Descriptor {
-    One(Texture1DDesc, bool, u32),
+    One(Texture1DDesc, bool, u32, Option<ColorFamily>),
     Two(Two),
-    Three(Texture3DDesc, u32),
+    Three(Texture3DDesc, u32, Option<ColorFamily>),
 }
 
 struct InitialData {
@@ -520,9 +554,9 @@ type Initial = Vec<InitialData>;
 impl Descriptor {
     fn generate_mips(&self) -> Result<bool> {
         let (flags, bind, usage, samples) = match self {
-            Self::One(desc, _, flags) => (*flags, desc.bind, desc.usage, 1),
+            Self::One(desc, _, flags, _) => (*flags, desc.bind, desc.usage, 1),
             Self::Two(two) => (two.misc, two.desc.bind, two.desc.usage, two.samples),
-            Self::Three(desc, flags) => (*flags, desc.bind, desc.usage, 1),
+            Self::Three(desc, flags, _) => (*flags, desc.bind, desc.usage, 1),
         };
         if flags & GENERATE_MIPS == 0 {
             return Ok(false);
@@ -536,12 +570,19 @@ impl Descriptor {
         Ok(true)
     }
 
+    fn color_family(&self) -> Option<ColorFamily> {
+        match self {
+            Self::One(_, _, _, color) | Self::Three(_, _, color) => *color,
+            Self::Two(two) => two.typeless_color,
+        }
+    }
+
     fn initial_data(&self, host: &impl Host, address: u64) -> Result<Option<Initial>> {
         if address == 0 {
             return Ok(None);
         }
         let (size, layers, mips, format, volume, samples) = match self {
-            Self::One(desc, _, _) => (
+            Self::One(desc, _, _, _) => (
                 [desc.width, 1, 1],
                 desc.array_size,
                 desc.mip_levels,
@@ -562,7 +603,7 @@ impl Descriptor {
                 false,
                 *samples,
             ),
-            Self::Three(desc, _) => (
+            Self::Three(desc, _, _) => (
                 [desc.width, desc.height, desc.depth],
                 1,
                 desc.mip_levels,
@@ -636,7 +677,12 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
     if word(28) & !GENERATE_MIPS != 0 {
         return Err(Error::UNSUPPORTED);
     }
-    let typeless = DepthTextureFormat::from_dxgi(word(12));
+    let bind = TextureBind(word(20));
+    let color = color_family(word(12), bind);
+    let typeless = color
+        .is_none()
+        .then(|| DepthTextureFormat::from_dxgi(word(12)))
+        .flatten();
     Ok(Descriptor::One(
         Texture1DDesc {
             width: word(0),
@@ -644,13 +690,16 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
             array_size: word(8),
             format: match typeless {
                 Some(depth) => depth.pixel_format(),
-                None => format(word(12))?,
+                None => color
+                    .map(ColorFamily::storage_format)
+                    .map_or_else(|| format(word(12)), Ok)?,
             },
             usage: texture_usage(decode_usage(word(16), word(24))?),
-            bind: TextureBind(word(20)),
+            bind,
         },
         typeless.is_some(),
         word(28),
+        color,
     ))
 }
 
@@ -662,7 +711,12 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     }
     let samples = word(20);
     let pattern = SamplePattern::from_quality(word(24)).ok_or(Error::INVALID_ARGUMENT)?;
-    let typeless = DepthTextureFormat::from_dxgi(word(16));
+    let bind = TextureBind(word(32));
+    let color = color_family(word(16), bind);
+    let typeless = color
+        .is_none()
+        .then(|| DepthTextureFormat::from_dxgi(word(16)))
+        .flatten();
     Ok(Two {
         desc: Texture2DDesc {
             width: word(0),
@@ -670,16 +724,19 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
             mip_levels: word(8),
             format: match typeless {
                 Some(depth) => depth.pixel_format(),
-                None => format(word(16))?,
+                None => color
+                    .map(ColorFamily::storage_format)
+                    .map_or_else(|| format(word(16)), Ok)?,
             },
             usage: texture_usage(decode_usage(word(28), word(36))?),
-            bind: TextureBind(word(32)),
+            bind,
         },
         layers: word(12),
         samples,
         pattern,
         misc: word(40),
         typeless_depth: typeless.is_some(),
+        typeless_color: color,
     })
 }
 
@@ -689,18 +746,59 @@ fn read_3d(host: &impl Host, address: u64) -> Result<Descriptor> {
     if word(32) & !GENERATE_MIPS != 0 {
         return Err(Error::UNSUPPORTED);
     }
+    let bind = TextureBind(word(24));
+    let color = color_family(word(16), bind);
     Ok(Descriptor::Three(
         Texture3DDesc {
             width: word(0),
             height: word(4),
             depth: word(8),
             mip_levels: word(12),
-            format: format(word(16))?,
+            format: color
+                .map(ColorFamily::storage_format)
+                .map_or_else(|| format(word(16)), Ok)?,
             usage: texture_usage(decode_usage(word(20), word(28))?),
-            bind: TextureBind(word(24)),
+            bind,
         },
         word(32),
+        color,
     ))
+}
+
+fn color_family(format: u32, bind: TextureBind) -> Option<ColorFamily> {
+    if bind.contains(TextureBind::DEPTH_STENCIL) {
+        None
+    } else {
+        ColorFamily::from_dxgi(format)
+    }
+}
+
+fn require_view_format(
+    host: &impl Host,
+    address: u64,
+    storage: PixelFormat,
+    family: Option<ColorFamily>,
+) -> Result<PixelFormat> {
+    let format = if address == 0 {
+        0
+    } else {
+        u32::from_le_bytes(memory::read(host, address)?)
+    };
+    view_format(format, storage, family)
+}
+
+fn view_format(
+    format: u32,
+    storage: PixelFormat,
+    family: Option<ColorFamily>,
+) -> Result<PixelFormat> {
+    if let Some(family) = family {
+        family.view_format(format)
+    } else if format == 0 || format == raw_format(storage)? {
+        Ok(storage)
+    } else {
+        Err(Error::UNSUPPORTED)
+    }
 }
 
 fn attachment(
@@ -734,7 +832,7 @@ fn attachment(
     if typeless && word(0) != format {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if word(0) != 0 && word(0) != format {
+    if word(0) != 0 && word(0) != format && (depth || resource.storage.color_family().is_none()) {
         return Err(Error::UNSUPPORTED);
     }
     let flags = DepthReadOnly::from_bits(flags).ok_or(Error::INVALID_ARGUMENT)?;
@@ -823,12 +921,12 @@ impl Srv {
         })
     }
 
-    fn require_format(&self, format: PixelFormat) -> Result<()> {
-        if self.format == 0 || self.format == raw_format(format)? {
-            Ok(())
-        } else {
-            Err(Error::UNSUPPORTED)
-        }
+    fn view_format(
+        &self,
+        storage: PixelFormat,
+        family: Option<ColorFamily>,
+    ) -> Result<PixelFormat> {
+        view_format(self.format, storage, family)
     }
 }
 

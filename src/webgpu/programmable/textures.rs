@@ -46,6 +46,7 @@ impl DirectUpload {
 #[derive(Hash, Eq, PartialEq)]
 struct SampleKey {
     dimension: wgpu::TextureViewDimension,
+    format: PixelFormat,
     images: Vec<(u64, u64)>,
     layers: u32,
     srgb: bool,
@@ -272,6 +273,7 @@ impl Renderer {
         }
         let key = SampleKey {
             dimension: view_dimension,
+            format: head.format(),
             images: images.iter().map(|i| (i.id(), i.revision())).collect(),
             layers: depth,
             srgb,

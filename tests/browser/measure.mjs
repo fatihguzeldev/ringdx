@@ -130,6 +130,8 @@ async function verifyModernD3d11(probe) {
     [[64, 0, 128, 255], [0, 32, 128, 255]],
     [[32, 64, 191, 255], background],
     [[0, 128, 64, 255], background],
+    [[255, 0, 0, 255], [0, 255, 0, 255]],
+    [[255, 255, 0, 255], background],
   ];
   let checks = 0;
   try {
@@ -154,7 +156,7 @@ async function verifyModernD3d11(probe) {
     for (const undo of restore) undo();
   }
   if (checks !== colors.length) throw Error("D3D11 draw fixtures missed a frame");
-  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2], [1, 1, 0, 0], [1, 1, 0, 0]]))
+  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2], [1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 0, 2], [1, 1, 0, 2], [1, 1, 0, 2]]))
     throw Error("D3D11 render pass repeated pipeline or input bindings: " + JSON.stringify(passes));
 }
 

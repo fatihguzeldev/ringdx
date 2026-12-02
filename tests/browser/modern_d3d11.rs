@@ -1,6 +1,9 @@
 mod modern_shader_bytes {
     include!("../support/dxbc.rs");
 }
+#[path = "../support/dxbc_level9.rs"]
+#[allow(dead_code)]
+mod level9_shader_bytes;
 
 #[wasm_bindgen]
 impl Probe {
@@ -313,5 +316,163 @@ async fn verify_dxbc_draw(
         return Err(js("D3D11 linkage exceeded the negotiated interstage limit"));
     }
     context.flush(renderer).map_err(js)?;
+    verify_dxbc_texture(renderer, &device, &view, &mut chain, capture).await
+}
+
+async fn verify_dxbc_texture(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: &ringdx::direct3d11::RenderTargetView,
+    chain: &mut ringdx::dxgi::SwapChain,
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, InputElement, Texture2DDesc, TextureBind,
+            TextureData, TextureUsage,
+        },
+        graphics::{
+            AddressMode,
+            modern::{Filter, SamplerDesc, VertexFormat},
+        },
+        shaders::ShaderStage,
+    };
+
+    let context = device.immediate_context();
+    let vertex = device
+        .create_vertex_shader(level9_shader_bytes::VERTEX_9_1)
+        .map_err(js)?;
+    let pixel = device
+        .create_pixel_shader(level9_shader_bytes::TEXTURE_9_1)
+        .map_err(js)?;
+    let element = |semantic, format, offset| InputElement {
+        semantic,
+        semantic_index: 0,
+        format,
+        slot: 0,
+        offset,
+        per_instance: false,
+    };
+    let layout = device
+        .create_input_layout(
+            &[
+                element("POSITION", VertexFormat::Float3, 0),
+                element("TEXCOORD", VertexFormat::Float2, 12),
+                element("COLOR", VertexFormat::Float4, 20),
+            ],
+            &vertex,
+        )
+        .map_err(js)?;
+    let vertices: [[f32; 9]; 6] = [
+        [-1., -1., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+        [-1., 1., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+        [0., -1., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+        [0., -1., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+        [1., -1., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+        [1., 1., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+    ];
+    let identity: [[f32; 4]; 4] = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    let make_buffer = |bind, data: &[u8]| {
+        device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: data.len() as u32,
+                    bind,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(data),
+            )
+            .map_err(js)
+    };
+    let geometry = make_buffer(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?;
+    let transforms = make_buffer(BufferBind::CONSTANT, bytemuck::bytes_of(&[identity; 2]))?;
+    let red = [255, 0, 0, 255].repeat(4);
+    let green = [0, 255, 0, 255].repeat(4);
+    let mip = [255, 255, 0, 255];
+    let data = |bytes, row_pitch| TextureData { bytes, row_pitch };
+    let texture = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 2,
+                height: 2,
+                mip_levels: 2,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            Some(&[data(&red, 8), data(&mip, 4)]),
+        )
+        .map_err(js)?;
+    let both_levels = device
+        .create_shader_resource_view(&texture, 0, 2)
+        .map_err(js)?;
+    let last_level = device
+        .create_shader_resource_view(&texture, 1, 1)
+        .map_err(js)?;
+    let sampler = device
+        .create_sampler_state(SamplerDesc {
+            min: Filter::Point,
+            mag: Filter::Point,
+            mip: Filter::Point,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: 0.,
+        })
+        .map_err(js)?;
+
+    context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+    context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+    context.set_input_layout(Some(&layout)).map_err(js)?;
+    context
+        .set_vertex_buffer(0, Some(&geometry), 36, 0)
+        .map_err(js)?;
+    context
+        .set_constant_buffer(ShaderStage::Vertex, 0, Some(&transforms))
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 0, Some(&both_levels))
+        .map_err(js)?;
+    context
+        .set_sampler(ShaderStage::Pixel, 0, Some(&sampler))
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, target, [0., 0., 1., 1.])
+        .map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    context
+        .update_texture_2d(renderer, &texture, 0, None, data(&green, 8))
+        .map_err(js)?;
+    context.draw(renderer, 3, 3).map_err(js)?;
+    chain.present(renderer, 0, 0).await.map_err(js)?;
+    capture.call0(&JsValue::NULL)?;
+
+    context
+        .set_shader_resource(ShaderStage::Pixel, 0, Some(&last_level))
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, target, [0., 0., 1., 1.])
+        .map_err(js)?;
+    let before = renderer.statistics();
+    for _ in 0..20 {
+        context.draw(renderer, 3, 0).map_err(js)?;
+    }
+    chain.present(renderer, 0, 0).await.map_err(js)?;
+    let after = renderer.statistics();
+    if after.geometry_bytes_uploaded != before.geometry_bytes_uploaded
+        || after.texture_bytes_uploaded != before.texture_bytes_uploaded
+        || after.batches != before.batches + 1
+    {
+        return Err(js(
+            "unchanged D3D11 shader resources were uploaded or submitted repeatedly",
+        ));
+    }
+    capture.call0(&JsValue::NULL)?;
     Ok(())
 }

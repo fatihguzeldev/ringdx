@@ -760,3 +760,66 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_centroid_helper_lanes(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(135)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let ms = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+        let target = device.create_render_target_view(&ms).map_err(js)?;
+        let resolved = device.create_texture_2d(desc, None).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::centroid_derivative_pixel_shader()).map_err(js)?;
+        let layout = device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0, per_instance: false, format: VertexFormat::Float3 },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12, per_instance: false, format: VertexFormat::Float4 },
+        ], &vertex).map_err(js)?;
+        // In screen space this triangle covers sample 0 of pixel (0,0), but none in (1,0).
+        // COLOR.x increases by one per screen-space pixel, including under extrapolation.
+        let vertices: [[f32; 7]; 3] = [
+            [-1., 1., 0.5, 0., 0., 0., 1.],
+            [-0.75, 1., 0.5, 1., 0., 0., 1.],
+            [-1., -1., 0.5, 0., 0., 0., 1.],
+        ];
+        let buffer = device.create_buffer(BufferDesc {
+            byte_width: size_of_val(&vertices) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&buffer), 28, 0).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_blend_state(None, None, 1).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, [0.; 4]).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.resolve_texture_2d(renderer, (&resolved, 0, 0), (&ms, 0, 0)).map_err(js)?;
+        context.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+        let result = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let actual = &result.bytes().unwrap()[..8];
+        let expected = [32, 0, 0, 32, 0, 0, 0, 0];
+        if actual != expected {
+            return Err(js(format!("Centroid derivative beside uncovered helper: {actual:?}, expected {expected:?}")));
+        }
+        result.unmap().map_err(js)?;
+        Ok(())
+    }
+}

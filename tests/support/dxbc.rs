@@ -775,6 +775,19 @@ pub fn derivative_pixel_shader(version: u32, x: u32, y: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn centroid_derivative_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_2862, 0x0010_1012, 1, // dcl_input_ps linear_noperspective_centroid v1.x
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0500_007b, 0x0010_2012, 0, 0x0010_1006, 1, // deriv_rtx_fine o0.x, v1.x
+        0x0800_0036, 0x0010_20e2, 0, 0x0000_4002, 0, 0, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(0x50, &[("COLOR", 0, 1)], &[("SV_Target", 64, 0)], &code)
+}
+
+#[allow(dead_code)]
 pub fn varying_mip_pixel_shader(bias: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![

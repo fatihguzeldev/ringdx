@@ -3,6 +3,8 @@
     let offset = point - base;
     let lane_id = u32(offset.x + 2 * offset.y);
     let samples = draw_params.geometry.w;
+    let full_mask = (1u << samples) - 1u;
+    let sample_mask = draw_params.draw_state.z & full_mask;
     var inputs: array<array<vec4<u32>, 32>, 4>;
     var coverage: vec4<u32>;
     for (var lane = 0u; lane < 4u; lane++) {
@@ -16,8 +18,10 @@
         var centroid_at = center;
         if SOFTWARE_QUAD_COVERAGE {
             coverage[lane] = software_neighbor_coverage(primitives[item], neighbor, samples);
-            if coverage[lane] != 0u && coverage[lane] != (1u << samples) - 1u {
-                centroid_at = raster_sample(neighbor, samples, firstTrailingBit(coverage[lane]));
+            // Uncovered helper lanes still interpolate centroid attributes using the sample mask.
+            let centroid_mask = select(sample_mask, coverage[lane], coverage[lane] != 0u);
+            if centroid_mask != 0u && centroid_mask != full_mask {
+                centroid_at = raster_sample(neighbor, samples, firstTrailingBit(centroid_mask));
             }
         }
         inputs[lane] = software_fragment_inputs(

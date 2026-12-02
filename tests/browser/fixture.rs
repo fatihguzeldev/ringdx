@@ -41,6 +41,7 @@ mod browser {
     include!("modern_d3d11.rs");
     include!("modern_texture_shapes.rs");
     include!("modern_outputs.rs");
+    include!("software_raster.rs");
     include!("modern_occlusion.rs");
     include!("modern_null_input.rs");
     include!("modern_vertex_bounds.rs");

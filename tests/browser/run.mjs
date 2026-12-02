@@ -70,6 +70,9 @@ const files = [
     [join(here, n === "measure.mjs" ? entry : n), "text/javascript"],
   ]),
   ["/fixed.wgsl", [join(root, "src/webgpu/fixed.wgsl"), "text/plain"]],
+  ["/software-raster.wgsl", [join(root, "src/webgpu/software_raster.wgsl"), "text/plain"]],
+  ["/software-raster-oracle.wgsl", [join(root, "tests/support/software_raster.wgsl"), "text/plain"]],
+  ["/software-raster.mjs", [join(here, "software_raster.mjs"), "text/javascript"]],
   ...["browser_fixture.js", "browser_fixture_bg.wasm"].map((n) => [
     "/generated/" + n,
     [

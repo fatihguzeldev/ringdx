@@ -1,0 +1,45 @@
+#[path = "support/software_raster.rs"]
+mod raster;
+
+#[test]
+fn standard_sample_masks_assign_a_shared_edge_to_one_primitive() {
+    use raster::{Case, coverage};
+    for (samples, expected) in [(1, 0), (4, 0b0101), (8, 0b0010_1001)] {
+        let first = Case::half_quad(samples);
+        let second = Case::other_half(samples);
+        assert_eq!(coverage(first), expected);
+        assert_eq!(coverage(second), ((1 << samples) - 1) ^ expected);
+    }
+}
+
+#[test]
+fn homogeneous_near_clip_discards_the_outside_corner() {
+    let clipping = raster::Case {
+        vertices: [[-1., 1., -1., 1.], [1., 1., 1., 1.], [-1., -1., 1., 1.]],
+        viewport: [0., 0., 2., 2.],
+        ..raster::Case::half_quad(8)
+    };
+    assert_eq!(raster::coverage(clipping), 0b1101_0110);
+    assert_eq!(
+        raster::coverage(raster::Case {
+            depth_clip: false,
+            ..clipping
+        }),
+        255
+    );
+}
+
+#[test]
+fn gpu_raster_source_validates_with_core_wgsl() {
+    let source = concat!(
+        include_str!("../src/webgpu/software_raster.wgsl"),
+        include_str!("support/software_raster.wgsl"),
+    );
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

@@ -68,9 +68,12 @@ fn enabling_modern_draw_does_not_imply_texture_or_display_support() {
         dev.check_format_support(42),
         Ok(FORMAT_IA_VERTEX_BUFFER | FORMAT_IA_INDEX_BUFFER)
     );
-    assert_eq!(dev.check_format_support(57), Ok(FORMAT_IA_INDEX_BUFFER));
+    assert_eq!(
+        dev.check_format_support(57),
+        Ok(FORMAT_IA_VERTEX_BUFFER | FORMAT_IA_INDEX_BUFFER)
+    );
     assert_eq!(dev.check_format_support(28), Ok(FORMAT_IA_VERTEX_BUFFER));
-    assert_eq!(dev.check_format_support(87), Ok(0));
+    assert_eq!(dev.check_format_support(87), Ok(FORMAT_IA_VERTEX_BUFFER));
     assert_eq!(dev.check_format_support(103), Ok(0));
     assert_eq!(dev.check_format_support(116), Err(Error::INVALID_ARGUMENT));
     assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(0));

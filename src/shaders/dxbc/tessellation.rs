@@ -239,7 +239,7 @@ const MAX_HULL_PHASES: usize = 64;
 
 impl HullShader {
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
-        use super::tokens::{PhaseSignatures, instruction_length};
+        use super::tokens::{LiteralBank, PhaseSignatures, instruction_length};
 
         let Container {
             program,
@@ -433,17 +433,19 @@ impl HullShader {
                 },
             });
         }
-        let mut immediate_tables = compiled
-            .iter()
-            .map(|phase| &phase.shader.program.immediate_constants)
-            .filter(|table| !table.is_empty());
-        if let Some(table) = immediate_tables.next()
-            && immediate_tables.any(|other| other != table)
-        {
-            return Err(ShaderError::invalid(
-                program.offset,
-                "inconsistent DXBC hull immediate constant buffer",
-            ));
+        for bank in LiteralBank::ALL {
+            let mut tables = compiled
+                .iter()
+                .map(|phase| &phase.shader.program.literal_buffers[bank.index()])
+                .filter(|table| !table.is_empty());
+            if let Some(table) = tables.next()
+                && tables.any(|other| other != table)
+            {
+                return Err(ShaderError::invalid(
+                    program.offset,
+                    "inconsistent DXBC hull literal buffer",
+                ));
+            }
         }
         let expected = layout.domain.factor_counts();
         let mut seen = [0u32; 2];

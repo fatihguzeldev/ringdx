@@ -13,6 +13,8 @@ const MAX_TEMPS: usize = 4096;
 const MAX_CONSTANT_SLOTS: usize = 14;
 pub(super) const MAX_IMMEDIATE_CONSTANTS: usize = 4096;
 pub(super) const IMMEDIATE_CONSTANT_DECLARATION: u32 = 0x0000_1835;
+// Internal specialization data, separate from a shader's declared immediate constants.
+pub(super) const CLASS_OFFSET_DECLARATION: u32 = 0x07ff_f835;
 const CUSTOM_DATA: u32 = 53;
 
 pub(super) fn instruction_length(words: &[u32], offset: usize) -> Option<usize> {
@@ -39,6 +41,23 @@ pub(super) fn register_count(masks: &[u8; MAX_SIGNATURE_REGISTERS]) -> u32 {
         .iter()
         .rposition(|&mask| mask != 0)
         .map_or(0, |index| index as u32 + 1)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LiteralBank {
+    Immediate,
+    Class,
+}
+
+impl LiteralBank {
+    pub(super) const ALL: [Self; 2] = [Self::Immediate, Self::Class];
+
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::Immediate => 0,
+            Self::Class => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,7 +91,10 @@ pub(super) enum Register {
         slot: u32,
         index: RelativeIndex,
     },
-    ImmediateConstantBuffer(RegisterIndex),
+    LiteralBuffer {
+        bank: LiteralBank,
+        index: RegisterIndex,
+    },
     Resource(u32),
     Sampler(u32),
     Uav(u32),
@@ -712,7 +734,7 @@ pub(super) struct Program {
     pub temp_arrays: Vec<TempArray>,
     pub constants: Vec<ComputeConstantBuffer>,
     pub dynamic_constants: [bool; MAX_CONSTANT_SLOTS],
-    pub immediate_constants: Vec<[u32; 4]>,
+    pub literal_buffers: [Vec<[u32; 4]>; 2],
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
@@ -964,14 +986,14 @@ impl Cursor<'_> {
             && matches!(indices & 7, 0 | 2 | 3)
             && matches!(indices >> 3, 0 | 2 | 3);
         let patch_index = !relative && patch_input && dimensions == 1 && matches!(indices, 2 | 3);
-        let immediate_constant_index =
-            !relative && file == 9 && dimensions == 1 && matches!(indices, 2 | 3);
+        let literal_index =
+            !relative && matches!(file, 9 | 29) && dimensions == 1 && matches!(indices, 2 | 3);
         if indices != 0
             && !dynamic_index
             && !array_index
             && !patch_index
             && !relative_output
-            && !immediate_constant_index
+            && !literal_index
         {
             return Err(ShaderError::unsupported(
                 at,
@@ -1038,7 +1060,14 @@ impl Cursor<'_> {
             },
             (4, 0) if components == 1 => Register::Immediate([self.take()?; 4]),
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
-            (9, 1) => Register::ImmediateConstantBuffer(self.index(indices)?),
+            (9 | 29, 1) => Register::LiteralBuffer {
+                bank: if file == 9 {
+                    LiteralBank::Immediate
+                } else {
+                    LiteralBank::Class
+                },
+                index: self.index(indices)?,
+            },
             (6, 1) => Register::Sampler(self.take()?),
             (7, 1) => Register::Resource(self.take()?),
             (3 | 8, 2) => {
@@ -1417,7 +1446,9 @@ impl Program {
             Register::IndexableTemp { bank, index } => {
                 self.indexed_temp_mask(bank, index, defined, at)?
             }
-            Register::ImmediateConstantBuffer(index) if !self.immediate_constants.is_empty() => {
+            Register::LiteralBuffer { bank, index }
+                if !self.literal_buffers[bank.index()].is_empty() =>
+            {
                 if let RegisterIndex::Relative(index) = index
                     && !self.relative_available(index, defined)
                 {
@@ -1664,19 +1695,30 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
-                CUSTOM_DATA if token == IMMEDIATE_CONSTANT_DECLARATION => {
+                CUSTOM_DATA
+                    if matches!(
+                        token,
+                        IMMEDIATE_CONSTANT_DECLARATION | CLASS_OFFSET_DECLARATION
+                    ) =>
+                {
+                    let (bank, max) = if token == IMMEDIATE_CONSTANT_DECLARATION {
+                        (LiteralBank::Immediate, MAX_IMMEDIATE_CONSTANTS)
+                    } else {
+                        (LiteralBank::Class, super::linkage::MAX_INTERFACES as usize)
+                    };
+                    let data = &mut program.literal_buffers[bank.index()];
                     let count = operands.words.len() / 4;
                     if !declarations
-                        || !program.immediate_constants.is_empty()
+                        || !data.is_empty()
                         || !operands.words.len().is_multiple_of(4)
-                        || !(1..=MAX_IMMEDIATE_CONSTANTS).contains(&count)
+                        || !(1..=max).contains(&count)
                     {
                         return Err(ShaderError::invalid(
                             at,
                             "invalid DXBC immediate constant buffer",
                         ));
                     }
-                    program.immediate_constants = operands
+                    *data = operands
                         .words
                         .chunks_exact(4)
                         .map(|value| value.try_into().unwrap())

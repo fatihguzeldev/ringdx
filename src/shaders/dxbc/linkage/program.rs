@@ -4,7 +4,10 @@ use super::{
 };
 use crate::shaders::{
     ShaderError,
-    dxbc::container::{Chunk, Parts},
+    dxbc::{
+        container::{Chunk, Parts},
+        tokens::CLASS_OFFSET_DECLARATION,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,16 +114,42 @@ pub fn specialize_class_linkage(
         remaining_words: MAX_WORDS,
         temp_base,
         required_temps: 0,
+        needs_class_offsets: false,
     };
-    for packet in &program.main {
-        expansion
-            .resources
-            .declaration(*packet, expansion.words.len());
-        expansion.emit(*packet, &mut KnownTemps::default())?;
+    let mut temps = KnownTemps::default();
+    for &packet in &program.main {
+        if packet.is_declaration() {
+            expansion
+                .resources
+                .declaration(packet, expansion.words.len());
+        }
+        expansion.emit(packet, &mut temps)?;
     }
     expansion
         .resources
         .add_missing(&mut expansion.words, expansion.required_temps);
+    if expansion.needs_class_offsets {
+        let values = bindings.iter().map(|binding| binding.offsets);
+        let values = values.chain(bindings.is_empty().then_some(Default::default()));
+        let rows = bindings.len().max(1);
+        let mut declaration = vec![CLASS_OFFSET_DECLARATION, 2 + rows as u32 * 4];
+        for offsets in values {
+            declaration.extend([
+                offsets.constant_buffer,
+                offsets.constant_vector,
+                offsets.texture,
+                offsets.sampler,
+            ]);
+        }
+        let start = 2 + usize::from(version >> 16 == 3);
+        if expansion.words.len() + declaration.len() > MAX_WORDS {
+            return Err(ShaderError::unsupported(
+                chunk.offset,
+                "class offset data exceeds DXBC word limit",
+            ));
+        }
+        expansion.words.splice(start..start, declaration);
+    }
     expansion.words[1] = expansion.words.len() as u32;
     parts.with_specialized_program(bytes, &expansion.words)
 }
@@ -444,6 +473,7 @@ struct Expansion<'a, 'b> {
     remaining_words: usize,
     temp_base: u32,
     required_temps: u32,
+    needs_class_offsets: bool,
 }
 
 impl<'a, 'b> Expansion<'a, 'b> {
@@ -633,22 +663,23 @@ impl<'a, 'b> Expansion<'a, 'b> {
                 if (token >> 20) & 3 != 1 || token & 3 != 2 {
                     return Err(packet.invalid("invalid DXBC this pointer operand"));
                 }
-                let index = immediate_index(&operand[start..], (token >> 22) & 7, temps)
-                    .ok_or_else(|| {
-                        ShaderError::unsupported(packet.offset, "unresolved DXBC this pointer")
-                    })?;
-                let offsets = self
-                    .bindings
-                    .get(index as usize)
-                    .map_or_else(Default::default, |binding| binding.offsets);
-                output.push((token & 0x8000_0fff) | 0x4000);
-                output.extend_from_slice(&operand[1..start]);
-                output.extend([
-                    offsets.constant_buffer,
-                    offsets.constant_vector,
-                    offsets.texture,
-                    offsets.sampler,
-                ]);
+                if let Some(index) = immediate_index(&operand[start..], (token >> 22) & 7, temps) {
+                    let offsets = self
+                        .bindings
+                        .get(index as usize)
+                        .map_or_else(Default::default, |binding| binding.offsets);
+                    output.push((token & 0x8000_0fff) | 0x4000);
+                    output.extend_from_slice(&operand[1..start]);
+                    output.extend([
+                        offsets.constant_buffer,
+                        offsets.constant_vector,
+                        offsets.texture,
+                        offsets.sampler,
+                    ]);
+                } else {
+                    self.needs_class_offsets = true;
+                    output.extend_from_slice(operand);
+                }
             } else {
                 self.resources
                     .rewrite(packet, operand, temps, &mut output)?;

@@ -118,12 +118,13 @@ pub(in crate::shaders::dxbc) fn emit_hull(
         downlevel: None,
         program: Program {
             constants,
-            immediate_constants: refs
-                .iter()
-                .map(|phase| &phase.program.immediate_constants)
-                .find(|table| !table.is_empty())
-                .cloned()
-                .unwrap_or_default(),
+            literal_buffers: std::array::from_fn(|index| {
+                refs.iter()
+                    .map(|phase| &phase.program.literal_buffers[index])
+                    .find(|table| !table.is_empty())
+                    .cloned()
+                    .unwrap_or_default()
+            }),
             dynamic_constants: std::array::from_fn(|slot| {
                 refs.iter()
                     .any(|phase| phase.program.dynamic_constants[slot])

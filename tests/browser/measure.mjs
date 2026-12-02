@@ -231,6 +231,7 @@ async function run() {
   await verifyDxgiD3d11(candidate);
   await verifyModernD3d11(candidate);
   await candidate.verify_d3d11_compute();
+  await candidate.verify_modern_indirect_draw();
   await candidate.verify_modern_outputs();
   let geometrySubmissions = 0;
   const submit = GPUQueue.prototype.submit;

@@ -608,6 +608,7 @@ async fn verify_modern_texture_shapes(
     verify_packed_rgb_sampling(renderer, device, target).await?;
     verify_predicated_texture_copies(renderer, device, target).await?;
     verify_shared_exponent_copy(renderer, device, target).await?;
+    verify_compressed_integer_copy(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
     verify_typeless_color_staging(renderer, device).await?;
@@ -1005,6 +1006,207 @@ async fn verify_shared_exponent_copy(
         .map_err(js)?;
     assert_eq!(&mapping.bytes().unwrap()[..4], &[255, 128, 64, 255]);
     mapping.unmap().map_err(js)
+}
+
+async fn verify_compressed_integer_copy(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{CompressedFormat as Bc, TypedFormat as T},
+        shaders::ShaderStage,
+    };
+    let ctx = device.immediate_context();
+    let output_desc = Texture2DDesc {
+        format: PixelFormat::Typed(T::Rgba32Float),
+        ..target
+    };
+    let output = device.create_texture_2d(output_desc, None).map_err(js)?;
+    let rtv = device.create_render_target_view(&output).map_err(js)?;
+    ctx.set_render_target(Some(&rtv)).map_err(js)?;
+    let staged = |desc: Texture2DDesc| Texture2DDesc {
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::Read),
+        ..desc
+    };
+    let read = device
+        .create_texture_2d(staged(output_desc), None)
+        .map_err(js)?;
+    let predicate = device.create_occlusion_predicate().map_err(js)?;
+    ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+    ctx.end_occlusion_predicate(renderer, &predicate)
+        .map_err(js)?;
+    for (format, integer) in [
+        (Bc::Bc1Unorm, T::Rg32Uint),
+        (Bc::Bc2Unorm, T::Rgba32Sint),
+        (Bc::Bc3Unorm, T::Rgba32Uint),
+        (Bc::Bc4Unorm, T::Rgba16Uint),
+        (Bc::Bc4Snorm, T::Rg32Sint),
+        (Bc::Bc5Unorm, T::Rgba32Uint),
+        (Bc::Bc5Snorm, T::Rgba32Uint),
+    ] {
+        let fail = |error| js(format!("{format:?} inverse block layout: {error:?}"));
+        let integer_desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            format: PixelFormat::Typed(integer),
+            bind: TextureBind(0),
+            ..target
+        };
+        let data = [
+            0x91, 0x12, 0x69, 0x3e, 0xfe, 0xc4, 0xbe, 0xe1, 0x17, 0x89, 0xce, 0x95, 0x00, 0xfe,
+            0x61, 0xa8,
+        ];
+        let bytes = &data[..format.block_bytes() as usize];
+        let input = device
+            .create_texture_2d(
+                integer_desc,
+                Some(&[TextureData {
+                    bytes,
+                    row_pitch: format.block_bytes(),
+                }]),
+            )
+            .map_err(fail)?;
+        let gpu = device.create_texture_2d(integer_desc, None).map_err(fail)?;
+        let compressed_desc = Texture2DDesc {
+            width: 4,
+            height: 4,
+            format: PixelFormat::Compressed(format),
+            bind: TextureBind::SHADER_RESOURCE,
+            ..target
+        };
+        let blocks = device
+            .create_texture_2d(compressed_desc, None)
+            .map_err(fail)?;
+        let partial = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 8,
+                    ..compressed_desc
+                },
+                None,
+            )
+            .map_err(fail)?;
+        let bits = device
+            .create_texture_2d(staged(integer_desc), None)
+            .map_err(fail)?;
+        let trace = renderer.statistics().readbacks;
+        ctx.set_predication(Some(&predicate), true).map_err(fail)?;
+        ctx.copy_texture_2d(renderer, &gpu, &input).map_err(fail)?;
+        ctx.copy_texture_2d(renderer, &blocks, &gpu).map_err(fail)?;
+        ctx.copy_texture_region(renderer, (&partial, 0, [4, 0]), (&gpu, 0, None))
+            .map_err(fail)?;
+        ctx.set_predication(Some(&predicate), false).map_err(fail)?;
+        ctx.copy_texture_region(
+            renderer,
+            (&bits, 0, [0, 0]),
+            (
+                &partial,
+                0,
+                Some(Rect {
+                    left: 4,
+                    right: 8,
+                    top: 0,
+                    bottom: 4,
+                }),
+            ),
+        )
+        .map_err(fail)?;
+        ctx.set_predication(None, false).map_err(fail)?;
+        if renderer.statistics().readbacks != trace {
+            return Err(js(format!("{format:?} copies read back before Map")));
+        }
+        let mapping = ctx
+            .map_texture_2d(renderer, &bits, 0, 0, MapMode::Read)
+            .await
+            .map_err(fail)?;
+        if mapping.bytes().unwrap().iter().any(|&byte| byte != 0) {
+            return Err(js(format!(
+                "{format:?} masked region wrote {:?}",
+                mapping.bytes()
+            )));
+        }
+        mapping.unmap().map_err(fail)?;
+        ctx.copy_texture_2d(renderer, &bits, &blocks)
+            .map_err(fail)?;
+        let mapping = ctx
+            .map_texture_2d(renderer, &bits, 0, 0, MapMode::Read)
+            .await
+            .map_err(fail)?;
+        if mapping.bytes() != Some(bytes) {
+            return Err(js(format!(
+                "{format:?} reverse bits {:?}, expected {bytes:?}",
+                mapping.bytes()
+            )));
+        }
+        mapping.unmap().map_err(fail)?;
+
+        let mut decoded = [0u8; 64];
+        let mut signed = [0f32; 32];
+        match format {
+            Bc::Bc1Unorm => bcdec_rs::bc1(bytes, &mut decoded, 16),
+            Bc::Bc2Unorm => bcdec_rs::bc2(bytes, &mut decoded, 16),
+            Bc::Bc3Unorm => bcdec_rs::bc3(bytes, &mut decoded, 16),
+            Bc::Bc4Unorm => bcdec_rs::bc4(bytes, &mut decoded, 4, false),
+            Bc::Bc4Snorm => bcdec_rs::bc4_float(bytes, &mut signed, 4, true),
+            Bc::Bc5Unorm => bcdec_rs::bc5(bytes, &mut decoded, 8, false),
+            Bc::Bc5Snorm => bcdec_rs::bc5_float(bytes, &mut signed, 8, true),
+            _ => unreachable!(),
+        }
+        let srv = device
+            .create_shader_resource_view(&partial, 0, 1)
+            .map_err(fail)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&srv))
+            .map_err(fail)?;
+        let unorm = |byte: u8| f32::from(byte) / 255.;
+        let snorm = |value: f32| half::f16::from_f32(value).to_f32();
+        for (x, y) in [(0, 0), (1, 1), (2, 1), (3, 3)] {
+            let pixel = (x + 4 * y) as usize;
+            let mut expected = match format {
+                Bc::Bc4Unorm => [unorm(decoded[pixel]), 0., 0., 1.],
+                Bc::Bc4Snorm => [snorm(signed[pixel]), 0., 0., 1.],
+                Bc::Bc5Unorm => [
+                    unorm(decoded[pixel * 2]),
+                    unorm(decoded[pixel * 2 + 1]),
+                    0.,
+                    1.,
+                ],
+                Bc::Bc5Snorm => [
+                    snorm(signed[pixel * 2]),
+                    snorm(signed[pixel * 2 + 1]),
+                    0.,
+                    1.,
+                ],
+                _ => std::array::from_fn(|lane| unorm(decoded[pixel * 4 + lane])),
+            };
+            expected.swap(0, 2); // The fixture's Load writes .zyxw.
+            let ps = device
+                .create_pixel_shader(&modern_shader_bytes::load_pixel_shader(3, [4 + x, y, 0, 0]))
+                .map_err(fail)?;
+            ctx.set_pixel_shader(Some(&ps)).map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.copy_texture_2d(renderer, &read, &output)
+                .map_err(fail)?;
+            let mapped = ctx
+                .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+                .await
+                .map_err(fail)?;
+            let actual = bytemuck::cast_slice::<u8, f32>(&mapped.bytes().unwrap()[..16]);
+            if !actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+            {
+                return Err(js(format!(
+                    "{format:?} sample ({x},{y}) got {actual:?}, wanted {expected:?}"
+                )));
+            }
+            mapped.unmap().map_err(fail)?;
+        }
+    }
+    Ok(())
 }
 
 async fn verify_typeless_color_staging(

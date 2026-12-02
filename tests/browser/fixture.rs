@@ -39,6 +39,7 @@ mod browser {
     include!("draw_uploads.rs");
     include!("dxgi_d3d11.rs");
     include!("modern_d3d11.rs");
+    include!("modern_texture_shapes.rs");
     include!("modern_outputs.rs");
     include!("modern_occlusion.rs");
     include!("modern_streams.rs");

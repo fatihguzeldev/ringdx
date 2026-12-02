@@ -66,15 +66,20 @@ async fn verify_dxbc_draw(
     let color_target = FORMAT_RENDER_TARGET
         | FORMAT_BLENDABLE
         | FORMAT_MULTISAMPLE_RENDERTARGET
+        | FORMAT_MULTISAMPLE_LOAD
         | FORMAT_MULTISAMPLE_RESOLVE;
     let rgba_roles = sampled_2d
         | color_target
+        | FORMAT_TEXTURE1D
         | FORMAT_TEXTURE3D
         | FORMAT_TEXTURECUBE
         | FORMAT_MIP
         | FORMAT_MIP_AUTOGEN;
     let rgba8_roles = rgba_roles | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
-    let depth_roles = FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL | FORMAT_MULTISAMPLE_RENDERTARGET;
+    let depth_roles = FORMAT_TEXTURE1D
+        | FORMAT_TEXTURE2D
+        | FORMAT_DEPTH_STENCIL
+        | FORMAT_MULTISAMPLE_RENDERTARGET;
     let bc_roles = sampled_2d | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP;
     if device.feature_level().is_some()
         || device.check_format_support(rgba8).map_err(js)? != rgba8_roles
@@ -91,12 +96,19 @@ async fn verify_dxbc_draw(
         || device.check_multisample_quality_levels(45, 1).map_err(js)? != 0
         || device.check_format_support(55).map_err(js)? != depth_roles
         || device.check_multisample_quality_levels(55, 1).map_err(js)? != 1
-        || device.check_format_support(49).map_err(js)? != sampled_2d | color_target
-        || device.check_format_support(65).map_err(js)? != sampled_2d | color_target
+        || device.check_format_support(49).map_err(js)?
+            != sampled_2d | color_target | FORMAT_TEXTURE1D
+        || device.check_format_support(65).map_err(js)?
+            != sampled_2d | color_target | FORMAT_TEXTURE1D
         || device.check_format_support(61).map_err(js)?
-            != sampled_2d | color_target | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP
+            != sampled_2d
+                | color_target
+                | FORMAT_TEXTURE1D
+                | FORMAT_TEXTURE3D
+                | FORMAT_TEXTURECUBE
+                | FORMAT_MIP
         || device.check_format_support(71).map_err(js)? != bc_roles
-        || device.check_format_support(31).map_err(js)? != bc_roles
+        || device.check_format_support(31).map_err(js)? != bc_roles | FORMAT_TEXTURE1D
     {
         return Err(js("D3D11 format queries differ from actual resource paths"));
     }
@@ -350,7 +362,8 @@ async fn verify_dxbc_draw(
         }
     }
     context.flush(renderer).map_err(js)?;
-    verify_dxbc_texture(renderer, &device, &view, &mut chain, capture).await
+    verify_dxbc_texture(renderer, &device, &view, &mut chain, capture).await?;
+    verify_modern_texture_shapes(renderer, &device).await
 }
 
 async fn verify_dxbc_texture(

@@ -2015,6 +2015,25 @@ pub fn pixel_raw_uav_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn early_depth_pixel_uav_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0100_206a, // dcl_globalFlags forceEarlyDepthStencil
+        0x0300_009d, 0x0011_e000, 1, // dcl_uav_raw u1
+        0x0200_0065, 0x0000_c001, // dcl_output oDepth
+        0x0200_0068, 1,
+        // imm_atomic_iadd r0.x, u1, l(4,0,0,0), l(7)
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x0000_4002, 4, 0, 0, 0, 0x0000_4001, 7,
+        // mov oDepth, l(0.25)
+        0x0400_0036, 0x0000_c001, 0x0000_4001, 0x3e80_0000,
+        // discard_nz l(1)
+        0x0304_000d, 0x0000_4001, 1,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Depth", 65, u32::MAX)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn pixel_raw_uav_only_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

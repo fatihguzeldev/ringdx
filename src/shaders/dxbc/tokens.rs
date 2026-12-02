@@ -535,6 +535,7 @@ pub(super) struct Program {
     pub declared_depth: bool,
     pub input_coverage: bool,
     pub output_coverage: bool,
+    pub force_early_depth_stencil: bool,
     pub temporaries: usize,
     pub temp_arrays: Vec<TempArray>,
     pub constants: Vec<ComputeConstantBuffer>,
@@ -2230,9 +2231,20 @@ impl Program {
                             "duplicate DXBC global declaration",
                         ));
                     }
-                    if controls & !((1 << 11) | (1 << 15) | (1 << 16) | (1 << 19)) != 0 {
+                    const FORCE_EARLY_DEPTH_STENCIL: u32 = 1 << 13;
+                    let early = controls & FORCE_EARLY_DEPTH_STENCIL != 0;
+                    if early && (stage != Stage::Pixel || version.0 < 5) {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC early depth-stencil requires a shader-model 5 pixel shader",
+                        ));
+                    }
+                    let supported =
+                        (1 << 11) | FORCE_EARLY_DEPTH_STENCIL | (1 << 15) | (1 << 16) | (1 << 19);
+                    if controls & !supported != 0 {
                         return Err(ShaderError::unsupported(at, "DXBC global flags"));
                     }
+                    program.force_early_depth_stencil = early;
                     global_flags_declared = true;
                 }
                 9 | 19 | 20 | 117..=119 if stage == Stage::Geometry && controls == 0 => {

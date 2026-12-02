@@ -1010,7 +1010,8 @@ fn params(
         depth_format,
         draw.raster.depth_test as u32,
         u32::from(draw.raster.depth_write),
-        u32::from(draw.pipeline.writes_depth()),
+        u32::from(draw.pipeline.writes_depth())
+            | (u32::from(draw.pipeline.forces_early_depth_stencil()) << 1),
     ]);
     words.extend(stencil(draw.raster.stencil));
     words.extend(stencil(draw.raster.ccw_stencil.or(draw.raster.stencil)));

@@ -411,6 +411,7 @@ pub struct Pipeline {
     pub(crate) writes_depth: bool,
     pub(crate) writes_coverage: bool,
     pub(crate) reads_coverage: bool,
+    pub(crate) force_early_depth_stencil: bool,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
@@ -444,6 +445,7 @@ impl Pipeline {
             writes_depth: program.writes_depth(),
             writes_coverage: program.writes_coverage(),
             reads_coverage: program.reads_coverage(),
+            force_early_depth_stencil: program.forces_early_depth_stencil(),
             constants: program
                 .constant_buffers()
                 .iter()
@@ -477,6 +479,7 @@ impl Pipeline {
             writes_depth: false,
             writes_coverage: false,
             reads_coverage: false,
+            force_early_depth_stencil: false,
             constants: Vec::new(),
         }
     }
@@ -530,6 +533,10 @@ impl Pipeline {
 
     pub fn pixel_target_components(&self) -> [Option<ComponentType>; 8] {
         self.pixel_target_components
+    }
+
+    pub fn forces_early_depth_stencil(&self) -> bool {
+        self.force_early_depth_stencil
     }
 
     pub fn writes_depth(&self) -> bool {

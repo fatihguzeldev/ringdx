@@ -618,6 +618,8 @@ impl Renderer {
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))
             || !draw.occlusion_counts.is_empty()
+            || (draw.pipeline.forces_early_depth_stencil()
+                && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target
         {
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())

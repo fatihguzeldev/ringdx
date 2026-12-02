@@ -785,6 +785,7 @@ pub struct Pipeline {
     writes_depth: bool,
     writes_coverage: bool,
     reads_coverage: bool,
+    force_early_depth_stencil: bool,
 }
 
 impl Pipeline {
@@ -883,6 +884,7 @@ impl Pipeline {
             writes_depth: pixel.program.declared_depth,
             writes_coverage: pixel.program.output_coverage,
             reads_coverage: pixel.program.input_coverage,
+            force_early_depth_stencil: pixel.program.force_early_depth_stencil,
         })
     }
 
@@ -941,6 +943,10 @@ impl Pipeline {
 
     pub fn pixel_unordered_access(&self) -> &[StorageUse] {
         &self.pixel_uavs
+    }
+
+    pub fn forces_early_depth_stencil(&self) -> bool {
+        self.force_early_depth_stencil
     }
 
     pub fn writes_depth(&self) -> bool {

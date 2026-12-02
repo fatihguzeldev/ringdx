@@ -1694,3 +1694,22 @@ fn pixel_uav_code_links_raw_load_store_and_atomic_on_fragment_resources() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn preserves_pixel_early_depth_stencil_declaration() {
+    let vertex = Shader::parse(
+        &fixtures::position_only_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let pixel = Shader::parse(
+        &fixtures::early_depth_pixel_uav_shader(),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
+    let linked = Pipeline::link(&vertex, &pixel).unwrap();
+    assert!(linked.forces_early_depth_stencil());
+    assert!(linked.writes_depth());
+    let program = pixel.software_fragment_source().unwrap();
+    naga::front::wgsl::parse_str(&program).unwrap();
+}

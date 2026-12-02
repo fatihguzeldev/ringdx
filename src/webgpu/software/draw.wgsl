@@ -282,7 +282,26 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         let front_facing = facing != (draw_params.raster_state.y != 0u);
         let stencil = software_stencil(facing);
         let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
+        let force_early = (draw_params.depth_state.w & 2u) != 0u;
         var incoming_depth: array<f32, 8>;
+        var visible = 0u;
+        if force_early {
+            var early_samples = covered;
+            while early_samples != 0u {
+                let index = firstTrailingBit(early_samples);
+                early_samples &= early_samples - 1u;
+                var triangle = representative;
+                if !center_sampled_line {
+                    let i = triangle_for_sample[index];
+                    triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+                }
+                let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
+                incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location));
+            }
+            visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
+            passed += countOneBits(visible);
+            if visible == 0u { continue; }
+        }
         var shader_colors: array<array<vec4<u32>, SOFTWARE_COLOR_INVOCATIONS>, SOFTWARE_COLOR_SLOTS>;
         let sample_frequency = SOFTWARE_SAMPLE_FREQUENCY;
         var pixel_result: DxSoftwareFragment;
@@ -300,7 +319,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                 if covered == 0u { continue; }
             }
         }
-        var remaining = covered;
+        var remaining = select(covered, covered & visible, force_early);
         while remaining != 0u {
             let index = firstTrailingBit(remaining);
             let bit = 1u << index;
@@ -328,13 +347,17 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             } else {
                 incoming_depth[index] = pixel_result.depth;
             }
-            if draw_params.depth_state.w == 0u {
+            if (draw_params.depth_state.w & 1u) == 0u {
                 incoming_depth[index] = raster_depth_at(triangle, location);
             }
             incoming_depth[index] = software_depth_range(incoming_depth[index]);
         }
-        let visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
-        passed += countOneBits(visible);
+        if force_early {
+            visible &= covered;
+        } else {
+            visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
+            passed += countOneBits(visible);
+        }
         if single_color {
             let state = software_color_state(first_target);
             var covered_samples = visible;

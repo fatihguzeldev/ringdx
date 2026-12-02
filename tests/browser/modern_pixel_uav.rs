@@ -126,6 +126,42 @@ impl Probe {
             return Err(js(format!("8x pixel UAV draw color differed: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+        let early = device.create_pixel_shader(&modern_shader_bytes::early_depth_pixel_uav_shader()).map_err(js)?;
+        context.set_pixel_shader(Some(&early)).map_err(js)?;
+        context.set_output_merger(
+            Some((&[Some(&rtv)], Some(&depth))),
+            Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&first)), initial_count: u32::MAX}])),
+        ).map_err(js)?;
+        context.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.]).map_err(js)?;
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        for (clear_depth, visible, word) in [(0., false, 19), (1., true, 26)] {
+            context.clear_depth_stencil_view(renderer, &depth, Some(clear_depth), None).map_err(js)?;
+            context.begin_occlusion_predicate(&predicate).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            expected[5] = word;
+            if context.get_occlusion_predicate_data(&predicate).map_err(js)? != Some(visible)
+                || map.bytes().unwrap() != bytemuck::bytes_of(&expected)
+            {
+                return Err(js(format!("Forced-early predicate or UAV writes for Z={clear_depth}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        let green = device.create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.])).map_err(js)?;
+        context.set_pixel_shader(Some(&green)).map_err(js)?;
+        for (depth, color) in [(0.75, [0, 0, 255, 255]), (0.375, [0, 255, 0, 255])] {
+            context.set_viewport(Some(Viewport {x: 0., y: 0., width: 1., height: 1., near: depth, far: depth})).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &stage_tex, &target).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != color {
+                return Err(js(format!("Forced-early depth write or discarded color at Z={depth}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+
         let uav_only = device.create_pixel_shader(&modern_shader_bytes::pixel_raw_uav_only_shader()).map_err(js)?;
         context.set_pixel_shader(Some(&uav_only)).map_err(js)?;
         context.set_viewport(Some(Viewport {x: 2., y: 1., width: 2.75, height: 1., near: 0., far: 1.})).map_err(js)?;
@@ -144,7 +180,7 @@ impl Probe {
         context.draw(renderer, 3, 0).map_err(js)?;
         context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
         let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
-        expected[5] = 26;
+        expected[5] = 33;
         if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
             return Err(js(format!("RTV-less UAV draw should use viewport/scissor and ignore sample mask: {:?}", map.bytes())));
         }

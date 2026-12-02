@@ -42,6 +42,10 @@ impl Packet<'_> {
         self.words[0] & 0x00ff_f800
     }
 
+    fn is_declaration(self) -> bool {
+        matches!(self.opcode(), CUSTOMDATA | 88..=106 | 113..=116 | 143..=162 | 206)
+    }
+
     pub(super) fn invalid(self, message: &'static str) -> ShaderError {
         ShaderError::invalid(self.offset, message)
     }
@@ -304,7 +308,7 @@ impl<'a> Program<'a> {
     fn validate_temps(&self, temp_limit: u32) -> Result<(), ShaderError> {
         for packet in self.main.iter().chain(self.functions.values().flatten()) {
             let opcode = packet.opcode();
-            if matches!(opcode, CUSTOMDATA | 88..=106 | 113..=116 | 143..=162 | 206) {
+            if packet.is_declaration() {
                 continue;
             }
             let mut offset = if opcode == FCALL {
@@ -391,14 +395,23 @@ impl<'a> Program<'a> {
         }
         let interface = self
             .interfaces
-            .get(&slot)
-            .filter(|i| (site as usize) < i.calls)
+            .range(..=slot)
+            .next_back()
+            .map(|(_, interface)| interface)
+            .filter(|i| slot < i.location + i.count && (site as usize) < i.calls)
             .ok_or_else(|| packet.invalid("unknown DXBC interface or method"))?;
+        let start = slot - interface.location;
         let (base, relative) = match ((operand >> 22) & 7, (operand >> 25) & 7, index) {
-            (0, 0, &[index]) if index < interface.count => (index, &[][..]),
-            (0, 2, relative) if interface.indexed && !relative.is_empty() => (0, relative),
+            (0, 0, &[index]) => {
+                let index = start
+                    .checked_add(index)
+                    .filter(|&i| i < interface.count)
+                    .ok_or_else(|| packet.invalid("invalid DXBC interface index"))?;
+                (index, &[][..])
+            }
+            (0, 2, relative) if interface.indexed && !relative.is_empty() => (start, relative),
             (0, 3, &[base, ref relative @ ..]) if interface.indexed && !relative.is_empty() => {
-                (base, relative)
+                (start.wrapping_add(base), relative)
             }
             _ => return Err(packet.invalid("invalid DXBC interface index")),
         };
@@ -446,8 +459,13 @@ impl<'a, 'b> Expansion<'a, 'b> {
     }
 
     fn emit(&mut self, packet: Packet<'b>, temps: &mut KnownTemps) -> Result<(), ShaderError> {
-        if packet.opcode() != FCALL {
+        if packet.is_declaration() {
             return self.append(packet.words, packet.offset);
+        }
+        if packet.opcode() != FCALL {
+            let rewritten = self.rewrite(packet, temps)?;
+            temps.observe(&rewritten);
+            return self.append(&rewritten, packet.offset);
         }
         let call = self.program.call(packet)?;
         if call.relative.is_empty() {
@@ -557,13 +575,10 @@ impl<'a, 'b> Expansion<'a, 'b> {
                 self.emit_return(packet, flag, temps)?;
                 continue;
             }
-            if packet.opcode() == FCALL {
-                self.emit(packet, temps)?;
-            } else {
-                let rewritten = self.rewrite(packet, temps)?;
-                temps.observe(&rewritten);
-                self.append(&rewritten, packet.offset)?;
+            if packet.is_declaration() {
+                return Err(packet.invalid("declaration inside DXBC class method"));
             }
+            self.emit(packet, temps)?;
             // A return first leaves the innermost loop or switch. Propagate it to the call's loop.
             if let Some(flag) = return_flag
                 && matches!(packet.opcode(), ENDLOOP | ENDSWITCH)
@@ -622,11 +637,10 @@ impl<'a, 'b> Expansion<'a, 'b> {
                     .ok_or_else(|| {
                         ShaderError::unsupported(packet.offset, "unresolved DXBC this pointer")
                     })?;
-                let binding = self
+                let offsets = self
                     .bindings
                     .get(index as usize)
-                    .ok_or_else(|| packet.invalid("unknown DXBC this pointer"))?;
-                let offsets = binding.offsets;
+                    .map_or_else(Default::default, |binding| binding.offsets);
                 output.push((token & 0x8000_0fff) | 0x4000);
                 output.extend_from_slice(&operand[1..start]);
                 output.extend([

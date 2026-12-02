@@ -2362,3 +2362,39 @@ fn linked_large_method_is_lowered_once_across_253_equivalent_slots() {
     assert!(specialized.len() < bytes.len());
     Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
 }
+
+#[test]
+fn resolves_interior_interface_pointers_and_this_reads_in_main() {
+    use ringdx::shaders::dxbc::{ClassBinding, ClassOffsets, specialize_class_linkage};
+
+    let bytes = fixtures::class_linked_interior_pointer_shader();
+    let specialized = specialize_class_linkage(
+        &bytes,
+        &[
+            ClassBinding {
+                type_id: 0,
+                offsets: ClassOffsets::default(),
+            },
+            ClassBinding {
+                type_id: 1,
+                offsets: ClassOffsets {
+                    constant_vector: 1,
+                    ..ClassOffsets::default()
+                },
+            },
+        ],
+    )
+    .unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert!(pipeline.source().contains("0x3f400000u"));
+    assert!(!pipeline.source().contains("0x3e800000u"));
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

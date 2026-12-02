@@ -1470,7 +1470,12 @@ pub fn constant_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
-    constant_shader_resources(pixel, uavs, &[])
+    constant_shader_resources(pixel, uavs, &[], 0)
+}
+
+#[allow(dead_code)]
+pub fn constant_shader_typed_dimensions(count: u32) -> Vec<u8> {
+    constant_shader_resources(true, 0, &[], count)
 }
 
 #[allow(dead_code)]
@@ -1478,10 +1483,10 @@ pub const VERTEX_CAPTURE_SRVS: [u32; 7] = [0, 1, 2, 3, 5, 6, 127];
 
 #[allow(dead_code)]
 pub fn vertex_capture_resource_shader(slots: &[u32]) -> Vec<u8> {
-    constant_shader_resources(false, 0, slots)
+    constant_shader_resources(false, 0, slots, 0)
 }
 
-fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32]) -> Vec<u8> {
+fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32], dimensions: u32) -> Vec<u8> {
     let mut code = Vec::new();
     for slot in 0..14 {
         code.extend([
@@ -1493,6 +1498,9 @@ fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32]) -> Vec<u8>
     }
     for slot in 1..=uavs {
         code.extend([0x0300_009d, 0x0011_e000, slot]);
+    }
+    for slot in uavs + 1..=uavs + dimensions {
+        code.extend([0x0400_189c, 0x0011_e000, slot, 0x4444]); // RWTexture2D<uint>
     }
     for &slot in buffers {
         if slot == 5 {
@@ -1519,7 +1527,7 @@ fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32]) -> Vec<u8>
     }
     code.extend([
         0x0200_0068,
-        if buffers.is_empty() { 1 } else { 2 },
+        if buffers.is_empty() && dimensions == 0 { 1 } else { 2 },
         0x0500_0036,
         0x0010_00f2,
         0,
@@ -1578,6 +1586,20 @@ fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32]) -> Vec<u8>
     }
     for slot in 1..=uavs {
         code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
+    }
+    for slot in uavs + 1..=uavs + dimensions {
+        code.extend([0x0700_003d, 0x0010_0042, 1, 0x4001, 0, 0x0011_e006, slot]);
+        code.extend([
+            0x0900_0032,
+            0x0010_0042,
+            0,
+            0x0010_0e46,
+            1,
+            0x4001,
+            0.125f32.to_bits(),
+            0x0010_0e46,
+            0,
+        ]);
     }
     let output = u32::from(!pixel);
     code.extend([0x0500_0036, 0x0010_20f2, output, 0x0010_0e46, 0]);

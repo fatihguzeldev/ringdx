@@ -1846,7 +1846,7 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull, modern::{VertexFormat, Viewport},
+                Cull, TypedFormat, modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
             shaders::{ShaderStage, dxbc::ResourceStage},
@@ -2047,6 +2047,67 @@ impl Probe {
                 return Err(js(format!("Coalesced constant and guest UAV draw skipped UAV {i}")));
             }
             read.unmap().map_err(js)?;
+        }
+
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_dimensions(3))
+            .map_err(|err| js(format!("D3D11 typed UAV dimension shader: {err:?}")))?;
+        let dimension_views = (0..3)
+            .map(|_| {
+                let texture = device.create_texture_2d(
+                    Texture2DDesc {
+                        format: PixelFormat::Typed(TypedFormat::R32Uint),
+                        bind: TextureBind::UNORDERED_ACCESS,
+                        ..desc
+                    },
+                    None,
+                )?;
+                device.create_texture_unordered_access_view(&texture, 0)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| js(format!("D3D11 typed UAV dimension view: {err:?}")))?;
+        let slots: Vec<_> = dimension_views
+            .iter()
+            .map(|view| OutputUavSlot {
+                view: Some(OutputUav::Texture(view)),
+                initial_count: u32::MAX,
+            })
+            .collect();
+        let rtv = device.create_render_target_view(&image).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots)))
+            .map_err(|err| js(format!("D3D11 typed UAV dimension output bindings: {err:?}")))?;
+        for counted in [true, false] {
+            let query = counted
+                .then(|| device.create_occlusion_query())
+                .transpose()
+                .map_err(js)?;
+            if let Some(query) = &query {
+                ctx.begin_occlusion_query(query).map_err(js)?;
+            }
+            ctx.draw(renderer, 3, 0).map_err(|err| {
+                js(format!("14 PS constants + typed UAV dimensions with counted={counted}: {err:?}"))
+            })?;
+            if let Some(query) = &query {
+                ctx.end_occlusion_query(renderer, query).map_err(js)?;
+            }
+            ctx.copy_texture_2d(renderer, &staging, &image).map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = &read.bytes().unwrap()[..4];
+            if actual != [64, 64, 191, 255] {
+                return Err(js(format!(
+                    "14 PS constants + typed UAV dimensions with counted={counted} rendered {actual:?}"
+                )));
+            }
+            read.unmap().map_err(js)?;
+            if let Some(query) = &query
+                && ctx.get_occlusion_query_data(query).map_err(js)? != Some(4)
+            {
+                return Err(js("14 PS constants + typed UAV dimensions skipped the numeric query"));
+            }
         }
         Ok(())
     }

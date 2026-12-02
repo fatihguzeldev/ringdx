@@ -224,6 +224,10 @@ impl<'a> Inputs<'a> {
         self.atomics
     }
 
+    pub(in crate::webgpu) fn uniform_count(&self) -> u32 {
+        self.atomics + self.dimensions.count_ones()
+    }
+
     fn prepare(
         renderer: &Renderer,
         bindings: &[StorageTextureUse],
@@ -328,7 +332,7 @@ impl<'a> Inputs<'a> {
     ) -> Result<()> {
         if self.textures > renderer.limits.max_storage_textures_per_shader_stage
             || storage + self.atomics > renderer.limits.max_storage_buffers_per_shader_stage
-            || uniforms + self.atomics + self.dimensions.count_ones()
+            || uniforms + self.uniform_count()
                 > renderer.limits.max_uniform_buffers_per_shader_stage
         {
             return Err(RenderError::Unsupported);

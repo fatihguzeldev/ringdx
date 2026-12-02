@@ -636,7 +636,9 @@ impl Renderer {
             .map_or(0, typed::Inputs::atomic_count);
         let pixel_uniforms = 1
             + u32::from(draw.pipeline.selects_viewport())
-            + atomics
+            + storage_textures
+                .as_ref()
+                .map_or(0, typed::Inputs::uniform_count)
             + u32::from(
                 stages
                     .pixel

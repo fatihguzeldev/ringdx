@@ -13,6 +13,11 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn parses_full_pixel_constants_with_typed_uav_dimensions() {
+    Shader::parse(&fixtures::constant_shader_typed_dimensions(3), ShaderStage::Pixel).unwrap();
+}
+
+#[test]
 fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();

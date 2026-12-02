@@ -921,9 +921,9 @@ impl Renderer {
             pulled,
             remap_ids.is_some(),
             pull_varyings,
-            storage_textures
-                .as_ref()
-                .map_or(0, typed::Inputs::atomic_count),
+            storage_textures.as_ref().map_or([0; 2], |inputs| {
+                [inputs.atomic_count(), inputs.uniform_count()]
+            }),
         )?;
         let counters = self.prepare_pixel_uavs(draw)?;
         let mut key = pipeline::Key::new(

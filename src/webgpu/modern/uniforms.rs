@@ -43,17 +43,21 @@ pub(super) fn needs_buffer_packing(
     {
         return false;
     }
-    let storage_atomics = pipeline
+    let pixel_textures = pipeline
         .pixel_storage_textures
         .iter()
         .filter(|binding| {
-            binding.atomic()
-                && draw
-                    .pixel_storage_textures
-                    .get(binding.slot as usize)
-                    .is_some_and(Option::is_some)
+            draw.pixel_storage_textures
+                .get(binding.slot as usize)
+                .is_some_and(Option::is_some)
         })
-        .count() as u32;
+        .fold([0, 0], |[storage, uniforms], binding| {
+            let atomic = u32::from(binding.atomic());
+            [
+                storage + atomic,
+                uniforms + atomic + u32::from(binding.dimensions_only()),
+            ]
+        });
     let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);
     matches!(
         storage_bindings(
@@ -62,7 +66,7 @@ pub(super) fn needs_buffer_packing(
             pulled,
             false,
             pull_varyings,
-            storage_atomics
+            pixel_textures
         ),
         Err(RenderError::Unsupported)
     )
@@ -74,7 +78,7 @@ pub(super) fn storage_bindings(
     pulled: bool,
     remapped: bool,
     pull_varyings: bool,
-    pixel_atomics: u32,
+    [pixel_storage, pixel_uniforms]: [u32; 2],
 ) -> Result<u32> {
     let ids = pipeline.uses_vertex_id() || pipeline.uses_instance_id();
     if ids
@@ -91,7 +95,7 @@ pub(super) fn storage_bindings(
             + u32::from(!pipeline.buffer_srvs[0].is_empty()),
         load_defaults
             + u32::from(!pipeline.pixel_uavs.is_empty())
-            + pixel_atomics
+            + pixel_uniforms
             + u32::from(!pipeline.buffer_srvs[1].is_empty()),
     ];
     let storage = [
@@ -100,7 +104,7 @@ pub(super) fn storage_bindings(
             + u32::from(pull_varyings)
             + pipeline.pixel_uavs.len() as u32
             + u32::from(pipeline.pixel_uav_counter_mask() != 0)
-            + pixel_atomics,
+            + pixel_storage,
     ];
     if pipeline
         .constants

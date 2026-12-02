@@ -101,6 +101,14 @@ impl Pipeline {
     pub fn varying_count(&self) -> u32 {
         self.varying_count
     }
+
+    pub fn uses_vertex_id(&self) -> bool {
+        self.draw_ids[0]
+    }
+
+    pub fn uses_instance_id(&self) -> bool {
+        self.draw_ids[1]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

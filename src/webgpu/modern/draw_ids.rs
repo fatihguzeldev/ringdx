@@ -53,7 +53,8 @@ impl Cache {
         draw: &Draw<'_>,
         uploaded: &mut u64,
     ) -> Result<Option<Rc<Binding>>, RenderError> {
-        let [vertex, instance] = draw.pipeline.draw_ids;
+        let vertex = draw.pipeline.uses_vertex_id();
+        let instance = draw.pipeline.uses_instance_id();
         if !(vertex || instance) {
             return Ok(None);
         }

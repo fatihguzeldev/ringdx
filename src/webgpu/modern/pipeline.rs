@@ -96,10 +96,7 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants);
-        let ids = program
-            .draw_ids
-            .into_iter()
-            .any(|read| read)
+        let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device));
         let groups = [constants.as_ref(), ids];
         let layout = (groups[0].is_some() || groups[1].is_some()).then(|| {

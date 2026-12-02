@@ -73,7 +73,7 @@ impl SamplerSettings {
         samplers: impl Iterator<Item = SamplerUse>,
         state: &[Option<SamplerBinding>],
     ) -> Self {
-        let mut settings = None;
+        let mut settings: Option<[[u32; 4]; SamplerUse::SLOTS]> = None;
         for sampler in samplers {
             if let Some(state) = state.get(sampler.slot as usize).copied().flatten() {
                 let mirror = state.mirror_once();
@@ -82,8 +82,7 @@ impl SamplerSettings {
                 if !mirrored && bias == 0 {
                     continue;
                 }
-                let words = &mut settings.get_or_insert_with(|| [[0; 4]; SamplerUse::SLOTS])
-                    [sampler.slot as usize];
+                let words = &mut settings.get_or_insert_default()[sampler.slot as usize];
                 words[0] = bias;
                 if mirrored {
                     let desc = state.desc();

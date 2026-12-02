@@ -8,7 +8,7 @@ impl Probe {
             },
             dxgi,
             graphics::{
-                Cull,
+                Cull, TypedFormat,
                 modern::{SamplePattern, VertexFormat, Viewport},
                 programmable::Assembly,
             },
@@ -209,6 +209,43 @@ impl Probe {
                 }
                 map.unmap().map_err(js)?;
             }
+        }
+        let full = buffer(&vertices(1.0))?;
+        ctx.set_vertex_buffer(0, Some(&full), 32, 0).map_err(js)?;
+        let desc = Texture2DDesc { format: PixelFormat::Typed(TypedFormat::Rgba16Float), ..desc };
+        let resolved = device.create_texture_2d(desc, None).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        for (samples, pattern, sample, expected) in [
+            (4, SamplePattern::Default, 0, [0x4400u16, 0xb000, 0xb600, 0x3c00]),
+            (8, SamplePattern::Standard, 7, [0x4800, 0x3700, 0xb700, 0x3c00]),
+            (4, SamplePattern::Center, 0, [0x4400, 0, 0, 0x3c00]),
+            (1, SamplePattern::Default, 0, [0x3c00, 0, 0, 0x3c00]),
+        ] {
+            let pixel = device.create_pixel_shader(&modern_shader_bytes::raster_sample_query_shader(sample)).map_err(js)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            let target = if samples == 1 {
+                device.create_texture_2d(desc, None).map_err(js)?
+            } else {
+                device.create_multisampled_texture_2d_with_pattern(desc, samples, 1, pattern).map_err(js)?
+            };
+            let rtv = device.create_render_target_view(&target).map_err(js)?;
+            ctx.set_render_target(Some(&rtv)).map_err(js)?;
+            ctx.draw(renderer, 6, 0).map_err(js)?;
+            ctx.set_render_target(None).map_err(js)?;
+            let source = if samples == 1 {
+                &target
+            } else {
+                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&target, 0, 0)).map_err(js)?;
+                &resolved
+            };
+            ctx.copy_texture_2d(renderer, &staging, source).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..8] != *bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Rasterizer sample query {samples}x {pattern:?}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
         }
         Ok(())
     }

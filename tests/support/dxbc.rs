@@ -3207,14 +3207,43 @@ pub fn compute_ms_query_shader(array: bool, sample: u32) -> Vec<u8> {
     .enumerate()
     {
         let length = if sample.is_some() { 7 } else { 5 };
-        program.extend([length << 24 | opcode, 0x0010_00f2, 0, 0x0010_7006 | swizzle << 4, 4]);
+        program.extend([
+            length << 24 | opcode,
+            0x0010_00f2,
+            0,
+            0x0010_7006 | swizzle << 4,
+            4,
+        ]);
         if let Some(sample) = sample {
             program.extend([0x4001, sample]);
         }
-        program.extend([0x0900_00a8, 0x0011_e0f2, 0, 0x4001, index as u32, 0x4001, 0, 0x0010_0e46, 0]);
+        program.extend([
+            0x0900_00a8,
+            0x0011_e0f2,
+            0,
+            0x4001,
+            index as u32,
+            0x4001,
+            0,
+            0x0010_0e46,
+            0,
+        ]);
     }
     program.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &program)
+}
+
+#[allow(dead_code)]
+pub fn raster_sample_query_shader(sample: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let program = [
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0400_006f, 0x0010_2012, 0, 0x0000_ee46,
+        0x0600_006e, 0x0010_2062, 0, 0x0000_ed06, 0x4001, sample,
+        0x0500_0036, 0x0010_2082, 0, 0x4001, 1f32.to_bits(),
+        0x0100_003e,
+    ];
+    shader(0x0000_0050, &[], &[("SV_Target", 0, 0)], &program)
 }
 
 #[allow(dead_code)]
@@ -3777,7 +3806,12 @@ pub fn compute_store_texture_value(component: u32, values: [u32; 4]) -> Vec<u8> 
 }
 
 #[allow(dead_code)]
-pub fn compute_store_texture_value_at(component: u32, values: [u32; 4], dimension: u32, [x, y, z]: [u32; 3]) -> Vec<u8> {
+pub fn compute_store_texture_value_at(
+    component: u32,
+    values: [u32; 4],
+    dimension: u32,
+    [x, y, z]: [u32; 3],
+) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
         0x0400_009c | dimension << 11, 0x0011_e000, 0, component, // typed UAV u0

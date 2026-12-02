@@ -1162,6 +1162,113 @@ fn bound_guest_objects_keep_their_pointer_until_native_ownership_ends() {
 }
 
 #[test]
+fn guest_raster_region_arrays_preserve_counts_padding_and_context_state() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let immediate = Object::Immediate(device.immediate_context());
+        let deferred = Object::Deferred(Rc::new(RefCell::new(
+            device.create_deferred_context().unwrap(),
+        )));
+        let address = host.base;
+        process
+            .output(&mut host, address, immediate, Interface::DeviceContext)
+            .unwrap();
+        let immediate = memory::pointer(&host, address).unwrap();
+        process
+            .output(&mut host, address, deferred, Interface::DeviceContext)
+            .unwrap();
+        let deferred = memory::pointer(&host, address).unwrap();
+        let count_out = host.base;
+        let output = host.base + 512;
+
+        let viewport_bytes: Vec<_> = (0..16)
+            .flat_map(|i| {
+                [i as f32 + 0.125, -2., 4., 5., -0.0, 0.75]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+            })
+            .collect();
+        let scissor_bytes: Vec<_> = (0..16)
+            .flat_map(|i| {
+                [i - 16, -3, i + 4, 7]
+                    .into_iter()
+                    .flat_map(i32::to_le_bytes)
+            })
+            .collect();
+        let mut call = |host: &mut Guest, context, method: ContextMethod, args: &[u64]| {
+            ready(process.invoke(host, &mut backend, context, method as u32, args))
+        };
+        for (set, get, stride, bytes) in [
+            (
+                ContextMethod::RSSetViewports,
+                ContextMethod::RSGetViewports,
+                24,
+                &viewport_bytes,
+            ),
+            (
+                ContextMethod::RSSetScissorRects,
+                ContextMethod::RSGetScissorRects,
+                16,
+                &scissor_bytes,
+            ),
+        ] {
+            let input = host.store(64, bytes);
+            call(&mut host, immediate, set, &[3, input]).unwrap();
+            call(&mut host, deferred, set, &[16, input]).unwrap();
+            for (context, bound) in [(immediate, 3usize), (deferred, 16)] {
+                host.store(0, &u32::MAX.to_le_bytes());
+                call(&mut host, context, get, &[count_out, 0]).unwrap();
+                assert_eq!(memory::at_u32(&host.memory, 0) as usize, bound);
+                for capacity in [0usize, 1, bound, 16] {
+                    host.store(0, &(capacity as u32).to_le_bytes());
+                    host.memory[512..].fill(0xa5);
+                    call(&mut host, context, get, &[count_out, output]).unwrap();
+                    assert_eq!(memory::at_u32(&host.memory, 0) as usize, bound);
+                    let copied = capacity.min(bound) * stride;
+                    let requested = capacity * stride;
+                    assert_eq!(&host.memory[512..512 + copied], &bytes[..copied]);
+                    assert!(
+                        host.memory[512 + copied..512 + requested]
+                            .iter()
+                            .all(|&byte| byte == 0)
+                    );
+                    assert_eq!(host.memory[512 + requested], 0xa5);
+                }
+
+                let truncated = host.base + (host.memory.len() - stride + 1) as u64;
+                assert_eq!(call(&mut host, context, set, &[1, truncated]), Err(POINTER));
+                assert_eq!(
+                    call(&mut host, context, set, &[17, 0]),
+                    Err(Error::INVALID_ARGUMENT)
+                );
+                host.store(0, &1u32.to_le_bytes());
+                assert_eq!(
+                    call(&mut host, context, get, &[count_out, truncated]),
+                    Err(POINTER)
+                );
+                assert_eq!(memory::at_u32(&host.memory, 0), 1);
+                assert_eq!(*host.memory.last().unwrap(), 0xa5);
+                host.store(0, &17u32.to_le_bytes());
+                assert_eq!(
+                    call(&mut host, context, get, &[count_out, output]),
+                    Err(Error::INVALID_ARGUMENT)
+                );
+                assert_eq!(memory::at_u32(&host.memory, 0), 17);
+                call(&mut host, context, get, &[count_out, 0]).unwrap();
+                assert_eq!(memory::at_u32(&host.memory, 0) as usize, bound);
+
+                call(&mut host, context, set, &[0, 0]).unwrap();
+                call(&mut host, context, get, &[count_out, 0]).unwrap();
+                assert_eq!(memory::at_u32(&host.memory, 0), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

@@ -4,11 +4,11 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, DepthStencilDesc, Device, Error, InputElement,
-                Texture2DDesc, TextureBind, TextureUsage,
+                RasterizerDesc, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Compare, Cull, StencilOp, StencilState,
+                Compare, Cull, SignedRect, StencilOp, StencilState,
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
@@ -95,21 +95,35 @@ impl Probe {
         context
             .set_topology(Some(Assembly::Triangles))
             .map_err(js)?;
-        context.set_cull_mode(Cull::None).map_err(js)?;
-        context
-            .set_viewport(Some(Viewport {
-                x: 0.,
-                y: 0.,
-                width: 4.,
-                height: 4.,
-                near: 0.,
-                far: 1.,
-            }))
+        let rasterizer = device
+            .create_rasterizer_state(RasterizerDesc {
+                cull: Cull::None,
+                scissor_enable: true,
+                ..Default::default()
+            })
             .map_err(js)?;
+        context
+            .set_rasterizer_state(Some(&rasterizer))
+            .map_err(js)?;
+        let viewport = Viewport {
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 4.,
+            near: 0.,
+            far: 1.,
+        };
+        context
+            .set_viewports(&[viewport, Viewport { x: 12., ..viewport }])
+            .map_err(js)?;
+        let full = SignedRect::new(-1, -1, 4, 4);
+        let empty = SignedRect::new(0, 0, 0, 0);
+        context.set_scissor_rects(&[full, empty]).map_err(js)?;
 
         let visible = device.create_occlusion_predicate().map_err(js)?;
         let masked = device.create_occlusion_predicate().map_err(js)?;
         let rejected = device.create_occlusion_predicate().map_err(js)?;
+        let clipped = device.create_occlusion_predicate().map_err(js)?;
         context.begin_occlusion_predicate(&visible).map_err(js)?;
         context.set_blend_state(None, None, 1).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
@@ -126,6 +140,15 @@ impl Probe {
         {
             return Err(js("active predicate became visible before End"));
         }
+
+        context.set_blend_state(None, None, 1).map_err(js)?;
+        context.set_scissor_rects(&[empty, full]).map_err(js)?;
+        context.begin_occlusion_predicate(&clipped).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .end_occlusion_predicate(renderer, &clipped)
+            .map_err(js)?;
+        context.set_scissor_rects(&[full, empty]).map_err(js)?;
 
         context
             .set_render_targets(Some(&color), Some(&depth))
@@ -144,6 +167,11 @@ impl Probe {
             (&visible, "overlapping 4x visibility", true),
             (&masked, "sample mask", false),
             (&rejected, "depth reject", false),
+            (
+                &clipped,
+                "slot-zero scissor clips despite another active rectangle",
+                false,
+            ),
         ] {
             let actual = context.get_occlusion_predicate_data(query).map_err(js)?;
             if actual != Some(expected) {

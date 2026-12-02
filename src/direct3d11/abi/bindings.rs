@@ -4,8 +4,14 @@ use super::{
 };
 use crate::{
     direct3d11::{Buffer, DeferredContext, ImmediateContext},
+    graphics::{
+        SignedRect,
+        modern::{RASTER_REGION_SLOTS, Viewport},
+    },
     shaders::ShaderStage,
 };
+
+const RASTER_REGION_BYTES: usize = RASTER_REGION_SLOTS * 24;
 
 #[derive(Clone, Copy)]
 enum Stage {
@@ -213,102 +219,53 @@ impl Process {
         method: ContextMethod,
         args: Arguments<'_>,
     ) -> Result<u64> {
-        use crate::graphics::{SignedRect, modern::Viewport};
         args.count(2)?;
         match method {
             ContextMethod::RSSetViewports => {
-                let value = match args.u32(0) {
-                    0 => None,
-                    1 => {
-                        let bytes = memory::read::<24>(host, args[1])?;
-                        let float = |index| f32::from_bits(memory::at_u32(&bytes, index));
-                        Some(Viewport {
-                            x: float(0),
-                            y: float(4),
-                            width: float(8),
-                            height: float(12),
-                            near: float(16),
-                            far: float(20),
-                        })
+                let (values, len) = read_raster_array::<6, _>(host, args, |words| {
+                    let [x, y, width, height, near, far] = words.map(f32::from_bits);
+                    Viewport {
+                        x,
+                        y,
+                        width,
+                        height,
+                        near,
+                        far,
                     }
-                    _ => return Err(Error::UNSUPPORTED),
-                };
+                })?;
+                let values = &values[..len];
                 immediate_or_deferred(
                     context,
-                    |ctx| ctx.set_viewport(value),
-                    |ctx| ctx.set_viewport(value),
-                )?;
+                    |ctx| ctx.set_viewports(values),
+                    |ctx| ctx.set_viewports(values),
+                )
             }
             ContextMethod::RSSetScissorRects => {
-                let value = match args.u32(0) {
-                    0 => None,
-                    1 => {
-                        let bytes = memory::read::<16>(host, args[1])?;
-                        let coord = |index| memory::at_u32(&bytes, index) as i32;
-                        Some(SignedRect {
-                            left: coord(0),
-                            top: coord(4),
-                            right: coord(8),
-                            bottom: coord(12),
-                        })
-                    }
-                    _ => return Err(Error::UNSUPPORTED),
-                };
+                let (values, len) = read_raster_array::<4, _>(host, args, |words| {
+                    let [left, top, right, bottom] = words.map(|coord| coord as i32);
+                    SignedRect::new(left, top, right, bottom)
+                })?;
+                let values = &values[..len];
                 immediate_or_deferred(
                     context,
-                    |ctx| ctx.set_scissor_rect(value),
-                    |ctx| ctx.set_scissor_rect(value),
-                )?;
+                    |ctx| ctx.set_scissor_rects(values),
+                    |ctx| ctx.set_scissor_rects(values),
+                )
             }
-            ContextMethod::RSGetViewports | ContextMethod::RSGetScissorRects => {
-                let context = immediate_view(context);
-                let buffer = match method {
-                    ContextMethod::RSGetViewports => context.viewport().map(|v| {
-                        [v.x, v.y, v.width, v.height, v.near, v.far]
-                            .map(f32::to_le_bytes)
-                            .concat()
-                    }),
-                    _ => context.scissor_rect().map(|rect| {
-                        [rect.left, rect.top, rect.right, rect.bottom]
-                            .map(i32::to_le_bytes)
-                            .concat()
-                    }),
-                };
-                let count = u32::from(buffer.is_some()).to_le_bytes();
-                memory::span(host, args[0], 4)?;
-                let mut writes = vec![Write {
-                    address: args[0],
-                    value: Value::Bytes(&count),
-                }];
-                if args[1] != 0 {
-                    let expected = u32::from_le_bytes(memory::read(host, args[0])?);
-                    if expected > 16 {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                    if expected != 0 {
-                        let item_size = if method == ContextMethod::RSGetViewports {
-                            24
-                        } else {
-                            16
-                        };
-                        let length = expected as usize * item_size;
-                        memory::span(host, args[1], length)?;
-                        let mut bytes = [0; 384];
-                        if let Some(buffer) = buffer {
-                            bytes[..item_size].copy_from_slice(&buffer);
-                        }
-                        writes.push(Write {
-                            address: args[1],
-                            value: Value::Bytes(&bytes[..length]),
-                        });
-                        host.publish(&writes)?;
-                        return Ok(0);
-                    }
-                }
-                host.publish(&writes)?;
-            }
+            ContextMethod::RSGetViewports => write_raster_array(
+                host,
+                args,
+                &immediate_view(context).viewports(),
+                |viewport| viewport.bits(),
+            ),
+            ContextMethod::RSGetScissorRects => write_raster_array(
+                host,
+                args,
+                &immediate_view(context).scissor_rects(),
+                |rect| [rect.left, rect.top, rect.right, rect.bottom].map(|coord| coord as u32),
+            ),
             _ => unreachable!(),
-        }
+        }?;
         Ok(0)
     }
 
@@ -351,6 +308,67 @@ impl Process {
         )?;
         Ok(0)
     }
+}
+
+fn read_raster_array<const WORDS: usize, T: Copy>(
+    host: &impl Host,
+    args: Arguments<'_>,
+    decode: impl Fn([u32; WORDS]) -> T,
+) -> Result<([T; RASTER_REGION_SLOTS], usize)> {
+    let count = args.u32(0) as usize;
+    if count > RASTER_REGION_SLOTS {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let mut records = [decode([0; WORDS]); RASTER_REGION_SLOTS];
+    if count != 0 {
+        let mut bytes = [0; RASTER_REGION_BYTES];
+        let bytes = &mut bytes[..count * WORDS * 4];
+        memory::span(host, args[1], bytes.len())?;
+        host.read(args[1], bytes)?;
+        for (target, record) in records.iter_mut().zip(bytes.chunks_exact(WORDS * 4)) {
+            *target = decode(std::array::from_fn(|word| memory::at_u32(record, word * 4)));
+        }
+    }
+    Ok((records, count))
+}
+
+fn write_raster_array<const WORDS: usize, T>(
+    host: &mut impl Host,
+    args: Arguments<'_>,
+    records: &[T],
+    encode: impl Fn(&T) -> [u32; WORDS],
+) -> Result<()> {
+    let count = (records.len() as u32).to_le_bytes();
+    let capacity = if args[1] == 0 {
+        0
+    } else {
+        u32::from_le_bytes(memory::read(host, args[0])?) as usize
+    };
+    if capacity > RASTER_REGION_SLOTS {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    memory::span(host, args[0], count.len())?;
+    let count = Write {
+        address: args[0],
+        value: Value::Bytes(&count),
+    };
+    if capacity == 0 {
+        return host.publish(&[count]);
+    }
+    let mut bytes = [0; RASTER_REGION_BYTES];
+    let bytes = &mut bytes[..capacity * WORDS * 4];
+    memory::span(host, args[1], bytes.len())?;
+    let words = records.iter().flat_map(encode);
+    for (bytes, word) in bytes.chunks_exact_mut(4).zip(words) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    host.publish(&[
+        count,
+        Write {
+            address: args[1],
+            value: Value::Bytes(bytes),
+        },
+    ])
 }
 
 pub(super) fn immediate_view(context: &Object) -> ImmediateContext {

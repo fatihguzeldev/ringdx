@@ -157,10 +157,11 @@ impl Renderer {
         let device_loss = crate::graphics::DeviceLoss::default();
         let lost = device_loss.clone();
         device.set_device_lost_callback(move |_, _| {
-            lost.report();
             loss.store(3, Ordering::Release);
+            lost.report();
         });
         let error = fault.clone();
+        let lost = device_loss.clone();
         device.on_uncaptured_error(Arc::new(move |failure| {
             let code = match failure {
                 wgpu::Error::OutOfMemory { .. } => 2,
@@ -168,6 +169,9 @@ impl Renderer {
                 wgpu::Error::Internal { .. } => 3,
             };
             error.fetch_max(code, Ordering::Release);
+            if code == 3 {
+                lost.report();
+            }
         }));
         let limits = device.limits();
         let shaders = Shaders::new(&device);

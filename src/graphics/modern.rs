@@ -717,6 +717,7 @@ pub struct TextureView {
     pub depth_or_array_layers: u32,
     pub srgb: bool,
     pub resource_min_lod: f32,
+    pub sample_pattern: SamplePattern,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

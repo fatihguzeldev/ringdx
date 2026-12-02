@@ -367,6 +367,8 @@ pub(super) enum Op {
     Not,
     Or,
     ResourceInfo(u32),
+    SampleInfo { integer: bool },
+    SamplePosition,
     Select,
     Round,
     Floor,
@@ -468,6 +470,8 @@ impl Op {
                 },
                 3,
             ),
+            110 => (Self::SamplePosition, 2),
+            111 => (Self::SampleInfo { integer: false }, 1),
             122 => (Self::Derivative(Derivative::XCoarse), 1),
             123 => (Self::Derivative(Derivative::XFine), 1),
             124 => (Self::Derivative(Derivative::YCoarse), 1),
@@ -1758,7 +1762,7 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 61 | 69..=74 | 108 | 109 | 121 | 126..=128 | 163..=165 | 167)
+                if !matches!(code, 45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128 | 163..=165 | 167)
                 {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
@@ -3247,6 +3251,17 @@ impl Program {
                         }
                         operation = Op::ResourceInfo(output_type);
                         0
+                    } else if matches!(operation, Op::SampleInfo { .. }) {
+                        if controls & !0x800 != 0 {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC sampleinfo return type",
+                            ));
+                        }
+                        operation = Op::SampleInfo {
+                            integer: controls == 0x800,
+                        };
+                        0
                     } else {
                         controls
                     };
@@ -3256,10 +3271,13 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if operation.lod_query() && version < (4, 1) {
+                    if (operation.lod_query()
+                        || matches!(operation, Op::SampleInfo { .. } | Op::SamplePosition))
+                        && version < (4, 1)
+                    {
                         return Err(ShaderError::invalid(
                             at,
-                            "DXBC lod requires shader model 4.1",
+                            "DXBC sampling query requires shader model 4.1",
                         ));
                     }
                     if stage == Stage::Compute
@@ -3403,6 +3421,53 @@ impl Program {
                         let binding = &mut program.storage_textures[index];
                         binding.read = true;
                         (binding.dimension.coordinate_mask(), &sources[..1])
+                    } else if matches!(operation, Op::SampleInfo { .. } | Op::SamplePosition) {
+                        let Register::Resource(slot) = sources[0].register else {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC sample query requires a multisampled resource",
+                            ));
+                        };
+                        if !declared_textures
+                            .get(slot as usize)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|(dimension, component, _)| {
+                                dimension.is_multisampled()
+                                    && resource_extensions.shape.is_none_or(|shape| {
+                                        shape
+                                            == (
+                                                if dimension == TextureDimension::D2Ms {
+                                                    4
+                                                } else {
+                                                    9
+                                                },
+                                                0,
+                                            )
+                                    })
+                                    && resource_extensions.format.is_none_or(|ext| {
+                                        texture_component(ext, at).ok() == Some(component)
+                                    })
+                            })
+                            || resource_extensions.offset.is_some()
+                            || !matches!(sources[0].modifier, Modifier::Identity)
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC sample query requires a multisampled resource",
+                            ));
+                        }
+                        if matches!(operation, Op::SamplePosition)
+                            && sources[1].swizzle != [sources[1].swizzle[0]; 4]
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC sample index operand",
+                            ));
+                        }
+                        read_textures[slot as usize] = true;
+                        program.uses_texture_load = true;
+                        (1, &sources[1..source_count])
                     } else if let Op::ResourceInfo(_) = operation {
                         if sources[0].swizzle != [sources[0].swizzle[0]; 4] {
                             return Err(ShaderError::invalid(at, "invalid DXBC resinfo operands"));

@@ -341,6 +341,9 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
     if let Op::ResourceInfo(result_type) = op {
         return resource_info::evaluate(shader, source, registers, result_type);
     }
+    if matches!(op, Op::SampleInfo { .. } | Op::SamplePosition) {
+        return textures::evaluate_sample_query(instruction, shader, registers);
+    }
     if op.loads_texture() || op.samples() {
         return textures::evaluate(instruction, shader, i, registers);
     }

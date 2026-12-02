@@ -170,7 +170,7 @@ pub(super) fn member_switch<'a>(
     packet: Packet<'a>,
     temps: &KnownTemps,
 ) -> Option<MemberSwitch<'a>> {
-    if !matches!(packet.opcode(), 45 | 46 | 61 | 69..=74 | 108 | 109 | 121 | 126..=128) {
+    if !matches!(packet.opcode(), 45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128) {
         return None;
     }
     let destination = extended_end(packet.words, 0)?;

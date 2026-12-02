@@ -16,8 +16,8 @@ use crate::{
     },
     shaders::dxbc::{
         ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
-        SamplerUse, Shader, StorageTextureUse, StorageUse, TEXTURE_CLAMP_OFFSET,
-        TEXTURE_METADATA_VECTORS, TextureUse,
+        SamplerUse, Shader, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
+        TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TextureUse,
     },
 };
 use std::{
@@ -1260,11 +1260,13 @@ impl Renderer {
                 {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);
                 }
-                if loads
-                    && binding.dimension == TextureDimension::D2MsArray
-                    && view.levels[0].sample_count() == 4
-                {
-                    load_defaults[stage + 2][slot / 32] |= 1 << (slot % 32);
+                if loads && binding.dimension.is_multisampled() {
+                    if view.levels[0].sample_count() == 4 {
+                        load_defaults[stage + 2][slot / 32] |= 1 << (slot % 32);
+                    }
+                    if view.sample_pattern == crate::graphics::modern::SamplePattern::Center {
+                        load_defaults[TEXTURE_CENTER_OFFSET + stage][slot / 32] |= 1 << (slot % 32);
+                    }
                 }
                 if view.aspect != TextureAspect::Color {
                     if binding.addressed_cube {

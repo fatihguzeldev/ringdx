@@ -26,6 +26,7 @@ impl ViewState {
             depth_or_array_layers: self.array_size(),
             srgb: self.levels[0].format().is_srgb(),
             resource_min_lod: (self.resource.min_lod.get() - self.mips.start as f32).max(0.),
+            sample_pattern: self.resource.sample_pattern,
         }
     }
 

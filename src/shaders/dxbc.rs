@@ -521,9 +521,10 @@ impl TextureUse {
     }
 }
 
-// Two stage lanes each for default alpha, MS array sample count, and presence.
+// Two stage lanes each for default alpha, MS sample count, presence and centered samples.
 // Resource MinLOD follows as 128 f32 slots per lane, packed into vec4 rows.
-pub(crate) const TEXTURE_CLAMP_OFFSET: usize = 6;
+pub(crate) const TEXTURE_CENTER_OFFSET: usize = 6;
+pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + 2;
 pub(crate) const TEXTURE_METADATA_VECTORS: usize = TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS / 2;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

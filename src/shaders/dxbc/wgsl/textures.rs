@@ -9,6 +9,7 @@ use std::{collections::HashSet, fmt::Write};
 
 mod gather;
 mod lod;
+mod sample_query;
 
 use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};
 
@@ -589,6 +590,8 @@ pub(super) fn evaluate(
     format!("bitcast<{BITS}>({access}.{swizzle})")
 }
 
+pub(super) use sample_query::evaluate as evaluate_sample_query;
+
 pub(super) fn hoist_gradient(result: &mut String, shader: &Shader, inst: &Instruction, i: usize) {
     let texture = sampled_texture(&inst.sources, shader);
     let bits = source_bits(inst.sources[0], shader.stage);
@@ -733,6 +736,16 @@ pub(super) fn emit_group(
         return;
     }
     writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {TEXTURE_METADATA_VECTORS}>;").unwrap();
+    if shaders.iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .filter_map(Step::write)
+            .any(|instruction| matches!(instruction.operation, Op::SamplePosition))
+    }) {
+        result.push_str(include_str!("textures/sample_positions.wgsl"));
+    }
     super::resource_info::emit(
         result,
         shaders

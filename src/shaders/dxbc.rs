@@ -491,7 +491,7 @@ impl Pipeline {
                 operation: Op::Mov,
                 destination: Register::Output(slot),
                 mask,
-                sources: [source; 4],
+                sources: [source; 5],
                 source_count: 1,
                 saturate: false,
                 texture_offset: None,

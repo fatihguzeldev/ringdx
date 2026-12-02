@@ -189,6 +189,31 @@ pub(super) fn emit_capture_buffer_srvs(result: &mut String, vertex: &Shader) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(in crate::shaders::dxbc) fn emit_capture_buffer_arena(
+    result: &mut String,
+    buffers: &[StorageUse],
+) {
+    use crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING;
+
+    writeln!(
+        result,
+        "@group(0) @binding({CAPTURE_SRV_ARENA_BINDING}) var<storage, read> cs_srv_arena: array<u32>;"
+    )
+    .unwrap();
+    for &buffer in buffers {
+        emit_access(
+            result,
+            &shader_storage_label(Stage::Vertex, Storage::External(buffer)),
+            "cs_srv_arena",
+            &format!("cs_bounds[{}]", buffer.slot),
+            buffer.kind,
+            false,
+            false,
+        );
+    }
+}
+
 pub(super) fn emit_pixel_buffer_arena(result: &mut String, shader: &Shader, group: u32) {
     use crate::shaders::dxbc::{PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING};
 

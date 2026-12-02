@@ -4,7 +4,7 @@ use super::{
 use crate::shaders::dxbc::{
     STORAGE_BOUNDS_BINDING, Shader, StorageAccess, StorageKind, StorageUse, SystemValue,
 };
-use std::fmt::Write;
+use std::{fmt::Write, ops::Range};
 
 pub(in crate::shaders::dxbc) const INPUT: StorageUse = StorageUse {
     slot: 0,
@@ -22,7 +22,7 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
     input_registers: usize,
     output_registers: usize,
     input: StorageUse,
-) -> String {
+) -> (String, Range<usize>) {
     let mut result = String::new();
     emit_constants(&mut result, vertex);
     super::textures::emit(&mut result, &[vertex], vertex.uses_texture_load());
@@ -34,7 +34,9 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
     .unwrap();
     compute::emit_storage(&mut result, input);
     compute::emit_storage(&mut result, OUTPUT);
+    let srv_start = result.len();
     compute::emit_capture_buffer_srvs(&mut result, vertex);
+    let srv_source = srv_start..result.len();
     let in_stride = input_registers + 1;
     writeln!(result,
         "@compute @workgroup_size(64)
@@ -90,5 +92,5 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
         }
     }
     result.push_str("}\n");
-    result
+    (result, srv_source)
 }

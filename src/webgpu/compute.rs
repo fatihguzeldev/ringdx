@@ -9,8 +9,8 @@ use crate::{
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
     },
     shaders::dxbc::{
-        ComputeShader, ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
-        StorageAccess, StorageUse,
+        CAPTURE_SRV_ARENA_BINDING, ComputeShader, ResourceStage, STORAGE_BOUNDS_BINDING,
+        STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
     },
 };
 use std::{
@@ -20,6 +20,7 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
+mod capture_buffers;
 pub(super) mod stage_buffers;
 pub(super) mod typed;
 
@@ -41,6 +42,7 @@ pub(super) struct State {
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
+    capture_srvs: Option<wgpu::Buffer>,
     commands: Vec<Command>,
 }
 
@@ -49,6 +51,7 @@ pub(super) struct Command {
     group: wgpu::BindGroup,
     groups: Workgroups,
     counters: Option<CounterCopies>,
+    capture_srvs: Option<capture_buffers::Arena>,
     sampled: Option<Rc<sampled::Bindings>>,
     typed: Option<Rc<typed::Bindings>>,
 }
@@ -161,15 +164,37 @@ impl Renderer {
         let shader = dispatch.shader;
         let storage = shader.storage_buffers().len() as u32;
         let atomics = typed.atomic_count();
-        let spilled = uniforms::spill(
+        let constants = shader
+            .constant_buffers()
+            .iter()
+            .map(|cb| (cb.slot, u64::from(cb.registers) * 16));
+        let uniforms = u32::from(storage != 0) + u32::from(shader.uses_texture_load()) + atomics;
+        let fixed_storage = u32::from(uses_counters(shader)) + atomics;
+        let capture_srvs = shader.capture_srvs();
+        let (spilled, packed_capture) = match uniforms::spill(
             &self.limits,
-            shader
-                .constant_buffers()
-                .iter()
-                .map(|cb| (cb.slot, u64::from(cb.registers) * 16)),
-            u32::from(storage != 0) + u32::from(shader.uses_texture_load()) + atomics,
-            storage + u32::from(uses_counters(shader)) + atomics,
-        )?;
+            constants.clone(),
+            uniforms,
+            storage + fixed_storage,
+        ) {
+            Ok(spilled) => (spilled, false),
+            Err(RenderError::Unsupported) if capture_srvs.len() > 1 => (
+                uniforms::spill(
+                    &self.limits,
+                    constants,
+                    uniforms,
+                    storage - capture_srvs.len() as u32 + 1 + fixed_storage,
+                )?,
+                true,
+            ),
+            Err(error) => return Err(error),
+        };
+        let physical_storage = shader.storage_buffers();
+        let physical_storage = if packed_capture {
+            &physical_storage[..physical_storage.len() - capture_srvs.len()]
+        } else {
+            physical_storage
+        };
         let groups = if let Some(predicate) = dispatch.predicate {
             let guarded = match dispatch.groups {
                 DispatchGroups::Direct(groups) => {
@@ -211,7 +236,7 @@ impl Renderer {
             });
         }
         let mut bounds = [[0; 4]; BOUNDS_COUNT];
-        for &storage in shader.storage_buffers() {
+        for &storage in physical_storage {
             let view = storage_view(dispatch, storage);
             let (buffer, offset, size) = if let Some(view) = view {
                 let (offset, size, range) = storage_range(view, &self.limits)?;
@@ -239,6 +264,14 @@ impl Renderer {
                 size,
             });
         }
+        let capture_srvs = if packed_capture {
+            let arena =
+                self.capture_buffer_arena(capture_srvs, dispatch.shader_resources, &mut bounds)?;
+            buffers.push(arena.binding());
+            Some(arena)
+        } else {
+            None
+        };
         let counters = self.prepare_counters(dispatch)?;
         if let Some(counters) = &counters {
             buffers.push(BoundBuffer {
@@ -259,7 +292,14 @@ impl Renderer {
             },
         );
         let key = (Rc::as_ptr(shader), typed.formats, sampler_biases);
-        let compiled = self.compute.pipeline(&self.device, shader, &key, spilled)?;
+        let compiled = self.compute.pipeline(
+            &self.device,
+            shader,
+            &key,
+            spilled,
+            physical_storage,
+            packed_capture,
+        )?;
         let group = if let Some(last) = &compiled.last
             && last.buffers == buffers
             && last.bounds == bounds
@@ -325,6 +365,7 @@ impl Renderer {
             group,
             groups,
             counters,
+            capture_srvs,
             sampled,
             typed: image_group,
         })
@@ -546,6 +587,7 @@ impl Renderer {
 impl Command {
     fn requires_transfers(&self) -> bool {
         self.counters.is_some()
+            || self.capture_srvs.is_some()
             || self
                 .typed
                 .as_ref()
@@ -553,6 +595,9 @@ impl Command {
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(srvs) = &self.capture_srvs {
+            srvs.gather(encoder);
+        }
         if let Some(typed) = &self.typed {
             typed.resources.copy_in(encoder);
         }
@@ -645,6 +690,8 @@ impl State {
         shader: &Rc<ComputeShader>,
         key: &PipelineKey,
         spilled: u32,
+        physical_storage: &[StorageUse],
+        packed_capture: bool,
     ) -> Result<&mut Compiled> {
         let (_, formats, biases) = key;
         if !self.pipelines.contains_key(key) {
@@ -670,12 +717,19 @@ impl State {
                     u64::from(constant.registers) * 16,
                 ));
             }
-            for &storage in shader.storage_buffers() {
+            for &storage in physical_storage {
                 entries.push(buffer_layout(
                     storage.binding(),
                     wgpu::BufferBindingType::Storage {
                         read_only: storage.access == StorageAccess::ReadOnly,
                     },
+                    4,
+                ));
+            }
+            if packed_capture {
+                entries.push(buffer_layout(
+                    CAPTURE_SRV_ARENA_BINDING,
+                    wgpu::BufferBindingType::Storage { read_only: true },
                     4,
                 ));
             }
@@ -712,7 +766,9 @@ impl State {
                 bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
-            let mut source = if typed.is_some() {
+            let mut source = if packed_capture {
+                shader.source_with_capture_srv_arena().into()
+            } else if typed.is_some() {
                 shader
                     .source_with_storage_textures(
                         &formats.map(|value| value.map(typed::Format::wgsl)),

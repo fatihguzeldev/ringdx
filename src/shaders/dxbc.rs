@@ -124,6 +124,8 @@ pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const CAPTURE_SRV_ARENA_BINDING: u32 = 152;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CounterMode {
@@ -210,6 +212,8 @@ impl StorageTextureUse {
 pub struct ComputeShader {
     source: String,
     #[cfg(target_arch = "wasm32")]
+    capture_srvs: Option<std::ops::Range<usize>>,
+    #[cfg(target_arch = "wasm32")]
     storage_suffix: usize,
     storage_textures: Vec<StorageTextureUse>,
     workgroup_size: [u32; 3],
@@ -257,6 +261,8 @@ impl ComputeShader {
         Ok(Self {
             source,
             #[cfg(target_arch = "wasm32")]
+            capture_srvs: None,
+            #[cfg(target_arch = "wasm32")]
             storage_suffix,
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
@@ -277,6 +283,23 @@ impl ComputeShader {
 
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn capture_srvs(&self) -> &[StorageUse] {
+        // The capture's input and output precede the guest SRV declarations.
+        self.capture_srvs
+            .as_ref()
+            .map_or(&[], |_| &self.storage[2..])
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn source_with_capture_srv_arena(&self) -> String {
+        let range = self.capture_srvs.as_ref().expect("vertex capture program");
+        let mut source = self.source[..range.start].to_owned();
+        wgsl::emit_capture_buffer_arena(&mut source, self.capture_srvs());
+        source.push_str(&self.source[range.end..]);
+        source
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -591,10 +614,13 @@ impl Shader {
             slot: input_slot,
             ..wgsl::CAPTURE_INPUT
         };
-        let source = wgsl::emit_vertex_capture(shader, input_registers, output_registers, input);
+        let (source, _srv_source) =
+            wgsl::emit_vertex_capture(shader, input_registers, output_registers, input);
         Ok(VertexCapture {
             program: ComputeShader {
                 source,
+                #[cfg(target_arch = "wasm32")]
+                capture_srvs: Some(_srv_source),
                 workgroup_size: [64, 1, 1],
                 workgroup_storage_bytes: 0,
                 constants: self.program.constants.clone(),

@@ -1,0 +1,96 @@
+use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, storage_range};
+use crate::{
+    graphics::{RenderError, modern::StorageView},
+    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, StorageUse},
+};
+
+pub(super) struct Arena {
+    buffer: wgpu::Buffer,
+    size: u64,
+    copies: Vec<Copy>,
+}
+
+struct Copy {
+    source: wgpu::Buffer,
+    offset: u64,
+    destination: u64,
+    size: u64,
+}
+
+impl Arena {
+    pub(super) fn binding(&self) -> BoundBuffer {
+        BoundBuffer {
+            binding: CAPTURE_SRV_ARENA_BINDING,
+            buffer: self.buffer.clone(),
+            offset: 0,
+            size: self.size,
+        }
+    }
+
+    pub(super) fn gather(&self, encoder: &mut wgpu::CommandEncoder) {
+        for copy in &self.copies {
+            encoder.copy_buffer_to_buffer(
+                &copy.source,
+                copy.offset,
+                &self.buffer,
+                copy.destination,
+                copy.size,
+            );
+        }
+    }
+}
+
+impl Renderer {
+    pub(super) fn capture_buffer_arena(
+        &mut self,
+        declarations: &[StorageUse],
+        views: &[Option<StorageView>],
+        bounds: &mut [[u32; 4]; BOUNDS_COUNT],
+    ) -> Result<Arena> {
+        let mut copies = Vec::with_capacity(declarations.len());
+        let limit = self
+            .limits
+            .max_storage_buffer_binding_size
+            .min(self.limits.max_buffer_size);
+        let mut bytes = 0u64;
+        for declaration in declarations {
+            let slot = declaration.slot as usize;
+            let Some(view) = views.get(slot).and_then(Option::as_ref) else {
+                continue;
+            };
+            let (_, _, mut range) = storage_range(view, &self.limits)?;
+            let size = u64::from(view.size);
+            let next = bytes + size;
+            if next > limit || u32::try_from(next / 4).is_err() {
+                return Err(RenderError::Unsupported);
+            }
+            range[0] = (bytes / 4) as u32;
+            bounds[slot] = range;
+            copies.push(Copy {
+                source: self.realize_buffer_memory(&view.buffer)?,
+                offset: u64::from(view.offset),
+                destination: bytes,
+                size,
+            });
+            bytes = next;
+        }
+        let bytes = bytes.max(4);
+        if bytes > limit || CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
+            return Err(RenderError::Unsupported);
+        }
+        let scratch = &mut self.compute.capture_srvs;
+        if scratch.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
+            *scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D captured vertex buffer SRVs"),
+                size: bytes.next_power_of_two().min(limit & !3),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        Ok(Arena {
+            buffer: scratch.as_ref().unwrap().clone(),
+            size: bytes,
+            copies,
+        })
+    }
+}

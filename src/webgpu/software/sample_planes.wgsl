@@ -10,8 +10,10 @@ struct PlaneFormat {
 @compute @workgroup_size(8, 8)
 fn write_planes(@builtin(global_invocation_id) id: vec3<u32>) {
     let extent = textureDimensions(planes);
-    if any(id.xy >= extent) { return; }
     let count = params.shape.z;
+    let rows = arrayLength(&samples) / (extent.x * count * params.shape.x);
+    if id.x >= extent.x || id.y >= rows { return; }
+    let output_pixel = vec2<i32>(i32(id.x), i32(id.y + params.shape.w));
     let base = (id.x + id.y * extent.x) * count;
     for (var i = 0u; i < count; i++) {
         let index = (base + i) * params.shape.x;
@@ -20,6 +22,6 @@ fn write_planes(@builtin(global_invocation_id) id: vec3<u32>) {
             packed[word] = samples[index + word];
         }
         let bits = raster_unpack_color(packed, params.widths);
-        textureStore(planes, vec2<i32>(id.xy), i32(i), SAMPLE_VALUE);
+        textureStore(planes, output_pixel, i32(i), SAMPLE_VALUE);
     }
 }

@@ -131,13 +131,22 @@ impl Planes {
         texture: &wgpu::Texture,
         base_array_layer: u32,
     ) -> Result<()> {
-        let source = if renderer.uses_packed_samples(image) {
-            renderer.software_surface(image)?
-        } else {
-            let native = renderer.software_native_color(image)?;
+        let packed = renderer.uses_packed_samples(image);
+        let slabs = packed.then(|| renderer.packed_surface(image)).transpose()?;
+        let native = (!packed)
+            .then(|| renderer.software_native_color(image))
+            .transpose()?;
+        if let Some(native) = &native {
             native.read(&mut renderer.software.native, &renderer.device, encoder);
-            native.words
-        };
+        }
+        let sources = native
+            .iter()
+            .map(|native| (0, image.height(), &native.words))
+            .chain(slabs.iter().flat_map(|surface| {
+                surface
+                    .slabs()
+                    .map(|slab| (slab.first_row, slab.rows, &slab.words))
+            }));
         let device = &renderer.device;
         let samples = image.sample_count();
         let write = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -160,41 +169,43 @@ impl Planes {
             )
         });
         let [r, g, b, a] = self.color.widths;
-        let params = uniform(
-            device,
-            &[
-                r,
-                g,
-                b,
-                a,
-                self.color.words(),
-                self.color.kind as u32,
-                samples,
-                0,
-            ],
-        );
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Direct3D multisample shader plane copy"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                Entry {
-                    binding: 0,
-                    resource: source.as_entire_binding(),
-                },
-                Entry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&write),
-                },
-                Entry {
-                    binding: 2,
-                    resource: params.as_entire_binding(),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(image.width().div_ceil(8), image.height().div_ceil(8), 1);
+        for (first_row, rows, words) in sources {
+            let params = uniform(
+                device,
+                &[
+                    r,
+                    g,
+                    b,
+                    a,
+                    self.color.words(),
+                    self.color.kind as u32,
+                    samples,
+                    first_row,
+                ],
+            );
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D multisample shader plane copy"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    Entry {
+                        binding: 0,
+                        resource: words.as_entire_binding(),
+                    },
+                    Entry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&write),
+                    },
+                    Entry {
+                        binding: 2,
+                        resource: params.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(image.width().div_ceil(8), rows.div_ceil(8), 1);
+        }
         Ok(())
     }
 }

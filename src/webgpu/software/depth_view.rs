@@ -82,7 +82,7 @@ impl Renderer {
             let layer = subresource as u32 % layers;
             let kind = depth_kind(level.format()).ok_or(RenderError::InvalidCall)?;
             let packed = self.uses_packed_samples(level);
-            let words = packed.then(|| self.software_surface(level)).transpose()?;
+            let slabs = packed.then(|| self.packed_surface(level)).transpose()?;
             let native = if packed {
                 None
             } else {
@@ -110,10 +110,6 @@ impl Renderer {
                 usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
                 ..Default::default()
             });
-            let constants = uniform(
-                &self.device,
-                &[samples, kind, depth_words(level.format()), 0],
-            );
             let shape = if packed {
                 0
             } else if samples == 1 {
@@ -157,36 +153,59 @@ impl Renderer {
                         entry,
                     )
                 });
-            let (input, binding) = match (&words, &native) {
-                (Some(words), _) => (words.as_entire_binding(), 0),
-                (None, Some(native)) => (
-                    BindingResource::TextureView(native),
-                    if index == 0 { 0 } else { 4 },
-                ),
-                _ => unreachable!(),
-            };
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("D3D11 depth/stencil plane publication"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    Entry {
-                        binding,
-                        resource: input,
-                    },
-                    Entry {
-                        binding: if index == 0 { 1 } else { 2 },
-                        resource: BindingResource::TextureView(&plane),
-                    },
-                    Entry {
-                        binding: 3,
-                        resource: constants.as_entire_binding(),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(level.width().div_ceil(8), level.height().div_ceil(8), 1);
+            let native_binding = if index == 0 { 0 } else { 4 };
+            let sources = native
+                .iter()
+                .map(|source| {
+                    (
+                        0,
+                        level.height(),
+                        native_binding,
+                        BindingResource::TextureView(source),
+                    )
+                })
+                .chain(slabs.iter().flat_map(|surface| {
+                    surface
+                        .slabs()
+                        .map(|slab| (slab.first_row, slab.rows, 0, slab.words.as_entire_binding()))
+                }));
+            for (first_row, rows, binding, input) in sources {
+                let constants = uniform(
+                    &self.device,
+                    &[
+                        samples,
+                        kind,
+                        depth_words(level.format()),
+                        first_row,
+                        rows,
+                        0,
+                        0,
+                        0,
+                    ],
+                );
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("D3D11 depth/stencil plane publication"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        Entry {
+                            binding,
+                            resource: input,
+                        },
+                        Entry {
+                            binding: if index == 0 { 1 } else { 2 },
+                            resource: BindingResource::TextureView(&plane),
+                        },
+                        Entry {
+                            binding: 3,
+                            resource: constants.as_entire_binding(),
+                        },
+                    ],
+                });
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(level.width().div_ceil(8), rows.div_ceil(8), 1);
+            }
         }
         self.queue.submit([encoder.finish()]);
         let texture = texture.create_view(&wgpu::TextureViewDescriptor {

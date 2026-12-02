@@ -3,7 +3,7 @@
 
 fn source_depth(pixel: vec2<u32>, width: u32, sample: u32) -> u32 {
     let depth = textureLoad(native_depth, vec2<i32>(pixel), NATIVE_SAMPLE);
-    return raster_store_depth(depth, shape.y);
+    return raster_store_depth(depth, shape.samples.y);
 }
 
 fn source_stencil(pixel: vec2<u32>, width: u32, sample: u32) -> u32 {

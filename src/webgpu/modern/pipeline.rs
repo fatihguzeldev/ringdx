@@ -186,5 +186,10 @@ fn vertex_format(format: VertexFormat) -> wgpu::VertexFormat {
         D::Sint3 => W::Sint32x3,
         D::Sint4 => W::Sint32x4,
         D::Unorm8x4 => W::Unorm8x4,
+        D::Uint8x4 => W::Uint8x4,
+        D::Sint16x2 => W::Sint16x2,
+        D::Sint16x4 => W::Sint16x4,
+        D::Snorm16x2 => W::Snorm16x2,
+        D::Snorm16x4 => W::Snorm16x4,
     }
 }

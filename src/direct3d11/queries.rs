@@ -73,16 +73,17 @@ fn check_format_enum(format: u32) -> Result<()> {
     }
 }
 
-fn format_support(format: u32) -> u32 {
-    match format {
-        // The R32 scalar and vector family, and R8G8B8A8_UNORM.
-        2..=4 | 6..=8 | 16..=18 | 41 | 43 => FORMAT_IA_VERTEX_BUFFER,
-        42 => FORMAT_IA_VERTEX_BUFFER | FORMAT_IA_INDEX_BUFFER,
-        57 => FORMAT_IA_INDEX_BUFFER,
-        28 => FORMAT_IA_VERTEX_BUFFER | FORMAT_RENDER_TARGET | FORMAT_DISPLAY,
-        87 => FORMAT_RENDER_TARGET | FORMAT_DISPLAY,
-        _ => 0,
-    }
+fn format_support(level: Option<FeatureLevel>, format: u32) -> u32 {
+    let vertex = super::shader::vertex_format_for_dxgi(format)
+        .filter(|&vertex| super::shader::vertex_format_supported(level, vertex))
+        .map_or(0, |_| FORMAT_IA_VERTEX_BUFFER);
+    vertex
+        | match format {
+            42 if level != Some(FeatureLevel::Level9_1) => FORMAT_IA_INDEX_BUFFER,
+            57 => FORMAT_IA_INDEX_BUFFER,
+            28 | 87 => FORMAT_RENDER_TARGET | FORMAT_DISPLAY,
+            _ => 0,
+        }
 }
 
 impl Device {
@@ -90,11 +91,7 @@ impl Device {
         check_format_enum(format)?;
         self.dxgi_device().check_live()?;
         Ok(if self.2.modern_draw {
-            if self.feature_level() == Some(FeatureLevel::Level9_1) && format == 42 {
-                0
-            } else {
-                format_support(format)
-            }
+            format_support(self.feature_level(), format)
         } else {
             0
         })

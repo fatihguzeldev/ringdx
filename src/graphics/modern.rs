@@ -21,21 +21,35 @@ pub enum VertexFormat {
     Sint3,
     Sint4,
     Unorm8x4,
+    Uint8x4,
+    Sint16x2,
+    Sint16x4,
+    Snorm16x2,
+    Snorm16x4,
 }
 
 impl VertexFormat {
     pub const fn components(self) -> u32 {
         match self {
             Self::Float1 | Self::Uint1 | Self::Sint1 => 1,
-            Self::Float2 | Self::Uint2 | Self::Sint2 => 2,
+            Self::Float2 | Self::Uint2 | Self::Sint2 | Self::Sint16x2 | Self::Snorm16x2 => 2,
             Self::Float3 | Self::Uint3 | Self::Sint3 => 3,
-            Self::Float4 | Self::Uint4 | Self::Sint4 | Self::Unorm8x4 => 4,
+            Self::Float4
+            | Self::Uint4
+            | Self::Sint4
+            | Self::Unorm8x4
+            | Self::Uint8x4
+            | Self::Sint16x4
+            | Self::Snorm16x4 => 4,
         }
     }
 
     pub const fn bytes(self) -> u32 {
         match self {
-            Self::Unorm8x4 => 4,
+            Self::Unorm8x4 | Self::Uint8x4 => 4,
+            Self::Sint16x2 | Self::Sint16x4 | Self::Snorm16x2 | Self::Snorm16x4 => {
+                self.components() * 2
+            }
             _ => self.components() * 4,
         }
     }

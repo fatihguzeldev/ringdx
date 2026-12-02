@@ -183,3 +183,37 @@ fn event_query_observes_its_latest_queue_marker_and_device_loss() {
     worker.loss.report();
     assert_eq!(context.get_event_data(&query), Err(Error::DEVICE_REMOVED));
 }
+
+#[test]
+fn downlevel_ia_packed_formats_match_the_backend_layout() {
+    use super::super::shader::{vertex_format_for_dxgi, vertex_format_supported};
+    use crate::graphics::modern::VertexFormat;
+
+    let dev = device(&Cpu {
+        modern: true,
+        ..Default::default()
+    });
+    for (dxgi, format, byte_size) in [
+        (13, VertexFormat::Snorm16x4, 8),
+        (14, VertexFormat::Sint16x4, 8),
+        (30, VertexFormat::Uint8x4, 4),
+        (37, VertexFormat::Snorm16x2, 4),
+        (38, VertexFormat::Sint16x2, 4),
+    ] {
+        assert_eq!(
+            dev.check_format_support(dxgi).unwrap() & FORMAT_IA_VERTEX_BUFFER,
+            FORMAT_IA_VERTEX_BUFFER
+        );
+        assert_eq!(vertex_format_for_dxgi(dxgi), Some(format));
+        assert!(vertex_format_supported(
+            Some(FeatureLevel::Level9_1),
+            format
+        ));
+        assert_eq!(format.bytes(), byte_size);
+    }
+    assert!(!vertex_format_supported(
+        Some(FeatureLevel::Level9_1),
+        VertexFormat::Uint1
+    ));
+    assert!(vertex_format_supported(None, VertexFormat::Uint1));
+}

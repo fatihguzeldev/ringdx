@@ -101,6 +101,30 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+        let multisample_rtv = device.create_render_target_view(&multisample).map_err(js)?;
+        context.clear_render_target_view(renderer, &multisample_rtv, [0., 0., 1., 1.]).map_err(js)?;
+        context.set_output_merger(
+            Some((&[Some(&multisample_rtv)], None)),
+            Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&first)), initial_count: u32::MAX}])),
+        ).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        let mut expected = expected2;
+        expected[5] = 19;
+        expected[6] = 12;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("8x draw should run the pixel UAV atomic once: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        context.resolve_texture_2d(renderer, (&target, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+        context.copy_texture_2d(renderer, &stage_tex, &target).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+            return Err(js(format!("8x pixel UAV draw color differed: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

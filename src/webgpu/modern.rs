@@ -609,9 +609,6 @@ impl Renderer {
             || !draw.occlusion_counts.is_empty()
             || software_target
         {
-            if !draw.pipeline.pixel_uavs.is_empty() {
-                return Err(RenderError::Unsupported);
-            }
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
                 || remap.is_some()
             {

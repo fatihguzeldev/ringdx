@@ -191,8 +191,10 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
         let draw = kernel(device, label, &source, "software_draw");
         let fragment_resources = stages.pixel.as_ref().and_then(|pixel| {
             let (textures, samplers, _) = pixel.texture_resources();
-            (!textures.is_empty() || !samplers.is_empty())
-                .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
+            (!textures.is_empty()
+                || !samplers.is_empty()
+                || !pixel.software_unordered_access().is_empty())
+            .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
         });
         Ok(Self {
             capture,
@@ -465,6 +467,29 @@ impl Renderer {
             .software
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
+        if !draw.pipeline.pixel_uavs.is_empty() {
+            let pixel_constants = draw
+                .pipeline
+                .constants
+                .iter()
+                .filter(|constant| constant.stage == crate::shaders::ShaderStage::Pixel)
+                .count() as u32;
+            let required_uniforms = 2
+                + pixel_constants
+                + u32::from(
+                    stages
+                        .pixel
+                        .as_ref()
+                        .is_some_and(|shader| shader.uses_texture_load()),
+                );
+            if 6 + draw.pipeline.pixel_uavs.len() as u32
+                > self.limits.max_storage_buffers_per_shader_stage
+                || required_uniforms > self.limits.max_uniform_buffers_per_shader_stage
+            {
+                return Err(RenderError::Unsupported);
+            }
+            self.prepare_pixel_uavs(draw)?;
+        }
         let key = Rc::as_ptr(draw.pipeline);
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -797,6 +822,7 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
+        self.mark_pixel_uavs(draw);
         for scope in scopes.iter().chain(draw.occlusion_counts) {
             self.mark_buffer_memory_written(scope);
         }

@@ -78,7 +78,7 @@ fn range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u32, u32)> {
 }
 
 impl Renderer {
-    pub(super) fn prepare_pixel_uavs(&mut self, draw: &Draw<'_>) -> Result<()> {
+    pub(in crate::webgpu) fn prepare_pixel_uavs(&mut self, draw: &Draw<'_>) -> Result<()> {
         if draw.pipeline.pixel_uavs.is_empty() {
             return Ok(());
         }
@@ -130,7 +130,7 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn mark_pixel_uavs(&mut self, draw: &Draw<'_>) {
+    pub(in crate::webgpu) fn mark_pixel_uavs(&mut self, draw: &Draw<'_>) {
         for usage in &draw.pipeline.pixel_uavs {
             if let Some(view) = draw
                 .pixel_uavs

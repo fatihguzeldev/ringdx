@@ -1206,7 +1206,11 @@ pub(super) fn link(
     for shader in [vertex, pixel] {
         emit_constants(&mut result, shader);
     }
-    compute::emit_storage_bindings(&mut result, pixel);
+    compute::emit_storage_bindings(
+        &mut result,
+        pixel,
+        crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
+    );
     textures::emit(&mut result, &[vertex, pixel], uses_texture_load);
     emit_numeric_helpers(&mut result, &[vertex, pixel]);
     result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");

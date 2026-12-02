@@ -598,7 +598,7 @@ impl Renderer {
                 .copied()
                 .flatten()
         };
-        self.dispatch_resource_bindings(program, layout, view, sampler)
+        self.dispatch_resource_bindings(program, layout, view, sampler, &[])
     }
 
     pub(in crate::webgpu) fn software_fragment_resources(
@@ -614,7 +614,7 @@ impl Renderer {
             samplers,
             pairs,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
-            pixel_uavs: &[],
+            pixel_uavs: shader.software_unordered_access(),
         };
         for binding in textures {
             if let Some(view) = view(draw, binding.stage, binding.slot)
@@ -631,6 +631,7 @@ impl Renderer {
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
+            draw.pixel_uavs,
         )
     }
 
@@ -640,6 +641,7 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+        pixel_uavs: &[Option<StorageView>],
     ) -> Result<Rc<Bindings>> {
         let feature = self.device.features();
         for &binding in program.textures {
@@ -664,7 +666,7 @@ impl Renderer {
                 }
             }
         }
-        self.resource_bindings(program, layout, view, sampler, &[])
+        self.resource_bindings(program, layout, view, sampler, pixel_uavs)
     }
 
     fn resource_bindings<'a>(

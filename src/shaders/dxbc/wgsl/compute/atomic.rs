@@ -9,7 +9,9 @@ use std::{
     fmt::Write,
 };
 
-pub(super) fn uses(shader: &Shader) -> BTreeMap<Option<u32>, BTreeSet<AtomicOp>> {
+pub(in crate::shaders::dxbc::wgsl) type Uses = BTreeMap<Option<u32>, BTreeSet<AtomicOp>>;
+
+pub(super) fn uses(shader: &Shader) -> Uses {
     let mut uses = BTreeMap::<_, BTreeSet<_>>::new();
     for step in &shader.program.instructions {
         if let Step::Atomic(inst) = step {

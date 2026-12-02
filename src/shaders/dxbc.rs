@@ -645,6 +645,11 @@ impl Shader {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn software_unordered_access(&self) -> &[StorageUse] {
+        &self.program.storage
+    }
+
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {
             return Err(ShaderError::invalid(

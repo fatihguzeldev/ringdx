@@ -73,14 +73,20 @@ pub(super) fn storage_label(storage: Storage) -> String {
 }
 
 pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
-    emit_storage_buffer(result, storage, false, Stage::Compute);
+    emit_storage_buffer(result, storage, false, Stage::Compute, 0);
 }
 
-fn emit_storage_buffer(result: &mut String, storage: StorageUse, atomic: bool, stage: Stage) {
+fn emit_storage_buffer(
+    result: &mut String,
+    storage: StorageUse,
+    atomic: bool,
+    stage: Stage,
+    pixel_group: u32,
+) {
     let binding = storage.binding();
     let (group, physical, index) = if stage == Stage::Pixel {
         (
-            crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
+            pixel_group,
             crate::shaders::dxbc::PIXEL_UAV_BINDING_BASE + storage.slot,
             storage.slot,
         )
@@ -177,13 +183,23 @@ fn emit_access(
     }
 }
 
-pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader) {
+pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader, pixel_group: u32) {
+    if !shader.program.storage.is_empty() {
+        emit_storage_bindings_with_atomics(result, shader, pixel_group, &atomic::uses(shader));
+    }
+}
+
+fn emit_storage_bindings_with_atomics(
+    result: &mut String,
+    shader: &Shader,
+    pixel_group: u32,
+    atomics: &atomic::Uses,
+) {
     let program = &shader.program;
-    let atomics = atomic::uses(shader);
     if !program.storage.is_empty() {
         let (group, binding, slots) = if shader.stage == Stage::Pixel {
             (
-                crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
+                pixel_group,
                 crate::shaders::dxbc::PIXEL_UAV_BOUNDS_BINDING,
                 8,
             )
@@ -198,7 +214,13 @@ pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader) {
         for &storage in &program.storage {
             let binding = storage.binding();
             let operations = atomics.get(&Some(binding));
-            emit_storage_buffer(result, storage, operations.is_some(), shader.stage);
+            emit_storage_buffer(
+                result,
+                storage,
+                operations.is_some(),
+                shader.stage,
+                pixel_group,
+            );
             if let Some(operations) = operations {
                 atomic::emit(
                     result,
@@ -217,7 +239,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     let mut result = String::new();
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-    emit_storage_bindings(&mut result, shader);
+    emit_storage_bindings_with_atomics(&mut result, shader, 0, &atomics);
     if program
         .counters
         .iter()

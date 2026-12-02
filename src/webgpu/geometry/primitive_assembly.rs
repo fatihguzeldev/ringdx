@@ -34,7 +34,7 @@ impl PrimitiveAssembly {
             max_vertices,
             InputTopology::Regular(draw.pipeline.topology),
             corners,
-            false,
+            draw.pipeline.reads_primitive_id,
         )
     }
 

@@ -21,6 +21,7 @@ use crate::{
         compute::typed,
         geometry::{Page, PrimitiveAssembly},
         modern::{
+            CapturedPrimitiveIds,
             textures::{SamplerSettings, raster_samples},
             uniforms,
         },
@@ -171,7 +172,7 @@ struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,
     depth: f32,
 }
-fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32) -> SoftwareFragmentInputs {
+fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, primitive_id:u32) -> SoftwareFragmentInputs {
     let center = raster_interpolate(triangle, pixel, reciprocal);
     let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
     let at_sample = raster_interpolate(triangle, sample, reciprocal);
@@ -206,13 +207,13 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
                 }
                 if matches!(
                     input.system_value,
-                    SystemValue::FrontFace | SystemValue::SampleIndex
+                    SystemValue::FrontFace | SystemValue::SampleIndex | SystemValue::PrimitiveId
                 ) {
                     let lane = read.trailing_zeros();
-                    let value = if input.system_value == SystemValue::SampleIndex {
-                        "sample_index"
-                    } else {
-                        "select(0u, 0xffffffffu, front_facing)"
+                    let value = match input.system_value {
+                        SystemValue::PrimitiveId => "primitive_id",
+                        SystemValue::SampleIndex => "sample_index",
+                        _ => "select(0u, 0xffffffffu, front_facing)",
                     };
                     writeln!(fragment, "values[{slot}][{lane}] = {value};").unwrap();
                     continue;
@@ -276,13 +277,24 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
     return SoftwareFragmentInputs(values, at_sample.position.z);
 }",
         );
+        if !draw.pipeline.reads_primitive_id {
+            fragment.push_str("\nfn software_primitive_id(row: u32) -> u32 { return 0u; }\n");
+        } else if let Some(output) = outputs
+            .iter()
+            .find(|output| output.system_value == SystemValue::PrimitiveId)
+        {
+            writeln!(fragment, "\nfn software_primitive_id(row: u32) -> u32 {{ return software_vertex(row, 0u, {}u)[{}u]; }}", output.location, output.mask.trailing_zeros()).unwrap();
+        } else {
+            fragment.push_str("\nfn software_primitive_id(row: u32) -> u32 {\n    switch draw_params.primitive_ids.y {\n        case 1u: { return captured_arguments[3] + draw_params.assembly.x + row; }\n        case 2u: { return captured_arguments[4u + draw_params.assembly.x + row]; }\n        case 3u: { return 0u; }\n        default: { return draw_params.primitive_ids.x + row; }\n    }\n}\n");
+        }
         if pulls_interpolation {
             pull_interpolation::emit(&mut fragment, pull_lanes);
         }
         fragment.push_str("
 fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     software_count_pixel();
-    let current = software_fragment_inputs(row, triangle, reciprocal, pixel, centroid, sample, front_facing, sample_index);
+    let primitive_id = primitive_page.rows[item].lengths.w;
+    let current = software_fragment_inputs(row, triangle, reciprocal, pixel, centroid, sample, front_facing, sample_index, primitive_id);
 ");
         if let Some(pixel) = &stages.pixel
             && pixel.software_fragment_needs_quad()
@@ -610,7 +622,7 @@ impl Renderer {
         draw: &Draw<'_>,
         scissor: Rect,
         scopes: &[BufferMemory],
-        captured: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
+        captured: Option<(&wgpu::Buffer, &wgpu::Buffer, CapturedPrimitiveIds)>,
         guest_bounds: Option<&wgpu::Buffer>,
     ) -> Result<()> {
         let (corners, strip) = match draw.pipeline.topology {
@@ -1024,7 +1036,7 @@ impl Renderer {
             };
             let assembled_count;
             let (output, vertex_count, first_captured) =
-                if let Some((output, vertex_count)) = captured {
+                if let Some((output, vertex_count, _)) = captured {
                     (output, vertex_count, first)
                 } else {
                     let capture = program.capture.as_ref().unwrap();
@@ -1111,6 +1123,13 @@ impl Renderer {
                     scissor.top,
                     scissor.bottom,
                 ];
+                let [primitive_base, primitive_source] = if let Some((_, _, ids)) = captured {
+                    [0, ids as u32]
+                } else if assemble {
+                    [0, CapturedPrimitiveIds::Sequential as u32]
+                } else {
+                    [first % units, 0]
+                };
                 uniform(
                     &self.device,
                     &params(
@@ -1123,6 +1142,8 @@ impl Renderer {
                             primitives_on_page,
                             first_captured,
                             u32::from(captured.is_some() || assemble),
+                            primitive_base,
+                            primitive_source,
                         ],
                         (&colors, rows),
                     ),
@@ -1349,7 +1370,7 @@ fn params(
     attachment: Option<&Image>,
     program: &Program,
     count: bool,
-    [primitives, first, bounded]: [u32; 3],
+    [primitives, first, bounded, primitive_base, primitive_source]: [u32; 5],
     (colors, rows): (&ColorBindings<'_>, [u32; 4]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
@@ -1372,7 +1393,7 @@ fn params(
             ]
         })
     };
-    let mut words = Vec::with_capacity(56 + 16 * program.color_slots);
+    let mut words = Vec::with_capacity(60 + 16 * program.color_slots);
     words.extend(
         [
             viewport.x,
@@ -1429,6 +1450,7 @@ fn params(
                 << 1)
             | (u32::from(draw.raster_enabled) << 2),
     ]);
+    words.extend([primitive_base, primitive_source, 0, 0]);
     colors.append_params(&mut words, draw, program.color_slots, rows);
     words
 }

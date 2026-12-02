@@ -2592,6 +2592,11 @@ impl Program {
                                 (value, None)
                             }
                             6 => (SystemValue::VertexId, None),
+                            7 if stage == Stage::Pixel
+                                || stage == Stage::Geometry && code >= 102 =>
+                            {
+                                (SystemValue::PrimitiveId, None)
+                            }
                             8 => (SystemValue::InstanceId, None),
                             9 if stage == Stage::Pixel => (SystemValue::FrontFace, None),
                             10 if stage == Stage::Pixel => (SystemValue::SampleIndex, None),
@@ -2643,7 +2648,10 @@ impl Program {
                     } else {
                         return Err(ShaderError::unsupported(at, "DXBC declaration controls"));
                     };
-                    if mode > 7 || mode > 5 && version == (4, 0) {
+                    if mode > 7
+                        || mode > 5 && version == (4, 0)
+                        || stage == Stage::Pixel && system == SystemValue::PrimitiveId && mode != 1
+                    {
                         return Err(ShaderError::invalid(at, "invalid DXBC interpolation mode"));
                     }
                     if (98..=100).contains(&code) {

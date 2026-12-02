@@ -27,7 +27,7 @@
             }
         }
         inputs[lane] = software_fragment_inputs(
-            row, triangle, reciprocal, center, centroid_at, center + sample - pixel, front_facing, sample_index
+            row, triangle, reciprocal, center, centroid_at, center + sample - pixel, front_facing, sample_index, primitive_id
         ).registers;
         /* INTERPOLATION_NEIGHBOR */
     }

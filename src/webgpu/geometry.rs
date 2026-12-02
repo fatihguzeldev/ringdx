@@ -1,7 +1,7 @@
 use super::{
     Renderer, Result,
     compute::{self, stage_buffers},
-    modern::{IndirectRaster, textures, uniforms},
+    modern::{CapturedPrimitiveIds, IndirectRaster, textures, uniforms},
 };
 use crate::{
     graphics::{
@@ -52,6 +52,7 @@ pub(super) struct CapturedGeometry<'a> {
     pub(super) counts: &'a wgpu::Buffer,
     pub(super) first_patch: u32,
     pub(super) patch_count: u32,
+    pub(super) primitive_ids: bool,
 }
 
 struct GeometryPageSource<'a> {
@@ -505,7 +506,11 @@ impl Renderer {
             raster: draw.raster.clone(),
             ..*draw
         };
-        let indirect = IndirectRaster::captured(&scratch.arguments, &scratch.raster);
+        let indirect = IndirectRaster::captured(
+            &scratch.arguments,
+            &scratch.raster,
+            CapturedPrimitiveIds::Geometry,
+        );
         let Some(output) = layer_output else {
             return self.render_modern_draw(&raster, scopes, Some(&indirect));
         };

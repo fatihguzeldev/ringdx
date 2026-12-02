@@ -820,6 +820,7 @@ impl Shader {
                 (
                     ShaderStage::Pixel,
                     SystemValue::FrontFace
+                    | SystemValue::PrimitiveId
                     | SystemValue::SampleIndex
                     | SystemValue::RenderTargetArrayIndex
                     | SystemValue::ViewportArrayIndex,
@@ -1167,6 +1168,8 @@ pub struct Pipeline {
     force_early_depth_stencil: bool,
     #[cfg(target_arch = "wasm32")]
     pulls_interpolation: bool,
+    #[cfg(target_arch = "wasm32")]
+    reads_primitive_id: bool,
 }
 
 impl Pipeline {
@@ -1261,6 +1264,8 @@ impl Pipeline {
             uses_texture_load,
             #[cfg(target_arch = "wasm32")]
             pulls_interpolation: pixel.pulls_interpolation(),
+            #[cfg(target_arch = "wasm32")]
+            reads_primitive_id: pixel.reads_system_value(SystemValue::PrimitiveId),
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
             pixel_uavs: pixel
@@ -1332,6 +1337,11 @@ impl Pipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn pulls_interpolation(&self) -> bool {
         self.pulls_interpolation
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn reads_primitive_id(&self) -> bool {
+        self.reads_primitive_id
     }
 
     pub fn pixel_target_mask(&self) -> u8 {

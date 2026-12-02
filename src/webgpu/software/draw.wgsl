@@ -38,6 +38,7 @@ struct SoftwareParams {
     constant_color: vec4<f32>,
     assembly: vec4<u32>,
     raster_state: vec4<u32>,
+    primitive_ids: vec4<u32>,
     row_bounds: vec4<u32>,
     targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,
 }
@@ -115,11 +116,13 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     software_count_clipping(1u, 0u);
     let position_slot = draw_params.geometry.z;
     let depth_clip = draw_params.raster_state.x != 0u;
+    let primitive_id = software_primitive_id(row);
     if SOFTWARE_CORNERS == 1u {
         var point = software_point(
             bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip, region
         );
         point.lengths.z = region_index;
+        point.lengths.w = primitive_id;
         software_count_clipping(0u, u32(point.lengths.x != 0u));
         primitive_page.rows[row] = point;
         return;
@@ -130,6 +133,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
             bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip, region
         );
         line.lengths.z = region_index;
+        line.lengths.w = primitive_id;
         software_count_clipping(0u, u32(line.lengths.x != 0u));
         primitive_page.rows[row] = line;
         return;
@@ -143,6 +147,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
     result.lengths.z = region_index;
+    result.lengths.w = primitive_id;
     var minimum = vec2<i32>(2147483647);
     var maximum = vec2<i32>(-2147483647);
     for (var i = 0u; i < clipped.len; i++) {

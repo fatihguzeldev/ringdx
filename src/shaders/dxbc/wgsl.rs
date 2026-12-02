@@ -1160,6 +1160,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
                 emit_unpack(result, param, "sample_index", read, param.mask)
             }
             SystemValue::ViewportArrayIndex => emit_unpack(result, param, "0u", read, param.mask),
+            SystemValue::PrimitiveId => emit_unpack(result, param, "0u", read, param.mask),
             _ => {}
         }
     }

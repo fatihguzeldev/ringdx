@@ -80,6 +80,7 @@ fn wireframe_edges(polygon: SoftwarePrimitive) -> array<SoftwarePrimitive, 3> {
                     edges[edge] = line;
                     edges[edge].lengths.y = u32(clockwise);
                     edges[edge].lengths.z = polygon.lengths.z;
+                    edges[edge].lengths.w = polygon.lengths.w;
                 }
                 break;
             }

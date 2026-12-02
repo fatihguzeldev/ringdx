@@ -9,7 +9,10 @@ use crate::{
         modern::{BufferData, BufferMemory, Draw, GeometryDraw, InputTopology, VertexStream},
         programmable::Assembly,
     },
-    webgpu::{modern::IndirectRaster, predication::Arguments},
+    webgpu::{
+        modern::{CapturedPrimitiveIds, IndirectRaster},
+        predication::Arguments,
+    },
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
@@ -77,7 +80,15 @@ impl Renderer {
                 return self.render_modern_draw(
                     &packet,
                     scopes,
-                    Some(&IndirectRaster::captured(arguments, captured.vertices)),
+                    Some(&IndirectRaster::captured(
+                        arguments,
+                        captured.vertices,
+                        if captured.primitive_ids {
+                            CapturedPrimitiveIds::Tessellation
+                        } else {
+                            CapturedPrimitiveIds::Geometry
+                        },
+                    )),
                 );
             }
             return Ok(());
@@ -145,7 +156,7 @@ impl Renderer {
                     scratch_primitives * corners,
                     topology,
                     corners,
-                    !draw.pipeline_statistics.is_empty(),
+                    !draw.pipeline_statistics.is_empty() || draw.pipeline.reads_primitive_id,
                 )
             })
             .transpose()?;
@@ -167,7 +178,20 @@ impl Renderer {
                     let arguments = if let Some(assembly) = &assembly {
                         assembly.encode(self, &mut encoder, draw, &page)
                     } else {
-                        self.passthrough_arguments(&mut encoder, bounds, [first, count, corners, 0])
+                        self.passthrough_arguments(
+                            &mut encoder,
+                            bounds,
+                            [
+                                first,
+                                count,
+                                corners,
+                                if draw.pipeline.reads_primitive_id {
+                                    first
+                                } else {
+                                    0
+                                },
+                            ],
+                        )
                     };
                     let page = if let Some(assembly) = &assembly {
                         assembly.capture_page(page)
@@ -215,7 +239,11 @@ impl Renderer {
                         self.render_modern_draw(
                             &packet,
                             scopes,
-                            Some(&IndirectRaster::captured(&arguments, &vertex_output)),
+                            Some(&IndirectRaster::captured(
+                                &arguments,
+                                &vertex_output,
+                                CapturedPrimitiveIds::Sequential,
+                            )),
                         )?;
                     }
                 }
@@ -244,7 +272,7 @@ impl Renderer {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D passthrough vertices"),
-                    contents: bytemuck::bytes_of(&[params[1] * params[2], 1, 0, 0]),
+                    contents: bytemuck::bytes_of(&[params[1] * params[2], 1, 0, params[3]]),
                     usage,
                 });
         };

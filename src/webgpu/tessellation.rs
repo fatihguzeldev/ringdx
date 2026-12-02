@@ -2,7 +2,7 @@ use super::{
     Renderer, Result,
     compute::{self, stage_buffers},
     geometry::{AssemblyInput, CapturedGeometry, Page, bind, encode, grid, kernel},
-    modern::{IndirectRaster, textures, uniforms},
+    modern::{CapturedPrimitiveIds, IndirectRaster, textures, uniforms},
 };
 use crate::{
     graphics::{
@@ -61,6 +61,7 @@ struct Compiled {
 struct ScratchLayout {
     patches: u32,
     bytes_per_patch: [u32; 10],
+    primitive_id_corners: u32,
 }
 
 struct Scratch {
@@ -80,10 +81,16 @@ struct Scratch {
     domain_config: wgpu::Buffer,
     domain_args: wgpu::Buffer,
     raster_args: wgpu::Buffer,
+    primitive_id_corners: u32,
 }
 
 impl Scratch {
-    fn allocate(renderer: &mut Renderer, max_patches: u32, bytes: [u32; 10]) -> Result<Self> {
+    fn allocate(
+        renderer: &mut Renderer,
+        max_patches: u32,
+        bytes: [u32; 10],
+        primitive_id_corners: u32,
+    ) -> Result<Self> {
         let [
             ia,
             vertices,
@@ -128,7 +135,17 @@ impl Scratch {
             raster_stream,
             domain_config: args(32, Usage::UNIFORM),
             domain_args: args(12, Usage::INDIRECT),
-            raster_args: args(16, Usage::INDIRECT),
+            raster_args: args(
+                16 + u64::from(max_patches)
+                    * u64::from(
+                        MAX_INDICES
+                            .checked_div(primitive_id_corners)
+                            .unwrap_or_default(),
+                    )
+                    * 4,
+                Usage::INDIRECT,
+            ),
+            primitive_id_corners,
         })
     }
 }
@@ -231,14 +248,35 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let factors = factor_addresses(plan);
+        let primitive_id_corners = if rasterize
+            && draw.pipeline.reads_primitive_id
+            && draw
+                .geometry
+                .is_none_or(|geometry| geometry.pipeline.stage.shader().is_none())
+        {
+            match plan.hull.layout().output {
+                TessellationOutput::Points => 1,
+                TessellationOutput::Lines => 2,
+                TessellationOutput::TrianglesClockwise
+                | TessellationOutput::TrianglesCounterClockwise => 3,
+            }
+        } else {
+            0
+        };
         let layout = ScratchLayout {
             patches: max_patches,
             bytes_per_patch: bytes,
+            primitive_id_corners,
         };
         let scratch = match &self.tessellation.scratch {
             Some((cached, scratch)) if *cached == layout => scratch.clone(),
             _ => {
-                let scratch = Rc::new(Scratch::allocate(self, max_patches, bytes)?);
+                let scratch = Rc::new(Scratch::allocate(
+                    self,
+                    max_patches,
+                    bytes,
+                    primitive_id_corners,
+                )?);
                 self.tessellation.scratch = Some((layout, scratch.clone()));
                 scratch
             }
@@ -457,7 +495,7 @@ impl Renderer {
                 page.first_primitive,
                 corners,
                 u32::from(draw_count.is_some()),
-                0,
+                scratch.primitive_id_corners,
             ],
         ]);
         self.subdivide_patches(
@@ -499,6 +537,7 @@ impl Renderer {
             [
                 (0, &scratch.counts),
                 (1, &params),
+                (3, &scratch.raster_args),
                 (7, &scratch.indices),
                 (8, &scratch.domain_results),
                 (9, &scratch.raster),
@@ -524,6 +563,7 @@ impl Renderer {
             per_instance: false,
         })];
         let packet = Draw {
+            predicate: None,
             tessellation: None,
             streams: &streams,
             indices: None,
@@ -545,6 +585,7 @@ impl Renderer {
                     counts: &scratch.counts,
                     first_patch: page.first_primitive,
                     patch_count: count,
+                    primitive_ids: scratch.primitive_id_corners != 0,
                 },
             )
         } else if rasterize {
@@ -554,6 +595,7 @@ impl Renderer {
                 Some(&IndirectRaster::captured(
                     &scratch.raster_args,
                     &scratch.raster,
+                    CapturedPrimitiveIds::Tessellation,
                 )),
             )
         } else {

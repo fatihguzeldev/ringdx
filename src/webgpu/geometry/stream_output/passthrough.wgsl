@@ -7,5 +7,5 @@
 fn prepare() {
     let total = input_vertices / placement.z;
     let primitives = min(placement.y, max(total, placement.x) - placement.x);
-    arguments = vec4<u32>(primitives * placement.z, 1u, 0u, 0u);
+    arguments = vec4<u32>(primitives * placement.z, 1u, 0u, placement.w);
 }

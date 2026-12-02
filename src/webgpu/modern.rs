@@ -171,16 +171,31 @@ pub(super) struct IndirectRaster {
     ids: Option<Rc<draw_ids::Binding>>,
     bounds_geometry: bool,
     captured: Option<wgpu::Buffer>,
+    primitive_ids: CapturedPrimitiveIds,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(u32)]
+pub(super) enum CapturedPrimitiveIds {
+    Sequential = 1,
+    Tessellation = 2,
+    #[default]
+    Geometry = 3,
 }
 
 impl IndirectRaster {
-    pub(super) fn captured(buffer: &wgpu::Buffer, captured: &wgpu::Buffer) -> Self {
+    pub(super) fn captured(
+        buffer: &wgpu::Buffer,
+        captured: &wgpu::Buffer,
+        primitive_ids: CapturedPrimitiveIds,
+    ) -> Self {
         Self {
             buffer: buffer.clone(),
             offset: 0,
             ids: None,
             bounds_geometry: false,
             captured: Some(captured.clone()),
+            primitive_ids,
         }
     }
 }
@@ -313,6 +328,7 @@ impl Renderer {
         first_attachment.is_none()
             || draw.pipeline.selects_viewport()
             || draw.pipeline.pulls_interpolation
+            || draw.pipeline.reads_primitive_id
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines
@@ -512,6 +528,7 @@ impl Renderer {
                 ids,
                 bounds_geometry: false,
                 captured: None,
+                primitive_ids: CapturedPrimitiveIds::default(),
             }),
         )
     }
@@ -614,6 +631,7 @@ impl Renderer {
                 ids,
                 bounds_geometry: true,
                 captured: None,
+                primitive_ids: CapturedPrimitiveIds::default(),
             }),
         )
     }
@@ -768,7 +786,8 @@ impl Renderer {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
                 return self.run_geometry(draw, geometry, scopes, rasterize, geometry_bounds);
             }
-            let captured = indirect.and_then(|args| Some((args.captured.as_ref()?, &args.buffer)));
+            let captured = indirect
+                .and_then(|args| Some((args.captured.as_ref()?, &args.buffer, args.primitive_ids)));
             let guest_bounds = if captured.is_none() {
                 geometry_bounds
             } else {
@@ -1108,6 +1127,7 @@ impl Renderer {
                 ids: indirect.ids.clone(),
                 bounds_geometry: false,
                 captured: None,
+                primitive_ids: CapturedPrimitiveIds::default(),
             });
         }
         if draw.instances.start != 0
@@ -1143,6 +1163,7 @@ impl Renderer {
             ids,
             bounds_geometry: false,
             captured: None,
+            primitive_ids: CapturedPrimitiveIds::default(),
         })
     }
 

@@ -83,6 +83,37 @@ impl Probe {
             return Err(js("D3D11 unbound UAV dispatch modified an earlier view"));
         }
         map.unmap().map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_compute_shader(Some(&shader)).map_err(js)?;
+        deferred
+            .set_compute_unordered_access_view(0, Some(&view))
+            .map_err(js)?;
+        deferred
+            .update_buffer(&output, bytemuck::bytes_of(&initial))
+            .map_err(js)?;
+        deferred.dispatch([3, 1, 1]).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        for restore in [true, false] {
+            context
+                .execute_command_list_with_state(&mut self.renderer, &commands, restore)
+                .map_err(js)?;
+            if context.compute_shader().is_some() != restore {
+                return Err(js("Deferred compute affected the wrong context state"));
+            }
+            context
+                .copy_buffer_with_renderer(&mut self.renderer, &dest, &output)
+                .map_err(js)?;
+            let map = context
+                .map_buffer_with_renderer(&mut self.renderer, &dest, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if map.bytes().unwrap() != expected_bytes {
+                return Err(js(
+                    "Deferred copy and compute dispatch lost their recorded order",
+                ));
+            }
+            map.unmap().map_err(js)?;
+        }
         verify_gpu_index_draw(&mut self.renderer, &device, &output).await
     }
 }

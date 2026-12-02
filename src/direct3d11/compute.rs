@@ -97,7 +97,7 @@ impl Device {
         Ok(ComputeShader(self.clone(), Rc::new(shader)))
     }
 
-    fn check_compute(&self) -> Result<()> {
+    pub(super) fn check_compute(&self) -> Result<()> {
         self.dxgi_device().check_live()?;
         if self
             .feature_level()

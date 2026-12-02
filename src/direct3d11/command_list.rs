@@ -1,7 +1,8 @@
 use super::{
-    BlendState, Buffer, DepthStencilState, DepthStencilView, Device, Error, EventQuery,
-    FeatureLevel, ImmediateContext, InputLayout, PixelShader, RasterizerState, RenderTargetView,
-    Result, SamplerState, ShaderResourceView, Texture2D, TextureData, VertexShader,
+    BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
+    DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, ImmediateContext,
+    InputLayout, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
+    ShaderResourceView, Texture2D, TextureData, VertexShader,
     context::{Bindings, ContextState, draw_range},
     texture::TextureUpdate,
 };
@@ -19,13 +20,17 @@ enum Command {
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
     UpdateTexture(TextureUpdate),
+    Execute(Rc<Bindings>, Work),
+    Event(EventQuery),
+}
+
+enum Work {
     Draw {
-        state: Rc<Bindings>,
         range: Range<u32>,
         base_vertex: Option<i32>,
         instances: Range<u32>,
     },
-    Event(EventQuery),
+    Dispatch([u32; 3]),
 }
 
 pub struct DeferredContext {
@@ -181,6 +186,17 @@ impl DeferredContext {
         )
     }
 
+    pub fn dispatch(&mut self, groups: [u32; 3]) -> Result<()> {
+        self.context.0.check_compute()?;
+        if groups.into_iter().any(|count| count > 65_535) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if groups.contains(&0) {
+            return Ok(());
+        }
+        self.record_work(Work::Dispatch(groups))
+    }
+
     fn record_draw(
         &mut self,
         range: Range<u32>,
@@ -191,16 +207,19 @@ impl DeferredContext {
         if range.is_empty() || instances.is_empty() {
             return Ok(());
         }
-        let state = self
-            .snapshot
-            .get_or_insert_with(|| Rc::new(self.context.context_state().bindings.borrow().clone()))
-            .clone();
-        self.record(Command::Draw {
-            state,
+        self.record_work(Work::Draw {
             range,
             base_vertex,
             instances,
         })
+    }
+
+    fn record_work(&mut self, work: Work) -> Result<()> {
+        let state = self
+            .snapshot
+            .get_or_insert_with(|| Rc::new(self.context.context_state().bindings.borrow().clone()))
+            .clone();
+        self.record(Command::Execute(state, work))
     }
 
     pub fn finish_command_list(&mut self) -> Result<CommandList> {
@@ -254,6 +273,10 @@ deferred_bindings! {
     fn set_blend_state(state: Option<&BlendState>, blend_factor: Option<[f32; 4]>, sample_mask: u32);
     fn set_rasterizer_state(state: Option<&RasterizerState>);
     fn set_scissor_rect(scissor: Option<SignedRect>);
+    fn set_compute_shader(shader: Option<&ComputeShader>);
+    fn set_compute_constant_buffer(slot: u32, buffer: Option<&Buffer>);
+    fn set_compute_shader_resource(slot: u32, view: Option<&BufferShaderResourceView>);
+    fn set_compute_unordered_access_view(slot: u32, view: Option<&BufferUnorderedAccessView>);
     fn clear_state();
 }
 
@@ -305,17 +328,26 @@ impl ImmediateContext {
                 Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
                 Command::Event(event) => self.end_event(renderer, event)?,
-                Command::Draw {
-                    state,
-                    range,
-                    base_vertex,
-                    instances,
-                } => {
+                Command::Execute(state, work) => {
                     if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
                         *self.context_state().bindings.borrow_mut() = state.as_ref().clone();
                         previous_state = Some(state);
                     }
-                    self.submit_draw(renderer, range.clone(), *base_vertex, instances.clone())?;
+                    match work {
+                        Work::Draw {
+                            range,
+                            base_vertex,
+                            instances,
+                        } => {
+                            self.submit_draw(
+                                renderer,
+                                range.clone(),
+                                *base_vertex,
+                                instances.clone(),
+                            )?;
+                        }
+                        Work::Dispatch(groups) => self.dispatch(renderer, *groups)?,
+                    }
                 }
             }
         }

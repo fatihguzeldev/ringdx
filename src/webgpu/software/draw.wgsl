@@ -64,6 +64,27 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         minimum = min(minimum, vertex.xy);
         maximum = max(maximum, vertex.xy);
     }
+    let unit_bias = bitcast<i32>(draw_params.assembly.z);
+    let slope_bias = draw_params.depth_range.w;
+    if clipped.len >= 3u && (unit_bias != 0 || slope_bias != 0.0) {
+        var maximum_depth = 0.0;
+        for (var i = 0u; i < clipped.len; i++) {
+            maximum_depth = max(maximum_depth, result.polygon[i].z);
+        }
+        var slope = 0.0;
+        if slope_bias != 0.0 {
+            for (var i = 2u; i < clipped.len; i++) {
+                let value = raster_depth_slope(result.polygon[0], result.polygon[i - 1u], result.polygon[i]);
+                if value >= 0.0 {
+                    slope = value;
+                    break;
+                }
+            }
+        }
+        let bias = f32(unit_bias) * raster_depth_unit(maximum_depth, draw_params.depth_state.x)
+            + slope_bias * slope;
+        for (var i = 0u; i < clipped.len; i++) { result.polygon[i].z += bias; }
+    }
     result.bounds = vec4<i32>(minimum, maximum);
     primitives[row] = result;
 }

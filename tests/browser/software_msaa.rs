@@ -547,6 +547,79 @@ impl Probe {
                 )));
             }
         }
+        let depth32 = device
+            .create_multisampled_texture_2d(
+                Texture2DDesc {
+                    format: PixelFormat::Z32Float,
+                    bind: TextureBind::DEPTH_STENCIL,
+                    ..desc
+                },
+                8,
+            )
+            .map_err(js)?;
+        let depth32 = device.create_depth_stencil_view(&depth32, 0).map_err(js)?;
+        ctx.set_depth_stencil_state(None, 0).map_err(js)?;
+        ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        for view in [&dsv, &depth32] {
+            ctx.set_render_targets(Some(&rtv), Some(view)).map_err(js)?;
+            for (depth_bias, expected) in [(0, 0), (-1, 32)] {
+                let state = device
+                    .create_rasterizer_state(ringdx::direct3d11::RasterizerDesc {
+                        depth_bias,
+                        ..Default::default()
+                    })
+                    .map_err(js)?;
+                ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+                ctx.clear_depth_stencil_view(renderer, view, Some(0.5), None)
+                    .map_err(js)?;
+                ctx.begin_occlusion_query(&query).map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+                renderer.wait().await.map_err(js)?;
+                if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(expected) {
+                    return Err(js(format!(
+                        "software depth bias {depth_bias} did not count {expected} samples"
+                    )));
+                }
+            }
+        }
+        let mut sloped = vertices;
+        sloped[0][2] = 0.25;
+        sloped[1][2] = 0.25;
+        sloped[2][2] = 0.75;
+        let sloped = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&sloped) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&sloped)),
+            )
+            .map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&sloped), 32, 0).map_err(js)?;
+        for (slope_scaled_depth_bias, expected) in [(0., 32), (1., 16)] {
+            let state = device
+                .create_rasterizer_state(ringdx::direct3d11::RasterizerDesc {
+                    slope_scaled_depth_bias,
+                    ..Default::default()
+                })
+                .map_err(js)?;
+            ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+            ctx.clear_depth_stencil_view(renderer, &depth32, Some(0.5), None)
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(expected) {
+                return Err(js(format!(
+                    "software slope bias {slope_scaled_depth_bias} did not count {expected} samples"
+                )));
+            }
+        }
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+        ctx.set_rasterizer_state(None).map_err(js)?;
         use ringdx::graphics::TypedFormat;
         ctx.set_depth_stencil_state(None, 0).map_err(js)?;
         for (format, components, samples) in [

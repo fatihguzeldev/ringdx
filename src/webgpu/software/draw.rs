@@ -166,8 +166,6 @@ impl Renderer {
         if draw.geometry.is_some()
             || draw.pipeline.topology != Assembly::Triangles
             || draw.raster.fill != FillMode::Solid
-            || draw.raster.depth_bias != 0
-            || draw.depth_bias_slope != 0.0
             || draw.targets[1..].iter().any(Option::is_some)
             || draw.targets[0].is_some_and(|image| color_kind(image.format()).is_none())
         {
@@ -602,7 +600,7 @@ fn params(
             viewport.far,
             draw.depth
                 .map_or(1., |image| depth_words(image.format()) as f32),
-            0.,
+            draw.depth_bias_slope,
         ]
         .map(f32::to_bits),
     );
@@ -640,7 +638,7 @@ fn params(
     words.extend(blend(color.blend.map(|values| values[0])));
     words.extend(blend(color.blend.map(|values| values[1])));
     words.extend(draw.blend_constant.map(f32::to_bits));
-    words.extend([first, bounded, 0, 0]);
+    words.extend([first, bounded, draw.raster.depth_bias as u32, 0]);
     words.extend(color_layout.map_or([8; 4], |layout| layout.widths));
     words.extend([
         color_layout.map_or(1, ColorLayout::words),

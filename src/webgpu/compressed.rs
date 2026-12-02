@@ -10,6 +10,13 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) const fn decoded(format: Format) -> Self {
+        Self {
+            format,
+            native: false,
+        }
+    }
+
     pub(super) fn select(
         format: Format,
         features: wgpu::Features,

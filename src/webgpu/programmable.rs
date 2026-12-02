@@ -3,7 +3,7 @@ mod pipeline;
 mod polygon;
 mod rebase;
 mod reuse;
-mod textures;
+pub(super) mod textures;
 mod uniforms;
 pub(super) mod upload;
 

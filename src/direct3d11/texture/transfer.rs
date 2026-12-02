@@ -239,10 +239,10 @@ impl ImmediateContext {
                 )
                 .map_err(|error| self.0.render_error(error));
         }
-        if matches!(
+        if (matches!(
             source.format(),
-            PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_)
-        ) || (matches!(source.format(), PixelFormat::Typed(_)) || depth_color)
+            PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_) | PixelFormat::Typed(_)
+        ) || depth_color)
             && source.cpu_is_current()
             && dest.cpu_is_current()
         {

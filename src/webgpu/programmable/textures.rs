@@ -50,7 +50,7 @@ impl DirectUpload {
     }
 }
 
-fn upload_packed_rgb(
+pub(in crate::webgpu) fn upload_packed_rgb(
     queue: &wgpu::Queue,
     source: &Image,
     mut target: wgpu::TexelCopyTextureInfo<'_>,
@@ -293,7 +293,12 @@ impl Renderer {
             _ => return Err(RenderError::InvalidCall),
         };
         let features = self.device.features();
+        let blocks_on_gpu = super::super::blocks::supported(head.format())
+            && images.iter().any(|image| !image.cpu_is_current());
         let upload = match head.format() {
+            PixelFormat::Compressed(format) if blocks_on_gpu => Some(DirectUpload::Block(
+                crate::webgpu::compressed::Layout::decoded(format),
+            )),
             PixelFormat::Compressed(format) => Some(DirectUpload::Block(
                 crate::webgpu::compressed::Layout::select(
                     format,
@@ -474,21 +479,28 @@ impl Renderer {
                 }
                 continue;
             }
-            let gpu = self.gpu(plane)?;
+            let block_plane;
+            let gpu;
+            let conversion;
             let enc = encoder
                 .get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
-            let conversion;
-            let input = if gpu.texture.format() != texture.format() {
-                let Some(DirectUpload::Typed(layout)) = upload else {
-                    return Err(RenderError::Unsupported);
-                };
-                let signed = layout
-                    .normalized16_signed()
-                    .ok_or(RenderError::Unsupported)?;
-                conversion = self.expand_normalized16(enc, &gpu, layout.format(), signed)?;
-                &conversion
+            let input = if super::super::blocks::supported(plane.format()) {
+                block_plane = self.block_surfaces.decoded(plane)?;
+                &block_plane
             } else {
-                &gpu.texture
+                gpu = self.gpu(plane)?;
+                if gpu.texture.format() == texture.format() {
+                    &gpu.texture
+                } else {
+                    let Some(DirectUpload::Typed(layout)) = upload else {
+                        return Err(RenderError::Unsupported);
+                    };
+                    let signed = layout
+                        .normalized16_signed()
+                        .ok_or(RenderError::Unsupported)?;
+                    conversion = self.expand_normalized16(enc, &gpu, layout.format(), signed)?;
+                    &conversion
+                }
             };
             if volume {
                 // A 2D-to-3D texture copy can lose nonzero z slices on Metal.

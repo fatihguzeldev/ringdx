@@ -13,6 +13,9 @@ impl Renderer {
         if image.cpu_is_current() {
             return Ok(());
         }
+        if super::blocks::supported(image.format()) {
+            return self.read_block_surface(image).await;
+        }
         let gpu = self.gpu(image)?;
         self.flush()?;
         let revision = image.revision();

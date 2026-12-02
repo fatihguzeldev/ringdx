@@ -1,4 +1,5 @@
 mod batch;
+mod blocks;
 mod browser_errors;
 mod canvas;
 mod canvas_copy;
@@ -134,6 +135,7 @@ pub struct Renderer {
     colors: HashMap<[u32; 4], wgpu::BindGroup>,
     bump_colors: HashMap<([u32; 4], [u32; 8]), wgpu::BindGroup>,
     images: HashMap<u64, Rc<Resident>>,
+    block_surfaces: blocks::Cache,
     pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
     batch: Option<Batch>,
@@ -316,6 +318,7 @@ impl Renderer {
             colors: Default::default(),
             bump_colors: Default::default(),
             images: HashMap::new(),
+            block_surfaces: Default::default(),
             pipelines: Default::default(),
             batch: None,
             program: Default::default(),
@@ -409,6 +412,7 @@ impl Renderer {
     }
     fn prune_images(&mut self) -> Result<()> {
         self.software.prune();
+        self.block_surfaces.prune();
         self.indexed.prune(&self.queue);
         let expired = |r: &Resident| r.owner.upgrade().is_none();
         if self

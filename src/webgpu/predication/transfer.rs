@@ -23,6 +23,9 @@ impl Renderer {
             }
             return self.copy_texture_samples_predicated(source.0, dest.0, predicate);
         }
+        if super::super::blocks::supported(source.0.format()) {
+            return self.copy_block_rect(source, dest, Some(predicate));
+        }
         self.gated_texture_bytes(source, dest, predicate, false)
     }
 
@@ -67,17 +70,37 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
+        self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_gated_texture_copy(
+            &mut encoder,
+            (&src.gpu.texture, region),
+            (&dst.gpu.texture, [x, y]),
+            predicate,
+        )?;
+        self.queue.submit([encoder.finish()]);
+        self.mark(dest);
+        Ok(())
+    }
+
+    pub(in crate::webgpu) fn encode_gated_texture_copy(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        (source, region): (&wgpu::Texture, Rect),
+        (dest, [x, y]): (&wgpu::Texture, [u32; 2]),
+        predicate: &Predicate,
+    ) -> Result<()> {
         let aspect = wgpu::TextureAspect::All;
-        let format = src.gpu.texture.format();
+        let format = source.format();
+        if format != dest.format() {
+            return Err(RenderError::InvalidCall);
+        }
         let bpp = format
             .block_copy_size(Some(aspect))
             .ok_or(RenderError::Unsupported)?;
         let (block_x, block_y) = format.block_dimensions();
-        let extent = wgpu::Extent3d {
-            width: region.right - region.left,
-            height: region.bottom - region.top,
-            depth_or_array_layers: 1,
-        };
+        let extent =
+            super::super::image::extent(region.right - region.left, region.bottom - region.top);
         let pitch = (extent.width.div_ceil(block_x) * bpp)
             .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let rows = extent.height.div_ceil(block_y);
@@ -90,7 +113,6 @@ impl Renderer {
         if tile_rows == 0 {
             return Err(RenderError::Unsupported);
         }
-        self.flush()?;
         let scratch = |label| {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -103,7 +125,6 @@ impl Renderer {
         };
         let before = scratch("Direct3D predicated texture destination bytes");
         let input = scratch("Direct3D predicated texture source bytes");
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         for row in (0..rows).step_by(tile_rows as usize) {
             let tile = wgpu::Extent3d {
                 height: (extent.height - row * block_y).min(tile_rows * block_y),
@@ -119,8 +140,8 @@ impl Renderer {
                     z: 0,
                 },
             };
-            let from = address(&src.gpu.texture, region.left, region.top);
-            let to = address(&dst.gpu.texture, x, y);
+            let from = address(source, region.left, region.top);
+            let to = address(dest, x, y);
             let linear = |buffer| wgpu::TexelCopyBufferInfo {
                 buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -132,7 +153,7 @@ impl Renderer {
             encoder.copy_texture_to_buffer(from, linear(&input), tile);
             encoder.copy_texture_to_buffer(to, linear(&before), tile);
             self.encode_unaligned_buffer_copy(
-                &mut encoder,
+                encoder,
                 (&input, 0),
                 (&before, 0),
                 pitch * tile.height.div_ceil(block_y),
@@ -140,8 +161,6 @@ impl Renderer {
             )?;
             encoder.copy_buffer_to_texture(linear(&before), to, tile);
         }
-        self.queue.submit([encoder.finish()]);
-        self.mark(dest);
         Ok(())
     }
 }

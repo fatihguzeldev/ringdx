@@ -353,7 +353,7 @@ pub struct Draw<'a> {
     pub geometry: Option<GeometryDraw<'a>>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<VertexStream>],
-    pub constants: [&'a [Option<Rc<[u8]>>]; 2],
+    pub constants: [&'a [Option<BufferData>]; 2],
     pub textures: [&'a [Option<TextureView>]; 2],
     pub samplers: [&'a [Option<SamplerDesc>]; 2],
     pub indices: Option<&'a IndexBuffer>,

@@ -19,7 +19,7 @@ pub(super) struct PreparedDraw {
     geometry: Option<PreparedGeometry>,
     streams: Vec<Option<modern::VertexStream>>,
     indices: Option<modern::IndexBuffer>,
-    constants: [[Option<Rc<[u8]>>; CONSTANT_SLOTS]; 2],
+    constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; 2],
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
     viewport: modern::Viewport,
@@ -161,13 +161,13 @@ impl ContextState {
             });
         }
         let mut constants = Default::default();
-        let slots: &mut [[Option<Rc<[u8]>>; CONSTANT_SLOTS]; 2] = &mut constants;
+        let slots: &mut [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2] = &mut constants;
         for buffer in &pipeline.constants {
             let stage = stage_index(buffer.stage);
             let slot = buffer.slot as usize;
             slots[stage][slot] = bindings.constants[stage][slot]
                 .as_ref()
-                .map(|resource| resource.snapshot())
+                .map(|resource| resource.draw_data())
                 .transpose()?;
         }
         let mut textures: [Vec<_>; 2] = Default::default();

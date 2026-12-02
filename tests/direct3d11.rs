@@ -78,7 +78,12 @@ impl Renderer for TestRenderer {
                 .host()
                 .unwrap()
                 .clone(),
-            constants: std::array::from_fn(|stage| draw.constants[stage][1].clone()),
+            constants: std::array::from_fn(|stage| {
+                draw.constants[stage][1]
+                    .as_ref()
+                    .and_then(modern::BufferData::host)
+                    .cloned()
+            }),
             range: draw.range.clone(),
             instances: draw.instances.clone(),
             index_offset: draw.indices.map(|index| index.byte_offset),

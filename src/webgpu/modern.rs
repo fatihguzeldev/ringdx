@@ -535,14 +535,7 @@ impl Renderer {
             .transpose()?;
         let uniforms = constants
             .as_ref()
-            .map(|layout| {
-                self.modern.uniforms.bind(
-                    &self.device,
-                    layout,
-                    draw,
-                    &mut self.stats.geometry_bytes_uploaded,
-                )
-            })
+            .map(|layout| self.bind_draw_uniforms(layout, draw))
             .transpose()?;
         Ok(Bindings {
             key,

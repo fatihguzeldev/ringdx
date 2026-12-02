@@ -1,7 +1,8 @@
+use super::Renderer;
 use crate::{
     graphics::{
         RenderError,
-        modern::{ConstantBuffer, Draw},
+        modern::{BufferData, ConstantBuffer, Draw, WeakBufferMemory},
     },
     shaders::ShaderStage,
 };
@@ -21,7 +22,7 @@ fn stage(stage: ShaderStage) -> usize {
     }
 }
 
-fn data<'a>(draw: &'a Draw<'_>, buffer: ConstantBuffer) -> Option<&'a Rc<[u8]>> {
+fn data<'a>(draw: &'a Draw<'_>, buffer: ConstantBuffer) -> Option<&'a BufferData> {
     draw.constants[stage(buffer.stage)]
         .get(buffer.slot as usize)?
         .as_ref()
@@ -98,21 +99,66 @@ struct Upload {
 #[derive(Default)]
 pub(super) struct Cache {
     buffers: HashMap<(*const u8, u64), Upload>,
-    zeros: Option<wgpu::Buffer>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
 }
 
 pub(super) struct Bindings {
     pub group: wgpu::BindGroup,
-    bound: Vec<Option<Weak<[u8]>>>,
+    bound: Vec<Option<Source>>,
+}
+
+enum Source {
+    Host(Weak<[u8]>),
+    Device {
+        owner: WeakBufferMemory,
+        id: u64,
+        padded_revision: Option<u64>,
+    },
+}
+
+impl Source {
+    fn new(data: &BufferData, size: u64) -> Self {
+        match data {
+            BufferData::Host(bytes) => Self::Host(Rc::downgrade(bytes)),
+            BufferData::Device(memory) => Self::Device {
+                owner: memory.downgrade(),
+                id: memory.id(),
+                padded_revision: (u64::from(memory.size()) < size).then(|| memory.revision()),
+            },
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Self::Host(bytes) => bytes.strong_count() != 0,
+            Self::Device { owner, .. } => owner.is_live(),
+        }
+    }
+
+    fn matches(&self, data: &BufferData) -> bool {
+        match (self, data) {
+            (Self::Host(old), BufferData::Host(new)) => {
+                std::ptr::addr_eq(old.as_ptr(), Rc::as_ptr(new))
+            }
+            (
+                Self::Device {
+                    id,
+                    padded_revision,
+                    ..
+                },
+                BufferData::Device(memory),
+            ) => {
+                *id == memory.id()
+                    && padded_revision.is_none_or(|revision| revision == memory.revision())
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Bindings {
     pub(super) fn live(&self) -> bool {
-        self.bound
-            .iter()
-            .flatten()
-            .all(|source| source.strong_count() != 0)
+        self.bound.iter().flatten().all(Source::live)
     }
 
     pub(super) fn matches(&self, draw: &Draw<'_>) -> bool {
@@ -121,7 +167,7 @@ impl Bindings {
             .zip(&draw.pipeline.constants)
             .all(|(old, &buffer)| match (old, data(draw, buffer)) {
                 (None, None) => true,
-                (Some(old), Some(new)) => std::ptr::addr_eq(old.as_ptr(), Rc::as_ptr(new)),
+                (Some(old), Some(new)) => old.matches(new),
                 _ => false,
             })
     }
@@ -134,78 +180,6 @@ impl Cache {
                 *entry = None;
             }
         }
-    }
-
-    pub(super) fn bind(
-        &mut self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        draw: &Draw<'_>,
-        uploaded: &mut u64,
-    ) -> Result<Rc<Bindings>> {
-        if let Some((_, bindings)) = self
-            .groups
-            .iter()
-            .flatten()
-            .find(|(previous, bindings)| previous == layout && bindings.matches(draw))
-        {
-            return Ok(bindings.clone());
-        }
-        let buffers = draw
-            .pipeline
-            .constants
-            .iter()
-            .map(|&binding| {
-                let size = bytes(binding);
-                match data(draw, binding) {
-                    Some(bytes) => self.upload(device, bytes, size, uploaded),
-                    None => {
-                        if self
-                            .zeros
-                            .as_ref()
-                            .is_none_or(|buffer| buffer.size() < size)
-                        {
-                            self.zeros = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                                label: Some("unbound Direct3D constants"),
-                                size,
-                                usage: wgpu::BufferUsages::UNIFORM,
-                                mapped_at_creation: false,
-                            }));
-                        }
-                        Ok(self.zeros.as_ref().unwrap().clone())
-                    }
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let entries: Vec<_> = draw
-            .pipeline
-            .constants
-            .iter()
-            .zip(&buffers)
-            .map(|(&binding, buffer)| wgpu::BindGroupEntry {
-                binding: binding.binding(),
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer,
-                    offset: 0,
-                    size: NonZeroU64::new(bytes(binding)),
-                }),
-            })
-            .collect();
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Direct3D constant buffer bindings"),
-            layout,
-            entries: &entries,
-        });
-        let bound = draw
-            .pipeline
-            .constants
-            .iter()
-            .map(|&binding| data(draw, binding).map(Rc::downgrade))
-            .collect();
-        let bindings = Rc::new(Bindings { group, bound });
-        self.groups.rotate_right(1);
-        self.groups[0] = Some((layout.clone(), bindings.clone()));
-        Ok(bindings)
     }
 
     fn upload(
@@ -252,5 +226,71 @@ impl Cache {
             },
         );
         Ok(buffer)
+    }
+}
+
+impl Renderer {
+    pub(super) fn bind_draw_uniforms(
+        &mut self,
+        layout: &wgpu::BindGroupLayout,
+        draw: &Draw<'_>,
+    ) -> Result<Rc<Bindings>> {
+        if let Some((_, bindings)) = self
+            .modern
+            .uniforms
+            .groups
+            .iter()
+            .flatten()
+            .find(|(previous, bindings)| previous == layout && bindings.matches(draw))
+        {
+            return Ok(bindings.clone());
+        }
+        let buffers = draw
+            .pipeline
+            .constants
+            .iter()
+            .map(|&binding| {
+                let size = bytes(binding);
+                match data(draw, binding) {
+                    Some(BufferData::Host(bytes)) => self.modern.uniforms.upload(
+                        &self.device,
+                        bytes,
+                        size,
+                        &mut self.stats.geometry_bytes_uploaded,
+                    ),
+                    Some(BufferData::Device(memory)) => self.compute_uniform(Some(memory), size),
+                    None => self.compute_uniform(None, size),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let entries: Vec<_> = draw
+            .pipeline
+            .constants
+            .iter()
+            .zip(&buffers)
+            .map(|(&binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding.binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(bytes(binding)),
+                }),
+            })
+            .collect();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D constant buffer bindings"),
+            layout,
+            entries: &entries,
+        });
+        let bound = draw
+            .pipeline
+            .constants
+            .iter()
+            .map(|&binding| data(draw, binding).map(|data| Source::new(data, bytes(binding))))
+            .collect();
+        let bindings = Rc::new(Bindings { group, bound });
+        self.modern.uniforms.groups.rotate_right(1);
+        self.modern.uniforms.groups[0] = Some((layout.clone(), bindings.clone()));
+        Ok(bindings)
     }
 }

@@ -5,7 +5,8 @@ use crate::{
         BUFFER_SRV_PAGE_EDGE as PAGE_EDGE, CAPTURE_SRV_ARENA_BINDING, ResourceStage, StorageUse,
     },
 };
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Arena {
     backing: Backing,
@@ -20,6 +21,22 @@ enum Backing {
 
 const PAGE_WORDS: u64 = PAGE_EDGE as u64 * PAGE_EDGE as u64;
 
+pub(in crate::webgpu) fn sampled_limits(
+    limits: &wgpu::Limits,
+    paged: bool,
+) -> Cow<'_, wgpu::Limits> {
+    if paged {
+        Cow::Owned(wgpu::Limits {
+            max_sampled_textures_per_shader_stage: limits
+                .max_sampled_textures_per_shader_stage
+                .saturating_sub(1),
+            ..limits.clone()
+        })
+    } else {
+        Cow::Borrowed(limits)
+    }
+}
+
 pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -31,6 +48,31 @@ pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
         },
         count: None,
     }
+}
+
+pub(super) fn requires_paging(
+    declarations: &[StorageUse],
+    views: &[Option<StorageView>],
+    limits: &wgpu::Limits,
+) -> bool {
+    let mut seen = HashSet::new();
+    let mut size = 0;
+    let limit = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    for view in declarations
+        .iter()
+        .filter_map(|entry| views.get(entry.slot as usize)?.as_ref())
+    {
+        let (offset, bytes) = storage_copy_range(view);
+        if seen.insert((view.buffer.id(), offset, bytes)) {
+            size += bytes;
+            if size > limit {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 struct Copy {

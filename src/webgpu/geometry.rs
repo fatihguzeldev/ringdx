@@ -92,6 +92,7 @@ pub(super) struct State {
             *const GeometryShader,
             textures::SamplerSettings,
             textures::atlas::Mode,
+            stage_buffers::Budget,
         ),
         Compiled,
     >,
@@ -206,22 +207,23 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let reflection = shader.sampled_resources();
-        let atlas = textures::atlas::stage_mode(
-            reflection.textures,
-            reflection.pairs,
-            geometry.resources,
-            &self.limits,
-            self.features,
-        );
         let declarations = shader.storage_buffers();
-        let buffer_budget = stage_buffers::constant_spill(
+        let buffer_budget = stage_buffers::budget(
             &self.limits,
             shader.constant_buffers(),
             GEOMETRY_CONSTANT_BINDING_BASE,
             4 + u32::from(shader.uses_primitive_id()),
             declarations,
             reflection,
+            geometry.shader_resources,
         )?;
+        let atlas = textures::atlas::stage_mode(
+            reflection.textures,
+            reflection.pairs,
+            geometry.resources,
+            &compute::capture_buffers::sampled_limits(&self.limits, buffer_budget.paged),
+            self.features,
+        );
         let program = {
             let bias = textures::SamplerSettings::stage_atlas(
                 reflection,
@@ -243,7 +245,9 @@ impl Renderer {
                     layout,
                     declarations,
                     geometry.shader_resources,
-                    buffer_budget.1.then_some(ResourceStage::Geometry),
+                    buffer_budget
+                        .packed
+                        .then_some((ResourceStage::Geometry, buffer_budget.paged)),
                 )
             })
             .transpose()?;
@@ -1039,10 +1043,10 @@ impl State {
         device: &wgpu::Device,
         shader: &Rc<GeometryShader>,
         bias: textures::SamplerSettings,
-        (spilled, packed): (u32, bool),
+        budget: stage_buffers::Budget,
         atlas: textures::atlas::Mode,
     ) -> &Compiled {
-        let key = (Rc::as_ptr(shader), bias.clone(), atlas);
+        let key = (Rc::as_ptr(shader), bias.clone(), atlas, budget);
         if !self.programs.contains_key(&key) && self.programs.len() >= 64 {
             self.programs
                 .retain(|_, program| program.owner.strong_count() != 0);
@@ -1066,7 +1070,7 @@ impl State {
                 stage_buffers::constant_layout(
                     constant.slot + GEOMETRY_CONSTANT_BINDING_BASE,
                     constant.registers,
-                    spilled,
+                    budget.spilled,
                 )
             }));
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1074,7 +1078,7 @@ impl State {
                 entries: &entries,
             });
             let sampled = textures::stage_layout_atlas(device, shader.sampled_resources(), atlas);
-            let storage = stage_buffers::layout(device, shader.storage_buffers(), packed);
+            let storage = stage_buffers::layout(device, shader.storage_buffers(), budget);
             let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
             let group_count = if sampled.is_some() {
                 3
@@ -1088,15 +1092,15 @@ impl State {
                 bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
-            let source = if packed {
-                crate::shaders::dxbc::pack_stage_buffer_srvs(shader.source()).into()
+            let source = if budget.packed {
+                crate::shaders::dxbc::pack_stage_buffer_srvs(shader.source(), budget.paged).into()
             } else {
                 std::borrow::Cow::Borrowed(shader.source())
             };
-            let source = if spilled == 0 {
+            let source = if budget.spilled == 0 {
                 source
             } else {
-                uniforms::storage_source(&source, spilled).into()
+                uniforms::storage_source(&source, budget.spilled).into()
             };
             let source = bias.specialize(source, ResourceStage::Geometry);
             let source = atlas.source(source);

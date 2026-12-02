@@ -21,7 +21,7 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
-mod capture_buffers;
+pub(super) mod capture_buffers;
 pub(super) mod stage_buffers;
 mod statistics;
 pub(super) mod typed;
@@ -354,19 +354,7 @@ impl Renderer {
             .as_ref()
             .and_then(capture_buffers::Arena::texture);
         let paged = arena_texture.is_some();
-        let constrained;
-        let left = if paged {
-            constrained = wgpu::Limits {
-                max_sampled_textures_per_shader_stage: self
-                    .limits
-                    .max_sampled_textures_per_shader_stage
-                    .saturating_sub(1),
-                ..self.limits.clone()
-            };
-            &constrained
-        } else {
-            &self.limits
-        };
+        let left = capture_buffers::sampled_limits(&self.limits, paged);
         let bindings = TextureBindings {
             textures: dispatch.textures,
             samplers: dispatch.samplers,
@@ -375,7 +363,7 @@ impl Renderer {
             shader.textures(),
             shader.sample_pairs(),
             bindings,
-            left,
+            &left,
             self.features,
         );
         let sampler_biases = sampled::SamplerSettings::compute_atlas(

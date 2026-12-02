@@ -148,17 +148,28 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
             );
         }
         writeln!(result, "{EXTENDED_SRV_ALTERNATIVE}").unwrap();
-        writeln!(result, "@group({EXTENDED_STAGE_SRV_GROUP}) @binding({}) var<storage, read> dx_stage_srvs: array<u32>;", super::super::EXTENDED_STAGE_SRV_ARENA).unwrap();
-        for &buffer in storage {
-            emit_access(
+        for paged in [false, true] {
+            if paged {
+                writeln!(result, "{EXTENDED_SRV_PAGED}").unwrap();
+            }
+            emit_read_only_arena(
                 result,
-                &buffer.binding().to_string(),
-                ("dx_stage_srvs", false),
-                &format!("cs_bounds[{}]", buffer.slot),
-                buffer.kind,
-                false,
-                false,
+                EXTENDED_STAGE_SRV_GROUP,
+                super::super::EXTENDED_STAGE_SRV_ARENA,
+                "dx_stage_srvs",
+                paged,
             );
+            for &buffer in storage {
+                emit_access(
+                    result,
+                    &buffer.binding().to_string(),
+                    ("dx_stage_srvs", paged),
+                    &format!("cs_bounds[{}]", buffer.slot),
+                    buffer.kind,
+                    false,
+                    false,
+                );
+            }
         }
         writeln!(result, "{EXTENDED_SRV_END}").unwrap();
     }
@@ -166,10 +177,11 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
 
 const EXTENDED_SRV_NATIVE: &str = "/* DXBC native stage buffers */";
 const EXTENDED_SRV_ALTERNATIVE: &str = "/* DXBC packed stage buffers";
+const EXTENDED_SRV_PAGED: &str = "DXBC paged stage buffer source";
 const EXTENDED_SRV_END: &str = "DXBC packed stage buffers */";
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn pack_stage_buffer_srvs(source: &str) -> String {
+pub(crate) fn pack_stage_buffer_srvs(source: &str, paged: bool) -> String {
     let (head, buffers) = source.split_once(EXTENDED_SRV_NATIVE).expect("stage SRVs");
     let (_, packed) = buffers
         .split_once(EXTENDED_SRV_ALTERNATIVE)
@@ -177,7 +189,11 @@ pub(crate) fn pack_stage_buffer_srvs(source: &str) -> String {
     let (packed, tail) = packed
         .split_once(EXTENDED_SRV_END)
         .expect("stage SRV terminator");
-    format!("{head}{packed}{tail}")
+    let (buffer, texture) = packed
+        .split_once(EXTENDED_SRV_PAGED)
+        .expect("stage SRV pages");
+    let selected = if paged { texture } else { buffer };
+    format!("{head}{selected}{tail}")
 }
 
 pub(super) fn emit_raster_buffer_srvs(result: &mut String, shader: &Shader, group: u32) {
@@ -251,7 +267,6 @@ pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(super) fn emit_read_only_arena(
     result: &mut String,
     group: u32,

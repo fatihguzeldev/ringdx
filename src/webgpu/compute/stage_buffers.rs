@@ -1,4 +1,6 @@
-use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, buffer_layout, storage_range};
+use super::{
+    BOUNDS_COUNT, BoundBuffer, Renderer, Result, buffer_layout, capture_buffers, storage_range,
+};
 use crate::{
     graphics::{RenderError, modern::StorageView},
     shaders::dxbc::{
@@ -14,9 +16,9 @@ use wgpu::{BufferBindingType, util::DeviceExt};
 pub(in crate::webgpu) const GROUP: u32 = EXTENDED_STAGE_SRV_GROUP;
 const BOUNDS_BYTES: u64 = BUFFER_SRV_SLOTS as u64 * 16;
 
-fn validate(limits: &wgpu::Limits, srv_bindings: u32, other_storage: u32) -> Result<()> {
-    if other_storage + srv_bindings > limits.max_storage_buffers_per_shader_stage
-        || srv_bindings != 0
+fn validate(limits: &wgpu::Limits, storage_bindings: u32, srvs: bool) -> Result<()> {
+    if storage_bindings > limits.max_storage_buffers_per_shader_stage
+        || srvs
             && (limits.max_bind_groups <= GROUP
                 || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group
                 || BOUNDS_BYTES > limits.max_uniform_buffer_binding_size)
@@ -26,15 +28,22 @@ fn validate(limits: &wgpu::Limits, srv_bindings: u32, other_storage: u32) -> Res
     Ok(())
 }
 
-pub(in crate::webgpu) fn constant_spill(
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(in crate::webgpu) struct Budget {
+    pub spilled: u32,
+    pub packed: bool,
+    pub paged: bool,
+}
+
+pub(in crate::webgpu) fn budget(
     limits: &wgpu::Limits,
     declarations: &[ComputeConstantBuffer],
     first_binding: u32,
     fixed_storage: u32,
     srvs: &[StorageUse],
     sampled: SampledResources<'_>,
-) -> Result<(u32, bool)> {
-    let atlas = textures::needs_atlas(sampled.textures, limits);
+    bound: &[Option<StorageView>],
+) -> Result<Budget> {
     let uniforms = 1 + u32::from(!srvs.is_empty());
     let spilled = uniforms::spill_bindings(
         limits,
@@ -50,17 +59,29 @@ pub(in crate::webgpu) fn constant_spill(
     let fixed = fixed_storage + spilled.count_ones();
     let packed =
         fixed + srvs.len() as u32 > limits.max_storage_buffers_per_shader_stage && !srvs.is_empty();
+    let paged = packed && capture_buffers::requires_paging(srvs, bound, limits);
     if packed && EXTENDED_STAGE_SRV_ARENA >= limits.max_bindings_per_bind_group {
         return Err(RenderError::Unsupported);
     }
-    validate(limits, if packed { 1 } else { srvs.len() as u32 }, fixed)?;
+    let charged = if packed {
+        u32::from(!paged)
+    } else {
+        srvs.len() as u32
+    };
+    validate(limits, fixed + charged, !srvs.is_empty())?;
+    let available = capture_buffers::sampled_limits(limits, paged);
+    let atlas = textures::needs_atlas(sampled.textures, &available);
     textures::validate_stage_layout_atlas(
-        limits,
+        &available,
         sampled,
         uniforms + declarations.len() as u32 - spilled.count_ones(),
         atlas,
     )?;
-    Ok((spilled, packed))
+    Ok(Budget {
+        spilled,
+        packed,
+        paged,
+    })
 }
 
 pub(in crate::webgpu) fn constant_layout(
@@ -79,19 +100,23 @@ pub(in crate::webgpu) fn constant_layout(
 pub(in crate::webgpu) fn layout(
     device: &wgpu::Device,
     declarations: &[StorageUse],
-    packed: bool,
+    budget: Budget,
 ) -> Option<wgpu::BindGroupLayout> {
     if declarations.is_empty() {
         return None;
     }
     let mut entries = Vec::new();
-    if packed {
+    if budget.packed {
         entries.extend([
-            buffer_layout(
-                EXTENDED_STAGE_SRV_ARENA,
-                BufferBindingType::Storage { read_only: true },
-                4,
-            ),
+            if budget.paged {
+                capture_buffers::texture_layout(EXTENDED_STAGE_SRV_ARENA)
+            } else {
+                buffer_layout(
+                    EXTENDED_STAGE_SRV_ARENA,
+                    BufferBindingType::Storage { read_only: true },
+                    4,
+                )
+            },
             buffer_layout(
                 STORAGE_BOUNDS_BINDING,
                 BufferBindingType::Uniform,
@@ -168,9 +193,9 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         declarations: &[StorageUse],
         views: &[Option<StorageView>],
-        packed_stage: Option<ResourceStage>,
+        packed_stage: Option<(ResourceStage, bool)>,
     ) -> Result<wgpu::BindGroup> {
-        if let Some(stage) = packed_stage {
+        if let Some((stage, paged)) = packed_stage {
             let mut bounds = [[0; 4]; BOUNDS_COUNT];
             let arena = self.compute_buffer_arena(
                 stage,
@@ -178,13 +203,11 @@ impl Renderer {
                 views,
                 Vec::new(),
                 &mut bounds,
-                false,
+                paged,
             )?;
             let mut encoder = self.device.create_command_encoder(&Default::default());
             arena.gather(&mut encoder);
             self.queue.submit([encoder.finish()]);
-            let mut bound = arena.binding().ok_or(RenderError::Unsupported)?;
-            bound.binding = EXTENDED_STAGE_SRV_ARENA;
             let bounds = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -192,12 +215,27 @@ impl Renderer {
                     contents: bytemuck::cast_slice(&bounds[..BUFFER_SRV_SLOTS]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
-            let bindings = BufferSrvs {
-                buffers: vec![bound],
-                bounds,
-                bounds_binding: STORAGE_BOUNDS_BINDING,
+            let buffer = arena.binding();
+            let resource = if let Some(view) = arena.texture() {
+                wgpu::BindingResource::TextureView(view)
+            } else {
+                let buffer = buffer.as_ref().expect("packed graphics SRV storage");
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer.buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(buffer.size),
+                })
             };
-            let entries: Vec<_> = bindings.entries().collect();
+            let entries = [
+                wgpu::BindGroupEntry {
+                    binding: EXTENDED_STAGE_SRV_ARENA,
+                    resource,
+                },
+                wgpu::BindGroupEntry {
+                    binding: STORAGE_BOUNDS_BINDING,
+                    resource: bounds.as_entire_binding(),
+                },
+            ];
             return Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Direct3D packed graphics buffer SRVs"),
                 layout,

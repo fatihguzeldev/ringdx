@@ -137,7 +137,6 @@ const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
 pub(crate) const EXTENDED_STAGE_SRV_ARENA: u32 = 152;
-#[cfg(target_arch = "wasm32")]
 pub(crate) const BUFFER_SRV_PAGE_EDGE: u32 = 4096;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 

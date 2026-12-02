@@ -71,6 +71,7 @@ async fn verify_dxbc_draw(
         | FORMAT_MIP_AUTOGEN;
     let rgba8_roles = rgba_roles | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
     let depth_roles = FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL;
+    let bc_roles = sampled_2d | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP;
     if device.feature_level().is_some()
         || device.check_format_support(rgba8).map_err(js)? != rgba8_roles
         || device
@@ -90,7 +91,7 @@ async fn verify_dxbc_draw(
         || device.check_format_support(65).map_err(js)? != sampled_2d | color_target
         || device.check_format_support(61).map_err(js)?
             != sampled_2d | color_target | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP
-        || device.check_format_support(71).map_err(js)? != 0
+        || device.check_format_support(71).map_err(js)? != bc_roles
         || device.check_format_support(31).map_err(js)? != 0
     {
         return Err(js("D3D11 format queries differ from actual resource paths"));

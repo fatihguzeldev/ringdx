@@ -11,7 +11,7 @@ use crate::{
     shaders::dxbc::{
         CAPTURE_SRV_ARENA_BINDING, COHERENT_GROUPS_BINDING, COMPUTE_BOUNDS_COUNT, ComputeShader,
         ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, SampledResources,
-        StorageAccess, StorageUse, enable_sampled_atlas_source,
+        StorageAccess, StorageUse,
     },
 };
 use std::{
@@ -35,7 +35,7 @@ type PipelineKey = (
     *const ComputeShader,
     typed::Layout,
     sampled::SamplerSettings,
-    bool,
+    sampled::atlas::Mode,
 );
 
 #[derive(Default)]
@@ -206,7 +206,16 @@ impl Renderer {
         let typed = typed::Inputs::new(self, dispatch)?;
         typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
-        let atlas = sampled::needs_atlas(shader.textures(), &self.limits);
+        let atlas = sampled::atlas::stage_mode(
+            shader.textures(),
+            shader.sample_pairs(),
+            TextureBindings {
+                textures: dispatch.textures,
+                samplers: dispatch.samplers,
+            },
+            &self.limits,
+            self.features,
+        );
         let storage = shader.storage_buffers().len() as u32;
         let atomics = typed.atomic_buffer_count();
         let constants = shader
@@ -354,7 +363,7 @@ impl Renderer {
                 textures: dispatch.textures,
                 samplers: dispatch.samplers,
             },
-            atlas,
+            atlas.enabled(),
         );
         let key = (Rc::as_ptr(shader), typed.layout(), sampler_biases, atlas);
         let compiled = self.compute.pipeline(
@@ -534,8 +543,14 @@ impl Renderer {
         shader: &Rc<ComputeShader>,
         bindings: TextureBindings<'_>,
     ) {
-        let atlas = sampled::needs_atlas(shader.textures(), &self.limits);
-        let biases = sampled::SamplerSettings::compute_atlas(shader, bindings, atlas);
+        let atlas = sampled::atlas::stage_mode(
+            shader.textures(),
+            shader.sample_pairs(),
+            bindings,
+            &self.limits,
+            self.features,
+        );
+        let biases = sampled::SamplerSettings::compute_atlas(shader, bindings, atlas.enabled());
         if let Some(compiled) = self.compute.pipelines.get_mut(&(
             Rc::as_ptr(shader),
             typed::Layout::default(),
@@ -894,9 +909,7 @@ impl State {
             if spilled != 0 {
                 source = uniforms::storage_source(&source, spilled).into();
             }
-            if *atlas {
-                source = enable_sampled_atlas_source(source);
-            }
+            let source = atlas.source(source);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Direct3D compute shader"),
                 source: wgpu::ShaderSource::Wgsl(

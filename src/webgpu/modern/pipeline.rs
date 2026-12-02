@@ -16,7 +16,7 @@ use std::rc::{Rc, Weak};
 pub(super) struct Key {
     program: *const Pipeline,
     sampler_biases: [textures::SamplerSettings; 2],
-    sampled_atlas: bool,
+    pub(super) sampled_atlas: textures::atlas::Mode,
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
     depth_bias_slope: u32,
@@ -45,7 +45,10 @@ impl Key {
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
         colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
-        [remap_vertex_id, pulled, pull_varyings, sampled_atlas]: [bool; 4],
+        ([remap_vertex_id, pulled, pull_varyings], sampled_atlas): (
+            [bool; 3],
+            textures::atlas::Mode,
+        ),
         storage_constants: u32,
     ) -> Self {
         let mut raster = draw.raster.clone();
@@ -67,7 +70,7 @@ impl Key {
         Self {
             program: Rc::as_ptr(draw.pipeline),
             sampler_biases: [ResourceStage::Vertex, ResourceStage::Pixel]
-                .map(|stage| textures::SamplerSettings::draw(draw, stage, sampled_atlas)),
+                .map(|stage| textures::SamplerSettings::draw(draw, stage, sampled_atlas.enabled())),
             sampled_atlas,
             strides,
             raster,
@@ -242,9 +245,7 @@ impl State {
         {
             source = biases.specialize(source, stage);
         }
-        if key.sampled_atlas {
-            source = crate::shaders::dxbc::enable_sampled_atlas_source(source);
-        }
+        let source = key.sampled_atlas.source(source);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),
             source: wgpu::ShaderSource::Wgsl(source),

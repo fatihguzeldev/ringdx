@@ -998,7 +998,14 @@ impl Renderer {
                 true,
             );
         }
-        textures::validate(draw, &self.limits, self.features)?;
+        let sampled_atlas = textures::draw_atlas(
+            draw,
+            draw.pipeline.textures(),
+            draw.pipeline.sample_pairs(),
+            &self.limits,
+            self.features,
+        );
+        textures::validate(draw, &self.limits, self.features, sampled_atlas)?;
         self.prepare_raster_buffer_srvs(draw, 0..2)?;
         let storage_textures = self.prepare_pixel_textures(draw, textures::GROUP)?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
@@ -1019,12 +1026,7 @@ impl Renderer {
             depth_format,
             samples,
             colors,
-            [
-                remap_ids.is_some(),
-                pulled,
-                pull_varyings,
-                textures::needs_atlas(draw.pipeline.textures(), &self.limits),
-            ],
+            ([remap_ids.is_some(), pulled, pull_varyings], sampled_atlas),
             storage_constants,
         );
         key.storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
@@ -1281,7 +1283,7 @@ impl Renderer {
         // Sampling a pending write may submit the earlier pass before this draw is recorded.
         let textures = textures
             .as_ref()
-            .map(|layout| self.modern_textures(draw, layout, storage_textures))
+            .map(|layout| self.modern_textures(draw, layout, storage_textures, key.sampled_atlas))
             .transpose()?;
         let mut buffer = |data: &BufferData, offset| -> Result<Binding> {
             let (source, buffer) = match data {

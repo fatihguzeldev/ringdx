@@ -42,7 +42,14 @@ pub(super) struct State {
     scratch: Option<(ScratchLayout, Rc<Scratch>)>,
     limit_measured_hull: Option<wgpu::ComputePipeline>,
     statistics: Option<wgpu::ComputePipeline>,
-    programs: HashMap<(*const TessellationPipeline, [textures::SamplerSettings; 2]), Compiled>,
+    programs: HashMap<
+        (
+            *const TessellationPipeline,
+            [textures::SamplerSettings; 2],
+            [textures::atlas::Mode; 2],
+        ),
+        Compiled,
+    >,
 }
 
 struct Finish {
@@ -202,8 +209,16 @@ impl Renderer {
             plan.hull.sampled_resources(),
             plan.domain.sampled_resources(),
         ];
-        let atlas =
-            reflections.map(|reflection| textures::needs_atlas(reflection.textures, &self.limits));
+        let bindings = [pass.hull_resources, pass.domain_resources];
+        let atlas = std::array::from_fn(|i| {
+            textures::atlas::stage_mode(
+                reflections[i].textures,
+                reflections[i].pairs,
+                bindings[i],
+                &self.limits,
+                self.features,
+            )
+        });
         let storage_declarations = [plan.hull.storage_buffers(), plan.domain.storage_buffers()];
         let mut uniforms = Vec::with_capacity(2);
         let mut spills = [0; 2];
@@ -287,10 +302,18 @@ impl Renderer {
             .retain(|_, program| program.owner.strong_count() != 0);
         let owner = plan;
         let biases = [
-            textures::SamplerSettings::stage_atlas(reflections[0], pass.hull_resources, atlas[0]),
-            textures::SamplerSettings::stage_atlas(reflections[1], pass.domain_resources, atlas[1]),
+            textures::SamplerSettings::stage_atlas(
+                reflections[0],
+                pass.hull_resources,
+                atlas[0].enabled(),
+            ),
+            textures::SamplerSettings::stage_atlas(
+                reflections[1],
+                pass.domain_resources,
+                atlas[1].enabled(),
+            ),
         ];
-        let key = (Rc::as_ptr(owner), biases.clone());
+        let key = (Rc::as_ptr(owner), biases.clone(), atlas);
         if !self.tessellation.programs.contains_key(&key) && self.tessellation.programs.len() >= 64
         {
             self.tessellation.programs.clear();
@@ -317,6 +340,7 @@ impl Renderer {
                     layout,
                     pass.hull_resources,
                     textures::raster_samples(draw),
+                    atlas[0],
                 )
             })
             .transpose()?;
@@ -329,6 +353,7 @@ impl Renderer {
                     layout,
                     pass.domain_resources,
                     textures::raster_samples(draw),
+                    atlas[1],
                 )
             })
             .transpose()?;
@@ -721,7 +746,7 @@ impl Compiled {
         plan: &Rc<TessellationPipeline>,
         biases: &[textures::SamplerSettings; 2],
         spills: [u32; 2],
-        atlas: [bool; 2],
+        atlas: [textures::atlas::Mode; 2],
     ) -> Self {
         Self {
             owner: Rc::downgrade(plan),
@@ -774,7 +799,7 @@ impl Stage {
         entry: &str,
         storage: &[bool],
         (constants, spilled): (&[ComputeConstantBuffer], u32),
-        (resources, buffers, atlas): (SampledResources<'_>, &[StorageUse], bool),
+        (resources, buffers, atlas): (SampledResources<'_>, &[StorageUse], textures::atlas::Mode),
         config_bytes: u64,
     ) -> Self {
         let mut entries: Vec<_> = storage
@@ -815,11 +840,7 @@ impl Stage {
         } else {
             uniforms::storage_source(source, spilled).into()
         };
-        let source = if atlas {
-            crate::shaders::dxbc::enable_sampled_atlas_source(source)
-        } else {
-            source
-        };
+        let source = atlas.source(source);
         let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));
         Self {
             sampled,

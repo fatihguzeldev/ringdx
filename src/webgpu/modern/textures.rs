@@ -337,7 +337,8 @@ struct Resources<'a> {
     samplers: &'a [SamplerUse],
     pairs: &'a [SamplePair],
     defaults: Option<wgpu::ShaderStages>,
-    atlas: Option<wgpu::ShaderStages>,
+    atlas: atlas::Mode,
+    atlas_visibility: wgpu::ShaderStages,
     raster_samples: [u32; 2],
     pixel_uavs: &'a [StorageUse],
     pixel_counters: bool,
@@ -377,7 +378,8 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
                 .uses_texture_metadata()
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
             raster_samples: [0; 2],
-            atlas: None,
+            atlas: atlas::Mode::default(),
+            atlas_visibility: wgpu::ShaderStages::NONE,
         }
     }
 }
@@ -396,7 +398,8 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
                 .uses_texture_metadata()
                 .then_some(wgpu::ShaderStages::COMPUTE),
             raster_samples: [0; 2],
-            atlas: None,
+            atlas: atlas::Mode::default(),
+            atlas_visibility: wgpu::ShaderStages::NONE,
         }
     }
 }
@@ -415,18 +418,15 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
                 .uses_texture_metadata()
                 .then_some(wgpu::ShaderStages::COMPUTE),
             raster_samples: [0; 2],
-            atlas: None,
+            atlas: atlas::Mode::default(),
+            atlas_visibility: wgpu::ShaderStages::NONE,
         }
     }
 }
 
 impl Resources<'_> {
     fn needs_filtering(&self, texture: TextureUse) -> bool {
-        self.atlas.is_none()
-            && !texture.addressed_cube
-            && self.pairs.iter().any(|pair| {
-                pair.stage == texture.stage && pair.texture_slot == texture.slot && pair.filters
-            })
+        self.atlas.retains(texture.binding()) && needs_filtering(self.pairs, texture)
     }
 
     fn compares(self, texture: TextureUse) -> bool {
@@ -439,14 +439,34 @@ impl Resources<'_> {
         self.samplers
             .iter()
             .copied()
-            .filter(move |binding| self.atlas.is_none() && binding.native)
+            .filter(move |binding| self.atlas.retains_samplers() && binding.native)
     }
+}
+
+fn needs_filtering(pairs: &[SamplePair], texture: TextureUse) -> bool {
+    !texture.addressed_cube
+        && pairs.iter().any(|pair| {
+            pair.stage == texture.stage && pair.texture_slot == texture.slot && pair.filters
+        })
+}
+
+pub(in crate::webgpu) fn draw_atlas(
+    draw: &Draw<'_>,
+    declarations: &[TextureUse],
+    pairs: &[SamplePair],
+    limits: &wgpu::Limits,
+    features: wgpu::Features,
+) -> atlas::Mode {
+    atlas::Mode::select(declarations, pairs, limits, features, |binding| {
+        view(draw, binding.stage, binding.slot)
+    })
 }
 
 pub(super) fn validate(
     draw: &Draw<'_>,
     limits: &wgpu::Limits,
     features: wgpu::Features,
+    atlas: atlas::Mode,
 ) -> Result<()> {
     let textures = draw.pipeline.textures();
     let samplers = draw.pipeline.samplers();
@@ -462,12 +482,11 @@ pub(super) fn validate(
         return Err(RenderError::Unsupported);
     }
     let mut program = Resources::from(draw.pipeline.as_ref());
-    let atlas = needs_atlas(textures, limits);
-    if atlas && atlas::METADATA >= limits.max_bindings_per_bind_group {
+    if atlas.enabled() && atlas::METADATA >= limits.max_bindings_per_bind_group {
         return Err(RenderError::Unsupported);
     }
-    program.atlas = atlas.then_some(wgpu::ShaderStages::VERTEX_FRAGMENT);
-    let mut texture_counts = [0; 2];
+    program.atlas = atlas;
+    let mut texture_counts = [2 * u32::from(atlas.enabled()); 2];
     for &binding in textures {
         if binding.binding() >= limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
@@ -476,7 +495,7 @@ pub(super) fn validate(
         if multisampled && !matches!(binding.samples, 0 | 4 | 8) {
             return Err(RenderError::Unsupported);
         }
-        texture_counts[stage_index(binding.stage)] += 1;
+        texture_counts[stage_index(binding.stage)] += u32::from(atlas.retains(binding.binding()));
         if let Some(view) = view(draw, binding.stage, binding.slot) {
             validate_view(binding, view, program.needs_filtering(binding), features)?;
             if program.compares(binding) && comparison_bits(view).is_none() {
@@ -501,13 +520,12 @@ pub(super) fn validate(
             return Err(RenderError::InvalidCall);
         }
     }
-    if !atlas
-        && (texture_counts
+    if texture_counts
+        .into_iter()
+        .any(|n| n > limits.max_sampled_textures_per_shader_stage)
+        || sampler_counts
             .into_iter()
-            .any(|n| n > limits.max_sampled_textures_per_shader_stage)
-            || sampler_counts
-                .into_iter()
-                .any(|n| n > limits.max_samplers_per_shader_stage))
+            .any(|n| n > limits.max_samplers_per_shader_stage)
     {
         return Err(RenderError::Unsupported);
     }
@@ -676,12 +694,13 @@ fn validate_depth_view(
 pub(in crate::webgpu) fn compute_layout_atlas(
     device: &wgpu::Device,
     program: &ComputeShader,
-    atlas: bool,
+    atlas: atlas::Mode,
 ) -> Option<wgpu::BindGroupLayout> {
     resource_layout(
         device,
         Resources {
-            atlas: atlas.then_some(wgpu::ShaderStages::COMPUTE),
+            atlas,
+            atlas_visibility: wgpu::ShaderStages::COMPUTE,
             ..program.into()
         },
         |_| wgpu::ShaderStages::COMPUTE,
@@ -692,12 +711,13 @@ pub(in crate::webgpu) fn compute_layout_atlas(
 pub(in crate::webgpu) fn stage_layout_atlas(
     device: &wgpu::Device,
     resources: SampledResources<'_>,
-    atlas: bool,
+    atlas: atlas::Mode,
 ) -> Option<wgpu::BindGroupLayout> {
     resource_layout(
         device,
         Resources {
-            atlas: atlas.then_some(wgpu::ShaderStages::COMPUTE),
+            atlas,
+            atlas_visibility: wgpu::ShaderStages::COMPUTE,
             ..resources.into()
         },
         |_| wgpu::ShaderStages::COMPUTE,
@@ -763,27 +783,31 @@ fn resource_entries(
         return None;
     }
     let mut entries = Vec::with_capacity(textures.len() + samplers.len());
-    if let Some(visibility) = program.atlas {
-        entries.extend(atlas::layout(visibility));
-    } else {
-        entries.extend(textures.iter().map(|&texture| wgpu::BindGroupLayoutEntry {
-            binding: texture.binding(),
-            visibility: visibility(texture.stage),
-            ty: wgpu::BindingType::Texture {
-                sample_type: match texture.component {
-                    TextureComponent::Float => wgpu::TextureSampleType::Float {
-                        filterable: program.needs_filtering(texture),
-                    },
-                    TextureComponent::Uint => wgpu::TextureSampleType::Uint,
-                    TextureComponent::Sint => wgpu::TextureSampleType::Sint,
-                },
-                view_dimension: view_dimension(sampling_dimension(texture)),
-                multisampled: texture.dimension == TextureDimension::D2Ms
-                    && !texture.uses_array_samples(),
-            },
-            count: None,
-        }));
+    if program.atlas.enabled() {
+        entries.extend(atlas::layout(program.atlas_visibility));
     }
+    entries.extend(
+        textures
+            .iter()
+            .filter(|texture| program.atlas.retains(texture.binding()))
+            .map(|&texture| wgpu::BindGroupLayoutEntry {
+                binding: texture.binding(),
+                visibility: visibility(texture.stage),
+                ty: wgpu::BindingType::Texture {
+                    sample_type: match texture.component {
+                        TextureComponent::Float => wgpu::TextureSampleType::Float {
+                            filterable: program.needs_filtering(texture),
+                        },
+                        TextureComponent::Uint => wgpu::TextureSampleType::Uint,
+                        TextureComponent::Sint => wgpu::TextureSampleType::Sint,
+                    },
+                    view_dimension: view_dimension(sampling_dimension(texture)),
+                    multisampled: texture.dimension == TextureDimension::D2Ms
+                        && !texture.uses_array_samples(),
+                },
+                count: None,
+            }),
+    );
     entries.extend(
         program
             .native_samplers()
@@ -849,6 +873,7 @@ pub(in crate::webgpu) struct Bindings {
     samplers: Vec<Option<SamplerBinding>>,
     raster_samples: [u32; 2],
     atlas_slots: Option<Vec<TextureUse>>,
+    atlas_mode: atlas::Mode,
 }
 
 impl Bindings {
@@ -861,10 +886,7 @@ impl Bindings {
             )
             && self.matches_resources(
                 Resources {
-                    atlas: self
-                        .atlas_slots
-                        .as_ref()
-                        .map(|_| wgpu::ShaderStages::VERTEX_FRAGMENT),
+                    atlas: self.atlas_mode,
                     ..draw.pipeline.as_ref().into()
                 },
                 |binding| view(draw, binding.stage, binding.slot),
@@ -897,7 +919,8 @@ impl Bindings {
         storage: &[Option<uav::Key>; 8],
     ) -> bool {
         &self.storage == storage
-            && (self.atlas_slots.as_deref() == program.atlas.map(|_| program.textures))
+            && self.atlas_mode == program.atlas
+            && self.atlas_slots.as_deref() == program.atlas.enabled().then_some(program.textures)
             && self.views.len() == program.textures.len()
             && self
                 .views
@@ -958,10 +981,11 @@ impl Cache {
         device: &wgpu::Device,
         pipeline: &Pipeline,
         formats: Option<&typed::Layout>,
-        atlas: bool,
+        atlas: atlas::Mode,
     ) -> Option<wgpu::BindGroupLayout> {
         let program = Resources {
-            atlas: atlas.then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
+            atlas,
+            atlas_visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ..pipeline.into()
         };
         let entries = resource_entries(program, visibility, formats)?;
@@ -1121,12 +1145,13 @@ impl Renderer {
         draw: &Draw<'_>,
         layout: &wgpu::BindGroupLayout,
         typed: Option<&typed::Inputs<'_>>,
+        atlas: atlas::Mode,
     ) -> Result<Rc<Bindings>> {
         self.resource_bindings(
             Resources {
                 raster_samples: raster_samples(draw),
-                atlas: needs_atlas(draw.pipeline.textures(), &self.limits)
-                    .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
+                atlas,
+                atlas_visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ..draw.pipeline.as_ref().into()
             },
             layout,
@@ -1141,12 +1166,13 @@ impl Renderer {
         dispatch: &crate::graphics::modern::Dispatch<'_>,
         layout: &wgpu::BindGroupLayout,
         raster_samples: [u32; 2],
-        atlas: bool,
+        atlas: atlas::Mode,
     ) -> Result<Rc<Bindings>> {
         self.compute_resource_bindings(
             Resources {
                 raster_samples,
-                atlas: atlas.then_some(wgpu::ShaderStages::COMPUTE),
+                atlas,
+                atlas_visibility: wgpu::ShaderStages::COMPUTE,
                 ..dispatch.shader.as_ref().into()
             },
             layout,
@@ -1163,12 +1189,13 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         bindings: TextureBindings<'_>,
         raster_samples: [u32; 2],
+        atlas: atlas::Mode,
     ) -> Result<Rc<Bindings>> {
         self.compute_resource_bindings(
             Resources {
                 raster_samples,
-                atlas: needs_atlas(program.textures, &self.limits)
-                    .then_some(wgpu::ShaderStages::COMPUTE),
+                atlas,
+                atlas_visibility: wgpu::ShaderStages::COMPUTE,
                 ..program.into()
             },
             layout,
@@ -1213,17 +1240,18 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         shader: &Shader,
-        layout: &wgpu::BindGroupLayout,
-        uses_texture_load: bool,
+        (layout, uses_texture_load): (&wgpu::BindGroupLayout, bool),
         typed: Option<&typed::Inputs<'_>>,
         arena: Option<&Arena>,
+        atlas: atlas::Mode,
     ) -> Result<Rc<Bindings>> {
         let (textures, samplers, pairs) = shader.texture_resources();
         let resources = Resources {
             textures,
             samplers,
             pairs,
-            atlas: needs_atlas(textures, &self.limits).then_some(wgpu::ShaderStages::COMPUTE),
+            atlas,
+            atlas_visibility: wgpu::ShaderStages::COMPUTE,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
             raster_samples: raster_samples(draw),
             pixel_uavs: if arena.is_none() {
@@ -1325,9 +1353,20 @@ impl Renderer {
         {
             return Ok(bound.clone());
         }
+        let virtualized = |binding: TextureUse| !program.atlas.retains(binding.binding());
         let realized_atlas = program
             .atlas
-            .map(|_| self.realize_sampled_atlas(program.textures.iter().copied(), &view))
+            .enabled()
+            .then(|| {
+                self.realize_sampled_atlas(
+                    program
+                        .textures
+                        .iter()
+                        .copied()
+                        .filter(|&binding| virtualized(binding)),
+                    &view,
+                )
+            })
             .transpose()?;
         let mut views = Vec::with_capacity(program.textures.len());
         let mut textures = Vec::with_capacity(views.capacity());
@@ -1382,7 +1421,7 @@ impl Renderer {
                         load_defaults[TEXTURE_CENTER_OFFSET + stage][slot / 32] |= 1 << (slot % 32);
                     }
                 }
-                if realized_atlas.is_some() {
+                if virtualized(binding) {
                     continue;
                 }
                 if view.aspect != TextureAspect::Color {
@@ -1429,7 +1468,7 @@ impl Renderer {
                     )?
                 }
             } else {
-                if realized_atlas.is_some() {
+                if virtualized(binding) {
                     continue;
                 }
                 let dimension = sampling_dimension(binding);
@@ -1501,6 +1540,7 @@ impl Renderer {
             program
                 .textures
                 .iter()
+                .filter(|&&binding| !virtualized(binding))
                 .zip(&textures)
                 .map(|(&binding, view)| wgpu::BindGroupEntry {
                     binding: binding.binding(),
@@ -1569,7 +1609,8 @@ impl Renderer {
             }),
             samplers,
             raster_samples: program.raster_samples,
-            atlas_slots: program.atlas.map(|_| program.textures.to_vec()),
+            atlas_slots: program.atlas.enabled().then(|| program.textures.to_vec()),
+            atlas_mode: program.atlas,
         });
         if arena.is_none() {
             self.modern.texture_cache.groups.rotate_right(1);

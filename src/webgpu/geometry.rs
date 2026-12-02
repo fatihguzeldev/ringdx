@@ -87,7 +87,14 @@ pub(super) struct State {
     passthrough_statistics: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
-    programs: HashMap<(*const GeometryShader, textures::SamplerSettings), Compiled>,
+    programs: HashMap<
+        (
+            *const GeometryShader,
+            textures::SamplerSettings,
+            textures::atlas::Mode,
+        ),
+        Compiled,
+    >,
 }
 
 struct Strips {
@@ -199,7 +206,13 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let reflection = shader.sampled_resources();
-        let atlas = textures::needs_atlas(reflection.textures, &self.limits);
+        let atlas = textures::atlas::stage_mode(
+            reflection.textures,
+            reflection.pairs,
+            geometry.resources,
+            &self.limits,
+            self.features,
+        );
         let declarations = shader.storage_buffers();
         let spilled = stage_buffers::constant_spill(
             &self.limits,
@@ -210,8 +223,11 @@ impl Renderer {
             reflection,
         )?;
         let program = {
-            let bias =
-                textures::SamplerSettings::stage_atlas(reflection, geometry.resources, atlas);
+            let bias = textures::SamplerSettings::stage_atlas(
+                reflection,
+                geometry.resources,
+                atlas.enabled(),
+            );
             self.geometry
                 .program(&self.device, shader, bias, spilled, atlas)
                 .clone()
@@ -233,6 +249,7 @@ impl Renderer {
                     layout,
                     geometry.resources,
                     textures::raster_samples(draw),
+                    atlas,
                 )
             })
             .transpose()?
@@ -1016,9 +1033,9 @@ impl State {
         shader: &Rc<GeometryShader>,
         bias: textures::SamplerSettings,
         spilled: u32,
-        atlas: bool,
+        atlas: textures::atlas::Mode,
     ) -> &Compiled {
-        let key = (Rc::as_ptr(shader), bias.clone());
+        let key = (Rc::as_ptr(shader), bias.clone(), atlas);
         if !self.programs.contains_key(&key) && self.programs.len() >= 64 {
             self.programs
                 .retain(|_, program| program.owner.strong_count() != 0);
@@ -1070,11 +1087,7 @@ impl State {
                 uniforms::storage_source(shader.source(), spilled).into()
             };
             let source = bias.specialize(source, ResourceStage::Geometry);
-            let source = if atlas {
-                crate::shaders::dxbc::enable_sampled_atlas_source(source)
-            } else {
-                source
-            };
+            let source = atlas.source(source);
             let pipeline = kernel(
                 device,
                 "Direct3D geometry shader",

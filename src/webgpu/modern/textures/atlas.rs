@@ -16,6 +16,108 @@ pub(in crate::webgpu) use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING as ME
 const HEADER_ROWS: usize = (2 * TextureUse::SLOTS + 16) * 2;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub(in crate::webgpu) struct Mode {
+    enabled: bool,
+    retained: [u64; (2 * TextureUse::SLOTS + 16).div_ceil(64)],
+}
+
+impl Mode {
+    pub(in crate::webgpu) fn select<'a>(
+        declarations: &[TextureUse],
+        pairs: &[crate::shaders::dxbc::SamplePair],
+        limits: &wgpu::Limits,
+        features: wgpu::Features,
+        view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+    ) -> Self {
+        let enabled = super::needs_atlas(declarations, limits);
+        let mut mode = Self {
+            enabled,
+            ..Self::default()
+        };
+        if !enabled {
+            return mode;
+        }
+        let mut weight = 0u64;
+        let sources = declarations
+            .iter()
+            .filter_map(|&binding| {
+                let view = view(binding)?;
+                let mip = view.levels.first()?;
+                let texels = u64::from(mip.width())
+                    * u64::from(mip.height())
+                    * u64::from(view.depth_or_array_layers)
+                    * u64::from(mip.sample_count());
+                weight += texels;
+                Some((texels, binding.binding(), binding, view))
+            })
+            .collect::<Vec<_>>();
+        // For small resource files, virtualizing every slot avoids recompiles when a view is rebound.
+        if weight <= 4 * 1024 * 1024 {
+            return mode;
+        }
+        let mut sources = sources;
+        sources.sort_unstable_by_key(|&(texels, slot, ..)| (std::cmp::Reverse(texels), slot));
+        let mut available = [limits
+            .max_sampled_textures_per_shader_stage
+            .saturating_sub(2); 2];
+        for (_, slot, binding, view) in sources {
+            let lane = super::stage_index(binding.stage);
+            if available[lane] == 0 {
+                continue;
+            }
+            let filter = super::needs_filtering(pairs, binding);
+            if super::validate_view(binding, view, filter, features).is_ok() {
+                mode.retained[slot as usize / 64] |= 1 << (slot % 64);
+                available[lane] -= 1;
+            }
+        }
+        mode
+    }
+
+    pub(in crate::webgpu) fn enabled(self) -> bool {
+        self.enabled
+    }
+
+    pub(super) fn retains(self, binding: u32) -> bool {
+        !self.enabled || self.retained[binding as usize / 64] & (1 << (binding % 64)) != 0
+    }
+
+    pub(super) fn retains_samplers(self) -> bool {
+        !self.enabled || self.retained.iter().any(|&word| word != 0)
+    }
+
+    pub(in crate::webgpu) fn source<'a>(
+        self,
+        source: std::borrow::Cow<'a, str>,
+    ) -> std::borrow::Cow<'a, str> {
+        if !self.enabled {
+            source
+        } else if self.retains_samplers() {
+            crate::shaders::dxbc::enable_sampled_atlas_source_for(source, |binding| {
+                self.retains(binding)
+            })
+        } else {
+            crate::shaders::dxbc::enable_sampled_atlas_source(source)
+        }
+    }
+}
+
+pub(in crate::webgpu) fn stage_mode(
+    declarations: &[TextureUse],
+    pairs: &[crate::shaders::dxbc::SamplePair],
+    bindings: crate::graphics::modern::TextureBindings<'_>,
+    limits: &wgpu::Limits,
+    features: wgpu::Features,
+) -> Mode {
+    Mode::select(declarations, pairs, limits, features, |binding| {
+        bindings
+            .textures
+            .get(binding.slot as usize)
+            .and_then(Option::as_ref)
+    })
+}
+
 pub(in crate::webgpu) fn layout(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 2] {
     [
         wgpu::BindGroupLayoutEntry {

@@ -51,7 +51,7 @@ struct ProgramKey {
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: SamplerSettings,
-    sampled_atlas: bool,
+    sampled_atlas: crate::webgpu::modern::textures::atlas::Mode,
     pipeline_statistics: bool,
 }
 
@@ -171,11 +171,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         let source = key
             .sampler_biases
             .specialize(fragment.into(), ResourceStage::Pixel);
-        fragment = if key.sampled_atlas {
-            crate::shaders::dxbc::enable_sampled_atlas_source(source).into_owned()
-        } else {
-            source.into_owned()
-        };
+        fragment = key.sampled_atlas.source(source).into_owned();
         fragment.push_str("
 struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,
@@ -738,9 +734,19 @@ impl Renderer {
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-        let sampled_atlas = stages.pixel.as_ref().is_some_and(|pixel| {
-            crate::webgpu::modern::textures::needs_atlas(pixel.texture_resources().0, &self.limits)
-        });
+        let sampled_atlas = stages
+            .pixel
+            .as_ref()
+            .map_or_else(Default::default, |pixel| {
+                let (textures, _, pairs) = pixel.texture_resources();
+                crate::webgpu::modern::textures::draw_atlas(
+                    draw,
+                    textures,
+                    pairs,
+                    &self.limits,
+                    self.features,
+                )
+            });
         let choose_constants = |extra_storage, extra_uniforms| {
             let spill = uniforms::spill_bindings(
                 &self.limits,
@@ -798,7 +804,11 @@ impl Renderer {
             buffer_arena: arena.is_some(),
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
-            sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel, sampled_atlas),
+            sampler_biases: SamplerSettings::draw(
+                draw,
+                ResourceStage::Pixel,
+                sampled_atlas.enabled(),
+            ),
             sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
         };
@@ -829,10 +839,10 @@ impl Renderer {
                 self.software_fragment_resources(
                     draw,
                     stages.pixel.as_deref().unwrap(),
-                    layout,
-                    *uses_load,
+                    (layout, *uses_load),
                     storage_textures.as_ref(),
                     arena.as_ref(),
+                    sampled_atlas,
                 )
             })
             .transpose()?;

@@ -11,6 +11,43 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();
+    let capture = vertex.vertex_capture().unwrap();
+    assert_eq!(capture.input_registers, 2);
+    assert_eq!(capture.output_registers, 2);
+    let outputs = [
+        ringdx::shaders::dxbc::Input {
+            semantic: "SV_Position".into(),
+            semantic_index: 0,
+            location: 0,
+            component_type: ComponentType::Float,
+            mask: 15,
+            system_value: SystemValue::Position,
+        },
+        ringdx::shaders::dxbc::Input {
+            semantic: "COLOR".into(),
+            semantic_index: 0,
+            location: 1,
+            component_type: ComponentType::Float,
+            mask: 15,
+            system_value: SystemValue::Arbitrary,
+        },
+    ];
+    let pipeline = Pipeline::link_captured_outputs(&outputs, Some(&pixel)).unwrap();
+    for source in [capture.program.source(), pipeline.source()] {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn compute_uses_dispatch_thread_and_structured_uav_bounds() {
     use ringdx::shaders::dxbc::{ComputeShader, StorageAccess, StorageKind, StorageUse};
     let code = fixtures::compute_fill_shader();

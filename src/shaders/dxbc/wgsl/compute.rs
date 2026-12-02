@@ -56,7 +56,7 @@ pub(super) fn storage_load(shader: &Shader, sources: &[Source], mask: u8) -> Str
     format!("cs_load{binding}({address}, {offset}, {read}u).{swizzle}")
 }
 
-fn emit_storage(result: &mut String, storage: StorageUse) {
+pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
     let binding = storage.binding();
     let index = storage.bounds_index();
     let access = if storage.access == StorageAccess::ReadOnly {

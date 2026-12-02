@@ -9,6 +9,10 @@ use super::{
 use std::fmt::Write;
 
 mod compute;
+mod vertex_capture;
+pub(super) use vertex_capture::{
+    INPUT as CAPTURE_INPUT, OUTPUT as CAPTURE_OUTPUT, emit_vertex_capture,
+};
 
 pub(super) use compute::emit_compute;
 

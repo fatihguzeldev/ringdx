@@ -238,6 +238,53 @@ pub struct Shader {
     program: tokens::Program,
 }
 
+#[derive(Debug)]
+pub struct VertexCapture {
+    pub program: ComputeShader,
+    pub input_registers: u32,
+    pub output_registers: u32,
+}
+
+impl Shader {
+    pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {
+        if self.stage != Stage::Vertex {
+            return Err(ShaderError::invalid(
+                0,
+                "vertex capture requires a DXBC vertex shader",
+            ));
+        }
+        if !self.program.textures.is_empty() {
+            return Err(ShaderError::unsupported(0, "vertex capture texture access"));
+        }
+        let input_registers = self
+            .program
+            .input_read
+            .iter()
+            .rposition(|&mask| mask != 0)
+            .map_or(0, |slot| slot + 1);
+        let output_registers = self
+            .program
+            .declared_outputs
+            .iter()
+            .rposition(|&mask| mask != 0)
+            .map_or(0, |slot| slot + 1);
+        if output_registers == 0 {
+            return Err(ShaderError::invalid(0, "vertex capture has no outputs"));
+        }
+        let source = wgsl::emit_vertex_capture(self, input_registers, output_registers);
+        Ok(VertexCapture {
+            program: ComputeShader {
+                source,
+                workgroup_size: [64, 1, 1],
+                constants: self.program.constants.clone(),
+                storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
+            },
+            input_registers: input_registers as u32,
+            output_registers: output_registers as u32,
+        })
+    }
+}
+
 impl Shader {
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {
         let container::Container {
@@ -371,6 +418,64 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    pub fn link_captured_outputs(
+        outputs: &[Input],
+        pixel: Option<&Shader>,
+    ) -> Result<Self, ShaderError> {
+        use tokens::{Instruction, Modifier, Op, Program, Register, Source, Step};
+
+        let mut program = Program::default();
+        for output in outputs {
+            let register = program
+                .declared_outputs
+                .get_mut(output.location as usize)
+                .ok_or_else(|| ShaderError::invalid(0, "geometry output register"))?;
+            *register |= output.mask;
+        }
+        let mut inputs = Vec::new();
+        for (slot, &mask) in program.declared_outputs.iter().enumerate() {
+            if mask == 0 {
+                continue;
+            }
+            let slot = slot as u32;
+            inputs.push(Input {
+                semantic: "REGISTER".into(),
+                semantic_index: slot,
+                location: slot,
+                component_type: ComponentType::Uint,
+                mask: 15,
+                system_value: SystemValue::Arbitrary,
+            });
+            let source = Source {
+                register: Register::Input(slot),
+                swizzle: [0, 1, 2, 3],
+                modifier: Modifier::Identity,
+            };
+            program.input_masks[slot as usize] = 15;
+            program.input_read[slot as usize] = mask;
+            program.written_outputs[slot as usize] = mask;
+            program.instructions.push(Step::Write(Instruction {
+                operation: Op::Mov,
+                destination: Register::Output(slot),
+                mask,
+                sources: [source; 4],
+                source_count: 1,
+                saturate: false,
+            }));
+        }
+        let vertex = Shader {
+            stage: Stage::Vertex,
+            downlevel: None,
+            input: inputs,
+            output: outputs.to_vec(),
+            program,
+        };
+        match pixel {
+            Some(pixel) => Self::link(&vertex, pixel),
+            None => Self::link_without_pixel(&vertex),
+        }
+    }
+
     pub fn link_without_pixel(vertex: &Shader) -> Result<Self, ShaderError> {
         let pixel = Shader {
             stage: Stage::Pixel,

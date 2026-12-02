@@ -185,6 +185,14 @@ async function verifyModernD3d11(probe) {
     throw Error("D3D11 render pass repeated pipeline or input bindings: " + JSON.stringify(passes));
 }
 
+async function verify(candidate, check, ...args) {
+  try {
+    return await candidate[check](...args);
+  } catch (cause) {
+    throw Error(check + " failed: " + cause);
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
@@ -239,12 +247,12 @@ async function run() {
   }
   await verifyDxgiD3d11(candidate);
   await verifyModernD3d11(candidate);
-  await candidate.verify_modern_constant_slots();
-  await candidate.verify_software_msaa();
-  await candidate.verify_d3d11_compute();
-  await candidate.verify_d3d11_uav_counters();
-  await candidate.verify_modern_indirect_draw();
-  await candidate.verify_modern_outputs();
+  await verify(candidate, "verify_modern_constant_slots");
+  await verify(candidate, "verify_software_msaa");
+  await verify(candidate, "verify_d3d11_compute");
+  await verify(candidate, "verify_d3d11_uav_counters");
+  await verify(candidate, "verify_modern_indirect_draw");
+  await verify(candidate, "verify_modern_outputs");
   let geometrySubmissions = 0;
   const submit = GPUQueue.prototype.submit;
   GPUQueue.prototype.submit = function (commands) {
@@ -252,7 +260,7 @@ async function run() {
     return submit.call(this, commands);
   };
   try {
-    await candidate.verify_modern_geometry(() => geometrySubmissions);
+    await verify(candidate, "verify_modern_geometry", () => geometrySubmissions);
     let allocations = 0;
     const createBuffer = GPUDevice.prototype.createBuffer;
     GPUDevice.prototype.createBuffer = function (descriptor) {
@@ -267,11 +275,11 @@ async function run() {
   } finally {
     GPUQueue.prototype.submit = submit;
   }
-  await candidate.verify_d3d11_occlusion();
-  await candidate.verify_d3d11_predication();
-  await candidate.verify_d3d11_stream_output();
-  await candidate.verify_d3d11_null_input();
-  await candidate.verify_d3d11_vertex_bounds();
+  await verify(candidate, "verify_d3d11_occlusion");
+  await verify(candidate, "verify_d3d11_predication");
+  await verify(candidate, "verify_d3d11_stream_output");
+  await verify(candidate, "verify_d3d11_null_input");
+  await verify(candidate, "verify_d3d11_vertex_bounds");
   const wide = document.createElement("canvas");
   wide.width = wide.height = 4;
   let wideFrames = 0;
@@ -355,7 +363,7 @@ async function run() {
           throw Error("canvas pixel mismatch: " + [x, y, ...rgba]);
       }
     }
-    await candidate.verify_copy();
+    await verify(candidate, "verify_copy");
     return [...new Uint8Array(await crypto.subtle.digest("SHA-256", a))]
       .map((n) => n.toString(16).padStart(2, "0"))
       .join("");

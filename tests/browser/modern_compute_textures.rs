@@ -20,15 +20,18 @@ impl Probe {
                 Texture2DDesc {
                     width: 2,
                     height: 2,
-                    mip_levels: 1,
+                    mip_levels: 2,
                     format: PixelFormat::Abgr8888,
                     bind: TextureBind(TextureBind::SHADER_RESOURCE.0 | TextureBind::RENDER_TARGET.0),
                     usage: TextureUsage::Default,
                 },
-                Some(&[data(&[255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 255, 0, 255])]),
+                Some(&[
+                    data(&[255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 255, 0, 255]),
+                    TextureData { bytes: &[255, 255, 0, 255], row_pitch: 4 },
+                ]),
             )
             .map_err(js)?;
-        let srv = device.create_shader_resource_view(&texture, 0, 1).map_err(js)?;
+        let srv = device.create_shader_resource_view(&texture, 0, 2).map_err(js)?;
         let sampler = device
             .create_sampler_state(SamplerDesc {
                 min: Filter::Point,
@@ -50,7 +53,7 @@ impl Probe {
         let storage = device
             .create_storage_buffer(
                 BufferDesc {
-                    byte_width: 48,
+                    byte_width: 64,
                     bind: BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 },
@@ -90,10 +93,16 @@ impl Probe {
         let commands = deferred.finish_command_list().map_err(js)?;
         ctx.execute_command_list_with_state(renderer, &commands, true).map_err(js)?;
 
+        let biased = device.create_biased_sampler_state(sampler.desc(), 1.).map_err(js)?;
+        ctx.set_compute_sampler(2, Some(&biased)).map_err(js)?;
+        ctx.set_compute_shader(Some(&sample)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&output(3)?)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+
         let staging = device
             .create_buffer(
                 BufferDesc {
-                    byte_width: 48,
+                    byte_width: 64,
                     bind: BufferBind(0),
                     usage: BufferUsage::Staging(CpuAccess::Read),
                 },
@@ -102,7 +111,7 @@ impl Probe {
             .map_err(js)?;
         ctx.copy_buffer_with_renderer(renderer, &staging, &storage).map_err(js)?;
         let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-        let expected: [[f32; 4]; 3] = [[0., 1., 0., 1.], [1., 0., 0., 1.], [0., 0., 1., 1.]];
+        let expected: [[f32; 4]; 4] = [[0., 1., 0., 1.], [1., 0., 0., 1.], [0., 0., 1., 1.], [1., 1., 0., 1.]];
         if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
             return Err(js(format!("Compute SampleLevel, Load and deferred update differed: {:?}", map.bytes())));
         }

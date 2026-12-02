@@ -358,6 +358,75 @@ async fn verify_modern_texture_shapes(
         ));
     }
     map.unmap().map_err(js)?;
+    let mips = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 2,
+                height: 2,
+                mip_levels: 2,
+                ..sample
+            },
+            Some(&[
+                TextureData {
+                    bytes: &red.repeat(4),
+                    row_pitch: 8,
+                },
+                texels[1],
+            ]),
+        )
+        .map_err(js)?;
+    let mips_view = device
+        .create_shader_resource_view(&mips, 0, 2)
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&mips_view))
+        .map_err(js)?;
+    let pixel = device
+        .create_pixel_shader(&shader::sample_level_pixel_shader(0.))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+    let biased = device
+        .create_biased_sampler_state(sampler.desc(), 1.)
+        .map_err(js)?;
+    let packed = device
+        .create_multisampled_texture_2d(multisample_desc, 8)
+        .map_err(js)?;
+    let packed_target = device.create_render_target_view(&packed).map_err(js)?;
+    for (software, state, expected) in [
+        (false, &sampler, red),
+        (false, &biased, green),
+        (false, &sampler, red),
+        (true, &sampler, red),
+        (true, &biased, green),
+        (true, &sampler, red),
+    ] {
+        context
+            .set_render_target(Some(if software { &packed_target } else { &rtv }))
+            .map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(state))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        if software {
+            context
+                .resolve_texture_2d(renderer, (&output, 0, 0), (&packed, 0, 0))
+                .map_err(js)?;
+        }
+        context
+            .copy_texture_2d(renderer, &readback, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap()[..4] != expected {
+            return Err(js(format!(
+                "D3D11 SampleLevel sampler bias chose the wrong mip: {:?}",
+                map.bytes()
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
     verify_integer_render_targets(renderer, device, target).await
 }
 

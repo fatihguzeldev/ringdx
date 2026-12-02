@@ -879,7 +879,12 @@ pub fn centroid_position_pixel_shader() -> Vec<u8> {
         0x0800_0036, 0x0010_20e2, 0, 0x0000_4002, 0, 0, 0, 0x3f80_0000,
         0x0100_003e,
     ];
-    shader(0x50, &[("SV_Position", 1, 0)], &[("SV_Target", 64, 0)], &code)
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &code,
+    )
 }
 
 #[allow(dead_code)]

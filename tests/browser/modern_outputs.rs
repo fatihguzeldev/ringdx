@@ -9,7 +9,7 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                BlendFactor, Compare, Cull,
+                BlendFactor, Compare, Cull, SignedRect,
                 modern::{COLOR_TARGET_SLOTS, VertexFormat, Viewport},
                 programmable::{Assembly, Blend, BlendOp},
             },
@@ -413,6 +413,85 @@ impl Probe {
             }
             context.set_depth_stencil_state(None, 0).map_err(js)?;
             context.set_blend_state(None, None, 0x55).map_err(js)?;
+        }
+        let large = Texture2DDesc {
+            width: 1025,
+            height: 513,
+            ..desc
+        };
+        let colors = (0..COLOR_TARGET_SLOTS)
+            .map(|_| device.create_multisampled_texture_2d(large, 8).map_err(js))
+            .collect::<Result<Vec<_>, _>>()?;
+        let targets = colors
+            .iter()
+            .map(|texture| device.create_render_target_view(texture).map_err(js))
+            .collect::<Result<Vec<_>, _>>()?;
+        for target in &targets {
+            context
+                .clear_render_target_view(renderer, target, [0., 0., 0.25, 1.])
+                .map_err(js)?;
+        }
+        let state = device
+            .create_rasterizer_state(RasterizerDesc {
+                cull: Cull::None,
+                scissor_enable: true,
+                ..Default::default()
+            })
+            .map_err(js)?;
+        context.set_rasterizer_state(Some(&state)).map_err(js)?;
+        context
+            .set_scissor_rect(Some(SignedRect::new(512, 1, 513, 513)))
+            .map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                width: 1025.,
+                height: 513.,
+                ..viewport
+            }))
+            .map_err(js)?;
+        context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        context
+            .set_render_target_slots(&targets.iter().map(Some).collect::<Vec<_>>(), None)
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        let resolved = device.create_texture_2d(large, None).map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..large
+                },
+                None,
+            )
+            .map_err(js)?;
+        for (slot, expected) in [(0, [32, 128, 0, 255]), (7, [255, 128, 0, 255])] {
+            context
+                .resolve_texture_2d(renderer, (&resolved, 0, 0), (&colors[slot], 0, 0))
+                .map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let stride = read.row_pitch() as usize;
+            for (x, y, color) in [
+                (512, 0, [0, 0, 64, 255]),
+                (511, 512, [0, 0, 64, 255]),
+                (512, 1, expected),
+                (512, 511, expected),
+                (512, 512, expected),
+            ] {
+                let start = y * stride + x * 4;
+                if read.bytes().unwrap()[start..start + 4] != color {
+                    return Err(js(format!(
+                        "8x staged rows target {slot} differs at ({x},{y})"
+                    )));
+                }
+            }
+            read.unmap().map_err(js)?;
         }
         Ok(())
     }

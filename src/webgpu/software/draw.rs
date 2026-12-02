@@ -212,6 +212,7 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
 struct ColorTarget<'a> {
     native: Option<super::native::Color<'a>>,
     words: wgpu::Buffer,
+    row_bytes: u64,
     offset: u64,
     layout: ColorLayout,
     mask: u8,
@@ -221,6 +222,7 @@ struct ColorBindings<'a> {
     first: Option<(usize, ColorTarget<'a>)>,
     rest: Vec<(usize, ColorTarget<'a>)>,
     combined: Option<wgpu::Buffer>,
+    row_count: u32,
 }
 
 impl<'a> ColorBindings<'a> {
@@ -245,15 +247,6 @@ impl<'a> ColorBindings<'a> {
             if let Some(native) = &target.native {
                 native.read(state, device, encoder);
             }
-            if let Some(combined) = &self.combined {
-                encoder.copy_buffer_to_buffer(
-                    &target.words,
-                    0,
-                    combined,
-                    target.offset,
-                    target.words.size(),
-                );
-            }
         }
     }
 
@@ -264,22 +257,33 @@ impl<'a> ColorBindings<'a> {
         encoder: &mut wgpu::CommandEncoder,
     ) {
         for (_, target) in self.targets() {
-            if let Some(combined) = &self.combined {
-                encoder.copy_buffer_to_buffer(
-                    combined,
-                    target.offset,
-                    &target.words,
-                    0,
-                    target.words.size(),
-                );
-            }
             if let Some(native) = &target.native {
                 native.write(state, device, encoder);
             }
         }
     }
 
-    fn append_params(&self, words: &mut Vec<u32>, draw: &Draw<'_>, slots: usize) {
+    fn stage_rows(&self, encoder: &mut wgpu::CommandEncoder, rect: Rect, import: bool) {
+        let Some(combined) = &self.combined else {
+            return;
+        };
+        for (_, target) in self.targets() {
+            let first = target.row_bytes * u64::from(rect.top);
+            let size = target.row_bytes * u64::from(rect.bottom - rect.top);
+            let staged = (combined, target.offset);
+            let resident = (&target.words, first);
+            let (source, dest) = if import {
+                (resident, staged)
+            } else {
+                (staged, resident)
+            };
+            encoder.copy_buffer_to_buffer(source.0, source.1, dest.0, dest.1, size);
+        }
+    }
+
+    fn append_params(&self, words: &mut Vec<u32>, draw: &Draw<'_>, slots: usize, top: u32) {
+        let origin = if self.combined.is_some() { top } else { 0 };
+        words.extend([origin, 0, 0, 0]);
         let blend = |equation: Option<Blend>| {
             equation.map_or([0; 4], |value| {
                 [
@@ -316,10 +320,11 @@ impl Renderer {
         &mut self,
         draw: &Draw<'a>,
         layouts: [Option<ColorLayout>; COLOR_TARGET_SLOTS],
+        scissor: Rect,
     ) -> Result<ColorBindings<'a>> {
         let mut first = None;
         let mut rest = Vec::new();
-        let mut bytes = 0;
+        let mut row_bytes = 0;
         for (slot, (image, layout)) in draw.targets.into_iter().zip(layouts).enumerate() {
             let mask = draw.color_outputs[slot].write_mask
                 & draw.pipeline.pixel_target_write_masks()[slot];
@@ -335,14 +340,15 @@ impl Renderer {
                 Some(native) => native.words.clone(),
                 None => self.software_surface(image)?,
             };
-            let offset = bytes;
-            bytes += words.size();
+            let bytes = words.size() / u64::from(image.height());
+            row_bytes += bytes;
             let target = (
                 slot,
                 ColorTarget {
                     native,
                     words,
-                    offset,
+                    row_bytes: bytes,
+                    offset: 0,
                     layout,
                     mask,
                 },
@@ -353,14 +359,20 @@ impl Renderer {
                 rest.push(target);
             }
         }
+        let mut row_count = scissor.bottom - scissor.top;
         let combined = if !rest.is_empty() {
-            if bytes
-                > self
-                    .limits
-                    .max_storage_buffer_binding_size
-                    .min(self.limits.max_buffer_size)
-            {
+            let budget = self
+                .limits
+                .max_storage_buffer_binding_size
+                .min(self.limits.max_buffer_size);
+            row_count = u64::from(row_count).min(budget / row_bytes) as u32;
+            if row_count == 0 {
                 return Err(RenderError::OutOfMemory);
+            }
+            let mut bytes = 0;
+            for (_, target) in first.iter_mut().chain(&mut rest) {
+                target.offset = bytes;
+                bytes += u64::from(row_count) * target.row_bytes;
             }
             let cache = &mut self.software.draw.combined_color;
             if let Some(scratch) = cache.as_ref().filter(|scratch| scratch.size() >= bytes) {
@@ -386,6 +398,7 @@ impl Renderer {
             first,
             rest,
             combined,
+            row_count,
         })
     }
 
@@ -534,7 +547,7 @@ impl Renderer {
                 })
             })
             .clone();
-        let colors = self.software_color_bindings(draw, color_layouts)?;
+        let colors = self.software_color_bindings(draw, color_layouts, scissor)?;
         let color = colors.buffer(&empty);
         let native_depth = match draw.depth {
             Some(image) if !self.uses_packed_samples(image) => {
@@ -646,20 +659,32 @@ impl Renderer {
                 ))
             })
             .collect::<Result<_>>()?;
-        let workgroups = [
-            (scissor.right - scissor.left).div_ceil(8),
-            (scissor.bottom - scissor.top).div_ceil(8),
-            1,
-        ];
-        let guarded = draw
-            .predicate
-            .map(|predicate| {
-                use crate::webgpu::predication::Arguments;
-                self.guard_arguments(predicate, Arguments::Direct(&workgroups))
-            })
-            .transpose()?;
+        let height = scissor.bottom - scissor.top;
+        let rows = colors.row_count;
+        let paged = rows < height;
+        let workgroups = |rows: u32| {
+            [
+                (scissor.right - scissor.left).div_ceil(8),
+                rows.div_ceil(8),
+                1,
+            ]
+        };
+        let guard = |renderer: &mut Self, rows| {
+            use crate::webgpu::predication::Arguments;
+            draw.predicate
+                .map(|predicate| {
+                    renderer.guard_arguments(predicate, Arguments::Direct(&workgroups(rows)))
+                })
+                .transpose()
+        };
+        let guarded = guard(self, rows)?;
+        let tail = height % rows;
+        let guarded_tail = if tail != 0 { guard(self, tail)? } else { None };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         colors.read(&mut self.software.native, &self.device, &mut encoder);
+        if !paged {
+            colors.stage_rows(&mut encoder, scissor, true);
+        }
         if let Some(native) = &native_depth {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
         }
@@ -736,20 +761,25 @@ impl Renderer {
                 .encode(&mut encoder);
                 (&buffers.output, vertex_count, 0)
             };
-            let words = params(
-                draw,
-                scissor,
-                first_attachment,
-                &program,
-                !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
-                [
-                    primitives_on_page,
-                    first_captured,
-                    u32::from(captured.is_some() || assemble),
-                ],
-                &colors,
-            );
-            let config = uniform(&self.device, &words);
+            let configuration = |tile| {
+                uniform(
+                    &self.device,
+                    &params(
+                        draw,
+                        tile,
+                        first_attachment,
+                        &program,
+                        !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
+                        [
+                            primitives_on_page,
+                            first_captured,
+                            u32::from(captured.is_some() || assemble),
+                        ],
+                        &colors,
+                    ),
+                )
+            };
+            let config = configuration(scissor);
             let mut pass = encoder.begin_compute_pass(&Default::default());
             bind(
                 &self.device,
@@ -765,31 +795,56 @@ impl Renderer {
             );
             pass.dispatch_workgroups(primitives_on_page.div_ceil(64), 1, 1);
             drop(pass);
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            bind(
-                &self.device,
-                &mut pass,
-                &program.draw,
-                &[
-                    (0, output),
-                    (1, &primitives),
-                    (2, color),
-                    (3, &depth),
-                    (4, &config),
-                    (5, &count),
-                    (6, vertex_count),
-                ],
-                &pixel_constants,
-            );
-            if let Some(resources) = &fragment_resources {
-                pass.set_bind_group(1, &resources.group, &[]);
-            }
-            if let Some(guarded) = &guarded {
-                pass.dispatch_workgroups_indirect(guarded, 0);
-            } else {
-                pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+            for top in (scissor.top..scissor.bottom).step_by(rows as usize) {
+                let tile = Rect {
+                    top,
+                    bottom: (top + rows).min(scissor.bottom),
+                    ..scissor
+                };
+                let tile_config = paged.then(|| {
+                    colors.stage_rows(&mut encoder, tile, true);
+                    configuration(tile)
+                });
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                bind(
+                    &self.device,
+                    &mut pass,
+                    &program.draw,
+                    &[
+                        (0, output),
+                        (1, &primitives),
+                        (2, color),
+                        (3, &depth),
+                        (4, tile_config.as_ref().unwrap_or(&config)),
+                        (5, &count),
+                        (6, vertex_count),
+                    ],
+                    &pixel_constants,
+                );
+                if let Some(resources) = &fragment_resources {
+                    pass.set_bind_group(1, &resources.group, &[]);
+                }
+                let tile_rows = tile.bottom - tile.top;
+                let indirect = if tile_rows == rows {
+                    &guarded
+                } else {
+                    &guarded_tail
+                };
+                if let Some(indirect) = indirect {
+                    pass.dispatch_workgroups_indirect(indirect, 0);
+                } else {
+                    let [x, y, z] = workgroups(tile_rows);
+                    pass.dispatch_workgroups(x, y, z);
+                }
+                drop(pass);
+                if paged {
+                    colors.stage_rows(&mut encoder, tile, false);
+                }
             }
             first += page_units;
+        }
+        if !paged {
+            colors.stage_rows(&mut encoder, scissor, false);
         }
         colors.write(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {
@@ -919,7 +974,7 @@ fn params(
             ]
         })
     };
-    let mut words = Vec::with_capacity(52 + 16 * program.color_slots);
+    let mut words = Vec::with_capacity(56 + 16 * program.color_slots);
     words.extend(
         [
             viewport.x,
@@ -970,12 +1025,8 @@ fn params(
         u32::from(draw.depth_clip_enable),
         u32::from(draw.front_counter_clockwise),
         draw.line_rasterization as u32,
-        u32::from(
-            draw.alpha_to_coverage
-                && samples > 1
-                && !draw.pipeline.writes_coverage(),
-        ),
+        u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage()),
     ]);
-    colors.append_params(&mut words, draw, program.color_slots);
+    colors.append_params(&mut words, draw, program.color_slots, scissor.top);
     words
 }

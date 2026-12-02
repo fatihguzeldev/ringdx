@@ -1,13 +1,14 @@
 use ringdx::{
     direct3d11::{Device, Error},
     dxgi::{AdapterDesc, Factory},
-    graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer},
+    graphics::{Clear, DeviceLoss, Draw, Image, RenderError, Renderer},
 };
 
 #[derive(Default)]
 struct TestRenderer {
     loss: DeviceLoss,
     submissions: usize,
+    clears: Vec<(Image, [f32; 4])>,
     remove_on_submit: bool,
 }
 
@@ -18,8 +19,13 @@ impl Renderer for TestRenderer {
     fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
-    fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
-        Err(RenderError::Unsupported)
+    fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError> {
+        self.clears
+            .push((clear.target.clone(), clear.color.unwrap()));
+        Ok(())
+    }
+    fn preload(&mut self, _: &Image) -> Result<(), RenderError> {
+        Ok(())
     }
     fn submit_pending(&mut self) -> Result<(), RenderError> {
         self.submissions += 1;
@@ -131,4 +137,101 @@ fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
         device.open_shared_resource(&shared, token),
         Err(Error::INVALID_ARGUMENT)
     ));
+}
+
+#[test]
+fn a_deferred_list_holds_the_last_guest_view_and_replays_in_order() {
+    use ringdx::{dxgi, graphics::PixelFormat};
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    fn ready<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("test renderer should complete synchronously"),
+        }
+    }
+
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let mut chain = ready(factory.create_swap_chain(
+        device.dxgi_device(),
+        &mut queue,
+        dxgi::SwapChainDesc {
+            width: 2,
+            height: 2,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 1,
+            effect: dxgi::SwapEffect::Sequential,
+            output: dxgi::Output::Headless,
+        },
+    ))
+    .unwrap();
+    let mut deferred = device.create_deferred_context().unwrap();
+    let texture = device
+        .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+        .unwrap();
+    let view = device.create_render_target_view(&texture).unwrap();
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    deferred.clear_render_target_view(&view, red).unwrap();
+    deferred.clear_render_target_view(&view, blue).unwrap();
+    let commands = deferred.finish_command_list().unwrap();
+    let empty = deferred.finish_command_list().unwrap();
+    drop((view, texture, deferred));
+    let resize = dxgi::ResizeBuffers {
+        width: 3,
+        height: 3,
+        format: None,
+        buffer_count: 0,
+    };
+    assert_eq!(
+        ready(chain.resize_buffers(&mut queue, resize)),
+        Err(dxgi::Error::INVALID_CALL)
+    );
+    assert_eq!(chain.generation(), 1);
+
+    let immediate = device.immediate_context();
+    assert_eq!(
+        sibling
+            .immediate_context()
+            .execute_command_list(&mut queue, &commands),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    immediate.execute_command_list(&mut queue, &empty).unwrap();
+    assert!(queue.clears.is_empty());
+    immediate
+        .execute_command_list(&mut queue, &commands)
+        .unwrap();
+    immediate
+        .execute_command_list(&mut queue, &commands)
+        .unwrap();
+    let old_backing = queue.clears[0].0.id();
+    assert_eq!(
+        queue
+            .clears
+            .iter()
+            .map(|(image, color)| (image.id(), *color))
+            .collect::<Vec<_>>(),
+        [
+            (old_backing, red),
+            (old_backing, blue),
+            (old_backing, red),
+            (old_backing, blue)
+        ]
+    );
+    drop(commands);
+    ready(chain.resize_buffers(&mut queue, resize)).unwrap();
+    assert_eq!(chain.generation(), 2);
+    assert_eq!(queue.clears[0].0.width(), 2);
+    assert_eq!(queue.submissions, 0);
 }

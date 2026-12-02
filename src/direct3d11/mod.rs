@@ -5,6 +5,9 @@ use crate::{
 };
 use std::rc::Rc;
 
+mod command_list;
+pub use command_list::{CommandList, DeferredContext};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);
 pub type Result<T> = std::result::Result<T, Error>;
@@ -185,6 +188,15 @@ impl ImmediateContext {
         if !self.0.same_object(&target.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        self.clear_view(renderer, target, color)
+    }
+
+    fn clear_view(
+        &self,
+        renderer: &mut impl Renderer,
+        target: &RenderTargetView,
+        color: [f32; 4],
+    ) -> Result<()> {
         renderer
             .clear(Clear {
                 target: target.0.image(),

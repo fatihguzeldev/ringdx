@@ -150,6 +150,29 @@ fn translates_original_fxc_raw_uav_compute_shader() {
 }
 
 #[test]
+fn translates_original_fxc_workgroup_shader_at_full_precision() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    let shader = ComputeShader::parse(fxc::WORKGROUP_SHARED).unwrap();
+    assert_eq!(shader.workgroup_size(), [16, 8, 3]);
+    assert_eq!(shader.workgroup_storage_bytes(), 384 * 16);
+    assert_eq!(shader.storage_buffers().len(), 1);
+    assert_eq!(shader.constant_buffers()[0].slot, 0);
+    let source = shader.source();
+    assert!(source.contains("var<workgroup> cs_shared: array<u32, 1536>;"));
+    assert_eq!(source.matches("workgroupBarrier();").count(), 2);
+    assert_eq!(source.matches("storageBarrier();").count(), 2);
+    assert!(source.contains("dx_float_to_int("));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn float_to_integer_clamps_overflow_and_clears_nan_before_float_conversion() {
     use ringdx::shaders::dxbc::ComputeShader;
 

@@ -593,11 +593,19 @@ impl Cursor<'_> {
             ));
         }
         let modifier = if word >> 31 != 0 {
-            match self.take()? {
-                1 => Modifier::Identity,
-                65 => Modifier::Negate,
-                129 => Modifier::Absolute,
-                193 => Modifier::AbsoluteNegate,
+            let extension = self.take()?;
+            if extension & 63 != 1
+                || extension & !0x0001_ffff != 0
+                || !matches!(extension >> 14, 0..=2 | 4 | 5)
+            {
+                return Err(ShaderError::unsupported(at, "DXBC operand extension"));
+            }
+            // Minimum-precision operands may execute at full 32-bit precision.
+            match (extension >> 6) & 255 {
+                0 => Modifier::Identity,
+                1 => Modifier::Negate,
+                2 => Modifier::Absolute,
+                3 => Modifier::AbsoluteNegate,
                 _ => return Err(ShaderError::unsupported(at, "DXBC operand extension")),
             }
         } else {
@@ -1605,7 +1613,7 @@ impl Program {
                             "duplicate DXBC global declaration",
                         ));
                     }
-                    if controls & !((1 << 11) | (1 << 15) | (1 << 19)) != 0 {
+                    if controls & !((1 << 11) | (1 << 15) | (1 << 16) | (1 << 19)) != 0 {
                         return Err(ShaderError::unsupported(at, "DXBC global flags"));
                     }
                     global_flags_declared = true;

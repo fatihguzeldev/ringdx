@@ -647,7 +647,7 @@ async fn verify_dxbc_texture(
             .create_texture_2d(
                 Texture2DDesc {
                     bind: TextureBind(0),
-                    usage: TextureUsage::Staging(CpuAccess::READ),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
                     ..desc
                 },
                 None,
@@ -670,6 +670,14 @@ async fn verify_dxbc_texture(
             )));
         }
         map.unmap().map_err(js)?;
+    }
+    let event = device.create_event_query().map_err(js)?;
+    context.end_event(renderer, &event).map_err(js)?;
+    renderer.wait().await.map_err(js)?;
+    if !context.get_event_data(&event).map_err(js)? {
+        return Err(js(
+            "D3D11 event query did not observe completion of the submitted queue",
+        ));
     }
     Ok(())
 }

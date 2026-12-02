@@ -27,7 +27,8 @@ const PRIMITIVE_BYTES: u32 = 320;
 pub(super) struct State {
     programs: HashMap<*const Pipeline, (Weak<Pipeline>, Rc<Program>)>,
     empty: Option<wgpu::Buffer>,
-    reduction: Option<wgpu::ComputePipeline>,
+    predicate_reduction: Option<wgpu::ComputePipeline>,
+    count_reduction: Option<wgpu::ComputePipeline>,
 }
 
 struct Program {
@@ -155,7 +156,9 @@ impl Renderer {
         if total == 0 {
             return Ok(());
         }
-        if scopes.iter().any(|scope| scope.size() != 4) {
+        if scopes.iter().any(|scope| scope.size() != 4)
+            || draw.occlusion_counts.iter().any(|scope| scope.size() != 8)
+        {
             return Err(RenderError::InvalidCall);
         }
         let stages = draw
@@ -276,7 +279,7 @@ impl Renderer {
                 width,
                 triangles,
                 &program,
-                !scopes.is_empty(),
+                !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
             );
             let config = uniform(&self.device, &words);
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -310,25 +313,34 @@ impl Renderer {
                 1,
             );
         }
-        for scope in scopes {
-            let result = self.realize_buffer_memory(scope)?;
-            let pipeline = self.software.draw.reduction.get_or_insert_with(|| kernel(
-                &self.device, "Direct3D software predicate",
-                "@group(0) @binding(0) var<storage,read> samples:vec2<u32>;
-                 @group(0) @binding(1) var<storage,read_write> answer:atomic<u32>;
-                 @compute @workgroup_size(1) fn reduce(){atomicOr(&answer,u32(any(samples!=vec2<u32>(0u))));}",
-                "reduce"
-            ));
-            encode(
-                &mut encoder,
-                &self.device,
-                pipeline,
-                &[&count, &result],
-                [1, 1],
-            );
+        for (pending, counted) in [(scopes, false), (draw.occlusion_counts, true)] {
+            for scope in pending {
+                let result = self.realize_buffer_memory(scope)?;
+                let state = &mut self.software.draw;
+                let (pipeline, entry) = if counted {
+                    (&mut state.count_reduction, "reduce_counted")
+                } else {
+                    (&mut state.predicate_reduction, "reduce_predicate")
+                };
+                let pipeline = pipeline.get_or_insert_with(|| {
+                    kernel(
+                        &self.device,
+                        "Direct3D software occlusion",
+                        include_str!("reduce.wgsl"),
+                        entry,
+                    )
+                });
+                encode(
+                    &mut encoder,
+                    &self.device,
+                    pipeline,
+                    &[&count, &result],
+                    [1, 1],
+                );
+            }
         }
         self.queue.submit([encoder.finish()]);
-        for scope in scopes {
+        for scope in scopes.iter().chain(draw.occlusion_counts) {
             self.mark_buffer_memory_written(scope);
         }
         self.release_compute_bindings(&program.capture);

@@ -132,15 +132,33 @@ impl Probe {
         let replace = state(Compare::Less, Compare::Always, StencilOp::Replace)?;
         let equal = state(Compare::Equal, Compare::Equal, StencilOp::Keep)?;
         let less = state(Compare::Less, Compare::Equal, StencilOp::Keep)?;
-        for (mask, depth_state, stencil_ref, expected) in [
-            (0x81, &replace, 7, [191, 64, 0, 255]),
-            (0xff, &equal, 3, [191, 64, 0, 255]),
-            (0xff, &less, 3, [0, 255, 0, 255]),
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        let counts = if renderer.supports_counted_occlusion() {
+            let outer = device.create_occlusion_query().map_err(js)?;
+            let inner = device.create_occlusion_query().map_err(js)?;
+            ctx.begin_occlusion_query(&outer).map_err(js)?;
+            Some((outer, inner))
+        } else {
+            None
+        };
+        for (mask, depth_state, stencil_ref, expected, passed) in [
+            (0x81, &replace, 7, [191, 64, 0, 255], 8),
+            (0xff, &equal, 3, [191, 64, 0, 255], 0),
+            (0xff, &less, 3, [0, 255, 0, 255], 24),
         ] {
             ctx.set_depth_stencil_state(Some(depth_state), stencil_ref)
                 .map_err(js)?;
             ctx.set_blend_state(None, None, mask).map_err(js)?;
+            ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+            if let Some((_, query)) = &counts {
+                ctx.begin_occlusion_query(query).map_err(js)?;
+            }
             ctx.draw(renderer, 3, 0).map_err(js)?;
+            if let Some((_, query)) = &counts {
+                ctx.end_occlusion_query(renderer, query).map_err(js)?;
+            }
+            ctx.end_occlusion_predicate(renderer, &predicate)
+                .map_err(js)?;
             ctx.copy_texture_2d(renderer, &copy, &multisample)
                 .map_err(js)?;
             ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&copy, 0, 0))
@@ -163,6 +181,23 @@ impl Probe {
                 )));
             }
             mapping.unmap().map_err(js)?;
+            if ctx.get_occlusion_predicate_data(&predicate).map_err(js)? != Some(passed != 0) {
+                return Err(js(
+                    "software 8x predicate differed from visible sample mask",
+                ));
+            }
+            if let Some((_, query)) = &counts
+                && ctx.get_occlusion_query_data(query).map_err(js)? != Some(passed)
+            {
+                return Err(js("software 8x query count differed from visible samples"));
+            }
+        }
+        if let Some((outer, _)) = &counts {
+            ctx.end_occlusion_query(renderer, outer).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if ctx.get_occlusion_query_data(outer).map_err(js)? != Some(32) {
+                return Err(js("software 8x query did not accumulate in draw order"));
+            }
         }
         Ok(())
     }

@@ -543,6 +543,9 @@ impl Renderer {
             }
             return self.render_software(draw, scissor.unwrap(), scopes);
         }
+        if !draw.occlusion_counts.is_empty() {
+            return Err(RenderError::Unsupported);
+        }
         if !matches!(samples, 1 | 4)
             || draw
                 .targets

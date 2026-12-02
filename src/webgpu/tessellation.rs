@@ -28,6 +28,8 @@ use wgpu::{
     util::DeviceExt,
 };
 
+mod statistics;
+
 const THREADS: u32 = 64;
 const MAX_POINTS: u32 = 4225;
 const MAX_INDICES: u32 = 24576;
@@ -38,6 +40,8 @@ pub(super) struct State {
     meshes: HashMap<TessellationDomain, wgpu::ComputePipeline>,
     finish: Option<Finish>,
     scratch: Option<(ScratchLayout, Rc<Scratch>)>,
+    limit_measured_hull: Option<wgpu::ComputePipeline>,
+    statistics: Option<wgpu::ComputePipeline>,
     programs: HashMap<(*const TessellationPipeline, [textures::SamplerSettings; 2]), Compiled>,
 }
 
@@ -148,6 +152,23 @@ impl Renderer {
         if instances == 0 {
             return Ok(());
         }
+        let guarded;
+        let draw_count = if !draw.pipeline_statistics.is_empty()
+            && let Some(predicate) = draw.predicate
+        {
+            use super::predication::Arguments;
+            let vertices = [draw.range.end - draw.range.start];
+            let arguments =
+                draw_count.map_or(Arguments::Direct(&vertices), |buffer| Arguments::Indirect {
+                    buffer,
+                    offset: 0,
+                    count: 1,
+                });
+            guarded = self.guard_arguments(predicate, arguments)?;
+            Some(&guarded)
+        } else {
+            draw_count
+        };
         let constants = [
             (
                 pass.hull_constants,
@@ -393,12 +414,19 @@ impl Renderer {
         )?
         .encode(&mut encoder);
 
-        let hull_config = self.tessellation_uniform(&[
+        let hull_words = [
             count,
             0,
             plan.capture_register_count(),
             page.first_primitive,
-        ]);
+        ];
+        let hull_config = if !draw.pipeline_statistics.is_empty()
+            && let Some(draw_count) = draw_count
+        {
+            self.measure_hull_bounds(&mut encoder, hull_words, draw_count, corners)
+        } else {
+            self.tessellation_uniform(&hull_words)
+        };
         let binding = hull.resources(
             &self.device,
             [
@@ -477,7 +505,17 @@ impl Renderer {
             ],
             [count, 1],
         );
+        self.record_tessellation_statistics(
+            &mut encoder,
+            draw.pipeline_statistics,
+            &hull_config,
+            &scratch.domain_config,
+            &params,
+        )?;
         self.queue.submit([encoder.finish()]);
+        for scope in draw.pipeline_statistics {
+            self.mark_buffer_memory_written(scope);
+        }
         let streams = [Some(VertexStream {
             slot: 0,
             data: BufferData::Device(scratch.raster_stream.clone()),

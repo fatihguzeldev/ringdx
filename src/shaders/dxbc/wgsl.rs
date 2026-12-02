@@ -653,7 +653,7 @@ fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings:
             )
             .unwrap();
         }
-        writeln!(result, ") -> LinkedVaryings {{ return dx_run_vertex(").unwrap();
+        write!(result, ") -> LinkedVaryings {{ return dx_run_vertex(").unwrap();
         for (index, input) in shader.input.iter().enumerate() {
             if index != 0 {
                 result.push(',');

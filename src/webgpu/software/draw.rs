@@ -1,5 +1,6 @@
 use super::{
-    COLOR, ColorLayout, Kind, OUTPUT, RASTER, depth_kind, depth_words, encode, kernel, uniform,
+    COLOR, ColorLayout, Kind, OUTPUT, PackedSurface, RASTER, depth_kind, depth_words, encode,
+    kernel, uniform,
 };
 use crate::{
     graphics::{
@@ -209,9 +210,26 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
     }
 }
 
+enum AttachmentWords {
+    Single(wgpu::Buffer),
+    Packed(Rc<PackedSurface>),
+}
+
+impl AttachmentWords {
+    fn at(&self, row: u32) -> (&wgpu::Buffer, u32, u32) {
+        match self {
+            Self::Single(buffer) => (buffer, 0, u32::MAX),
+            Self::Packed(surface) => {
+                let slab = surface.slab_at(row);
+                (&slab.words, slab.first_row, slab.first_row + slab.rows)
+            }
+        }
+    }
+}
+
 struct ColorTarget<'a> {
     native: Option<super::native::Color<'a>>,
-    words: wgpu::Buffer,
+    words: AttachmentWords,
     row_bytes: u64,
     offset: u64,
     layout: ColorLayout,
@@ -230,11 +248,28 @@ impl<'a> ColorBindings<'a> {
         self.first.iter().chain(&self.rest)
     }
 
-    fn buffer<'b>(&'b self, empty: &'b wgpu::Buffer) -> &'b wgpu::Buffer {
-        self.combined
-            .as_ref()
-            .or_else(|| self.first.as_ref().map(|(_, color)| &color.words))
-            .unwrap_or(empty)
+    fn binding<'b>(&'b self, row: u32, empty: &'b wgpu::Buffer) -> (&'b wgpu::Buffer, u32) {
+        if let Some(combined) = &self.combined {
+            return (combined, row);
+        }
+        self.first.as_ref().map_or((empty, 0), |(_, color)| {
+            let (buffer, origin, _) = color.words.at(row);
+            (buffer, origin)
+        })
+    }
+
+    fn tile(&self, scissor: Rect, depth: &AttachmentWords, top: u32) -> Rect {
+        let bound = (top + self.row_count)
+            .min(scissor.bottom)
+            .min(depth.at(top).2);
+        let bottom = self
+            .targets()
+            .fold(bound, |end, (_, color)| end.min(color.words.at(top).2));
+        Rect {
+            top,
+            bottom,
+            ..scissor
+        }
     }
 
     fn read(
@@ -268,10 +303,11 @@ impl<'a> ColorBindings<'a> {
             return;
         };
         for (_, target) in self.targets() {
-            let first = target.row_bytes * u64::from(rect.top);
+            let (buffer, origin, _) = target.words.at(rect.top);
+            let first = target.row_bytes * u64::from(rect.top - origin);
             let size = target.row_bytes * u64::from(rect.bottom - rect.top);
             let staged = (combined, target.offset);
-            let resident = (&target.words, first);
+            let resident = (buffer, first);
             let (source, dest) = if import {
                 (resident, staged)
             } else {
@@ -281,9 +317,14 @@ impl<'a> ColorBindings<'a> {
         }
     }
 
-    fn append_params(&self, words: &mut Vec<u32>, draw: &Draw<'_>, slots: usize, top: u32) {
-        let origin = if self.combined.is_some() { top } else { 0 };
-        words.extend([origin, 0, 0, 0]);
+    fn append_params(
+        &self,
+        words: &mut Vec<u32>,
+        draw: &Draw<'_>,
+        slots: usize,
+        origins: [u32; 2],
+    ) {
+        words.extend([origins[0], origins[1], 0, 0]);
         let blend = |equation: Option<Blend>| {
             equation.map_or([0; 4], |value| {
                 [
@@ -337,10 +378,13 @@ impl Renderer {
                 Some(self.software_native_color(image)?)
             };
             let words = match &native {
-                Some(native) => native.words.clone(),
-                None => self.software_surface(image)?,
+                Some(native) => AttachmentWords::Single(native.words.clone()),
+                None => AttachmentWords::Packed(self.packed_surface(image)?),
             };
-            let bytes = words.size() / u64::from(image.height());
+            let bytes = u64::from(image.width())
+                * u64::from(image.sample_count())
+                * u64::from(layout.words())
+                * 4;
             row_bytes += bytes;
             let target = (
                 slot,
@@ -552,7 +596,6 @@ impl Renderer {
             })
             .clone();
         let colors = self.software_color_bindings(draw, color_layouts, scissor)?;
-        let color = colors.buffer(&empty);
         let native_depth = match draw.depth {
             Some(image) if !self.uses_packed_samples(image) => {
                 Some(self.software_native_depth(image)?)
@@ -560,21 +603,22 @@ impl Renderer {
             _ => None,
         };
         let depth = match (&native_depth, draw.depth) {
-            (Some(native), _) => native.words.clone(),
-            (None, Some(image)) => self.software_surface(image)?,
-            _ => self
-                .software
-                .draw
-                .empty_depth
-                .get_or_insert_with(|| {
-                    self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Direct3D unused software depth attachment"),
-                        size: 8,
-                        usage: wgpu::BufferUsages::STORAGE,
-                        mapped_at_creation: false,
+            (Some(native), _) => AttachmentWords::Single(native.words.clone()),
+            (None, Some(image)) => AttachmentWords::Packed(self.packed_surface(image)?),
+            _ => AttachmentWords::Single(
+                self.software
+                    .draw
+                    .empty_depth
+                    .get_or_insert_with(|| {
+                        self.device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Direct3D unused software depth attachment"),
+                            size: 8,
+                            usage: wgpu::BufferUsages::STORAGE,
+                            mapped_at_creation: false,
+                        })
                     })
-                })
-                .clone(),
+                    .clone(),
+            ),
         };
         let count = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software passed samples"),
@@ -669,8 +713,7 @@ impl Renderer {
             })
             .collect::<Result<_>>()?;
         let height = scissor.bottom - scissor.top;
-        let rows = colors.row_count;
-        let paged = rows < height;
+        let paged = colors.tile(scissor, &depth, scissor.top).bottom < scissor.bottom;
         let workgroups = |rows: u32| {
             [
                 (scissor.right - scissor.left).div_ceil(8),
@@ -678,17 +721,28 @@ impl Renderer {
                 1,
             ]
         };
-        let guard = |renderer: &mut Self, rows| {
+        let mut guarded = None;
+        let mut guarded_tiles = HashMap::new();
+        if let Some(predicate) = draw.predicate {
             use crate::webgpu::predication::Arguments;
-            draw.predicate
-                .map(|predicate| {
-                    renderer.guard_arguments(predicate, Arguments::Direct(&workgroups(rows)))
-                })
-                .transpose()
-        };
-        let guarded = guard(self, rows)?;
-        let tail = height % rows;
-        let guarded_tail = if tail != 0 { guard(self, tail)? } else { None };
+            let mut guard =
+                |groups: [u32; 3]| self.guard_arguments(predicate, Arguments::Direct(&groups));
+            if paged {
+                let mut top = scissor.top;
+                while top < scissor.bottom {
+                    let tile = colors.tile(scissor, &depth, top);
+                    let groups = workgroups(tile.bottom - tile.top);
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        guarded_tiles.entry(groups[1])
+                    {
+                        entry.insert(guard(groups)?);
+                    }
+                    top = tile.bottom;
+                }
+            } else {
+                guarded = Some(guard(workgroups(height))?);
+            }
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, true);
@@ -773,7 +827,8 @@ impl Renderer {
                 .encode(&mut encoder);
                 (&buffers.output, vertex_count, 0)
             };
-            let configuration = |tile| {
+            let configuration = |tile: Rect| {
+                let origins = [colors.binding(tile.top, &empty).1, depth.at(tile.top).1];
                 uniform(
                     &self.device,
                     &params(
@@ -787,7 +842,7 @@ impl Renderer {
                             first_captured,
                             u32::from(captured.is_some() || assemble),
                         ],
-                        &colors,
+                        (&colors, origins),
                     ),
                 )
             };
@@ -807,12 +862,11 @@ impl Renderer {
             );
             pass.dispatch_workgroups(primitives_on_page.div_ceil(64), 1, 1);
             drop(pass);
-            for top in (scissor.top..scissor.bottom).step_by(rows as usize) {
-                let tile = Rect {
-                    top,
-                    bottom: (top + rows).min(scissor.bottom),
-                    ..scissor
-                };
+            let mut top = scissor.top;
+            while top < scissor.bottom {
+                let tile = colors.tile(scissor, &depth, top);
+                let (color_words, _) = colors.binding(top, &empty);
+                let (depth_words, _, _) = depth.at(top);
                 let tile_config = paged.then(|| {
                     colors.stage_rows(&mut encoder, tile, true);
                     configuration(tile)
@@ -825,8 +879,8 @@ impl Renderer {
                     &[
                         (0, output),
                         (1, &primitives),
-                        (2, color),
-                        (3, &depth),
+                        (2, color_words),
+                        (3, depth_words),
                         (4, tile_config.as_ref().unwrap_or(&config)),
                         (5, &count),
                         (6, vertex_count),
@@ -836,22 +890,18 @@ impl Renderer {
                 if let Some(resources) = &fragment_resources {
                     pass.set_bind_group(1, &resources.group, &[]);
                 }
-                let tile_rows = tile.bottom - tile.top;
-                let indirect = if tile_rows == rows {
-                    &guarded
-                } else {
-                    &guarded_tail
-                };
+                let [x, y, z] = workgroups(tile.bottom - tile.top);
+                let indirect = guarded.as_ref().or_else(|| guarded_tiles.get(&y));
                 if let Some(indirect) = indirect {
                     pass.dispatch_workgroups_indirect(indirect, 0);
                 } else {
-                    let [x, y, z] = workgroups(tile_rows);
                     pass.dispatch_workgroups(x, y, z);
                 }
                 drop(pass);
                 if paged {
                     colors.stage_rows(&mut encoder, tile, false);
                 }
+                top = tile.bottom;
             }
             first += page_units;
         }
@@ -967,7 +1017,7 @@ fn params(
     program: &Program,
     count: bool,
     [primitives, first, bounded]: [u32; 3],
-    colors: &ColorBindings<'_>,
+    (colors, origins): (&ColorBindings<'_>, [u32; 2]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
     let viewport = draw.viewport;
@@ -1043,6 +1093,6 @@ fn params(
         draw.line_rasterization as u32 | (u32::from(draw.raster.fill == FillMode::Wireframe) << 2),
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage()),
     ]);
-    colors.append_params(&mut words, draw, program.color_slots, scissor.top);
+    colors.append_params(&mut words, draw, program.color_slots, origins);
     words
 }

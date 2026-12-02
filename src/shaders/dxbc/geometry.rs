@@ -125,7 +125,7 @@ impl GeometryShader {
             .flatten()
             .any(|param| match param.system_value {
                 SystemValue::Arbitrary | SystemValue::Position => false,
-                SystemValue::ViewportArrayIndex => {
+                SystemValue::ViewportArrayIndex | SystemValue::RenderTargetArrayIndex => {
                     param.mask.count_ones() != 1
                         || param.component_type != super::ComponentType::Uint
                         || param.semantic_index != 0

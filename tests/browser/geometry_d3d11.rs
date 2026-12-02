@@ -446,6 +446,75 @@ impl Probe {
             [blue, green, green, green, green, green, blue, blue],
         )
         .await?;
+
+        let routed = device
+            .create_geometry_shader(&modern_shader_bytes::geometry_render_target_index_shader())
+            .map_err(js)?;
+        let raw_index = device
+            .create_pixel_shader(&modern_shader_bytes::system_value_pixel_shader_at(
+                "SV_RenderTargetArrayIndex",
+                4,
+                2,
+                16,
+            ))
+            .map_err(js)?;
+        context.set_geometry_shader(Some(&routed)).map_err(js)?;
+        context.set_rasterizer_state(None).map_err(js)?;
+        context
+            .set_cull_mode(Cull::None)
+            .map_err(js)?;
+        context
+            .set_viewports(&[Viewport { width: 8., ..left }])
+            .map_err(js)?;
+        for samples in [1, 8] {
+            let fail = |label, error| js(format!("array routing {samples}x {label}: {error:?}"));
+            let layered = if samples == 1 {
+                device.create_texture_2d_array(desc, 4, None)
+            } else {
+                device.create_multisampled_texture_2d_array(desc, samples, 4)
+            }
+            .map_err(|error| fail("texture", error))?;
+            let selected = device
+                .create_render_target_view_at_layers(&layered, 0, 1..4)
+                .map_err(|error| fail("view", error))?;
+            context.set_render_target(Some(&selected)).map_err(|error| fail("binding", error))?;
+            let check_layers = async |renderer: &mut Renderer, expected: [[u8; 4]; 4]| {
+                for (layer, expected) in expected.into_iter().enumerate() {
+                    let layer = layer as u32;
+                    if samples == 1 {
+                        context.copy_texture_region_at_layer(
+                            renderer,
+                            (&readback, 0, 0, [0, 0]),
+                            (&layered, 0, layer, None),
+                        )
+                    } else {
+                        context.resolve_texture_2d(renderer, (&output, 0, 0), (&layered, 0, layer))
+                            .and_then(|()| context.copy_texture_2d(renderer, &readback, &output))
+                    }
+                    .map_err(|error| fail("transfer", error))?;
+                    let map = context
+                        .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                        .await
+                        .map_err(js)?;
+                    if map.bytes().unwrap().chunks_exact(4).any(|pixel| pixel != expected) {
+                        return Err(js(format!(
+                            "Geometry array routing {samples}x, slice {layer}: {:?}, expected {expected:?}",
+                            &map.bytes().unwrap()[..4],
+                        )));
+                    }
+                    map.unmap().map_err(js)?;
+                }
+                Ok(())
+            };
+            context.clear_render_target_view(renderer, &selected, [0., 0., 1., 1.]).map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            context.draw(renderer, 2, 0).map_err(|error| fail("draw", error))?;
+            check_layers(renderer, [[0; 4], red, green, blue]).await?;
+
+            context.set_pixel_shader(Some(&raw_index)).map_err(js)?;
+            context.draw(renderer, 1, 3).map_err(|error| fail("index draw", error))?;
+            check_layers(renderer, [[0; 4], green, green, blue]).await?;
+        }
         Ok(())
     }
 }

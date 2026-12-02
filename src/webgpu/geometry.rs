@@ -13,7 +13,7 @@ use crate::{
         programmable::IndexWidth,
     },
     shaders::dxbc::{
-        GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader, ResourceStage,
+        GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader, ResourceStage, SystemValue,
     },
 };
 use std::{
@@ -432,17 +432,22 @@ impl Renderer {
                 }
             }
         }
-        // The indirect raster draw consumes the final expansion, after the other streams have been stored.
+        let layers = draw.render_layers.layer_count();
+        let layer_output = raster_stream.filter(|_| layers > 1).and_then(|_| {
+            plan.raster_outputs()
+                .iter()
+                .find(|output| output.system_value == SystemValue::RenderTargetArrayIndex)
+        });
+        // Stream output sees the full strip; only rasterization filters it by layer.
         let streams = (0..4u8)
             .filter(|&stream| Some(stream) != raster_stream && outputs & (1 << stream) != 0)
-            .chain(raster_stream);
+            .chain(
+                raster_stream
+                    .filter(|&stream| layer_output.is_none() || outputs & (1 << stream) != 0),
+            );
+        let expansion = [invocations, shader.max_vertices(), registers, factor];
         for stream in streams {
-            self.expand_geometry_stream(
-                &mut encoder,
-                scratch,
-                [invocations, shader.max_vertices(), registers, factor],
-                stream,
-            )?;
+            self.expand_geometry_stream(&mut encoder, scratch, expansion, stream, None)?;
             self.encode_stream_output(
                 &mut encoder,
                 geometry,
@@ -453,33 +458,57 @@ impl Renderer {
             )?;
         }
         self.queue.submit([encoder.finish()]);
-        if raster_stream.is_none() {
+        let Some(stream) = raster_stream else {
             return Ok(());
+        };
+        let streams = [Some(VertexStream {
+            slot: 0,
+            data: BufferData::Device(scratch.raster_stream.clone()),
+            byte_offset: 0,
+            stride: registers * 16,
+            per_instance: false,
+        })];
+        let raster = Draw {
+            predicate: None,
+            geometry: None,
+            streams: &streams,
+            indices: None,
+            base_vertex: 0,
+            range: 0..vertices,
+            instances: 0..1,
+            raster: draw.raster.clone(),
+            ..*draw
+        };
+        let indirect = IndirectRaster::captured(&scratch.arguments, &scratch.raster);
+        let Some(output) = layer_output else {
+            return self.render_modern_draw(&raster, scopes, Some(&indirect));
+        };
+        for layer in 0..layers {
+            self.flush()?;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.expand_geometry_stream(
+                &mut encoder,
+                scratch,
+                expansion,
+                stream,
+                Some([layers, layer, output.location, output.mask.trailing_zeros()]),
+            )?;
+            self.queue.submit([encoder.finish()]);
+            let attachments = draw.render_layers.select(layer);
+            self.render_modern_draw(
+                &Draw {
+                    targets: attachments.targets,
+                    depth: attachments.depth,
+                    range: raster.range.clone(),
+                    instances: 0..1,
+                    raster: raster.raster.clone(),
+                    ..raster
+                },
+                scopes,
+                Some(&indirect),
+            )?;
         }
-        self.render_modern_draw(
-            &Draw {
-                predicate: None,
-                geometry: None,
-                streams: &[Some(VertexStream {
-                    slot: 0,
-                    data: BufferData::Device(scratch.raster_stream.clone()),
-                    byte_offset: 0,
-                    stride: registers * 16,
-                    per_instance: false,
-                })],
-                indices: None,
-                base_vertex: 0,
-                range: 0..vertices,
-                instances: 0..1,
-                raster: draw.raster.clone(),
-                ..*draw
-            },
-            scopes,
-            Some(&IndirectRaster::captured(
-                &scratch.arguments,
-                &scratch.raster,
-            )),
-        )
+        Ok(())
     }
 
     fn expand_geometry_stream(
@@ -488,6 +517,7 @@ impl Renderer {
         scratch: &Scratch,
         [invocations, max_vertices, registers, factor]: [u32; 4],
         stream: u8,
+        filter: Option<[u32; 4]>,
     ) -> Result<()> {
         let groups = grid(
             invocations,
@@ -502,14 +532,14 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Direct3D geometry strip constants"),
                 contents: bytemuck::bytes_of(&[
-                    invocations,
-                    max_vertices,
-                    registers,
-                    factor,
-                    groups[0] * THREADS,
-                    invocations.div_ceil(THREADS),
-                    u32::from(stream),
-                    0,
+                    [invocations, max_vertices, registers, factor],
+                    [
+                        groups[0] * THREADS,
+                        invocations.div_ceil(THREADS),
+                        u32::from(stream),
+                        0,
+                    ],
+                    filter.unwrap_or_default(),
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -905,7 +935,7 @@ impl Strips {
                 compute::buffer_layout(0, Storage { read_only: true }, 16),
                 compute::buffer_layout(1, Storage { read_only: true }, 4),
                 compute::buffer_layout(2, Storage { read_only: false }, 16),
-                compute::buffer_layout(3, Uniform, 32),
+                compute::buffer_layout(3, Uniform, 48),
                 compute::buffer_layout(4, Storage { read_only: false }, 4),
                 compute::buffer_layout(5, Storage { read_only: false }, 4),
                 compute::buffer_layout(6, Storage { read_only: false }, 16),

@@ -2308,10 +2308,16 @@ impl Program {
                     let (system, semantic_index) = match code {
                         96 | 97 | 99 | 100 | 102 | 103 => match operands.take()? {
                             1 => (SystemValue::Position, None),
-                            5 if stage == Stage::Pixel
-                                || stage == Stage::Geometry && code >= 102 =>
+                            system @ (4 | 5)
+                                if stage == Stage::Pixel
+                                    || stage == Stage::Geometry && code >= 102 =>
                             {
-                                (SystemValue::ViewportArrayIndex, None)
+                                let value = if system == 4 {
+                                    SystemValue::RenderTargetArrayIndex
+                                } else {
+                                    SystemValue::ViewportArrayIndex
+                                };
+                                (value, None)
                             }
                             6 => (SystemValue::VertexId, None),
                             8 => (SystemValue::InstanceId, None),

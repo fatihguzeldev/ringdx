@@ -1165,7 +1165,10 @@ struct Varying<'a> {
 fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'a>>, ShaderError> {
     let mut varyings = Vec::new();
     for input in &pixel.input {
-        if input.system_value != SystemValue::Arbitrary {
+        if !matches!(
+            input.system_value,
+            SystemValue::Arbitrary | SystemValue::RenderTargetArrayIndex
+        ) {
             continue;
         }
         let index = input.location as usize;
@@ -1174,10 +1177,13 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
             continue;
         }
         let output = vertex.output.iter().find(|output| {
-            output.system_value == SystemValue::Arbitrary
+            output.system_value == input.system_value
                 && input.semantic.eq_ignore_ascii_case(&output.semantic)
                 && input.semantic_index == output.semantic_index
         });
+        if output.is_none() && input.system_value == SystemValue::RenderTargetArrayIndex {
+            continue;
+        }
         if output.is_none_or(|output| {
             output.location != input.location
                 || output.component_type != input.component_type

@@ -54,6 +54,15 @@ pub fn geometry_point_to_triangle_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn geometry_viewport_index_shader() -> Vec<u8> {
+    geometry_routing_shader(5, "SV_ViewportArrayIndex")
+}
+
+#[allow(dead_code)]
+pub fn geometry_render_target_index_shader() -> Vec<u8> {
+    geometry_routing_shader(4, "SV_RenderTargetArrayIndex")
+}
+
+fn geometry_routing_shader(system: u32, semantic: &str) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![
         0x0100_085d, // point input
@@ -63,7 +72,7 @@ pub fn geometry_viewport_index_shader() -> Vec<u8> {
         0x0400_005f, 0x0020_10f2, 1, 1, // COLOR for point 0
         0x0400_0067, 0x0010_20f2, 0, 1,
         0x0300_0065, 0x0010_20f2, 1,
-        0x0400_0067, 0x0010_2012, 2, 5, // viewport index o2.x
+        0x0400_0067, 0x0010_2012, 2, system, // view or target index o2.x
     ];
     for [x, y] in [[-1.0f32, 1.0], [3.0, 1.0], [-1.0, -3.0]] {
         #[rustfmt::skip]
@@ -82,7 +91,7 @@ pub fn geometry_viewport_index_shader() -> Vec<u8> {
         &[
             ("SV_Position", 1, 0),
             ("COLOR", 0, 1),
-            ("SV_ViewportArrayIndex", 5, 2),
+            (semantic, system, 2),
         ],
         &instructions,
     )
@@ -1906,7 +1915,7 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
-            (5 | 6 | 8..=10 | 66, _) => (0, 1, 1),
+            (4..=6 | 8..=10 | 66, _) => (0, 1, 1),
             (14 | 65 | 67 | 68, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),

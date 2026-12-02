@@ -204,9 +204,15 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
                     writeln!(fragment, "values[{slot}][{lane}] = {value};").unwrap();
                     continue;
                 }
-                if input.system_value == SystemValue::ViewportArrayIndex {
+                if matches!(
+                    input.system_value,
+                    SystemValue::ViewportArrayIndex | SystemValue::RenderTargetArrayIndex
+                ) {
                     let component = read.trailing_zeros();
-                    let index = viewport_output.map_or_else(
+                    let routing_output = outputs
+                        .iter()
+                        .find(|output| output.system_value == input.system_value);
+                    let index = routing_output.map_or_else(
                         || "0u".to_owned(),
                         |output| {
                             format!(

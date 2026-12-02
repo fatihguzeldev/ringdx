@@ -1,6 +1,7 @@
 struct Params {
     segments: vec4<u32>,
     raster: vec4<u32>,
+    layer: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> source: array<vec4<u32>>;
@@ -12,6 +13,13 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> draw_arguments: array<u32>;
 
 var<workgroup> scan: array<u32, 64>;
+
+fn raster_layer_matches(leading: u32) -> bool {
+    if params.layer.x == 0u { return true; }
+    let word = leading * (params.segments.z + 1u) + 1u + params.layer.z;
+    let raw = source[word][params.layer.w];
+    return select(raw, 0u, raw >= params.layer.x) == params.layer.y;
+}
 
 fn count_vertices(invocation: u32) -> u32 {
     let first = invocation * params.segments.y;
@@ -27,7 +35,7 @@ fn count_vertices(invocation: u32) -> u32 {
             strip = 0u;
         }
         strip += 1u;
-        if strip >= factor {
+        if strip >= factor && raster_layer_matches(first + vertex + 1u - factor) {
             count += factor;
         }
     }
@@ -106,7 +114,7 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
             strip = 0u;
         }
         strip += 1u;
-        if strip < factor {
+        if strip < factor || !raster_layer_matches(slot + 1u - factor) {
             continue;
         }
         if factor == 3u {

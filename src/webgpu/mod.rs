@@ -3,6 +3,7 @@ mod canvas;
 mod canvas_copy;
 mod composite;
 mod mip;
+mod prepare;
 mod programmable;
 mod readback;
 mod refresh;
@@ -705,6 +706,9 @@ impl Render for Renderer {
         self.queue
             .on_submitted_work_done(move || finished.complete());
         Ok(Some(pending))
+    }
+    async fn prepare_images(&mut self, images: &[Image]) -> Result<()> {
+        self.prepare_surface_images(images).await
     }
     fn preload(&mut self, image: &Image) -> Result<()> {
         if image.format() == PixelFormat::Index8 {

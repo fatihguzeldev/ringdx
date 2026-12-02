@@ -481,6 +481,18 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+
+    /// Prepare fresh zero-initialized surfaces before the API publishes a new buffer set.
+    fn prepare_images(
+        &mut self,
+        images: &[Image],
+    ) -> impl std::future::Future<Output = Result<(), RenderError>>
+    where
+        Self: Sized,
+    {
+        std::future::ready(images.iter().try_for_each(|image| self.preload(image)))
+    }
+
     fn preload(&mut self, _image: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }

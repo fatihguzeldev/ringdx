@@ -199,7 +199,7 @@ impl SharedResources {
             adapter: device
                 .factory()
                 .adapter_guid(device.creation_parameters().adapter)?,
-            backend: device.backend_loss(),
+            backend: device.backend_loss().cloned(),
             creator: device.process_id(),
         });
         if self.tokens.len() == self.tokens.capacity() {
@@ -228,7 +228,12 @@ impl SharedResources {
                 .factory()
                 .adapter_guid(device.creation_parameters().adapter)?,
         )?;
-        if b.desc != desc {
+        let same_backend = match (b.backend(), device.backend_loss()) {
+            (Some(owner), Some(reader)) => owner.same_device(reader),
+            (None, None) => true,
+            _ => false,
+        };
+        if b.desc != desc || !same_backend {
             return Err(Error::INVALID_CALL);
         }
         let h = device.new_handle(Pool::Default)?;

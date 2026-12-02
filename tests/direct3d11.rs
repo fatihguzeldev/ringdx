@@ -276,3 +276,39 @@ fn legacy_textures_exported_after_replacement_belong_to_the_new_backend() {
         Err(Error::INVALID_CALL)
     ));
 }
+
+#[test]
+fn legacy_reopen_checks_the_renderer_even_for_matching_adapter_guids() {
+    use ringdx::{direct3d::programmed as d3d9, graphics::PixelFormat};
+
+    let queue = TestRenderer::default();
+    let unrelated = TestRenderer::default();
+    let profile = d3d9::SdkProfile::D3d9Ex;
+    let producer_factory = d3d9::Factory::for_renderer(profile, Default::default(), &queue);
+    let consumer_factory = d3d9::Factory::for_renderer(profile, Default::default(), &unrelated);
+    assert_eq!(
+        producer_factory.adapter_guid(0).unwrap(),
+        consumer_factory.adapter_guid(0).unwrap()
+    );
+    let params = d3d9::PresentationParameters::windowed(2, 2, PixelFormat::Xrgb8888);
+    let mut producer = producer_factory.create_device(1, 1, params).unwrap();
+    let mut compatible = producer_factory.create_device(2, 2, params).unwrap();
+    let mut foreign = consumer_factory.create_device(3, 3, params).unwrap();
+    let mut shared = d3d9::SharedResources::new();
+    let desc = d3d9::SharedTextureDesc {
+        width: 2,
+        height: 2,
+        format: PixelFormat::Abgr8888,
+        usage: d3d9::Usage(d3d9::Usage::RENDER_TARGET),
+    };
+    let (texture, token) = shared.export_texture(&mut producer, desc).unwrap();
+    let alias = shared.open_texture(&mut compatible, token, desc).unwrap();
+    assert_eq!(
+        alias.surface(0, 0).unwrap().image().id(),
+        texture.surface(0, 0).unwrap().image().id()
+    );
+    assert!(matches!(
+        shared.open_texture(&mut foreign, token, desc),
+        Err(d3d9::Error::INVALID_CALL)
+    ));
+}

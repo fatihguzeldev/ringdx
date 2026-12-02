@@ -20,9 +20,25 @@ const FAMILIES: &[(u32, &[TypedFormat])] = &[
     ),
     (15, &[Rg32Float, Rg32Uint, Rg32Sint]),
     (23, &[Rgb10A2Unorm, Rgb10A2Uint]),
+    (27, &[Rgba8Uint, Rgba8Snorm, Rgba8Sint]),
     (33, &[Rg16Float, Rg16Unorm, Rg16Uint, Rg16Snorm, Rg16Sint]),
     (39, &[R32Float, R32Uint, R32Sint]),
+    (48, &[Rg8Uint, Rg8Snorm, Rg8Sint]),
     (53, &[R16Float, R16Unorm, R16Uint, R16Snorm, R16Sint]),
+    (60, &[R8Uint, R8Snorm, R8Sint]),
+    (90, &[]),
+    (92, &[]),
+];
+
+const LEGACY_MEMBERS: &[(u32, u32, PixelFormat)] = &[
+    (27, 28, PixelFormat::Abgr8888),
+    (27, 29, PixelFormat::Abgr8888Srgb),
+    (48, 49, PixelFormat::Rg8Unorm),
+    (60, 61, PixelFormat::R8Unorm),
+    (90, 87, PixelFormat::Argb8888),
+    (90, 91, PixelFormat::Argb8888Srgb),
+    (92, 88, PixelFormat::Xrgb8888),
+    (92, 93, PixelFormat::Xrgb8888Srgb),
 ];
 
 #[derive(Clone, Copy)]
@@ -39,10 +55,18 @@ impl ColorFamily {
     }
 
     pub(in crate::direct3d11) fn storage_format(self) -> PixelFormat {
-        PixelFormat::Typed(self.members[0])
+        LEGACY_MEMBERS
+            .iter()
+            .find_map(|&(family, _, format)| (family == self.id).then_some(format))
+            .unwrap_or_else(|| PixelFormat::Typed(self.members[0]))
     }
 
     pub(in crate::direct3d11) fn view_format(self, id: u32) -> Result<PixelFormat> {
+        if let Some(format) = LEGACY_MEMBERS.iter().find_map(|&(family, member, format)| {
+            (family == self.id && member == id).then_some(format)
+        }) {
+            return Ok(format);
+        }
         self.members
             .iter()
             .find(|&&member| member as u32 == id)

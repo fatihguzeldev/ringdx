@@ -3,8 +3,8 @@ impl Probe {
     pub async fn verify_d3d11_color_casts(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
-                Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, ComputeShader, CpuAccess,
+                Device, MapMode, ShaderResourceView, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
         };
@@ -83,7 +83,11 @@ impl Probe {
         let float_shader = device
             .create_compute_shader(&modern_shader_bytes::compute_texture_shader(false))
             .map_err(js)?;
-        let read = |renderer: &mut Renderer, resource, shader, slot| -> Result<(), JsValue> {
+        let read = |renderer: &mut Renderer,
+                    resource: &ShaderResourceView,
+                    shader: &ComputeShader,
+                    slot|
+         -> Result<(), JsValue> {
             let output = device
                 .create_buffer_unordered_access_view(&results, slot..slot + 1)
                 .map_err(js)?;
@@ -129,6 +133,86 @@ impl Probe {
                 map.bytes()
             )));
         }
-        map.unmap().map_err(js)
+        map.unmap().map_err(js)?;
+
+        for (family, normalized, integer, channels, native) in [
+            (27, 28, 30, 4, [32u32, 96, 224, 255]),
+            (48, 49, 50, 2, [32, 96, 0, 1]),
+            (60, 61, 62, 1, [32, 0, 0, 1]),
+        ] {
+            let texture = device
+                .create_typeless_color_texture_2d(
+                    Texture2DDesc {
+                        width: 3,
+                        height: 2,
+                        mip_levels: 1,
+                        format: PixelFormat::Abgr8888,
+                        bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                        usage: TextureUsage::Default,
+                    },
+                    family,
+                    1,
+                    None,
+                )
+                .map_err(js)?;
+            let target = device
+                .create_color_render_target_view(&texture, normalized, 0, 0..1)
+                .map_err(js)?;
+            let uint_target = device
+                .create_color_render_target_view(&texture, integer, 0, 0..1)
+                .map_err(js)?;
+            let source = device
+                .create_color_shader_resource_view(&texture, integer, 0, 1)
+                .map_err(js)?;
+            let normalized_source = device
+                .create_color_shader_resource_view(&texture, normalized, 0, 1)
+                .map_err(js)?;
+            let last_uint = device
+                .create_compute_shader(&modern_shader_bytes::compute_uint_texture_load_at(
+                    3,
+                    [2, 1, 0],
+                ))
+                .map_err(js)?;
+            context
+                .clear_render_target_view(
+                    renderer,
+                    &target,
+                    [32. / 255., 96. / 255., 224. / 255., 1.],
+                )
+                .map_err(js)?;
+            read(renderer, &source, &uint_shader, 0)?;
+            read(renderer, &source, &last_uint, 1)?;
+            context
+                .clear_render_target_view(renderer, &uint_target, [192., 64., 16., 255.])
+                .map_err(js)?;
+            read(renderer, &normalized_source, &float_shader, 2)?;
+            context
+                .copy_buffer_with_renderer(renderer, &staging, &results)
+                .map_err(js)?;
+            let map = context
+                .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let words = bytemuck::cast_slice::<u8, u32>(map.bytes().unwrap());
+            if words[..8] != [native, native].as_flattened()[..] {
+                return Err(js(format!(
+                    "DXGI {family} packed typeless integer read: {:?}",
+                    &words[..8]
+                )));
+            }
+            let obtained: [u32; 4] =
+                std::array::from_fn(|i| (255. * f32::from_bits(words[8 + i])).round() as u32);
+            let mut expected = [192u32, 64, 16, 255];
+            if channels < 3 {
+                expected[channels..3].fill(0);
+            }
+            if obtained != expected {
+                return Err(js(format!(
+                    "DXGI {family} packed typeless normalized read: {obtained:?} != {expected:?}"
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
     }
 }

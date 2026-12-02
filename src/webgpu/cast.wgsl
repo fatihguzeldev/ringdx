@@ -1,0 +1,48 @@
+struct Params {
+    shape: vec4u,
+    layouts: vec4u,
+}
+@group(0) @binding(0) var<storage, read> source: array<u32>;
+@group(0) @binding(1) var<storage, read_write> dest: array<u32>;
+@group(0) @binding(2) var<uniform> params: Params;
+
+fn reverse_red_blue(word: u32) -> u32 {
+    return (word & 0xff00ff00u) | ((word & 255u) << 16u) | ((word >> 16u) & 255u);
+}
+
+fn decode(word: u32) -> u32 {
+    switch params.layouts.z {
+        case 1u: { return reverse_red_blue(word); }
+        case 2u: { return ((word >> 16u) & 255u) | (word & 0xff00u); }
+        case 3u: { return (word >> 16u) & 255u; }
+        default: { return word; }
+    }
+}
+
+fn encode(word: u32) -> u32 {
+    switch params.layouts.w {
+        case 1u: { return reverse_red_blue(word); }
+        case 2u: { return 0xff000000u | ((word & 255u) << 16u) | (word & 0xff00u); }
+        case 3u: { return 0xff000000u | ((word & 255u) << 16u); }
+        default: { return word; }
+    }
+}
+
+@compute @workgroup_size(8, 8)
+fn cast_pixels(@builtin(global_invocation_id) id: vec3u) {
+    let group = 4u / params.layouts.y;
+    let first = id.x * group;
+    if first >= params.shape.x || id.y >= params.shape.y {
+        return;
+    }
+    let source_mask = 0xffffffffu >> ((4u - params.layouts.x) * 8u);
+    let dest_mask = 0xffffffffu >> ((4u - params.layouts.y) * 8u);
+    var packed = 0u;
+    for (var lane = 0u; lane < group && first + lane < params.shape.x; lane += 1u) {
+        let offset = (first + lane) * params.layouts.x;
+        let source_word = source[id.y * params.shape.z + offset / 4u];
+        let value = (source_word >> ((offset & 3u) * 8u)) & source_mask;
+        packed |= (encode(decode(value)) & dest_mask) << (lane * params.layouts.y * 8u);
+    }
+    dest[id.y * params.shape.w + id.x] = packed;
+}

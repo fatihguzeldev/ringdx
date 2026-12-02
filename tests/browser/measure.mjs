@@ -379,6 +379,19 @@ async function run() {
   }
   await verifyDxgiD3d11(candidate);
   await verifyModernD3d11(candidate);
+  const xrCanvas = document.createElement("canvas");
+  xrCanvas.width = 2;
+  xrCanvas.height = 2;
+  const captureXr = new OffscreenCanvas(2, 2).getContext("2d");
+  let xrFrames = 0;
+  await verify(candidate, "verify_dxgi_xr", xrCanvas, () => {
+    captureXr.drawImage(xrCanvas, 0, 0);
+    const actual = Array.from(captureXr.getImageData(0, 0, 1, 1).data);
+    const expected = [[0, 128, 255, 255], [255, 0, 128, 255]][xrFrames++];
+    if (actual.some((channel, index) => channel !== expected[index]))
+      throw Error(`XR display frame ${xrFrames}: ${actual} expected ${expected}`);
+  });
+  if (xrFrames !== 2) throw Error(`XR display captured ${xrFrames} frames`);
   await verify(candidate, "verify_modern_constant_slots");
   await verify(candidate, "verify_modern_instance_steps");
   await verify(candidate, "verify_software_msaa");

@@ -206,3 +206,9 @@ fn blend_factor(id:u32,src:vec4f,dst:vec4f)->vec3f {
 @fragment fn present(input: Vertex) -> @location(0) vec4f {
     return textureSample(image, sample_state, coords0(input));
 }
+
+@fragment fn present_xr(input: Vertex) -> @location(0) vec4f {
+    let color = textureSample(image, sample_state, coords0(input));
+    // XR codes reserve 384..894 for the ordinary sRGB display range.
+    return vec4f((color.rgb * 1023.0 - vec3f(384.0)) / 510.0, color.a);
+}

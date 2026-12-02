@@ -1,5 +1,5 @@
 use super::pipeline::Shaders;
-use crate::graphics::{Image, PixelFormat, RenderError};
+use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat};
 
 pub(super) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
@@ -35,6 +35,17 @@ impl GpuImage {
             texture,
             view,
             sampled,
+        }
+    }
+
+    pub(super) fn prepare_xr_present(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &Shaders,
+        format: PixelFormat,
+    ) {
+        if format == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias) && self.sampled.is_none() {
+            self.sampled = Some(shaders.texture(device, &self.view));
         }
     }
 
@@ -121,6 +132,9 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
         PixelFormat::Z24S8 => wgpu::TextureFormat::Depth24PlusStencil8,
         PixelFormat::Z32Float => wgpu::TextureFormat::Depth32Float,
         PixelFormat::Z32FloatS8 => wgpu::TextureFormat::Depth32FloatStencil8,
+        PixelFormat::Typed(format @ TypedFormat::Rgb10A2XrBias) => {
+            super::typed::raw_format(format).ok_or(RenderError::Unsupported)?
+        }
         f if matches!(
             f,
             PixelFormat::Index8

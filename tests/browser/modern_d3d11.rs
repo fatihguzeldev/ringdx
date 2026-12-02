@@ -23,6 +23,134 @@ impl Probe {
     }
 }
 
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_dxgi_xr(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        capture: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        let window = 113;
+        let extent = [canvas.width(), canvas.height()];
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result = verify_xr_presentation(&mut self.renderer, window, extent, capture).await;
+        let cleanup = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(cleanup)
+    }
+}
+
+async fn verify_xr_presentation(
+    renderer: &mut Renderer,
+    window: u64,
+    extent: [u32; 2],
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage, queries::*,
+        },
+        dxgi::{AdapterDesc, Factory, Output, SwapChainDesc, SwapEffect},
+        graphics::TypedFormat,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(141)]).map_err(js)?;
+    let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let format = PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
+    let roles = device.check_format_support(89).map_err(js)?;
+    if roles != FORMAT_TEXTURE2D | FORMAT_CPU_LOCKABLE | FORMAT_DISPLAY
+        | FORMAT_CAST_WITHIN_BIT_LAYOUT | FORMAT_BACK_BUFFER_CAST {
+        return Err(js(format!("XR format roles {roles:#x}")));
+    }
+    let mut chain = factory
+        .create_swap_chain(
+            device.dxgi_device(),
+            renderer,
+            SwapChainDesc {
+                width: extent[0],
+                height: extent[1],
+                format,
+                buffer_count: 2,
+                effect: SwapEffect::Sequential,
+                output: Output::Window {
+                    handle: window,
+                    extent,
+                },
+            },
+        )
+        .await
+        .map_err(|error| js(format!("create XR swap chain: {error:?}")))?;
+    let back = device
+        .texture_from_back_buffer(chain.get_buffer(0).map_err(js)?)
+        .map_err(js)?;
+    if device.create_render_target_view(&back).is_ok()
+        || device.create_color_render_target_view(&back, 89, 0, 0..1).is_ok()
+    {
+        return Err(js("The XR type is only supported through a renderable view"));
+    }
+    let norm = device
+        .create_color_render_target_view(&back, 24, 0, 0..1)
+        .map_err(|error| js(format!("create XR UNORM view: {error:?}")))?;
+    let uint = device
+        .create_color_render_target_view(&back, 25, 0, 0..1)
+        .map_err(|error| js(format!("create XR UINT view: {error:?}")))?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: extent[0],
+                height: extent[1],
+                format,
+                mip_levels: 1,
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                bind: TextureBind(0),
+            },
+            None,
+        )
+        .map_err(js)?;
+    let context = device.immediate_context();
+    for (view, color, codes) in [
+        (
+            &norm,
+            [384. / 1023., 640. / 1023., 894. / 1023., 1.],
+            [384, 640, 894, 3],
+        ),
+        (&uint, [1023., 0., 640., 3.], [1023, 0, 640, 3]),
+    ] {
+        context
+            .clear_render_target_view(renderer, view, color)
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &back)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let encoded: u32 = codes[0] | codes[1] << 10 | codes[2] << 20 | codes[3] << 30;
+        if map.bytes().unwrap()[..4] != encoded.to_le_bytes() {
+            return Err(js(format!("XR staging for {codes:?}: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        chain.present(renderer, 0, 0).await.map_err(js)?;
+        capture.call0(&JsValue::NULL)?;
+    }
+    // A held cast view must follow BUFFER(0) across the SEQUENTIAL flip.
+    let previous = device
+        .texture_from_back_buffer(chain.get_buffer(1).map_err(js)?)
+        .map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &staging, &previous)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    if map.bytes().unwrap()[..4] != (1023u32 | 640 << 20 | 3 << 30).to_le_bytes() {
+        return Err(js(format!("XR earlier flip buffer: {:?}", map.bytes())));
+    }
+    map.unmap().map_err(js)
+}
+
 async fn verify_dxbc_draw(
     renderer: &mut Renderer,
     window: u64,

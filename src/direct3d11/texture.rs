@@ -476,6 +476,15 @@ impl Device {
                         .contains(desc.bind)
                     && (!desc.bind.contains(TextureBind::UNORDERED_ACCESS)
                         || self.supports_texture_unordered_access(format)) => {}
+            PixelFormat::Typed(TypedFormat::Rgb10A2XrBias) => {
+                if !matches!(dimension, TextureDimension::D2 | TextureDimension::D2Array)
+                    || samples != 1
+                    || desc.mip_levels != 1
+                    || !self.supports_typed_2d(desc, dimension)
+                {
+                    return Err(Error::UNSUPPORTED);
+                }
+            }
             PixelFormat::Typed(_) if staging || self.supports_typed_2d(desc, dimension) => {}
             PixelFormat::Compressed(format)
                 if !one_dimensional
@@ -572,7 +581,15 @@ impl Device {
         let PixelFormat::Typed(format) = desc.format else {
             return false;
         };
-        let roles = self.2.formats.texture_roles(desc.format);
+        let mut roles = self.2.formats.texture_roles(desc.format);
+        if format == TypedFormat::Rgb10A2XrBias {
+            let view_roles = self
+                .2
+                .formats
+                .texture_roles(PixelFormat::Typed(TypedFormat::Rgb10A2Unorm));
+            roles |=
+                view_roles & (FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE | FORMAT_RENDER_TARGET);
+        }
         typed_available(self.feature_level(), format)
             && (TextureBind::SHADER_RESOURCE
                 | TextureBind::RENDER_TARGET

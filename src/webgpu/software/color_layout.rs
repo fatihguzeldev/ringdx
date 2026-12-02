@@ -45,7 +45,7 @@ impl ColorLayout {
                 F::Rg32Float => (Float, [32, 32, 0, 0]),
                 F::Rg32Uint => (Uint, [32, 32, 0, 0]),
                 F::Rg32Sint => (Sint, [32, 32, 0, 0]),
-                F::Rgb10A2Unorm => (Unorm, [10, 10, 10, 2]),
+                F::Rgb10A2Unorm | F::Rgb10A2XrBias => (Unorm, [10, 10, 10, 2]),
                 F::Bgr565Unorm | F::Bgra5551Unorm | F::Bgra4444Unorm => {
                     (Unorm, format.packed16_channels().unwrap())
                 }

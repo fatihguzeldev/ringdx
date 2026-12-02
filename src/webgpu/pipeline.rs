@@ -368,6 +368,14 @@ impl Shaders {
         self.make_pipeline(device, format, key, "present")
     }
 
+    pub(super) fn xr_present_pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        self.make_pipeline(device, format, None, "present_xr")
+    }
+
     pub(super) fn filtered_key_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         self.make_pipeline(
             device,

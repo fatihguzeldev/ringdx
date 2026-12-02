@@ -215,7 +215,7 @@ impl Process {
                     host,
                     desc,
                     resource.format(),
-                    resource.storage.color_family(),
+                    resource.storage.color_view_family(),
                 )?;
                 let (mip, layers, dimension, _) = attachment(host, desc, &resource, false)?;
                 let mut view = device
@@ -253,7 +253,7 @@ impl Process {
             }
             (DeviceMethod::CreateShaderResourceView, Object::Texture2D(resource)) => {
                 if desc == 0 {
-                    if resource.storage.color_family().is_some() {
+                    if resource.storage.color_view_family().is_some() {
                         return Err(Error::INVALID_ARGUMENT);
                     }
                     Object::TextureSrv(device.create_shader_resource_view(
@@ -281,9 +281,9 @@ impl Process {
                             aspect,
                         )?
                     } else {
-                        let format =
-                            view.view_format(resource.format(), resource.storage.color_family())?;
-                        let mut srv = device.create_shader_resource_view_at_layers(
+                        let format = view
+                            .view_format(resource.format(), resource.storage.color_view_family())?;
+                        let mut srv = device.create_shader_resource_view_with_layers(
                             &resource,
                             view.dim,
                             view.mip,
@@ -907,7 +907,10 @@ fn attachment(
     if typeless && word(0) != format {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if word(0) != 0 && word(0) != format && (depth || resource.storage.color_family().is_none()) {
+    if word(0) != 0
+        && word(0) != format
+        && (depth || resource.storage.color_view_family().is_none())
+    {
         return Err(Error::UNSUPPORTED);
     }
     let flags = DepthReadOnly::from_bits(flags).ok_or(Error::INVALID_ARGUMENT)?;

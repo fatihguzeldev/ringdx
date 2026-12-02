@@ -162,6 +162,7 @@ pub const FORMAT_CAST_WITHIN_BIT_LAYOUT: u32 = 0x100000;
 pub const FORMAT_MULTISAMPLE_RENDERTARGET: u32 = 0x200000;
 pub const FORMAT_MULTISAMPLE_LOAD: u32 = 0x400000;
 pub const FORMAT_SHADER_GATHER: u32 = 0x800000;
+pub const FORMAT_BACK_BUFFER_CAST: u32 = 0x1000000;
 pub const FORMAT_TYPED_UAV: u32 = 0x2000000;
 pub const FORMAT_SHADER_GATHER_COMPARISON: u32 = 0x4000000;
 pub const FORMAT2_UAV_TYPED_LOAD: u32 = 0x40;
@@ -188,7 +189,7 @@ const fn typed(format: Typed) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Typed(format))
 }
 
-pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 72] = [
+pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 73] = [
     (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
     (40, PixelFormat::Z32Float),
@@ -246,6 +247,7 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 72] = [
     typed(Typed::Rg32Sint),
     typed(Typed::Rgb10A2Unorm),
     typed(Typed::Rgb10A2Uint),
+    typed(Typed::Rgb10A2XrBias),
     typed(Typed::Rg11B10Float),
     typed(Typed::Rgba8Uint),
     typed(Typed::Rgba8Snorm),
@@ -486,6 +488,13 @@ impl FormatSupport {
                 || self.depth_shader_views && matches!(format, 20 | 40 | 45 | 55))
         {
             texture |= FORMAT_CAST_WITHIN_BIT_LAYOUT;
+        }
+        if format == Typed::Rgb10A2XrBias as u32
+            && texture & FORMAT_DISPLAY != 0
+            && self.texture_roles(PixelFormat::Typed(Typed::Rgb10A2Unorm)) & FORMAT_RENDER_TARGET
+                != 0
+        {
+            texture |= FORMAT_BACK_BUFFER_CAST;
         }
         let buffer = if self.shader_buffer_views {
             match format {

@@ -183,7 +183,7 @@ impl Layout {
     }
 }
 
-fn raw_format(format: F) -> Option<W> {
+pub(super) fn raw_format(format: F) -> Option<W> {
     Some(match format {
         F::Rgba32Float => W::Rgba32Float,
         F::Rgba32Uint => W::Rgba32Uint,
@@ -196,7 +196,7 @@ fn raw_format(format: F) -> Option<W> {
         F::Rg32Float => W::Rg32Float,
         F::Rg32Uint => W::Rg32Uint,
         F::Rg32Sint => W::Rg32Sint,
-        F::Rgb10A2Unorm => W::Rgb10a2Unorm,
+        F::Rgb10A2Unorm | F::Rgb10A2XrBias => W::Rgb10a2Unorm,
         F::Rgb10A2Uint => W::Rgb10a2Uint,
         F::Rg11B10Float => W::Rg11b10Ufloat,
         F::Rgba8Uint => W::Rgba8Uint,

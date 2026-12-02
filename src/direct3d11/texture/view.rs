@@ -146,6 +146,20 @@ impl Device {
         most_detailed_mip: u32,
         mip_levels: u32,
     ) -> Result<ShaderResourceView> {
+        if resource.format()
+            == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.create_plain_shader_resource_view(resource, most_detailed_mip, mip_levels)
+    }
+
+    pub(super) fn create_plain_shader_resource_view(
+        &self,
+        resource: &Texture2D,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+    ) -> Result<ShaderResourceView> {
         self.dxgi_device().check_live()?;
         if !self.same_object(&resource.device) {
             return Err(Error::INVALID_ARGUMENT);
@@ -214,6 +228,30 @@ impl Device {
     }
 
     pub fn create_shader_resource_view_at_layers(
+        &self,
+        resource: &Texture2D,
+        dimension: TextureDimension,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+        first_array_layer: u32,
+        array_size: u32,
+    ) -> Result<ShaderResourceView> {
+        if resource.format()
+            == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.create_shader_resource_view_with_layers(
+            resource,
+            dimension,
+            most_detailed_mip,
+            mip_levels,
+            first_array_layer,
+            array_size,
+        )
+    }
+
+    pub(in crate::direct3d11) fn create_shader_resource_view_with_layers(
         &self,
         resource: &Texture2D,
         dimension: TextureDimension,

@@ -477,7 +477,7 @@ impl Renderer {
         let compatible = previous
             .as_ref()
             .filter(|record| record.gpu.texture.format() == format);
-        let (gpu, multisampled_color) = if let Some(r) = compatible {
+        let (mut gpu, multisampled_color) = if let Some(r) = compatible {
             (r.gpu.clone(), r.multisampled_color.clone())
         } else if multisampled
             && !flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
@@ -520,6 +520,7 @@ impl Renderer {
             });
             (gpu, color)
         };
+        gpu.prepare_xr_present(&self.device, &self.shaders, img.format());
         let previous_revision = compatible
             .filter(|_| !img.format().is_depth())
             .map(|r| r.revision.get());
@@ -815,6 +816,14 @@ impl Render for Renderer {
     ) -> crate::graphics::modern::TextureSupport {
         use crate::graphics::modern::TextureSupport;
 
+        if format == PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias) {
+            return TextureSupport {
+                texture_2d: true,
+                cpu_lockable: true,
+                display: true,
+                ..Default::default()
+            };
+        }
         if let PixelFormat::Typed(format) = format {
             use wgpu::TextureFormatFeatureFlags as Flags;
             let features = self.device.features();

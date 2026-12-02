@@ -52,6 +52,14 @@ impl BackBuffer {
         self.lease.image(self.index)
     }
 
+    pub(crate) fn physical_images(&self) -> &[Image] {
+        &self.lease.physical
+    }
+
+    pub(crate) fn physical_index(&self) -> usize {
+        self.lease.physical_index(self.index)
+    }
+
     pub fn extent(&self) -> [u32; 2] {
         [self.image().width(), self.image().height()]
     }
@@ -81,9 +89,13 @@ struct BufferGeneration {
 
 impl BufferGeneration {
     fn image(&self, index: usize) -> &Image {
+        &self.physical[self.physical_index(index)]
+    }
+
+    fn physical_index(&self, index: usize) -> usize {
         let index = self.first.get() + index;
         let len = self.physical.len();
-        &self.physical[if index < len { index } else { index - len }]
+        if index < len { index } else { index - len }
     }
 
     fn rotate(&self) {
@@ -230,7 +242,8 @@ fn checked_desc(renderer: &impl Renderer, mut desc: SwapChainDesc) -> Result<Swa
                 | PixelFormat::Abgr8888
                 | PixelFormat::Argb8888Srgb
                 | PixelFormat::Abgr8888Srgb
-        )
+        ) && !(desc.format == PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+            && renderer.modern_texture_support(desc.format).display)
     {
         return Err(Error::UNSUPPORTED);
     }

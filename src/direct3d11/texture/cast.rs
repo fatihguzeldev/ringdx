@@ -78,6 +78,9 @@ impl ColorFamily {
     }
 
     pub(in crate::direct3d11) fn for_typed_view(format: u32) -> Option<Self> {
+        if format == Rgb10A2XrBias as u32 {
+            return Self::from_dxgi(23);
+        }
         let id = NON_TYPED_MEMBERS
             .iter()
             .find_map(|&(family, member, _)| (member == format).then_some(family))
@@ -126,6 +129,9 @@ impl ColorFamily {
     pub(in crate::direct3d11) fn copy_compatible(source: PixelFormat, dest: PixelFormat) -> bool {
         fn family(format: PixelFormat) -> Option<u32> {
             if let PixelFormat::Typed(typed) = format {
+                if typed == Rgb10A2XrBias {
+                    return Some(23);
+                }
                 FAMILIES
                     .iter()
                     .find_map(|(id, members)| members.contains(&typed).then_some(*id))
@@ -154,6 +160,14 @@ impl TextureStorage {
         match self {
             Self::Owned(resource) => resource.typeless_color,
             _ => None,
+        }
+    }
+
+    pub(in crate::direct3d11) fn color_view_family(&self) -> Option<ColorFamily> {
+        if self.image().format() == PixelFormat::Typed(Rgb10A2XrBias) {
+            ColorFamily::from_dxgi(23)
+        } else {
+            self.color_family()
         }
     }
 }
@@ -207,10 +221,15 @@ impl Device {
     ) -> Result<RenderTargetView> {
         let format = resource
             .storage
-            .color_family()
+            .color_view_family()
             .ok_or(Error::INVALID_ARGUMENT)?
             .view_format(format)?;
-        let mut view = self.create_render_target_view_at_layers(resource, mip, layers)?;
+        let mut view = self.create_render_target_view_dimension(
+            resource,
+            mip,
+            layers,
+            resource.storage.attachment_dimension(),
+        )?;
         view.reinterpret_color(format)?;
         Ok(view)
     }
@@ -224,10 +243,10 @@ impl Device {
     ) -> Result<ShaderResourceView> {
         let format = resource
             .storage
-            .color_family()
+            .color_view_family()
             .ok_or(Error::INVALID_ARGUMENT)?
             .view_format(format)?;
-        let mut view = self.create_shader_resource_view(resource, first_mip, mip_levels)?;
+        let mut view = self.create_plain_shader_resource_view(resource, first_mip, mip_levels)?;
         view.reinterpret_color(format)?;
         Ok(view)
     }

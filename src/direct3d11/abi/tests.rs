@@ -19,18 +19,26 @@ impl Renderer for Backend {
         &self,
         format: crate::graphics::PixelFormat,
     ) -> crate::graphics::modern::TextureSupport {
-        let depth = format == crate::graphics::PixelFormat::Z24S8;
-        let color = format == crate::graphics::PixelFormat::Abgr8888;
+        use crate::graphics::{PixelFormat, TypedFormat};
+        let depth = format == PixelFormat::Z24S8;
+        let color = format == PixelFormat::Abgr8888;
+        let xr = format == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
+        let xr_view = matches!(
+            format,
+            PixelFormat::Typed(TypedFormat::Rgb10A2Unorm | TypedFormat::Rgb10A2Uint)
+        );
         let typed_volume =
             format == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::R32Uint);
         crate::graphics::modern::TextureSupport {
             texture_1d: depth,
-            texture_2d: depth || color,
+            texture_2d: depth || color || xr || xr_view,
             texture_3d: color || typed_volume,
-            cpu_lockable: depth,
+            cpu_lockable: depth || xr,
+            display: xr,
             mip: depth,
             depth_stencil: depth,
-            render_target: color,
+            render_target: color || xr_view,
+            shader_load: xr_view,
             multisample_load: color,
             sample_count_four: depth || color,
             ..Default::default()
@@ -1054,6 +1062,75 @@ fn guest_volume_render_targets_keep_the_resource_and_normalize_w_slices() {
                 Err(Error::INVALID_ARGUMENT)
             );
             assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+        }
+    }
+}
+
+#[test]
+fn guest_xr_texture_keeps_desc_and_requires_typed_render_view() {
+    use crate::direct3d11::queries::{
+        FORMAT_BACK_BUFFER_CAST, FORMAT_CPU_LOCKABLE, FORMAT_DISPLAY,
+    };
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 64;
+        let metadata = host.base + 128;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let mut invoke = |host: &mut Guest, object, slot, args: &[u64]| {
+            ready(process.invoke(host, &mut backend, object, slot, args))
+        };
+        invoke(
+            &mut host,
+            device,
+            DeviceMethod::CheckFormatSupport as u32,
+            &[89, metadata],
+        )
+        .unwrap();
+        let support = u32::from_le_bytes(memory::read(&host, metadata).unwrap());
+        let expected = FORMAT_CPU_LOCKABLE | FORMAT_BACK_BUFFER_CAST | FORMAT_DISPLAY;
+        assert_eq!(support & expected, expected);
+        let desc = host.store(
+            0,
+            &[2u32, 1, 1, 1, 89, 1, 0, 0, 0x20, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        invoke(
+            &mut host,
+            device,
+            DeviceMethod::CreateTexture2D as u32,
+            &[desc, 0, out],
+        )
+        .unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        invoke(&mut host, texture, 10, &[metadata]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(memory::read(&host, metadata + 16).unwrap()),
+            89
+        );
+        let create = DeviceMethod::CreateRenderTargetView as u32;
+        assert_eq!(
+            invoke(&mut host, device, create, &[texture, 0, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        for format in [24u32, 25] {
+            let desc = host.store(0, &[format, 4, 0, 0, 0].map(u32::to_le_bytes).concat());
+            invoke(&mut host, device, create, &[texture, desc, out]).unwrap();
+            let view = memory::pointer(&host, out).unwrap();
+            invoke(&mut host, view, 8, &[metadata]).unwrap();
+            assert_eq!(
+                u32::from_le_bytes(memory::read(&host, metadata).unwrap()),
+                format
+            );
+            invoke(&mut host, view, 7, &[out]).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), texture);
         }
     }
 }

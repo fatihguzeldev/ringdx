@@ -50,6 +50,7 @@ pub enum TypedFormat {
     Bgra5551Unorm = 86,
     Bgra8Unorm = 87,
     Bgrx8Unorm = 88,
+    Rgb10A2XrBias = 89,
     Bgra4444Unorm = 115,
 }
 
@@ -195,6 +196,7 @@ impl TypedFormat {
             | Self::Rg32Sint => 8,
             Self::Rgb10A2Unorm
             | Self::Rgb10A2Uint
+            | Self::Rgb10A2XrBias
             | Self::Rg11B10Float
             | Self::Rgba8Unorm
             | Self::Bgra8Unorm
@@ -240,6 +242,7 @@ impl TypedFormat {
                 | Self::Rgba16Sint
                 | Self::Rgb10A2Unorm
                 | Self::Rgb10A2Uint
+                | Self::Rgb10A2XrBias
                 | Self::Bgra5551Unorm
                 | Self::Bgra4444Unorm
                 | Self::Rgba8Unorm

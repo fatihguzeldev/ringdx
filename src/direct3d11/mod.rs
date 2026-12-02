@@ -207,6 +207,9 @@ impl Device {
         mip: u32,
         layers: Range<u32>,
     ) -> Result<RenderTargetView> {
+        if resource.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         self.create_render_target_view_dimension(
             resource,
             mip,
@@ -410,7 +413,12 @@ impl AttachmentState {
 
     fn images(&self) -> &[Image] {
         if let Some(images) = &self.interpretation {
-            return images;
+            return match &self.resource {
+                TextureStorage::BackBuffer(buffer) => {
+                    std::slice::from_ref(&images[buffer.physical_index()])
+                }
+                _ => images,
+            };
         }
         self.resource
             .subresources(self.mip, self.layers.clone())
@@ -419,7 +427,11 @@ impl AttachmentState {
 
     fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
         if self.image().format() != format {
-            self.interpretation = Some(texture::ColorFamily::view_images(self.images(), format)?);
+            let images = match &self.resource {
+                TextureStorage::BackBuffer(buffer) => buffer.physical_images(),
+                _ => self.images(),
+            };
+            self.interpretation = Some(texture::ColorFamily::view_images(images, format)?);
         }
         Ok(())
     }

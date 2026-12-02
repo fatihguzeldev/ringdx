@@ -1,5 +1,5 @@
 use super::{Renderer, Result, attachment};
-use crate::graphics::{Image, RenderError};
+use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat};
 
 pub(super) struct Canvas {
     pub(super) clock: Option<super::refresh::Clock>,
@@ -8,23 +8,30 @@ pub(super) struct Canvas {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    xr_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
 }
 
 impl Renderer {
     pub fn present(&mut self, image: &Image) -> Result<()> {
         let canvas = self.outputs.current().ok_or(RenderError::Unsupported)?;
-        if canvas
-            .copy_front
-            .as_ref()
-            .is_some_and(|front| front.id() != image.id())
+        let xr = image.format() == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
+        if !xr
+            && canvas
+                .copy_front
+                .as_ref()
+                .is_some_and(|front| front.id() != image.id())
         {
             return self.present_copy(image, None, None, None, None);
         }
         let gpu = self.gpu(image)?;
         let sampled = gpu.sampled.as_ref().ok_or(RenderError::Unsupported)?;
-        self.show(sampled)
+        self.show_with_format(sampled, xr)
     }
     pub(super) fn show(&mut self, sampled: &wgpu::BindGroup) -> Result<()> {
+        self.show_with_format(sampled, false)
+    }
+
+    fn show_with_format(&mut self, sampled: &wgpu::BindGroup, xr: bool) -> Result<()> {
         self.flush()?;
         let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
         let (w, h) = (canvas.html.width(), canvas.html.height());
@@ -59,7 +66,15 @@ impl Renderer {
                 color_attachments: &[Some(attachment(&view, Some(wgpu::Color::BLACK)))],
                 ..Default::default()
             });
-            pass.set_pipeline(&canvas.pipeline);
+            let pipeline = if xr {
+                canvas.xr_pipeline.get_or_init(|| {
+                    self.shaders
+                        .xr_present_pipeline(&self.device, canvas.config.format)
+                })
+            } else {
+                &canvas.pipeline
+            };
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, sampled, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -150,6 +165,7 @@ impl Canvas {
             surface,
             config,
             pipeline,
+            xr_pipeline: std::cell::OnceCell::new(),
             copy_front: None,
         })
     }

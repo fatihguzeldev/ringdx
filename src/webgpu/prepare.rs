@@ -37,13 +37,14 @@ impl Renderer {
             let reservation = image
                 .reserve_video_memory()
                 .map_err(|_| RenderError::OutOfMemory)?;
-            let gpu = image::GpuImage::new(
+            let mut gpu = image::GpuImage::new(
                 &self.device,
                 &self.shaders,
                 image.width(),
                 image.height(),
                 image::format(image)?,
             );
+            gpu.prepare_xr_present(&self.device, &self.shaders, image.format());
             prepared.push((
                 image.id(),
                 Rc::new(Resident {

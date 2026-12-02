@@ -1,9 +1,9 @@
 use super::{
     BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
-    DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, GeometryShader,
-    ImmediateContext, InputLayout, OcclusionPredicate, OcclusionQuery, PixelShader,
-    RasterizerState, RenderTargetView, Result, SamplerState, ShaderResourceView, Texture2D,
-    TextureData, TimestampQuery, VertexShader,
+    DepthStencilState, DepthStencilView, Device, DomainShader, Error, EventQuery, FeatureLevel,
+    GeometryShader, HullShader, ImmediateContext, InputLayout, OcclusionPredicate, OcclusionQuery,
+    PixelShader, RasterizerState, RenderTargetView, Result, SamplerState, ShaderResourceView,
+    Texture2D, TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -472,6 +472,17 @@ impl DeferredContext {
     pub fn topology(&self) -> Option<Assembly> {
         self.context.topology()
     }
+
+    pub fn patch_topology(&self) -> Option<u8> {
+        self.context.patch_topology()
+    }
+
+    pub fn hull_shader(&self) -> Option<HullShader> {
+        self.context.hull_shader()
+    }
+    pub fn domain_shader(&self) -> Option<DomainShader> {
+        self.context.domain_shader()
+    }
 }
 
 macro_rules! deferred_bindings {
@@ -495,11 +506,16 @@ deferred_bindings! {
     fn set_constant_buffer(stage: ShaderStage, slot: u32, buffer: Option<&Buffer>);
     fn set_viewport(viewport: Option<Viewport>);
     fn set_topology(topology: Option<Assembly>);
+    fn set_patch_topology(control_points: Option<u8>);
     fn set_cull_mode(cull: Cull);
     fn set_vertex_shader(shader: Option<&VertexShader>);
     fn set_pixel_shader(shader: Option<&PixelShader>);
     fn set_geometry_shader(shader: Option<&GeometryShader>);
     fn set_geometry_constant_buffer(slot: u32, buffer: Option<&Buffer>);
+    fn set_hull_shader(shader: Option<&HullShader>);
+    fn set_domain_shader(shader: Option<&DomainShader>);
+    fn set_hull_constant_buffer(slot: u32, buffer: Option<&Buffer>);
+    fn set_domain_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_input_layout(layout: Option<&InputLayout>);
     fn set_shader_resource(stage: ShaderStage, slot: u32, resource: Option<&ShaderResourceView>);
     fn set_sampler(stage: ShaderStage, slot: u32, sampler: Option<&SamplerState>);

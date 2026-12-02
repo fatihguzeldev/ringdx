@@ -1,6 +1,6 @@
 use super::{
     AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
-    LayoutState, Result,
+    InputTopology, LayoutState, Result,
     output::DrawOutput,
     sampling::{SAMPLER_SLOTS, has_conditional_npot_wrap},
     stage_index,
@@ -175,6 +175,9 @@ impl ContextState {
             });
         let Some(topology) = bindings.topology else {
             return Ok(None);
+        };
+        let InputTopology::Regular(topology) = topology else {
+            return Err(Error::UNSUPPORTED);
         };
         let viewport = match bindings.viewport {
             Some(viewport) => viewport,

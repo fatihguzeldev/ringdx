@@ -94,6 +94,13 @@ impl ContextState {
                     .flatten()
                     .any(|bound| Rc::ptr_eq(bound, resource))
                 || bindings
+                    .tessellation
+                    .constants
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|bound| Rc::ptr_eq(bound, resource))
+                || bindings
                     .constants
                     .iter()
                     .flatten()
@@ -101,6 +108,12 @@ impl ContextState {
                     .any(|bound| Rc::ptr_eq(bound, resource))
         });
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InputTopology {
+    Regular(Assembly),
+    Patch(u8),
 }
 
 #[derive(Clone, Default)]
@@ -112,13 +125,14 @@ pub(super) struct Bindings {
     pub(super) compute: super::compute::ComputeBindings,
     pub(super) geometry: super::geometry::GeometryBindings,
     pub(super) predication: super::queries::Predication,
+    pub(super) tessellation: super::tessellation::TessellationBindings,
     pub(super) stream_outputs: [Option<Rc<BufferStorage>>; 4],
     output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
     constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
     viewport: Option<Viewport>,
-    topology: Option<Assembly>,
+    pub(super) topology: Option<InputTopology>,
     cull: Option<Cull>,
     vertex_shader: Option<Rc<dxbc::Shader>>,
     pixel_shader: Option<Rc<dxbc::Shader>>,
@@ -483,13 +497,21 @@ impl ImmediateContext {
 
     pub fn set_topology(&self, topology: Option<Assembly>) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        self.context_state()
-            .update(|bindings| replace(&mut bindings.topology, topology, PartialEq::eq));
+        self.context_state().update(|bindings| {
+            replace(
+                &mut bindings.topology,
+                topology.map(InputTopology::Regular),
+                PartialEq::eq,
+            )
+        });
         Ok(())
     }
 
     pub fn topology(&self) -> Option<Assembly> {
-        self.context_state().bindings.borrow().topology
+        match self.context_state().bindings.borrow().topology {
+            Some(InputTopology::Regular(topology)) => Some(topology),
+            _ => None,
+        }
     }
 
     pub fn set_cull_mode(&self, cull: Cull) -> Result<()> {

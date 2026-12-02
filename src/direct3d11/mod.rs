@@ -23,6 +23,7 @@ mod sampler;
 mod shader;
 mod state_cache;
 mod stream_output;
+mod tessellation;
 mod texture;
 pub use command_list::{CommandList, DeferredContext};
 pub use compute::{BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader};
@@ -42,6 +43,7 @@ pub use resources::{
 pub use sampler::{SamplerDesc, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
 pub use stream_output::{STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputTarget};
+pub use tessellation::{DomainShader, HullShader};
 pub use texture::{
     DepthStencilView, ShaderResourceView, Texture1D, Texture1DDesc, Texture2DDesc, Texture3D,
     Texture3DDesc, TextureBind, TextureBox, TextureData, TextureMapping, TextureResource,

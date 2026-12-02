@@ -1,0 +1,158 @@
+use super::{
+    Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, Result,
+    context::{CONSTANT_SLOTS, InputTopology, replace},
+    resources::BufferStorage,
+    shader::shader_error,
+};
+use crate::shaders::dxbc;
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub struct HullShader(pub(super) Device, Rc<dxbc::HullShader>);
+
+#[derive(Clone)]
+pub struct DomainShader(pub(super) Device, Rc<dxbc::DomainShader>);
+
+macro_rules! shader_handles {
+    ($(($handle:ident, $create:ident, $set:ident, $get:ident, $field:ident)),+ $(,)?) => {
+        $(impl $handle {
+            pub fn device(&self) -> Device {
+                self.0.clone()
+            }
+
+            pub fn same_object(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.1, &other.1)
+            }
+        }
+
+        impl Device {
+            pub fn $create(&self, bytecode: &[u8]) -> Result<$handle> {
+                self.check_tessellation()?;
+                Ok($handle(self.clone(), Rc::new(dxbc::$handle::parse(bytecode).map_err(shader_error)?)))
+            }
+        }
+
+        impl ImmediateContext {
+            pub fn $set(&self, shader: Option<&$handle>) -> Result<()> {
+                self.0.dxgi_device().check_live()?;
+                if shader.is_some_and(|shader| !self.0.same_object(&shader.0)) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let shader = shader.map(|shader| shader.1.clone());
+                self.context_state().update(|bindings| {
+                    replace(&mut bindings.tessellation.$field, shader, Rc::ptr_eq)
+                });
+                Ok(())
+            }
+
+            pub fn $get(&self) -> Option<$handle> {
+                let bindings = self.context_state().bindings.borrow();
+                Some($handle(self.0.clone(), bindings.tessellation.$field.clone()?))
+            }
+        })+
+    };
+}
+
+shader_handles! {
+    (HullShader, create_hull_shader, set_hull_shader, hull_shader, hull),
+    (DomainShader, create_domain_shader, set_domain_shader, domain_shader, domain),
+}
+
+#[derive(Clone, Default)]
+pub(super) struct TessellationBindings {
+    pub(super) hull: Option<Rc<dxbc::HullShader>>,
+    pub(super) domain: Option<Rc<dxbc::DomainShader>>,
+    pub(super) constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
+}
+
+impl Device {
+    fn check_tessellation(&self) -> Result<()> {
+        self.dxgi_device().check_live()?;
+        if self
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level11_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
+}
+
+impl ImmediateContext {
+    pub fn set_patch_topology(&self, control_points: Option<u8>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if let Some(points) = control_points {
+            if !(1..=32).contains(&points) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            self.0.check_tessellation()?;
+        }
+        self.context_state().update(|bindings| {
+            replace(
+                &mut bindings.topology,
+                control_points.map(InputTopology::Patch),
+                PartialEq::eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn patch_topology(&self) -> Option<u8> {
+        match self.context_state().bindings.borrow().topology {
+            Some(InputTopology::Patch(points)) => Some(points),
+            _ => None,
+        }
+    }
+
+    pub fn set_hull_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
+        self.set_tessellation_constant_buffer(0, slot, buffer)
+    }
+
+    pub fn set_domain_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
+        self.set_tessellation_constant_buffer(1, slot, buffer)
+    }
+
+    pub fn hull_constant_buffer(&self, slot: u32) -> Option<Buffer> {
+        self.tessellation_constant_buffer(0, slot)
+    }
+
+    pub fn domain_constant_buffer(&self, slot: u32) -> Option<Buffer> {
+        self.tessellation_constant_buffer(1, slot)
+    }
+
+    fn set_tessellation_constant_buffer(
+        &self,
+        stage: usize,
+        slot: u32,
+        buffer: Option<&Buffer>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        let slot = slot as usize;
+        if slot >= CONSTANT_SLOTS
+            || buffer.is_some_and(|buffer| {
+                !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(BufferBind::CONSTANT)
+            })
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let buffer = buffer.map(|buffer| buffer.1.clone());
+        self.context_state().update(|bindings| {
+            replace(
+                &mut bindings.tessellation.constants[stage][slot],
+                buffer,
+                Rc::ptr_eq,
+            )
+        });
+        Ok(())
+    }
+
+    fn tessellation_constant_buffer(&self, stage: usize, slot: u32) -> Option<Buffer> {
+        let bindings = self.context_state().bindings.borrow();
+        Some(Buffer(
+            self.0.clone(),
+            bindings.tessellation.constants[stage]
+                .get(slot as usize)?
+                .clone()?,
+        ))
+    }
+}

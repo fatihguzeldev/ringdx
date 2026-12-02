@@ -2270,3 +2270,45 @@ fn child_handles_share_the_device_profile_without_copying_its_format_table() {
         "Buffer adds its own storage handle"
     );
 }
+
+#[test]
+fn tessellation_state_switches_topology_and_keeps_device_ownership() {
+    use ringdx::graphics::programmable::Assembly;
+
+    let renderer = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(0)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let device = Device::new(adapter.clone(), &renderer);
+    let other = Device::new(adapter, &renderer);
+    let (hull_bytes, domain_bytes) = dxbc_fixtures::triangle_tessellation_shaders(2.0);
+    let hull = device.create_hull_shader(&hull_bytes).unwrap();
+    let domain = device.create_domain_shader(&domain_bytes).unwrap();
+    let wrong_hull = other.create_hull_shader(&hull_bytes).unwrap();
+    let context = device.immediate_context();
+    context.set_topology(Some(Assembly::Triangles)).unwrap();
+    context.set_patch_topology(Some(3)).unwrap();
+    assert_eq!(context.topology(), None);
+    assert_eq!(
+        context.set_patch_topology(Some(33)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(context.patch_topology(), Some(3));
+    context.set_hull_shader(Some(&hull)).unwrap();
+    context.set_domain_shader(Some(&domain)).unwrap();
+    assert_eq!(
+        context.set_hull_shader(Some(&wrong_hull)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(context.hull_shader().unwrap().same_object(&hull));
+    assert!(context.domain_shader().unwrap().same_object(&domain));
+    context.set_topology(Some(Assembly::Lines)).unwrap();
+    assert_eq!(context.patch_topology(), None);
+
+    let mut deferred = device.create_deferred_context().unwrap();
+    deferred.set_patch_topology(Some(3)).unwrap();
+    deferred.set_domain_shader(Some(&domain)).unwrap();
+    assert!(deferred.domain_shader().unwrap().same_object(&domain));
+    deferred.finish_command_list().unwrap();
+    assert_eq!(deferred.patch_topology(), None);
+    assert!(deferred.domain_shader().is_none());
+}

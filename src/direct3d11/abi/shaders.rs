@@ -42,7 +42,7 @@ macro_rules! shader_handles {
                 args: Arguments<'_>,
             ) -> Result<u64> {
                 args.count(4)?;
-                let linkage = self.shader_linkage(host, args[2])?;
+                let linkage = self.shader_linkage(host, args[2], args[3])?;
                 let bytecode = memory::read_vec(host, args[0], usize::try_from(args[1]).map_err(|_| Error::INVALID_ARGUMENT)?)?;
                 let shader = match method {
                     $(DeviceMethod::$create_slot => Shader::$stage(device.$create(&bytecode, linkage.as_ref())?),)+
@@ -109,7 +109,15 @@ shader_handles! {
 }
 
 impl Process {
-    fn shader_linkage(&self, host: &impl Host, address: u64) -> Result<Option<ClassLinkage>> {
+    fn shader_linkage(
+        &self,
+        host: &impl Host,
+        address: u64,
+        output: u64,
+    ) -> Result<Option<ClassLinkage>> {
+        if output != 0 {
+            memory::validate_output(host, output, memory::pointer_bytes(host))?;
+        }
         if address == 0 {
             return Ok(None);
         }
@@ -117,7 +125,11 @@ impl Process {
         else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        Ok(Some(linkage))
+        Ok(Some(if output == 0 {
+            linkage.validation_only()
+        } else {
+            linkage
+        }))
     }
 
     fn read_class_instances(
@@ -284,7 +296,7 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(9)?;
-        let linkage = self.shader_linkage(host, args[7])?;
+        let linkage = self.shader_linkage(host, args[7], args[8])?;
         let rasterized_stream = match args.u32(6) {
             stream @ 0..=3 => Some(stream as u8),
             u32::MAX => None,

@@ -984,6 +984,38 @@ fn linked_shader_getter_preserves_instance_identity_and_guest_size_width() {
         };
         call(device, DeviceMethod::CreateClassLinkage as u32, &[out]).unwrap();
         let linkage = memory::pointer(&host, out).unwrap();
+        let name = host.store(0, b"Named\0");
+        let create = DeviceMethod::CreatePixelShader as u32;
+        let code_len = bytes.len() as u64;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                create,
+                &[code, code_len, linkage, 0]
+            )),
+            Ok(1)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, linkage, 7, &[name, 0, out])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        let invalid = host.base + 1022;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                create,
+                &[code, code_len, linkage, invalid]
+            )),
+            Err(POINTER)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, linkage, 7, &[name, 0, out])),
+            Err(Error::INVALID_ARGUMENT)
+        );
         ready(process.invoke(
             &mut host,
             &mut backend,
@@ -993,7 +1025,6 @@ fn linked_shader_getter_preserves_instance_identity_and_guest_size_width() {
         ))
         .unwrap();
         let shader = memory::pointer(&host, out).unwrap();
-        let name = host.store(0, b"Named\0");
         ready(process.invoke(&mut host, &mut backend, linkage, 7, &[name, 0, out])).unwrap();
         let named = memory::pointer(&host, out).unwrap();
         let pointer_bytes = memory::pointer_bytes(&host);

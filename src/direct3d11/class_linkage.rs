@@ -7,7 +7,13 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct ClassLinkage(pub(super) Device, pub(super) Rc<Library>);
+pub struct ClassLinkage(pub(super) Device, pub(super) Rc<Library>, Registration);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Registration {
+    Immediate,
+    Validate,
+}
 
 #[derive(Clone)]
 pub struct ClassInstance(pub(super) ClassLinkage, pub(super) Rc<Instance>);
@@ -90,7 +96,11 @@ impl<T> BoundShader<T> {
         else {
             return Vec::new();
         };
-        let linkage = ClassLinkage(device.clone(), classes.library.clone());
+        let linkage = ClassLinkage(
+            device.clone(),
+            classes.library.clone(),
+            Registration::Immediate,
+        );
         instances
             .iter()
             .map(|instance| ClassInstance(linkage.clone(), instance.clone()))
@@ -213,7 +223,11 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        Ok(ClassLinkage(self.clone(), Rc::new(Library::default())))
+        Ok(ClassLinkage(
+            self.clone(),
+            Rc::new(Library::default()),
+            Registration::Immediate,
+        ))
     }
 }
 
@@ -284,6 +298,10 @@ impl ClassLinkage {
         Ok(ClassInstance(self.clone(), instance))
     }
 
+    pub(super) fn validation_only(self) -> Self {
+        Self(self.0, self.1, Registration::Validate)
+    }
+
     pub(super) fn register_shader(&self, metadata: &dxbc::ClassLinkage) -> Result<()> {
         let mut types = self.1.types.borrow_mut();
         let mut names = self.1.instances.borrow_mut();
@@ -307,6 +325,9 @@ impl ClassLinkage {
                 > 65_536
         {
             return Err(Error::OUT_OF_MEMORY);
+        }
+        if self.2 == Registration::Validate {
+            return Ok(());
         }
         for ty in &metadata.types {
             let id = types.len() as u32;

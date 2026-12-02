@@ -891,3 +891,102 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_stream_output_queries(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, StreamOutputElement, StreamOutputStatistics, StreamOutputTarget},
+            dxgi::{AdapterDesc, Factory},
+            graphics::{modern::VertexFormat, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(105)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let bytecode = modern_shader_bytes::geometry_vertex_shader();
+        let vertex = device.create_vertex_shader(&bytecode).map_err(js)?;
+        let layout = device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12,
+                format: VertexFormat::Float4, per_instance: false },
+        ], &vertex).map_err(js)?;
+        let stream_shader = |code: &[u8]| device.create_geometry_shader_with_stream_output(code, &[
+            StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0, first_component: 3,
+                components: 1, output_slot: 0 },
+        ], &[4], false).map_err(js);
+        let null = stream_shader(&bytecode)?;
+        let real = stream_shader(&modern_shader_bytes::geometry_point_to_quad_shader(4))?;
+        let make = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32, bind, usage: BufferUsage::Default,
+        }, Some(bytes)).map_err(js);
+        let vertices = [[0f32, 0., 0.5, 1., 0., 0., 1.]; 6];
+        let source = make(bytemuck::bytes_of(&vertices), BufferBind::VERTEX)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 24, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let marker = 0xcafe_4321u32;
+        let streams = [None, Some(0), Some(1), Some(2), Some(3)];
+        for (shader, topology, count, storage_needed) in [
+            (&null, Assembly::Triangles, 6, 4),
+            (&real, Assembly::Points, 2, 8),
+        ] {
+            let counters = streams.map(|stream| device.create_stream_output_statistics(stream).unwrap());
+            let predicates = streams.map(|stream| device.create_stream_output_overflow_predicate(stream).unwrap());
+            let short = make(bytemuck::bytes_of(&[marker; 4]), BufferBind::STREAM_OUTPUT)?;
+            let mut deferred = device.create_deferred_context().map_err(js)?;
+            deferred.set_vertex_shader(Some(&vertex)).map_err(js)?;
+            deferred.set_geometry_shader(Some(shader)).map_err(js)?;
+            deferred.set_input_layout(Some(&layout)).map_err(js)?;
+            deferred.set_topology(Some(topology)).map_err(js)?;
+            deferred.set_vertex_buffer(0, Some(&source), 28, 0).map_err(js)?;
+            deferred.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &short, offset: 0 })]).map_err(js)?;
+            for (counter, predicate) in counters.iter().zip(&predicates) {
+                deferred.begin_stream_output_statistics(counter).map_err(js)?;
+                deferred.begin_occlusion_predicate(predicate).map_err(js)?;
+            }
+            deferred.draw(count, 0).map_err(js)?;
+            deferred.draw(count, 0).map_err(js)?;
+            for (counter, predicate) in counters.iter().zip(&predicates) {
+                deferred.end_stream_output_statistics(counter).map_err(js)?;
+                deferred.end_occlusion_predicate(predicate).map_err(js)?;
+            }
+            let command = deferred.finish_command_list().map_err(js)?;
+            context.execute_command_list(renderer, &command).map_err(js)?;
+
+            let gated = make(bytemuck::bytes_of(&[marker; 6]), BufferBind::STREAM_OUTPUT)?;
+            context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+            context.set_geometry_shader(Some(&null)).map_err(js)?;
+            context.set_input_layout(Some(&layout)).map_err(js)?;
+            context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+            context.set_vertex_buffer(0, Some(&source), 28, 0).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &gated, offset: 0 })]).map_err(js)?;
+            context.set_predication(Some(&predicates[0]), false).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.set_predication(Some(&predicates[1]), true).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &staging, &gated).map_err(js)?;
+            let mapped = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let one = 1f32.to_bits();
+            if mapped.bytes().unwrap() != bytemuck::bytes_of(&[one, one, one, marker, marker, marker]) {
+                return Err(js("SO overflow predicate did not gate the GPU before its result was read by the CPU"));
+            }
+            mapped.unmap().map_err(js)?;
+            for (index, (counter, predicate)) in counters.iter().zip(&predicates).enumerate() {
+                let expected = if index < 2 {
+                    StreamOutputStatistics { primitives_written: 1, primitives_storage_needed: storage_needed }
+                } else { StreamOutputStatistics::default() };
+                let actual = context.get_stream_output_statistics_data(counter).map_err(js)?;
+                let overflow = context.get_occlusion_predicate_data(predicate).map_err(js)?;
+                if actual != Some(expected) || overflow != Some(index < 2) {
+                    return Err(js(format!("Stream output query {topology:?}, {:?}: {actual:?}/{overflow:?}, expected {expected:?}", streams[index])));
+                }
+            }
+        }
+        Ok(())
+    }
+}

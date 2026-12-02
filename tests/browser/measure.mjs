@@ -287,6 +287,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_stream_output");
   await verify(candidate, "verify_null_geometry_stream_output");
   await verify(candidate, "verify_d3d11_adjacency");
+  await verify(candidate, "verify_d3d11_stream_output_queries");
   await verify(candidate, "verify_d3d11_null_input");
   await verify(candidate, "verify_d3d11_vertex_bounds");
   const wide = document.createElement("canvas");

@@ -1549,3 +1549,174 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
 
 #[path = "tests_om.rs"]
 mod output_merger;
+
+#[test]
+fn guest_stream_output_query_slots_preserve_descriptors_sizes_and_results() {
+    use crate::graphics::{
+        GpuPredicate, GpuStreamOutputStatistics, StreamOutputStatistics, modern::BufferMemory,
+    };
+
+    struct Queries;
+    impl Renderer for Queries {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn supports_occlusion_predicates(&self) -> bool {
+            true
+        }
+        fn finish_occlusion(
+            &mut self,
+            scope: &BufferMemory,
+        ) -> std::result::Result<GpuPredicate, RenderError> {
+            assert_eq!(scope.size(), 4);
+            let marker = GpuPredicate::default();
+            marker.finish(Ok(true));
+            Ok(marker)
+        }
+        fn finish_stream_output_statistics(
+            &mut self,
+            scope: &BufferMemory,
+        ) -> std::result::Result<GpuStreamOutputStatistics, RenderError> {
+            assert_eq!(scope.size(), 16);
+            let marker = GpuStreamOutputStatistics::default();
+            marker.finish(Ok(StreamOutputStatistics {
+                primitives_written: 0x0000_0010_0000_0021,
+                primitives_storage_needed: 0x0000_0020_0000_0082,
+            }));
+            Ok(marker)
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Queries;
+        let out = host.base + 64;
+        let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::GetImmediateContext as u32,
+            &[out],
+        ))
+        .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        for kind in 6u32..=15 {
+            let overflow = !kind.is_multiple_of(2);
+            let size = if overflow { 4 } else { 16 };
+            let desc = [kind.to_le_bytes(), [0; 4]].concat();
+            let input = host.store(0, &desc);
+            let method = if overflow {
+                DeviceMethod::CreatePredicate
+            } else {
+                DeviceMethod::CreateQuery
+            };
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, device, method as u32, &[input, 0])),
+                Ok(1)
+            );
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                method as u32,
+                &[input, out],
+            ))
+            .unwrap();
+            let query = memory::pointer(&host, out).unwrap();
+            assert_eq!(
+                host.interface(query).unwrap().interface(),
+                if overflow {
+                    Interface::Predicate
+                } else {
+                    Interface::Query
+                }
+            );
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, query, 7, &[])),
+                Ok(size)
+            );
+            ready(process.invoke(&mut host, &mut backend, query, 8, &[out])).unwrap();
+            assert_eq!(memory::read::<8>(&host, out).unwrap().as_slice(), desc);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::Begin as u32,
+                &[query],
+            ))
+            .unwrap();
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    ContextMethod::GetData as u32,
+                    &[query, 0, 0, 1]
+                )),
+                Ok(1)
+            );
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::End as u32,
+                &[query],
+            ))
+            .unwrap();
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::GetData as u32,
+                &[query, out, size, 1],
+            ))
+            .unwrap();
+            if overflow {
+                assert_eq!(memory::read::<4>(&host, out).unwrap(), 1u32.to_le_bytes());
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    ContextMethod::SetPredication as u32,
+                    &[query, 0],
+                ))
+                .unwrap();
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    ContextMethod::GetPredication as u32,
+                    &[out, 0],
+                ))
+                .unwrap();
+                assert_eq!(memory::pointer(&host, out).unwrap(), query);
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    ContextMethod::SetPredication as u32,
+                    &[0, 0],
+                ))
+                .unwrap();
+            } else {
+                assert_eq!(
+                    memory::read::<16>(&host, out).unwrap().as_slice(),
+                    [
+                        0x0000_0010_0000_0021u64.to_le_bytes(),
+                        0x0000_0020_0000_0082u64.to_le_bytes()
+                    ]
+                    .concat()
+                );
+            }
+        }
+    }
+}

@@ -2519,3 +2519,55 @@ fn class_array_sampling_and_typed_loads_reflect_only_the_declared_members() {
         .unwrap();
     }
 }
+
+#[test]
+fn declares_only_shape_compatible_uniform_texture_and_sampler_slots() {
+    use ringdx::shaders::dxbc::TextureDimension;
+
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (dimension, expected) in [
+        (3, TextureDimension::D2),
+        (5, TextureDimension::D3),
+        (8, TextureDimension::D2Array),
+    ] {
+        let bytes = fixtures::uniform_texture_sampler_slots_shader(dimension);
+        let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        let textures: Vec<_> = pipeline
+            .textures()
+            .iter()
+            .map(|texture| (texture.slot, texture.dimension))
+            .collect();
+        assert_eq!(textures, [(4, expected), (7, expected)]);
+        let samplers: Vec<_> = pipeline
+            .samplers()
+            .iter()
+            .map(|sampler| sampler.slot)
+            .collect();
+        assert_eq!(samplers, [2, 6]);
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
+    let bytes = fixtures::uniform_raw_buffer_slots_shader();
+    let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    let storage = module
+        .global_variables
+        .iter()
+        .filter(|(_, variable)| matches!(variable.space, naga::AddressSpace::Storage { .. }))
+        .count();
+    assert_eq!(storage, 2);
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

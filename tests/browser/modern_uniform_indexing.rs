@@ -3,16 +3,19 @@ impl Probe {
     pub async fn verify_d3d11_uniform_shader_indices(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull,
-                modern::{VertexFormat, Viewport},
+                AddressMode, CompressedFormat, Cull,
+                modern::{Filter, VertexFormat, Viewport},
                 programmable::Assembly,
             },
-            shaders::ShaderStage,
+            shaders::{
+                ShaderStage,
+                dxbc::{ResourceStage, TextureDimension},
+            },
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(202)]).map_err(js)?;
@@ -91,6 +94,18 @@ impl Probe {
             }))
             .map_err(js)?;
 
+        let read_pixel = async |renderer: &mut Renderer| -> Result<[u8; 4], JsValue> {
+            context
+                .copy_texture_2d(renderer, &staging, &target)
+                .map_err(js)?;
+            let read = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = read.bytes().unwrap()[..4].try_into().unwrap();
+            read.unmap().map_err(js)?;
+            Ok(actual)
+        };
         let constant = |data: &[u8]| {
             device
                 .create_buffer(
@@ -134,20 +149,12 @@ impl Probe {
                 if let Some(query) = &query {
                     context.end_occlusion_query(renderer, query).map_err(js)?;
                 }
-                context
-                    .copy_texture_2d(renderer, &staging, &target)
-                    .map_err(js)?;
-                let read = context
-                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
-                    .await
-                    .map_err(js)?;
-                let actual = &read.bytes().unwrap()[..4];
+                let actual = read_pixel(renderer).await?;
                 if actual != [64, green, 0, 255] {
                     return Err(js(format!(
                         "Uniform cb base+{slot}, vector {vector}, counted={counted}: {actual:?}"
                     )));
                 }
-                read.unmap().map_err(js)?;
                 if let Some(query) = &query
                     && context.get_occlusion_query_data(query).map_err(js)? != Some(4)
                 {
@@ -155,6 +162,169 @@ impl Probe {
                         "Uniform CB selection skipped samples in the numeric draw",
                     ));
                 }
+            }
+        }
+        for (slot, filter) in [(2, Filter::Point), (6, Filter::Linear)] {
+            let sampler = device
+                .create_sampler_state(SamplerDesc {
+                    min: filter,
+                    mag: filter,
+                    mip: Filter::Point,
+                    u: AddressMode::Clamp,
+                    v: AddressMode::Clamp,
+                    w: AddressMode::Clamp,
+                    lod_min: 0.,
+                    lod_max: f32::MAX,
+                })
+                .map_err(js)?;
+            context
+                .set_sampler(ShaderStage::Pixel, slot, Some(&sampler))
+                .map_err(js)?;
+        }
+        let bc1 = [0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0];
+        let compressed = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                Some(&[TextureData {
+                    bytes: &bc1,
+                    row_pitch: 8,
+                }]),
+            )
+            .map_err(js)?;
+        let mut texels = [32u8, 0, 0, 255].repeat(4);
+        texels[12] = 160;
+        let normal = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                Some(&[TextureData {
+                    bytes: &texels,
+                    row_pitch: 8,
+                }]),
+            )
+            .map_err(js)?;
+        let compressed = device
+            .create_shader_resource_view(&compressed, 0, 1)
+            .map_err(js)?;
+        let normal = device
+            .create_shader_resource_view(&normal, 0, 1)
+            .map_err(js)?;
+
+        let planes = [[8u8, 0, 0, 255], [32, 0, 0, 255], [160, 0, 0, 255]];
+        let initial = planes.each_ref().map(|bytes| TextureData {
+            bytes,
+            row_pitch: 4,
+        });
+        let layered = device
+            .create_texture_2d_array(
+                Texture2DDesc {
+                    width: 1,
+                    height: 1,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                3,
+                Some(&initial),
+            )
+            .map_err(js)?;
+        let first = device
+            .create_shader_resource_view_at_layers(&layered, TextureDimension::D2Array, 0, 1, 0, 2)
+            .map_err(js)?;
+        let shifted = device
+            .create_shader_resource_view_at_layers(&layered, TextureDimension::D2Array, 0, 1, 1, 2)
+            .map_err(js)?;
+        type SampleWitness = (u32, u32, [u8; 4]);
+        let unbound = [0; 4];
+        let texture_2d: &[SampleWitness] = &[
+            (0, 0, [255, 0, 0, 255]),
+            (3, 0, [160, 0, 0, 255]),
+            (3, 4, [104, 0, 0, 255]),
+            (1, 0, unbound),
+            (35, 0, unbound),
+        ];
+        let texture_array: &[SampleWitness] = &[
+            (0, 0, [32, 0, 0, 255]),
+            (3, 4, [160, 0, 0, 255]),
+            (1, 0, unbound),
+        ];
+        for (dimension, views, expected) in [
+            (3, [&compressed, &normal], texture_2d),
+            (8, [&first, &shifted], texture_array),
+        ] {
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::uniform_texture_sampler_slots_shader(
+                    dimension,
+                ))
+                .map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            for (slot, view) in [4, 7].into_iter().zip(views) {
+                context
+                    .set_shader_resource(ShaderStage::Pixel, slot, Some(view))
+                    .map_err(js)?;
+            }
+            for &(slot, sampler, expected) in expected {
+                let selection = constant(bytemuck::bytes_of(&[slot, sampler, 0, 0]))?;
+                context
+                    .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                    .map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                let actual = read_pixel(renderer).await?;
+                if actual != expected {
+                    return Err(js(format!(
+                        "Uniform t slot {slot}, s slot {sampler}, texture dimension {dimension}: {actual:?}, expected {expected:?}"
+                    )));
+                }
+            }
+        }
+
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::uniform_raw_buffer_slots_shader())
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        for (slot, color) in [(4, [0.125f32, 0., 0., 1.]), (7, [0., 0.5, 0., 1.])] {
+            let data = [[1f32; 4], color];
+            let storage = device
+                .create_storage_buffer(
+                    BufferDesc {
+                        byte_width: 32,
+                        usage: BufferUsage::Default,
+                        bind: BufferBind::SHADER_RESOURCE,
+                    },
+                    BufferLayout::Raw,
+                    Some(bytemuck::bytes_of(&data)),
+                )
+                .map_err(js)?;
+            let view = device
+                .create_buffer_shader_resource_view(&storage, 4..8)
+                .map_err(js)?;
+            context
+                .set_stage_buffer_resource(ResourceStage::Pixel, slot, Some(&view))
+                .map_err(js)?;
+        }
+        for (slot, expected) in [
+            (0u32, [32, 0, 0, 255]),
+            (3, [0, 128, 0, 255]),
+            (1, unbound),
+            (35, unbound),
+        ] {
+            let selection = constant(bytemuck::bytes_of(&[slot, 0, 0, 0]))?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            let actual = read_pixel(renderer).await?;
+            if actual != expected {
+                return Err(js(format!(
+                    "Uniform raw SRV t[{slot}+4] rendered {actual:?}, expected {expected:?}"
+                )));
             }
         }
         Ok(())

@@ -2439,6 +2439,48 @@ pub fn uniform_cb_slot_pixel_shader() -> Vec<u8> {
     shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
 }
 
+#[allow(dead_code)]
+pub fn uniform_texture_sampler_slots_shader(dimension: u32) -> Vec<u8> {
+    let declaration = 0x0400_0058 | (dimension << 11);
+    #[rustfmt::skip]
+    let code = [
+        declaration, 0x0010_7000, 4, 0x5555,
+        declaration, 0x0010_7000, 7, 0x5555,
+        0x0400_1858, 0x0010_7000, 9, 0x4444, // unrelated UINT Texture2D
+        0x0300_005a, 0x0010_6000, 2,
+        0x0300_005a, 0x0010_6000, 6,
+        0x0400_0059, 0x0020_8e46, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0600_0036, 0x0010_0032, 0, 0x0020_8e46, 0, 0,
+        // sample o0, l(.625,.625,.625,0), t[r0.x+4], s[r0.y+2]
+        0x9200_0045, 0x8000_0002 | (dimension << 6), (0x5555 << 6) | 3, 0x0010_20f2, 0,
+        0x4002, 0x3f20_0000, 0x3f20_0000, 0x3f20_0000, 0,
+        0x00d0_7e46, 4, 0x0010_000a, 0, 0x00d0_6000, 2, 0x0010_001a, 0,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+}
+
+#[allow(dead_code)]
+pub fn uniform_raw_buffer_slots_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_00a1, 0x0010_7000, 4,
+        0x0300_00a1, 0x0010_7000, 7,
+        0x0400_00a2, 0x0010_7000, 9, 16, // incompatible structured resource
+        0x0400_0059, 0x0020_8e46, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0600_0036, 0x0010_0012, 0, 0x0020_800a, 0, 0,
+        // ld_raw o0, l(0), t[r0.x+4]
+        0x0900_00a5, 0x0010_20f2, 0, 0x4001, 0,
+        0x00d0_7e46, 4, 0x0010_000a, 0,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+}
+
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];

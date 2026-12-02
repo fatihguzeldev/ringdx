@@ -283,6 +283,7 @@ impl Renderer {
             self.limits.max_compute_workgroups_per_dimension,
         )?;
         self.prepare_compute(&Dispatch {
+            predicate: None,
             shader: &plan.capture,
             groups: DispatchGroups::Direct([groups[0], groups[1], 1]),
             constants: pass.vertex_constants,

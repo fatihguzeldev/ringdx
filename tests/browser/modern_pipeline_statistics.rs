@@ -74,6 +74,8 @@ impl Probe {
         let context = device.immediate_context();
         let vertex = device.create_vertex_shader(&modern_shader_bytes::vertex_shader()).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let geometry = device.create_geometry_shader(&modern_shader_bytes::tessellated_triangle_geometry_shader())
+            .map_err(js)?;
         let element = |semantic, offset| InputElement {
             semantic, semantic_index: 0, slot: 0, offset, format: VertexFormat::Float4,
             per_instance: false,
@@ -115,8 +117,14 @@ impl Probe {
             usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&indices))).map_err(js)?;
         context.set_index_buffer(Some(&index), IndexWidth::U16, 0).map_err(js)?;
-        for (topology, indexed) in [(Assembly::Triangles, false), (Assembly::TriangleStrip, true)] {
+        for (topology, indexed, geometry) in [
+            (Assembly::Triangles, false, None),
+            (Assembly::TriangleStrip, true, None),
+            (Assembly::Triangles, false, Some(&geometry)),
+            (Assembly::TriangleStrip, true, Some(&geometry)),
+        ] {
             context.set_topology(Some(topology)).map_err(js)?;
+            context.set_geometry_shader(geometry).map_err(js)?;
             let totals = device.create_pipeline_statistics_query().map_err(js)?;
             let covered = device.create_occlusion_query().map_err(js)?;
             context.begin_pipeline_statistics(&totals).map_err(js)?;
@@ -133,6 +141,8 @@ impl Probe {
                 ia_vertices: 6,
                 ia_primitives: 2,
                 vs_invocations: 6,
+                gs_invocations: if geometry.is_some() { 2 } else { 0 },
+                gs_primitives: if geometry.is_some() { 2 } else { 0 },
                 clipping_invocations: 2,
                 clipping_primitives: 3,
                 ps_invocations: 2,

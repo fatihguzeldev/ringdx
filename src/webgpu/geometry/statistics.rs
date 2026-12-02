@@ -3,6 +3,65 @@ use crate::graphics::{PipelineStatistics, RenderError, modern::BufferMemory};
 use wgpu::util::DeviceExt;
 
 impl Renderer {
+    pub(super) fn record_passthrough_statistics(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scopes: &[BufferMemory],
+        arguments: &wgpu::Buffer,
+        config: [u32; 4],
+    ) -> Result<()> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D stream-only frontend statistics"),
+                contents: bytemuck::bytes_of(&[[0; 4], config]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let pipeline = self
+            .geometry
+            .passthrough_statistics
+            .get_or_insert_with(|| {
+                kernel(
+                    &self.device,
+                    "Direct3D stream-only frontend statistics",
+                    include_str!("statistics.wgsl"),
+                    "measure_passthrough",
+                    None,
+                )
+            })
+            .clone();
+        let layout = pipeline.get_bind_group_layout(0);
+        for scope in scopes {
+            if scope.size() as usize != PipelineStatistics::SIZE {
+                return Err(RenderError::InvalidCall);
+            }
+            let target = self.realize_buffer_memory(scope)?;
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D stream-only statistics scope"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: arguments.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: target.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: params.as_entire_binding(),
+                    },
+                ],
+            });
+            encode(encoder, &pipeline, &group, [1, 1]);
+        }
+        Ok(())
+    }
+
     pub(super) fn record_geometry_statistics(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,

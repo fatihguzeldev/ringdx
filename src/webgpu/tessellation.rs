@@ -547,7 +547,7 @@ impl Renderer {
                     patch_count: count,
                 },
             )
-        } else {
+        } else if rasterize {
             self.render_modern_draw(
                 &packet,
                 scopes,
@@ -556,6 +556,8 @@ impl Renderer {
                     &scratch.raster,
                 )),
             )
+        } else {
+            Ok(())
         }
     }
 

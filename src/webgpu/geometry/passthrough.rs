@@ -145,7 +145,7 @@ impl Renderer {
                     scratch_primitives * corners,
                     topology,
                     corners,
-                    false,
+                    !draw.pipeline_statistics.is_empty(),
                 )
             })
             .transpose()?;
@@ -190,7 +190,16 @@ impl Renderer {
                         corners,
                         registers,
                     )?;
+                    self.record_passthrough_statistics(
+                        &mut encoder,
+                        draw.pipeline_statistics,
+                        &arguments,
+                        [corners, u32::from(assembly.is_some()), 0, 0],
+                    )?;
                     self.queue.submit([encoder.finish()]);
+                    for scope in draw.pipeline_statistics {
+                        self.mark_buffer_memory_written(scope);
+                    }
                     if rasterize {
                         let packet = Draw {
                             geometry: None,

@@ -74,9 +74,18 @@ impl ImmediateContext {
         }
         let count = BufferMemory::new(Rc::from([0; PipelineStatistics::SIZE]));
         let mut active = self.context_state().pipeline_statistics.borrow_mut();
-        let scopes = Rc::make_mut(active.get_or_insert_with(Default::default));
-        scopes.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        scopes.push(count.clone());
+        if let Some(scopes) = &mut *active {
+            let scopes = Rc::make_mut(scopes);
+            scopes.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            scopes.push(count.clone());
+        } else {
+            let mut scopes = Vec::new();
+            scopes
+                .try_reserve_exact(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            scopes.push(count.clone());
+            *active = Some(Rc::new(scopes));
+        }
         *query.1.borrow_mut() = State::Active {
             owner: Rc::downgrade(&self.1),
             count,

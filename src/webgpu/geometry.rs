@@ -83,6 +83,7 @@ pub(super) struct State {
     passthrough_count: Option<wgpu::ComputePipeline>,
     primitive_assembly: Option<wgpu::ComputePipeline>,
     statistics: Option<wgpu::ComputePipeline>,
+    passthrough_statistics: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<(*const GeometryShader, textures::SamplerSettings), Compiled>,

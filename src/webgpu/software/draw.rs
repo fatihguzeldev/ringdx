@@ -1426,7 +1426,8 @@ fn params(
         draw.line_rasterization as u32 | (u32::from(draw.raster.fill == FillMode::Wireframe) << 2),
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage())
             | (u32::from(draw.sample_pattern == crate::graphics::modern::SamplePattern::Center)
-                << 1),
+                << 1)
+            | (u32::from(draw.raster_enabled) << 2),
     ]);
     colors.append_params(&mut words, draw, program.color_slots, rows);
     words

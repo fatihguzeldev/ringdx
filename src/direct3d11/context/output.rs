@@ -178,6 +178,11 @@ pub(super) struct DrawOutput {
 }
 
 impl OutputBindings {
+    pub(super) fn depth_stencil_enabled(&self) -> bool {
+        let state = self.depth.as_deref().copied().unwrap_or_default();
+        state.depth_enable || state.stencil.is_some()
+    }
+
     pub(super) fn prepare(
         &self,
         cull_override: Option<Cull>,

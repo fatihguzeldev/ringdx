@@ -117,6 +117,8 @@ fn integrated_software_draw_accepts_core_wgsl() {
         "
 struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32, coverage:u32 }
 const SOFTWARE_SAMPLE_FREQUENCY = false;
+const SOFTWARE_HAS_PIXEL_SHADER = true;
+const SOFTWARE_HAS_VERTEX_SHADER = true;
 const SOFTWARE_CORNERS = 3u;
 const SOFTWARE_COLOR_SLOTS = 2u;
 fn software_fragment(item:u32, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
@@ -129,9 +131,14 @@ fn software_fragment(item:u32, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:v
 ",
         include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
+        include_str!("../src/webgpu/software/statistics.wgsl"),
         include_str!("../src/webgpu/software/viewport_default.wgsl"),
+    )
+    .replace(
+        "/* SOFTWARE_STATISTIC_FIELDS */",
+        "padding: u32, statistics: array<atomic<u32>, 22>,",
     );
-    let module = naga::front::wgsl::parse_str(source).unwrap();
+    let module = naga::front::wgsl::parse_str(&source).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),

@@ -7,6 +7,7 @@ fn software_add_statistic(index: u32, value: u32) {
 }
 
 fn software_count_clipping(invocations: u32, primitives: u32) {
+    if (draw_params.raster_state.w & 4u) == 0u { return; }
     if invocations != 0u { software_add_statistic(5u, invocations); }
     if primitives != 0u { software_add_statistic(6u, primitives); }
 }

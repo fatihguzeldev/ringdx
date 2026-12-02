@@ -18,6 +18,18 @@ fn add_count(index: u32, count: u32) {
     }
 }
 
+@compute @workgroup_size(1)
+fn measure_passthrough() {
+    let shaded = draw_arguments[0];
+    var accepted = shaded;
+    if params.frontend.y != 0u {
+        accepted = draw_arguments[4];
+    }
+    add_count(0u, accepted);
+    add_count(1u, shaded / params.frontend.x);
+    add_count(2u, shaded);
+}
+
 @compute @workgroup_size(64)
 fn measure_geometry(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let invocation = id.x + id.y * grid.x * 64u;

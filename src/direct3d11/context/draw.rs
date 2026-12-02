@@ -58,6 +58,7 @@ pub(super) struct PreparedDraw {
     targets: [Option<Rc<AttachmentState>>; modern::COLOR_TARGET_SLOTS],
     depth: Option<Rc<AttachmentState>>,
     pipeline: Rc<modern::Pipeline>,
+    raster_enabled: bool,
     geometry: Option<PreparedGeometry>,
     tessellation: Option<PreparedTessellation>,
     streams: Vec<Option<modern::VertexStream>>,
@@ -299,9 +300,10 @@ impl ContextState {
         let Some(topology) = bindings.topology else {
             return Ok(None);
         };
+        let measuring = self.pipeline_statistics.borrow().is_some();
         let viewport = match bindings.viewports.first().copied() {
             Some(viewport) => viewport,
-            None if stream_output => modern::Viewport {
+            None if stream_output || measuring => modern::Viewport {
                 x: 0.,
                 y: 0.,
                 width: 0.,
@@ -319,6 +321,7 @@ impl ContextState {
                     .skip(1)
                     .any(|v| v.width > 0.0 && v.height > 0.0));
         if !stream_output
+            && !measuring
             && (no_viewport_area
                 || (bindings.targets.iter().all(Option::is_none)
                     && bindings.depth.is_none()
@@ -559,6 +562,8 @@ impl ContextState {
             targets: bindings.targets.clone(),
             depth: bindings.depth.clone(),
             pipeline,
+            raster_enabled: bindings.pixel_shader.is_some()
+                || bindings.output.depth_stencil_enabled(),
             geometry,
             tessellation,
             streams,
@@ -947,6 +952,7 @@ impl PreparedDraw {
             pipeline: &self.pipeline,
             occlusion_counts: &[],
             pipeline_statistics: &[],
+            raster_enabled: self.raster_enabled,
             geometry: self.geometry.as_ref().map(|pass| modern::GeometryDraw {
                 pipeline: &pass.plan,
                 vertex_constants: &pass.vertex_constants,

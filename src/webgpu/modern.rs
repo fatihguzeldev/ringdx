@@ -660,30 +660,32 @@ impl Renderer {
             .map(|args| &args.buffer);
         let first_attachment = draw.attachments().next();
         let selects_viewport = draw.pipeline.selects_viewport();
+        let measuring = !draw.pipeline_statistics.is_empty();
         let bounds = first_attachment.map(Image::bounds).or_else(|| {
             (!draw.pipeline.pixel_uavs.is_empty()
-                || !draw.pipeline.pixel_storage_textures.is_empty())
-            .then(|| {
-                if selects_viewport {
-                    return Rect {
-                        left: 0,
-                        top: 0,
-                        right: 16_384,
-                        bottom: 16_384,
-                    };
-                }
-                // D3D11 §16.11 clips targetless rasterization to a 2D texture's
-                // maximum extent, even when the viewport extends beyond it.
-                let bound = |edge: f32| edge.clamp(0., 16_384.) as u32;
-                let x = draw.viewport.x.floor();
-                let y = draw.viewport.y.floor();
-                Rect {
-                    left: bound(x),
-                    top: bound(y),
-                    right: bound(x + draw.viewport.width.floor()),
-                    bottom: bound(y + draw.viewport.height.floor()),
-                }
-            })
+                || !draw.pipeline.pixel_storage_textures.is_empty()
+                || measuring)
+                .then(|| {
+                    if selects_viewport {
+                        return Rect {
+                            left: 0,
+                            top: 0,
+                            right: 16_384,
+                            bottom: 16_384,
+                        };
+                    }
+                    // D3D11 §16.11 clips targetless rasterization to a 2D texture's
+                    // maximum extent, even when the viewport extends beyond it.
+                    let bound = |edge: f32| edge.clamp(0., 16_384.) as u32;
+                    let x = draw.viewport.x.floor();
+                    let y = draw.viewport.y.floor();
+                    Rect {
+                        left: bound(x),
+                        top: bound(y),
+                        right: bound(x + draw.viewport.width.floor()),
+                        bottom: bound(y + draw.viewport.height.floor()),
+                    }
+                })
         });
         let v = draw.viewport;
         let right = v.x + v.width;
@@ -706,9 +708,11 @@ impl Renderer {
         if let Some(geometry) = draw.geometry
             && geometry.pipeline.stream_output().is_some_and(|layout| {
                 layout.rasterized_stream.is_none()
-                    || bounds.is_none()
-                    || empty_scissor
-                    || empty_viewport
+                    || if measuring {
+                        !draw.raster_enabled
+                    } else {
+                        bounds.is_none() || empty_scissor || empty_viewport
+                    }
             })
         {
             let capture = Draw {
@@ -752,16 +756,17 @@ impl Renderer {
                     return Err(RenderError::InvalidCall);
                 }
             }
-            if empty_scissor || empty_viewport {
+            if !measuring && (empty_scissor || empty_viewport) {
                 return Ok(());
             }
+            let rasterize = !measuring || draw.raster_enabled;
             if let Some(pass) = draw.tessellation {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
-                return self.run_tessellation(draw, pass, scopes, geometry_bounds, true);
+                return self.run_tessellation(draw, pass, scopes, geometry_bounds, rasterize);
             }
             if let Some(geometry) = draw.geometry {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
-                return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
+                return self.run_geometry(draw, geometry, scopes, rasterize, geometry_bounds);
             }
             let captured = indirect.and_then(|args| Some((args.captured.as_ref()?, &args.buffer)));
             let guest_bounds = if captured.is_none() {
@@ -769,6 +774,23 @@ impl Renderer {
             } else {
                 None
             };
+            if !rasterize || empty_scissor || empty_viewport {
+                let frontend = Draw {
+                    targets: [None; crate::graphics::modern::COLOR_TARGET_SLOTS],
+                    depth: None,
+                    range: draw.range.clone(),
+                    instances: draw.instances.clone(),
+                    raster: draw.raster.clone(),
+                    ..*draw
+                };
+                let empty = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                return self.render_software(&frontend, empty, scopes, captured, guest_bounds);
+            }
             return self.render_software(draw, scissor.unwrap(), scopes, captured, guest_bounds);
         }
         if !matches!(samples, 1 | 4)

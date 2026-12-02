@@ -1042,6 +1042,7 @@ pub struct Draw<'a> {
     pub geometry: Option<GeometryDraw<'a>>,
     pub occlusion_counts: &'a [BufferMemory],
     pub pipeline_statistics: &'a [BufferMemory],
+    pub raster_enabled: bool,
     pub tessellation: Option<TessellationDraw<'a>>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<VertexStream>],

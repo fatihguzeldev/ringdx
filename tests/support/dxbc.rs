@@ -1310,7 +1310,7 @@ pub fn full_graphics_constants() -> (Vec<u8>, Vec<u8>) {
             instructions.extend([
                 0x0300_1062,
                 0x0010_10f2,
-                0, // dcl_input_ps linear v0
+                1, // dcl_input_ps linear v1
                 0x0300_0065,
                 0x0010_20f2,
                 0, // dcl_output o0
@@ -1318,7 +1318,7 @@ pub fn full_graphics_constants() -> (Vec<u8>, Vec<u8>) {
                 0x0010_00f2,
                 0,
                 0x0010_1e46,
-                0, // mov r0, v0
+                1, // mov r0, v1
             ]);
         }
         for slot in u32::from(vertex)..14 {

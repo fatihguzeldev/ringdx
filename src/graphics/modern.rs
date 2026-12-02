@@ -72,11 +72,34 @@ impl ConstantBuffer {
 
 #[derive(Debug)]
 pub struct Pipeline {
-    pub source: Rc<str>,
+    pub(crate) source: Rc<str>,
     /// Active streams in ascending guest slot order.
-    pub inputs: Vec<VertexInput>,
-    pub constants: Vec<ConstantBuffer>,
-    pub topology: Assembly,
+    pub(crate) inputs: Vec<VertexInput>,
+    pub(crate) constants: Vec<ConstantBuffer>,
+    pub(crate) topology: Assembly,
+    pub(crate) varying_count: u32,
+}
+
+impl Pipeline {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn inputs(&self) -> &[VertexInput] {
+        &self.inputs
+    }
+
+    pub fn constant_buffers(&self) -> &[ConstantBuffer] {
+        &self.constants
+    }
+
+    pub fn topology(&self) -> Assembly {
+        self.topology
+    }
+
+    pub fn varying_count(&self) -> u32 {
+        self.varying_count
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

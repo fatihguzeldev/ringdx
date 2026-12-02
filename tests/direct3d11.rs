@@ -581,9 +581,9 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
         (1..4, 9..11, Some(2), 1)
     );
     assert!(Rc::ptr_eq(&first.pipeline, &second.pipeline));
-    assert_eq!(first.pipeline.inputs[0].slot, 3);
-    assert_eq!(first.pipeline.inputs[0].attributes[1].offset, 16);
-    assert_eq!(first.pipeline.constants.len(), 2);
+    assert_eq!(first.pipeline.inputs()[0].slot, 3);
+    assert_eq!(first.pipeline.inputs()[0].attributes[1].offset, 16);
+    assert_eq!(first.pipeline.constant_buffers().len(), 2);
 
     context.set_index_buffer(None, IndexWidth::U16, 0).unwrap();
     assert_eq!(

@@ -48,7 +48,7 @@ impl Binding {
 
 struct Bindings {
     key: pipeline::Key,
-    _owner: Weak<Pipeline>,
+    owner: Weak<Pipeline>,
     pipeline: wgpu::RenderPipeline,
     streams: Vec<Binding>,
     index: Option<(Binding, IndexWidth)>,
@@ -100,7 +100,7 @@ impl State {
     pub(super) fn prune_bindings(&mut self) {
         for recent in &mut self.recent {
             if recent.as_ref().is_some_and(|entry| {
-                entry._owner.strong_count() == 0
+                entry.owner.strong_count() == 0
                     || entry
                         .streams
                         .iter()
@@ -131,6 +131,9 @@ impl Renderer {
         }
         if draw.range.is_empty() || draw.instances.is_empty() {
             return Ok(());
+        }
+        if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
+            return Err(RenderError::Unsupported);
         }
         let strides = input::validate(draw, &self.limits, &mut self.modern.scanned)?;
         uniforms::validate(draw, &self.limits)?;
@@ -238,7 +241,7 @@ impl Renderer {
             .transpose()?;
         Ok(Bindings {
             key,
-            _owner: Rc::downgrade(draw.pipeline),
+            owner: Rc::downgrade(draw.pipeline),
             pipeline,
             streams,
             index,
@@ -262,19 +265,40 @@ impl Renderer {
                 ..Default::default()
             });
             let mut bindings = None;
+            let mut pipeline = None;
+            let mut streams = [None; input::INPUT_SLOTS];
+            let mut index_binding = None;
+            let mut constants = None;
             let mut viewport = None;
             for command in &self.modern.commands {
                 if bindings != Some(Rc::as_ptr(&command.bindings)) {
                     let current = &command.bindings;
-                    pass.set_pipeline(&current.pipeline);
-                    for (slot, stream) in current.streams.iter().enumerate() {
-                        pass.set_vertex_buffer(slot as u32, stream.slice());
+                    if pipeline != Some(&current.pipeline) {
+                        pass.set_pipeline(&current.pipeline);
+                        pipeline = Some(&current.pipeline);
+                        constants = None;
+                    }
+                    for (slot, (stream, bound)) in
+                        current.streams.iter().zip(&mut streams).enumerate()
+                    {
+                        let buffer = Some((&stream.buffer, stream.offset));
+                        if *bound != buffer {
+                            pass.set_vertex_buffer(slot as u32, stream.slice());
+                            *bound = buffer;
+                        }
                     }
                     if let Some((index, width)) = &current.index {
-                        pass.set_index_buffer(index.slice(), pipeline::index_format(*width));
+                        let buffer = Some((&index.buffer, index.offset, *width));
+                        if index_binding != buffer {
+                            pass.set_index_buffer(index.slice(), pipeline::index_format(*width));
+                            index_binding = buffer;
+                        }
                     }
-                    if let Some(uniforms) = &current.uniforms {
+                    if let Some(uniforms) = &current.uniforms
+                        && constants != Some(&uniforms.group)
+                    {
                         pass.set_bind_group(0, &uniforms.group, &[]);
+                        constants = Some(&uniforms.group);
                     }
                     bindings = Some(Rc::as_ptr(current));
                 }

@@ -65,6 +65,7 @@ impl ContextState {
             source: Rc::from(program.source()),
             inputs: layout.map_or_else(Vec::new, |layout| layout.inputs.clone()),
             topology,
+            varying_count: program.varying_count(),
             constants: program
                 .constant_buffers()
                 .iter()

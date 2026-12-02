@@ -58,13 +58,16 @@ impl Process {
                 )?;
                 Ok(0)
             }
-            Object::Immediate(_) | Object::Deferred(_) => self.context_call(
-                host,
-                renderer,
-                object,
-                ContextMethod::from_slot(slot).unwrap(),
-                args,
-            ),
+            Object::Immediate(_) | Object::Deferred(_) => {
+                let method = ContextMethod::from_slot(slot).unwrap();
+                match method {
+                    ContextMethod::Map => {
+                        self.map(host, renderer, object, reference.id, args).await
+                    }
+                    ContextMethod::Unmap => self.unmap(host, reference.id, args),
+                    _ => self.context_call(host, renderer, object, method, args),
+                }
+            }
             Object::SwapChain(chain) => match SwapChainMethod::from_slot(slot).unwrap() {
                 SwapChainMethod::Present | SwapChainMethod::ResizeBuffers => {
                     drop(chain);

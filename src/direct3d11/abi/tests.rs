@@ -25,6 +25,7 @@ struct Guest {
     base: u64,
     memory: [u8; 1024],
     interfaces: HashMap<u64, InterfaceRef>,
+    mapped: bool,
 }
 
 impl Guest {
@@ -38,6 +39,7 @@ impl Guest {
             },
             memory: [0; 1024],
             interfaces: HashMap::new(),
+            mapped: false,
         }
     }
 
@@ -108,6 +110,17 @@ impl Host for Guest {
             self.memory[range].copy_from_slice(bytes);
         }
         Ok(())
+    }
+    fn allocate_mapping(&mut self, bytes: &[u8], _: bool) -> Result<u64> {
+        if self.mapped || bytes.len() > 64 {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        self.mapped = true;
+        Ok(self.store(896, bytes))
+    }
+    fn release_mapping(&mut self, address: u64) {
+        assert_eq!(address, self.base + 896);
+        assert!(std::mem::replace(&mut self.mapped, false));
     }
     fn window_extent(&self, _: u64) -> Result<[u32; 2]> {
         Ok([640, 480])
@@ -359,5 +372,69 @@ fn guest_texture_upload_reads_the_last_texel_without_requiring_trailing_padding(
             memory::read_vec(&host, output_desc, 44).unwrap(),
             memory::read_vec(&host, desc, 44).unwrap()
         );
+    }
+}
+
+#[test]
+fn guest_map_writes_back_on_unmap_and_releases_failed_publication() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 24;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, device, 40, &[out])).unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let desc = host.store(
+            64,
+            &[16u32, 3, 0, 0x30000, 0, 0].map(u32::to_le_bytes).concat(),
+        );
+        ready(process.invoke(&mut host, &mut backend, device, 3, &[desc, 0, out])).unwrap();
+        let buffer = memory::pointer(&host, out).unwrap();
+
+        let invalid = host.base + 1020;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                14,
+                &[buffer, 0, 3, 0, invalid]
+            )),
+            Err(POINTER)
+        );
+        assert!(!host.mapped);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            14,
+            &[buffer, 0, 3, 0, out],
+        ))
+        .unwrap();
+        let data = memory::pointer(&host, out).unwrap();
+        let pitch = out + memory::pointer_bytes(&host) as u64;
+        assert_eq!(u32::from_le_bytes(memory::read(&host, pitch).unwrap()), 16);
+        assert_eq!(memory::read::<16>(&host, data).unwrap(), [0; 16]);
+        assert_eq!(host.store(896, &[0x45; 16]), data);
+        ready(process.invoke(&mut host, &mut backend, context, 15, &[buffer, 0])).unwrap();
+        assert!(!host.mapped);
+
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            14,
+            &[buffer, 0, 1, 0x100000, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::read::<16>(&host, data).unwrap(), [0x45; 16]);
+        ready(process.invoke(&mut host, &mut backend, buffer, 2, &[])).unwrap();
+        assert!(!host.mapped);
     }
 }

@@ -12,6 +12,7 @@ use super::creation::CreatedSwapChain;
 mod creation;
 mod interfaces;
 mod invoke;
+mod mapping;
 mod memory;
 mod queries;
 mod shaders;
@@ -53,6 +54,12 @@ pub trait Host {
 
     /// Validate all destinations and materialize interface pointers before writing any bytes.
     fn publish(&mut self, writes: &[Write<'_>]) -> Result<()>;
+
+    fn allocate_mapping(&mut self, _bytes: &[u8], _writable: bool) -> Result<u64> {
+        Err(NOT_IMPLEMENTED)
+    }
+
+    fn release_mapping(&mut self, _address: u64) {}
 
     fn window_extent(&self, _handle: u64) -> Result<[u32; 2]> {
         Err(Error::INVALID_CALL)
@@ -166,6 +173,7 @@ pub struct Process {
     entries: HashMap<u64, Entry>,
     identities: HashMap<Identity, u64>,
     unindexed: Vec<u64>,
+    mappings: HashMap<mapping::Key, mapping::Mapping>,
 }
 
 impl Process {
@@ -175,6 +183,7 @@ impl Process {
             entries: HashMap::new(),
             identities: HashMap::new(),
             unindexed: Vec::new(),
+            mappings: HashMap::new(),
         }
     }
 
@@ -355,7 +364,11 @@ impl Process {
             }
             2 => {
                 args.count(0)?;
-                self.release(reference).map(u64::from)
+                let remaining = self.release(reference)?;
+                if remaining == 0 && !self.mappings.is_empty() {
+                    self.release_mappings(host, reference.id);
+                }
+                Ok(u64::from(remaining))
             }
             _ => {
                 self.invoke_method(host, renderer, reference, object, slot, args)

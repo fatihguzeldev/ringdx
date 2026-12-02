@@ -606,6 +606,7 @@ async fn verify_modern_texture_shapes(
     verify_comparison_sampler(renderer, device, target).await?;
     verify_gather_sampler(renderer, device, target).await?;
     verify_packed_rgb_sampling(renderer, device, target).await?;
+    verify_predicated_texture_copies(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
     verify_typeless_color_staging(renderer, device).await?;
@@ -655,9 +656,19 @@ async fn verify_packed_rgb_sampling(
             width: 2, mip_levels: 1, array_size: 1, format, bind: desc.bind, usage: desc.usage,
         }, Some(&[rows])).map_err(js)?;
         let rectangle = device.create_texture_2d(desc, Some(&[rows])).map_err(js)?;
-        let volume = device.create_texture_3d(Texture3DDesc {
+        let volume_desc = Texture3DDesc {
             width: 2, height: 2, depth: 2, mip_levels: 1, format, bind: desc.bind, usage: desc.usage,
-        }, Some(&[VolumeData { bytes: volume_bytes.as_flattened(), row_pitch: 4, slice_pitch: 12 }])).map_err(js)?;
+        };
+        let volume = device.create_texture_3d(volume_desc, Some(&[VolumeData { bytes: volume_bytes.as_flattened(), row_pitch: 4, slice_pitch: 12 }])).map_err(js)?;
+        let conditional_volume = device.create_texture_3d(volume_desc, None).map_err(js)?;
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+        ctx.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_predication(Some(&predicate), true).map_err(js)?;
+        deferred.copy_texture_3d(&conditional_volume, &volume).map_err(js)?;
+        let list = deferred.finish_command_list().map_err(js)?;
+        ctx.execute_command_list_with_state(renderer, &list, true).map_err(js)?;
         let texture_stage = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
         ctx.copy_texture_2d(renderer, &texture_stage, &rectangle).map_err(js)?;
         let mapped = ctx.map_texture_2d(renderer, &texture_stage, 0, 0, MapMode::Read).await.map_err(js)?;
@@ -669,6 +680,7 @@ async fn verify_packed_rgb_sampling(
             (device.create_shader_resource_view(&line, 0, 1).map_err(js)?, 2, [1, 0, 0], 192),
             (device.create_shader_resource_view(&rectangle, 0, 1).map_err(js)?, 3, [0, 1, 0], 64),
             (device.create_volume_shader_resource_view(&volume, 0, 1).map_err(js)?, 5, [1, 1, 1], 240),
+            (device.create_volume_shader_resource_view(&conditional_volume, 0, 1).map_err(js)?, 5, [1, 1, 1], 240),
         ] {
             let shader = device.create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(dimension, coordinate, 0x5555)).map_err(js)?;
             ctx.set_compute_shader(Some(&shader)).map_err(js)?;
@@ -698,6 +710,190 @@ async fn verify_packed_rgb_sampling(
         if mapped.bytes().unwrap()[..4] != [64, 192, 192, 64] {
             return Err(js(format!("{packed:?} packed cube Gather returned {:?}", &mapped.bytes().unwrap()[..4])));
         }
+        mapped.unmap().map_err(js)?;
+    }
+    Ok(())
+}
+
+async fn verify_predicated_texture_copies(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{
+            AddressMode, CompressedFormat, PackedRgbFormat, TypedFormat,
+            modern::{Filter, SamplerDesc},
+        },
+        shaders::ShaderStage,
+    };
+    let ctx = device.immediate_context();
+    let output = device.create_texture_2d(target, None).map_err(js)?;
+    let rtv = device.create_render_target_view(&output).map_err(js)?;
+    let for_read = |desc: Texture2DDesc| Texture2DDesc {
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::Read),
+        ..desc
+    };
+    let read = device
+        .create_texture_2d(for_read(target), None)
+        .map_err(js)?;
+    let sampler = device
+        .create_sampler_state(SamplerDesc {
+            min: Filter::Point,
+            mag: Filter::Point,
+            mip: Filter::Point,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: f32::MAX,
+        })
+        .map_err(js)?;
+    let ps = device
+        .create_pixel_shader(&modern_shader_bytes::addressed_sample_pixel_shader(
+            0.75, 0., 0, false,
+        ))
+        .map_err(js)?;
+    let predicate = device.create_occlusion_predicate().map_err(js)?;
+    ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+    ctx.end_occlusion_predicate(renderer, &predicate)
+        .map_err(js)?;
+    let bc = PixelFormat::Compressed(CompressedFormat::Bc1Unorm);
+    let rgbg = PixelFormat::PackedRgb(PackedRgbFormat::R8G8B8G8Unorm);
+    let grgb = PixelFormat::PackedRgb(PackedRgbFormat::G8R8G8B8Unorm);
+    for (format, rows, marker, expected) in [
+        (
+            bc,
+            1,
+            [0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0],
+            [255, 0, 0, 255],
+        ),
+        (
+            rgbg,
+            4,
+            [48, 81, 157, 239, 32, 137, 189, 199],
+            [32, 137, 189, 255],
+        ),
+        (
+            grgb,
+            4,
+            [81, 48, 239, 157, 137, 32, 199, 189],
+            [32, 137, 189, 255],
+        ),
+    ] {
+        let fail = |error| js(format!("{format:?} conditional transfer: {error:?}"));
+        let desc = Texture2DDesc {
+            width: 4,
+            height: 4,
+            format,
+            bind: TextureBind::SHADER_RESOURCE,
+            ..target
+        };
+        let bytes = marker.repeat(rows);
+        let source = device
+            .create_texture_2d(
+                desc,
+                Some(&[TextureData {
+                    bytes: &bytes,
+                    row_pitch: 8,
+                }]),
+            )
+            .map_err(fail)?;
+        let desc = Texture2DDesc { width: 8, ..desc };
+        let dest = if format == bc {
+            device.create_typeless_color_texture_2d(desc, 70, 1, 1, None)
+        } else {
+            device.create_texture_2d(desc, None)
+        }
+        .map_err(fail)?;
+        let view = if format == bc {
+            device.create_color_shader_resource_view(&dest, 72, 0, 1)
+        } else {
+            device.create_shader_resource_view(&dest, 0, 1)
+        }
+        .map_err(fail)?;
+        let staging = device
+            .create_texture_2d(for_read(desc), None)
+            .map_err(fail)?;
+        ctx.set_render_target(Some(&rtv)).map_err(fail)?;
+        ctx.set_pixel_shader(Some(&ps)).map_err(fail)?;
+        ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+            .map_err(fail)?;
+        for (value, pixel) in [(false, [0, 0, 0, 255]), (true, expected)] {
+            let readbacks = renderer.statistics().readbacks;
+            ctx.set_predication(Some(&predicate), value).map_err(fail)?;
+            ctx.copy_texture_region(renderer, (&dest, 0, [4, 0]), (&source, 0, None))
+                .map_err(fail)?;
+            // A complete CopyResource from a GPU-authoritative texture must obey the same query.
+            ctx.copy_texture_2d(renderer, &staging, &dest)
+                .map_err(fail)?;
+            ctx.set_predication(None, false).map_err(fail)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&view))
+                .map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.copy_texture_2d(renderer, &read, &output)
+                .map_err(fail)?;
+            assert_eq!(renderer.statistics().readbacks, readbacks);
+            let mapped = ctx
+                .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+                .await
+                .map_err(fail)?;
+            assert_eq!(
+                &mapped.bytes().unwrap()[..4],
+                &pixel,
+                "{format:?} predicate {value}"
+            );
+            mapped.unmap().map_err(fail)?;
+            let mapped = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(fail)?;
+            let row = [0; 8]
+                .into_iter()
+                .chain(if value { marker } else { [0; 8] })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                mapped.bytes().unwrap(),
+                row.repeat(rows),
+                "{format:?} predicate {value}"
+            );
+            mapped.unmap().map_err(fail)?;
+        }
+    }
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        ..target
+    };
+    let source = device
+        .create_typeless_color_texture_2d(desc, 27, 1, 1, None)
+        .map_err(js)?;
+    let source_view = device
+        .create_color_render_target_view(&source, 28, 0, 0..1)
+        .map_err(js)?;
+    ctx.clear_render_target_view(renderer, &source_view, [1., 0.25, 0., 0.125])
+        .map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            for_read(Texture2DDesc {
+                format: PixelFormat::Typed(TypedFormat::Rgba8Uint),
+                ..desc
+            }),
+            None,
+        )
+        .map_err(js)?;
+    for (value, pixel) in [(false, [0; 4]), (true, [255, 64, 0, 32])] {
+        ctx.set_predication(Some(&predicate), value).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &staging, &source)
+            .map_err(js)?;
+        ctx.set_predication(None, false).map_err(js)?;
+        let mapped = ctx
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        assert_eq!(mapped.bytes().unwrap(), pixel.repeat(4));
         mapped.unmap().map_err(js)?;
     }
     Ok(())

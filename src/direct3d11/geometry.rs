@@ -54,6 +54,36 @@ impl Device {
         strides: &[u32],
         rasterized: bool,
     ) -> Result<GeometryShader> {
+        self.create_stream_geometry(
+            bytecode,
+            elements.iter().copied().map(|element| (0, element)),
+            strides,
+            rasterized.then_some(0),
+        )
+    }
+
+    pub fn create_geometry_shader_with_streams(
+        &self,
+        bytecode: &[u8],
+        elements: &[(u8, super::StreamOutputElement<'_>)],
+        strides: &[u32],
+        rasterized_stream: Option<u8>,
+    ) -> Result<GeometryShader> {
+        self.create_stream_geometry(
+            bytecode,
+            elements.iter().copied(),
+            strides,
+            rasterized_stream,
+        )
+    }
+
+    fn create_stream_geometry<'a>(
+        &self,
+        bytecode: &[u8],
+        elements: impl IntoIterator<Item = (u8, super::StreamOutputElement<'a>)>,
+        strides: &[u32],
+        rasterized_stream: Option<u8>,
+    ) -> Result<GeometryShader> {
         self.dxgi_device().check_live()?;
         if self
             .feature_level()
@@ -74,7 +104,7 @@ impl Device {
                 GeometryStage::Passthrough(Rc::from(outputs))
             }
         };
-        let stream_output = stream_output::layout(stage.outputs(), elements, strides, rasterized)?;
+        let stream_output = stream_output::layout(&stage, elements, strides, rasterized_stream)?;
         Ok(GeometryShader(
             self.clone(),
             Rc::new(Program {
@@ -179,7 +209,7 @@ pub(super) fn link_raster(
     topology: InputTopology,
 ) -> Result<(modern::Pipeline, GeometryStage)> {
     let output = program.stream_output.as_deref();
-    let rasterized = output.is_none_or(|stream| stream.rasterized);
+    let raster_stream = output.map_or(Some(0), |stream| stream.rasterized_stream);
     let (stage, raster_topology) = match &program.stage {
         GeometryStage::Shader(geometry) => {
             let compatible = match (topology, geometry.input_primitive()) {
@@ -254,19 +284,22 @@ pub(super) fn link_raster(
                 InputTopology::Regular(Assembly::LineStrip) => Assembly::Lines,
                 InputTopology::Regular(Assembly::TriangleStrip) => Assembly::Triangles,
                 InputTopology::Adjacency(adjacency) => adjacency.raster(),
-                InputTopology::Patch(_) if !rasterized => Assembly::Points,
+                InputTopology::Patch(_) if raster_stream.is_none() => Assembly::Points,
                 _ => return Err(Error::UNSUPPORTED),
             };
             (GeometryStage::Passthrough(Rc::from(producer)), topology)
         }
     };
-    if !rasterized {
+    let Some(raster_stream) = raster_stream else {
         return Ok((modern::Pipeline::stream_output_only(), stage));
-    }
+    };
+    let raster_outputs = stage
+        .stream_outputs(raster_stream)
+        .ok_or(Error::INVALID_ARGUMENT)?;
     let linked =
-        dxbc::Pipeline::link_captured_outputs(stage.outputs(), pixel).map_err(shader_error)?;
+        dxbc::Pipeline::link_captured_outputs(raster_outputs, pixel).map_err(shader_error)?;
     let mut registers = 0u32;
-    for output in stage.outputs() {
+    for output in raster_outputs {
         registers |= 1u32 << output.location;
     }
     let attributes = (0..32)

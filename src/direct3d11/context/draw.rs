@@ -181,7 +181,7 @@ impl ContextState {
         #[cfg(target_arch = "wasm32")]
         let raster = {
             let captured = if let Some(plan) = &geometry_plan {
-                Some((plan.stage.outputs(), plan.output_register_count()))
+                Some((plan.raster_outputs(), plan.output_register_count()))
             } else {
                 tessellation
                     .as_ref()

@@ -90,11 +90,12 @@ pub struct Dispatch<'a> {
 #[derive(Debug)]
 pub struct StreamOutputLayout {
     pub slots: [Option<StreamOutputSlot>; 4],
-    pub rasterized: bool,
+    pub rasterized_stream: Option<u8>,
 }
 
 #[derive(Debug)]
 pub struct StreamOutputSlot {
+    pub stream: u8,
     pub stride: u32,
     pub components: Vec<[u32; 2]>,
 }
@@ -181,10 +182,13 @@ pub(crate) enum GeometryStage {
 }
 
 impl GeometryStage {
-    pub(crate) fn outputs(&self) -> &[crate::shaders::dxbc::Input] {
+    pub(crate) fn stream_outputs(&self, stream: u8) -> Option<&[crate::shaders::dxbc::Input]> {
         match self {
-            Self::Shader(shader) => shader.outputs(),
-            Self::Passthrough(signature) => signature,
+            Self::Shader(shader) => shader
+                .stream_topology(stream)
+                .map(|_| shader.stream_outputs(stream)),
+            Self::Passthrough(signature) if stream == 0 => Some(signature),
+            Self::Passthrough(_) => None,
         }
     }
 
@@ -227,6 +231,19 @@ impl GeometryPipeline {
 
     pub fn stream_output(&self) -> Option<&StreamOutputLayout> {
         self.stream_output.as_deref()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn rasterized_stream(&self) -> Option<u8> {
+        self.stream_output()
+            .map_or(Some(0), |output| output.rasterized_stream)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn raster_outputs(&self) -> &[crate::shaders::dxbc::Input] {
+        self.rasterized_stream()
+            .and_then(|stream| self.stage.stream_outputs(stream))
+            .unwrap_or_default()
     }
 
     pub fn topology(&self) -> InputTopology {

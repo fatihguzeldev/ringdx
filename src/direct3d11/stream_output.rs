@@ -2,7 +2,7 @@ use super::{
     Buffer, BufferBind, Device, Error, ImmediateContext, Result, context::Bindings,
     resources::BufferStorage,
 };
-use crate::{graphics::modern, shaders::dxbc};
+use crate::graphics::modern;
 use std::rc::Rc;
 
 pub const STREAM_OUTPUT_APPEND: u32 = u32::MAX;
@@ -24,15 +24,13 @@ pub struct StreamOutputTarget<'a> {
 
 pub(super) type Targets = [Option<(Rc<BufferStorage>, u32)>; 4];
 
-pub(super) fn layout(
-    signature: &[dxbc::Input],
-    elements: &[StreamOutputElement<'_>],
+pub(super) fn layout<'a>(
+    stage: &modern::GeometryStage,
+    elements: impl IntoIterator<Item = (u8, StreamOutputElement<'a>)>,
     strides: &[u32],
-    rasterized: bool,
+    rasterized_stream: Option<u8>,
 ) -> Result<modern::StreamOutputLayout> {
-    if elements.is_empty()
-        || elements.len() > 128
-        || strides.is_empty()
+    if rasterized_stream.is_some_and(|stream| stage.stream_outputs(stream).is_none())
         || strides.len() > 4
         || strides
             .iter()
@@ -41,26 +39,39 @@ pub(super) fn layout(
         return Err(Error::INVALID_ARGUMENT);
     }
     let mut offsets = [0; 4];
-    let mut written = [0u8; 32];
+    let mut written = [[0u8; 32]; 4];
     let mut slots: [Option<modern::StreamOutputSlot>; 4] = Default::default();
-    let mut total = 0;
-    for element in elements {
+    let mut totals = [0; 4];
+    for (stream, element) in elements {
+        let signature = stage
+            .stream_outputs(stream)
+            .ok_or(Error::INVALID_ARGUMENT)?;
         let slot = element.output_slot as usize;
         let components = u32::from(element.components);
         let start = u32::from(element.first_component);
-        if slot >= strides.len() || components == 0 || start + components > 4 {
+        if slot >= 4
+            || !strides.is_empty() && slot >= strides.len()
+            || components == 0
+            || start + components > 4
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let offset = offsets[slot];
         offsets[slot] += components * 4;
-        total += components;
-        if offsets[slot] > strides[slot].min(512) || total > 128 {
+        totals[usize::from(stream)] += components;
+        if offsets[slot] > strides.get(slot).copied().unwrap_or(512).min(512)
+            || totals[usize::from(stream)] > 128
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let slot = slots[slot].get_or_insert_with(|| modern::StreamOutputSlot {
-            stride: strides[slot],
+            stream,
+            stride: strides.get(slot).copied().unwrap_or_default(),
             components: Vec::new(),
         });
+        if slot.stream != stream {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if let Some(semantic) = element.semantic {
             let output = signature
                 .iter()
@@ -75,7 +86,7 @@ pub(super) fn layout(
             if mask & !u32::from(output.mask) != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            let previous = &mut written[output.location as usize];
+            let previous = &mut written[usize::from(stream)][output.location as usize];
             if u32::from(*previous) & mask != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -86,7 +97,20 @@ pub(super) fn layout(
             );
         }
     }
-    Ok(modern::StreamOutputLayout { slots, rasterized })
+    if slots.iter().all(Option::is_none) && stage.shader().is_none() {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if strides.is_empty() {
+        for (slot, offset) in slots.iter_mut().zip(offsets) {
+            if let Some(slot) = slot {
+                slot.stride = offset;
+            }
+        }
+    }
+    Ok(modern::StreamOutputLayout {
+        slots,
+        rasterized_stream,
+    })
 }
 
 impl Device {

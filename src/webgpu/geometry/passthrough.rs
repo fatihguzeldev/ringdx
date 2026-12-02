@@ -60,6 +60,7 @@ impl Renderer {
                 &mut encoder,
                 geometry,
                 [captured.vertices, arguments],
+                0,
                 corners,
                 registers,
             )?;
@@ -185,6 +186,7 @@ impl Renderer {
                         &mut encoder,
                         geometry,
                         [&vertex_output, &arguments],
+                        0,
                         corners,
                         registers,
                     )?;

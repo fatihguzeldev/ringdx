@@ -546,7 +546,7 @@ impl Renderer {
             scissor.is_some_and(|rect| rect.left >= rect.right || rect.top >= rect.bottom);
         if let Some(geometry) = draw.geometry
             && geometry.pipeline.stream_output().is_some_and(|layout| {
-                !layout.rasterized
+                layout.rasterized_stream.is_none()
                     || first_attachment.is_none()
                     || empty_scissor
                     || draw.viewport.width == 0.0

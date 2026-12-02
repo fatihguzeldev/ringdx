@@ -39,6 +39,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         geometry: GeometryDraw<'_>,
         [vertices, arguments]: [&wgpu::Buffer; 2],
+        stream: u8,
         primitive_size: u32,
         registers: u32,
     ) -> Result<()> {
@@ -48,7 +49,9 @@ impl Renderer {
         let mut resources = Vec::new();
         for (index, (layout, bound)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
         {
-            if let (Some(layout), Some(bound)) = (layout, bound) {
+            if let (Some(layout), Some(bound)) = (layout, bound)
+                && layout.stream == stream
+            {
                 if u64::from(bound.memory.size()).next_multiple_of(4)
                     > self.limits.max_storage_buffer_binding_size
                 {
@@ -69,7 +72,7 @@ impl Renderer {
         let query_resources = geometry
             .queries
             .iter()
-            .filter(|scope| scope.stream.is_none_or(|stream| stream == 0))
+            .filter(|scope| scope.stream.is_none_or(|selected| selected == stream))
             .map(|scope| {
                 self.realize_buffer_memory(&scope.memory)
                     .map(|buffer| (scope, buffer))
@@ -81,7 +84,9 @@ impl Renderer {
             .get_or_insert_with(|| State::new(&self.device));
         let mut params = [0u32; 12];
         for (slot, declaration) in layout.slots.iter().enumerate() {
-            if let Some(declaration) = declaration {
+            if let Some(declaration) = declaration
+                && declaration.stream == stream
+            {
                 params[slot] = declaration.stride;
             }
         }

@@ -202,18 +202,27 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(9)?;
-        if args[7] != 0 || !matches!(args.u32(6), 0 | u32::MAX) {
+        if args[7] != 0 {
             return Err(Error::UNSUPPORTED);
         }
+        let rasterized_stream = match args.u32(6) {
+            stream @ 0..=3 => Some(stream as u8),
+            u32::MAX => None,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
         let pointer_offset = memory::pointer_bytes(host);
         let tail = pointer_offset * 2;
         let stride = if pointer_offset == 4 { 16 } else { 24 };
         let count = args.u32(3) as usize;
         let num_strides = args.u32(5) as usize;
-        if !(1..=128).contains(&count) || !(1..=4).contains(&num_strides) {
+        if count > 512 || num_strides > 4 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let records = memory::read_vec(host, args[2], count * stride)?;
+        let records = if count == 0 {
+            Vec::new()
+        } else {
+            memory::read_vec(host, args[2], count * stride)?
+        };
         let names = records
             .chunks_exact(stride)
             .map(|record| {
@@ -223,18 +232,27 @@ impl Process {
             .collect::<Result<Vec<_>>>()?;
         let mut declarations = Vec::with_capacity(count);
         for (record, name) in records.chunks_exact(stride).zip(&names) {
-            if memory::at_u32(record, 0) != 0 {
-                return Err(Error::UNSUPPORTED);
+            let stream = memory::at_u32(record, 0);
+            if stream >= 4 {
+                return Err(Error::INVALID_ARGUMENT);
             }
-            declarations.push(StreamOutputElement {
-                semantic: name.as_deref(),
-                semantic_index: memory::at_u32(record, tail),
-                first_component: record[tail + 4],
-                components: record[tail + 5],
-                output_slot: record[tail + 6],
-            });
+            declarations.push((
+                stream as u8,
+                StreamOutputElement {
+                    semantic: name.as_deref(),
+                    semantic_index: memory::at_u32(record, tail),
+                    first_component: record[tail + 4],
+                    components: record[tail + 5],
+                    output_slot: record[tail + 6],
+                },
+            ));
         }
-        let strides = memory::read_vec(host, args[4], num_strides * 4)?
+        let stride_bytes = if num_strides == 0 {
+            Vec::new()
+        } else {
+            memory::read_vec(host, args[4], num_strides * 4)?
+        };
+        let strides = stride_bytes
             .as_chunks::<4>()
             .0
             .iter()
@@ -246,11 +264,11 @@ impl Process {
             args[0],
             usize::try_from(args[1]).map_err(|_| Error::INVALID_ARGUMENT)?,
         )?;
-        let geometry = device.create_geometry_shader_with_stream_output(
+        let geometry = device.create_geometry_shader_with_streams(
             &bytecode,
             &declarations,
             &strides,
-            args.u32(6) == 0,
+            rasterized_stream,
         )?;
         self.output_shader(host, args[8], Shader::Geometry(geometry))
     }

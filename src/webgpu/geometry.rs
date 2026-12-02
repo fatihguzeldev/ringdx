@@ -367,55 +367,41 @@ impl Renderer {
             ],
         )?;
 
-        let groups = grid(
-            invocations,
-            self.limits.max_compute_workgroups_per_dimension,
-        )?;
-        let strips = self
-            .geometry
-            .strips
-            .get_or_insert_with(|| Strips::new(&self.device));
-        let uniforms = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Direct3D geometry strip constants"),
-                contents: bytemuck::bytes_of(&[
-                    invocations,
-                    shader.max_vertices(),
-                    registers,
-                    factor,
-                    groups[0] * THREADS,
-                    invocations.div_ceil(THREADS),
-                    0,
-                    0,
-                ]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let group = bind(
-            &self.device,
-            &strips.layout,
-            [
-                &scratch.geometry_output,
-                &scratch.counts,
-                &scratch.raster,
-                &uniforms,
-                &scratch.local_prefix,
-                &scratch.group_prefix,
-                &scratch.arguments,
-            ],
-        );
-        encode(&mut encoder, &strips.scan_group, &group, groups);
-        encode(&mut encoder, &strips.scan_draw, &group, [1, 1]);
-        encode(&mut encoder, &strips.expand, &group, groups);
-        self.encode_stream_output(
-            &mut encoder,
-            geometry,
-            [&scratch.raster, &scratch.arguments],
-            factor,
-            registers,
-        )?;
+        let raster_stream = if rasterize {
+            plan.rasterized_stream()
+        } else {
+            None
+        };
+        let mut outputs = 0u8;
+        if let Some(layout) = plan.stream_output() {
+            for (slot, target) in layout.slots.iter().zip(geometry.stream_outputs) {
+                if let (Some(slot), Some(_)) = (slot, target) {
+                    outputs |= 1 << slot.stream;
+                }
+            }
+        }
+        // The indirect raster draw consumes the final expansion, after the other streams have been stored.
+        let streams = (0..4u8)
+            .filter(|&stream| Some(stream) != raster_stream && outputs & (1 << stream) != 0)
+            .chain(raster_stream);
+        for stream in streams {
+            self.expand_geometry_stream(
+                &mut encoder,
+                scratch,
+                [invocations, shader.max_vertices(), registers, factor],
+                stream,
+            )?;
+            self.encode_stream_output(
+                &mut encoder,
+                geometry,
+                [&scratch.raster, &scratch.arguments],
+                stream,
+                factor,
+                registers,
+            )?;
+        }
         self.queue.submit([encoder.finish()]);
-        if !rasterize {
+        if raster_stream.is_none() {
             return Ok(());
         }
         self.render_modern_draw(
@@ -442,6 +428,56 @@ impl Renderer {
                 &scratch.raster,
             )),
         )
+    }
+
+    fn expand_geometry_stream(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scratch: &Scratch,
+        [invocations, max_vertices, registers, factor]: [u32; 4],
+        stream: u8,
+    ) -> Result<()> {
+        let groups = grid(
+            invocations,
+            self.limits.max_compute_workgroups_per_dimension,
+        )?;
+        let strips = self
+            .geometry
+            .strips
+            .get_or_insert_with(|| Strips::new(&self.device));
+        let uniforms = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D geometry strip constants"),
+                contents: bytemuck::bytes_of(&[
+                    invocations,
+                    max_vertices,
+                    registers,
+                    factor,
+                    groups[0] * THREADS,
+                    invocations.div_ceil(THREADS),
+                    u32::from(stream),
+                    0,
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = bind(
+            &self.device,
+            &strips.layout,
+            [
+                &scratch.geometry_output,
+                &scratch.counts,
+                &scratch.raster,
+                &uniforms,
+                &scratch.local_prefix,
+                &scratch.group_prefix,
+                &scratch.arguments,
+            ],
+        );
+        encode(encoder, &strips.scan_group, &group, groups);
+        encode(encoder, &strips.scan_draw, &group, [1, 1]);
+        encode(encoder, &strips.expand, &group, groups);
+        Ok(())
     }
 
     fn guard_geometry_count(

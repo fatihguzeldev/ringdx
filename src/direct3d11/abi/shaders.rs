@@ -1,5 +1,6 @@
 use super::{
-    ContextMethod, DeviceMethod, Error, Host, Interface, Object, Process, Result, Value, Write,
+    ClassInstance, ClassLinkage, ContextMethod, DeviceMethod, Error, Host, Interface, Object,
+    Process, Result, Value, Write,
     memory::{self, Arguments},
 };
 use crate::direct3d11::{
@@ -41,12 +42,10 @@ macro_rules! shader_handles {
                 args: Arguments<'_>,
             ) -> Result<u64> {
                 args.count(4)?;
-                if args[2] != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
+                let linkage = self.shader_linkage(host, args[2])?;
                 let bytecode = memory::read_vec(host, args[0], usize::try_from(args[1]).map_err(|_| Error::INVALID_ARGUMENT)?)?;
                 let shader = match method {
-                    $(DeviceMethod::$create_slot => Shader::$stage(device.$create(&bytecode)?),)+
+                    $(DeviceMethod::$create_slot => Shader::$stage(device.$create(&bytecode, linkage.as_ref())?),)+
                     _ => unreachable!(),
                 };
                 self.output_shader(host, args[3], shader)
@@ -57,12 +56,10 @@ macro_rules! shader_handles {
                 args: Arguments<'_>,
             ) -> Result<u64> {
                 args.count(3)?;
-                if args.u32(2) != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
+                let instances = self.read_class_instances(host, args[1], args.u32(2))?;
                 match method {
                     $(ContextMethod::$set_slot => {
-                        let shader = if args[0] == 0 {
+                        let shader = if args[0] == 0 || instances.is_none() {
                             None
                         } else {
                             let Object::Shader(Shader::$stage(shader)) = self.get(host, args[0], Interface::$handle)? else {
@@ -70,9 +67,10 @@ macro_rules! shader_handles {
                             };
                             Some(shader)
                         };
+                        let instances = instances.as_deref().unwrap_or_default();
                         match context {
-                            Object::Immediate(ctx) => ctx.$set(shader.as_ref())?,
-                            Object::Deferred(ctx) => ctx.borrow_mut().$set(shader.as_ref())?,
+                            Object::Immediate(ctx) => ctx.$set(shader.as_ref(), instances)?,
+                            Object::Deferred(ctx) => ctx.borrow_mut().$set(shader.as_ref(), instances)?,
                             _ => unreachable!(),
                         }
                     })+
@@ -91,40 +89,114 @@ macro_rules! shader_handles {
                     Object::Deferred(ctx) => ctx.borrow().state_context().clone(),
                     _ => unreachable!(),
                 };
-                let shader = match method {
-                    $(ContextMethod::$get_slot => context.$get().map(Shader::$stage),)+
+                let (shader, stage) = match method {
+                    $(ContextMethod::$get_slot => (context.$get().map(Shader::$stage), crate::shaders::dxbc::ResourceStage::$stage),)+
                     _ => unreachable!(),
                 };
-                let mut writes = Vec::with_capacity(2);
-                if args[2] != 0 {
-                    memory::span(host, args[2], 4)?;
-                    writes.push(Write { address: args[2], value: Value::Bytes(&[0; 4]) });
-                }
-                if args[0] != 0 {
-                    memory::span(host, args[0], memory::pointer_bytes(host))?;
-                    let reference = shader.map(|shader| {
-                        let interface = shader.interface();
-                        self.export(Object::Shader(shader), interface)
-                    }).transpose()?;
-                    writes.push(Write { address: args[0], value: Value::Interface(reference) });
-                }
-                self.publish(host, &writes)?;
-                Ok(0)
+                self.output_shader_state(host, args, shader, &context.shader_classes(stage))
             }
         }
     };
 }
 
 shader_handles! {
-    (Vertex, VertexShader, create_vertex_shader, set_vertex_shader, vertex_shader, CreateVertexShader, VSSetShader, VSGetShader),
-    (Pixel, PixelShader, create_pixel_shader, set_pixel_shader, pixel_shader, CreatePixelShader, PSSetShader, PSGetShader),
-    (Geometry, GeometryShader, create_geometry_shader, set_geometry_shader, geometry_shader, CreateGeometryShader, GSSetShader, GSGetShader),
-    (Hull, HullShader, create_hull_shader, set_hull_shader, hull_shader, CreateHullShader, HSSetShader, HSGetShader),
-    (Domain, DomainShader, create_domain_shader, set_domain_shader, domain_shader, CreateDomainShader, DSSetShader, DSGetShader),
-    (Compute, ComputeShader, create_compute_shader, set_compute_shader, compute_shader, CreateComputeShader, CSSetShader, CSGetShader),
+    (Vertex, VertexShader, create_vertex_shader_with_linkage, set_vertex_shader_classes, vertex_shader, CreateVertexShader, VSSetShader, VSGetShader),
+    (Pixel, PixelShader, create_pixel_shader_with_linkage, set_pixel_shader_classes, pixel_shader, CreatePixelShader, PSSetShader, PSGetShader),
+    (Geometry, GeometryShader, create_geometry_shader_with_linkage, set_geometry_shader_classes, geometry_shader, CreateGeometryShader, GSSetShader, GSGetShader),
+    (Hull, HullShader, create_hull_shader_with_linkage, set_hull_shader_classes, hull_shader, CreateHullShader, HSSetShader, HSGetShader),
+    (Domain, DomainShader, create_domain_shader_with_linkage, set_domain_shader_classes, domain_shader, CreateDomainShader, DSSetShader, DSGetShader),
+    (Compute, ComputeShader, create_compute_shader_with_linkage, set_compute_shader_classes, compute_shader, CreateComputeShader, CSSetShader, CSGetShader),
 }
 
 impl Process {
+    fn shader_linkage(&self, host: &impl Host, address: u64) -> Result<Option<ClassLinkage>> {
+        if address == 0 {
+            return Ok(None);
+        }
+        let Object::ClassLinkage(linkage) = self.get(host, address, Interface::ClassLinkage)?
+        else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        Ok(Some(linkage))
+    }
+
+    fn read_class_instances(
+        &self,
+        host: &impl Host,
+        address: u64,
+        count: u32,
+    ) -> Result<Option<Vec<ClassInstance>>> {
+        if count == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        if count > 256 || address == 0 {
+            return Ok(None);
+        }
+        let pointer = memory::pointer_bytes(host);
+        let data = memory::read_vec(host, address, count as usize * pointer)?;
+        let mut instances = Vec::with_capacity(count as usize);
+        for index in 0..count as usize {
+            let address = memory::at_pointer(host, &data, index * pointer);
+            if address == 0 {
+                return Ok(None);
+            }
+            let Object::ClassInstance(instance) =
+                self.get(host, address, Interface::ClassInstance)?
+            else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            instances.push(instance);
+        }
+        Ok(Some(instances))
+    }
+
+    fn output_shader_state(
+        &mut self,
+        host: &mut impl Host,
+        args: Arguments<'_>,
+        shader: Option<Shader>,
+        instances: &[ClassInstance],
+    ) -> Result<u64> {
+        let capacity = if args[2] != 0 && args[1] != 0 {
+            u32::from_le_bytes(memory::read(host, args[2])?) as usize
+        } else {
+            0
+        };
+        let written = capacity.min(instances.len());
+        let pointer = memory::pointer_bytes(host);
+        if written != 0 {
+            memory::validate_output(host, args[1], written * pointer)?;
+        }
+        let count = (instances.len() as u32).to_le_bytes();
+        let count = if args[2] != 0 {
+            memory::validate_output(host, args[2], count.len())?;
+            Some(Write {
+                address: args[2],
+                value: Value::Bytes(&count),
+            })
+        } else {
+            None
+        };
+        let shader = (args[0] != 0).then(|| {
+            let interface = shader
+                .as_ref()
+                .map_or(Interface::VertexShader, Shader::interface);
+            (args[0], shader.map(Object::Shader), interface)
+        });
+        let instances = instances
+            .iter()
+            .take(written)
+            .enumerate()
+            .map(|(index, instance)| {
+                (
+                    args[1] + (index * pointer) as u64,
+                    Some(Object::ClassInstance(instance.clone())),
+                    Interface::ClassInstance,
+                )
+            });
+        self.output_array_with(host, shader.into_iter().chain(instances), count)
+    }
+
     fn output_shader(&mut self, host: &mut impl Host, output: u64, shader: Shader) -> Result<u64> {
         if output == 0 {
             return Ok(1);
@@ -181,7 +253,17 @@ impl Process {
             args[2],
             usize::try_from(args[3]).map_err(|_| Error::INVALID_ARGUMENT)?,
         )?;
-        let vertex = device.create_vertex_shader(&bytecode)?;
+        let vertex = match device.create_vertex_shader(&bytecode) {
+            Err(Error::UNSUPPORTED)
+                if crate::shaders::dxbc::read_class_linkage(&bytecode)
+                    .map_err(crate::direct3d11::shader::shader_error)?
+                    .is_some() =>
+            {
+                let temporary = device.create_class_linkage()?;
+                device.create_vertex_shader_with_linkage(&bytecode, Some(&temporary))?
+            }
+            result => result?,
+        };
         let layout = device.create_input_layout_with_step_rates(&elements, &steps, &vertex)?;
         if args[4] == 0 {
             return Ok(1);
@@ -202,9 +284,7 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(9)?;
-        if args[7] != 0 {
-            return Err(Error::UNSUPPORTED);
-        }
+        let linkage = self.shader_linkage(host, args[7])?;
         let rasterized_stream = match args.u32(6) {
             stream @ 0..=3 => Some(stream as u8),
             u32::MAX => None,
@@ -264,11 +344,12 @@ impl Process {
             args[0],
             usize::try_from(args[1]).map_err(|_| Error::INVALID_ARGUMENT)?,
         )?;
-        let geometry = device.create_geometry_shader_with_streams(
+        let geometry = device.create_geometry_shader_with_streams_and_linkage(
             &bytecode,
             &declarations,
             &strides,
             rasterized_stream,
+            linkage.as_ref(),
         )?;
         self.output_shader(host, args[8], Shader::Geometry(geometry))
     }

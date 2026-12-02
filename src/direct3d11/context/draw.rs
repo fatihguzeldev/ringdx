@@ -114,12 +114,25 @@ impl ContextState {
         let vertex = bindings
             .vertex_shader
             .as_ref()
+            .map(|shader| &shader.program)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let pixel = bindings.pixel_shader.as_ref();
+        let pixel = bindings.pixel_shader.as_ref().map(|shader| &shader.program);
         let layout = bindings.layout.as_ref();
-        let geometry = bindings.geometry.shader.as_ref();
-        let hull = bindings.tessellation.hull.as_ref();
-        let domain = bindings.tessellation.domain.as_ref();
+        let geometry = bindings
+            .geometry
+            .shader
+            .as_ref()
+            .map(|shader| &shader.program);
+        let hull = bindings
+            .tessellation
+            .hull
+            .as_ref()
+            .map(|shader| &shader.program);
+        let domain = bindings
+            .tessellation
+            .domain
+            .as_ref()
+            .map(|shader| &shader.program);
         let null_inputs = layout.map_or(0, |layout| {
             layout.inputs.iter().fold(0, |mask, input| {
                 mask | (u32::from(bindings.vertex[input.slot as usize].is_none()) << input.slot)
@@ -270,7 +283,7 @@ impl ContextState {
             .geometry
             .shader
             .as_ref()
-            .and_then(|geometry| geometry.stream_output.as_ref())
+            .and_then(|geometry| geometry.program.stream_output.as_ref())
             .is_some_and(|layout| {
                 layout
                     .slots
@@ -307,7 +320,7 @@ impl ContextState {
                     && !bindings
                         .pixel_shader
                         .as_ref()
-                        .is_some_and(|pixel| pixel.has_unordered_access())))
+                        .is_some_and(|pixel| pixel.program.has_unordered_access())))
         {
             return Ok(None);
         }
@@ -447,7 +460,7 @@ impl ContextState {
             let counter = bindings
                 .pixel_shader
                 .as_ref()
-                .and_then(|shader| shader.unordered_access_counter(usage.slot));
+                .and_then(|shader| shader.program.unordered_access_counter(usage.slot));
             slots[usage.slot as usize] = bindings.om.buffer_packet(*usage, counter)?;
         }
         let mut pixel_storage_textures = Vec::new();

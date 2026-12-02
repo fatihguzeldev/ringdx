@@ -1,7 +1,7 @@
 use super::{
-    AttachmentState, Buffer, BufferBind, DepthStencilView, Device, Error, FeatureLevel,
-    ImmediateContext, InputLayout, PixelShader, RenderTargetView, Result, VertexShader,
-    resources::BufferStorage, shader::LayoutState,
+    AttachmentState, Buffer, BufferBind, ClassInstance, DepthStencilView, Device, Error,
+    FeatureLevel, ImmediateContext, InputLayout, PixelShader, RenderTargetView, Result,
+    VertexShader, resources::BufferStorage, shader::LayoutState,
 };
 use crate::{
     graphics::{
@@ -10,7 +10,10 @@ use crate::{
         modern::{COLOR_TARGET_SLOTS, RASTER_REGION_SLOTS, Viewport},
         programmable::{Assembly, IndexWidth},
     },
-    shaders::{ShaderStage, dxbc},
+    shaders::{
+        ShaderStage,
+        dxbc::{self, ResourceStage},
+    },
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -129,8 +132,8 @@ pub(super) struct Bindings {
     viewports: Rc<[Viewport]>,
     pub(super) topology: Option<InputTopology>,
     cull: Option<Cull>,
-    vertex_shader: Option<Rc<dxbc::Shader>>,
-    pixel_shader: Option<Rc<dxbc::Shader>>,
+    vertex_shader: Option<super::class_linkage::BoundShader<dxbc::Shader>>,
+    pixel_shader: Option<super::class_linkage::BoundShader<dxbc::Shader>>,
     layout: Option<Rc<LayoutState>>,
     prepared: Option<Rc<draw::PreparedDraw>>,
 }
@@ -645,9 +648,19 @@ impl ImmediateContext {
     }
 
     pub fn set_vertex_shader(&self, shader: Option<&VertexShader>) -> Result<()> {
-        self.set_shader(shader.map(|shader| (&shader.0, &shader.1)), |bindings| {
-            &mut bindings.vertex_shader
-        })
+        self.set_vertex_shader_classes(shader, &[])
+    }
+
+    pub fn set_vertex_shader_classes(
+        &self,
+        shader: Option<&VertexShader>,
+        instances: &[super::ClassInstance],
+    ) -> Result<()> {
+        self.set_shader(
+            shader.map(|shader| (&shader.0, &shader.1)),
+            instances,
+            |bindings| &mut bindings.vertex_shader,
+        )
     }
 
     pub fn vertex_shader(&self) -> Option<VertexShader> {
@@ -657,14 +670,26 @@ impl ImmediateContext {
                 .bindings
                 .borrow()
                 .vertex_shader
-                .clone()?,
+                .as_ref()?
+                .original
+                .clone(),
         ))
     }
 
     pub fn set_pixel_shader(&self, shader: Option<&PixelShader>) -> Result<()> {
-        self.set_shader(shader.map(|shader| (&shader.0, &shader.1)), |bindings| {
-            &mut bindings.pixel_shader
-        })
+        self.set_pixel_shader_classes(shader, &[])
+    }
+
+    pub fn set_pixel_shader_classes(
+        &self,
+        shader: Option<&PixelShader>,
+        instances: &[super::ClassInstance],
+    ) -> Result<()> {
+        self.set_shader(
+            shader.map(|shader| (&shader.0, &shader.1)),
+            instances,
+            |bindings| &mut bindings.pixel_shader,
+        )
     }
 
     pub fn pixel_shader(&self) -> Option<PixelShader> {
@@ -674,27 +699,60 @@ impl ImmediateContext {
                 .bindings
                 .borrow()
                 .pixel_shader
-                .clone()?,
+                .as_ref()?
+                .original
+                .clone(),
         ))
     }
 
-    fn set_shader(
+    pub(super) fn set_shader<T>(
         &self,
-        shader: Option<(&Device, &Rc<dxbc::Shader>)>,
-        slot: impl FnOnce(&mut Bindings) -> &mut Option<Rc<dxbc::Shader>>,
+        shader: Option<(&Device, &Rc<super::class_linkage::ShaderProgram<T>>)>,
+        instances: &[super::ClassInstance],
+        slot: impl FnOnce(&mut Bindings) -> &mut Option<super::class_linkage::BoundShader<T>>,
     ) -> Result<()> {
-        self.0.dxgi_device().check_live()?;
-        if shader.is_some_and(|(device, _)| !self.0.same_object(device)) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        self.context_state().update(|bindings| {
-            replace(
-                slot(bindings),
-                shader.map(|(_, program)| program.clone()),
-                Rc::ptr_eq,
-            )
-        });
+        use super::class_linkage::{BoundShader, ShaderProgram};
+
+        let shader = ShaderProgram::bind(&self.0, shader, instances)?;
+        self.context_state()
+            .update(|bindings| replace(slot(bindings), shader, BoundShader::same));
         Ok(())
+    }
+
+    pub fn shader_classes(&self, stage: ResourceStage) -> Vec<ClassInstance> {
+        use ResourceStage::*;
+        let bindings = self.context_state().bindings.borrow();
+        let instance_list = |binding: Option<Vec<ClassInstance>>| binding.unwrap_or_default();
+        instance_list(match stage {
+            Vertex => bindings
+                .vertex_shader
+                .as_ref()
+                .map(|shader| shader.instances(&self.0)),
+            Pixel => bindings
+                .pixel_shader
+                .as_ref()
+                .map(|shader| shader.instances(&self.0)),
+            Geometry => bindings
+                .geometry
+                .shader
+                .as_ref()
+                .map(|shader| shader.instances(&self.0)),
+            Hull => bindings
+                .tessellation
+                .hull
+                .as_ref()
+                .map(|shader| shader.instances(&self.0)),
+            Domain => bindings
+                .tessellation
+                .domain
+                .as_ref()
+                .map(|shader| shader.instances(&self.0)),
+            Compute => bindings
+                .compute
+                .shader
+                .as_ref()
+                .map(|shader| shader.instances(&self.0)),
+        })
     }
 
     pub fn set_input_layout(&self, layout: Option<&InputLayout>) -> Result<()> {

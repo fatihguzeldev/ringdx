@@ -1,10 +1,10 @@
 use super::{
     Adjacency, BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView,
-    ComputeShader, DepthStencilState, DepthStencilView, Device, DomainShader, Error, EventQuery,
-    FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout, OcclusionPredicate,
-    OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
-    ShaderResourceView, StreamOutputStatisticsQuery, Texture2D, TextureData, TimestampQuery,
-    VertexShader,
+    ClassInstance, ComputeShader, DepthStencilState, DepthStencilView, Device, DomainShader, Error,
+    EventQuery, FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout,
+    OcclusionPredicate, OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result,
+    SamplerState, ShaderResourceView, StreamOutputStatisticsQuery, Texture2D, TextureData,
+    TimestampQuery, VertexShader,
     context::{Bindings, ContextState, OutputTargets, OutputUavRange, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -662,11 +662,16 @@ deferred_bindings! {
     fn set_patch_topology(control_points: Option<u8>);
     fn set_cull_mode(cull: Cull);
     fn set_vertex_shader(shader: Option<&VertexShader>);
+    fn set_vertex_shader_classes(shader: Option<&VertexShader>, instances: &[ClassInstance]);
     fn set_pixel_shader(shader: Option<&PixelShader>);
+    fn set_pixel_shader_classes(shader: Option<&PixelShader>, instances: &[ClassInstance]);
     fn set_geometry_shader(shader: Option<&GeometryShader>);
+    fn set_geometry_shader_classes(shader: Option<&GeometryShader>, instances: &[ClassInstance]);
     fn set_geometry_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_hull_shader(shader: Option<&HullShader>);
+    fn set_hull_shader_classes(shader: Option<&HullShader>, instances: &[ClassInstance]);
     fn set_domain_shader(shader: Option<&DomainShader>);
+    fn set_domain_shader_classes(shader: Option<&DomainShader>, instances: &[ClassInstance]);
     fn set_hull_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_domain_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_input_layout(layout: Option<&InputLayout>);
@@ -681,6 +686,7 @@ deferred_bindings! {
     fn set_scissor_rect(scissor: Option<SignedRect>);
     fn set_scissor_rects(scissors: &[SignedRect]);
     fn set_compute_shader(shader: Option<&ComputeShader>);
+    fn set_compute_shader_classes(shader: Option<&ComputeShader>, instances: &[ClassInstance]);
     fn set_compute_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_compute_shader_resource(slot: u32, view: Option<&BufferShaderResourceView>);
     fn set_compute_texture_unordered_access_view(slot: u32, view: Option<&super::TextureUnorderedAccessView>);

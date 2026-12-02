@@ -134,10 +134,20 @@ impl Process {
         host: &mut impl Host,
         objects: impl IntoIterator<Item = (u64, Option<Object>, Interface)>,
     ) -> Result<u64> {
+        self.output_array_with(host, objects, [])
+    }
+
+    pub(super) fn output_array_with<'a>(
+        &mut self,
+        host: &mut impl Host,
+        objects: impl IntoIterator<Item = (u64, Option<Object>, Interface)>,
+        values: impl IntoIterator<Item = Write<'a>>,
+    ) -> Result<u64> {
         let iterator = objects.into_iter();
+        let values = values.into_iter();
         let mut writes = Vec::new();
         writes
-            .try_reserve(iterator.size_hint().0)
+            .try_reserve(iterator.size_hint().0.saturating_add(values.size_hint().0))
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         let pointer = memory::pointer_bytes(host);
         for (address, object, interface) in iterator {
@@ -165,6 +175,7 @@ impl Process {
                 value: Value::Interface(reference),
             });
         }
+        writes.extend(values);
         self.publish(host, &writes)?;
         Ok(0)
     }

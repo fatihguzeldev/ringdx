@@ -2347,7 +2347,7 @@ fn guest_geometry_stream_declarations_select_the_native_output_and_raster_stream
         else {
             panic!("guest did not create a geometry shader");
         };
-        let output = shader.1.stream_output.as_ref().unwrap();
+        let output = shader.1.program.stream_output.as_ref().unwrap();
         assert_eq!(output.rasterized_stream, Some(1));
         assert_eq!(output.slots[0].as_ref().unwrap().stream, 3);
         assert_eq!(output.slots[1].as_ref().unwrap().stream, 1);

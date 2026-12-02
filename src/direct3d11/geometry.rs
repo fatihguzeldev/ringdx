@@ -1,6 +1,10 @@
 use super::{
-    Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, Result,
-    resources::BufferStorage, shader::shader_error, stream_output,
+    Buffer, BufferBind, ClassInstance, ClassLinkage, Device, Error, FeatureLevel, ImmediateContext,
+    Result,
+    class_linkage::{BoundShader, ShaderProgram},
+    resources::BufferStorage,
+    shader::shader_error,
+    stream_output,
 };
 use crate::{
     graphics::{
@@ -12,7 +16,7 @@ use crate::{
 use std::rc::Rc;
 
 #[derive(Clone)]
-pub struct GeometryShader(pub(super) Device, pub(super) Rc<Program>);
+pub struct GeometryShader(pub(super) Device, pub(super) Rc<ShaderProgram<Program>>);
 
 pub(super) struct Program {
     pub(super) stage: GeometryStage,
@@ -31,20 +35,27 @@ impl GeometryShader {
 
 #[derive(Clone, Default)]
 pub(super) struct GeometryBindings {
-    pub(super) shader: Option<Rc<Program>>,
+    pub(super) shader: Option<BoundShader<Program>>,
     pub(super) constants: [Option<Rc<BufferStorage>>; super::context::CONSTANT_SLOTS],
 }
 
 impl Device {
     pub fn create_geometry_shader(&self, bytecode: &[u8]) -> Result<GeometryShader> {
-        let shader = self.parse_geometry_shader(bytecode)?;
-        Ok(GeometryShader(
-            self.clone(),
-            Rc::new(Program {
-                stage: GeometryStage::Shader(Rc::new(shader)),
+        self.create_geometry_shader_with_linkage(bytecode, None)
+    }
+
+    pub fn create_geometry_shader_with_linkage(
+        &self,
+        bytecode: &[u8],
+        linkage: Option<&ClassLinkage>,
+    ) -> Result<GeometryShader> {
+        let program = ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
+            Ok(Rc::new(Program {
+                stage: GeometryStage::Shader(Rc::new(device.parse_geometry_shader(bytes)?)),
                 stream_output: None,
-            }),
-        ))
+            }))
+        })?;
+        Ok(GeometryShader(self.clone(), program))
     }
 
     pub fn create_geometry_shader_with_stream_output(
@@ -69,12 +80,59 @@ impl Device {
         strides: &[u32],
         rasterized_stream: Option<u8>,
     ) -> Result<GeometryShader> {
-        self.create_stream_geometry(
+        self.create_geometry_shader_with_streams_and_linkage(
             bytecode,
-            elements.iter().copied(),
+            elements,
             strides,
             rasterized_stream,
+            None,
         )
+    }
+
+    pub fn create_geometry_shader_with_streams_and_linkage(
+        &self,
+        bytecode: &[u8],
+        elements: &[(u8, super::StreamOutputElement<'_>)],
+        strides: &[u32],
+        rasterized_stream: Option<u8>,
+        linkage: Option<&ClassLinkage>,
+    ) -> Result<GeometryShader> {
+        let Some(linkage) = linkage else {
+            return self.create_stream_geometry(
+                bytecode,
+                elements.iter().copied(),
+                strides,
+                rasterized_stream,
+            );
+        };
+        let elements: Vec<_> = elements
+            .iter()
+            .map(|(stream, element)| {
+                (
+                    *stream,
+                    element.semantic.map(str::to_owned),
+                    super::StreamOutputElement {
+                        semantic: None,
+                        ..*element
+                    },
+                )
+            })
+            .collect();
+        let strides = strides.to_vec();
+        let program =
+            ShaderProgram::create(self, bytecode, Some(linkage), move |device, bytes| {
+                let elements = elements.iter().map(|(stream, semantic, element)| {
+                    (
+                        *stream,
+                        super::StreamOutputElement {
+                            semantic: semantic.as_deref(),
+                            ..*element
+                        },
+                    )
+                });
+                device.stream_geometry(bytes, elements, &strides, rasterized_stream)
+            })?;
+        Ok(GeometryShader(self.clone(), program))
     }
 
     fn create_stream_geometry<'a>(
@@ -84,6 +142,20 @@ impl Device {
         strides: &[u32],
         rasterized_stream: Option<u8>,
     ) -> Result<GeometryShader> {
+        let program = self.stream_geometry(bytecode, elements, strides, rasterized_stream)?;
+        Ok(GeometryShader(
+            self.clone(),
+            ShaderProgram::unlinked(program),
+        ))
+    }
+
+    fn stream_geometry<'a>(
+        &self,
+        bytecode: &[u8],
+        elements: impl IntoIterator<Item = (u8, super::StreamOutputElement<'a>)>,
+        strides: &[u32],
+        rasterized_stream: Option<u8>,
+    ) -> Result<Rc<Program>> {
         self.dxgi_device().check_live()?;
         if self
             .feature_level()
@@ -105,13 +177,10 @@ impl Device {
             }
         };
         let stream_output = stream_output::layout(&stage, elements, strides, rasterized_stream)?;
-        Ok(GeometryShader(
-            self.clone(),
-            Rc::new(Program {
-                stage,
-                stream_output: Some(Rc::new(stream_output)),
-            }),
-        ))
+        Ok(Rc::new(Program {
+            stage,
+            stream_output: Some(Rc::new(stream_output)),
+        }))
     }
 
     fn parse_geometry_shader(&self, bytecode: &[u8]) -> Result<dxbc::GeometryShader> {
@@ -129,18 +198,19 @@ impl Device {
 
 impl ImmediateContext {
     pub fn set_geometry_shader(&self, shader: Option<&GeometryShader>) -> Result<()> {
-        self.0.dxgi_device().check_live()?;
-        if shader.is_some_and(|shader| !self.0.same_object(&shader.0)) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        self.context_state().update(|bindings| {
-            super::context::replace(
-                &mut bindings.geometry.shader,
-                shader.map(|shader| shader.1.clone()),
-                Rc::ptr_eq,
-            )
-        });
-        Ok(())
+        self.set_geometry_shader_classes(shader, &[])
+    }
+
+    pub fn set_geometry_shader_classes(
+        &self,
+        shader: Option<&GeometryShader>,
+        instances: &[ClassInstance],
+    ) -> Result<()> {
+        self.set_shader(
+            shader.map(|shader| (&shader.0, &shader.1)),
+            instances,
+            |bindings| &mut bindings.geometry.shader,
+        )
     }
 
     pub fn set_geometry_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
@@ -174,7 +244,7 @@ impl ImmediateContext {
         let bindings = self.context_state().bindings.borrow();
         Some(GeometryShader(
             self.0.clone(),
-            bindings.geometry.shader.clone()?,
+            bindings.geometry.shader.as_ref()?.original.clone(),
         ))
     }
 }

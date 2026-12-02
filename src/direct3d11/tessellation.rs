@@ -1,5 +1,7 @@
 use super::{
-    Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, Result,
+    Buffer, BufferBind, ClassInstance, ClassLinkage, Device, Error, FeatureLevel, ImmediateContext,
+    Result,
+    class_linkage::{BoundShader, ShaderProgram},
     context::{CONSTANT_SLOTS, replace},
     resources::BufferStorage,
     shader::shader_error,
@@ -8,13 +10,13 @@ use crate::{graphics::modern::InputTopology, shaders::dxbc};
 use std::rc::Rc;
 
 #[derive(Clone)]
-pub struct HullShader(pub(super) Device, Rc<dxbc::HullShader>);
+pub struct HullShader(pub(super) Device, Rc<ShaderProgram<dxbc::HullShader>>);
 
 #[derive(Clone)]
-pub struct DomainShader(pub(super) Device, Rc<dxbc::DomainShader>);
+pub struct DomainShader(pub(super) Device, Rc<ShaderProgram<dxbc::DomainShader>>);
 
 macro_rules! shader_handles {
-    ($(($handle:ident, $create:ident, $set:ident, $get:ident, $field:ident)),+ $(,)?) => {
+    ($(($handle:ident, $create:ident, $create_linked:ident, $set:ident, $set_linked:ident, $get:ident, $field:ident)),+ $(,)?) => {
         $(impl $handle {
             pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
                 crate::direct3d11::weak_native(&self.1)
@@ -31,41 +33,48 @@ macro_rules! shader_handles {
 
         impl Device {
             pub fn $create(&self, bytecode: &[u8]) -> Result<$handle> {
+                self.$create_linked(bytecode, None)
+            }
+
+            pub fn $create_linked(&self, bytecode: &[u8], linkage: Option<&ClassLinkage>) -> Result<$handle> {
                 self.check_tessellation()?;
-                Ok($handle(self.clone(), Rc::new(dxbc::$handle::parse(bytecode).map_err(shader_error)?)))
+                let program = ShaderProgram::create(self, bytecode, linkage, |_, bytes| {
+                    dxbc::$handle::parse(bytes).map(Rc::new).map_err(shader_error)
+                })?;
+                Ok($handle(self.clone(), program))
             }
         }
 
         impl ImmediateContext {
             pub fn $set(&self, shader: Option<&$handle>) -> Result<()> {
-                self.0.dxgi_device().check_live()?;
-                if shader.is_some_and(|shader| !self.0.same_object(&shader.0)) {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-                let shader = shader.map(|shader| shader.1.clone());
-                self.context_state().update(|bindings| {
-                    replace(&mut bindings.tessellation.$field, shader, Rc::ptr_eq)
-                });
-                Ok(())
+                self.$set_linked(shader, &[])
+            }
+
+            pub fn $set_linked(&self, shader: Option<&$handle>, instances: &[ClassInstance]) -> Result<()> {
+                self.set_shader(
+                    shader.map(|shader| (&shader.0, &shader.1)),
+                    instances,
+                    |bindings| &mut bindings.tessellation.$field,
+                )
             }
 
             pub fn $get(&self) -> Option<$handle> {
                 let bindings = self.context_state().bindings.borrow();
-                Some($handle(self.0.clone(), bindings.tessellation.$field.clone()?))
+                Some($handle(self.0.clone(), bindings.tessellation.$field.as_ref()?.original.clone()))
             }
         })+
     };
 }
 
 shader_handles! {
-    (HullShader, create_hull_shader, set_hull_shader, hull_shader, hull),
-    (DomainShader, create_domain_shader, set_domain_shader, domain_shader, domain),
+    (HullShader, create_hull_shader, create_hull_shader_with_linkage, set_hull_shader, set_hull_shader_classes, hull_shader, hull),
+    (DomainShader, create_domain_shader, create_domain_shader_with_linkage, set_domain_shader, set_domain_shader_classes, domain_shader, domain),
 }
 
 #[derive(Clone, Default)]
 pub(super) struct TessellationBindings {
-    pub(super) hull: Option<Rc<dxbc::HullShader>>,
-    pub(super) domain: Option<Rc<dxbc::DomainShader>>,
+    pub(super) hull: Option<BoundShader<dxbc::HullShader>>,
+    pub(super) domain: Option<BoundShader<dxbc::DomainShader>>,
     pub(super) constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
 }
 

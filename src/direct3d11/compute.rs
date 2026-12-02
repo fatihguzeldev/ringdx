@@ -1,7 +1,10 @@
 use super::{
-    AttachmentState, Buffer, BufferBind, BufferLayout, BufferUsage, Device, Error, FeatureLevel,
-    ImmediateContext, Result, SamplerState, ShaderResourceView, resources::BufferStorage,
-    shader::shader_error, texture::ViewState,
+    AttachmentState, Buffer, BufferBind, BufferLayout, BufferUsage, ClassInstance, ClassLinkage,
+    Device, Error, FeatureLevel, ImmediateContext, Result, SamplerState, ShaderResourceView,
+    class_linkage::{BoundShader, ShaderProgram},
+    resources::BufferStorage,
+    shader::shader_error,
+    texture::ViewState,
 };
 use crate::{
     graphics::{
@@ -56,7 +59,7 @@ fn typed_buffer_component(format: TypedFormat) -> Option<dxbc::TextureComponent>
 }
 
 #[derive(Clone)]
-pub struct ComputeShader(Device, Rc<dxbc::ComputeShader>);
+pub struct ComputeShader(Device, Rc<ShaderProgram<dxbc::ComputeShader>>);
 
 impl ComputeShader {
     pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
@@ -294,7 +297,7 @@ impl ShaderResource {
 
 #[derive(Clone, Default)]
 pub(super) struct ComputeBindings {
-    shader: Option<Rc<dxbc::ComputeShader>>,
+    pub(super) shader: Option<BoundShader<dxbc::ComputeShader>>,
     constants: [Option<Rc<BufferStorage>>; CONSTANTS],
     resources: Vec<Option<ShaderResource>>,
     samplers: [Option<Rc<SamplerBinding>>; SAMPLERS],
@@ -378,9 +381,21 @@ impl ComputeBindings {
 
 impl Device {
     pub fn create_compute_shader(&self, bytecode: &[u8]) -> Result<ComputeShader> {
+        self.create_compute_shader_with_linkage(bytecode, None)
+    }
+
+    pub fn create_compute_shader_with_linkage(
+        &self,
+        bytecode: &[u8],
+        linkage: Option<&ClassLinkage>,
+    ) -> Result<ComputeShader> {
         self.check_compute()?;
-        let shader = dxbc::ComputeShader::parse(bytecode).map_err(shader_error)?;
-        Ok(ComputeShader(self.clone(), Rc::new(shader)))
+        let shader = ShaderProgram::create(self, bytecode, linkage, |_, bytes| {
+            dxbc::ComputeShader::parse(bytes)
+                .map(Rc::new)
+                .map_err(shader_error)
+        })?;
+        Ok(ComputeShader(self.clone(), shader))
     }
 
     pub(super) fn check_compute(&self) -> Result<()> {
@@ -523,12 +538,21 @@ impl Device {
 
 impl ImmediateContext {
     pub fn set_compute_shader(&self, shader: Option<&ComputeShader>) -> Result<()> {
+        self.set_compute_shader_classes(shader, &[])
+    }
+
+    pub fn set_compute_shader_classes(
+        &self,
+        shader: Option<&ComputeShader>,
+        instances: &[ClassInstance],
+    ) -> Result<()> {
         self.0.check_compute()?;
-        if shader.is_some_and(|shader| !self.0.same_object(&shader.0)) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        self.context_state().bindings.borrow_mut().compute.shader =
-            shader.map(|shader| shader.1.clone());
+        let shader = ShaderProgram::bind(
+            &self.0,
+            shader.map(|shader| (&shader.0, &shader.1)),
+            instances,
+        )?;
+        self.context_state().bindings.borrow_mut().compute.shader = shader;
         Ok(())
     }
 
@@ -536,7 +560,7 @@ impl ImmediateContext {
         let bindings = self.context_state().bindings.borrow();
         Some(ComputeShader(
             self.0.clone(),
-            bindings.compute.shader.clone()?,
+            bindings.compute.shader.as_ref()?.original.clone(),
         ))
     }
 
@@ -840,7 +864,7 @@ impl ImmediateContext {
     ) -> Result<()> {
         let bindings = self.context_state().bindings.borrow();
         let compute = &bindings.compute;
-        let shader = compute.shader.as_ref().ok_or(Error::INVALID_CALL)?;
+        let shader = &compute.shader.as_ref().ok_or(Error::INVALID_CALL)?.program;
         let mut constants = std::array::from_fn::<_, CONSTANTS, _>(|_| None);
         for reflected in shader.constant_buffers() {
             let slot = reflected.slot as usize;

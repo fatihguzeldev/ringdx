@@ -1,4 +1,7 @@
-use super::{Device, Error, FeatureLevel, Result, context::VERTEX_SLOTS};
+use super::{
+    ClassLinkage, Device, Error, FeatureLevel, Result, class_linkage::ShaderProgram,
+    context::VERTEX_SLOTS,
+};
 use crate::{
     graphics::modern::{VertexAttribute, VertexFormat, VertexInput},
     shaders::{ShaderError, ShaderFault, ShaderStage, dxbc},
@@ -6,10 +9,16 @@ use crate::{
 use std::rc::Rc;
 
 #[derive(Clone)]
-pub struct VertexShader(pub(super) Device, pub(super) Rc<dxbc::Shader>);
+pub struct VertexShader(
+    pub(super) Device,
+    pub(super) Rc<ShaderProgram<dxbc::Shader>>,
+);
 
 #[derive(Clone)]
-pub struct PixelShader(pub(super) Device, pub(super) Rc<dxbc::Shader>);
+pub struct PixelShader(
+    pub(super) Device,
+    pub(super) Rc<ShaderProgram<dxbc::Shader>>,
+);
 
 impl VertexShader {
     pub fn device(&self) -> Device {
@@ -62,16 +71,36 @@ impl InputLayout {
 
 impl Device {
     pub fn create_vertex_shader(&self, bytecode: &[u8]) -> Result<VertexShader> {
+        self.create_vertex_shader_with_linkage(bytecode, None)
+    }
+
+    pub fn create_vertex_shader_with_linkage(
+        &self,
+        bytecode: &[u8],
+        linkage: Option<&ClassLinkage>,
+    ) -> Result<VertexShader> {
         Ok(VertexShader(
             self.clone(),
-            self.create_shader(bytecode, ShaderStage::Vertex)?,
+            ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
+                device.create_shader(bytes, ShaderStage::Vertex)
+            })?,
         ))
     }
 
     pub fn create_pixel_shader(&self, bytecode: &[u8]) -> Result<PixelShader> {
+        self.create_pixel_shader_with_linkage(bytecode, None)
+    }
+
+    pub fn create_pixel_shader_with_linkage(
+        &self,
+        bytecode: &[u8],
+        linkage: Option<&ClassLinkage>,
+    ) -> Result<PixelShader> {
         Ok(PixelShader(
             self.clone(),
-            self.create_shader(bytecode, ShaderStage::Pixel)?,
+            ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
+                device.create_shader(bytes, ShaderStage::Pixel)
+            })?,
         ))
     }
 
@@ -130,7 +159,7 @@ impl Device {
         let mut classification = [None; VERTEX_SLOTS];
         let mut instance_steps = [1; VERTEX_SLOTS];
         let mut supplied = 0usize;
-        let signature = vertex.1.inputs();
+        let signature = vertex.1.program.inputs();
         for (i, element) in elements.iter().enumerate() {
             let slot = element.slot as usize;
             let step = steps.map_or(u32::from(element.per_instance), |steps| steps[i]);
@@ -194,7 +223,7 @@ impl Device {
             });
             supplied += 1;
         }
-        if supplied != arbitrary_input_count(&vertex.1) {
+        if supplied != arbitrary_input_count(&vertex.1.program) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let inputs: Vec<_> = slots.into_iter().flatten().collect();
@@ -204,7 +233,7 @@ impl Device {
         Ok(InputLayout(
             self.clone(),
             Rc::new(LayoutState {
-                shader: vertex.1.clone(),
+                shader: vertex.1.program.clone(),
                 inputs,
                 instance_steps,
             }),

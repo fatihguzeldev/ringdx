@@ -192,3 +192,14 @@ pub fn software_output_cases() -> js_sys::Uint32Array {
     }
     js_sys::Uint32Array::from(words.as_slice())
 }
+
+#[wasm_bindgen]
+pub fn software_fragment_source() -> Result<String, JsValue> {
+    use ringdx::shaders::{ShaderStage, dxbc::Shader};
+    Shader::parse(
+        &modern_shader_bytes::mrt_depth_pixel_shader(),
+        ShaderStage::Pixel,
+    )
+    .and_then(|shader| shader.software_fragment_source())
+    .map_err(js)
+}

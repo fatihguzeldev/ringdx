@@ -183,3 +183,38 @@ fn raster_coverage(triangle: RasterTriangle, pixel: vec2<i32>, count: u32) -> u3
     }
     return mask;
 }
+
+fn raster_signed_value(bits: vec2<u32>) -> f32 {
+    if bitcast<i32>(bits.y) >= 0 {
+        return f32(bits.x) + f32(bits.y) * 4294967296.0;
+    }
+    let magnitude = vec2<u32>(0u - bits.x, 0u - bits.y - u32(bits.x != 0u));
+    return -(f32(magnitude.x) + f32(magnitude.y) * 4294967296.0);
+}
+
+struct RasterInterpolation {
+    perspective: vec3<f32>,
+    linear: vec3<f32>,
+    position: vec4<f32>,
+}
+
+fn raster_interpolate(triangle: RasterTriangle, sample: vec2<i32>, original_w: vec3<f32>) -> RasterInterpolation {
+    let a = triangle.vertices[0];
+    let b = triangle.vertices[1];
+    let c = triangle.vertices[2];
+    let area = raster_signed_value(triangle.area);
+    let weights = vec3<f32>(
+        raster_signed_value(raster_edge(b.xy, c.xy, sample)),
+        raster_signed_value(raster_edge(c.xy, a.xy, sample)),
+        raster_signed_value(raster_edge(a.xy, b.xy, sample))
+    ) / area;
+    let projective = weights * vec3<f32>(a.reciprocal_w, b.reciprocal_w, c.reciprocal_w);
+    let original = projective.x * a.weights + projective.y * b.weights + projective.z * c.weights;
+    let reciprocal_w = dot(projective, vec3<f32>(1.0));
+    let depth = dot(weights, vec3<f32>(a.z, b.z, c.z));
+    return RasterInterpolation(
+        original / reciprocal_w,
+        original * original_w,
+        vec4<f32>(vec2<f32>(sample) / 256.0, depth, reciprocal_w)
+    );
+}

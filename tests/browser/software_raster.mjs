@@ -1,4 +1,4 @@
-export async function verifySoftwareRaster(coverage, output) {
+export async function verifySoftwareRaster(coverage, output, fragment) {
   const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter.requestDevice();
   try {
@@ -6,13 +6,24 @@ export async function verifySoftwareRaster(coverage, output) {
     const paths = [
       ["software-raster-oracle.wgsl"],
       ["software-output.wgsl", "software-output-oracle.wgsl"],
+      ["software-output.wgsl", "software-fragment-oracle.wgsl"],
     ];
-    const [rasterSource, outputSource] = await Promise.all(paths.map(async (paths) => {
+    const [rasterSource, outputSource, fragmentOracle] = await Promise.all(paths.map(async (paths) => {
       const sources = await Promise.all(paths.map(async (path) => (await fetch(path)).text()));
       return [base, ...sources].join("\n");
     }));
     await verifyCases(device, rasterSource, "raster_oracle", coverage, 24, 20, 1);
     await verifyCases(device, outputSource, "output_oracle", output, 48, 28, 20);
+    const floatBits = (value) => new Uint32Array(new Float32Array([value]).buffer)[0];
+    const words = new Uint32Array([
+      1, 8388608, 0, 0, 1, 4194304, 0x3e800000, 0x3f000000,
+      4, 8388608, 0, 0, 4, 4194304, 0x3e800000, 0x3f000000,
+      8, 8388608, 0, 0, 8, 4194304, 0x3e800000, 0x3f000000,
+      8, 2097152, 0, 0, 0, 2097152, 0x3e800000, 0x3f000000,
+      0, 256, 256, 0, floatBits(2 / 11), floatBits(0.25), floatBits(0.5), floatBits(0.6875),
+      0, 512, 768, 0, floatBits(2 / 3), floatBits(0.46875), floatBits(0.5), floatBits(0.1875),
+    ]);
+    await verifyCases(device, fragmentOracle + "\n" + fragment, "fragment_oracle", words, 8, 4, 4);
   } finally {
     device.destroy();
   }

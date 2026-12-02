@@ -213,7 +213,7 @@ impl Renderer {
             }
             Ok(())
         })();
-        self.release_compute_bindings(&plan.capture);
+        self.release_compute_bindings(&plan.capture, draw.samplers[0]);
         result
     }
 

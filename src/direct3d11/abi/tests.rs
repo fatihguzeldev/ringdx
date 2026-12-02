@@ -1200,13 +1200,19 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
         assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
 
         let mut previous = 0;
-        for (filter, max_anisotropy) in [(0x15u32, 1), (0x55, 1), (0x55, 4), (0x55, 16)] {
+        for (filter, max_anisotropy, lod_bias) in [
+            (0x15u32, 1, 0.0f32),
+            (0x55, 1, 0.),
+            (0x55, 4, 0.),
+            (0x55, 4, -1.5),
+            (0x55, 16, 0.),
+        ] {
             let raw = [
                 filter,
                 1,
                 2,
                 3,
-                0,
+                lod_bias.to_bits(),
                 max_anisotropy,
                 1,
                 0,
@@ -1237,6 +1243,14 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
         for invalid in [0u32, 17, 257, u32::MAX] {
             let max_anisotropy = host.base + 64 + 20;
             memory::bytes(&mut host, max_anisotropy, &invalid.to_le_bytes()).unwrap();
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
+        memory::bytes(&mut host, desc + 20, &16u32.to_le_bytes()).unwrap();
+        for bias in [-16.01f32, 16., f32::NAN, f32::INFINITY] {
+            memory::bytes(&mut host, desc + 16, &bias.to_bits().to_le_bytes()).unwrap();
             assert_eq!(
                 ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])),
                 Err(Error::INVALID_ARGUMENT)

@@ -681,6 +681,7 @@ pub struct SamplerDesc {
 pub struct SamplerBinding {
     desc: SamplerDesc,
     max_anisotropy: Option<u8>,
+    lod_bias: f32,
 }
 
 impl SamplerBinding {
@@ -689,7 +690,26 @@ impl SamplerBinding {
             .then_some(Self {
                 desc,
                 max_anisotropy: Some(max_anisotropy as u8),
+                lod_bias: 0.,
             })
+    }
+
+    pub fn with_lod_bias(mut self, lod_bias: f32) -> Option<Self> {
+        if !(-16. ..=15.99).contains(&lod_bias) {
+            return None;
+        }
+        self.lod_bias = if lod_bias == 0. { 0. } else { lod_bias };
+        Some(self)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn without_lod_bias(mut self) -> Self {
+        self.lod_bias = 0.;
+        self
+    }
+
+    pub fn lod_bias(self) -> f32 {
+        self.lod_bias
     }
 
     pub fn desc(self) -> SamplerDesc {
@@ -706,6 +726,7 @@ impl From<SamplerDesc> for SamplerBinding {
         Self {
             desc,
             max_anisotropy: None,
+            lod_bias: 0.,
         }
     }
 }

@@ -9,11 +9,13 @@ use crate::graphics::{
     modern::{COLOR_TARGET_SLOTS, Draw, Pipeline, VertexFormat},
     programmable::{Assembly, Blend, IndexWidth, Raster},
 };
+use crate::shaders::dxbc::ResourceStage;
 use std::rc::{Rc, Weak};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Key {
     program: *const Pipeline,
+    sampler_biases: [textures::SamplerBiases; 2],
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
     depth_bias_slope: u32,
@@ -63,6 +65,8 @@ impl Key {
         });
         Self {
             program: Rc::as_ptr(draw.pipeline),
+            sampler_biases: [ResourceStage::Vertex, ResourceStage::Pixel]
+                .map(|stage| textures::SamplerBiases::draw(draw, stage)),
             strides,
             raster,
             depth_bias_slope: if !triangle || depth.is_none() || draw.depth_bias_slope == 0.0 {
@@ -224,6 +228,13 @@ impl State {
         if key.storage_constants != 0 {
             source =
                 std::borrow::Cow::Owned(uniforms::storage_source(&source, key.storage_constants));
+        }
+        for (biases, stage) in key
+            .sampler_biases
+            .iter()
+            .zip([ResourceStage::Vertex, ResourceStage::Pixel])
+        {
+            source = biases.specialize(source, stage);
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),

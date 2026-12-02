@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 pub use crate::graphics::modern::SamplerDesc;
 
-type Key = [u32; 9];
+type Key = [u32; 10];
 pub(super) type SamplerCache = StateCache<Key, SamplerBinding>;
 
 #[derive(Clone)]
@@ -19,6 +19,10 @@ impl SamplerState {
         self.1.max_anisotropy()
     }
 
+    pub fn lod_bias(&self) -> f32 {
+        self.1.lod_bias()
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -30,7 +34,7 @@ impl SamplerState {
 
 impl Device {
     pub fn create_sampler_state(&self, desc: SamplerDesc) -> Result<SamplerState> {
-        self.create_sampler(desc, None)
+        self.create_sampler(desc, None, 0.)
     }
 
     pub fn create_anisotropic_sampler_state(
@@ -38,19 +42,30 @@ impl Device {
         desc: SamplerDesc,
         max_anisotropy: u32,
     ) -> Result<SamplerState> {
-        self.create_sampler(desc, Some(max_anisotropy))
+        self.create_sampler(desc, Some(max_anisotropy), 0.)
     }
 
-    fn create_sampler(
+    pub fn create_biased_sampler_state(
+        &self,
+        desc: SamplerDesc,
+        lod_bias: f32,
+    ) -> Result<SamplerState> {
+        self.create_sampler(desc, None, lod_bias)
+    }
+
+    pub(super) fn create_sampler(
         &self,
         desc: SamplerDesc,
         max_anisotropy: Option<u32>,
+        lod_bias: f32,
     ) -> Result<SamplerState> {
         self.dxgi_device().check_live()?;
         let binding = match max_anisotropy {
             Some(max) => SamplerBinding::anisotropic(desc, max).ok_or(Error::INVALID_ARGUMENT)?,
             None => desc.into(),
-        };
+        }
+        .with_lod_bias(lod_bias)
+        .ok_or(Error::INVALID_ARGUMENT)?;
         if !desc.lod_min.is_finite()
             || !desc.lod_max.is_finite()
             || desc.lod_min > desc.lod_max
@@ -77,6 +92,7 @@ impl Device {
             lod_bits(desc.lod_min),
             lod_bits(desc.lod_max),
             u32::from(binding.max_anisotropy().unwrap_or_default()),
+            binding.lod_bias().to_bits(),
         ];
         let binding = self.context_state().samplers.intern(key, binding)?;
         Ok(SamplerState(self.clone(), binding))

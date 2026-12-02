@@ -6,10 +6,11 @@ use super::{
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
+        modern::{BufferMemory, Dispatch, DispatchGroups, SamplerBinding, StorageView},
     },
     shaders::dxbc::{
-        ComputeShader, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
+        ComputeShader, ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
+        StorageAccess, StorageUse,
     },
 };
 use std::{
@@ -27,9 +28,11 @@ const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
 pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
+type PipelineKey = (*const ComputeShader, typed::Formats, sampled::SamplerBiases);
+
 #[derive(Default)]
 pub(super) struct State {
-    pipelines: HashMap<(*const ComputeShader, typed::Formats), Compiled>,
+    pipelines: HashMap<PipelineKey, Compiled>,
     zero_uniform: Option<wgpu::Buffer>,
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
@@ -244,9 +247,10 @@ impl Renderer {
         for image in typed.images() {
             self.realize(image, false)?;
         }
-        let compiled = self
-            .compute
-            .pipeline(&self.device, shader, typed.formats, spilled)?;
+        let sampler_biases =
+            sampled::SamplerBiases::new(shader.samplers().iter().copied(), dispatch.samplers);
+        let key = (Rc::as_ptr(shader), typed.formats, sampler_biases);
+        let compiled = self.compute.pipeline(&self.device, shader, &key, spilled)?;
         let group = if let Some(last) = &compiled.last
             && last.buffers == buffers
             && last.bounds == bounds
@@ -301,8 +305,7 @@ impl Renderer {
             && image_group.is_none()
         {
             let group = Rc::new(typed.bind(self, &layout, shader)?);
-            self.compute
-                .cache_typed_bindings((Rc::as_ptr(shader), typed.formats), &group);
+            self.compute.cache_typed_bindings(&key, &group);
             image_group = Some(group);
         }
         let sampled = sampled_layout
@@ -399,11 +402,16 @@ impl Renderer {
         })
     }
 
-    pub(super) fn release_compute_bindings(&mut self, shader: &Rc<ComputeShader>) {
-        if let Some(compiled) = self
-            .compute
-            .pipelines
-            .get_mut(&(Rc::as_ptr(shader), [None; 8]))
+    pub(super) fn release_compute_bindings(
+        &mut self,
+        shader: &Rc<ComputeShader>,
+        samplers: &[Option<SamplerBinding>],
+    ) {
+        let biases = sampled::SamplerBiases::new(shader.samplers().iter().copied(), samplers);
+        if let Some(compiled) =
+            self.compute
+                .pipelines
+                .get_mut(&(Rc::as_ptr(shader), [None; 8], biases))
         {
             compiled.last = None;
         }
@@ -591,11 +599,7 @@ impl State {
         })
     }
 
-    fn cache_typed_bindings(
-        &mut self,
-        key: (*const ComputeShader, typed::Formats),
-        bindings: &Rc<typed::Bindings>,
-    ) {
+    fn cache_typed_bindings(&mut self, key: &PipelineKey, bindings: &Rc<typed::Bindings>) {
         const LAYERED_SCRATCH_CACHE_BYTES: u64 = 64 << 20;
         let bytes = bindings.resources.scratch_bytes();
         if bytes != 0
@@ -618,7 +622,7 @@ impl State {
                 }
             }
         }
-        if let Some(compiled) = self.pipelines.get_mut(&key) {
+        if let Some(compiled) = self.pipelines.get_mut(key) {
             compiled.last_typed = Some(bindings.clone());
         }
     }
@@ -627,11 +631,11 @@ impl State {
         &mut self,
         device: &wgpu::Device,
         shader: &Rc<ComputeShader>,
-        formats: typed::Formats,
+        key: &PipelineKey,
         spilled: u32,
     ) -> Result<&mut Compiled> {
-        let key = (Rc::as_ptr(shader), formats);
-        if !self.pipelines.contains_key(&key) {
+        let (_, formats, biases) = key;
+        if !self.pipelines.contains_key(key) {
             if self.pipelines.len() >= 64 {
                 self.pipelines
                     .retain(|_, item| item.owner.strong_count() != 0);
@@ -682,7 +686,7 @@ impl State {
                 entries: &entries,
             });
             let sampled = sampled::compute_layout(device, shader);
-            let typed = typed::layout(device, &formats, shader.storage_textures());
+            let typed = typed::layout(device, formats, shader.storage_textures());
             let groups = [Some(&layout), typed.as_ref(), sampled.as_ref()];
             let group_count = if sampled.is_some() {
                 3
@@ -710,7 +714,17 @@ impl State {
             }
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Direct3D compute shader"),
-                source: wgpu::ShaderSource::Wgsl(source),
+                source: wgpu::ShaderSource::Wgsl(
+                    biases.specialize(
+                        source,
+                        // Vertex capture and real compute shaders share the compute binding lane
+                        // except captured VS retains its vertex shader reflection numbering.
+                        shader
+                            .samplers()
+                            .first()
+                            .map_or(ResourceStage::Compute, |s| s.stage),
+                    ),
+                ),
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("Direct3D compute pipeline"),
@@ -721,7 +735,7 @@ impl State {
                 cache: None,
             });
             self.pipelines.insert(
-                key,
+                key.clone(),
                 Compiled {
                     owner: Rc::downgrade(shader),
                     pipeline,
@@ -733,7 +747,7 @@ impl State {
                 },
             );
         }
-        Ok(self.pipelines.get_mut(&key).unwrap())
+        Ok(self.pipelines.get_mut(key).unwrap())
     }
 }
 

@@ -14,8 +14,8 @@ use crate::{
     },
     shaders::dxbc::{
         ComputeConstantBuffer, DOMAIN_CONSTANT_BINDING_BASE, HULL_CONSTANT_BINDING_BASE,
-        SampledResources, StorageUse, SystemValue, TessellationDomain, TessellationOutput,
-        TessellationPartitioning,
+        ResourceStage, SampledResources, StorageUse, SystemValue, TessellationDomain,
+        TessellationOutput, TessellationPartitioning,
     },
 };
 use std::{
@@ -38,7 +38,7 @@ pub(super) struct State {
     meshes: HashMap<TessellationDomain, wgpu::ComputePipeline>,
     finish: Option<Finish>,
     scratch: Option<(ScratchLayout, Rc<Scratch>)>,
-    programs: HashMap<*const TessellationPipeline, Compiled>,
+    programs: HashMap<(*const TessellationPipeline, [textures::SamplerBiases; 2]), Compiled>,
 }
 
 struct Finish {
@@ -228,11 +228,23 @@ impl Renderer {
             .programs
             .retain(|_, program| program.owner.strong_count() != 0);
         let owner = plan;
+        let biases = [
+            (reflections[0], pass.hull_resources),
+            (reflections[1], pass.domain_resources),
+        ]
+        .map(|(reflection, bindings)| {
+            textures::SamplerBiases::new(reflection.samplers.iter().copied(), bindings.samplers)
+        });
+        let key = (Rc::as_ptr(owner), biases.clone());
+        if !self.tessellation.programs.contains_key(&key) && self.tessellation.programs.len() >= 64
+        {
+            self.tessellation.programs.clear();
+        }
         let program = self
             .tessellation
             .programs
-            .entry(Rc::as_ptr(owner))
-            .or_insert_with(|| Compiled::new(&self.device, owner));
+            .entry(key)
+            .or_insert_with(|| Compiled::new(&self.device, owner, &biases));
         let (hull, domain) = (program.hull.clone(), program.domain.clone());
         if hull.sampled.is_some()
             || domain.sampled.is_some()
@@ -293,7 +305,7 @@ impl Renderer {
             }
             Ok(())
         })();
-        self.release_compute_bindings(&plan.capture);
+        self.release_compute_bindings(&plan.capture, draw.samplers[0]);
         result
     }
 
@@ -604,12 +616,16 @@ struct Constant {
 }
 
 impl Compiled {
-    fn new(device: &wgpu::Device, plan: &Rc<TessellationPipeline>) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        plan: &Rc<TessellationPipeline>,
+        biases: &[textures::SamplerBiases; 2],
+    ) -> Self {
         Self {
             owner: Rc::downgrade(plan),
             hull: Stage::new(
                 device,
-                plan.hull.source(),
+                &biases[0].specialize(plan.hull.source().into(), ResourceStage::Hull),
                 "hull_main",
                 &[true, false, false],
                 plan.hull.constant_buffers(),
@@ -618,7 +634,7 @@ impl Compiled {
             ),
             domain: Stage::new(
                 device,
-                plan.domain.source(),
+                &biases[1].specialize(plan.domain.source().into(), ResourceStage::Domain),
                 "domain_main",
                 &[true, true, true, false],
                 plan.domain.constant_buffers(),

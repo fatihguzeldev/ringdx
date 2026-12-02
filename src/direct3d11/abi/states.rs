@@ -36,11 +36,8 @@ impl Process {
                 Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?)
             }
             DeviceMethod::CreateSamplerState => {
-                let (desc, max_anisotropy) = sampler_desc(host, args[0])?;
-                Object::Sampler(match max_anisotropy {
-                    Some(max) => device.create_anisotropic_sampler_state(desc, max)?,
-                    None => device.create_sampler_state(desc)?,
-                })
+                let (desc, max_anisotropy, lod_bias) = sampler_desc(host, args[0])?;
+                Object::Sampler(device.create_sampler(desc, max_anisotropy, lod_bias)?)
             }
             _ => unreachable!(),
         };
@@ -386,12 +383,12 @@ fn encode_blend(desc: BlendTargetsDesc) -> Vec<u8> {
 
 const ANISOTROPIC_FILTER: u32 = 0x55;
 
-fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, Option<u32>)> {
+fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, Option<u32>, f32)> {
     let raw = memory::read::<52>(host, address)?;
     let word = |offset| memory::at_u32(&raw, offset);
     let bits = word(0);
     let anisotropic = bits == ANISOTROPIC_FILTER;
-    if (!anisotropic && bits & !0x15 != 0) || f32::from_bits(word(16)) != 0. {
+    if !anisotropic && bits & !0x15 != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let filter = |bit: u32| {
@@ -413,6 +410,7 @@ fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, Option<u
             lod_max: f32::from_bits(word(48)),
         },
         anisotropic.then(|| word(20)),
+        f32::from_bits(word(16)),
     ))
 }
 
@@ -431,7 +429,7 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
         desc.u as u32 + 1,
         desc.v as u32 + 1,
         desc.w as u32 + 1,
-        0,
+        state.lod_bias().to_bits(),
         max_anisotropy,
         1,
         0,

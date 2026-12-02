@@ -21,6 +21,7 @@ use crate::{
     },
 };
 use std::{
+    borrow::Cow,
     collections::HashMap,
     num::NonZeroU64,
     rc::{Rc, Weak},
@@ -62,6 +63,57 @@ fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerBi
         .get(slot as usize)
         .copied()
         .flatten()
+}
+
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(in crate::webgpu) struct SamplerBiases(Option<Rc<[u32; SamplerUse::SLOTS]>>);
+
+impl SamplerBiases {
+    pub fn new(
+        samplers: impl Iterator<Item = SamplerUse>,
+        state: &[Option<SamplerBinding>],
+    ) -> Self {
+        let mut words = [0; SamplerUse::SLOTS];
+        for sampler in samplers {
+            if let Some(sampler_state) = state.get(sampler.slot as usize).copied().flatten() {
+                words[sampler.slot as usize] = sampler_state.lod_bias().to_bits();
+            }
+        }
+        Self((words != [0; SamplerUse::SLOTS]).then(|| Rc::new(words)))
+    }
+
+    pub fn draw(draw: &Draw<'_>, stage: ResourceStage) -> Self {
+        Self::new(
+            draw.pipeline
+                .samplers()
+                .iter()
+                .copied()
+                .filter(|sampler| sampler.stage == stage),
+            draw.samplers[stage_index(stage)],
+        )
+    }
+
+    pub fn specialize<'a>(&self, source: Cow<'a, str>, stage: ResourceStage) -> Cow<'a, str> {
+        let Some(biases) = self.0.as_ref() else {
+            return source;
+        };
+        biases
+            .iter()
+            .enumerate()
+            .filter(|&(_, &bias)| bias != 0)
+            .fold(source, |source, (slot, &bias)| {
+                let binding = SamplerUse {
+                    stage,
+                    slot: slot as u32,
+                }
+                .binding();
+                let prefix = format!("const dx_sampler_bias{binding} = ");
+                Cow::Owned(source.replace(
+                    &format!("{prefix}0.0f;"),
+                    &format!("{prefix}bitcast<f32>({bias}u);"),
+                ))
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -580,7 +632,9 @@ impl Bindings {
                 .samplers
                 .iter()
                 .zip(program.samplers)
-                .all(|(&old, binding)| old == sampler(*binding))
+                .all(|(&old, binding)| {
+                    old == sampler(*binding).map(SamplerBinding::without_lod_bias)
+                })
     }
 
     pub(super) fn live(&self) -> bool {
@@ -616,19 +670,21 @@ impl Cache {
     }
 
     fn sampler(&mut self, device: &wgpu::Device, binding: Option<SamplerBinding>) -> wgpu::Sampler {
-        let binding = binding.unwrap_or_else(|| {
-            SamplerDesc {
-                min: Filter::Linear,
-                mag: Filter::Linear,
-                mip: Filter::Linear,
-                u: AddressMode::Clamp,
-                v: AddressMode::Clamp,
-                w: AddressMode::Clamp,
-                lod_min: 0.,
-                lod_max: f32::MAX,
-            }
-            .into()
-        });
+        let binding = binding
+            .map(SamplerBinding::without_lod_bias)
+            .unwrap_or_else(|| {
+                SamplerDesc {
+                    min: Filter::Linear,
+                    mag: Filter::Linear,
+                    mip: Filter::Linear,
+                    u: AddressMode::Clamp,
+                    v: AddressMode::Clamp,
+                    w: AddressMode::Clamp,
+                    lod_min: 0.,
+                    lod_max: f32::MAX,
+                }
+                .into()
+            });
         if let Some((_, sampler)) = self.samplers.iter().find(|(key, _)| *key == binding) {
             return sampler.clone();
         }
@@ -1059,7 +1115,12 @@ impl Renderer {
             };
             textures.push(texture);
         }
-        let samplers: Vec<_> = program.samplers.iter().copied().map(sampler).collect();
+        let samplers: Vec<_> = program
+            .samplers
+            .iter()
+            .copied()
+            .map(|binding| sampler(binding).map(SamplerBinding::without_lod_bias))
+            .collect();
         let native_samplers: Vec<_> = samplers
             .iter()
             .map(|&desc| self.modern.texture_cache.sampler(&self.device, desc))

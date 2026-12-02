@@ -13,13 +13,13 @@ use crate::{
     },
     shaders::{
         ShaderStage,
-        dxbc::{ComputeShader, SystemValue},
+        dxbc::{ComputeShader, ResourceStage, SystemValue},
     },
     webgpu::{
         Renderer, Result,
         compute::typed,
         geometry::{Page, PrimitiveAssembly},
-        modern::uniforms,
+        modern::{textures::SamplerBiases, uniforms},
     },
 };
 use std::{
@@ -31,7 +31,14 @@ use std::{
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
 
-type ProgramKey = (*const Pipeline, Option<typed::Formats>, bool);
+#[derive(PartialEq, Eq, Hash)]
+struct ProgramKey {
+    pipeline: *const Pipeline,
+    storage_formats: Option<typed::Formats>,
+    buffer_arena: bool,
+    spilled: u32,
+    sampler_biases: SamplerBiases,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -72,9 +79,7 @@ impl Program {
         draw: &Draw<'_>,
         stages: &SoftwareStages,
         corners: u32,
-        storage_formats: Option<typed::Formats>,
-        buffer_arena: bool,
-        spilled: u32,
+        key: &ProgramKey,
     ) -> Result<Self> {
         let (outputs, capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
@@ -99,7 +104,7 @@ impl Program {
             .location;
         let mut fragment = if let Some(pixel) = &stages.pixel {
             pixel
-                .software_fragment_source_with_arena(buffer_arena)
+                .software_fragment_source_with_arena(key.buffer_arena)
                 .map_err(|_| RenderError::Unsupported)?
         } else {
             "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
@@ -107,10 +112,10 @@ impl Program {
                 var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
             }".to_owned()
         };
-        if spilled != 0 {
-            fragment = uniforms::storage_source(&fragment, spilled);
+        if key.spilled != 0 {
+            fragment = uniforms::storage_source(&fragment, key.spilled);
         }
-        if let Some(formats) = storage_formats {
+        if let Some(formats) = key.storage_formats {
             fragment = crate::shaders::dxbc::specialize_pixel_storage(
                 &fragment,
                 &draw.pipeline.pixel_storage_textures,
@@ -118,6 +123,10 @@ impl Program {
                 1,
             );
         }
+        fragment = key
+            .sampler_biases
+            .specialize(fragment.into(), ResourceStage::Pixel)
+            .into_owned();
         fragment.push_str("
 struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,
@@ -244,7 +253,9 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
                 || !samplers.is_empty()
                 || !draw_pipeline.pixel_uavs.is_empty()
                 || !draw_pipeline.buffer_srvs[1].is_empty()
-                || storage_formats.is_some_and(|formats| formats.iter().any(Option::is_some)))
+                || key
+                    .storage_formats
+                    .is_some_and(|formats| formats.iter().any(Option::is_some)))
             .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
         });
         Ok(Self {
@@ -611,7 +622,13 @@ impl Renderer {
             self.prepare_raster_buffer_srvs(draw, 1..2)?;
         }
         let storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
-        let key = (Rc::as_ptr(draw.pipeline), storage_formats, arena.is_some());
+        let key = ProgramKey {
+            pipeline: Rc::as_ptr(draw.pipeline),
+            storage_formats,
+            buffer_arena: arena.is_some(),
+            spilled,
+            sampler_biases: SamplerBiases::draw(draw, ResourceStage::Pixel),
+        };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
             program.clone()
@@ -619,15 +636,10 @@ impl Renderer {
             state
                 .programs
                 .retain(|_, (owner, _)| owner.strong_count() > 0);
-            let program = Rc::new(Program::new(
-                &self.device,
-                draw,
-                stages,
-                corners,
-                storage_formats,
-                arena.is_some(),
-                spilled,
-            )?);
+            if state.programs.len() >= 64 {
+                state.programs.clear();
+            }
+            let program = Rc::new(Program::new(&self.device, draw, stages, corners, &key)?);
             state
                 .programs
                 .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
@@ -1056,7 +1068,7 @@ impl Renderer {
             self.mark_buffer_memory_written(scope);
         }
         if let Some(capture) = &program.capture {
-            self.release_compute_bindings(&capture.shader);
+            self.release_compute_bindings(&capture.shader, draw.samplers[0]);
         }
         for image in draw.attachments() {
             if self.uses_packed_samples(image) {

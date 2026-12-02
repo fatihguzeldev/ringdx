@@ -12,7 +12,9 @@ use crate::{
         },
         programmable::IndexWidth,
     },
-    shaders::dxbc::{GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader},
+    shaders::dxbc::{
+        GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader, ResourceStage,
+    },
 };
 use std::{
     collections::HashMap,
@@ -56,6 +58,7 @@ struct GeometryPageSource<'a> {
     captured: Option<CapturedGeometry<'a>>,
     assembly: Option<&'a PrimitiveAssembly>,
     resources: [&'a Option<wgpu::BindGroup>; 2],
+    program: &'a Compiled,
 }
 
 struct Scratch {
@@ -80,7 +83,7 @@ pub(super) struct State {
     primitive_assembly: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
-    programs: HashMap<*const GeometryShader, Compiled>,
+    programs: HashMap<(*const GeometryShader, textures::SamplerBiases), Compiled>,
 }
 
 struct Strips {
@@ -90,6 +93,7 @@ struct Strips {
     expand: wgpu::ComputePipeline,
 }
 
+#[derive(Clone)]
 struct Compiled {
     owner: Weak<GeometryShader>,
     sampled: Option<wgpu::BindGroupLayout>,
@@ -202,18 +206,23 @@ impl Renderer {
             declarations,
             4 + u32::from(shader.uses_primitive_id()),
         )?;
-        let (buffer_layout, sampled_layout) = {
-            let program = self.geometry.program(&self.device, shader);
-            (program.storage.clone(), program.sampled.clone())
+        let program = {
+            let bias = textures::SamplerBiases::new(
+                reflection.samplers.iter().copied(),
+                geometry.resources.samplers,
+            );
+            self.geometry.program(&self.device, shader, bias).clone()
         };
-        if buffer_layout.is_some() || sampled_layout.is_some() {
+        if program.storage.is_some() || program.sampled.is_some() {
             self.flush()?;
         }
-        let buffers = buffer_layout
+        let buffers = program
+            .storage
             .as_ref()
             .map(|layout| self.stage_buffer_srvs(layout, declarations, geometry.shader_resources))
             .transpose()?;
-        let sampled = sampled_layout
+        let sampled = program
+            .sampled
             .as_ref()
             .map(|layout| self.stage_shader_resources(reflection, layout, geometry.resources))
             .transpose()?
@@ -298,6 +307,7 @@ impl Renderer {
                         captured,
                         assembly: assembly.as_ref(),
                         resources: [&buffers, &sampled],
+                        program: &program,
                     },
                 ),
             ) {
@@ -306,7 +316,7 @@ impl Renderer {
             first += count;
         };
         if captured.is_none() {
-            self.release_compute_bindings(&plan.capture);
+            self.release_compute_bindings(&plan.capture, draw.samplers[0]);
         }
         result
     }
@@ -325,6 +335,7 @@ impl Renderer {
                 captured,
                 assembly,
                 resources,
+                program,
             },
         ): (bool, GeometryPageSource<'_>),
     ) -> Result<()> {
@@ -384,7 +395,7 @@ impl Renderer {
         );
         self.invoke_geometry(
             &mut encoder,
-            shader,
+            (shader, program),
             geometry.geometry_constants,
             resources,
             [
@@ -778,7 +789,7 @@ impl Renderer {
     fn invoke_geometry(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        shader: &Rc<GeometryShader>,
+        (shader, program): (&GeometryShader, &Compiled),
         constants: &[Option<BufferMemory>],
         [buffers, sampled]: [&Option<wgpu::BindGroup>; 2],
         [vertex, output, counts, draw_bounds, patches]: [&wgpu::Buffer; 5],
@@ -804,10 +815,7 @@ impl Renderer {
                 Ok((constant.slot + GEOMETRY_CONSTANT_BINDING_BASE, size, buffer))
             })
             .collect::<Result<Vec<_>>>()?;
-        let (layout, pipeline) = {
-            let program = self.geometry.program(&self.device, shader);
-            (program.layout.clone(), program.pipeline.clone())
-        };
+        let (layout, pipeline) = (&program.layout, &program.pipeline);
         let block = self.limits.max_compute_workgroups_per_dimension * THREADS;
         for first in (0..invocations).step_by(block as usize) {
             let count = (invocations - first).min(block);
@@ -855,11 +863,11 @@ impl Renderer {
             }
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Direct3D geometry shader resources"),
-                layout: &layout,
+                layout,
                 entries: &entries,
             });
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             if let Some(buffers) = buffers {
                 pass.set_bind_group(stage_buffers::GROUP, buffers, &[]);
@@ -932,8 +940,13 @@ impl Strips {
 }
 
 impl State {
-    fn program(&mut self, device: &wgpu::Device, shader: &Rc<GeometryShader>) -> &Compiled {
-        let key = Rc::as_ptr(shader);
+    fn program(
+        &mut self,
+        device: &wgpu::Device,
+        shader: &Rc<GeometryShader>,
+        bias: textures::SamplerBiases,
+    ) -> &Compiled {
+        let key = (Rc::as_ptr(shader), bias.clone());
         if !self.programs.contains_key(&key) && self.programs.len() >= 64 {
             self.programs
                 .retain(|_, program| program.owner.strong_count() != 0);
@@ -982,7 +995,7 @@ impl State {
             let pipeline = kernel(
                 device,
                 "Direct3D geometry shader",
-                shader.source(),
+                &bias.specialize(shader.source().into(), ResourceStage::Geometry),
                 "geometry_main",
                 Some(&pipeline_layout),
             );

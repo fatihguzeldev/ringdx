@@ -1798,7 +1798,8 @@ impl Program {
                     if let Register::GeometryId(id) = operand.register {
                         if code != 95
                             || !(stage == Stage::Geometry
-                                || matches!(stage, Stage::Hull(_)) && id == GeometryId::Primitive)
+                                || (stage == Stage::Domain || matches!(stage, Stage::Hull(_)))
+                                    && id == GeometryId::Primitive)
                             || controls != 0
                             || id == GeometryId::Instance && version.0 < 5
                             || !matches!(operand.modifier, Modifier::Identity)

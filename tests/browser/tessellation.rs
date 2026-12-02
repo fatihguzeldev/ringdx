@@ -61,9 +61,11 @@ impl Probe {
         let target = device.create_render_target_view(&output).map_err(js)?;
         let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
-        let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(2.);
+        let (hull, _) = modern_shader_bytes::triangle_tessellation_shaders(2.);
         let hull = device.create_hull_shader(&hull).map_err(js)?;
-        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let domain = device
+            .create_domain_shader(&modern_shader_bytes::triangle_tessellation_patch_id_shader(2.))
+            .map_err(js)?;
         let (culled, _) = modern_shader_bytes::triangle_tessellation_shaders(0.);
         let culled = device.create_hull_shader(&culled).map_err(js)?;
         let element = |semantic, offset, format| InputElement {
@@ -112,7 +114,7 @@ impl Probe {
         }
         let check_pixels = |mapping: &ringdx::direct3d11::TextureMapping, visible| {
             for (x, y, color) in [
-                (1, 1, [255, 0, 0, 255]),
+                (1, 1, [255, 0, 0, 0]),
                 (6, 1, [0, 255, 0, 255]),
                 (4, 7, [0, 0, 255, 255]),
             ] {

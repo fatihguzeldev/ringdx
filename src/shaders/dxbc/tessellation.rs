@@ -153,6 +153,10 @@ impl DomainShader {
         &self.shader.program.constants
     }
 
+    pub fn uses_primitive_id(&self) -> bool {
+        self.shader.program.geometry.read_ids[0]
+    }
+
     pub fn control_register_count(&self) -> u32 {
         register_count(&self.shader.program.input_masks)
     }

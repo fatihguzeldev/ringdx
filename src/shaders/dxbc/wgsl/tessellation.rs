@@ -11,12 +11,28 @@ pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
     let control_registers = register_count(&program.input_masks);
     let patch_registers = register_count(&program.domain.patch_masks);
     let outputs = register_count(&program.declared_outputs);
+    let has_primitive = program.geometry.read_ids[0];
+    let config_decl = if has_primitive {
+        "struct DomainParameters { strides: vec4<u32>, ids: vec4<u32> }\n@group(0) @binding(4) var<uniform> domain_parameters: DomainParameters;"
+    } else {
+        "@group(0) @binding(4) var<uniform> domain_parameters: vec4<u32>;"
+    };
+    let strides = if has_primitive {
+        "domain_parameters.strides"
+    } else {
+        "domain_parameters"
+    };
+    let primitive = if has_primitive {
+        "\n    let domain_primitive = domain_parameters.ids.x + work.w;"
+    } else {
+        ""
+    };
     let mut result = format!(
         "@group(0) @binding(0) var<storage, read> domain_input: array<{BITS}>;
 @group(0) @binding(1) var<storage, read> domain_patch: array<{BITS}>;
 @group(0) @binding(2) var<storage, read> domain_work: array<{BITS}>;
 @group(0) @binding(3) var<storage, read_write> domain_output: array<{BITS}>;
-@group(0) @binding(4) var<uniform> domain_config: {BITS};\n"
+{config_decl}\n"
     );
     emit_indexed_input(
         &mut result,
@@ -41,9 +57,10 @@ pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
         result,
         "@compute @workgroup_size({DOMAIN_WORKGROUP_SIZE})
 fn domain_main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let domain_config = {strides};
     if id.x >= domain_config.x {{ return; }}
     let invocation = domain_config.y + id.x;
-    let work = domain_work[invocation];
+    let work = domain_work[invocation];{primitive}
     let domain_position = {BITS}(work.xyz, 0u);
     let domain_input_stride = select({control_registers}u, domain_config.z, domain_config.z != 0u);
     let domain_patch_stride = select({patch_registers}u, domain_config.w, domain_config.w != 0u);

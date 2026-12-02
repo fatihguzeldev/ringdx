@@ -113,7 +113,7 @@ impl Scratch {
             capture_input,
             capture_output,
             raster_stream,
-            domain_config: args(16, Usage::UNIFORM),
+            domain_config: args(32, Usage::UNIFORM),
             domain_args: args(12, Usage::INDIRECT),
             raster_args: args(16, Usage::INDIRECT),
         })
@@ -313,8 +313,12 @@ impl Renderer {
             &binding,
             [count.div_ceil(THREADS), 1],
         );
-        let params =
-            self.tessellation_uniform(&[[count, patch, control, registers], edges, inside]);
+        let params = self.tessellation_uniform(&[
+            [count, patch, control, registers],
+            edges,
+            inside,
+            [page.first_primitive, 0, 0, 0],
+        ]);
         self.subdivide_patches(&mut encoder, layout.domain, scratch, &params, count);
         let binding = domain.resources(
             &self.device,
@@ -490,6 +494,7 @@ impl Compiled {
                 "hull_main",
                 &[true, false, false],
                 plan.hull.constant_buffers(),
+                16,
             ),
             domain: Stage::new(
                 device,
@@ -497,6 +502,11 @@ impl Compiled {
                 "domain_main",
                 &[true, true, true, false],
                 plan.domain.constant_buffers(),
+                if plan.domain.uses_primitive_id() {
+                    32
+                } else {
+                    16
+                },
             ),
         }
     }
@@ -515,6 +525,7 @@ impl Stage {
         entry: &str,
         storage: &[bool],
         constants: &[ComputeConstantBuffer],
+        config_bytes: u64,
     ) -> Self {
         let mut entries: Vec<_> = storage
             .iter()
@@ -524,7 +535,7 @@ impl Stage {
             })
             .collect();
         let config = entries.len() as u32;
-        entries.push(compute::buffer_layout(config, Uniform, 16));
+        entries.push(compute::buffer_layout(config, Uniform, config_bytes));
         entries.extend(constants.iter().map(|cb| {
             compute::buffer_layout(config + 1 + cb.slot, Uniform, u64::from(cb.registers) * 16)
         }));

@@ -177,6 +177,7 @@ fn register(reg: Register, stage: Stage) -> String {
         Register::GeometryId(id) => {
             let value = match id {
                 GeometryId::Primitive if matches!(stage, Stage::Hull(_)) => "hull_primitive",
+                GeometryId::Primitive if stage == Stage::Domain => "domain_primitive",
                 GeometryId::Primitive => "geom_primitive",
                 GeometryId::Instance => "geom_instance",
             };

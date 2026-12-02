@@ -1092,6 +1092,15 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_pair(factor, false)
+}
+
+#[allow(dead_code)]
+pub fn triangle_tessellation_patch_id_shader(factor: f32) -> Vec<u8> {
+    triangle_tessellation_pair(factor, true).1
+}
+
+fn triangle_tessellation_pair(factor: f32, primitive_id: bool) -> (Vec<u8>, Vec<u8>) {
     let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
     let patch = [
         ("SV_TessFactor", 13, 0),
@@ -1128,7 +1137,7 @@ pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
         0x0100_003e,
     ];
     #[rustfmt::skip]
-    let domain = [
+    let domain_program = [
         0x0100_1893, 0x0100_1095, // 3 control points, triangle
         0x0500_0061, 0x0021_90f2, 3, 0, 1, // dcl_input_siv vcp[3][0], position
         0x0400_005f, 0x0021_90f2, 3, 1, // dcl_input vcp[3][1]
@@ -1146,6 +1155,12 @@ pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
         0x0900_0032, 0x0010_20f2, 1, 0x0021_9e46, 2, 1, 0x0001_c02a, 0x0010_0e46, 0,
         0x0100_003e,
     ];
+    let mut domain = domain_program.to_vec();
+    if primitive_id {
+        domain.splice(2..2, [0x0200_005f, 0x0000_b001]); // dcl_input vPrim
+        let ret = domain.len() - 1;
+        domain.splice(ret..ret, [0x0400_0056, 0x0010_2082, 1, 0x0000_b001]); // utof o1.w, vPrim
+    }
     (
         shader_with_patch(0x0003_0050, &signature, &signature, &patch, &hull),
         shader_with_patch(0x0004_0050, &signature, &signature, &patch, &domain),

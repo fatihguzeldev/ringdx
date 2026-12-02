@@ -352,7 +352,34 @@ impl Probe {
                     Some(&depth),
                 )
                 .map_err(js)?;
+            let predicate = device.create_occlusion_predicate().map_err(js)?;
+            context.begin_occlusion_predicate(&predicate).map_err(js)?;
             context.draw(renderer, 3, 0).map_err(js)?;
+            context
+                .end_occlusion_predicate(renderer, &predicate)
+                .map_err(js)?;
+            if context
+                .get_occlusion_predicate_data(&predicate)
+                .map_err(js)?
+                .is_some()
+            {
+                return Err(js("MRT fixture expected a pending predicate"));
+            }
+            let always = device
+                .create_depth_stencil_state(DepthStencilDesc {
+                    depth_compare: Compare::Always,
+                    ..Default::default()
+                })
+                .map_err(js)?;
+            context
+                .set_depth_stencil_state(Some(&always), 0)
+                .map_err(js)?;
+            context.set_blend_state(None, None, 0xaa).map_err(js)?;
+            context
+                .set_predication(Some(&predicate), true)
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
             for (slot, color) in colors.iter().enumerate() {
                 context
                     .resolve_texture_2d(renderer, (&textures[slot], 0, 0), (color, 0, 0))
@@ -366,6 +393,26 @@ impl Probe {
                 .await
                 .map_err(|err| js(format!("{samples}x target {slot}: {err:?}")))?;
             }
+            context
+                .set_predication(Some(&predicate), false)
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
+            for (slot, color) in colors.iter().enumerate() {
+                context
+                    .resolve_texture_2d(renderer, (&textures[slot], 0, 0), (color, 0, 0))
+                    .map_err(js)?;
+                let red = (((slot + 1) as f32 / 8.) * 255.).round() as u8;
+                read(
+                    renderer,
+                    &textures[slot],
+                    [red, 128, if slot == 2 { 64 } else { 0 }, 255],
+                )
+                .await
+                .map_err(|err| js(format!("{samples}x executed target {slot}: {err:?}")))?;
+            }
+            context.set_depth_stencil_state(None, 0).map_err(js)?;
+            context.set_blend_state(None, None, 0x55).map_err(js)?;
         }
         Ok(())
     }

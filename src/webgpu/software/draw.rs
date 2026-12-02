@@ -212,15 +212,20 @@ struct ColorTarget<'a> {
 }
 
 struct ColorBindings<'a> {
-    targets: Vec<(usize, ColorTarget<'a>)>,
+    first: Option<(usize, ColorTarget<'a>)>,
+    rest: Vec<(usize, ColorTarget<'a>)>,
     combined: Option<wgpu::Buffer>,
 }
 
-impl ColorBindings<'_> {
-    fn buffer<'a>(&'a self, empty: &'a wgpu::Buffer) -> &'a wgpu::Buffer {
+impl<'a> ColorBindings<'a> {
+    fn targets(&self) -> impl Iterator<Item = &(usize, ColorTarget<'a>)> {
+        self.first.iter().chain(&self.rest)
+    }
+
+    fn buffer<'b>(&'b self, empty: &'b wgpu::Buffer) -> &'b wgpu::Buffer {
         self.combined
             .as_ref()
-            .or_else(|| self.targets.first().map(|(_, color)| &color.words))
+            .or_else(|| self.first.as_ref().map(|(_, color)| &color.words))
             .unwrap_or(empty)
     }
 
@@ -230,7 +235,7 @@ impl ColorBindings<'_> {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        for (_, target) in &self.targets {
+        for (_, target) in self.targets() {
             if let Some(native) = &target.native {
                 native.read(state, device, encoder);
             }
@@ -252,7 +257,7 @@ impl ColorBindings<'_> {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        for (_, target) in &self.targets {
+        for (_, target) in self.targets() {
             if let Some(combined) = &self.combined {
                 encoder.copy_buffer_to_buffer(
                     combined,
@@ -279,7 +284,7 @@ impl ColorBindings<'_> {
                 ]
             })
         };
-        let mut targets = self.targets.iter().peekable();
+        let mut targets = self.targets().peekable();
         for slot in 0..slots {
             if targets.peek().is_none_or(|(index, _)| *index != slot) {
                 words.extend([0; 16]);
@@ -306,7 +311,8 @@ impl Renderer {
         draw: &Draw<'a>,
         layouts: [Option<ColorLayout>; COLOR_TARGET_SLOTS],
     ) -> Result<ColorBindings<'a>> {
-        let mut targets = Vec::new();
+        let mut first = None;
+        let mut rest = Vec::new();
         let mut bytes = 0;
         for (slot, (image, layout)) in draw.targets.into_iter().zip(layouts).enumerate() {
             let mask = draw.color_outputs[slot].write_mask
@@ -325,7 +331,7 @@ impl Renderer {
             };
             let offset = bytes;
             bytes += words.size();
-            targets.push((
+            let target = (
                 slot,
                 ColorTarget {
                     native,
@@ -334,9 +340,14 @@ impl Renderer {
                     layout,
                     mask,
                 },
-            ));
+            );
+            if first.is_none() {
+                first = Some(target);
+            } else {
+                rest.push(target);
+            }
         }
-        let combined = if targets.len() > 1 {
+        let combined = if !rest.is_empty() {
             if bytes
                 > self
                     .limits
@@ -365,7 +376,11 @@ impl Renderer {
         } else {
             None
         };
-        Ok(ColorBindings { targets, combined })
+        Ok(ColorBindings {
+            first,
+            rest,
+            combined,
+        })
     }
 
     pub(in crate::webgpu) fn render_software(

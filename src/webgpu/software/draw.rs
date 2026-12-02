@@ -32,6 +32,8 @@ use std::{
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
+const STATISTIC_BYTES: u32 =
+    (crate::graphics::PipelineStatistics::SIZE as u32).next_multiple_of(16);
 
 #[derive(PartialEq, Eq, Hash)]
 struct ProgramKey {
@@ -41,6 +43,7 @@ struct ProgramKey {
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: SamplerSettings,
+    pipeline_statistics: bool,
 }
 
 #[derive(Default)]
@@ -53,6 +56,7 @@ pub(super) struct State {
     constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
+    statistics_reduction: Option<wgpu::ComputePipeline>,
 }
 
 struct Capture {
@@ -260,6 +264,7 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
     return SoftwareFragmentInputs(values, at_sample.position.z);
 }
 fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
+    software_count_pixel();
     let current = software_fragment_inputs(row, triangle, reciprocal, pixel, centroid, sample, front_facing, sample_index);
 ");
         if let Some(pixel) = &stages.pixel
@@ -286,13 +291,36 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
              const SOFTWARE_COLOR_SLOTS = {color_slots}u;"
         )
         .unwrap();
+        let raster = include_str!("draw.wgsl");
+        let (raster, statistics) = if key.pipeline_statistics {
+            writeln!(
+                fragment,
+                "const SOFTWARE_HAS_PIXEL_SHADER = {};\nconst SOFTWARE_HAS_VERTEX_SHADER = {};",
+                stages.pixel.is_some(),
+                capture.is_some(),
+            )
+            .unwrap();
+            (
+                std::borrow::Cow::Owned(raster.replace(
+                    "/* SOFTWARE_STATISTIC_FIELDS */",
+                    "padding: u32, statistics: array<atomic<u32>, 22>,",
+                )),
+                include_str!("statistics.wgsl"),
+            )
+        } else {
+            (
+                std::borrow::Cow::Borrowed(raster),
+                "fn software_count_clipping(invocations: u32, primitives: u32) {}\nfn software_count_pixel() {}\nfn software_count_input(rows: u32) {}",
+            )
+        };
         let source = [
             RASTER,
             OUTPUT,
             COLOR,
             &fragment,
             include_str!("line.wgsl"),
-            include_str!("draw.wgsl"),
+            &raster,
+            statistics,
             &viewport_source,
         ]
         .join("\n");
@@ -624,6 +652,10 @@ impl Renderer {
         }
         if scopes.iter().any(|scope| scope.size() != 4)
             || draw.occlusion_counts.iter().any(|scope| scope.size() != 8)
+            || draw
+                .pipeline_statistics
+                .iter()
+                .any(|scope| scope.size() as usize != crate::graphics::PipelineStatistics::SIZE)
         {
             return Err(RenderError::InvalidCall);
         }
@@ -708,6 +740,7 @@ impl Renderer {
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
             sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel),
+            pipeline_statistics: !draw.pipeline_statistics.is_empty(),
         };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -812,7 +845,9 @@ impl Renderer {
         };
         let primitive_page = self.geometry_buffer(
             1,
-            PRIMITIVE_PAGE_HEADER_BYTES + length * edges * PRIMITIVE_BYTES,
+            PRIMITIVE_PAGE_HEADER_BYTES
+                + u32::from(!draw.pipeline_statistics.is_empty()) * STATISTIC_BYTES
+                + length * edges * PRIMITIVE_BYTES,
         )?;
         let capture_buffers = program
             .capture
@@ -1030,6 +1065,17 @@ impl Renderer {
                     .encode(&mut encoder);
                     (&buffers.output, vertex_count, 0)
                 };
+            let setup_groups = primitives_on_page.div_ceil(64);
+            let guarded_setup = if !draw.pipeline_statistics.is_empty()
+                && let Some(predicate) = draw.predicate
+            {
+                Some(self.guard_arguments(
+                    predicate,
+                    crate::webgpu::predication::Arguments::Direct(&[setup_groups, 1, 1]),
+                )?)
+            } else {
+                None
+            };
             let configuration = |tile: Rect| {
                 let rows = [
                     colors.binding(tile.top, &empty).1,
@@ -1069,7 +1115,11 @@ impl Renderer {
                 &[],
                 regions.as_ref(),
             );
-            pass.dispatch_workgroups(primitives_on_page.div_ceil(64), 1, 1);
+            if let Some(indirect) = &guarded_setup {
+                pass.dispatch_workgroups_indirect(indirect, 0);
+            } else {
+                pass.dispatch_workgroups(setup_groups, 1, 1);
+            }
             drop(pass);
             let mut top = scissor.top;
             while top < scissor.bottom {
@@ -1159,6 +1209,29 @@ impl Renderer {
                 );
             }
         }
+        for scope in draw.pipeline_statistics {
+            let result = self.realize_buffer_memory(scope)?;
+            let pipeline = self
+                .software
+                .draw
+                .statistics_reduction
+                .get_or_insert_with(|| {
+                    kernel(
+                        &self.device,
+                        "Direct3D software raster pipeline statistics",
+                        include_str!("reduce.wgsl"),
+                        "reduce_pipeline_statistics",
+                    )
+                });
+            encode(
+                &mut encoder,
+                &self.device,
+                pipeline,
+                &[&primitive_page, &result],
+                [1, 1],
+                None,
+            );
+        }
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, false);
         }
@@ -1171,7 +1244,11 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.mark_pixel_uavs(draw);
         self.mark_pixel_textures(draw);
-        for scope in scopes.iter().chain(draw.occlusion_counts) {
+        for scope in scopes
+            .iter()
+            .chain(draw.occlusion_counts)
+            .chain(draw.pipeline_statistics)
+        {
             self.mark_buffer_memory_written(scope);
         }
         if let Some(capture) = &program.capture {

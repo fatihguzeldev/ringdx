@@ -7,6 +7,7 @@ struct SoftwarePrimitive {
 struct SoftwarePrimitivePage {
     passed_samples: array<atomic<u32>, 2>,
     row_count: u32,
+    /* SOFTWARE_STATISTIC_FIELDS */
     rows: array<SoftwarePrimitive>,
 }
 
@@ -46,7 +47,7 @@ struct SoftwareParams {
 @group(0) @binding(2) var<storage, read_write> target_color: array<u32>;
 @group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
 @group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
-@group(0) @binding(6) var<storage, read> captured_vertex_count: u32;
+@group(0) @binding(6) var<storage, read> captured_arguments: array<u32>;
 var<workgroup> tile_count: atomic<u32>;
 const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
 
@@ -58,7 +59,7 @@ fn software_depth_range(depth: f32, range: vec2<f32>) -> f32 {
 fn primitive_count() -> u32 {
     if draw_params.assembly.y == 0u { return draw_params.geometry.x; }
     let first = draw_params.assembly.x;
-    let total = captured_vertex_count / SOFTWARE_CORNERS;
+    let total = captured_arguments[0] / SOFTWARE_CORNERS;
     return min(draw_params.geometry.x, max(total, first) - first);
 }
 
@@ -97,7 +98,10 @@ fn software_point(position: vec4<f32>, depth_clip: bool, region: SoftwareRegion)
 fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let row = id.x + id.y * grid.x * 64u;
     let rows = primitive_count();
-    if row == 0u { primitive_page.row_count = rows; }
+    if row == 0u {
+        primitive_page.row_count = rows;
+        software_count_input(rows);
+    }
     if row >= rows { return; }
     let region_index = software_region_index(row);
     let region = software_region(region_index);
@@ -108,6 +112,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         }
         return;
     }
+    software_count_clipping(1u, 0u);
     let position_slot = draw_params.geometry.z;
     let depth_clip = draw_params.raster_state.x != 0u;
     if SOFTWARE_CORNERS == 1u {
@@ -115,6 +120,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
             bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip, region
         );
         point.lengths.z = region_index;
+        software_count_clipping(0u, u32(point.lengths.x != 0u));
         primitive_page.rows[row] = point;
         return;
     }
@@ -124,6 +130,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
             bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip, region
         );
         line.lengths.z = region_index;
+        software_count_clipping(0u, u32(line.lengths.x != 0u));
         primitive_page.rows[row] = line;
         return;
     }
@@ -132,6 +139,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
     ), depth_clip);
+    software_count_clipping(0u, clipped.len - min(clipped.len, 2u));
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
     result.lengths.z = region_index;

@@ -21,6 +21,7 @@ struct IndirectDraw {
     indexed: bool,
     occlusion: Rc<Vec<modern::BufferMemory>>,
     counted_occlusion: Rc<Vec<modern::BufferMemory>>,
+    pipeline_statistics: Option<Rc<Vec<modern::BufferMemory>>>,
     stream_queries: Rc<Vec<modern::StreamOutputQueryScope>>,
     predicate: Option<modern::Predicate>,
 }
@@ -41,6 +42,10 @@ impl IndirectDraw {
         };
         Ok(modern::Draw {
             occlusion_counts: &self.counted_occlusion,
+            pipeline_statistics: self
+                .pipeline_statistics
+                .as_deref()
+                .map_or(&[], Vec::as_slice),
             predicate: self.predicate.as_ref(),
             ..self
                 .prepared
@@ -720,10 +725,12 @@ impl ImmediateContext {
             return Ok(());
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let pipeline_statistics = self.context_state().pipeline_statistics.borrow().clone();
         let stream_queries = self.context_state().stream_output_queries.borrow().clone();
         let predicate = self.active_predication()?;
         let draw = modern::Draw {
             occlusion_counts: &active_counts,
+            pipeline_statistics: pipeline_statistics.as_deref().map_or(&[], Vec::as_slice),
             predicate: predicate.as_ref(),
             ..prepared.packet(None, 0..0, 0, 0..0, &stream_queries)
         };
@@ -830,6 +837,7 @@ impl ImmediateContext {
             indexed,
             occlusion: state.occlusion.borrow().clone(),
             counted_occlusion: state.counted_occlusion.borrow().clone(),
+            pipeline_statistics: state.pipeline_statistics.borrow().clone(),
             stream_queries: state.stream_output_queries.borrow().clone(),
             predicate: self.active_predication()?,
         }))
@@ -867,10 +875,12 @@ impl ImmediateContext {
             (None, range)
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let pipeline_statistics = self.context_state().pipeline_statistics.borrow().clone();
         let stream_queries = self.context_state().stream_output_queries.borrow().clone();
         let predicate = self.active_predication()?;
         let draw = modern::Draw {
             occlusion_counts: &active_counts,
+            pipeline_statistics: pipeline_statistics.as_deref().map_or(&[], Vec::as_slice),
             predicate: predicate.as_ref(),
             ..prepared.packet(
                 indices,
@@ -936,6 +946,7 @@ impl PreparedDraw {
                 .unwrap_or_default(),
             pipeline: &self.pipeline,
             occlusion_counts: &[],
+            pipeline_statistics: &[],
             geometry: self.geometry.as_ref().map(|pass| modern::GeometryDraw {
                 pipeline: &pass.plan,
                 vertex_constants: &pass.vertex_constants,

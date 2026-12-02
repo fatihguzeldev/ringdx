@@ -330,6 +330,7 @@ impl Renderer {
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))
             || !draw.occlusion_counts.is_empty()
+            || !draw.pipeline_statistics.is_empty()
             || (draw.pipeline.forces_early_depth_stencil()
                 && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target

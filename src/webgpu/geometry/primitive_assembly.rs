@@ -75,7 +75,11 @@ impl PrimitiveAssembly {
             InputTopology::Adjacency(Adjacency::TriangleList | Adjacency::TriangleStrip) => 8,
             _ => 0,
         };
-        let flags = adjacency | (u32::from(primitive_ids) << 1) | u32::from(topology.strip());
+        let measure = !draw.pipeline_statistics.is_empty();
+        let flags = adjacency
+            | (u32::from(primitive_ids) << 1)
+            | u32::from(topology.strip())
+            | (u32::from(measure) << 4);
         Ok(Self {
             indices: IndexBuffer {
                 data: BufferData::Device(memory),
@@ -91,7 +95,7 @@ impl PrimitiveAssembly {
             extra_primitives: topology.assembly_extra_primitives(draw.indices.is_some()),
             arguments: buffer(
                 "Direct3D primitive assembly arguments",
-                16,
+                if measure { 20 } else { 16 },
                 Usage::STORAGE | Usage::INDIRECT,
             ),
         })

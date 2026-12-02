@@ -7,7 +7,7 @@ struct Params {
 @group(0) @binding(1) var<storage, read> draw_count: u32;
 @group(0) @binding(2) var<storage, read_write> expanded: array<u32>;
 @group(0) @binding(3) var<storage, read_write> pending: vec2u;
-@group(0) @binding(4) var<storage, read_write> arguments: vec4u;
+@group(0) @binding(4) var<storage, read_write> arguments: array<u32>;
 @group(0) @binding(5) var<uniform> params: Params;
 
 fn input_width() -> u32 {
@@ -53,6 +53,16 @@ fn write_primitive(dst: u32, start: u32, primitive: u32, tail: bool) {
     }
 }
 
+fn write_arguments(vertices: u32, primitive_id: u32, accepted: u32) {
+    arguments[0] = vertices;
+    arguments[1] = 1u;
+    arguments[2] = 0u;
+    arguments[3] = primitive_id;
+    if (params.index.w & 16u) != 0u {
+        arguments[4] = accepted;
+    }
+}
+
 @compute @workgroup_size(64)
 fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     let first = params.draw.y;
@@ -62,6 +72,7 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     let strip = (flags & 1u) != 0u;
     let geometry_ids = (flags & 2u) != 0u;
     let triangle_adjacency_strip = strip && width == 6u && (flags & 8u) != 0u;
+    let measure = (flags & 16u) != 0u;
     if params.index.y == 0u {
         var limit = draw_count / width;
         if strip {
@@ -72,7 +83,14 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
         }
         let count = min(params.draw.z, limit - min(limit, first));
         if id.x == 0u {
-            arguments = vec4u(count * corners, 1u, 0u, select(0u, first, geometry_ids));
+            var accepted = count * width;
+            if measure && strip {
+                accepted = count * select(1u, 2u, triangle_adjacency_strip);
+                if first == 0u && count != 0u {
+                    accepted += width - select(1u, 2u, triangle_adjacency_strip);
+                }
+            }
+            write_arguments(count * corners, select(0u, first, geometry_ids), accepted);
         }
         if id.x < count {
             let primitive = first + id.x;
@@ -89,6 +107,7 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     let prior = select(pending, vec2u(0u), first == 0u);
     var length = prior.x;
     var written = 0u;
+    var accepted = 0u;
     for (var i = 0u; i < count; i += 1u) {
         let row = first + i;
         if index_at(row) == cut {
@@ -99,6 +118,7 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
             length = 0u;
             continue;
         }
+        if measure { accepted += 1u; }
         length += 1u;
         if triangle_adjacency_strip {
             // A triangle can reference the next interior vertex once its pair is complete.
@@ -122,5 +142,5 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
         length = 0u;
     }
     pending = vec2u(length, prior.y + written / corners);
-    arguments = vec4u(written, 1u, 0u, select(0u, prior.y, geometry_ids));
+    write_arguments(written, select(0u, prior.y, geometry_ids), accepted);
 }

@@ -2,10 +2,10 @@ use super::{
     BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits,
 };
 use crate::shaders::dxbc::{
-    BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING,
-    STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_DATA_BASE, STORAGE_TEXTURE_ATOMIC_METADATA,
-    Shader, Stage, StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureComponent,
-    TextureDimension,
+    AtomicTexturePages, BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, EXTENDED_STAGE_SRV_GROUP,
+    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_DATA_BASE,
+    STORAGE_TEXTURE_ATOMIC_METADATA, Shader, Stage, StorageAccess, StorageKind, StorageTextureUse,
+    StorageUse, TextureComponent, TextureDimension, atomic_texture_buffer_count,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
@@ -588,14 +588,15 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     result: &mut String,
     bindings: &[StorageTextureUse],
     formats: &[Option<&str>; 8],
-    atomic_groups: &[Option<u8>; 8],
+    atomic_groups: &AtomicTexturePages,
     [group, base]: [u32; 2],
 ) {
-    if let Some(max) = atomic_groups.iter().flatten().max() {
+    let count = atomic_texture_buffer_count(atomic_groups);
+    if count != 0 {
         let metadata = STORAGE_TEXTURE_ATOMIC_METADATA;
         writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_atomic_image_metadata: array<{BITS}, 16>;").unwrap();
-        for arena in 0..=*max {
-            let binding = STORAGE_TEXTURE_ATOMIC_DATA_BASE + u32::from(arena);
+        for arena in 0..count {
+            let binding = STORAGE_TEXTURE_ATOMIC_DATA_BASE + arena;
             writeln!(result, "@group({group}) @binding({binding}) var<storage, read_write> cs_atomic_image_data{arena}: array<atomic<u32>>;").unwrap();
         }
     }
@@ -719,13 +720,15 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     }
 }
 
-fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Option<u8>) {
+fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Option<[u8; 2]>) {
     let slot = binding.slot;
     let functions = AtomicOp::ALL
         .into_iter()
         .filter(|operation| binding.atomic_ops & operation.bit() != 0);
-    if let Some(arena) = arena {
-        let data = format!("cs_atomic_image_data{arena}");
+    if let Some([first, pages]) = arena {
+        let data: Vec<_> = (first..first + pages)
+            .map(|group| format!("cs_atomic_image_data{group}"))
+            .collect();
         let shape_index = slot * 2;
         let offset_index = shape_index + 1;
         let coord = match binding.dimension {
@@ -735,38 +738,40 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             TextureDimension::D2Array | TextureDimension::D3 => "address.xyz",
             _ => unreachable!("valid atomic UAV shape"),
         };
+        let address = if pages == 1 {
+            "return vec2<u32>(location.x + row * shape.w + p.x, 1u);"
+        } else {
+            "return vec2<u32>(location.x + (row % location.y) * shape.w + p.x, row / location.y + 1u);"
+        };
         writeln!(
             result,
             "fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{
     let p = {coord};
     let shape = cs_atomic_image_metadata[{shape_index}];
     if any(p >= shape.xyz) {{ return vec2<u32>(0u); }}
-    let base = cs_atomic_image_metadata[{offset_index}].x;
-    return vec2<u32>(base + (p.z * shape.y + p.y) * shape.w + p.x, 1u);
+    let location = cs_atomic_image_metadata[{offset_index}];
+    let row = p.z * shape.y + p.y;
+    {address}
 }}"
         )
         .unwrap();
-        atomic::emit(result, &format!("_image{slot}"), &data, functions);
+        if pages == 1 {
+            atomic::emit(result, &format!("_image{slot}"), &data[0], functions);
+        } else {
+            atomic::emit_paged_image(result, slot, &data, functions);
+        }
         if binding.read {
-            writeln!(
-                result,
-                "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{
-    let span = cs_image_range{slot}(address);
-    if span.y == 0u {{ return {BITS}(0u, 0u, 0u, 1u); }}
-    return {BITS}(atomicLoad(&{data}[span.x]), 0u, 0u, 1u);
-}}"
-            )
-            .unwrap();
+            writeln!(result, "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{\n    let span = cs_image_range{slot}(address);").unwrap();
+            let read =
+                |buffer: &str| format!("return {BITS}(atomicLoad(&{buffer}[span.x]), 0u, 0u, 1u);");
+            emit_atomic_page_access(result, &data, read);
+            writeln!(result, "    return {BITS}(0u, 0u, 0u, 1u);\n}}").unwrap();
         }
         if binding.write {
-            writeln!(
-                result,
-                "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{
-    let span = cs_image_range{slot}(address);
-    if span.y != 0u {{ atomicStore(&{data}[span.x], value.x); }}
-}}"
-            )
-            .unwrap();
+            writeln!(result, "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{\n    let span = cs_image_range{slot}(address);").unwrap();
+            let write = |buffer: &str| format!("atomicStore(&{buffer}[span.x], value.x);");
+            emit_atomic_page_access(result, &data, write);
+            result.push_str("}\n");
         }
     } else {
         writeln!(
@@ -790,4 +795,22 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             .unwrap();
         }
     }
+}
+
+fn emit_atomic_page_access(result: &mut String, data: &[String], body: impl Fn(&str) -> String) {
+    if data.len() == 1 {
+        writeln!(result, "    if span.y != 0u {{ {} }}", body(&data[0])).unwrap();
+        return;
+    }
+    result.push_str("    switch span.y {\n");
+    for (index, buffer) in data.iter().enumerate() {
+        writeln!(
+            result,
+            "        case {}u: {{ {} }}",
+            index + 1,
+            body(buffer)
+        )
+        .unwrap();
+    }
+    result.push_str("        default: {}\n    }\n");
 }

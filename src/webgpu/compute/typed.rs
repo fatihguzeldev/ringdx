@@ -5,8 +5,8 @@ use crate::{
         modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
     shaders::dxbc::{
-        PIXEL_STORAGE_TEXTURE_BASE, STORAGE_TEXTURE_ATOMIC_METADATA, StorageTextureUse,
-        TextureComponent, TextureDimension,
+        AtomicTexturePages, PIXEL_STORAGE_TEXTURE_BASE, STORAGE_TEXTURE_ATOMIC_METADATA,
+        StorageTextureUse, TextureComponent, TextureDimension,
     },
 };
 use wgpu::{
@@ -77,7 +77,7 @@ type Formats = [Option<Format>; 8];
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub(in crate::webgpu) struct Layout {
     pub formats: Formats,
-    pub atomic_groups: atomic::Groups,
+    pub atomic_groups: AtomicTexturePages,
 }
 
 pub(super) struct Bindings {

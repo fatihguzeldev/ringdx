@@ -3914,6 +3914,29 @@ pub fn compute_typed_texture_atomics_at(
 }
 
 #[allow(dead_code)]
+pub fn compute_paged_texture_atomics() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_189c, 0x0011_e000, 3, 0x4444, // RWTexture2D<uint> u3
+        0x0400_009e, 0x0011_e000, 0, 16, // RWStructuredBuffer<uint4> u0
+        0x0200_0068, 2,
+        0x0400_009b, 1, 1, 1,
+        0x0500_0036, 0x0010_00f2, 0, 0x4001, 0,
+    ];
+    for (row, y, increment) in [(0, 4095, 3), (1, 4096, 7)] {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 3, 0x4002, 8191, y, 0, 0, 0x4001, increment,
+            0x0a00_00a3, 0x0010_00f2, 1, 0x4002, 8191, y, 0, 0, 0x0011_ee46, 3,
+            0x0500_0036, 0x0010_0022, 0, 0x0010_000a, 1,
+            0x0900_00a8, 0x0011_e0f2, 0, 0x4001, row, 0x4001, 0, 0x0010_0e46, 0,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn pixel_buffer_arena_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let code = [

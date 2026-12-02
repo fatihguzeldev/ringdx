@@ -202,7 +202,19 @@ pub struct ComputeConstantBuffer {
 pub(crate) const STORAGE_TEXTURE_GROUP: u32 = 1;
 pub(crate) const STORAGE_TEXTURE_ATOMIC_DATA_BASE: u32 =
     raster_srv_binding(1, BUFFER_SRV_SLOTS as u32) + 1;
-pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 = STORAGE_TEXTURE_ATOMIC_DATA_BASE + 128;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS: usize = 128;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 =
+    STORAGE_TEXTURE_ATOMIC_DATA_BASE + STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS as u32;
+pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; 8];
+
+pub(crate) fn atomic_texture_buffer_count(pages: &AtomicTexturePages) -> u32 {
+    pages
+        .iter()
+        .flatten()
+        .map(|&[first, count]| u32::from(first) + u32::from(count))
+        .max()
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StorageTextureUse {
@@ -324,7 +336,7 @@ impl ComputeShader {
     pub(crate) fn source_with_storage_textures(
         &self,
         formats: &[Option<&str>; 8],
-        atomic_groups: &[Option<u8>; 8],
+        atomic_groups: &AtomicTexturePages,
     ) -> String {
         let mut source = self.source[..self.storage_suffix].to_owned();
         wgsl::emit_storage_textures(
@@ -1027,7 +1039,7 @@ pub(crate) fn specialize_pixel_storage(
     source: &str,
     bindings: &[StorageTextureUse],
     formats: &[Option<&str>; 8],
-    atomic_groups: &[Option<u8>; 8],
+    atomic_groups: &AtomicTexturePages,
     group: u32,
 ) -> String {
     let (source, _) = source

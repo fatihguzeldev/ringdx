@@ -381,6 +381,38 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+
+        let texture = device.create_texture_2d(Texture2DDesc {
+            width: 8192, height: 4097, mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        }, None).map_err(js)?;
+        let volume_uav = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+        let atomic = device.create_compute_shader(&modern_shader_bytes::compute_paged_texture_atomics()).map_err(js)?;
+        ctx.set_compute_shader(Some(&atomic)).map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(3, Some(&volume_uav)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(|error| js(format!("Paged atomic draw: {error:?}")))?;
+        ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[[0u32, 3, 0, 0], [0, 7, 0, 0]]) {
+            return Err(js(format!("Paged atomics lost per-page values: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        let pixels = device.create_texture_2d(Texture2DDesc {
+            width: 2, height: 1, mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint), bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for (x, y) in [(0, 4095), (1, 4096)] {
+            ctx.copy_texture_region(renderer, (&pixels, 0, [x, 0]), (&texture, 0, Some(ringdx::graphics::Rect {
+                left: 8191, top: y, right: 8192, bottom: y + 1,
+            }))).map_err(js)?;
+        }
+        let map = ctx.map_texture_2d(renderer, &pixels, 0, 0, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[3u32, 7]) {
+            return Err(js(format!("Paged atomics copied back to the wrong rows: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

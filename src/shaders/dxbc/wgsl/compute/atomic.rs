@@ -154,3 +154,27 @@ pub(super) fn emit_null_image(
         ).unwrap();
     }
 }
+
+pub(super) fn emit_paged_image(
+    result: &mut String,
+    slot: u32,
+    buffers: &[String],
+    operations: impl Iterator<Item = AtomicOp> + Clone,
+) {
+    for (index, buffer) in buffers.iter().enumerate() {
+        emit(
+            result,
+            &format!("_image{slot}_page{index}"),
+            buffer,
+            operations.clone(),
+        );
+    }
+    for operation in operations {
+        let op = name(operation);
+        writeln!(result, "fn cs_atomic_{op}_image{slot}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{\n    switch span.y {{").unwrap();
+        for index in 0..buffers.len() {
+            writeln!(result, "        case {}u: {{ return cs_atomic_{op}_image{slot}_page{index}(span, value, compare); }}", index + 1).unwrap();
+        }
+        result.push_str("        default: { return 0u; }\n    }\n}\n");
+    }
+}

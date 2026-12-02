@@ -51,7 +51,7 @@ fn register(reg: Register, stage: ShaderStage) -> String {
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
         }
-        Register::Sampler(_) | Register::Resource(_) => unreachable!(),
+        Register::Sampler(_) | Register::Resource(_) | Register::Null => unreachable!(),
     }
 }
 
@@ -187,6 +187,30 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
     format!("dx_flush_denorm(bitcast<{BITS}>({value}))")
 }
 
+fn emit_write(
+    result: &mut String,
+    (destination, mask): (Register, u8),
+    stage: ShaderStage,
+    expression: String,
+    saturate: bool,
+    local: std::fmt::Arguments<'_>,
+) {
+    let expression = if saturate {
+        format!("saturate({expression})")
+    } else {
+        expression
+    };
+    let dest = register(destination, stage);
+    if mask == 15 {
+        writeln!(result, "{dest} = {expression};").unwrap();
+    } else {
+        writeln!(result, "let {local} = {expression};").unwrap();
+        for component in lanes(mask).map(lane) {
+            writeln!(result, "{dest}.{component} = {local}.{component};").unwrap();
+        }
+    }
+}
+
 fn emit_program(result: &mut String, shader: &Shader) {
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
@@ -199,6 +223,30 @@ fn emit_program(result: &mut String, shader: &Shader) {
     for (i, step) in shader.program.instructions.iter().enumerate() {
         let instruction = match step {
             Step::Write(instruction) => instruction,
+            Step::SinCos {
+                sine,
+                cosine,
+                source,
+                saturate,
+            } => {
+                let angle = source_bits(*source, shader.stage);
+                writeln!(result, "let angle{i} = dx_float({angle});").unwrap();
+                for (builtin, target) in [("sin", sine), ("cos", cosine)] {
+                    if let Some(target) = target {
+                        let expression =
+                            format!("dx_flush_denorm(bitcast<{BITS}>({builtin}(angle{i})))");
+                        emit_write(
+                            result,
+                            *target,
+                            shader.stage,
+                            expression,
+                            *saturate,
+                            format_args!("value{i}_{builtin}"),
+                        );
+                    }
+                }
+                continue;
+            }
             Step::If { condition, nonzero } => {
                 writeln!(result, "if {} {{", test(*condition, *nonzero)).unwrap();
                 continue;
@@ -221,20 +269,14 @@ fn emit_program(result: &mut String, shader: &Shader) {
             &instruction.sources[..instruction.source_count],
             shader,
         );
-        let expr = if instruction.saturate {
-            format!("saturate({expr})")
-        } else {
-            expr
-        };
-        let dest = register(instruction.destination, shader.stage);
-        if instruction.mask == 15 {
-            writeln!(result, "{dest} = {expr};").unwrap();
-        } else {
-            writeln!(result, "let value{i} = {expr};").unwrap();
-            for component in lanes(instruction.mask).map(lane) {
-                writeln!(result, "{dest}.{component} = value{i}.{component};").unwrap();
-            }
-        }
+        emit_write(
+            result,
+            (instruction.destination, instruction.mask),
+            shader.stage,
+            expr,
+            instruction.saturate,
+            format_args!("value{i}"),
+        );
     }
 }
 
@@ -516,8 +558,7 @@ pub(super) fn link(
             .program
             .instructions
             .iter()
-            .filter_map(Step::write)
-            .any(|i| i.saturate || i.operation.floating_alu())
+            .any(|i| i.saturates() || i.floating_alu())
     }) {
         result.push_str(
             "fn dx_flush_denorm(bits: vec4<u32>) -> vec4<u32> {
@@ -530,14 +571,10 @@ pub(super) fn link(
         }\n",
         );
     }
-    if [vertex, pixel].iter().any(|shader| {
-        shader
-            .program
-            .instructions
-            .iter()
-            .filter_map(Step::write)
-            .any(|i| i.saturate)
-    }) {
+    if [vertex, pixel]
+        .iter()
+        .any(|shader| shader.program.instructions.iter().any(Step::saturates))
+    {
         result.push_str("fn saturate(bits: vec4<u32>) -> vec4<u32> {
             let value = dx_float(bits);
             let nan = (bits & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);

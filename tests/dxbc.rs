@@ -168,6 +168,27 @@ fn compares_float_lanes_and_selects_raw_register_bits() {
 }
 
 #[test]
+fn sincos_captures_aliased_source_and_accepts_null_destination() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for keep_sine in [true, false] {
+        let bytes = fixtures::sincos_pixel_shader(keep_sine);
+        let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        let source = pipeline.source();
+        assert!(source.contains("let angle1 = dx_float(r0.xxxx);"));
+        assert_eq!(source.contains("(sin(angle1))"), keep_sine);
+        assert!(source.contains("(cos(angle1))"));
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn validates_if_else_writes_and_pixel_discard() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let bytes = fixtures::branching_pixel_shader();

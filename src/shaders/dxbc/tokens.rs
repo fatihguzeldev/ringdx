@@ -9,7 +9,7 @@ const MAX_CONSTANT_SLOTS: usize = 14;
 const MAX_INSTRUCTIONS: usize = 65_536;
 const MAX_BRANCH_DEPTH: usize = 64;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Register {
     Temp(u32),
     Input(u32),
@@ -17,6 +17,7 @@ pub(super) enum Register {
     ConstantBuffer { slot: u32, register: u32 },
     Resource(u32),
     Sampler(u32),
+    Null,
     Immediate([u32; 4]),
 }
 
@@ -166,10 +167,22 @@ pub(super) struct Instruction {
 #[derive(Debug)]
 pub(super) enum Step {
     Write(Instruction),
-    If { condition: Source, nonzero: bool },
+    SinCos {
+        sine: Option<(Register, u8)>,
+        cosine: Option<(Register, u8)>,
+        source: Source,
+        saturate: bool,
+    },
+    If {
+        condition: Source,
+        nonzero: bool,
+    },
     Else,
     EndIf,
-    Discard { condition: Source, nonzero: bool },
+    Discard {
+        condition: Source,
+        nonzero: bool,
+    },
 }
 
 impl Step {
@@ -179,6 +192,21 @@ impl Step {
         } else {
             None
         }
+    }
+
+    pub(super) fn saturates(&self) -> bool {
+        match self {
+            Self::Write(inst) => inst.saturate,
+            Self::SinCos { saturate, .. } => *saturate,
+            _ => false,
+        }
+    }
+
+    pub(super) fn floating_alu(&self) -> bool {
+        matches!(self, Self::SinCos { .. })
+            || self
+                .write()
+                .is_some_and(|inst| inst.operation.floating_alu())
     }
 }
 
@@ -211,6 +239,29 @@ impl Defined {
         for (defined, other) in self.outputs.iter_mut().zip(other.outputs) {
             *defined &= other;
         }
+    }
+
+    fn write(
+        &mut self,
+        target: (Register, u8),
+        output_masks: &[u8; MAX_SIGNATURE_REGISTERS],
+        at: usize,
+    ) -> Result<(), ShaderError> {
+        let (register, mask) = target;
+        let defined = match register {
+            Register::Temp(index) => self.temps.get_mut(index as usize),
+            Register::Output(index)
+                if output_masks
+                    .get(index as usize)
+                    .is_some_and(|declared| mask & !declared == 0) =>
+            {
+                self.outputs.get_mut(index as usize)
+            }
+            _ => None,
+        }
+        .ok_or_else(|| ShaderError::invalid(at, "DXBC destination is not declared"))?;
+        *defined |= mask;
+        Ok(())
     }
 }
 
@@ -281,7 +332,7 @@ impl Cursor<'_> {
         };
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
-            (0, 0) if matches!(file, 6 | 7) && word & 0xff0 == 0 => Selection::Empty,
+            (0, 0) if matches!(file, 6 | 7 | 13) && word & 0xff0 == 0 => Selection::Empty,
             (1, 0) if file == 4 || file == 1 => Selection::Swizzle([0; 4]),
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
             (2, 1) => {
@@ -302,7 +353,8 @@ impl Cursor<'_> {
                 slot: self.take()?,
                 register: self.take()?,
             },
-            (0..=2 | 4 | 6..=8, _) => {
+            (13, 0) if components == 0 => Register::Null,
+            (0..=2 | 4 | 6..=8 | 13, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -315,6 +367,16 @@ impl Cursor<'_> {
             selection,
             modifier,
         })
+    }
+
+    fn optional_destination(&mut self, at: usize) -> Result<Option<(Register, u8)>, ShaderError> {
+        let operand = self.operand()?;
+        if matches!(operand.register, Register::Null)
+            && matches!(operand.modifier, Modifier::Identity)
+        {
+            return Ok(None);
+        }
+        Ok(Some((operand.register, operand.write_mask(at)?)))
     }
 }
 
@@ -757,6 +819,37 @@ impl Program {
                         return Err(ShaderError::unsupported(at, "DXBC return inside a branch"));
                     }
                 }
+                77 if controls & !0x2000 == 0 => {
+                    declarations = false;
+                    let sine = operands.optional_destination(at)?;
+                    let cosine = operands.optional_destination(at)?;
+                    if matches!((sine, cosine), (Some((a, am)), Some((b, bm))) if a == b && am & bm != 0)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "overlapping DXBC sincos destinations",
+                        ));
+                    }
+                    let source = operands.operand()?.source(at)?;
+                    let mask =
+                        sine.map_or(0, |(_, mask)| mask) | cosine.map_or(0, |(_, mask)| mask);
+                    if mask == 0 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC sincos needs one destination",
+                        ));
+                    }
+                    program.read(&source, mask, &defined, &mut read_constants, at)?;
+                    for destination in [sine, cosine].into_iter().flatten() {
+                        defined.write(destination, &output_masks, at)?;
+                    }
+                    program.instructions.push(Step::SinCos {
+                        sine,
+                        cosine,
+                        source,
+                        saturate: controls != 0,
+                    });
+                }
                 _ => {
                     declarations = false;
                     let (operation, source_count) = Op::new(code, at)?;
@@ -869,19 +962,7 @@ impl Program {
                     for source in values {
                         program.read(source, read, &defined, &mut read_constants, at)?;
                     }
-                    let written = match destination.register {
-                        Register::Temp(index) => defined.temps.get_mut(index as usize),
-                        Register::Output(index)
-                            if output_masks
-                                .get(index as usize)
-                                .is_some_and(|declared| mask & !declared == 0) =>
-                        {
-                            defined.outputs.get_mut(index as usize)
-                        }
-                        _ => None,
-                    }
-                    .ok_or_else(|| ShaderError::invalid(at, "DXBC destination is not declared"))?;
-                    *written |= mask;
+                    defined.write((destination.register, mask), &output_masks, at)?;
                     program.instructions.push(Step::Write(Instruction {
                         operation,
                         destination: destination.register,

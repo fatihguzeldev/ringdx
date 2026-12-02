@@ -115,6 +115,24 @@ pub fn conditional_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn sincos_pixel_shader(keep_sine: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0200_0068, 1, // dcl_temps 1
+        0x0500_0036, 0x0010_00f2, 0, 0x0000_4001, 0x3f80_0000, // mov r0, l(1)
+    ];
+    if keep_sine {
+        // sincos r0.x, o0.y, r0.x (the value must be captured before either write)
+        instructions.extend([0x0700_004d, 0x0010_0012, 0, 0x0010_2022, 0, 0x0010_000a, 0]);
+    } else {
+        instructions.extend([0x0600_004d, 0x0000_d000, 0x0010_2022, 0, 0x0010_000a, 0]);
+    }
+    instructions.extend([0x0500_0036, 0x0010_20d2, 0, 0x0010_0e46, 0, 0x0100_003e]);
+    shader(0x40, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn branching_pixel_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

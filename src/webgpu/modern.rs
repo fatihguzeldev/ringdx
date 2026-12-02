@@ -1,5 +1,6 @@
 mod draw_ids;
 mod input;
+mod occlusion;
 mod pipeline;
 mod textures;
 mod uniforms;
@@ -9,7 +10,9 @@ pub(super) use input::guest_streams;
 use super::{Renderer, Resident, Result, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
-    modern::{BufferData, COLOR_TARGET_SLOTS, Draw, Pipeline, Viewport, WeakBufferMemory},
+    modern::{
+        BufferData, BufferMemory, COLOR_TARGET_SLOTS, Draw, Pipeline, Viewport, WeakBufferMemory,
+    },
     programmable::IndexWidth,
 };
 use std::{
@@ -32,6 +35,7 @@ pub(super) struct State {
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     texture_cache: textures::Cache,
+    occlusion: occlusion::State,
 }
 
 struct ColorAttachment {
@@ -151,6 +155,7 @@ struct Command {
     scissor: Rect,
     stencil: u32,
     blend: Option<wgpu::Color>,
+    occlusion_run: Option<u32>,
 }
 
 impl State {
@@ -205,7 +210,7 @@ impl State {
 }
 
 impl Renderer {
-    pub(super) fn render_modern(&mut self, draw: &Draw<'_>) -> Result<()> {
+    pub(super) fn render_modern(&mut self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> Result<()> {
         self.live()?;
         if draw.range.start > draw.range.end
             || draw.instances.start > draw.instances.end
@@ -336,7 +341,7 @@ impl Renderer {
             let packed = cache.prepare(self, draw, validated.vertices);
             self.modern.packed = cache;
             let packed = packed?;
-            return self.render_modern(&packed.draw(draw));
+            return self.render_modern(&packed.draw(draw), scopes);
         }
         uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits, self.device.features())?;
@@ -356,11 +361,12 @@ impl Renderer {
             self.modern.recent[0] = Some(new.clone());
             new
         };
-        if !self
-            .modern
-            .pass
-            .as_ref()
-            .is_some_and(|pass| pass.matches(draw))
+        if (!scopes.is_empty() && self.modern.occlusion.full())
+            || !self
+                .modern
+                .pass
+                .as_ref()
+                .is_some_and(|pass| pass.matches(draw))
             || self.modern.commands.len() >= 100_000
         {
             self.change_modern_target(draw)?;
@@ -375,6 +381,7 @@ impl Renderer {
             draw,
             &mut self.stats.geometry_bytes_uploaded,
         )?;
+        let occlusion_run = self.record_occlusion(scopes)?;
         let pass = self.modern.pass.as_mut().unwrap();
         if let Some(textures) = &bindings.textures
             && self
@@ -388,6 +395,7 @@ impl Renderer {
         }
         self.modern.commands.push(Command {
             bindings,
+            occlusion_run,
             viewport: draw.viewport,
             range: draw.range.clone(),
             base_vertex: draw.base_vertex,
@@ -593,6 +601,7 @@ impl Renderer {
                 label: Some("Direct3D modern draws"),
                 color_attachments: &colors[..color_count],
                 depth_stencil_attachment: depth,
+                occlusion_query_set: self.modern.occlusion.query_set(),
                 ..Default::default()
             });
             let mut bindings = None;
@@ -606,7 +615,17 @@ impl Renderer {
             let mut scissor = None;
             let mut blend = None;
             let mut stencil = 0;
+            let mut query = None;
             for command in &self.modern.commands {
+                if command.occlusion_run != query {
+                    if query.is_some() {
+                        pass.end_occlusion_query();
+                    }
+                    query = command.occlusion_run;
+                    if let Some(index) = query {
+                        pass.begin_occlusion_query(index);
+                    }
+                }
                 if bindings != Some(Rc::as_ptr(&command.bindings)) {
                     let current = &command.bindings;
                     if pipeline != Some(&current.pipeline) {
@@ -683,7 +702,11 @@ impl Renderer {
                     pass.draw(command.range.clone(), command.instances.clone());
                 }
             }
+            if query.is_some() {
+                pass.end_occlusion_query();
+            }
         }
+        self.modern.occlusion.resolve(&self.device, &mut encoder);
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;
         self.stats.render_passes += 1;

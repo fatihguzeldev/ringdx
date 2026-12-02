@@ -824,7 +824,26 @@ impl Render for Renderer {
     }
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> Result<()> {
-        self.render_modern(draw)
+        self.render_modern(draw, &[])
+    }
+
+    fn supports_occlusion_predicates(&self) -> bool {
+        true
+    }
+
+    fn draw_modern_with_occlusion(
+        &mut self,
+        draw: &crate::graphics::modern::Draw<'_>,
+        scopes: &[crate::graphics::modern::BufferMemory],
+    ) -> Result<()> {
+        self.render_modern(draw, scopes)
+    }
+
+    fn finish_occlusion(
+        &mut self,
+        scope: &crate::graphics::modern::BufferMemory,
+    ) -> Result<crate::graphics::GpuPredicate> {
+        self.read_occlusion(scope)
     }
 
     fn dispatch_modern(&mut self, dispatch: &crate::graphics::modern::Dispatch<'_>) -> Result<()> {

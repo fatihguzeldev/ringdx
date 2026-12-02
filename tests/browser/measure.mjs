@@ -201,6 +201,7 @@ async function run() {
   await verifyRendererLoss(setup_loss_probe);
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
+  const d3d11Limits = candidate.modern_d3d11_limits();
   for (const check of [
     "verify_programmable",
     "verify_timestamp_queries",
@@ -407,6 +408,10 @@ async function run() {
     adapter: { vendor, architecture, device, description },
     features: baseline.features,
     limits: baseline.limits,
+    modernD3d11Limits: Object.fromEntries(
+      ["texture2D", "texture3D", "textureArrayLayers", "vertexStreams", "renderTargets", "bufferBytes"]
+        .map((name, index) => [name, d3d11Limits[index]]),
+    ),
     warm,
     samples,
     timingFields: [

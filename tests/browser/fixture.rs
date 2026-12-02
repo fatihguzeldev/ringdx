@@ -129,6 +129,19 @@ mod browser {
     }
     #[wasm_bindgen]
     impl Probe {
+        pub fn modern_d3d11_limits(&self) -> Vec<u32> {
+            use ringdx::graphics::Renderer as _;
+            let limits = self.renderer.device_limits();
+            vec![
+                limits.texture_2d,
+                limits.texture_3d,
+                limits.texture_array_layers,
+                self.renderer.modern_vertex_streams(),
+                limits.render_targets,
+                limits.buffer_bytes.min(u32::MAX as u64) as u32,
+            ]
+        }
+
         pub fn frame(&mut self, ordered: bool) -> Result<(), JsValue> {
             if ordered {
                 self.texture.try_write(|b| b.fill(255)).map_err(js)?;

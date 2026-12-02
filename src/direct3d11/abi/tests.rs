@@ -368,6 +368,7 @@ fn typeless_color_view_descriptors_keep_the_original_guest_resource() {
                 texture_2d: typed,
                 render_target: typed,
                 shader_load: typed,
+                typed_uav_store: typed,
                 ..Default::default()
             }
         }
@@ -392,13 +393,17 @@ fn typeless_color_view_descriptors_keep_the_original_guest_resource() {
             .output(&mut host, out, Object::Device(device), Interface::Device)
             .unwrap();
         let device = memory::pointer(&host, out).unwrap();
-        let args = [4u32, 4, 1, 1, 1, 1, 0, 0, 0x28, 0, 0].map(u32::to_le_bytes);
+        let args = [4u32, 4, 1, 1, 1, 1, 0, 0, 0xa8, 0, 0].map(u32::to_le_bytes);
         let input = host.store(0, args.as_flattened());
         ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
         let texture = memory::pointer(&host, out).unwrap();
         ready(process.invoke(&mut host, &mut backend, texture, 10, &[desc])).unwrap();
         assert_eq!(&host.memory[256..300], args.as_flattened());
-        for (slot, words) in [(7, [3u32, 4, 0, 1, 0, 0]), (9, [4u32, 4, 0, 0, 0, 0])] {
+        for (slot, words) in [
+            (7, [3u32, 4, 0, 1, 0, 0]),
+            (9, [4u32, 4, 0, 0, 0, 0]),
+            (8, [3u32, 4, 0, 0, 0, 0]),
+        ] {
             assert_eq!(
                 ready(process.invoke(&mut host, &mut backend, device, slot, &[texture, 0, out])),
                 Err(Error::INVALID_ARGUMENT)

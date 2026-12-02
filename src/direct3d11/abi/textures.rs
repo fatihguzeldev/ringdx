@@ -176,29 +176,45 @@ impl Process {
                     Object::TextureUav(device.create_texture_unordered_access_view(&resource, 0)?)
                 } else {
                     let dimension = uav_texture_dimension(resource.dimension());
-                    let (mip, base, count) =
-                        read_uav_desc(host, desc, resource.format(), dimension)?;
+                    let (raw_format, mip, base, count) = read_uav_desc(host, desc, dimension)?;
+                    let format = view_format(
+                        raw_format,
+                        resource.format(),
+                        resource.storage.color_family(),
+                    )?;
                     let end = if count == u32::MAX {
                         resource.array_size()
                     } else {
                         base.checked_add(count).ok_or(Error::INVALID_ARGUMENT)?
                     };
-                    Object::TextureUav(device.create_texture_unordered_access_view_at_layers(
+                    Object::TextureUav(device.create_texture_unordered_access_view_with_format(
                         &resource,
                         mip,
                         base..end,
+                        Some(format),
                     )?)
                 }
             }
             (DeviceMethod::CreateUnorderedAccessView, Object::Texture3D(resource)) => {
-                let (mip, base, count) = if desc == 0 {
-                    (0, 0, u32::MAX)
+                let (mip, base, count, format) = if desc == 0 {
+                    (0, 0, u32::MAX, None)
                 } else {
-                    read_uav_desc(host, desc, resource.desc().format, TextureDimension::D3)?
+                    let (format, mip, base, count) =
+                        read_uav_desc(host, desc, TextureDimension::D3)?;
+                    (
+                        mip,
+                        base,
+                        count,
+                        Some(view_format(
+                            format,
+                            resource.desc().format,
+                            resource.1.typeless_color,
+                        )?),
+                    )
                 };
-                Object::TextureUav(
-                    device.create_volume_unordered_access_view(&resource, mip, base, count)?,
-                )
+                Object::TextureUav(device.create_volume_unordered_access_view_with_format(
+                    &resource, mip, base, count, format,
+                )?)
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
                 let format = require_view_format(
@@ -336,12 +352,6 @@ impl Process {
             }
             (Object::TextureUav(view), 8) => {
                 args.count(1)?;
-                let format = match view.resource() {
-                    TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture) => {
-                        texture.format()
-                    }
-                    TextureResource::Texture3D(texture) => texture.desc().format,
-                };
                 let dimension = view.dimension();
                 let (base, count) =
                     if matches!(dimension, TextureDimension::D1 | TextureDimension::D2) {
@@ -350,7 +360,7 @@ impl Process {
                         (view.first_layer(), view.layers())
                     };
                 let words = [
-                    raw_format(format)?,
+                    raw_format(view.format())?,
                     uav_dimension(dimension)?,
                     view.mip_slice(),
                     base,
@@ -394,8 +404,9 @@ impl Process {
                     | (u32::from(texture.shared_token().is_some()) * SHARED)
                     | match &texture.storage {
                         TextureStorage::Owned(allocation) => {
-                            u32::from(allocation.guest_generate_mips == Some(true)) * GENERATE_MIPS
-                                | u32::from(allocation.guest_resource_clamp) * RESOURCE_CLAMP
+                            (u32::from(allocation.guest_generate_mips == Some(true))
+                                * GENERATE_MIPS)
+                                | (u32::from(allocation.guest_resource_clamp) * RESOURCE_CLAMP)
                         }
                         _ => 0,
                     };
@@ -459,8 +470,8 @@ impl Process {
                     usage,
                     desc.bind.0,
                     access,
-                    u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS
-                        | u32::from(texture.1.guest_resource_clamp) * RESOURCE_CLAMP,
+                    (u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS)
+                        | (u32::from(texture.1.guest_resource_clamp) * RESOURCE_CLAMP),
                 ];
                 memory::bytes(host, args[0], &fields.map(u32::to_le_bytes).concat())
             }
@@ -1021,16 +1032,15 @@ fn uav_dimension(dimension: TextureDimension) -> Result<u32> {
 fn read_uav_desc(
     host: &impl Host,
     address: u64,
-    format: PixelFormat,
     dimension: TextureDimension,
-) -> Result<(u32, u32, u32)> {
+) -> Result<(u32, u32, u32, u32)> {
     let bytes = memory::read::<20>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(0) != raw_format(format)? || word(4) != uav_dimension(dimension)? {
+    if word(0) == 0 || word(4) != uav_dimension(dimension)? {
         return Err(Error::INVALID_ARGUMENT);
     }
     match dimension {
-        TextureDimension::D1 | TextureDimension::D2 => Ok((word(8), 0, 1)),
-        _ => Ok((word(8), word(12), word(16))),
+        TextureDimension::D1 | TextureDimension::D2 => Ok((word(0), word(8), 0, 1)),
+        _ => Ok((word(0), word(8), word(12), word(16))),
     }
 }

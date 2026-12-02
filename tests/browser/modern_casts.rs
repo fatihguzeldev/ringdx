@@ -22,7 +22,9 @@ impl Probe {
                     height: 2,
                     mip_levels: 1,
                     format: PixelFormat::Abgr8888,
-                    bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                    bind: TextureBind::RENDER_TARGET
+                        | TextureBind::SHADER_RESOURCE
+                        | TextureBind::UNORDERED_ACCESS,
                     usage: TextureUsage::Default,
                 },
                 1,
@@ -133,6 +135,45 @@ impl Probe {
             return Err(js(format!(
                 "Typeless color GPU alias reads: {:?}",
                 map.bytes()
+            )));
+        }
+        map.unmap().map_err(js)?;
+
+        let store = device
+            .create_compute_shader(&modern_shader_bytes::compute_typed_uav_at(
+                0x4444, 15, false, 3, [0; 3],
+            ))
+            .map_err(js)?;
+        let uav = device
+            .create_texture_unordered_access_view_with_format(
+                &texture,
+                0,
+                0..1,
+                Some(PixelFormat::Typed(
+                    ringdx::graphics::TypedFormat::Rgba32Uint,
+                )),
+            )
+            .map_err(js)?;
+        context
+            .set_compute_texture_unordered_access_view(3, Some(&uav))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&store)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .set_compute_texture_unordered_access_view(3, None)
+            .map_err(js)?;
+        read(renderer, &floats, &float_shader, 0)?;
+        context
+            .copy_buffer_with_renderer(renderer, &staging, &results)
+            .map_err(js)?;
+        let map = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap()[..16] != *bytemuck::bytes_of(&[0.75f32, 0., 0., 0.]) {
+            return Err(js(format!(
+                "Typeless UINT UAV write through float SRV: {:?}",
+                &map.bytes().unwrap()[..16]
             )));
         }
         map.unmap().map_err(js)?;

@@ -2,10 +2,11 @@ use super::{Device, Error, ImmediateContext, OUTPUTS, Result};
 use crate::{
     direct3d11::{
         AttachmentState, Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage,
-        queries, texture::Allocation,
+        queries,
+        texture::{Allocation, ColorFamily},
     },
     graphics::{
-        Image,
+        Image, PixelFormat,
         modern::{StorageTextureView, TextureDimension},
     },
 };
@@ -96,6 +97,10 @@ impl TextureUnorderedAccessView {
         self.1.mip
     }
 
+    pub fn format(&self) -> PixelFormat {
+        self.1.images[0].format()
+    }
+
     pub fn first_layer(&self) -> u32 {
         self.1.first_layer
     }
@@ -124,6 +129,16 @@ impl Device {
         mip: u32,
         layers: Range<u32>,
     ) -> Result<TextureUnorderedAccessView> {
+        self.create_texture_unordered_access_view_with_format(texture, mip, layers, None)
+    }
+
+    pub fn create_texture_unordered_access_view_with_format(
+        &self,
+        texture: &Texture2D,
+        mip: u32,
+        layers: Range<u32>,
+        format: Option<PixelFormat>,
+    ) -> Result<TextureUnorderedAccessView> {
         if !self.same_object(&texture.device) || layers.end > texture.array_size() {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -138,7 +153,7 @@ impl Device {
             TextureDimension::Cube | TextureDimension::CubeArray => TextureDimension::D2Array,
             _ => return Err(Error::INVALID_ARGUMENT),
         };
-        self.create_texture_uav(allocation, dimension, mip, layers)
+        self.create_texture_uav(allocation, dimension, mip, layers, format)
     }
 
     pub fn create_volume_unordered_access_view(
@@ -148,11 +163,28 @@ impl Device {
         first_slice: u32,
         slices: u32,
     ) -> Result<TextureUnorderedAccessView> {
+        self.create_volume_unordered_access_view_with_format(
+            texture,
+            mip,
+            first_slice,
+            slices,
+            None,
+        )
+    }
+
+    pub(in crate::direct3d11) fn create_volume_unordered_access_view_with_format(
+        &self,
+        texture: &Texture3D,
+        mip: u32,
+        first_slice: u32,
+        slices: u32,
+        format: Option<PixelFormat>,
+    ) -> Result<TextureUnorderedAccessView> {
         if !self.same_object(&texture.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let layers = texture.slice_range(mip, first_slice, slices)?;
-        self.create_texture_uav(&texture.1, TextureDimension::D3, mip, layers)
+        self.create_texture_uav(&texture.1, TextureDimension::D3, mip, layers, format)
     }
 
     fn create_texture_uav(
@@ -161,6 +193,7 @@ impl Device {
         dimension: TextureDimension,
         mip: u32,
         layers: Range<u32>,
+        format: Option<PixelFormat>,
     ) -> Result<TextureUnorderedAccessView> {
         self.check_compute()?;
         if !allocation.desc.bind.contains(TextureBind::UNORDERED_ACCESS)
@@ -169,7 +202,14 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if self.2.formats.texture_roles(allocation.desc.format) & queries::FORMAT_TYPED_UAV == 0 {
+        let storage = allocation.desc.format;
+        let format = match (allocation.typeless_color, format) {
+            (None, None) => storage,
+            (None, Some(format)) if storage == format => format,
+            (Some(_), Some(format)) if ColorFamily::copy_compatible(storage, format) => format,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        if self.2.formats.texture_roles(format) & queries::FORMAT_TYPED_UAV == 0 {
             return Err(Error::UNSUPPORTED);
         }
         let first_layer = layers.start;
@@ -181,7 +221,11 @@ impl Device {
             let image = allocation
                 .subresource(mip, layer)
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            images.push(image.clone());
+            images.push(
+                image
+                    .reinterpret(format)
+                    .map_err(|_| Error::INVALID_ARGUMENT)?,
+            );
         }
         Ok(TextureUnorderedAccessView(
             self.clone(),

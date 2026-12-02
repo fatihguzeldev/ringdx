@@ -3902,6 +3902,80 @@ pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_full_texture_file_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut words = vec![
+        0x0400_009e, 0x0011_e000, 0, 16,
+        0x0300_005a, 0x0010_6000, 2,
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+    ];
+    for slot in 0..128 {
+        let control = if slot == 126 {
+            8 << 11 | 0x58
+        } else {
+            3 << 11 | 0x58
+        };
+        let component = if slot < 124 { 0x4444 } else { 0x5555 };
+        words.extend([0x0400_0000 | control, 0x0010_7000, slot, component]);
+    }
+    for slot in 0..128 {
+        match slot {
+            124 => words.extend([
+                0x0e00_0048,
+                0x0010_00f2,
+                0,
+                0x0000_4002,
+                0.5f32.to_bits(),
+                0.5f32.to_bits(),
+                0,
+                0,
+                0x0010_7e46,
+                slot,
+                0x0010_6000,
+                2,
+                0x0000_4001,
+                1f32.to_bits(),
+            ]),
+            125 => words.extend([
+                0x0700_103d,
+                0x0010_00f2,
+                0,
+                0x0000_4001,
+                1,
+                0x0010_7e46,
+                slot,
+            ]),
+            _ => words.extend([
+                0x0a00_002d,
+                0x0010_00f2,
+                0,
+                0x0000_4002,
+                0,
+                0,
+                u32::from(slot == 126),
+                0,
+                0x0010_7e46,
+                slot,
+            ]),
+        }
+        words.extend([
+            0x0900_00a8,
+            0x0011_e0f2,
+            0,
+            0x0000_4001,
+            slot,
+            0x0000_4001,
+            0,
+            0x0010_0e46,
+            0,
+        ]);
+    }
+    words.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &words)
+}
+
+#[allow(dead_code)]
 pub fn typed_buffer_raster_shaders() -> (Vec<u8>, Vec<u8>) {
     raster_buffer_shaders(false)
 }

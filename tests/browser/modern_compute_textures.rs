@@ -1,5 +1,82 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_compute_full_texture_file(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{AddressMode, TypedFormat, modern::{Filter, TextureDimension}},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 1, height: 1, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+        };
+        for slot in 0..124u32 {
+            let bytes = (3 * slot + 5).to_le_bytes();
+            let texture = device.create_texture_2d(desc, Some(&[TextureData {bytes: &bytes, row_pitch: 4}])).map_err(js)?;
+            let resource = device.create_shader_resource_view(&texture, 0, 1).map_err(js)?;
+            context.set_compute_texture_resource(slot, Some(&resource)).map_err(js)?;
+        }
+        let mip = device.create_texture_2d(
+            Texture2DDesc { width: 2, height: 2, mip_levels: 2, format: PixelFormat::Abgr8888, ..desc },
+            Some(&[
+                TextureData { bytes: &[0; 16], row_pitch: 8 },
+                TextureData { bytes: &[0, 255, 0, 255], row_pitch: 4 },
+            ]),
+        ).map_err(js)?;
+        let mip_view = device.create_shader_resource_view(&mip, 0, 2).map_err(js)?;
+        context.set_compute_texture_resource(124, Some(&mip_view)).map_err(js)?;
+        context.set_compute_texture_resource(125, Some(&mip_view)).map_err(js)?;
+        let array = device.create_texture_2d_array(Texture2DDesc {format: PixelFormat::Abgr8888, ..desc}, 2, Some(&[
+            TextureData {bytes: &[255, 0, 0, 255], row_pitch: 4},
+            TextureData {bytes: &[0, 0, 255, 255], row_pitch: 4},
+        ])).map_err(js)?;
+        let array_view = device.create_shader_resource_view_at_layers(&array, TextureDimension::D2Array, 0, 1, 0, 2).map_err(js)?;
+        context.set_compute_texture_resource(126, Some(&array_view)).map_err(js)?;
+
+        let sampler = device.create_sampler_state(SamplerDesc {
+            min: Filter::Linear, mag: Filter::Linear, mip: Filter::Point,
+            u: AddressMode::Clamp, v: AddressMode::Clamp, w: AddressMode::Clamp,
+            lod_min: 0.0, lod_max: 10.0,
+        }).map_err(js)?;
+        context.set_compute_sampler(2, Some(&sampler)).map_err(js)?;
+        let shader = device.create_compute_shader(&modern_shader_bytes::compute_full_texture_file_shader()).map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        let output_desc = BufferDesc {
+            byte_width: 128 * 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let output = device.create_storage_buffer(output_desc, BufferLayout::Structured {stride: 16}, None).map_err(js)?;
+        let output_view = device.create_buffer_unordered_access_view(&output, 0..128).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&output_view)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..output_desc
+        }, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let one = 1.0f32.to_bits();
+        let actual = map.bytes().unwrap();
+        for (slot, bytes) in actual.chunks_exact(16).enumerate() {
+            let expected = match slot {
+                124 => [0, one, 0, one],
+                125 => [1, 1, 0, 2],
+                126 => [0, 0, one, one],
+                127 => [0; 4],
+                _ => [3 * slot as u32 + 5, 0, 0, 1],
+            };
+            if bytes != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Compute full texture file slot {slot}: {bytes:?}, expected {expected:?}")));
+            }
+        }
+        map.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d11_compute_textures(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

@@ -196,7 +196,7 @@ pub(super) fn emit_capture_buffer_srvs(result: &mut String, vertex: &Shader) {
 pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
     result: &mut String,
     stage: Stage,
-    buffers: &[StorageUse],
+    buffers: impl Iterator<Item = StorageUse>,
 ) {
     use crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING;
 
@@ -205,7 +205,7 @@ pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
         "@group(0) @binding({CAPTURE_SRV_ARENA_BINDING}) var<storage, read> cs_srv_arena: array<u32>;"
     )
     .unwrap();
-    for &buffer in buffers {
+    for buffer in buffers {
         emit_access(
             result,
             &shader_storage_label(stage, Storage::External(buffer)),

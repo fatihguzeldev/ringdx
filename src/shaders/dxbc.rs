@@ -289,6 +289,7 @@ pub struct ComputeShader {
 struct ComputeBufferSrvs {
     source: std::ops::Range<usize>,
     first: usize,
+    count: usize,
     stage: Stage,
 }
 
@@ -312,17 +313,13 @@ impl ComputeShader {
                 "invalid DXBC compute interface",
             ));
         }
-        let mut shader = Shader {
+        let shader = Shader {
             stage: Stage::Compute,
             downlevel: None,
             program: tokens::Program::parse(program, Stage::Compute, &input, &output, &[])?,
             input,
             output,
         };
-        shader
-            .program
-            .storage
-            .sort_by_key(|view| view.access == StorageAccess::ReadOnly);
         let (mut source, _srv_source) = wgsl::emit_compute(&shader);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
@@ -347,10 +344,13 @@ impl ComputeShader {
             #[cfg(target_arch = "wasm32")]
             buffer_srvs: ComputeBufferSrvs {
                 source: _srv_source,
-                first: shader
+                first: 0,
+                count: shader
                     .program
                     .storage
-                    .partition_point(|buffer| buffer.access != StorageAccess::ReadOnly),
+                    .iter()
+                    .filter(|buffer| buffer.access == StorageAccess::ReadOnly)
+                    .count(),
                 stage: Stage::Compute,
             },
             #[cfg(target_arch = "wasm32")]
@@ -377,14 +377,40 @@ impl ComputeShader {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn buffer_srvs(&self) -> &[StorageUse] {
-        &self.storage[self.buffer_srvs.first..]
+    pub(crate) fn buffer_srv_count(&self) -> usize {
+        self.buffer_srvs.count
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn buffer_srvs(&self) -> impl Iterator<Item = StorageUse> + '_ {
+        self.storage[self.buffer_srvs.first..]
+            .iter()
+            .copied()
+            .filter(|buffer| buffer.access == StorageAccess::ReadOnly)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn physical_storage(
+        &self,
+        packed_srvs: bool,
+    ) -> impl Iterator<Item = StorageUse> + '_ {
+        self.storage
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(move |(index, buffer)| {
+                (!packed_srvs
+                    || index < self.buffer_srvs.first
+                    || buffer.access != StorageAccess::ReadOnly)
+                    .then_some(buffer)
+            })
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn source_with_storage(
         &self,
         packed_srvs: bool,
+        packed_constants: u32,
         formats: Option<&[Option<StorageTextureFormat>; 8]>,
         atomic_groups: &AtomicTexturePages,
     ) -> String {
@@ -409,6 +435,15 @@ impl ComputeShader {
                 formats,
                 atomic_groups,
                 [STORAGE_TEXTURE_GROUP, 0],
+            );
+        }
+        if packed_constants != 0 {
+            source = wgsl::pack_compute_constants(
+                source,
+                self.buffer_srvs.stage,
+                &self.constants,
+                packed_constants,
+                packed_srvs,
             );
         }
         source
@@ -801,6 +836,7 @@ impl Shader {
                 buffer_srvs: ComputeBufferSrvs {
                     source: _srv_source,
                     first: 2, // Capture input and output precede the guest SRVs.
+                    count: self.program.storage.len(),
                     stage: Stage::Vertex,
                 },
                 workgroup_size: [64, 1, 1],

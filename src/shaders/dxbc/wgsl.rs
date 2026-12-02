@@ -1580,6 +1580,60 @@ fn emit_constants(result: &mut String, shader: &Shader) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn pack_compute_constants(
+    mut source: String,
+    stage: Stage,
+    constants: &[super::ComputeConstantBuffer],
+    mask: u32,
+    packed_srvs: bool,
+) -> String {
+    let mut helpers = String::new();
+    if !packed_srvs {
+        let binding = super::CAPTURE_SRV_ARENA_BINDING;
+        writeln!(
+            helpers,
+            "@group(0) @binding({binding}) var<storage, read> cs_srv_arena: array<u32>;"
+        )
+        .unwrap();
+    }
+    let mut first_word = 0;
+    for constant in constants
+        .iter()
+        .filter(|constant| mask & (1 << constant.slot) != 0)
+    {
+        let slot = constant.slot;
+        let registers = constant.registers;
+        let name = scoped_constant(stage, slot);
+        let declaration = format!(
+            "@group(0) @binding({slot}) var<uniform> {name}: array<{BITS}, {registers}>;\n"
+        );
+        source = source.replace(&declaration, "");
+        let from = format!("{name}[");
+        let to = format!("dx_packed_{name}(");
+        while let Some(index) = source.rfind(&from) {
+            let start = index + from.len();
+            let mut depth = 1;
+            let end = source[start..]
+                .bytes()
+                .position(|byte| {
+                    depth += i32::from(byte == b'[') - i32::from(byte == b']');
+                    depth == 0
+                })
+                .expect("generated constant buffer index");
+            source.replace_range(start + end..start + end + 1, ")");
+            source.replace_range(index..start, &to);
+        }
+        writeln!(helpers, "fn dx_packed_{name}(index: u32) -> {BITS} {{
+    let at = {first_word}u + index * 4u;
+    return {BITS}(cs_srv_arena[at], cs_srv_arena[at + 1u], cs_srv_arena[at + 2u], cs_srv_arena[at + 3u]);
+}}" ).unwrap();
+        first_word += registers * 4;
+    }
+    source.push_str(&helpers);
+    source
+}
+
 pub(super) fn link(
     vertex: &Shader,
     pixel: &Shader,

@@ -44,17 +44,27 @@ impl Arena {
 impl Renderer {
     pub(super) fn compute_buffer_arena(
         &mut self,
-        declarations: &[StorageUse],
+        declarations: impl Iterator<Item = StorageUse>,
         views: &[Option<StorageView>],
+        constants: Vec<(wgpu::Buffer, u64)>,
         bounds: &mut [[u32; 4]; BOUNDS_COUNT],
     ) -> Result<Arena> {
-        let mut copies = Vec::with_capacity(declarations.len());
-        let mut packed = HashMap::with_capacity(declarations.len());
+        let mut copies = Vec::with_capacity(constants.len());
+        let mut packed = HashMap::new();
         let limit = self
             .limits
             .max_storage_buffer_binding_size
             .min(self.limits.max_buffer_size);
         let mut bytes = 0u64;
+        for (source, size) in constants {
+            copies.push(Copy {
+                source,
+                offset: 0,
+                destination: bytes,
+                size,
+            });
+            bytes += size;
+        }
         for declaration in declarations {
             let slot = declaration.slot as usize;
             let Some(view) = views.get(slot).and_then(Option::as_ref) else {

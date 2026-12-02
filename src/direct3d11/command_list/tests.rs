@@ -108,9 +108,7 @@ fn deferred_writes_own_pitched_source_bytes_and_replay() {
     }
 }
 
-#[allow(dead_code)]
-#[path = "../../../tests/support/dxbc.rs"]
-mod fixtures;
+use crate::direct3d11::test_dxbc as fixtures;
 
 #[test]
 fn deferred_draws_use_replay_order_and_isolate_both_contexts() {

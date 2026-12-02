@@ -69,8 +69,7 @@ fn prepare_supported(factory: &dxgi::Factory, renderer: &impl Renderer) -> Prepa
     .unwrap()
 }
 
-#[path = "../../../tests/support/dxbc.rs"]
-mod dxbc_fixtures;
+use crate::direct3d11::test_dxbc as dxbc_fixtures;
 
 #[test]
 fn shader_objects_enforce_the_device_feature_level() {

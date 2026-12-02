@@ -5,6 +5,11 @@ use crate::{
 };
 use std::rc::Rc;
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../tests/support/dxbc.rs"]
+mod test_dxbc;
+
 mod command_list;
 mod compute;
 mod context;

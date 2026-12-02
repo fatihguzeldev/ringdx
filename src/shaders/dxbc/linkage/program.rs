@@ -451,17 +451,36 @@ impl<'a, 'b> Expansion<'a, 'b> {
         }
         let call = self.program.call(packet)?;
         if call.relative.is_empty() {
-            return self.emit_case(&call, call.base, packet.offset, temps);
+            let body = self.selected_body(&call, call.base, packet.offset)?;
+            return self.emit_body(body, packet.offset, temps);
         }
-        let mut cases = BTreeMap::<Vec<u32>, Vec<u32>>::new();
+        let mut cases = BTreeMap::<Vec<u32>, usize>::new();
+        let mut labels = Vec::<Vec<u32>>::new();
+        let mut invariant_bodies = BTreeMap::<u32, Option<usize>>::new();
         for slot in 0..call.interface.count {
             let relative = slot.wrapping_sub(call.base);
+            let body = self.selected_body(&call, slot, packet.offset)?;
+            if let Some(Some(case)) = invariant_bodies.get(&body) {
+                labels[*case].push(relative);
+                continue;
+            }
             let mut known = temps.clone();
             known.assume(call.relative, relative);
             let start = self.words.len();
-            self.emit_case(&call, slot, packet.offset, &mut known)?;
+            self.emit_body(body, packet.offset, &mut known)?;
             let words = self.words.split_off(start);
-            cases.entry(words).or_default().push(relative);
+            let case = *cases.entry(words).or_insert_with(|| {
+                let index = labels.len();
+                labels.push(Vec::new());
+                index
+            });
+            labels[case].push(relative);
+            invariant_bodies.entry(body).or_insert_with(|| {
+                self.program.functions[&body]
+                    .iter()
+                    .all(|packet| !depends_on_case_value(*packet))
+                    .then_some(case)
+            });
         }
         temps.clear();
         if cases.len() == 1 {
@@ -470,12 +489,12 @@ impl<'a, 'b> Expansion<'a, 'b> {
         let mut switch = vec![SWITCH | ((1 + call.relative.len()) as u32) << 24];
         switch.extend_from_slice(call.relative);
         self.append(&switch, packet.offset)?;
-        for (words, labels) in cases {
-            for &index in &labels {
+        for (words, case) in cases {
+            for &index in &labels[case] {
                 self.append(&[CASE | (3 << 24), 0x4001, index], packet.offset)?;
             }
             // Out-of-range selection is undefined. Use one existing method for the fallback.
-            if labels.contains(&0u32.wrapping_sub(call.base)) {
+            if labels[case].contains(&0u32.wrapping_sub(call.base)) {
                 self.append(&[DEFAULT | (1 << 24)], packet.offset)?;
             }
             self.append(&words, packet.offset)?;
@@ -484,13 +503,7 @@ impl<'a, 'b> Expansion<'a, 'b> {
         self.append(&[ENDSWITCH | (1 << 24)], packet.offset)
     }
 
-    fn emit_case(
-        &mut self,
-        call: &Call<'_, 'b>,
-        slot: u32,
-        at: usize,
-        temps: &mut KnownTemps,
-    ) -> Result<(), ShaderError> {
+    fn selected_body(&self, call: &Call<'_, 'b>, slot: u32, at: usize) -> Result<u32, ShaderError> {
         let table = self.tables[(call.interface.location + slot) as usize];
         if call.interface.tables.binary_search(&table).is_err() {
             return Err(ShaderError::invalid(
@@ -498,7 +511,15 @@ impl<'a, 'b> Expansion<'a, 'b> {
                 "class does not implement the DXBC interface",
             ));
         }
-        let body = self.program.tables[&table][call.site];
+        Ok(self.program.tables[&table][call.site])
+    }
+
+    fn emit_body(
+        &mut self,
+        body: u32,
+        at: usize,
+        temps: &mut KnownTemps,
+    ) -> Result<(), ShaderError> {
         if self.calls.len() == MAX_NESTING || self.calls.contains(&body) {
             return Err(ShaderError::invalid(
                 at,
@@ -629,6 +650,27 @@ impl<'a, 'b> Expansion<'a, 'b> {
         output[0] = (output[0] & 0x80ff_ffff) | (output.len() as u32) << 24;
         Ok(output)
     }
+}
+
+fn depends_on_case_value(packet: Packet<'_>) -> bool {
+    if packet.opcode() == FCALL {
+        return true;
+    }
+    let Some(mut start) = extended_end(packet.words, 0) else {
+        return true;
+    };
+    while start < packet.words.len() {
+        let token = packet.words[start];
+        let register = (token >> 12) & 255;
+        if matches!(register, 6..=8 | 29) && (token >> 22) & 7 != 0 {
+            return true;
+        }
+        let Some(end) = operand_end(packet.words, start) else {
+            return true;
+        };
+        start = end;
+    }
+    false
 }
 
 pub(super) fn extended_end(words: &[u32], start: usize) -> Option<usize> {

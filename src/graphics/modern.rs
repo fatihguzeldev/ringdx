@@ -1,5 +1,5 @@
 use super::{
-    Cull, Image,
+    AddressMode, Cull, Image,
     programmable::{Assembly, Elements, Stream},
 };
 use crate::shaders::ShaderStage;
@@ -121,12 +121,37 @@ pub struct Viewport {
     pub far: f32,
 }
 
+#[derive(Clone, Debug)]
+pub struct TextureView {
+    pub levels: Rc<[Image]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Filter {
+    Point,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplerDesc {
+    pub min: Filter,
+    pub mag: Filter,
+    pub mip: Filter,
+    pub u: AddressMode,
+    pub v: AddressMode,
+    pub w: AddressMode,
+    pub lod_min: f32,
+    pub lod_max: f32,
+}
+
 pub struct Draw<'a> {
     pub target: &'a Image,
     pub pipeline: &'a Rc<Pipeline>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<Stream>],
     pub constants: [&'a [Option<Rc<[u8]>>]; 2],
+    pub textures: [&'a [Option<TextureView>]; 2],
+    pub samplers: [&'a [Option<SamplerDesc>]; 2],
     pub indices: Option<&'a Elements>,
     pub range: Range<u32>,
     pub base_vertex: i32,

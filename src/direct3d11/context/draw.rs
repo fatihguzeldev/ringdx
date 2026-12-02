@@ -227,6 +227,8 @@ impl ImmediateContext {
                 streams: &prepared.streams,
                 indices,
                 constants: [&prepared.constants[0], &prepared.constants[1]],
+                textures: [&[], &[]],
+                samplers: [&[], &[]],
                 range,
                 base_vertex: base_vertex.unwrap_or(0),
                 instances,

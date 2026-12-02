@@ -3,6 +3,7 @@ use super::{ComponentType, Input, ShaderError, SystemValue};
 const HEADER_BYTES: usize = 32;
 const MAX_PARTS: usize = 256;
 const MAX_CONTAINER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SEMANTIC_BYTES: usize = 1024;
 
 pub(super) struct Container<'a> {
     pub program: Chunk<'a>,
@@ -133,20 +134,25 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
             ));
         }
         let name_offset = part.word(entry)? as usize;
-        let name = part
+        let bytes = part
             .bytes
             .get(name_offset..)
             .filter(|_| name_offset >= names)
-            .and_then(|bytes| bytes.split_inclusive(|&b| b == 0).next())
-            .and_then(|bytes| bytes.strip_suffix(&[0]))
-            .filter(|bytes| {
-                !bytes.is_empty()
-                    && bytes
-                        .iter()
-                        .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
-            })
             .ok_or_else(|| ShaderError::invalid(at, "invalid DXBC semantic name"))?;
-        let semantic = String::from_utf8(name.to_vec()).unwrap();
+        // Offsets can alias; bound both the scan and the owned copy per entry.
+        let prefix = &bytes[..bytes.len().min(MAX_SEMANTIC_BYTES + 1)];
+        let Some(end) = prefix.iter().position(|&b| b == 0) else {
+            return Err(if bytes.len() > MAX_SEMANTIC_BYTES {
+                ShaderError::unsupported(at, "DXBC semantic name exceeds byte limit")
+            } else {
+                ShaderError::invalid(at, "unterminated DXBC semantic name")
+            });
+        };
+        let name = &prefix[..end];
+        if name.is_empty() || !name.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(ShaderError::invalid(at, "invalid DXBC semantic name"));
+        }
+        let semantic = std::str::from_utf8(name).unwrap().to_owned();
         let semantic_index = part.word(entry + 4)?;
         let system_value = match part.word(entry + 8)? {
             0 if semantic.eq_ignore_ascii_case("SV_Target") => SystemValue::Target,

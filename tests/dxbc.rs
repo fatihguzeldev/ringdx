@@ -113,6 +113,18 @@ fn every_truncated_container_is_rejected() {
 }
 
 #[test]
+fn bounds_semantic_scan_before_allocating_its_name() {
+    let valid = "A".repeat(1024);
+    let valid_shader = fixtures::vertex_shader_with_input_name(&valid);
+    let parsed = Shader::parse(&valid_shader, ShaderStage::Vertex).unwrap();
+    assert_eq!(parsed.inputs()[0].semantic, valid);
+
+    let excessive = fixtures::vertex_shader_with_input_name(&"A".repeat(1025));
+    let error = Shader::parse(&excessive, ShaderStage::Vertex).unwrap_err();
+    assert_eq!(error.fault, ShaderFault::Unsupported);
+}
+
+#[test]
 fn overlapping_chunks_reject_without_reading_the_program() {
     let mut bytecode = fixtures::vertex_shader();
     let input_offset = bytecode[32..36].to_vec();

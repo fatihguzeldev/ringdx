@@ -1,13 +1,18 @@
 pub fn vertex_shader() -> Vec<u8> {
-    vertex(false)
+    vertex(false, "POSITION")
 }
 
 #[allow(dead_code)]
 pub fn constant_vertex_shader() -> Vec<u8> {
-    vertex(true)
+    vertex(true, "POSITION")
 }
 
-fn vertex(use_constant: bool) -> Vec<u8> {
+#[allow(dead_code)]
+pub fn vertex_shader_with_input_name(name: &str) -> Vec<u8> {
+    vertex(false, name)
+}
+
+fn vertex(use_constant: bool, position_name: &str) -> Vec<u8> {
     let mut instructions = Vec::new();
     if use_constant {
         instructions.extend([0x0400_0059, 0x0020_8e46, 1, 1]); // dcl_constantbuffer cb1[1]
@@ -38,7 +43,7 @@ fn vertex(use_constant: bool) -> Vec<u8> {
     instructions.push(0x0100_003e); // ret
     shader(
         0x0001_0040,
-        &[("POSITION", 0, 0), ("COLOR", 0, 1)],
+        &[(position_name, 0, 0), ("COLOR", 0, 1)],
         &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
         &instructions,
     )

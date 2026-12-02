@@ -21,9 +21,6 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 enum Command {
-    Clear(RenderTargetView, [f32; 4]),
-    UpdateBuffer(Buffer, Rc<[u8]>),
-    UpdateTexture(TextureUpdate),
     Execute(Rc<Bindings>, Work),
     Event(EventQuery),
     Timestamp(TimestampQuery),
@@ -36,6 +33,9 @@ enum Command {
 }
 
 enum Work {
+    Clear(RenderTargetView, [f32; 4]),
+    UpdateBuffer(Buffer, Rc<[u8]>),
+    UpdateTexture(TextureUpdate),
     Draw {
         range: Range<u32>,
         base_vertex: Option<i32>,
@@ -103,12 +103,12 @@ impl DeferredContext {
         if !self.context.0.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.record(Command::Clear(target.clone(), color))
+        self.record_work(Work::Clear(target.clone(), color))
     }
 
     pub fn update_buffer(&mut self, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
         let snapshot = buffer.capture_update(&self.context.0, bytes)?;
-        self.record(Command::UpdateBuffer(buffer.clone(), snapshot))
+        self.record_work(Work::UpdateBuffer(buffer.clone(), snapshot))
     }
 
     pub fn update_texture_2d(
@@ -132,7 +132,7 @@ impl DeferredContext {
         if let Some(update) =
             TextureUpdate::capture(&self.context.0, texture, mip, layer, region, data)?
         {
-            self.record(Command::UpdateTexture(update))?;
+            self.record_work(Work::UpdateTexture(update))?;
         }
         Ok(())
     }
@@ -592,11 +592,6 @@ impl ImmediateContext {
         for command in commands {
             match command {
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
-                Command::Clear(view, color) => self.clear_view(renderer, view, *color)?,
-                Command::UpdateBuffer(buffer, data) => {
-                    self.apply_update_with_renderer(renderer, buffer, data.clone())?
-                }
-                Command::UpdateTexture(update) => update.execute(self, renderer)?,
                 Command::Predication(binding) => {
                     if !binding.valid() {
                         return Err(Error::INVALID_CALL);
@@ -617,6 +612,11 @@ impl ImmediateContext {
                         previous_state = Some(state);
                     }
                     match work {
+                        Work::Clear(view, color) => self.clear_view(renderer, view, *color)?,
+                        Work::UpdateBuffer(buffer, data) => {
+                            self.apply_update(buffer, data.clone())?
+                        }
+                        Work::UpdateTexture(update) => update.execute(self, renderer)?,
                         Work::Draw {
                             range,
                             base_vertex,

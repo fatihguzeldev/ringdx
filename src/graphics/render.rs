@@ -632,6 +632,37 @@ pub trait Renderer {
             Err(RenderError::Unsupported)
         })
     }
+    fn mutate_texture_predicated(
+        &mut self,
+        operation: super::modern::TextureMutation<'_>,
+        predicate: &super::modern::Predicate,
+    ) -> Result<(), RenderError> {
+        use super::modern::TextureMutation;
+        predicate.when_known(|| match operation {
+            TextureMutation::ClearColor(target, color) => self.clear(Clear {
+                target,
+                depth: None,
+                rects: &[],
+                color: Some(color),
+                z: None,
+                stencil: None,
+            }),
+            TextureMutation::ClearDepthStencil(target, z, stencil) => {
+                self.clear_depth_stencil(target, z, stencil)
+            }
+            TextureMutation::Copy {
+                source,
+                region,
+                dest,
+                origin: [x, y],
+            } => self.copy_rect(source, region, dest, x, y),
+            TextureMutation::GenerateMip { source, dest } => {
+                self.stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
+            }
+            TextureMutation::Resolve { source, dest } => self.resolve_color(source, dest),
+        })
+    }
+
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
 
     fn clear_depth_stencil(

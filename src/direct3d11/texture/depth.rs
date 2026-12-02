@@ -67,8 +67,21 @@ impl ImmediateContext {
         if depth.is_none() && stencil.is_none() {
             return Ok(());
         }
+        let depth = depth.map(|z| z.clamp(0.0, 1.0));
+        if let Some(predicate) = self.active_predication()? {
+            return renderer
+                .mutate_texture_predicated(
+                    crate::graphics::modern::TextureMutation::ClearDepthStencil(
+                        view.1.image(),
+                        depth,
+                        stencil,
+                    ),
+                    &predicate,
+                )
+                .map_err(|error| self.0.render_error(error));
+        }
         renderer
-            .clear_depth_stencil(view.1.image(), depth.map(|z| z.clamp(0.0, 1.0)), stencil)
+            .clear_depth_stencil(view.1.image(), depth, stencil)
             .map_err(|error| self.0.render_error(error))
     }
 }

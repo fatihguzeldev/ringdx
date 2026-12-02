@@ -133,6 +133,7 @@ pub struct Renderer {
     software: software::State,
     compute: compute::State,
     predicate_arguments: Option<wgpu::ComputePipeline>,
+    predicate_clears: predication::ClearPipelines,
     geometry: geometry::State,
     modern_buffers: modern_buffers::Buffers,
     commands: Vec<Command>,
@@ -279,6 +280,7 @@ impl Renderer {
             software: Default::default(),
             compute: Default::default(),
             predicate_arguments: None,
+            predicate_clears: Default::default(),
             geometry: Default::default(),
             modern_buffers: Default::default(),
             commands: Vec::new(),
@@ -1193,6 +1195,39 @@ impl Render for Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.render_draw(&draw, VertexSource::Static(storage, first))
+    }
+
+    fn mutate_texture_predicated(
+        &mut self,
+        operation: crate::graphics::modern::TextureMutation<'_>,
+        predicate: &crate::graphics::modern::Predicate,
+    ) -> Result<()> {
+        use crate::graphics::modern::TextureMutation;
+        if let Some(ready) = predicate.known_passes()
+            && !ready?
+        {
+            return Ok(());
+        }
+        match operation {
+            TextureMutation::ClearColor(target, color) => {
+                self.clear_predicated(target, Some(color), None, None, predicate)
+            }
+            TextureMutation::ClearDepthStencil(target, depth, stencil) => {
+                self.clear_predicated(target, None, depth, stencil, predicate)
+            }
+            TextureMutation::Copy {
+                source,
+                region,
+                dest,
+                origin,
+            } => self.copy_texture_predicated((source, region), (dest, origin), predicate),
+            TextureMutation::GenerateMip { source, dest } => {
+                self.scale_surface_predicated(source, dest, predicate)
+            }
+            TextureMutation::Resolve { source, dest } => {
+                self.resolve_predicated(source, dest, predicate)
+            }
+        }
     }
 
     fn clear_depth_stencil(

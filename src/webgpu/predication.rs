@@ -2,6 +2,10 @@ use super::{Renderer, Result};
 use crate::graphics::{RenderError, modern::Predicate};
 use wgpu::util::DeviceExt;
 
+mod clear;
+mod transfer;
+pub(super) use clear::Pipelines as ClearPipelines;
+
 pub(super) enum Arguments<'a> {
     Direct(&'a [u32]),
     Indirect {

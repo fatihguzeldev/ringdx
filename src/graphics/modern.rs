@@ -437,6 +437,25 @@ impl Predicate {
     }
 }
 
+pub enum TextureMutation<'a> {
+    ClearColor(&'a Image, [f32; 4]),
+    ClearDepthStencil(&'a Image, Option<f32>, Option<u8>),
+    Copy {
+        source: &'a Image,
+        region: super::Rect,
+        dest: &'a Image,
+        origin: [u32; 2],
+    },
+    GenerateMip {
+        source: &'a Image,
+        dest: &'a Image,
+    },
+    Resolve {
+        source: &'a Image,
+        dest: &'a Image,
+    },
+}
+
 pub struct Draw<'a> {
     pub predicate: Option<&'a Predicate>,
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],

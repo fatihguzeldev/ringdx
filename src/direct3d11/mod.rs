@@ -341,6 +341,14 @@ impl ImmediateContext {
         target: &RenderTargetView,
         color: [f32; 4],
     ) -> Result<()> {
+        if let Some(predicate) = self.active_predication()? {
+            return renderer
+                .mutate_texture_predicated(
+                    crate::graphics::modern::TextureMutation::ClearColor(target.1.image(), color),
+                    &predicate,
+                )
+                .map_err(|error| self.0.render_error(error));
+        }
         renderer
             .clear(Clear {
                 target: target.1.image(),

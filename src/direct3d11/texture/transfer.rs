@@ -2,7 +2,7 @@ use super::{
     Error, FeatureLevel, ImmediateContext, Result, ShaderResourceView, Texture2D, TextureBind,
     TextureUsage, image_error,
 };
-use crate::graphics::{Image, PixelFormat, Rect, Renderer};
+use crate::graphics::{Image, PixelFormat, Rect, Renderer, modern::TextureMutation};
 
 impl ImmediateContext {
     pub fn generate_mips(
@@ -35,10 +35,17 @@ impl ImmediateContext {
         }
         let layer_count = view.1.array_size() as usize;
         let levels = &view.1.levels;
+        let predicate = self.active_predication()?;
         for (source, dest) in levels.iter().zip(levels.iter().skip(layer_count)) {
-            renderer
-                .stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
-                .map_err(|error| self.0.render_error(error))?;
+            let result = if let Some(predicate) = &predicate {
+                renderer.mutate_texture_predicated(
+                    TextureMutation::GenerateMip { source, dest },
+                    predicate,
+                )
+            } else {
+                renderer.stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
+            };
+            result.map_err(|error| self.0.render_error(error))?;
         }
         Ok(())
     }
@@ -136,6 +143,11 @@ impl ImmediateContext {
         {
             return Err(Error::UNSUPPORTED);
         }
+        if let Some(predicate) = self.active_predication()? {
+            return renderer
+                .mutate_texture_predicated(TextureMutation::Resolve { source, dest }, &predicate)
+                .map_err(|error| self.0.render_error(error));
+        }
         renderer
             .resolve_color(source, dest)
             .map_err(|error| self.0.render_error(error))
@@ -149,6 +161,19 @@ impl ImmediateContext {
         region: Rect,
         [x, y]: [u32; 2],
     ) -> Result<()> {
+        if let Some(predicate) = self.active_predication()? {
+            return renderer
+                .mutate_texture_predicated(
+                    TextureMutation::Copy {
+                        source,
+                        region,
+                        dest,
+                        origin: [x, y],
+                    },
+                    &predicate,
+                )
+                .map_err(|error| self.0.render_error(error));
+        }
         if matches!(source.format(), PixelFormat::Compressed(_))
             || matches!(source.format(), PixelFormat::Typed(_))
                 && source.cpu_is_current()

@@ -1,0 +1,133 @@
+use super::{Renderer, Result};
+use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
+
+impl Renderer {
+    pub(in crate::webgpu) fn copy_texture_predicated(
+        &mut self,
+        source: (&Image, Rect),
+        dest: (&Image, [u32; 2]),
+        predicate: &Predicate,
+    ) -> Result<()> {
+        self.gated_texture_bytes(source, dest, predicate, false)
+    }
+
+    pub(in crate::webgpu) fn resolve_predicated(
+        &mut self,
+        source: &Image,
+        dest: &Image,
+        predicate: &Predicate,
+    ) -> Result<()> {
+        self.gated_texture_bytes((source, source.bounds()), (dest, [0, 0]), predicate, true)
+    }
+
+    fn gated_texture_bytes(
+        &mut self,
+        (source, region): (&Image, Rect),
+        (dest, [x, y]): (&Image, [u32; 2]),
+        predicate: &Predicate,
+        resolve: bool,
+    ) -> Result<()> {
+        if source.format() != dest.format()
+            || !resolve && source.sample_count() != dest.sample_count()
+            || region.left >= region.right
+            || region.top >= region.bottom
+            || region.right > source.width()
+            || region.bottom > source.height()
+            || x.checked_add(region.right - region.left)
+                .is_none_or(|end| end > dest.width())
+            || y.checked_add(region.bottom - region.top)
+                .is_none_or(|end| end > dest.height())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let src = self.realize(source, false)?;
+        let dst = self.realize(dest, false)?;
+        if !resolve && (src.multisampled_color.is_some() || dst.multisampled_color.is_some())
+            || resolve && src.multisampled_color.is_none()
+            || src.gpu.texture.sample_count() != 1
+            || dst.gpu.texture.sample_count() != 1
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let aspect = match source.format() {
+            PixelFormat::Z16 | PixelFormat::Z32Float => wgpu::TextureAspect::DepthOnly,
+            format if format.is_depth() => return Err(RenderError::Unsupported),
+            _ => wgpu::TextureAspect::All,
+        };
+        let format = src.gpu.texture.format();
+        let bpp = format
+            .block_copy_size(Some(aspect))
+            .ok_or(RenderError::Unsupported)?;
+        let (block_x, block_y) = format.block_dimensions();
+        let extent = wgpu::Extent3d {
+            width: region.right - region.left,
+            height: region.bottom - region.top,
+            depth_or_array_layers: 1,
+        };
+        let pitch = (extent.width.div_ceil(block_x) * bpp)
+            .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let rows = extent.height.div_ceil(block_y);
+        let limit = self
+            .limits
+            .max_buffer_size
+            .min(self.limits.max_storage_buffer_binding_size)
+            .min(16 << 20);
+        let tile_rows = rows.min((limit / u64::from(pitch)) as u32);
+        if tile_rows == 0 || aspect == wgpu::TextureAspect::DepthOnly && tile_rows < rows {
+            return Err(RenderError::Unsupported);
+        }
+        self.flush()?;
+        let scratch = |label| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(pitch) * u64::from(tile_rows),
+                usage: wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        let before = scratch("Direct3D predicated texture destination bytes");
+        let input = scratch("Direct3D predicated texture source bytes");
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for row in (0..rows).step_by(tile_rows as usize) {
+            let tile = wgpu::Extent3d {
+                height: (extent.height - row * block_y).min(tile_rows * block_y),
+                ..extent
+            };
+            let address = |tex, x, y| wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                aspect,
+                origin: wgpu::Origin3d {
+                    x,
+                    y: y + row * block_y,
+                    z: 0,
+                },
+            };
+            let from = address(&src.gpu.texture, region.left, region.top);
+            let to = address(&dst.gpu.texture, x, y);
+            let linear = |buffer| wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            };
+            encoder.copy_texture_to_buffer(from, linear(&input), tile);
+            encoder.copy_texture_to_buffer(to, linear(&before), tile);
+            self.encode_unaligned_buffer_copy(
+                &mut encoder,
+                (&input, 0),
+                (&before, 0),
+                pitch * tile.height.div_ceil(block_y),
+                Some(predicate),
+            )?;
+            encoder.copy_buffer_to_texture(linear(&before), to, tile);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mark(dest);
+        Ok(())
+    }
+}

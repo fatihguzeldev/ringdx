@@ -1,5 +1,5 @@
 use super::{Renderer, Result, image};
-use crate::graphics::{Image, PixelFormat, Rect, RenderError};
+use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
 
 impl Renderer {
     /// Copy native-format color pixels in command order, including overlapping aliases.
@@ -196,9 +196,25 @@ impl Renderer {
             blit.key.0,
             blit.key.1,
         ]);
-        self.render_rects(blit.source, blit.destination, blit.clips, &params, false)?;
+        self.render_rects(
+            blit.source,
+            blit.destination,
+            blit.clips,
+            &params,
+            false,
+            None,
+        )?;
         self.stats.source_key_blits += 1;
         Ok(())
+    }
+
+    pub(super) fn scale_surface_predicated(
+        &mut self,
+        src: &Image,
+        dst: &Image,
+        predicate: &Predicate,
+    ) -> Result<()> {
+        self.scale_surface_inner(src, src.bounds(), dst, dst.bounds(), true, Some(predicate))
     }
 
     pub(super) fn scale_surface(
@@ -208,6 +224,18 @@ impl Renderer {
         dst: &Image,
         to: Rect,
         linear: bool,
+    ) -> Result<()> {
+        self.scale_surface_inner(src, from, dst, to, linear, None)
+    }
+
+    fn scale_surface_inner(
+        &mut self,
+        src: &Image,
+        from: Rect,
+        dst: &Image,
+        to: Rect,
+        linear: bool,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         let inside = |r: Rect, image: &Image| {
             r.left < r.right
@@ -231,7 +259,13 @@ impl Renderer {
                 r.bottom as i32,
             )
         };
-        self.stretch_clips((src, signed(from)), (dst, signed(to)), &[to], linear)
+        self.stretch_clips_inner(
+            (src, signed(from)),
+            (dst, signed(to)),
+            &[to],
+            linear,
+            predicate,
+        )
     }
 
     pub(super) fn stretch_clips(
@@ -240,6 +274,17 @@ impl Renderer {
         (dst, to): (&Image, crate::graphics::SignedRect),
         clips: &[Rect],
         linear: bool,
+    ) -> Result<()> {
+        self.stretch_clips_inner((src, from), (dst, to), clips, linear, None)
+    }
+
+    fn stretch_clips_inner(
+        &mut self,
+        (src, from): (&Image, crate::graphics::SignedRect),
+        (dst, to): (&Image, crate::graphics::SignedRect),
+        clips: &[Rect],
+        linear: bool,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         let mut params = [0u32; 28];
         for (fields, r) in params[..8].chunks_exact_mut(4).zip([from, to]) {
@@ -255,7 +300,7 @@ impl Renderer {
             u32::from(super::color_mask(dst).contains(wgpu::ColorWrites::ALPHA)),
             u32::from(image::green_bits(dst.format())),
         ]);
-        self.render_rects(src, dst, clips, &params, true)
+        self.render_rects(src, dst, clips, &params, true, predicate)
     }
 
     fn render_rects(
@@ -265,11 +310,20 @@ impl Renderer {
         clips: &[Rect],
         params: &[u32; 28],
         stretch: bool,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         use wgpu::util::DeviceExt;
         let source = self.realize(src, false)?;
         let dest = self.realize(dst, false)?;
         self.flush()?;
+        let arguments = predicate
+            .map(|predicate| {
+                self.guard_arguments(
+                    predicate,
+                    super::predication::Arguments::Direct(&[3, 1, 0, 0]),
+                )
+            })
+            .transpose()?;
         let (slot, entry, format) = if stretch {
             if dst.format().is_srgb() {
                 (
@@ -333,7 +387,11 @@ impl Renderer {
                     clip.right - clip.left,
                     clip.bottom - clip.top,
                 );
-                pass.draw(0..3, 0..1);
+                if let Some(arguments) = &arguments {
+                    pass.draw_indirect(arguments, 0);
+                } else {
+                    pass.draw(0..3, 0..1);
+                }
             }
         }
         self.queue.submit([encoder.finish()]);

@@ -440,6 +440,25 @@ impl ImmediateContext {
         region: Rect,
         rows: &Rows<'_>,
     ) -> Result<()> {
+        if let Some(predicate) = self.active_predication()? {
+            if image.leased() {
+                return Err(Error::INVALID_CALL);
+            }
+            let width = region.right - region.left;
+            let height = region.bottom - region.top;
+            let source = rows.image(width, height, image.format())?;
+            return renderer
+                .mutate_texture_predicated(
+                    crate::graphics::modern::TextureMutation::Copy {
+                        source: &source,
+                        region: source.bounds(),
+                        dest: image,
+                        origin: [region.left, region.top],
+                    },
+                    &predicate,
+                )
+                .map_err(|error| self.0.render_error(error));
+        }
         // Resident GPU uploads and earlier shader reads must retire in command order.
         self.flush(renderer)?;
         if !image.cpu_is_current() {

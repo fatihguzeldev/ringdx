@@ -110,7 +110,7 @@ impl SamplerBiases {
                 let prefix = format!("const dx_sampler_bias{binding} = ");
                 Cow::Owned(source.replace(
                     &format!("{prefix}0.0f;"),
-                    &format!("{prefix}bitcast<f32>({bias}u);"),
+                    &format!("{prefix}{:?}f;", f32::from_bits(bias)),
                 ))
             })
     }

@@ -987,7 +987,17 @@ impl Render for Renderer {
         word: u32,
         predicate: Option<&crate::graphics::modern::Predicate>,
     ) -> Result<()> {
-        self.clear_buffer_memory(buffer, range, word, predicate)
+        self.clear_buffer_memory(buffer, range, &[word], predicate)
+    }
+
+    fn clear_modern_buffer_pattern(
+        &mut self,
+        buffer: &crate::graphics::modern::BufferMemory,
+        range: Range<u32>,
+        pattern: &[u32],
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        self.clear_buffer_memory(buffer, range, pattern, predicate)
     }
 
     fn copy_modern_buffer(

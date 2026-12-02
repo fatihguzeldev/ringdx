@@ -122,10 +122,11 @@ impl Renderer {
         &mut self,
         memory: &BufferMemory,
         range: std::ops::Range<u32>,
-        word: u32,
+        pattern: &[u32],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        if range.start >= range.end
+        if !(1..=4).contains(&pattern.len())
+            || range.start >= range.end
             || range.end > memory.size()
             || !(range.start | range.end).is_multiple_of(4)
         {
@@ -175,11 +176,18 @@ impl Renderer {
                         cache: None,
                     })
             });
+            let mut values = [0; 4];
+            values[..pattern.len()].copy_from_slice(pattern);
+            let phase = ((start - u64::from(range.start)) / 4 % pattern.len() as u64) as usize;
+            values[..pattern.len()].rotate_left(phase);
             let params = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D unordered buffer clear range"),
-                    contents: bytemuck::bytes_of(&[(first / 4) as u32, words, x * 64, word]),
+                    contents: bytemuck::bytes_of(&[
+                        [(first / 4) as u32, words, x * 64, pattern.len() as u32],
+                        values,
+                    ]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

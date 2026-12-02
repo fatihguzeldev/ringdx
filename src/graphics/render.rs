@@ -627,6 +627,18 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn clear_modern_buffer_pattern(
+        &mut self,
+        buffer: &super::modern::BufferMemory,
+        range: std::ops::Range<u32>,
+        pattern: &[u32],
+        predicate: Option<&super::modern::Predicate>,
+    ) -> Result<(), RenderError> {
+        let [word] = pattern else {
+            return Err(RenderError::Unsupported);
+        };
+        self.clear_modern_buffer(buffer, range, *word, predicate)
+    }
     fn copy_modern_buffer(
         &mut self,
         _source: &super::modern::BufferMemory,

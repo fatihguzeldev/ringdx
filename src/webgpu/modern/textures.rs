@@ -236,21 +236,29 @@ fn validate_depth_view(
 ) -> Result<()> {
     let first = &view.levels[0];
     let samples = first.sample_count();
-    let multisampled = binding.dimension == TextureDimension::D2Ms;
-    let compatible_samples = if multisampled {
-        matches!(samples, 4 | 8)
-            && (binding.samples == 0 || binding.samples == samples)
-            && binding.uses_array_samples()
-            && view.levels.len() == 1
-    } else {
-        binding.dimension == TextureDimension::D2 && samples == 1
+    use TextureDimension as D;
+    let layers = view.depth_or_array_layers as usize;
+    if layers == 0 || !view.levels.len().is_multiple_of(layers) || view.srgb {
+        return Err(RenderError::InvalidCall);
+    }
+    let compatible_shape = match binding.dimension {
+        D::D1 => samples == 1 && layers == 1 && first.height() == 1,
+        D::D1Array => samples == 1 && first.height() == 1,
+        D::D2 => samples == 1 && layers == 1,
+        D::D2Array => samples == 1,
+        D::Cube => samples == 1 && layers == 6 && first.width() == first.height(),
+        D::CubeArray => samples == 1 && layers.is_multiple_of(6) && first.width() == first.height(),
+        D::D2Ms => {
+            matches!(samples, 4 | 8)
+                && (binding.samples == 0 || binding.samples == samples)
+                && binding.uses_array_samples()
+                && view.levels.len() == 1
+                && layers == 1
+        }
+        D::D3 => false,
     };
     let allowed_mips = u32::BITS - first.width().max(first.height()).leading_zeros();
-    if !compatible_samples
-        || view.depth_or_array_layers != 1
-        || view.srgb
-        || view.levels.len() as u32 > allowed_mips
-    {
+    if !compatible_shape || view.levels.len() / layers > allowed_mips as usize {
         return Err(RenderError::Unsupported);
     }
     let compatible_aspect = match view.aspect {
@@ -266,7 +274,8 @@ fn validate_depth_view(
     if !compatible_aspect || !first.format().attachment_depth() {
         return Err(RenderError::InvalidCall);
     }
-    for (mip, level) in view.levels.iter().enumerate() {
+    for (subresource, level) in view.levels.iter().enumerate() {
+        let mip = subresource / layers;
         if level.leased() {
             return Err(RenderError::WouldBlock);
         }

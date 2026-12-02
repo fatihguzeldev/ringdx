@@ -305,9 +305,10 @@ impl Device {
             format
                 if format.attachment_depth()
                     && self.supports_depth_format(format)
-                    && !cube
                     && (typeless_depth.is_some()
-                        || desc.bind == TextureBind::DEPTH_STENCIL && desc.mip_levels == 1)
+                        || !cube
+                            && desc.bind == TextureBind::DEPTH_STENCIL
+                            && desc.mip_levels == 1)
                     && desc.usage == TextureUsage::Default
                     && initial.is_none() => {}
             _ => return Err(Error::UNSUPPORTED),

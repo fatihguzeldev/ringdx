@@ -168,6 +168,32 @@ impl Device {
         )
     }
 
+    pub fn create_depth_shader_resource_view_at_layers(
+        &self,
+        resource: &Texture2D,
+        dimension: TextureDimension,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+        layers: Range<u32>,
+        aspect: TextureAspect,
+    ) -> Result<ShaderResourceView> {
+        self.dxgi_device().check_live()?;
+        if !self.same_object(&resource.device) || aspect == TextureAspect::Color {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let TextureStorage::Owned(owned) = &resource.storage else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        self.create_resource_view(
+            owned,
+            dimension,
+            most_detailed_mip,
+            mip_levels,
+            Some(layers),
+            aspect,
+        )
+    }
+
     pub fn create_shader_resource_view_at_layers(
         &self,
         resource: &Texture2D,
@@ -259,7 +285,7 @@ impl Device {
         }
         let layers_at_base = owned.layers_at(most_detailed_mip);
         let layers = array_layers.unwrap_or(0..layers_at_base);
-        let count = layers.end - layers.start;
+        let count = layers.end.saturating_sub(layers.start);
         let downlevel = self
             .feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3);

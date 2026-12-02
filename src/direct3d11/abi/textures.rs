@@ -24,17 +24,29 @@ impl Process {
     ) -> Result<u64> {
         args.count(3)?;
         let descriptor = match method {
-            DeviceMethod::CreateTexture1D => Descriptor::One(read_1d(host, args[0])?),
+            DeviceMethod::CreateTexture1D => read_1d(host, args[0])?,
             DeviceMethod::CreateTexture2D => Descriptor::Two(read_2d(host, args[0])?),
             DeviceMethod::CreateTexture3D => Descriptor::Three(read_3d(host, args[0])?),
             _ => unreachable!(),
         };
-        if args[1] != 0 && matches!(&descriptor, Descriptor::Two(desc) if desc.typeless_depth) {
+        if args[1] != 0
+            && matches!(
+                &descriptor,
+                Descriptor::One(_, true)
+                    | Descriptor::Two(Two {
+                        typeless_depth: true,
+                        ..
+                    })
+            )
+        {
             return Err(Error::UNSUPPORTED);
         }
         let initial = descriptor.initial_data(host, args[1])?;
         let texture = match descriptor {
-            Descriptor::One(desc) => Object::Texture2D(
+            Descriptor::One(desc, true) => {
+                Object::Texture2D(device.create_typeless_depth_texture_1d(desc)?)
+            }
+            Descriptor::One(desc, false) => Object::Texture2D(
                 device.create_texture_1d(desc, initial.as_ref().map(rows).as_deref())?,
             ),
             Descriptor::Two(Two {
@@ -45,10 +57,15 @@ impl Process {
                 typeless_depth,
             }) => {
                 if typeless_depth {
-                    if layers != 1 || misc != 0 {
+                    if misc & !4 != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
-                    let texture = device.create_typeless_depth_texture_2d(desc, samples)?;
+                    let texture = device.create_typeless_depth_texture_2d_layers(
+                        desc,
+                        samples,
+                        layers,
+                        misc == 4,
+                    )?;
                     return self.publish_texture(host, args[2], Object::Texture2D(texture));
                 }
                 let rows = initial.as_ref().map(rows);
@@ -185,11 +202,17 @@ impl Process {
                             .into_iter()
                             .find(|&aspect| typeless.view_format(aspect) == Some(view.format))
                             .ok_or(Error::INVALID_ARGUMENT)?;
-                        if view.dim != resource.dimension() || view.layer != 0 || view.layers != 1 {
-                            return Err(Error::INVALID_ARGUMENT);
-                        }
-                        device.create_depth_shader_resource_view(
-                            &resource, aspect, view.mip, view.mips,
+                        let end = view
+                            .layer
+                            .checked_add(view.layers)
+                            .ok_or(Error::INVALID_ARGUMENT)?;
+                        device.create_depth_shader_resource_view_at_layers(
+                            &resource,
+                            view.dim,
+                            view.mip,
+                            view.mips,
+                            view.layer..end,
+                            aspect,
                         )?
                     } else {
                         view.require_format(resource.format())?;
@@ -370,7 +393,9 @@ impl Process {
                 let (dimension, data) = match texture.dimension() {
                     TextureDimension::D1 => (1, [view.1.mip, 0, 0]),
                     TextureDimension::D1Array => (2, [view.1.mip, view.1.layer, 1]),
-                    TextureDimension::D2Array => (4, [view.1.mip, view.1.layer, 1]),
+                    TextureDimension::D2Array
+                    | TextureDimension::Cube
+                    | TextureDimension::CubeArray => (4, [view.1.mip, view.1.layer, 1]),
                     TextureDimension::D2Ms => (5, [0; 3]),
                     _ => (3, [view.1.mip, 0, 0]),
                 };
@@ -449,7 +474,7 @@ struct Two {
 }
 
 enum Descriptor {
-    One(Texture1DDesc),
+    One(Texture1DDesc, bool),
     Two(Two),
     Three(Texture3DDesc),
 }
@@ -468,7 +493,7 @@ impl Descriptor {
             return Ok(None);
         }
         let (size, layers, mips, format, volume, samples) = match self {
-            Self::One(desc) => (
+            Self::One(desc, _) => (
                 [desc.width, 1, 1],
                 desc.array_size,
                 desc.mip_levels,
@@ -516,7 +541,7 @@ impl Descriptor {
             let row = format.row_bytes(width).ok_or(Error::INVALID_ARGUMENT)?;
             let rows = format.rows(height);
             let supplied_row = memory::at_u32(desc, pointer);
-            let row_pitch = if matches!(self, Self::One(_)) {
+            let row_pitch = if matches!(self, Self::One(..)) {
                 row
             } else {
                 supplied_row
@@ -557,20 +582,27 @@ fn rows(data: &Initial) -> Vec<TextureData<'_>> {
         .collect()
 }
 
-fn read_1d(host: &impl Host, address: u64) -> Result<Texture1DDesc> {
+fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
     let bytes = memory::read::<32>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
     if word(28) != 0 {
         return Err(Error::UNSUPPORTED);
     }
-    Ok(Texture1DDesc {
-        width: word(0),
-        mip_levels: word(4),
-        array_size: word(8),
-        format: format(word(12))?,
-        usage: texture_usage(decode_usage(word(16), word(24))?),
-        bind: TextureBind(word(20)),
-    })
+    let typeless = DepthTextureFormat::from_dxgi(word(12));
+    Ok(Descriptor::One(
+        Texture1DDesc {
+            width: word(0),
+            mip_levels: word(4),
+            array_size: word(8),
+            format: match typeless {
+                Some(depth) => depth.pixel_format(),
+                None => format(word(12))?,
+            },
+            usage: texture_usage(decode_usage(word(16), word(24))?),
+            bind: TextureBind(word(20)),
+        },
+        typeless.is_some(),
+    ))
 }
 
 fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
@@ -637,7 +669,16 @@ fn attachment(
         && (word(0) != raw_format(format)?
             || !matches!(
                 (kind, dimension),
-                (3, TextureDimension::D2) | (5, TextureDimension::D2Ms)
+                (1, TextureDimension::D1)
+                    | (2, TextureDimension::D1Array)
+                    | (3, TextureDimension::D2)
+                    | (
+                        4,
+                        TextureDimension::D2Array
+                            | TextureDimension::Cube
+                            | TextureDimension::CubeArray
+                    )
+                    | (5, TextureDimension::D2Ms)
             ))
     {
         return Err(Error::INVALID_ARGUMENT);

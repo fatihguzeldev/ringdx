@@ -358,7 +358,7 @@ impl FormatSupport {
             {
                 return 0;
             }
-            let mut support = FORMAT_TEXTURE2D | FORMAT_MIP;
+            let mut support = FORMAT_TEXTURE1D | FORMAT_TEXTURE2D | FORMAT_TEXTURECUBE | FORMAT_MIP;
             if format != family as u32 {
                 support |= FORMAT_SHADER_LOAD;
                 if (roles & FORMAT_MULTISAMPLE_RENDERTARGET != 0 || self.supports_eight(physical))

@@ -4,12 +4,15 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device,
-                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+                InputElement, MapMode, SamplerDesc, Texture1DDesc, Texture2DDesc, TextureBind,
+                TextureUsage,
             },
             dxgi,
             graphics::{
-                Compare, Cull, StencilOp, StencilState, TypedFormat,
-                modern::{DepthReadOnly, TextureAspect, VertexFormat, Viewport},
+                AddressMode, Compare, Cull, StencilOp, StencilState, TypedFormat,
+                modern::{
+                    DepthReadOnly, Filter, TextureAspect, TextureDimension, VertexFormat, Viewport,
+                },
                 programmable::Assembly,
             },
             shaders::ShaderStage,
@@ -419,6 +422,189 @@ impl Probe {
                     }
                 }
             }
+        }
+        let desc = Texture2DDesc {
+            width: 4,
+            height: 4,
+            mip_levels: 2,
+            format: PixelFormat::Z24S8,
+            bind: TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        let one = device
+            .create_typeless_depth_texture_1d(Texture1DDesc {
+                width: desc.width,
+                mip_levels: desc.mip_levels,
+                array_size: 3,
+                format: PixelFormat::Z16,
+                bind: desc.bind,
+                usage: desc.usage,
+            })
+            .map_err(js)?;
+        let two = device
+            .create_typeless_depth_texture_2d_layers(desc, 1, 3, false)
+            .map_err(js)?;
+        let cube = device
+            .create_typeless_depth_texture_2d_layers(desc, 1, 6, true)
+            .map_err(js)?;
+        let cubes = device
+            .create_typeless_depth_texture_2d_layers(desc, 1, 12, true)
+            .map_err(js)?;
+        let output_desc = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::Rgba32Float),
+            bind: TextureBind::RENDER_TARGET,
+            ..desc
+        };
+        let output = device.create_texture_2d(output_desc, None).map_err(js)?;
+        let rtv = device.create_render_target_view(&output).map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..output_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let sampler = device
+            .create_sampler_state(SamplerDesc {
+                min: Filter::Point,
+                mag: Filter::Point,
+                mip: Filter::Point,
+                u: AddressMode::Clamp,
+                v: AddressMode::Clamp,
+                w: AddressMode::Clamp,
+                lod_min: 0.,
+                lod_max: f32::MAX,
+            })
+            .map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+            .map_err(js)?;
+        for (resource, dimension, layers, bytecode, expected) in [
+            (
+                &one,
+                TextureDimension::D1Array,
+                1..3,
+                modern_shader_bytes::load_pixel_shader(7, [0, 1, 0, 0]),
+                32768. / 65535.,
+            ),
+            (
+                &two,
+                TextureDimension::D2Array,
+                1..3,
+                modern_shader_bytes::array_texture_load_shader(8),
+                8388608. / 16777215.,
+            ),
+            (
+                &cube,
+                TextureDimension::Cube,
+                0..6,
+                modern_shader_bytes::sample_pixel_shader(6),
+                8388608. / 16777215.,
+            ),
+            (
+                &cubes,
+                TextureDimension::CubeArray,
+                6..12,
+                modern_shader_bytes::sample_pixel_shader(10),
+                8388608. / 16777215.,
+            ),
+        ] {
+            let fail = |error| js(format!("{dimension:?} depth view: {error:?}"));
+            let mip = 1;
+            // Sentinel values around the selected view catch wrong mip or layer indexing.
+            for layer in 0..resource.array_size() {
+                let selected = if layers.len() == 2 {
+                    layer == layers.end - 1
+                } else {
+                    layers.contains(&layer)
+                };
+                for level in 0..resource.desc().mip_levels {
+                    let dsv = device
+                        .create_depth_stencil_view_at_layer(
+                            resource,
+                            level,
+                            layer,
+                            DepthReadOnly::default(),
+                        )
+                        .map_err(fail)?;
+                    ctx.clear_depth_stencil_view(
+                        renderer,
+                        &dsv,
+                        Some(if selected && mip == level { 0.5 } else { 0.25 }),
+                        None,
+                    )
+                    .map_err(fail)?;
+                }
+            }
+            let srv = device
+                .create_depth_shader_resource_view_at_layers(
+                    resource,
+                    dimension,
+                    mip,
+                    1,
+                    layers.clone(),
+                    TextureAspect::Depth,
+                )
+                .map_err(fail)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&srv))
+                .map_err(fail)?;
+            let different = device
+                .create_depth_stencil_view_at_layer(
+                    resource,
+                    0,
+                    layers.start,
+                    DepthReadOnly::default(),
+                )
+                .map_err(fail)?;
+            ctx.set_render_targets(None, Some(&different))
+                .map_err(fail)?;
+            if ctx.shader_resource(ShaderStage::Pixel, 4).is_none() {
+                return Err(js("Depth view hazard incorrectly evicted a distinct mip"));
+            }
+            let same = device
+                .create_depth_stencil_view_at_layer(
+                    resource,
+                    mip,
+                    layers.start,
+                    DepthReadOnly::default(),
+                )
+                .map_err(fail)?;
+            ctx.set_render_targets(None, Some(&same)).map_err(fail)?;
+            if ctx.shader_resource(ShaderStage::Pixel, 4).is_some() {
+                return Err(js("Depth view hazard missed an intersecting layer"));
+            }
+            ctx.set_render_target(Some(&rtv)).map_err(fail)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&srv))
+                .map_err(fail)?;
+            let shader = device.create_pixel_shader(&bytecode).map_err(fail)?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.copy_texture_2d(renderer, &staging, &output)
+                .map_err(fail)?;
+            let mapped = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(fail)?;
+            let actual = std::array::from_fn(|lane| {
+                let pos = lane * 4;
+                f32::from_le_bytes(mapped.bytes().unwrap()[pos..pos + 4].try_into().unwrap())
+            });
+            let expected = if dimension == TextureDimension::D2Array {
+                [expected, 0., 0., 1.]
+            } else {
+                [0., 0., expected, 1.]
+            };
+            if actual != expected {
+                return Err(js(format!(
+                    "{dimension:?} depth subresource returned {actual:?}, expected {expected:?}"
+                )));
+            }
+            mapped.unmap().map_err(fail)?;
         }
         Ok(())
     }

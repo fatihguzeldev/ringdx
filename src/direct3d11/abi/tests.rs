@@ -330,6 +330,56 @@ fn guest_typeless_depth_and_stencil_views_preserve_descriptors_and_resource_iden
 }
 
 #[test]
+fn guest_depth_arrays_keep_explicit_mip_and_slice_ranges() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let descriptor = host.base + 128;
+        for (create, resource_desc, srv_kind, dsv_kind, srv_count, first) in [
+            (4, vec![4, 2, 3, 44, 0, 0x48, 0, 0], 3, 2, 2, 1),
+            (5, vec![4, 4, 2, 3, 44, 1, 0, 0, 0x48, 0, 0], 5, 4, 2, 1),
+            (5, vec![4, 4, 2, 12, 44, 1, 0, 0, 0x48, 0, 4], 10, 4, 1, 6),
+        ] {
+            let resource_desc: Vec<u8> = resource_desc
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            let input = host.store(0, &resource_desc);
+            ready(process.invoke(&mut host, &mut backend, device, create, &[input, 0, out]))
+                .unwrap();
+            let texture = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, texture, 10, &[descriptor])).unwrap();
+            assert_eq!(&host.memory[128..128 + resource_desc.len()], resource_desc);
+            for (slot, words) in [
+                (7, [47, srv_kind, 1, 1, first, srv_count]),
+                (10, [45, dsv_kind, 0, 1, first + 1, 1]),
+            ] {
+                let bytes = words.map(u32::to_le_bytes).concat();
+                let input = host.store(0, &bytes);
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    slot,
+                    &[texture, input, out],
+                ))
+                .unwrap();
+                let view = memory::pointer(&host, out).unwrap();
+                ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
+                assert_eq!(&host.memory[128..152], bytes);
+            }
+        }
+    }
+}
+
+#[test]
 fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

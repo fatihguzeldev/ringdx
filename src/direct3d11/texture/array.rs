@@ -98,7 +98,7 @@ impl Device {
         self.create_color_or_depth_2d(desc, TextureDimension::CubeArray, layers, 1, initial, None)
     }
 
-    fn validate_texture_layers(&self, layers: u32) -> Result<()> {
+    pub(super) fn validate_texture_layers(&self, layers: u32) -> Result<()> {
         if !(1..=2048).contains(&layers) {
             return Err(Error::INVALID_ARGUMENT);
         }

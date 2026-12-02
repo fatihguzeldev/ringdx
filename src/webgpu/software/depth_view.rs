@@ -2,7 +2,7 @@ use super::{OUTPUT, RASTER, depth_kind, depth_words, kernel, uniform};
 use crate::{
     graphics::{
         Image, RenderError,
-        modern::{TextureAspect, TextureView},
+        modern::{TextureAspect, TextureDimension, TextureView},
     },
     webgpu::{Renderer, Result, image},
 };
@@ -18,6 +18,8 @@ pub(super) struct State {
 struct Plane {
     owner: Weak<[Image]>,
     aspect: TextureAspect,
+    dimension: TextureDimension,
+    layers: u32,
     revisions: Vec<u64>,
     texture: wgpu::TextureView,
 }
@@ -40,6 +42,8 @@ impl Renderer {
         };
         if let Some(plane) = self.software.depth_view.views.iter().find(|plane| {
             plane.aspect == view.aspect
+                && plane.dimension == view.dimension
+                && plane.layers == view.depth_or_array_layers
                 && std::ptr::addr_eq(plane.owner.as_ptr(), Rc::as_ptr(&view.levels))
                 && plane
                     .revisions
@@ -52,13 +56,20 @@ impl Renderer {
         self.flush()?;
         let first = &view.levels[0];
         let samples = first.sample_count();
+        let layers = view.depth_or_array_layers;
+        let extent = samples
+            .checked_mul(layers)
+            .ok_or(RenderError::Unsupported)?;
+        if extent > self.limits.max_texture_array_layers {
+            return Err(RenderError::Unsupported);
+        }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("D3D11 depth/stencil shader plane"),
             size: wgpu::Extent3d {
-                depth_or_array_layers: samples,
+                depth_or_array_layers: extent,
                 ..image::extent(first.width(), first.height())
             },
-            mip_level_count: view.levels.len() as u32,
+            mip_level_count: (view.levels.len() / layers as usize) as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -66,7 +77,9 @@ impl Renderer {
             view_formats: &[],
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (mip, level) in view.levels.iter().enumerate() {
+        for (subresource, level) in view.levels.iter().enumerate() {
+            let mip = subresource as u32 / layers;
+            let layer = subresource as u32 % layers;
             let kind = depth_kind(level.format()).ok_or(RenderError::InvalidCall)?;
             let packed = self.uses_packed_samples(level);
             let words = packed.then(|| self.software_surface(level)).transpose()?;
@@ -89,8 +102,10 @@ impl Renderer {
                 )
             };
             let plane = texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: mip as u32,
+                base_mip_level: mip,
                 mip_level_count: Some(1),
+                base_array_layer: layer * samples,
+                array_layer_count: Some(samples),
                 dimension: Some(Dimension::D2Array),
                 usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
                 ..Default::default()
@@ -175,10 +190,14 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         let texture = texture.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(if samples == 1 {
-                Dimension::D2
-            } else {
-                Dimension::D2Array
+            dimension: Some(match view.dimension {
+                TextureDimension::D1 | TextureDimension::D2 => Dimension::D2,
+                TextureDimension::D1Array | TextureDimension::D2Array | TextureDimension::D2Ms => {
+                    Dimension::D2Array
+                }
+                TextureDimension::Cube => Dimension::Cube,
+                TextureDimension::CubeArray => Dimension::CubeArray,
+                TextureDimension::D3 => unreachable!("3D depth views are invalid"),
             }),
             usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
             ..Default::default()
@@ -187,6 +206,8 @@ impl Renderer {
         state.prune();
         if let Some(index) = state.views.iter().position(|plane| {
             plane.aspect == view.aspect
+                && plane.dimension == view.dimension
+                && plane.layers == view.depth_or_array_layers
                 && std::ptr::addr_eq(plane.owner.as_ptr(), Rc::as_ptr(&view.levels))
         }) {
             state.views.swap_remove(index);
@@ -196,6 +217,8 @@ impl Renderer {
         state.views.push(Plane {
             owner: Rc::downgrade(&view.levels),
             aspect: view.aspect,
+            dimension: view.dimension,
+            layers,
             revisions: view.levels.iter().map(Image::revision).collect(),
             texture: texture.clone(),
         });

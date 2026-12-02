@@ -95,6 +95,10 @@ pub(super) enum Register {
         bank: LiteralBank,
         index: RegisterIndex,
     },
+    UniformConstantBuffer {
+        slot: RelativeIndex,
+        index: RegisterIndex,
+    },
     Resource(u32),
     Sampler(u32),
     Uav(u32),
@@ -735,6 +739,7 @@ pub(super) struct Program {
     pub constants: Vec<ComputeConstantBuffer>,
     pub dynamic_constants: [bool; MAX_CONSTANT_SLOTS],
     pub literal_buffers: [Vec<[u32; 4]>; 2],
+    pub uniform_constant_slots: bool,
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
@@ -988,12 +993,18 @@ impl Cursor<'_> {
         let patch_index = !relative && patch_input && dimensions == 1 && matches!(indices, 2 | 3);
         let literal_index =
             !relative && matches!(file, 9 | 29) && dimensions == 1 && matches!(indices, 2 | 3);
+        let uniform_constant_slot = !relative
+            && file == 8
+            && dimensions == 2
+            && matches!(indices & 7, 2 | 3)
+            && matches!(indices >> 3, 0 | 2 | 3);
         if indices != 0
             && !dynamic_index
             && !array_index
             && !patch_index
             && !relative_output
             && !literal_index
+            && !uniform_constant_slot
         {
             return Err(ShaderError::unsupported(
                 at,
@@ -1070,6 +1081,15 @@ impl Cursor<'_> {
             },
             (6, 1) => Register::Sampler(self.take()?),
             (7, 1) => Register::Resource(self.take()?),
+            (8, 2) if uniform_constant_slot => {
+                let RegisterIndex::Relative(slot) = self.index(indices & 7)? else {
+                    unreachable!()
+                };
+                Register::UniformConstantBuffer {
+                    slot,
+                    index: self.index(indices >> 3)?,
+                }
+            }
             (3 | 8, 2) => {
                 let slot = self.take()?;
                 let index = self.index(indices >> 3)?;
@@ -1467,6 +1487,23 @@ impl Program {
                     .any(|entry| entry.slot == slot && register < entry.registers) =>
             {
                 constants[slot as usize] = true;
+                15
+            }
+            Register::UniformConstantBuffer { slot, index }
+                if self.version.0 == 5 && !self.constants.is_empty() =>
+            {
+                if !self.relative_available(slot, defined)
+                    || matches!(index, RegisterIndex::Relative(index) if !self.relative_available(index, defined))
+                {
+                    return Err(ShaderError::invalid(
+                        at,
+                        "unwritten DXBC uniform constant index",
+                    ));
+                }
+                self.uniform_constant_slots = true;
+                for declaration in &self.constants {
+                    constants[declaration.slot as usize] = true;
+                }
                 15
             }
             Register::RelativeConstantBuffer { slot, index }

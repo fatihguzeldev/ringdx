@@ -260,6 +260,15 @@ fn register(reg: Register, registers: Registers) -> String {
             let name = scoped_constant(stage, slot);
             format!("dx_read_{name}({})", relative_index(index, registers))
         }
+        Register::UniformConstantBuffer { slot, index } => {
+            let label = stage_prefix(stage);
+            let slot = relative_index(slot, registers);
+            let index = match index {
+                RegisterIndex::Immediate(index) => format!("{index}u"),
+                RegisterIndex::Relative(index) => relative_index(index, registers),
+            };
+            format!("dx_read_selected_cb_{label}({slot}, {index})")
+        }
         Register::LiteralBuffer { bank, index } => {
             let name = literal_buffer_name(stage, bank);
             let index = match index {
@@ -1474,7 +1483,9 @@ fn emit_constants(result: &mut String, shader: &Shader) {
             "@group(0) @binding({binding}) var<uniform> {name}: array<{BITS}, {registers}>;"
         )
         .unwrap();
-        if shader.program.dynamic_constants[cb.slot as usize] {
+        if shader.program.uniform_constant_slots
+            || shader.program.dynamic_constants[cb.slot as usize]
+        {
             writeln!(
                 result,
                 "fn dx_read_{name}(index: u32) -> {BITS} {{
@@ -1484,6 +1495,24 @@ fn emit_constants(result: &mut String, shader: &Shader) {
             )
             .unwrap();
         }
+    }
+    if shader.program.uniform_constant_slots {
+        let label = stage_prefix(shader.stage);
+        writeln!(
+            result,
+            "fn dx_read_selected_cb_{label}(slot: u32, index: u32) -> {BITS} {{ switch slot {{"
+        )
+        .unwrap();
+        for cb in &shader.program.constants {
+            let name = scoped_constant(shader.stage, cb.slot);
+            writeln!(
+                result,
+                "case {}u: {{ return dx_read_{name}(index); }}",
+                cb.slot
+            )
+            .unwrap();
+        }
+        writeln!(result, "default: {{ return {BITS}(0u); }} }} }}").unwrap();
     }
 }
 

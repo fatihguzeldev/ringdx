@@ -125,6 +125,9 @@ pub(in crate::shaders::dxbc) fn emit_hull(
                     .cloned()
                     .unwrap_or_default()
             }),
+            uniform_constant_slots: refs
+                .iter()
+                .any(|phase| phase.program.uniform_constant_slots),
             dynamic_constants: std::array::from_fn(|slot| {
                 refs.iter()
                     .any(|phase| phase.program.dynamic_constants[slot])

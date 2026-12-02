@@ -14,7 +14,7 @@ impl Probe {
             },
             shaders::{
                 ShaderStage,
-                dxbc::{ClassBinding, ClassOffsets, ResourceStage, read_class_linkage, specialize_class_linkage},
+                dxbc::{ResourceStage, read_class_linkage},
             },
         };
 
@@ -94,21 +94,40 @@ impl Probe {
 
         let code = modern_shader_bytes::class_linked_pixel_shader();
         let linkage = device.create_class_linkage().map_err(js)?;
-        let alternate = linkage.create_class_instance("ReD", 0, 0, 0, 0).map_err(js)?;
-        let pixel = device.create_pixel_shader_with_linkage(&code, Some(&linkage)).map_err(js)?;
+        let alternate = linkage
+            .create_class_instance("ReD", 0, 0, 0, 0)
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader_with_linkage(&code, Some(&linkage))
+            .map_err(js)?;
         let named = linkage.get_class_instance("Named", 0).map_err(js)?;
-        let base = linkage.create_class_instance("Red", 0, 0, 0, 0).map_err(js)?;
-        let early = device.create_pixel_shader_with_linkage(
-            &modern_shader_bytes::class_linked_early_return_shader(), Some(&linkage)
-        ).map_err(js)?;
-        let system = |pixel: &ringdx::direct3d11::PixelShader, instances: &[ringdx::direct3d11::ClassInstance]| {
-            context.set_pixel_shader_classes(Some(pixel), instances).map_err(js)?;
+        let base = linkage
+            .create_class_instance("Red", 0, 0, 0, 0)
+            .map_err(js)?;
+        let early = device
+            .create_pixel_shader_with_linkage(
+                &modern_shader_bytes::class_linked_early_return_shader(),
+                Some(&linkage),
+            )
+            .map_err(js)?;
+        let system = |pixel: &ringdx::direct3d11::PixelShader,
+                      instances: &[ringdx::direct3d11::ClassInstance]| {
+            context
+                .set_pixel_shader_classes(Some(pixel), instances)
+                .map_err(js)?;
             let saved = context.shader_classes(ResourceStage::Pixel);
-            if !context.pixel_shader().is_some_and(|shader| shader.same_object(pixel))
-                || !saved.iter().zip(instances).all(|(found, expected)| found.same_object(expected))
+            if !context
+                .pixel_shader()
+                .is_some_and(|shader| shader.same_object(pixel))
+                || !saved
+                    .iter()
+                    .zip(instances)
+                    .all(|(found, expected)| found.same_object(expected))
                 || saved.len() != instances.len()
             {
-                return Err(js("Class binding lost the original shader or instance identity"));
+                return Err(js(
+                    "Class binding lost the original shader or instance identity",
+                ));
             }
             Ok(())
         };
@@ -159,32 +178,26 @@ impl Probe {
             read.unmap().map_err(js)?;
         }
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        if context.pixel_shader().is_some() || !context.shader_classes(ResourceStage::Pixel).is_empty() {
+        if context.pixel_shader().is_some()
+            || !context.shader_classes(ResourceStage::Pixel).is_empty()
+        {
             return Err(js("A shader with missing class instances remained enabled"));
         }
         let bytes = include_bytes!("../support/dxbc_fxc/interface1.dxbc");
-        let linkage = read_class_linkage(bytes).map_err(js)?.unwrap();
-        let mut bindings = linkage.default_bindings().unwrap();
-        for binding in &mut bindings {
-            binding.offsets = ClassOffsets {
-                constant_buffer: 2,
-                constant_vector: 0,
-                texture: 4,
-                sampler: 2,
-            };
-        }
-        bindings[0] = ClassBinding {
-            type_id: 1,
-            offsets: ClassOffsets {
-                constant_buffer: 1,
-                constant_vector: 1,
-                texture: 5,
-                sampler: 6,
-            },
-        };
-        let pixel = specialize_class_linkage(bytes, &bindings).map_err(js)?;
-        let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
-        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let metadata = read_class_linkage(bytes).map_err(js)?.unwrap();
+        let linkage = device.create_class_linkage().map_err(js)?;
+        let pixel = device
+            .create_pixel_shader_with_linkage(bytes, Some(&linkage))
+            .map_err(js)?;
+        let first = linkage
+            .create_class_instance(&metadata.types[1].name, 1, 1, 5, 6)
+            .map_err(js)?;
+        let second = linkage
+            .create_class_instance(&metadata.types[0].name, 2, 0, 4, 2)
+            .map_err(js)?;
+        let mut instances = vec![second; metadata.interface_slot_count() as usize];
+        instances[0] = first;
+        system(&pixel, &instances)?;
 
         let constant = |values: &[[f32; 4]]| {
             let data = bytemuck::cast_slice(values);

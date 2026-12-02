@@ -3324,6 +3324,15 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn patch_only_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    patch_only_tessellation(0)
+}
+
+#[allow(dead_code)]
+pub fn patch_only_tessellation_with_subsets(rows: u32) -> (Vec<u8>, Vec<u8>) {
+    patch_only_tessellation(rows)
+}
+
+fn patch_only_tessellation(rows: u32) -> (Vec<u8>, Vec<u8>) {
     let patch = [
         ("SV_TessFactor", 13, 0),
         ("SV_TessFactor", 13, 1),
@@ -3367,8 +3376,25 @@ pub fn patch_only_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
         0x0500_0036, 0x0010_20f2, 1, 0x0011_be46, 4,
         0x0100_003e,
     ];
+    let mut hull = hull.to_vec();
+    let input = if rows == 0 {
+        [].as_slice()
+    } else {
+        #[rustfmt::skip]
+        hull.splice(7..7, [
+            0x0400_005f, 0x0021_9082, rows, 1, // dcl_input vicp[rows][1].w
+            0x0200_0068, 1,
+        ]);
+        let end = hull.len() - 1;
+        #[rustfmt::skip]
+        hull.splice(end..end, [
+            0x0500_0036, 0x0010_0012, 0, 0x4001, 1, // mov r0.x, 1
+            0x0700_0036, 0x0010_2012, 4, 0x00a1_9ff6, 0x0010_000a, 0, 1, // mov o4.r, vicp[r0.x][1].w
+        ]);
+        [("COLOR", 0, 1)].as_slice()
+    };
     (
-        shader_with_patch(0x0003_0050, &[], &[], &patch, &hull),
+        shader_with_patch(0x0003_0050, input, &[], &patch, &hull),
         shader_with_patch(
             0x0004_0050,
             &[],

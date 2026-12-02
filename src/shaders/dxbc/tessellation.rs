@@ -396,16 +396,16 @@ impl HullShader {
                     control_output: &output,
                 },
             )?;
-            if parsed
-                .indexed_input
+            if parsed.indexed_input.rows.iter().any(|&rows| {
+                rows > layout.input_control_points
+                    || rows != 0
+                        && kind == HullPhaseKind::ControlPoint
+                        && rows != layout.input_control_points
+            }) || parsed
+                .control_output
                 .rows
                 .iter()
-                .any(|&rows| rows != 0 && rows != layout.input_control_points)
-                || parsed
-                    .control_output
-                    .rows
-                    .iter()
-                    .any(|&rows| rows != 0 && rows != layout.output_control_points)
+                .any(|&rows| rows > layout.output_control_points)
             {
                 return Err(ShaderError::invalid(
                     at,

@@ -176,14 +176,22 @@ fn emit_indexed_input(result: &mut String, stage: Stage, rows: u32, input: &Inde
         emit_indexed_ranges(result, prefix, &input.attribute_ranges);
     }
     if input.relative_input {
-        emit_indexed_read(result, prefix, rows);
+        emit_indexed_read(result, prefix, rows, false);
     }
 }
 
-fn emit_indexed_read(result: &mut String, prefix: &str, rows: u32) {
-    writeln!(result, "fn {prefix}_read(base: u32, stride: u32, vertex: u32, slot: u32, range: vec2<u32>) -> {BITS} {{
+fn emit_indexed_read(result: &mut String, prefix: &str, rows: u32, subset: bool) {
+    let (parameter, bounds) = if subset {
+        (
+            ", phase_rows: array<u32, 32>",
+            "\n    if vertex >= phase_rows[slot] { return vec4<u32>(0u); }",
+        )
+    } else {
+        ("", "")
+    };
+    writeln!(result, "fn {prefix}_read(base: u32, stride: u32, vertex: u32, slot: u32, range: vec2<u32>{parameter}) -> {BITS} {{
     if vertex >= {rows}u {{ return {BITS}(0u); }}
-    if slot < range.x || slot >= range.y || slot >= stride {{ return {BITS}(0u); }}
+    if slot < range.x || slot >= range.y || slot >= stride {{ return {BITS}(0u); }}{bounds}
     return {prefix}_input[base + vertex * stride + slot];
 }}").unwrap();
 }
@@ -238,9 +246,15 @@ fn register(reg: Register, registers: Registers) -> String {
                     format!("{prefix}_range_{}", index.base),
                 ),
             };
-            format!(
-                "{prefix}_read({prefix}_input_base, {prefix}_input_stride, {vertex}, {slot}, {range})"
-            )
+            if matches!(stage, Stage::Hull(_)) {
+                format!(
+                    "{prefix}_read({prefix}_input_base, {prefix}_input_stride, {vertex}, {slot}, {range}, {prefix}_phase_rows)"
+                )
+            } else {
+                format!(
+                    "{prefix}_read({prefix}_input_base, {prefix}_input_stride, {vertex}, {slot}, {range})"
+                )
+            }
         }
         Register::PatchInput(RegisterIndex::Immediate(slot)) => {
             let prefix = indexed_input_prefix(stage, false);

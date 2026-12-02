@@ -149,13 +149,13 @@ pub(in crate::shaders::dxbc) fn emit_hull(
         .iter()
         .any(|phase| phase.program.indexed_input.relative_input)
     {
-        emit_indexed_read(&mut result, "hull", inputs_per_patch);
+        emit_indexed_read(&mut result, "hull", inputs_per_patch, true);
     }
     if refs
         .iter()
         .any(|phase| phase.program.control_output.relative_input)
     {
-        emit_indexed_read(&mut result, "hull_cp", output_points);
+        emit_indexed_read(&mut result, "hull_cp", output_points, true);
     }
     if refs.iter().any(|phase| phase.program.domain.relative_patch) {
         writeln!(
@@ -175,6 +175,24 @@ pub(in crate::shaders::dxbc) fn emit_hull(
     let hull_cp_input_stride = {outputs}u;
     let hull_patch_stride = {patch_registers}u;
     let hull_patch_base = record * hull_patch_stride;").unwrap();
+        for (prefix, indexed) in [
+            ("hull", &program.indexed_input),
+            ("hull_cp", &program.control_output),
+        ] {
+            if indexed.relative_input {
+                let rows = indexed
+                    .rows
+                    .iter()
+                    .map(|rows| format!("{rows}u"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    result,
+                    "const {prefix}_phase_rows = array<u32, 32>({rows});"
+                )
+                .unwrap();
+            }
+        }
         if program.indexed_input.relative_attribute {
             emit_indexed_ranges(&mut result, "hull", &program.indexed_input.attribute_ranges);
         }

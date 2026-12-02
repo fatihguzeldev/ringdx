@@ -107,7 +107,7 @@ impl Probe {
         context.set_patch_topology(Some(3)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         context.set_viewport(Some(viewport)).map_err(js)?;
-        let (patch_hull, patch_domain) = modern_shader_bytes::patch_only_tessellation_shaders();
+        let (patch_hull, patch_domain) = modern_shader_bytes::patch_only_tessellation_with_subsets(1);
         let patch_hull = device.create_hull_shader(&patch_hull).map_err(js)?;
         let patch_domain = device.create_domain_shader(&patch_domain).map_err(js)?;
         context.set_hull_shader(Some(&patch_hull)).map_err(js)?;

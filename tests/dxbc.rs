@@ -170,6 +170,23 @@ fn links_patch_only_tessellation_without_control_point_outputs() {
 }
 
 #[test]
+fn hull_patch_phases_can_read_a_subset_of_the_control_points() {
+    use ringdx::shaders::dxbc::HullShader;
+
+    let (shader, _) = fixtures::patch_only_tessellation_with_subsets(1);
+    let shader = HullShader::parse(&shader).unwrap();
+    let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let (outside_patch, _) = fixtures::patch_only_tessellation_with_subsets(4);
+    assert!(HullShader::parse(&outside_patch).is_err());
+}
+
+#[test]
 fn translates_ordinary_subroutines_with_bounded_returns_and_shader_registers() {
     use ringdx::shaders::dxbc::ComputeShader;
     for (bytes, shared_bytes) in [

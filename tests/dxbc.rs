@@ -2398,3 +2398,32 @@ fn resolves_interior_interface_pointers_and_this_reads_in_main() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn fxc_dynamic_immediate_constant_buffer_is_a_bounded_shader_literal() {
+    let shader = Shader::parse(fxc::IMMEDIATE_CONSTANT_BUFFER, ShaderStage::Pixel).unwrap();
+    let mut outputs = shader.inputs().to_vec();
+    outputs.push(ringdx::shaders::dxbc::Input {
+        semantic: "SV_Position".into(),
+        semantic_index: 0,
+        location: 5,
+        component_type: ComponentType::Float,
+        mask: 15,
+        system_value: SystemValue::Position,
+    });
+    let pipeline = Pipeline::link_captured_outputs(&outputs, Some(&shader)).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert!(pipeline.constant_buffers().is_empty());
+
+    let mut malformed = fxc::IMMEDIATE_CONSTANT_BUFFER.to_vec();
+    let token = 0x1835u32.to_le_bytes();
+    let at = malformed.windows(4).position(|word| word == token).unwrap();
+    malformed[at + 4..at + 8].copy_from_slice(&17u32.to_le_bytes());
+    assert!(Shader::parse(&malformed, ShaderStage::Pixel).is_err());
+}

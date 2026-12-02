@@ -76,3 +76,6 @@ pub const HULL: &[u8] = include_bytes!("dxbc_fxc/hull.dxbc");
 
 // Microsoft DirectXShaderCompiler, projects/dxilconv/test/dxbc2dxil/interface1.dxbc.
 pub const INTERFACE_ARRAY: &[u8] = include_bytes!("dxbc_fxc/interface1.dxbc");
+
+// Microsoft DirectXShaderCompiler, projects/dxilconv/test/dxbc2dxil/icb1.dxbc.
+pub const IMMEDIATE_CONSTANT_BUFFER: &[u8] = include_bytes!("dxbc_fxc/icb1.dxbc");

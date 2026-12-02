@@ -199,6 +199,7 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize) -> String {
         Op::Xor => return format!("{a} ^ {b}"),
         Op::Min => return format!("dx_extremum({a}, {b}, false)"),
         Op::Max => return format!("dx_extremum({a}, {b}, true)"),
+        Op::FToInt(signed) => return format!("dx_float_to_int({a}, {signed})"),
         Op::IToF => return format!("bitcast<{BITS}>({FLOAT}(bitcast<vec4<i32>>({a})))"),
         Op::UToF => return format!("bitcast<{BITS}>({FLOAT}({a}))"),
         _ => {}
@@ -733,6 +734,32 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
 }
 
 fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
+    if shaders.iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .filter_map(Step::write)
+            .any(|inst| matches!(inst.operation, Op::FToInt(_)))
+    }) {
+        result.push_str(
+            "fn dx_float_to_int(bits: vec4<u32>, signed: bool) -> vec4<u32> {
+            let zero = vec4<u32>(0u);
+            let magnitude = bits & vec4<u32>(0x7fffffffu);
+            let negative = (bits & vec4<u32>(0x80000000u)) != zero;
+            let overflow = magnitude >= vec4<u32>(select(0x4f800000u, 0x4f000000u, signed));
+            let safe = bitcast<vec4<f32>>(select(bits, zero, overflow));
+            let nan = magnitude > vec4<u32>(0x7f800000u);
+            if signed {
+                let limit = select(vec4<u32>(0x7fffffffu), vec4<u32>(0x80000000u), negative);
+                let value = bitcast<vec4<u32>>(vec4<i32>(safe));
+                return select(select(value, limit, overflow), zero, nan);
+            }
+            let value = vec4<u32>(max(safe, vec4<f32>(0.0)));
+            return select(select(value, vec4<u32>(0xffffffffu), overflow), zero, negative | nan);
+        }\n",
+        );
+    }
     if shaders.iter().any(|shader| {
         shader
             .program

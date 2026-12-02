@@ -115,6 +115,27 @@ fn translates_original_fxc_raw_uav_compute_shader() {
 }
 
 #[test]
+fn float_to_integer_clamps_overflow_and_clears_nan_before_float_conversion() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    Shader::parse(fxc::FLOAT_TO_INTEGER, ShaderStage::Vertex).unwrap();
+    let shader = ComputeShader::parse(&fixtures::compute_float_to_integer_shader()).unwrap();
+    let source = shader.source();
+    assert!(source.contains("select(0x4f800000u, 0x4f000000u, signed)"));
+    assert!(source.contains("bitcast<vec4<f32>>(select(bits, zero, overflow))"));
+    assert!(source.contains("magnitude > vec4<u32>(0x7f800000u)"));
+    assert!(source.contains("select(vec4<u32>(0x7fffffffu), vec4<u32>(0x80000000u), negative)"));
+    assert!(source.contains("vec4<u32>(0xffffffffu), overflow), zero, negative | nan"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_original_fxc_register_indexed_constant_buffers() {
     let vertex = Shader::parse(
         &fixtures::constant_index_vertex_shader(1),

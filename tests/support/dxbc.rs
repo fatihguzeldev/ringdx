@@ -147,6 +147,23 @@ pub fn compute_fill_shader_from(origin: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_float_to_integer_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_009e, 0x0011_e000, 0, 16, // dcl_uav_structured u0, stride 16
+        0x0200_0068, 2, // dcl_temps 2
+        0x0400_009b, 1, 1, 1, // dcl_thread_group 1, 1, 1
+        // ftoi r0, l(+inf, -inf, qNaN, -1.75); ftou r1, same lanes
+        0x0800_001b, 0x0010_00f2, 0, 0x0000_4002, 0x7f80_0000, 0xff80_0000, 0x7fc0_0001, 0xbfe0_0000,
+        0x0800_001c, 0x0010_00f2, 1, 0x0000_4002, 0x7f80_0000, 0xff80_0000, 0x7fc0_0001, 0xbfe0_0000,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x0000_4001, 0, 0x0000_4001, 0, 0x0010_0e46, 0,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x0000_4001, 1, 0x0000_4001, 0, 0x0010_0e46, 1,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn mrt_depth_pixel_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

@@ -110,6 +110,7 @@ pub(super) enum Op {
     Dot(u8),
     Exp2,
     Fract,
+    FToInt(bool),
     IAdd,
     IMad,
     ShiftLeft,
@@ -154,6 +155,8 @@ impl Op {
             24 => (Self::CompareFloat(Compare::Equal), 2),
             25 => (Self::Exp2, 1),
             26 => (Self::Fract, 1),
+            27 => (Self::FToInt(true), 1),
+            28 => (Self::FToInt(false), 1),
             29 => (Self::CompareFloat(Compare::GreaterEqual), 2),
             30 => (Self::IAdd, 2),
             32 => (Self::CompareInt(Compare::Equal, false), 2),
@@ -226,7 +229,7 @@ impl Op {
     }
 
     pub(super) fn floating_alu(self) -> bool {
-        self.floating_modifiers() && !matches!(self, Self::Mov | Self::Select)
+        self.floating_modifiers() && !matches!(self, Self::Mov | Self::Select | Self::FToInt(_))
     }
 
     pub(super) fn samples(self) -> bool {
@@ -1651,7 +1654,7 @@ impl Program {
                     if controls & !0x2000 != 0
                         || saturate
                             && (!operation.floating_modifiers()
-                                || matches!(operation, Op::CompareFloat(_)))
+                                || matches!(operation, Op::CompareFloat(_) | Op::FToInt(_)))
                     {
                         return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));
                     }

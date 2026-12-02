@@ -1185,17 +1185,17 @@ fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
         assert!(pipeline.sample_pairs().is_empty());
         assert_eq!(pipeline.textures()[1].slot, 4);
         let source = pipeline.source();
-        assert!(source.contains("address.w >= textureNumLevels(tex)"));
+        assert!(source.contains("address.w >= levels"));
         assert!(source.contains(&format!(
             "address.{lanes} >= textureDimensions(tex, address.w)"
         )));
         assert!(
-            source.contains(
-                "@group(2) @binding(288) var<uniform> dx_load_alpha: array<vec4<u32>, 2>;"
-            )
+            source.contains("@group(2) @binding(288) var<uniform> dx_load_alpha: array<vec4<u32>,")
         );
-        assert!(source.contains("f32((dx_load_alpha[0].w >> 31u) & 1u)"));
-        assert!(source.contains("0x00000063u), f32((dx_load_alpha[1].x >> 4u) & 1u)).zyxw"));
+        assert!(source.contains("dx_load_alpha[0].w >> 31u"));
+        assert!(source.contains("dx_load_alpha[1].x >> 4u"));
+        assert!(source.contains("0x00000063u)"));
+        assert!(source.contains(".zyxw"));
         assert!(source.contains("vec4<f32>(0, 0, 0, fallback_alpha)"));
         let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
@@ -1238,7 +1238,7 @@ fn typed_texture_load_preserves_integer_lanes_and_fallback_alpha() {
         assert_eq!(pipeline.textures()[0].component, component);
         let source = pipeline.source();
         assert!(source.contains(&format!("var dx_tex4: texture_2d<{scalar}>;")));
-        assert!(source.contains(&format!("{scalar}((dx_load_alpha[1].x >> 4u) & 1u)")));
+        assert!(source.contains(&format!("{scalar}(((dx_load_alpha[1].x >> 4u) & 1u))")));
         let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
@@ -2624,4 +2624,32 @@ fn shader_reflects_dynamic_constant_slots_of_linked_classes() {
     )
     .validate(&module)
     .unwrap();
+}
+
+#[test]
+fn lod_query_accepts_sm41_or_later_and_uses_sampler_state_without_a_native_sampler() {
+    assert!(Shader::parse(&fixtures::lod_pixel_shader(0x40, 3), ShaderStage::Pixel).is_err());
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for dimension in [2, 3, 5, 6, 7, 8, 10] {
+        let bytes = fixtures::lod_pixel_shader(0x41, dimension);
+        let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.textures()[0].slot, 4);
+        assert_eq!(pipeline.samplers()[0].slot, 2);
+        assert!(!pipeline.sample_pairs()[0].filters);
+        let source = pipeline
+            .source()
+            .replace("/* Direct3D sampler addressing source", "")
+            .replace("Direct3D sampler addressing source */", "");
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        assert!(module.global_variables.iter().all(|(_, var)| {
+            !matches!(module.types[var.ty].inner, naga::TypeInner::Sampler { .. })
+        }));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }

@@ -2581,6 +2581,28 @@ pub fn uniform_raw_buffer_slots_shader() -> Vec<u8> {
     shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
 }
 
+#[allow(dead_code)]
+pub fn lod_pixel_shader(version: u32, dimension: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_0058 | (dimension << 11), 0x0010_7000, 4, 0x5555,
+        0x0300_005a, 0x0010_6000, 2,
+        0x0400_2064, 0x0010_1072, 0, 1, // dcl_input_ps_siv v0.xyz, position
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0700_0038, 0x0010_0072, 0, 0x0010_1e46, 0, 0x4001, 0x3f00_0000, // mul r0.xyz, v0.xyz, 0.5
+        0x0900_006c, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0010_7e46, 4, 0x0010_6000, 2,
+        0x0500_0036, 0x0010_2082, 0, 0x4001, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(
+        version,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &code,
+    )
+}
+
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];

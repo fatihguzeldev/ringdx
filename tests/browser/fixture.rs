@@ -42,6 +42,7 @@ mod browser {
     include!("mips_d3d11.rs");
     include!("modern_casts.rs");
     include!("modern_texture_shapes.rs");
+    include!("modern_resource_lod.rs");
     include!("modern_outputs.rs");
     include!("software_raster.rs");
     include!("software_msaa.rs");

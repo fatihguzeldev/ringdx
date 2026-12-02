@@ -37,6 +37,8 @@ pub enum ComponentType {
     Sint,
 }
 
+pub type TextureComponent = ComponentType;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DownlevelProfile {
     Level9_1,
@@ -188,6 +190,7 @@ pub struct TextureUse {
     pub stage: ShaderStage,
     pub slot: u32,
     pub dimension: TextureDimension,
+    pub component: TextureComponent,
 }
 
 impl TextureUse {

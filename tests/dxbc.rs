@@ -242,7 +242,7 @@ fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
         );
         assert!(source.contains("f32((dx_load_alpha[0].w >> 31u) & 1u)"));
         assert!(source.contains("0x00000063u), f32((dx_load_alpha[1].x >> 4u) & 1u)).zyxw"));
-        assert!(source.contains("vec4<f32>(0.0, 0.0, 0.0, fallback_alpha)"));
+        assert!(source.contains("vec4<f32>(0, 0, 0, fallback_alpha)"));
         let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
@@ -256,6 +256,45 @@ fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
         Shader::parse(&cube, ShaderStage::Pixel).unwrap_err().fault,
         ShaderFault::Invalid
     );
+}
+
+#[test]
+fn typed_texture_load_preserves_integer_lanes_and_fallback_alpha() {
+    use ringdx::shaders::dxbc::TextureComponent;
+
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (word, component, scalar) in [
+        (0x3333u32, TextureComponent::Sint, "i32"),
+        (0x4444u32, TextureComponent::Uint, "u32"),
+    ] {
+        let set_type = |mut bytes: Vec<u8>| {
+            let decl = bytes
+                .windows(4)
+                .position(|word| word == 0x0400_1858u32.to_le_bytes())
+                .unwrap();
+            bytes[decl + 12..decl + 16].copy_from_slice(&word.to_le_bytes());
+            bytes
+        };
+        let pixel = Shader::parse(
+            &set_type(fixtures::load_pixel_shader(3, [0; 4])),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.textures()[0].component, component);
+        let source = pipeline.source();
+        assert!(source.contains(&format!("var dx_tex4: texture_2d<{scalar}>;")));
+        assert!(source.contains(&format!("{scalar}((dx_load_alpha[1].x >> 4u) & 1u)")));
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        let sample = set_type(fixtures::sample_pixel_shader(3));
+        assert!(Shader::parse(&sample, ShaderStage::Pixel).is_err());
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@ use super::{
 use crate::shaders::ShaderStage;
 pub use crate::shaders::dxbc::{
     SAMPLED_RESOURCE_GROUP, SamplePair, SamplerUse, TEXTURE_LOAD_DEFAULTS_BINDING,
-    TextureDimension, TextureUse,
+    TextureComponent, TextureDimension, TextureUse,
 };
 use std::{ops::Range, rc::Rc};
 

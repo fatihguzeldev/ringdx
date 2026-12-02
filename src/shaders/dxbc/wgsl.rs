@@ -111,6 +111,14 @@ fn coordinates(src: Source, stage: Stage, texture: TextureUse) -> String {
     format!("bitcast<{FLOAT}>({bits}).{lanes}")
 }
 
+fn texture_type(component: ComponentType) -> (&'static str, &'static str) {
+    match component {
+        ComponentType::Float => ("f32", ""),
+        ComponentType::Uint => ("u32", "_uint"),
+        ComponentType::Sint => ("i32", "_sint"),
+    }
+}
+
 fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize, mask: u8) -> String {
     let stage = shader.stage;
     if matches!(op, Op::LoadRaw | Op::LoadStructured) {
@@ -130,9 +138,10 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize, mask: u8) -> S
             let stage = usize::from(stage == Stage::Pixel);
             let word = lane((texture.slot / u32::BITS) as u8);
             let bit = texture.slot % u32::BITS;
-            let fallback = format!("f32((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
+            let (scalar, suffix) = texture_type(texture.component);
+            let fallback = format!("{scalar}((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
             return format!(
-                "bitcast<{BITS}>(dx_load_{lanes}(dx_tex{binding}, {bits}, {fallback}).{swizzle})"
+                "bitcast<{BITS}>(dx_load_{lanes}{suffix}(dx_tex{binding}, {bits}, {fallback}).{swizzle})"
             );
         }
         let Register::Sampler(sampler) = source[2].register else {
@@ -782,12 +791,13 @@ pub(super) fn link(
         emit_constants(&mut result, shader);
         for texture in &shader.program.textures {
             let binding = texture.binding();
+            let (scalar, _) = texture_type(texture.component);
             let texture_type = match texture.dimension {
-                TextureDimension::D2 => "texture_2d<f32>",
-                TextureDimension::D3 => "texture_3d<f32>",
-                TextureDimension::Cube => "texture_cube<f32>",
+                TextureDimension::D2 => "texture_2d",
+                TextureDimension::D3 => "texture_3d",
+                TextureDimension::Cube => "texture_cube",
             };
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {texture_type};").unwrap();
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {texture_type}<{scalar}>;").unwrap();
         }
         for sampler in &shader.program.samplers {
             let binding = sampler.binding();
@@ -800,20 +810,26 @@ pub(super) fn link(
             (TextureDimension::D2, 2, "xy"),
             (TextureDimension::D3, 3, "xyz"),
         ] {
-            if [vertex, pixel].iter().any(|shader| {
-                shader
-                    .program
-                    .textures
-                    .iter()
-                    .any(|texture| texture.dimension == dimension)
-            }) {
-                // D3D clears present channels and keeps format defaults for missing channels.
-                writeln!(result, "fn dx_load_{lanes}(tex: texture_{count}d<f32>, address: {BITS}, fallback_alpha: f32) -> {FLOAT} {{
-                    let fallback = {FLOAT}(0.0, 0.0, 0.0, fallback_alpha);
+            for component in [
+                ComponentType::Float,
+                ComponentType::Uint,
+                ComponentType::Sint,
+            ] {
+                if [vertex, pixel].iter().any(|shader| {
+                    shader.program.textures.iter().any(|texture| {
+                        texture.dimension == dimension && texture.component == component
+                    })
+                }) {
+                    // D3D clears present channels and keeps format defaults for missing channels.
+                    let (scalar, suffix) = texture_type(component);
+                    let vector = format!("vec4<{scalar}>");
+                    writeln!(result, "fn dx_load_{lanes}{suffix}(tex: texture_{count}d<{scalar}>, address: {BITS}, fallback_alpha: {scalar}) -> {vector} {{
+                    let fallback = {vector}(0, 0, 0, fallback_alpha);
                     if address.w >= textureNumLevels(tex) {{ return fallback; }}
                     if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return fallback; }}
                     return textureLoad(tex, vec{count}<i32>(address.{lanes}), i32(address.w));
                 }}").unwrap();
+                }
             }
         }
     }

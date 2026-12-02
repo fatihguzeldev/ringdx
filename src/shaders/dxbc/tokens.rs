@@ -1,6 +1,7 @@
 use super::{
     ComputeConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, Stage, StorageAccess,
-    StorageKind, StorageUse, SystemValue, TextureDimension, TextureUse, container::Chunk,
+    StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension, TextureUse,
+    container::Chunk,
 };
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
@@ -891,15 +892,18 @@ impl Program {
                                     ));
                                 }
                             };
-                            if operands.take()? != 0x5555 {
-                                return Err(ShaderError::unsupported(at, "DXBC texture type"));
-                            }
+                            let component = match operands.take()? {
+                                0x1111 | 0x2222 | 0x5555 => TextureComponent::Float,
+                                0x3333 => TextureComponent::Sint,
+                                0x4444 => TextureComponent::Uint,
+                                _ => return Err(ShaderError::unsupported(at, "DXBC texture type")),
+                            };
                             declared_textures
                                 .get_mut(slot as usize)
                                 .ok_or_else(|| {
                                     ShaderError::invalid(at, "DXBC texture slot out of range")
                                 })?
-                                .replace(dimension)
+                                .replace((dimension, component))
                                 .is_some()
                         }
                         (90, Register::Sampler(slot)) if controls == 0 => {
@@ -1354,7 +1358,7 @@ impl Program {
                         let Register::Resource(texture) = sources[1].register else {
                             return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
                         };
-                        let dimension = declared_textures
+                        let (dimension, component) = declared_textures
                             .get(texture as usize)
                             .copied()
                             .flatten()
@@ -1370,6 +1374,12 @@ impl Program {
                             }
                             mask |= 8; // Mip level is the fourth address component.
                         } else {
+                            if component != TextureComponent::Float {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC integer texture sampling",
+                                ));
+                            }
                             let Register::Sampler(sampler) = sources[2].register else {
                                 return Err(ShaderError::invalid(
                                     at,
@@ -1448,10 +1458,11 @@ impl Program {
             .filter_map(|(slot, read)| {
                 declared_textures[slot]
                     .filter(|_| read)
-                    .map(|dimension| TextureUse {
+                    .map(|(dimension, component)| TextureUse {
                         stage,
                         slot: slot as u32,
                         dimension,
+                        component,
                     })
             })
             .collect();

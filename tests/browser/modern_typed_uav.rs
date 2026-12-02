@@ -116,3 +116,111 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_layered_uav(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture1DDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let out = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Structured { stride: 16 },
+                None,
+            )
+            .map_err(js)?;
+        let out_view = device.create_buffer_unordered_access_view(&out, 0..2).map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let format = PixelFormat::Typed(TypedFormat::R32Uint);
+        let bind = TextureBind::SHADER_RESOURCE | TextureBind::UNORDERED_ACCESS;
+        for (shape, write, read, untouched) in [
+            (7, [1, 1, 0], [1, 2, 0], [1, 0, 0]),
+            (8, [1, 0, 1], [1, 0, 2], [1, 0, 0]),
+            (5, [1, 0, 1], [1, 0, 2], [1, 0, 0]),
+        ] {
+            let (uav, srv) = if shape == 5 {
+                let resource = device
+                    .create_texture_3d(
+                        Texture3DDesc {
+                            width: 2, height: 2, depth: 4, mip_levels: 1, format, bind,
+                            usage: TextureUsage::Default,
+                        },
+                        None,
+                    )
+                    .map_err(js)?;
+                (
+                    device.create_volume_unordered_access_view(&resource, 0, 1, 2).map_err(js)?,
+                    device.create_volume_shader_resource_view(&resource, 0, 1).map_err(js)?,
+                )
+            } else {
+                let resource = if shape == 7 {
+                    device.create_texture_1d(Texture1DDesc {
+                        width: 2, mip_levels: 1, array_size: 4, format, bind, usage: TextureUsage::Default,
+                    }, None)
+                } else {
+                    device.create_texture_2d_array(Texture2DDesc {
+                        width: 2, height: 2, mip_levels: 1, format, bind, usage: TextureUsage::Default,
+                    }, 4, None)
+                }.map_err(js)?;
+                (
+                    device.create_texture_unordered_access_view_at_layers(&resource, 0, 1..3).map_err(js)?,
+                    device.create_shader_resource_view(&resource, 0, 1).map_err(js)?,
+                )
+            };
+            let shader = device.create_compute_shader(&modern_shader_bytes::compute_typed_uav_at(
+                0x4444, 15, true, shape, write,
+            )).map_err(js)?;
+            let mut deferred = device.create_deferred_context().map_err(js)?;
+            deferred.set_compute_shader(Some(&shader)).map_err(js)?;
+            deferred.set_compute_unordered_access_view(0, Some(&out_view)).map_err(js)?;
+            deferred.set_compute_texture_unordered_access_view(3, Some(&uav)).map_err(js)?;
+            deferred.dispatch([1,1,1]).map_err(js)?;
+            let command = deferred.finish_command_list().map_err(js)?;
+            ctx.execute_command_list_with_state(renderer, &command, true).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&[0x3f40_0000u32, 0, 0, 1, 0, 0, 0, 1]) {
+                return Err(js(format!("Layered UAV shape {shape} store/load differed: {:?}",map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+
+            for (coord, expected) in [(read, 0x3f40_0000u32), (untouched, 0)] {
+                let shader = device.create_compute_shader(&modern_shader_bytes::compute_uint_texture_load_at(shape, coord)).map_err(js)?;
+                ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+                ctx.set_compute_unordered_access_view(0, Some(&out_view)).map_err(js)?;
+                ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+                ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
+                ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&[expected,0,0,1]) {
+                    return Err(js(format!("Layered UAV shape {shape} copyback {coord:?} differed: {:?}",map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        Ok(())
+    }
+}

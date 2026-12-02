@@ -1586,8 +1586,19 @@ pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn compute_typed_uav_shader(component: u32, mask: u32, load: bool) -> Vec<u8> {
+    compute_typed_uav_at(component, mask, load, 3, [1, 0, 0])
+}
+
+#[allow(dead_code)]
+pub fn compute_typed_uav_at(
+    component: u32,
+    mask: u32,
+    load: bool,
+    dimension: u32,
+    coord: [u32; 3],
+) -> Vec<u8> {
     let mut instructions = vec![
-        0x0400_189c,
+        0x0400_009c | (dimension << 11),
         0x0011_e000,
         3,
         component, // dcl_uav_typed_texture2d u3
@@ -1605,10 +1616,10 @@ pub fn compute_typed_uav_shader(component: u32, mask: u32, load: bool) -> Vec<u8
         0x0011_e002 | (mask << 4),
         3,
         0x0000_4002,
-        1,
+        coord[0],
+        coord[1],
+        coord[2],
         0,
-        0,
-        0, // origin (1, 0)
         0x0000_4002,
         0x3f40_0000,
         0,
@@ -1621,9 +1632,9 @@ pub fn compute_typed_uav_shader(component: u32, mask: u32, load: bool) -> Vec<u8
             0x0010_00f2,
             0,
             0x0000_4002,
-            1,
-            0,
-            0,
+            coord[0],
+            coord[1],
+            coord[2],
             0, // load matching origin
             0x0011_ee46,
             3,
@@ -1663,4 +1674,49 @@ pub fn compute_typed_uav_shader(component: u32, mask: u32, load: bool) -> Vec<u8
     }
     instructions.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn compute_uint_texture_load_at(dimension: u32, coord: [u32; 3]) -> Vec<u8> {
+    shader(
+        0x0005_0050,
+        &[],
+        &[],
+        &[
+            0x0400_009e,
+            0x0011_e000,
+            0,
+            16,
+            0x0400_0058 | (dimension << 11),
+            0x0010_7000,
+            4,
+            0x4444,
+            0x0200_0068,
+            1,
+            0x0400_009b,
+            1,
+            1,
+            1,
+            0x0a00_002d,
+            0x0010_00f2,
+            0,
+            0x0000_4002,
+            coord[0],
+            coord[1],
+            coord[2],
+            0,
+            0x0010_7e46,
+            4,
+            0x0900_00a8,
+            0x0011_e0f2,
+            0,
+            0x0000_4001,
+            0,
+            0x0000_4001,
+            0,
+            0x0010_0e46,
+            0,
+            0x0100_003e,
+        ],
+    )
 }

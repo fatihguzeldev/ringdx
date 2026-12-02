@@ -1205,6 +1205,7 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
             if format == PixelFormat::Typed(TypedFormat::R32Uint) {
                 TextureSupport {
                     texture_2d: true,
+                    texture_3d: true,
                     typed_uav_load: true,
                     typed_uav_store: true,
                     ..Default::default()
@@ -1300,5 +1301,84 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
         assert_eq!(memory::pointer(&host, out).unwrap(), 0);
         assert_eq!(memory::pointer(&host, out + size as u64).unwrap(), 0);
         assert_eq!(memory::pointer(&host, out + 2 * size as u64).unwrap(), uav);
+
+        let desc = host.store(
+            64,
+            &[1u32, 1, 2, 1, 42, 0, 0x80, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateTexture3D as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let volume = memory::pointer(&host, out).unwrap();
+        let mut slices = [0u64; 2];
+        for (slice, address) in slices.iter_mut().enumerate() {
+            let words = [42, 8, 0, slice as u32, 1].map(u32::to_le_bytes).concat();
+            let desc = host.store(64, &words);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                DeviceMethod::CreateUnorderedAccessView as u32,
+                &[volume, desc, out],
+            ))
+            .unwrap();
+            *address = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, *address, 8, &[descriptor])).unwrap();
+            assert_eq!(
+                memory::read::<20>(&host, descriptor).unwrap().as_slice(),
+                words
+            );
+        }
+        let bindings = slices.map(u64::to_le_bytes);
+        let duplicate = host.store(160, &[&bindings[0][..size], &bindings[1][..size]].concat());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSSetUnorderedAccessViews as u32,
+            &[0, 2, duplicate, 0],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSGetUnorderedAccessViews as u32,
+            &[0, 2, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        assert_eq!(memory::pointer(&host, out + size as u64).unwrap(), 0);
+        for (slot, binding) in bindings.iter().enumerate() {
+            let address = host.store(160, &binding[..size]);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::CSSetUnorderedAccessViews as u32,
+                &[slot as u64, 1, address, 0],
+            ))
+            .unwrap();
+        }
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSGetUnorderedAccessViews as u32,
+            &[0, 2, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        assert_eq!(
+            memory::pointer(&host, out + size as u64).unwrap(),
+            slices[1]
+        );
     }
 }

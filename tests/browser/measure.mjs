@@ -97,6 +97,57 @@ async function verifyRendererLoss(setup) {
   }
 }
 
+async function verifyModernD3d11(probe) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 12;
+  canvas.height = 8;
+  const passes = [];
+  const operations = new WeakMap();
+  const begin = GPUCommandEncoder.prototype.beginRenderPass;
+  GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
+    const pass = begin.call(this, descriptor);
+    if (descriptor.label === "Direct3D modern draws") {
+      const counts = [0, 0, 0, 0];
+      passes.push(counts);
+      operations.set(pass, counts);
+    }
+    return pass;
+  };
+  const restore = ["setPipeline", "setVertexBuffer", "setIndexBuffer", "setBindGroup"].map((name, index) => {
+    const original = GPURenderPassEncoder.prototype[name];
+    GPURenderPassEncoder.prototype[name] = function (...args) {
+      const counts = operations.get(this);
+      if (counts) counts[index]++;
+      return original.apply(this, args);
+    };
+    return () => { GPURenderPassEncoder.prototype[name] = original; };
+  });
+  let checks = 0;
+  try {
+    await probe.verify_modern_d3d11(canvas, () => {
+      const copy = new OffscreenCanvas(canvas.width, canvas.height);
+      const context = copy.getContext("2d");
+      context.drawImage(canvas, 0, 0);
+      for (const [x, y, expected] of [
+        [1, 6, [128, 64, 32, 255]],
+        [10, 6, [32, 128, checks === 2 ? 128 : 64, 255]],
+        [5, 0, [0, 0, 255, 255]],
+      ]) {
+        const got = context.getImageData(x, y, 1, 1).data;
+        if (expected.some((channel, index) => channel !== got[index]))
+          throw Error(`D3D11 draw at ${x},${y}: ${got} expected ${expected}`);
+      }
+      checks++;
+    });
+  } finally {
+    GPUCommandEncoder.prototype.beginRenderPass = begin;
+    for (const undo of restore) undo();
+  }
+  if (checks !== 3) throw Error("D3D11 cold, warm and updated-constant draws must present");
+  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2]]))
+    throw Error("D3D11 render pass repeated pipeline or input bindings: " + JSON.stringify(passes));
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe } = await import(
     "./generated/browser_fixture.js"
@@ -143,6 +194,7 @@ async function run() {
     }
   }
   await verifyDxgiD3d11(candidate);
+  await verifyModernD3d11(candidate);
   const drawUploads = await measureDrawUploads(candidate);
   const keyedFlipBlitGpuMs = await timeGpu(
     () => candidate.verify_flips(),

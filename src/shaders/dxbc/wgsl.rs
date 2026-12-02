@@ -202,7 +202,12 @@ fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings:
     emit_registers(result, shader);
     for (index, input) in shader.input.iter().enumerate() {
         let read = shader.program.input_read[input.location as usize] & input.mask;
-        emit_unpack(result, input, &format!("a{index}"), read, input.mask);
+        let argument = match input.system_value {
+            SystemValue::VertexId => format!("(a{index} - dx_draw_offsets.x)"),
+            SystemValue::InstanceId => format!("(a{index} - dx_draw_offsets.y)"),
+            _ => format!("a{index}"),
+        };
+        emit_unpack(result, input, &argument, read, input.mask);
     }
     emit_program(result, shader);
     writeln!(result, "var out: LinkedVaryings;").unwrap();
@@ -314,7 +319,11 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
     Ok(varyings)
 }
 
-pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<(String, u32), ShaderError> {
+pub(super) fn link(
+    vertex: &Shader,
+    pixel: &Shader,
+    draw_offsets: bool,
+) -> Result<(String, u32), ShaderError> {
     let mut positions = vertex
         .output
         .iter()
@@ -344,6 +353,9 @@ pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<(String, u32), Sha
     }
     let varyings = link_varyings(vertex, pixel)?;
     let mut result = String::new();
+    if draw_offsets {
+        result.push_str("@group(1) @binding(0) var<uniform> dx_draw_offsets: vec4<u32>;\n");
+    }
     for shader in [vertex, pixel] {
         for cb in &shader.program.constants {
             let binding = cb.slot

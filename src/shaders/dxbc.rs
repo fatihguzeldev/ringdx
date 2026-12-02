@@ -123,6 +123,13 @@ impl Shader {
     pub fn inputs(&self) -> &[Input] {
         &self.input
     }
+
+    fn reads_system_value(&self, value: SystemValue) -> bool {
+        self.input.iter().any(|input| {
+            input.system_value == value
+                && self.program.input_read[input.location as usize] & input.mask != 0
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -130,6 +137,8 @@ pub struct Pipeline {
     source: String,
     constants: Vec<ConstantBuffer>,
     varying_count: u32,
+    vertex_id: bool,
+    instance_id: bool,
 }
 
 impl Pipeline {
@@ -137,7 +146,9 @@ impl Pipeline {
         if vertex.stage != ShaderStage::Vertex || pixel.stage != ShaderStage::Pixel {
             return Err(ShaderError::invalid(0, "incorrect DXBC pipeline stages"));
         }
-        let (source, varying_count) = wgsl::link(vertex, pixel)?;
+        let vertex_id = vertex.reads_system_value(SystemValue::VertexId);
+        let instance_id = vertex.reads_system_value(SystemValue::InstanceId);
+        let (source, varying_count) = wgsl::link(vertex, pixel, vertex_id || instance_id)?;
         let constants = vertex
             .program
             .constants
@@ -149,6 +160,8 @@ impl Pipeline {
             source,
             constants,
             varying_count,
+            vertex_id,
+            instance_id,
         })
     }
 
@@ -162,5 +175,13 @@ impl Pipeline {
 
     pub fn varying_count(&self) -> u32 {
         self.varying_count
+    }
+
+    pub fn uses_vertex_id(&self) -> bool {
+        self.vertex_id
+    }
+
+    pub fn uses_instance_id(&self) -> bool {
+        self.instance_id
     }
 }

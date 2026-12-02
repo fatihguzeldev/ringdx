@@ -474,7 +474,7 @@ impl Shader {
 }
 
 impl Shader {
-    fn uses_texture_load(&self) -> bool {
+    pub(crate) fn uses_texture_load(&self) -> bool {
         self.program
             .instructions
             .iter()
@@ -610,13 +610,35 @@ impl Shader {
                 "software fragment lowering requires a pixel shader",
             ));
         }
-        if !self.program.textures.is_empty() {
+        if self
+            .program
+            .instructions
+            .iter()
+            .filter_map(tokens::Step::write)
+            .any(|instruction| {
+                matches!(
+                    instruction.operation,
+                    tokens::Op::Sample
+                        | tokens::Op::SampleBias
+                        | tokens::Op::SampleWithHoistedGradient
+                )
+            })
+        {
             return Err(ShaderError::unsupported(
                 0,
-                "software fragment texture access",
+                "implicit texture derivatives in software fragments",
             ));
         }
         Ok(wgsl::emit_software_fragment(self))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn texture_resources(&self) -> (&[TextureUse], &[SamplerUse], &[SamplePair]) {
+        (
+            &self.program.textures,
+            &self.program.samplers,
+            &self.program.sample_pairs,
+        )
     }
 
     pub(crate) fn from_captured_outputs(outputs: &[Input]) -> Result<Self, ShaderError> {

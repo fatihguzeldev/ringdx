@@ -53,6 +53,7 @@ struct Program {
     position: u32,
     setup: wgpu::ComputePipeline,
     draw: wgpu::ComputePipeline,
+    fragment_resources: Option<(wgpu::BindGroupLayout, bool)>,
 }
 
 impl Program {
@@ -155,12 +156,19 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
         ]
         .join("\n");
         let label = "Direct3D software raster";
+        let draw = kernel(device, label, &source, "software_draw");
+        let fragment_resources = stages.pixel.as_ref().and_then(|pixel| {
+            let (textures, samplers, _) = pixel.texture_resources();
+            (!textures.is_empty() || !samplers.is_empty())
+                .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
+        });
         Ok(Self {
             capture,
             output_registers,
             position,
             setup: kernel(device, label, &source, "software_setup"),
-            draw: kernel(device, label, &source, "software_draw"),
+            draw,
+            fragment_resources,
         })
     }
 }
@@ -249,6 +257,18 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
+        let fragment_resources = program
+            .fragment_resources
+            .as_ref()
+            .map(|(layout, uses_load)| {
+                self.software_fragment_resources(
+                    draw,
+                    stages.pixel.as_deref().unwrap(),
+                    layout,
+                    *uses_load,
+                )
+            })
+            .transpose()?;
         let empty = self
             .software
             .draw
@@ -460,6 +480,9 @@ impl Renderer {
                 ],
                 &pixel_constants,
             );
+            if let Some(resources) = &fragment_resources {
+                pass.set_bind_group(1, &resources.group, &[]);
+            }
             if let Some(guarded) = &guarded {
                 pass.dispatch_workgroups_indirect(guarded, 0);
             } else {

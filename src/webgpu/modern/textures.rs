@@ -7,7 +7,7 @@ use crate::{
             TEXTURE_LOAD_DEFAULTS_BINDING, TextureComponent, TextureDimension, TextureView,
         },
     },
-    shaders::dxbc::{ComputeShader, ResourceStage, SamplePair, SamplerUse, TextureUse},
+    shaders::dxbc::{ComputeShader, ResourceStage, SamplePair, SamplerUse, Shader, TextureUse},
 };
 use std::{
     collections::HashMap,
@@ -513,6 +513,48 @@ impl Renderer {
                 .copied()
                 .flatten()
         };
+        self.dispatch_resource_bindings(program, layout, view, sampler)
+    }
+
+    pub(in crate::webgpu) fn software_fragment_resources(
+        &mut self,
+        draw: &Draw<'_>,
+        shader: &Shader,
+        layout: &wgpu::BindGroupLayout,
+        uses_texture_load: bool,
+    ) -> Result<Rc<Bindings>> {
+        let (textures, samplers, pairs) = shader.texture_resources();
+        let resources = Resources {
+            textures,
+            samplers,
+            pairs,
+            defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
+        };
+        for binding in textures {
+            if let Some(view) = view(draw, binding.stage, binding.slot)
+                && view
+                    .levels
+                    .iter()
+                    .any(|level| draw.attachments().any(|target| level.id() == target.id()))
+            {
+                return Err(RenderError::InvalidCall);
+            }
+        }
+        self.dispatch_resource_bindings(
+            resources,
+            layout,
+            |binding| view(draw, binding.stage, binding.slot),
+            |binding| sampler(draw, binding.stage, binding.slot),
+        )
+    }
+
+    fn dispatch_resource_bindings<'a>(
+        &mut self,
+        program: Resources<'_>,
+        layout: &wgpu::BindGroupLayout,
+        view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+        sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+    ) -> Result<Rc<Bindings>> {
         let feature = self.device.features();
         for &binding in program.textures {
             if binding.dimension == TextureDimension::D2Ms && !matches!(binding.samples, 0 | 4 | 8)

@@ -174,22 +174,39 @@ pub(super) fn hoist_gradient(result: &mut String, shader: &Shader, inst: &Instru
 }
 
 pub(super) fn emit(result: &mut String, shaders: &[&Shader], uses_texture_load: bool) {
+    emit_group(result, shaders, uses_texture_load, SAMPLED_RESOURCE_GROUP);
+}
+
+pub(super) fn emit_group(
+    result: &mut String,
+    shaders: &[&Shader],
+    uses_texture_load: bool,
+    group: u32,
+) {
     for shader in shaders {
         for texture in &shader.program.textures {
             let binding = texture.binding();
             let (scalar, _) = texture_type(texture.component);
             let ty = binding_type(*texture);
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;").unwrap();
+            writeln!(
+                result,
+                "@group({group}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;"
+            )
+            .unwrap();
         }
         for sampler in &shader.program.samplers {
             let binding = sampler.binding();
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
+            writeln!(
+                result,
+                "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
+            )
+            .unwrap();
         }
     }
     if !uses_texture_load {
         return;
     }
-    writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
+    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
     let mut helpers = HashSet::new();
     let mut offsets = false;
     for shader in shaders {

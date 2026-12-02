@@ -525,6 +525,20 @@ pub fn sample_pixel_shader(dimension: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn sample_level_pixel_shader(level: f32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005a, 0x0010_6000, 2,
+        0x0400_1858, 0x0010_7000, 4, 0x5555,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0e00_0048, 0x0010_20f2, 0, 0x0000_4002, 0x3f00_0000, 0x3f00_0000, 0, 0,
+        0x0010_7e46, 4, 0x0010_6000, 2, 0x0000_4001, level.to_bits(),
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

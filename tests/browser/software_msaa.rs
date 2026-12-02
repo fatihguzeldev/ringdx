@@ -874,6 +874,76 @@ impl Probe {
         ctx.set_rasterizer_state(None).map_err(js)?;
         use ringdx::graphics::TypedFormat;
         ctx.set_depth_stencil_state(None, 0).map_err(js)?;
+        let mip_tex = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    mip_levels: 2,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                Some(&[
+                    ringdx::direct3d11::TextureData {
+                        bytes: &[255, 0, 0, 255].repeat(4),
+                        row_pitch: 8,
+                    },
+                    ringdx::direct3d11::TextureData {
+                        bytes: &[64, 128, 255, 255],
+                        row_pitch: 4,
+                    },
+                ]),
+            )
+            .map_err(js)?;
+        let mip_srv = device
+            .create_shader_resource_view(&mip_tex, 0, 2)
+            .map_err(js)?;
+        let packed_srv = device
+            .create_shader_resource_view(&snapshot, 0, 1)
+            .map_err(js)?;
+        let packed_rtv = device.create_render_target_view(&snapshot).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &packed_rtv, [1., 0., 1., 1.])
+            .map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+        for (view, bytecode, expected) in [
+            (
+                &mip_srv,
+                modern_shader_bytes::sample_level_pixel_shader(1.0),
+                [64, 128, 255, 255],
+            ),
+            (
+                &packed_srv,
+                modern_shader_bytes::multisample_texture_load_shader(8, 3),
+                [255, 0, 255, 255],
+            ),
+        ] {
+            let shader = device.create_pixel_shader(&bytecode).map_err(js)?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(view))
+                .map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if read
+                .bytes()
+                .unwrap()
+                .chunks_exact(4)
+                .any(|pixel| pixel != expected)
+            {
+                return Err(js(format!(
+                    "8x pixel sampling expected {expected:?}, got {:?}",
+                    read.bytes()
+                )));
+            }
+            read.unmap().map_err(js)?;
+        }
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
+            .map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         for (format, components, samples) in [
             (TypedFormat::R16Float, 1, 8),
             (TypedFormat::Rg32Float, 2, 4),

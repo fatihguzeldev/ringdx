@@ -8,6 +8,7 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> Strin
     let mut source = String::new();
     emit_constants(&mut source, shader);
     emit_numeric_helpers(&mut source, &[shader]);
+    super::textures::emit_group(&mut source, &[shader], shader.uses_texture_load(), 1);
     writeln!(
         source,
         "struct DxSoftwareFragment {{

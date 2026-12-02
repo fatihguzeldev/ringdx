@@ -3,6 +3,21 @@ pub fn vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_fill_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_009e, 0x0011_e000, 0, 4, // dcl_uav_structured u0, stride 4
+        0x0200_005f, 0x0002_0012, // dcl_input vThreadID.x
+        0x0200_0068, 1, // dcl_temps 1
+        0x0400_009b, 4, 1, 1, // dcl_thread_group 4, 1, 1
+        0x0600_001e, 0x0010_0012, 0, 0x0002_000a, 0x0000_4001, 7, // iadd r0.x, vThreadID.x, l(7)
+        0x0800_00a8, 0x0011_e012, 0, 0x0002_000a, 0x0000_4001, 0, 0x0010_000a, 0,
+        0x0100_003e, // ret
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn constant_vertex_shader() -> Vec<u8> {
     vertex(true, "POSITION")
 }
@@ -467,7 +482,11 @@ fn shader(
         (b"ISGN", signature(inputs, true)),
         (b"OSGN", signature(outputs, false)),
         (
-            if version == 0x50 { b"SHEX" } else { b"SHDR" },
+            if version & 0xff == 0x50 {
+                b"SHEX"
+            } else {
+                b"SHDR"
+            },
             words(&program),
         ),
     ]

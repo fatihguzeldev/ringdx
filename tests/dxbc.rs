@@ -9,6 +9,45 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn compute_uses_dispatch_thread_and_structured_uav_bounds() {
+    use ringdx::shaders::dxbc::{ComputeShader, StorageAccess, StorageKind, StorageUse};
+    let code = fixtures::compute_fill_shader();
+    let shader = ComputeShader::parse(&code).unwrap();
+    assert_eq!(shader.workgroup_size(), [4, 1, 1]);
+    assert_eq!(
+        shader.storage_buffers(),
+        &[StorageUse {
+            slot: 0,
+            access: StorageAccess::ReadWrite,
+            kind: StorageKind::Structured { stride: 4 },
+        }]
+    );
+    assert!(shader.constant_buffers().is_empty());
+    assert!(shader.source().contains("@builtin(global_invocation_id)"));
+    assert!(
+        shader
+            .source()
+            .contains("@group(0) @binding(142) var<storage, read_write>")
+    );
+    assert!(
+        shader
+            .source()
+            .contains("@group(0) @binding(150) var<uniform>")
+    );
+    assert!(shader.source().contains("address >= bounds.y / 1u"));
+    let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert_eq!(module.entry_points[0].name, "compute_main");
+    assert!(ComputeShader::parse(&fixtures::vertex_shader()).is_err());
+    assert!(Shader::parse(&code, ShaderStage::Vertex).is_err());
+}
+
+#[test]
 fn links_fxc_level_nine_texture_sample_with_live_bindings() {
     let vertex = Shader::parse(level9::VERTEX_9_1, ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(level9::TEXTURE_9_1, ShaderStage::Pixel).unwrap();

@@ -1,6 +1,6 @@
 use super::{
-    ConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, ShaderStage, SystemValue,
-    TextureDimension, TextureUse, container::Chunk,
+    ComputeConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, Stage, StorageAccess,
+    StorageKind, StorageUse, SystemValue, TextureDimension, TextureUse, container::Chunk,
 };
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
@@ -8,6 +8,7 @@ const MAX_TEMPS: usize = 4096;
 const MAX_CONSTANT_SLOTS: usize = 14;
 const MAX_INSTRUCTIONS: usize = 65_536;
 const MAX_BRANCH_DEPTH: usize = 64;
+const MAX_STORAGE_BINDINGS: usize = 136;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Register {
@@ -17,8 +18,22 @@ pub(super) enum Register {
     ConstantBuffer { slot: u32, register: u32 },
     Resource(u32),
     Sampler(u32),
+    Uav(u32),
+    ComputeInput(ComputeInput),
     Null,
     Immediate([u32; 4]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ComputeInput {
+    Dispatch,
+    Group,
+    Local,
+    Index,
+}
+
+impl ComputeInput {
+    pub(super) const ALL: [Self; 4] = [Self::Dispatch, Self::Group, Self::Local, Self::Index];
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +72,8 @@ pub(super) enum Op {
     IAdd,
     IToF,
     Load,
+    LoadRaw,
+    LoadStructured,
     Log2,
     Mad,
     Min,
@@ -122,6 +139,8 @@ impl Op {
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
             129 => (Self::Reciprocal, 1),
+            165 => (Self::LoadRaw, 2),
+            167 => (Self::LoadStructured, 3),
             _ => return Err(ShaderError::unsupported(at, "DXBC opcode")),
         })
     }
@@ -134,6 +153,8 @@ impl Op {
                 | Self::IAdd
                 | Self::IToF
                 | Self::Load
+                | Self::LoadRaw
+                | Self::LoadStructured
                 | Self::Not
                 | Self::Or
                 | Self::Sample
@@ -192,6 +213,13 @@ pub(super) enum Step {
         condition: Source,
         nonzero: bool,
     },
+    Store {
+        storage: StorageUse,
+        address: Source,
+        offset: Option<Source>,
+        value: Source,
+        mask: u8,
+    },
 }
 
 impl Step {
@@ -227,10 +255,13 @@ pub(super) struct Program {
     pub interpolation: [[u8; 4]; MAX_SIGNATURE_REGISTERS],
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub temporaries: usize,
-    pub constants: Vec<ConstantBuffer>,
+    pub constants: Vec<ComputeConstantBuffer>,
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
+    pub compute_inputs: [u8; 4],
+    pub workgroup_size: Option<[u32; 3]>,
+    pub storage: Vec<StorageUse>,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
 }
 
@@ -341,8 +372,8 @@ impl Cursor<'_> {
         };
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
-            (0, 0) if matches!(file, 6 | 7 | 13) && word & 0xff0 == 0 => Selection::Empty,
-            (1, 0) if file == 4 || file == 1 => Selection::Swizzle([0; 4]),
+            (0, 0) if matches!(file, 6 | 7 | 13 | 30 | 36) && word & 0xff0 == 0 => Selection::Empty,
+            (1, 0) if matches!(file, 1 | 4 | 36) => Selection::Swizzle([0; 4]),
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
             (2, 1) => {
                 Selection::Swizzle(std::array::from_fn(|i| ((word >> (4 + i * 2)) & 3) as u8))
@@ -363,7 +394,14 @@ impl Cursor<'_> {
                 register: self.take()?,
             },
             (13, 0) if components == 0 => Register::Null,
-            (0..=2 | 4 | 6..=8 | 13, _) => {
+            (30, 1) => Register::Uav(self.take()?),
+            (32..=34 | 36, 0) => Register::ComputeInput(match file {
+                32 => ComputeInput::Dispatch,
+                33 => ComputeInput::Group,
+                34 => ComputeInput::Local,
+                _ => ComputeInput::Index,
+            }),
+            (0..=2 | 4 | 6..=8 | 13 | 30 | 32..=34 | 36, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -419,6 +457,18 @@ impl Operand {
 }
 
 impl Program {
+    pub(super) fn storage_at(&self, register: Register) -> Option<StorageUse> {
+        let (access, slot) = match register {
+            Register::Resource(slot) => (StorageAccess::ReadOnly, slot),
+            Register::Uav(slot) => (StorageAccess::ReadWrite, slot),
+            _ => return None,
+        };
+        self.storage
+            .iter()
+            .copied()
+            .find(|use_| use_.slot == slot && use_.access == access)
+    }
+
     fn read(
         &mut self,
         source: &Source,
@@ -448,6 +498,7 @@ impl Program {
                 .get(index as usize)
                 .copied()
                 .unwrap_or_default(),
+            Register::ComputeInput(input) => self.compute_inputs[input as usize],
             Register::Immediate(_) => 15,
             Register::ConstantBuffer { slot, register }
                 if self
@@ -471,7 +522,7 @@ impl Program {
 
     pub(super) fn parse(
         chunk: Chunk<'_>,
-        stage: ShaderStage,
+        stage: Stage,
         input: &[Input],
         output: &[Input],
     ) -> Result<Self, ShaderError> {
@@ -501,7 +552,11 @@ impl Program {
                 "DXBC program length mismatch",
             ));
         }
-        let stage_code = u32::from(stage == ShaderStage::Vertex);
+        let stage_code = match stage {
+            Stage::Pixel => 0,
+            Stage::Vertex => 1,
+            Stage::Compute => 5,
+        };
         if version_token >> 16 != stage_code || version_token & 0xff00 != 0 {
             return Err(ShaderError::invalid(
                 chunk.offset,
@@ -512,7 +567,7 @@ impl Program {
             ((version_token >> 4) & 15) as u8,
             (version_token & 15) as u8,
         );
-        if !matches!(version, (4, 0 | 1) | (5, 0)) {
+        if !matches!(version, (4, 0 | 1) | (5, 0)) || stage == Stage::Compute && version != (5, 0) {
             return Err(ShaderError::unsupported(
                 chunk.offset,
                 "DXBC shader model version",
@@ -529,6 +584,9 @@ impl Program {
             textures: Vec::new(),
             samplers: Vec::new(),
             sample_pairs: Vec::new(),
+            compute_inputs: [0; 4],
+            workgroup_size: None,
+            storage: Vec::new(),
             input_read: [0; MAX_SIGNATURE_REGISTERS],
         };
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
@@ -538,6 +596,7 @@ impl Program {
         let mut read_textures = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
+        let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut defined = Defined::default();
         let mut branches: Vec<Branch> = Vec::new();
         let mut declarations = true;
@@ -577,13 +636,100 @@ impl Program {
             let controls = token & 0x00ff_f800;
             let code = token & 2047;
             match code {
-                88..=90 | 95..=104 | 106 if !declarations => {
+                88..=90 | 95..=104 | 106 | 155 | 157..=158 | 161..=162 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
                     ));
                 }
+                155 if stage == Stage::Compute => {
+                    let size = [operands.take()?, operands.take()?, operands.take()?];
+                    if controls != 0
+                        || size.contains(&0)
+                        || size[2] > 64
+                        || size[0]
+                            .checked_mul(size[1])
+                            .and_then(|xy| xy.checked_mul(size[2]))
+                            .is_none_or(|threads| threads > 1024)
+                        || program.workgroup_size.replace(size).is_some()
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC thread group declaration",
+                        ));
+                    }
+                }
+                157..=158 | 161..=162 if stage == Stage::Compute => {
+                    let operand = operands.operand()?;
+                    if controls != 0
+                        || !matches!(operand.selection, Selection::Empty)
+                        || !matches!(operand.modifier, Modifier::Identity)
+                    {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC storage declaration controls",
+                        ));
+                    }
+                    let (access, slot) = match (code, operand.register) {
+                        (157..=158, Register::Uav(slot)) if slot < 8 => {
+                            (StorageAccess::ReadWrite, slot)
+                        }
+                        (161..=162, Register::Resource(slot)) if slot < 128 => {
+                            (StorageAccess::ReadOnly, slot)
+                        }
+                        _ => return Err(ShaderError::invalid(at, "invalid DXBC storage register")),
+                    };
+                    let kind = if matches!(code, 158 | 162) {
+                        let stride = operands.take()?;
+                        if stride == 0 || stride > 2048 || !stride.is_multiple_of(4) {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC structured buffer stride",
+                            ));
+                        }
+                        StorageKind::Structured { stride }
+                    } else {
+                        StorageKind::Raw
+                    };
+                    if program.storage_at(operand.register).is_some() {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "duplicate DXBC storage declaration",
+                        ));
+                    }
+                    program.storage.push(StorageUse { slot, access, kind });
+                }
+                95 if stage == Stage::Compute => {
+                    let operand = operands.operand()?;
+                    let Register::ComputeInput(input) = operand.register else {
+                        return Err(ShaderError::invalid(at, "invalid DXBC compute input"));
+                    };
+                    let mask = if input == ComputeInput::Index
+                        && matches!(operand.selection, Selection::Empty)
+                    {
+                        1
+                    } else {
+                        operand.write_mask(at)?
+                    };
+                    let allowed = if input == ComputeInput::Index { 1 } else { 7 };
+                    if controls != 0
+                        || !matches!(operand.modifier, Modifier::Identity)
+                        || mask & !allowed != 0
+                        || std::mem::replace(&mut program.compute_inputs[input as usize], mask) != 0
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC compute input declaration",
+                        ));
+                    }
+                }
                 88 | 90 => {
+                    if stage == Stage::Compute {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC compute sampled textures",
+                        ));
+                    }
                     let operand = operands.operand()?;
                     if !matches!(operand.selection, Selection::Empty)
                         || !matches!(operand.modifier, Modifier::Identity)
@@ -669,11 +815,9 @@ impl Program {
                             "invalid DXBC constant buffer declaration",
                         ));
                     }
-                    program.constants.push(ConstantBuffer {
-                        stage,
-                        slot,
-                        registers,
-                    });
+                    program
+                        .constants
+                        .push(ComputeConstantBuffer { slot, registers });
                 }
                 95..=103 => {
                     let file = if code <= 100 {
@@ -685,7 +829,7 @@ impl Program {
                     let mask = operand.write_mask(at)?;
                     let (signature, masks, register) = match (file, operand.register) {
                         (File::Input, Register::Input(index))
-                            if (code <= 97) == (stage == ShaderStage::Vertex) =>
+                            if (code <= 97) == (stage == Stage::Vertex) =>
                         {
                             (input, &mut program.input_masks, index)
                         }
@@ -714,7 +858,7 @@ impl Program {
                                 ));
                             }
                         },
-                        101 if stage == ShaderStage::Pixel => SystemValue::Target,
+                        101 if stage == Stage::Pixel => SystemValue::Target,
                         _ => SystemValue::Arbitrary,
                     };
                     let valid_mask = signature
@@ -795,7 +939,7 @@ impl Program {
                         });
                         Step::If { condition, nonzero }
                     } else {
-                        if stage != ShaderStage::Pixel {
+                        if stage != Stage::Pixel {
                             return Err(ShaderError::invalid(
                                 at,
                                 "DXBC discard requires the pixel stage",
@@ -859,6 +1003,52 @@ impl Program {
                         saturate: controls != 0,
                     });
                 }
+                166 | 168 if stage == Stage::Compute && controls == 0 => {
+                    declarations = false;
+                    let destination = operands.operand()?;
+                    let mask = destination.write_mask(at)?;
+                    let storage = program
+                        .storage_at(destination.register)
+                        .filter(|binding| binding.access == StorageAccess::ReadWrite)
+                        .ok_or_else(|| {
+                            ShaderError::invalid(at, "undeclared DXBC unordered access view")
+                        })?;
+                    if (code == 166) != matches!(storage.kind, StorageKind::Raw)
+                        || !matches!(mask, 1 | 3 | 7 | 15)
+                    {
+                        return Err(ShaderError::invalid(at, "invalid DXBC storage store"));
+                    }
+                    let address = operands.operand()?.source(at)?;
+                    let offset = if code == 168 {
+                        Some(operands.operand()?.source(at)?)
+                    } else {
+                        None
+                    };
+                    let value = operands.operand()?.source(at)?;
+                    for (source, mask) in [
+                        (Some(&address), 1),
+                        (offset.as_ref(), 1),
+                        (Some(&value), mask),
+                    ] {
+                        if let Some(source) = source {
+                            if !matches!(source.modifier, Modifier::Identity) {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC storage operand modifier",
+                                ));
+                            }
+                            program.read(source, mask, &defined, &mut read_constants, at)?;
+                        }
+                    }
+                    used_storage[storage.bounds_index() as usize] = true;
+                    program.instructions.push(Step::Store {
+                        storage,
+                        address,
+                        offset,
+                        value,
+                        mask,
+                    });
+                }
                 _ => {
                     declarations = false;
                     let (mut operation, source_count) = Op::new(code, at)?;
@@ -868,7 +1058,13 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if operation.samples() && stage != ShaderStage::Pixel {
+                    if stage == Stage::Compute && matches!(operation, Op::Load) {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC compute sampled textures",
+                        ));
+                    }
+                    if operation.samples() && stage != Stage::Pixel {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC sample requires the pixel stage",
@@ -921,7 +1117,23 @@ impl Program {
                     {
                         return Err(ShaderError::invalid(at, "DXBC movc condition modifier"));
                     }
-                    let (read, values) = if matches!(operation, Op::Load) || operation.samples() {
+                    let (read, values) = if matches!(operation, Op::LoadRaw | Op::LoadStructured) {
+                        let binding = program
+                            .storage_at(sources[source_count - 1].register)
+                            .ok_or_else(|| {
+                                ShaderError::invalid(at, "undeclared DXBC storage buffer")
+                            })?;
+                        if matches!(operation, Op::LoadRaw)
+                            != matches!(binding.kind, StorageKind::Raw)
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC storage load kind mismatch",
+                            ));
+                        }
+                        used_storage[binding.bounds_index() as usize] = true;
+                        (1, &sources[..source_count - 1])
+                    } else if matches!(operation, Op::Load) || operation.samples() {
                         let Register::Resource(texture) = sources[1].register else {
                             return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
                         };
@@ -991,10 +1203,22 @@ impl Program {
                 "DXBC shader has no return",
             ));
         }
+        if stage == Stage::Compute && program.workgroup_size.is_none() {
+            return Err(ShaderError::invalid(
+                chunk.offset,
+                "missing DXBC thread group declaration",
+            ));
+        }
+        program
+            .storage
+            .retain(|binding| used_storage[binding.bounds_index() as usize]);
         program.written_outputs = defined.outputs;
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);
+        let Some(stage) = stage.graphics() else {
+            return Ok(program);
+        };
         program.textures = read_textures
             .into_iter()
             .enumerate()

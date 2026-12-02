@@ -4,6 +4,32 @@ mod container;
 mod tokens;
 mod wgsl;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stage {
+    Vertex,
+    Pixel,
+    Compute,
+}
+
+impl Stage {
+    fn graphics(self) -> Option<ShaderStage> {
+        match self {
+            Self::Vertex => Some(ShaderStage::Vertex),
+            Self::Pixel => Some(ShaderStage::Pixel),
+            Self::Compute => None,
+        }
+    }
+}
+
+impl From<ShaderStage> for Stage {
+    fn from(stage: ShaderStage) -> Self {
+        match stage {
+            ShaderStage::Vertex => Self::Vertex,
+            ShaderStage::Pixel => Self::Pixel,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ComponentType {
     Float,
@@ -41,6 +67,100 @@ pub struct ConstantBuffer {
     pub stage: ShaderStage,
     pub slot: u32,
     pub registers: u32,
+}
+
+pub const STORAGE_BOUNDS_BINDING: u32 = 150;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StorageKind {
+    Raw,
+    Structured { stride: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StorageAccess {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct StorageUse {
+    pub slot: u32,
+    pub access: StorageAccess,
+    pub kind: StorageKind,
+}
+
+impl StorageUse {
+    pub const fn bounds_index(self) -> u32 {
+        match self.access {
+            StorageAccess::ReadOnly => self.slot,
+            StorageAccess::ReadWrite => 128 + self.slot,
+        }
+    }
+
+    pub const fn binding(self) -> u32 {
+        14 + self.bounds_index()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ComputeConstantBuffer {
+    pub slot: u32,
+    pub registers: u32,
+}
+
+#[derive(Debug)]
+pub struct ComputeShader {
+    source: String,
+    workgroup_size: [u32; 3],
+    constants: Vec<ComputeConstantBuffer>,
+    storage: Vec<StorageUse>,
+}
+
+impl ComputeShader {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        let container::Container {
+            program,
+            aon9,
+            input,
+            output,
+        } = container::Container::parse(bytes)?;
+        if aon9.is_some() || !input.is_empty() || !output.is_empty() {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "invalid DXBC compute interface",
+            ));
+        }
+        let shader = Shader {
+            stage: Stage::Compute,
+            downlevel: None,
+            program: tokens::Program::parse(program, Stage::Compute, &input, &output)?,
+            input,
+            output,
+        };
+        Ok(Self {
+            source: wgsl::emit_compute(&shader),
+            workgroup_size: shader.program.workgroup_size.unwrap(),
+            constants: shader.program.constants,
+            storage: shader.program.storage,
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn workgroup_size(&self) -> [u32; 3] {
+        self.workgroup_size
+    }
+
+    pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
+        &self.constants
+    }
+
+    pub fn storage_buffers(&self) -> &[StorageUse] {
+        &self.storage
+    }
 }
 
 pub const SAMPLED_RESOURCE_GROUP: u32 = 2;
@@ -107,7 +227,7 @@ const fn resource_binding_base(stage: ShaderStage) -> u32 {
 
 #[derive(Debug)]
 pub struct Shader {
-    stage: ShaderStage,
+    stage: Stage,
     downlevel: Option<DownlevelProfile>,
     input: Vec<Input>,
     output: Vec<Input>,
@@ -124,7 +244,7 @@ impl Shader {
         } = container::Container::parse(bytes)?;
         let program_offset = program.offset;
         let downlevel = aon9.map(|part| part.downlevel_profile(stage)).transpose()?;
-        let program = tokens::Program::parse(program, stage, &input, &output)?;
+        let program = tokens::Program::parse(program, stage.into(), &input, &output)?;
         if downlevel.is_some() && program.version != (4, 0) {
             return Err(ShaderError::invalid(
                 program_offset,
@@ -198,7 +318,7 @@ impl Shader {
             }
         }
         Ok(Self {
-            stage,
+            stage: stage.into(),
             downlevel,
             input,
             output,
@@ -241,7 +361,7 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn link(vertex: &Shader, pixel: &Shader) -> Result<Self, ShaderError> {
-        if vertex.stage != ShaderStage::Vertex || pixel.stage != ShaderStage::Pixel {
+        if vertex.stage != Stage::Vertex || pixel.stage != Stage::Pixel {
             return Err(ShaderError::invalid(0, "incorrect DXBC pipeline stages"));
         }
         let vertex_id = vertex.reads_system_value(SystemValue::VertexId);
@@ -255,12 +375,19 @@ impl Pipeline {
             .any(|instruction| matches!(instruction.operation, tokens::Op::Load));
         let (source, varying_count) =
             wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
-        let constants = vertex
-            .program
-            .constants
-            .iter()
-            .chain(&pixel.program.constants)
-            .copied()
+        let constants = [vertex, pixel]
+            .into_iter()
+            .flat_map(|shader| {
+                shader
+                    .program
+                    .constants
+                    .iter()
+                    .map(move |range| ConstantBuffer {
+                        stage: shader.stage.graphics().unwrap(),
+                        slot: range.slot,
+                        registers: range.registers,
+                    })
+            })
             .collect();
         let textures = vertex
             .program

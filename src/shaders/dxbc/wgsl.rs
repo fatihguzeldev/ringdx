@@ -1,9 +1,13 @@
 use super::{
-    ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, ShaderStage,
+    ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, Stage,
     SystemValue, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
     tokens::{Compare, Modifier, Op, Register, Source, Step},
 };
 use std::fmt::Write;
+
+mod compute;
+
+pub(super) use compute::emit_compute;
 
 const LANES: &[u8; 4] = b"xyzw";
 const FLOAT: &str = "vec4<f32>";
@@ -31,16 +35,16 @@ fn ty(element: &Input, mask: u8) -> String {
     }
 }
 
-fn scoped_constant(stage: ShaderStage, slot: u32) -> String {
-    let stage = if stage == ShaderStage::Vertex {
-        "vs"
-    } else {
-        "ps"
+fn scoped_constant(stage: Stage, slot: u32) -> String {
+    let stage = match stage {
+        Stage::Vertex => "vs",
+        Stage::Pixel => "ps",
+        Stage::Compute => "cs",
     };
     format!("cb_{stage}_{slot}")
 }
 
-fn register(reg: Register, stage: ShaderStage) -> String {
+fn register(reg: Register, stage: Stage) -> String {
     match reg {
         Register::Temp(n) => format!("r{n}"),
         Register::Input(n) => format!("v{n}"),
@@ -51,11 +55,14 @@ fn register(reg: Register, stage: ShaderStage) -> String {
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
         }
-        Register::Sampler(_) | Register::Resource(_) | Register::Null => unreachable!(),
+        Register::ComputeInput(input) => compute::input_vector(input),
+        Register::Sampler(_) | Register::Resource(_) | Register::Uav(_) | Register::Null => {
+            unreachable!()
+        }
     }
 }
 
-fn source_bits(src: Source, stage: ShaderStage) -> String {
+fn source_bits(src: Source, stage: Stage) -> String {
     let value = register(src.register, stage);
     let value = if src.swizzle == [0, 1, 2, 3] {
         value
@@ -83,7 +90,7 @@ fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
     shader.program.textures[index]
 }
 
-fn coordinates(src: Source, stage: ShaderStage, texture: TextureUse) -> String {
+fn coordinates(src: Source, stage: Stage, texture: TextureUse) -> String {
     let bits = source_bits(src, stage);
     let lanes = if texture.dimension == TextureDimension::D2 {
         "xy"
@@ -93,8 +100,11 @@ fn coordinates(src: Source, stage: ShaderStage, texture: TextureUse) -> String {
     format!("bitcast<{FLOAT}>({bits}).{lanes}")
 }
 
-fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize) -> String {
+fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize, mask: u8) -> String {
     let stage = shader.stage;
+    if matches!(op, Op::LoadRaw | Op::LoadStructured) {
+        return compute::storage_load(shader, source, mask);
+    }
     if matches!(op, Op::Load) || op.samples() {
         let texture = sampled_texture(source, shader);
         let binding = texture.binding();
@@ -106,7 +116,7 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize) -> String {
             } else {
                 "xyz"
             };
-            let stage = usize::from(stage == ShaderStage::Pixel);
+            let stage = usize::from(stage == Stage::Pixel);
             let word = lane((texture.slot / u32::BITS) as u8);
             let bit = texture.slot % u32::BITS;
             let fallback = format!("f32((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
@@ -118,7 +128,7 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize) -> String {
             unreachable!()
         };
         let sampler = SamplerUse {
-            stage,
+            stage: stage.graphics().unwrap(),
             slot: sampler,
         }
         .binding();
@@ -216,7 +226,7 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize) -> String {
 fn emit_write(
     result: &mut String,
     (destination, mask): (Register, u8),
-    stage: ShaderStage,
+    stage: Stage,
     expression: String,
     saturate: bool,
     local: std::fmt::Arguments<'_>,
@@ -301,12 +311,31 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 writeln!(result, "if {} {{ discard; }}", test(*condition, *nonzero)).unwrap();
                 continue;
             }
+            Step::Store {
+                storage,
+                address,
+                offset,
+                value,
+                mask,
+            } => {
+                let (address, offset) = compute::storage_address(*address, *offset);
+                let value = source_bits(*value, shader.stage);
+                writeln!(
+                    result,
+                    "cs_store{}({address}, {offset}, {value}, {}u);",
+                    storage.binding(),
+                    mask.count_ones()
+                )
+                .unwrap();
+                continue;
+            }
         };
         let expr = evaluate(
             instruction.operation,
             &instruction.sources[..instruction.source_count],
             shader,
             i,
+            instruction.mask,
         );
         emit_write(
             result,
@@ -497,98 +526,8 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
     Ok(varyings)
 }
 
-pub(super) fn link(
-    vertex: &Shader,
-    pixel: &Shader,
-    draw_offsets: bool,
-    uses_texture_load: bool,
-) -> Result<(String, u32), ShaderError> {
-    let mut positions = vertex
-        .output
-        .iter()
-        .filter(|output| output.system_value == SystemValue::Position);
-    let position = positions
-        .next()
-        .ok_or_else(|| ShaderError::invalid(0, "DXBC vertex shader must write SV_Position"))?;
-    if positions.next().is_some()
-        || vertex.program.written_outputs[position.location as usize] != 15
-    {
-        return Err(ShaderError::invalid(
-            0,
-            "DXBC vertex shader has invalid SV_Position",
-        ));
-    }
-    let [target] = pixel.output.as_slice() else {
-        return Err(ShaderError::unsupported(
-            0,
-            "DXBC draw requires a single color target",
-        ));
-    };
-    if pixel.program.written_outputs[target.location as usize] != 15 {
-        return Err(ShaderError::unsupported(
-            0,
-            "DXBC color target must write all channels",
-        ));
-    }
-    let varyings = link_varyings(vertex, pixel)?;
-    let mut result = String::new();
-    if draw_offsets {
-        result.push_str("@group(1) @binding(0) var<uniform> dx_draw_offsets: vec4<u32>;\n");
-    }
-    for shader in [vertex, pixel] {
-        for cb in &shader.program.constants {
-            let binding = cb.slot
-                + if cb.stage == ShaderStage::Vertex {
-                    0
-                } else {
-                    14
-                };
-            let name = scoped_constant(cb.stage, cb.slot);
-            writeln!(
-                result,
-                "@group(0) @binding({binding}) var<uniform> {name}: array<{BITS}, {}>;",
-                cb.registers
-            )
-            .unwrap();
-        }
-        for texture in &shader.program.textures {
-            let binding = texture.binding();
-            let texture_type = match texture.dimension {
-                TextureDimension::D2 => "texture_2d<f32>",
-                TextureDimension::D3 => "texture_3d<f32>",
-                TextureDimension::Cube => "texture_cube<f32>",
-            };
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {texture_type};").unwrap();
-        }
-        for sampler in &shader.program.samplers {
-            let binding = sampler.binding();
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
-        }
-    }
-    if uses_texture_load {
-        writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
-        for (dimension, count, lanes) in [
-            (TextureDimension::D2, 2, "xy"),
-            (TextureDimension::D3, 3, "xyz"),
-        ] {
-            if [vertex, pixel].iter().any(|shader| {
-                shader
-                    .program
-                    .textures
-                    .iter()
-                    .any(|texture| texture.dimension == dimension)
-            }) {
-                // D3D clears present channels and keeps format defaults for missing channels.
-                writeln!(result, "fn dx_load_{lanes}(tex: texture_{count}d<f32>, address: {BITS}, fallback_alpha: f32) -> {FLOAT} {{
-                    let fallback = {FLOAT}(0.0, 0.0, 0.0, fallback_alpha);
-                    if address.w >= textureNumLevels(tex) {{ return fallback; }}
-                    if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return fallback; }}
-                    return textureLoad(tex, vec{count}<i32>(address.{lanes}), i32(address.w));
-                }}").unwrap();
-            }
-        }
-    }
-    if [vertex, pixel].iter().any(|shader| {
+fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
+    if shaders.iter().any(|shader| {
         shader
             .program
             .instructions
@@ -606,7 +545,7 @@ pub(super) fn link(
         }\n",
         );
     }
-    if [vertex, pixel]
+    if shaders
         .iter()
         .any(|shader| shader.program.instructions.iter().any(Step::saturates))
     {
@@ -616,7 +555,7 @@ pub(super) fn link(
             return dx_flush_denorm(bitcast<vec4<u32>>(select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), nan)));
         }\n");
     }
-    let uses_extrema = [vertex, pixel].iter().any(|shader| {
+    let uses_extrema = shaders.iter().any(|shader| {
         shader
             .program
             .instructions
@@ -624,7 +563,7 @@ pub(super) fn link(
             .filter_map(Step::write)
             .any(|inst| matches!(inst.operation, Op::Min | Op::Max))
     });
-    let uses_float_comparison = [vertex, pixel].iter().any(|shader| {
+    let uses_float_comparison = shaders.iter().any(|shader| {
         shader
             .program
             .instructions
@@ -670,6 +609,95 @@ pub(super) fn link(
         }\n",
         );
     }
+}
+
+pub(super) fn link(
+    vertex: &Shader,
+    pixel: &Shader,
+    draw_offsets: bool,
+    uses_texture_load: bool,
+) -> Result<(String, u32), ShaderError> {
+    let mut positions = vertex
+        .output
+        .iter()
+        .filter(|output| output.system_value == SystemValue::Position);
+    let position = positions
+        .next()
+        .ok_or_else(|| ShaderError::invalid(0, "DXBC vertex shader must write SV_Position"))?;
+    if positions.next().is_some()
+        || vertex.program.written_outputs[position.location as usize] != 15
+    {
+        return Err(ShaderError::invalid(
+            0,
+            "DXBC vertex shader has invalid SV_Position",
+        ));
+    }
+    let [target] = pixel.output.as_slice() else {
+        return Err(ShaderError::unsupported(
+            0,
+            "DXBC draw requires a single color target",
+        ));
+    };
+    if pixel.program.written_outputs[target.location as usize] != 15 {
+        return Err(ShaderError::unsupported(
+            0,
+            "DXBC color target must write all channels",
+        ));
+    }
+    let varyings = link_varyings(vertex, pixel)?;
+    let mut result = String::new();
+    if draw_offsets {
+        result.push_str("@group(1) @binding(0) var<uniform> dx_draw_offsets: vec4<u32>;\n");
+    }
+    for shader in [vertex, pixel] {
+        for cb in &shader.program.constants {
+            let binding = cb.slot + if shader.stage == Stage::Vertex { 0 } else { 14 };
+            let name = scoped_constant(shader.stage, cb.slot);
+            writeln!(
+                result,
+                "@group(0) @binding({binding}) var<uniform> {name}: array<{BITS}, {}>;",
+                cb.registers
+            )
+            .unwrap();
+        }
+        for texture in &shader.program.textures {
+            let binding = texture.binding();
+            let texture_type = match texture.dimension {
+                TextureDimension::D2 => "texture_2d<f32>",
+                TextureDimension::D3 => "texture_3d<f32>",
+                TextureDimension::Cube => "texture_cube<f32>",
+            };
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {texture_type};").unwrap();
+        }
+        for sampler in &shader.program.samplers {
+            let binding = sampler.binding();
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
+        }
+    }
+    if uses_texture_load {
+        writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
+        for (dimension, count, lanes) in [
+            (TextureDimension::D2, 2, "xy"),
+            (TextureDimension::D3, 3, "xyz"),
+        ] {
+            if [vertex, pixel].iter().any(|shader| {
+                shader
+                    .program
+                    .textures
+                    .iter()
+                    .any(|texture| texture.dimension == dimension)
+            }) {
+                // D3D clears present channels and keeps format defaults for missing channels.
+                writeln!(result, "fn dx_load_{lanes}(tex: texture_{count}d<f32>, address: {BITS}, fallback_alpha: f32) -> {FLOAT} {{
+                    let fallback = {FLOAT}(0.0, 0.0, 0.0, fallback_alpha);
+                    if address.w >= textureNumLevels(tex) {{ return fallback; }}
+                    if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return fallback; }}
+                    return textureLoad(tex, vec{count}<i32>(address.{lanes}), i32(address.w));
+                }}").unwrap();
+            }
+        }
+    }
+    emit_numeric_helpers(&mut result, &[vertex, pixel]);
     result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");
     for (i, varying) in varyings.iter().enumerate() {
         writeln!(

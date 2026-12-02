@@ -123,6 +123,7 @@ async function run() {
     "verify_d3d9_mono_texture",
     "verify_d3d9_depth_planes",
     "verify_d3d9_blend_stencil",
+    "verify_multisample_rendering",
     "verify_polygon_fill",
     "verify_clipped_point_and_mrt_clear",
     "verify_d3d9_depth_bias",

@@ -32,6 +32,7 @@ mod browser {
     include!("texture_keys.rs");
     include!("shared_texture.rs");
     include!("programmed_raster.rs");
+    include!("multisample.rs");
     include!("polygon_fill.rs");
     include!("vertex_blending.rs");
     include!("process_readback.rs");

@@ -643,6 +643,10 @@ impl Render for Renderer {
         Some(self.fallback_adapter)
     }
 
+    fn modern_vertex_streams(&self) -> u32 {
+        modern::guest_streams(&self.limits)
+    }
+
     fn supports_modern_draw(&self) -> bool {
         true
     }

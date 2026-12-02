@@ -87,7 +87,7 @@ impl ConstantBuffer {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Pipeline {
     pub(crate) source: Rc<str>,
     /// Active streams in ascending guest slot order.

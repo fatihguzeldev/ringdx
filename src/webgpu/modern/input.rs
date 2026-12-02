@@ -8,9 +8,25 @@ use std::{
     rc::{Rc, Weak},
 };
 
+pub(super) mod pack;
+
 type Result<T> = std::result::Result<T, RenderError>;
 
 pub(super) const INPUT_SLOTS: usize = 32;
+
+pub(in crate::webgpu) fn guest_streams(limits: &wgpu::Limits) -> u32 {
+    let physical = limits.max_vertex_buffers;
+    if physical >= 2 && limits.max_vertex_buffer_array_stride >= 16 * 16 {
+        physical.max(limits.max_vertex_attributes.min(16))
+    } else {
+        physical
+    }
+}
+
+pub(super) struct Validated {
+    pub strides: [u32; INPUT_SLOTS],
+    pub vertices: Range<u64>,
+}
 
 #[derive(Debug)]
 struct Scanned {
@@ -90,7 +106,8 @@ pub(super) fn validate(
     draw: &Draw<'_>,
     limits: &wgpu::Limits,
     scanned: &mut IndexBounds,
-) -> Result<[u32; INPUT_SLOTS]> {
+    streams: u32,
+) -> Result<Validated> {
     let view = draw.viewport;
     let extent = limits.max_texture_dimension_2d as f32;
     if draw.target.sample_count() != 1
@@ -119,7 +136,7 @@ pub(super) fn validate(
         return Err(RenderError::InvalidCall);
     }
 
-    let last_vertex = if let Some(idx) = draw.indices {
+    let vertices = if let Some(idx) = draw.indices {
         if idx.data.len().next_multiple_of(4) as u64 > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
@@ -129,17 +146,18 @@ pub(super) fn validate(
             if i64::from(min) + base < 0 {
                 return Err(RenderError::InvalidCall);
             }
-            Some(u64::from(
-                u32::try_from(i64::from(max) + base).map_err(|_| RenderError::InvalidCall)?,
-            ))
+            let start =
+                u64::try_from(i64::from(min) + base).map_err(|_| RenderError::InvalidCall)?;
+            let end = u32::try_from(i64::from(max) + base).map_err(|_| RenderError::InvalidCall)?;
+            start..u64::from(end) + 1
         } else {
-            None
+            0..0
         }
     } else {
         if draw.base_vertex != 0 {
             return Err(RenderError::InvalidCall);
         }
-        (!draw.range.is_empty()).then(|| u64::from(draw.range.end - 1))
+        u64::from(draw.range.start)..u64::from(draw.range.end)
     };
 
     let mut strides = [0; INPUT_SLOTS];
@@ -148,7 +166,7 @@ pub(super) fn validate(
     for (i, input) in draw.pipeline.inputs.iter().enumerate() {
         let slot = input.slot as usize;
         if slot >= INPUT_SLOTS
-            || i >= limits.max_vertex_buffers as usize
+            || i >= streams as usize
             || previous.is_some_and(|s| s >= slot)
             || input.attributes.is_empty()
         {
@@ -198,7 +216,7 @@ pub(super) fn validate(
         let last = if input.per_instance {
             (!draw.instances.is_empty()).then(|| u64::from(draw.instances.end - 1))
         } else {
-            last_vertex
+            (!vertices.is_empty()).then(|| vertices.end - 1)
         };
         if last.is_some_and(|last| {
             u64::from(buffer.byte_offset) + last * u64::from(stride) + u64::from(extent)
@@ -208,5 +226,5 @@ pub(super) fn validate(
         }
         strides[i] = stride;
     }
-    Ok(strides)
+    Ok(Validated { strides, vertices })
 }

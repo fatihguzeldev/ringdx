@@ -229,7 +229,10 @@ fn qualify_with(
     coverage: &Coverage,
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
-    let limits = renderer.device_limits();
+    let limits = DeviceLimits {
+        streams: renderer.modern_vertex_streams(),
+        ..renderer.device_limits()
+    };
     let executable = renderer.is_fallback_adapter() == Some(false)
         && renderer.supports_modern_draw()
         && renderer.supports_queue_completion();

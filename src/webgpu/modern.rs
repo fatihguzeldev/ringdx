@@ -4,6 +4,8 @@ mod pipeline;
 mod textures;
 mod uniforms;
 
+pub(super) use input::guest_streams;
+
 use super::{Renderer, Resident, Result, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
@@ -23,6 +25,7 @@ pub(super) struct State {
     commands: Vec<Command>,
     recent: [Option<Rc<Bindings>>; 2],
     scanned: input::IndexBounds,
+    packed: input::pack::Cache,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     texture_cache: textures::Cache,
@@ -147,6 +150,7 @@ impl State {
     pub(super) fn prune_bindings(&mut self) {
         self.texture_cache.retain(textures::Bindings::live);
         self.uniforms.prune_bindings();
+        self.packed.prune();
         for recent in &mut self.recent {
             if recent.as_ref().is_some_and(|entry| {
                 entry.owner.strong_count() == 0
@@ -212,10 +216,30 @@ impl Renderer {
         } else {
             None
         };
-        let strides = input::validate(draw, &self.limits, &mut self.modern.scanned)?;
+        let physical_streams = self.limits.max_vertex_buffers;
+        let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
+        let available_streams = if overflow {
+            guest_streams(&self.limits)
+        } else {
+            physical_streams
+        };
+        let validated = input::validate(
+            draw,
+            &self.limits,
+            &mut self.modern.scanned,
+            available_streams,
+        )?;
+        if overflow {
+            let packed = self.modern.packed.prepare(
+                draw,
+                validated.vertices,
+                self.limits.max_buffer_size,
+            )?;
+            return self.render_modern(&packed.draw(draw));
+        }
         uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits)?;
-        let key = pipeline::Key::new(draw, strides, depth_format);
+        let key = pipeline::Key::new(draw, validated.strides, depth_format);
         let bindings = if let Some(recent) = self
             .modern
             .recent

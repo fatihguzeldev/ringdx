@@ -57,9 +57,13 @@ pub struct Device(dxgi::Device, Rc<context::ContextState>, creation::Profile);
 
 impl Device {
     pub fn new(adapter: dxgi::Adapter, renderer: &impl Renderer) -> Self {
+        let limits = crate::graphics::DeviceLimits {
+            streams: renderer.modern_vertex_streams(),
+            ..renderer.device_limits()
+        };
         Self(
             dxgi::Device::new(adapter, renderer),
-            Rc::new(context::ContextState::new(renderer.device_limits())),
+            Rc::new(context::ContextState::new(limits)),
             creation::Profile::for_renderer(renderer),
         )
     }

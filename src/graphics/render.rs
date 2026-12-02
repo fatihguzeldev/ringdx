@@ -534,6 +534,9 @@ pub trait Renderer {
         self.draw(prepared.draw)
     }
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
+    fn modern_vertex_streams(&self) -> u32 {
+        self.device_limits().streams
+    }
     fn supports_modern_draw(&self) -> bool {
         false
     }

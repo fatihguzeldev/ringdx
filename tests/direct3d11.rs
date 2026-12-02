@@ -1,10 +1,12 @@
 use ringdx::{
     direct3d11::{Device, Error},
     dxgi::{AdapterDesc, Factory},
-    graphics::{Clear, DeviceLoss, Draw, Image, RenderError, Renderer},
+    graphics::{Clear, DeviceLoss, Draw, Image, RenderError, Renderer, modern},
 };
 use std::{
     future::Future,
+    ops::Range,
+    rc::Rc,
     task::{Context, Poll, Waker},
 };
 
@@ -28,6 +30,18 @@ struct TestRenderer {
     submissions: usize,
     clears: Vec<(Image, [f32; 4])>,
     remove_on_submit: bool,
+    modern_draws: Vec<CapturedDraw>,
+}
+
+struct CapturedDraw {
+    target: u64,
+    pipeline: Rc<modern::Pipeline>,
+    vertex: Rc<[u8]>,
+    constants: [Option<Rc<[u8]>>; 2],
+    range: Range<u32>,
+    instances: Range<u32>,
+    index_offset: Option<u32>,
+    base_vertex: i32,
 }
 
 impl Renderer for TestRenderer {
@@ -36,6 +50,19 @@ impl Renderer for TestRenderer {
     }
     fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
+    }
+    fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> Result<(), RenderError> {
+        self.modern_draws.push(CapturedDraw {
+            target: draw.target.id(),
+            pipeline: draw.pipeline.clone(),
+            vertex: draw.streams[3].as_ref().unwrap().data.clone(),
+            constants: std::array::from_fn(|stage| draw.constants[stage][1].clone()),
+            range: draw.range.clone(),
+            instances: draw.instances.clone(),
+            index_offset: draw.indices.map(|index| index.byte_offset),
+            base_vertex: draw.base_vertex,
+        });
+        Ok(())
     }
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError> {
         self.clears
@@ -390,6 +417,180 @@ fn shader_and_input_layout_objects_validate_stages_semantics_and_owners() {
         other.create_input_layout(&[position, color], &vertex),
         Err(Error::INVALID_ARGUMENT)
     ));
+}
+
+#[test]
+fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submission() {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferUsage, InputElement},
+        dxgi,
+        graphics::{
+            Cull, PixelFormat,
+            modern::{VertexFormat, Viewport},
+            programmable::{Assembly, IndexWidth},
+        },
+        shaders::ShaderStage,
+    };
+
+    let mut queue = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let mut chain = ready(factory.create_swap_chain(
+        device.dxgi_device(),
+        &mut queue,
+        dxgi::SwapChainDesc {
+            width: 16,
+            height: 16,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 2,
+            effect: dxgi::SwapEffect::Sequential,
+            output: dxgi::Output::Headless,
+        },
+    ))
+    .unwrap();
+    let target = chain.get_buffer(0).unwrap();
+    let first_storage = target.storage_id();
+    let view = device
+        .create_render_target_view(&device.texture_from_back_buffer(target).unwrap())
+        .unwrap();
+    let context = device.immediate_context();
+    context.set_render_target(Some(&view)).unwrap();
+    context
+        .set_viewport(Some(Viewport {
+            x: 2.5,
+            y: 0.0,
+            width: 8.,
+            height: 8.,
+            near: 0.1,
+            far: 0.9,
+        }))
+        .unwrap();
+    context.set_topology(Some(Assembly::Triangles)).unwrap();
+    context.set_cull_mode(Cull::None).unwrap();
+
+    let vertex = device
+        .create_vertex_shader(&dxbc_fixtures::constant_vertex_shader())
+        .unwrap();
+    let pixel = device
+        .create_pixel_shader(&dxbc_fixtures::constant_pixel_shader())
+        .unwrap();
+    let position = InputElement {
+        semantic: "POSITION",
+        semantic_index: 0,
+        format: VertexFormat::Float4,
+        slot: 3,
+        offset: 0,
+        per_instance: false,
+    };
+    let layout = device
+        .create_input_layout(
+            &[
+                position,
+                InputElement {
+                    semantic: "COLOR",
+                    offset: u32::MAX,
+                    ..position
+                },
+            ],
+            &vertex,
+        )
+        .unwrap();
+    context.set_vertex_shader(Some(&vertex)).unwrap();
+    context.set_pixel_shader(Some(&pixel)).unwrap();
+    context.set_input_layout(Some(&layout)).unwrap();
+
+    let vertex_data = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: 164,
+                usage: BufferUsage::Default,
+                bind: BufferBind::VERTEX,
+            },
+            Some(&[11; 164]),
+        )
+        .unwrap();
+    let index = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: 10,
+                usage: BufferUsage::Immutable,
+                bind: BufferBind::INDEX,
+            },
+            Some(&[0; 10]),
+        )
+        .unwrap();
+    let constants = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: 16,
+                usage: BufferUsage::Default,
+                bind: BufferBind::CONSTANT,
+            },
+            Some(&[33; 16]),
+        )
+        .unwrap();
+    context
+        .set_vertex_buffer(3, Some(&vertex_data), 32, 4)
+        .unwrap();
+    context
+        .set_index_buffer(Some(&index), IndexWidth::U16, 2)
+        .unwrap();
+    context
+        .set_constant_buffer(ShaderStage::Pixel, 1, Some(&constants))
+        .unwrap();
+    context.draw_instanced(&mut queue, 3, 1, 2, 5).unwrap();
+
+    context.update_buffer(&vertex_data, &[22; 164]).unwrap();
+    context.update_buffer(&constants, &[44; 16]).unwrap();
+    ready(chain.present(&mut queue, 0, 0)).unwrap();
+    let second_storage = chain.get_buffer(0).unwrap().storage_id();
+    assert_ne!(first_storage, second_storage);
+    context
+        .draw_indexed_instanced(&mut queue, 3, 2, 1, 1, 9)
+        .unwrap();
+    assert_eq!(queue.modern_draws.len(), 2);
+
+    let first = &queue.modern_draws[0];
+    let second = &queue.modern_draws[1];
+    assert_eq!(
+        (first.target, second.target),
+        (first_storage, second_storage)
+    );
+    assert_eq!(
+        (&*first.vertex, &*second.vertex),
+        (&[11; 164][..], &[22; 164][..])
+    );
+    assert!(first.constants[0].is_none() && second.constants[0].is_none());
+    assert_eq!(first.constants[1].as_deref(), Some(&[33; 16][..]));
+    assert_eq!(second.constants[1].as_deref(), Some(&[44; 16][..]));
+    assert_eq!(
+        (
+            first.range.clone(),
+            first.instances.clone(),
+            first.index_offset
+        ),
+        (2..5, 5..6, None)
+    );
+    assert_eq!(
+        (
+            second.range.clone(),
+            second.instances.clone(),
+            second.index_offset,
+            second.base_vertex
+        ),
+        (1..4, 9..11, Some(2), 1)
+    );
+    assert!(Rc::ptr_eq(&first.pipeline, &second.pipeline));
+    assert_eq!(first.pipeline.inputs[0].slot, 3);
+    assert_eq!(first.pipeline.inputs[0].attributes[1].offset, 16);
+    assert_eq!(first.pipeline.constants.len(), 2);
+
+    context.set_index_buffer(None, IndexWidth::U16, 0).unwrap();
+    assert_eq!(
+        context.draw_indexed(&mut queue, 3, 0, 0),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(queue.modern_draws.len(), 2);
 }
 
 #[test]

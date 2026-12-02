@@ -1,13 +1,16 @@
 use super::*;
 use crate::{
     dxgi,
-    graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer},
+    graphics::{
+        Clear, DeviceLoss, Draw, PixelFormat, RenderError, Renderer, modern::TextureSupport,
+    },
 };
 
 #[derive(Default)]
 struct Cpu {
     modern: bool,
     loss: DeviceLoss,
+    texture_roles: bool,
 }
 
 impl Renderer for Cpu {
@@ -17,6 +20,26 @@ impl Renderer for Cpu {
 
     fn supports_modern_draw(&self) -> bool {
         self.modern
+    }
+
+    fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+        if self.texture_roles {
+            return match format {
+                PixelFormat::Abgr8888 => TextureSupport {
+                    texture_2d: true,
+                    shader_sample: true,
+                    cpu_lockable: true,
+                    ..Default::default()
+                },
+                PixelFormat::Z16 => TextureSupport {
+                    texture_2d: true,
+                    depth_stencil: true,
+                    ..Default::default()
+                },
+                _ => TextureSupport::default(),
+            };
+        }
+        TextureSupport::default()
     }
 
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
@@ -34,7 +57,7 @@ fn device(renderer: &impl Renderer) -> Device {
 }
 
 #[test]
-fn only_implemented_vertex_index_and_attachment_roles_are_reported() {
+fn enabling_modern_draw_does_not_imply_texture_or_display_support() {
     let dev = device(&Cpu {
         modern: true,
         ..Default::default()
@@ -46,13 +69,11 @@ fn only_implemented_vertex_index_and_attachment_roles_are_reported() {
         Ok(FORMAT_IA_VERTEX_BUFFER | FORMAT_IA_INDEX_BUFFER)
     );
     assert_eq!(dev.check_format_support(57), Ok(FORMAT_IA_INDEX_BUFFER));
-    assert_eq!(
-        dev.check_format_support(87),
-        Ok(FORMAT_RENDER_TARGET | FORMAT_DISPLAY)
-    );
+    assert_eq!(dev.check_format_support(28), Ok(FORMAT_IA_VERTEX_BUFFER));
+    assert_eq!(dev.check_format_support(87), Ok(0));
     assert_eq!(dev.check_format_support(103), Ok(0));
     assert_eq!(dev.check_format_support(116), Err(Error::INVALID_ARGUMENT));
-    assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(1));
+    assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(0));
     assert_eq!(dev.check_multisample_quality_levels(28, 4), Ok(0));
     assert_eq!(
         dev.check_multisample_quality_levels(28, 0),
@@ -216,4 +237,26 @@ fn downlevel_ia_packed_formats_match_the_backend_layout() {
         VertexFormat::Uint1
     ));
     assert!(vertex_format_supported(None, VertexFormat::Uint1));
+}
+
+#[test]
+fn format_queries_preserve_independent_texture_roles_from_the_backend() {
+    let dev = device(&Cpu {
+        modern: true,
+        texture_roles: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        dev.check_format_support(28),
+        Ok(FORMAT_IA_VERTEX_BUFFER | FORMAT_TEXTURE2D | FORMAT_SHADER_SAMPLE | FORMAT_CPU_LOCKABLE),
+    );
+    assert_eq!(
+        dev.check_format_support(55),
+        Ok(FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL)
+    );
+    assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(0));
+    assert_eq!(dev.check_multisample_quality_levels(55, 1), Ok(1));
+    assert_eq!(dev.check_multisample_quality_levels(55, 4), Ok(0));
+    assert_eq!(dev.check_format_support(45), Ok(0));
+    assert_eq!(dev.check_format_support(71), Ok(0));
 }

@@ -642,6 +642,46 @@ impl Render for Renderer {
         modern::guest_streams(&self.limits)
     }
 
+    fn modern_texture_support(
+        &self,
+        format: PixelFormat,
+    ) -> crate::graphics::modern::TextureSupport {
+        use crate::graphics::modern::TextureSupport;
+
+        // WebGPU may compare depth24plus-stencil8 values at float32 precision.
+        if format == PixelFormat::Z16 {
+            return TextureSupport {
+                texture_2d: true,
+                depth_stencil: true,
+                ..Default::default()
+            };
+        }
+        if !format.rgba8_target() {
+            return TextureSupport::default();
+        }
+        let volume_or_cube = !matches!(format, PixelFormat::Rg8Unorm | PixelFormat::A8Unorm);
+        TextureSupport {
+            texture_2d: true,
+            texture_3d: volume_or_cube && self.limits.max_texture_dimension_3d > 0,
+            texture_cube: volume_or_cube && self.limits.max_texture_array_layers >= 6,
+            shader_sample: true,
+            mip: volume_or_cube,
+            mip_autogen: volume_or_cube && format != PixelFormat::R8Unorm,
+            render_target: true,
+            blendable: true,
+            depth_stencil: false,
+
+            cpu_lockable: true,
+            display: matches!(
+                format,
+                PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Abgr8888Srgb
+            ),
+        }
+    }
+
     fn supports_modern_draw(&self) -> bool {
         true
     }

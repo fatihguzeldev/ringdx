@@ -159,6 +159,21 @@ pub struct Viewport {
     pub far: f32,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct TextureSupport {
+    pub texture_2d: bool,
+    pub texture_3d: bool,
+    pub texture_cube: bool,
+    pub shader_sample: bool,
+    pub mip: bool,
+    pub mip_autogen: bool,
+    pub render_target: bool,
+    pub blendable: bool,
+    pub depth_stencil: bool,
+    pub cpu_lockable: bool,
+    pub display: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct TextureView {
     pub levels: Rc<[Image]>,

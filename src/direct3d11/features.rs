@@ -236,13 +236,12 @@ fn qualify_with(
     let executable = renderer.is_fallback_adapter() == Some(false)
         && renderer.supports_modern_draw()
         && renderer.supports_queue_completion();
+    let formats = super::queries::FormatSupport::for_renderer(renderer);
     select(requested, |level| {
         executable
             && coverage.qualifies(level, limits)
             && (level != FeatureLevel::Level9_1
-                || level9_1::formats_qualify(|format| {
-                    super::queries::format_support(Some(level), format)
-                }))
+                || level9_1::formats_qualify(|format| formats.supports(Some(level), format)))
     })
 }
 

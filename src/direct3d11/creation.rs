@@ -88,14 +88,14 @@ impl CreatedSwapChain {
 pub(super) struct Profile {
     level: Option<FeatureLevel>,
     flags: u32,
-    pub(super) modern_draw: bool,
+    pub(super) formats: super::queries::FormatSupport,
     pub(super) queue_completion: bool,
 }
 
 impl Profile {
     pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
         Self {
-            modern_draw: renderer.supports_modern_draw(),
+            formats: super::queries::FormatSupport::for_renderer(renderer),
             queue_completion: renderer.supports_queue_completion(),
             ..Self::default()
         }

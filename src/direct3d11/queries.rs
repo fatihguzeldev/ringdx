@@ -1,5 +1,5 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
-use crate::graphics::{BlitCompletion, Renderer};
+use crate::graphics::{BlitCompletion, PixelFormat, Renderer, modern::TextureSupport};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
@@ -83,28 +83,80 @@ fn check_format_enum(format: u32) -> Result<()> {
     }
 }
 
-pub(super) fn format_support(level: Option<FeatureLevel>, format: u32) -> u32 {
-    let vertex = super::shader::vertex_format_for_dxgi(format)
-        .filter(|&vertex| super::shader::vertex_format_supported(level, vertex))
-        .map_or(0, |_| FORMAT_IA_VERTEX_BUFFER);
-    vertex
-        | match format {
-            42 if level != Some(FeatureLevel::Level9_1) => FORMAT_IA_INDEX_BUFFER,
-            57 => FORMAT_IA_INDEX_BUFFER,
-            28 | 87 => FORMAT_RENDER_TARGET | FORMAT_DISPLAY,
-            _ => 0,
+const TEXTURE_FORMATS: [(u32, PixelFormat); 11] = [
+    (28, PixelFormat::Abgr8888),
+    (29, PixelFormat::Abgr8888Srgb),
+    (45, PixelFormat::Z24S8),
+    (49, PixelFormat::Rg8Unorm),
+    (55, PixelFormat::Z16),
+    (61, PixelFormat::R8Unorm),
+    (65, PixelFormat::A8Unorm),
+    (87, PixelFormat::Argb8888),
+    (88, PixelFormat::Xrgb8888),
+    (91, PixelFormat::Argb8888Srgb),
+    (93, PixelFormat::Xrgb8888Srgb),
+];
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct FormatSupport {
+    modern_draw: bool,
+    textures: [u32; TEXTURE_FORMATS.len()],
+}
+
+impl FormatSupport {
+    pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
+        Self {
+            modern_draw: renderer.supports_modern_draw(),
+            textures: TEXTURE_FORMATS
+                .map(|(_, format)| texture_roles(renderer.modern_texture_support(format))),
         }
+    }
+
+    pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
+        let texture = TEXTURE_FORMATS
+            .iter()
+            .position(|&(id, _)| id == format)
+            .map_or(0, |index| self.textures[index]);
+        if !self.modern_draw {
+            return texture;
+        }
+        let vertex = super::shader::vertex_format_for_dxgi(format)
+            .filter(|&vertex| super::shader::vertex_format_supported(level, vertex))
+            .map_or(0, |_| FORMAT_IA_VERTEX_BUFFER);
+        texture
+            | vertex
+            | match format {
+                42 if level != Some(FeatureLevel::Level9_1) => FORMAT_IA_INDEX_BUFFER,
+                57 => FORMAT_IA_INDEX_BUFFER,
+                _ => 0,
+            }
+    }
+}
+
+fn texture_roles(roles: TextureSupport) -> u32 {
+    [
+        (roles.texture_2d, FORMAT_TEXTURE2D),
+        (roles.texture_3d, FORMAT_TEXTURE3D),
+        (roles.texture_cube, FORMAT_TEXTURECUBE),
+        (roles.shader_sample, FORMAT_SHADER_SAMPLE),
+        (roles.mip, FORMAT_MIP),
+        (roles.mip_autogen, FORMAT_MIP_AUTOGEN),
+        (roles.render_target, FORMAT_RENDER_TARGET),
+        (roles.blendable, FORMAT_BLENDABLE),
+        (roles.depth_stencil, FORMAT_DEPTH_STENCIL),
+        (roles.cpu_lockable, FORMAT_CPU_LOCKABLE),
+        (roles.display, FORMAT_DISPLAY),
+    ]
+    .iter()
+    .filter(|(available, _)| *available)
+    .fold(0, |mask, (_, role)| mask | role)
 }
 
 impl Device {
     pub fn check_format_support(&self, format: u32) -> Result<u32> {
         check_format_enum(format)?;
         self.dxgi_device().check_live()?;
-        Ok(if self.2.modern_draw {
-            format_support(self.feature_level(), format)
-        } else {
-            0
-        })
+        Ok(self.2.formats.supports(self.feature_level(), format))
     }
 
     pub fn check_multisample_quality_levels(&self, format: u32, sample_count: u32) -> Result<u32> {
@@ -113,7 +165,7 @@ impl Device {
         }
         let support = self.check_format_support(format)?;
         Ok(u32::from(
-            sample_count == 1 && support & FORMAT_RENDER_TARGET != 0,
+            sample_count == 1 && support & (FORMAT_RENDER_TARGET | FORMAT_DEPTH_STENCIL) != 0,
         ))
     }
 

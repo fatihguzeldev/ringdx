@@ -1,5 +1,5 @@
 use super::BlitCompletion;
-use super::Image;
+use super::{Image, PixelFormat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rect {
@@ -536,6 +536,9 @@ pub trait Renderer {
     fn draw(&mut self, draw: Draw<'_>) -> Result<(), RenderError>;
     fn modern_vertex_streams(&self) -> u32 {
         self.device_limits().streams
+    }
+    fn modern_texture_support(&self, _format: PixelFormat) -> super::modern::TextureSupport {
+        super::modern::TextureSupport::default()
     }
     fn supports_modern_draw(&self) -> bool {
         false

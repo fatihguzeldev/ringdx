@@ -151,10 +151,11 @@ fn standard_dx11_bytecode_follows_the_selected_feature_level() {
 
 #[test]
 fn level_nine_one_requires_the_full_format_floor_independently_of_optional_msaa() {
-    use crate::direct3d11::queries::{FORMAT_IA_VERTEX_BUFFER, FORMAT_MIP_AUTOGEN, format_support};
+    use crate::direct3d11::queries::{FORMAT_IA_VERTEX_BUFFER, FORMAT_MIP_AUTOGEN, FormatSupport};
 
     let level = FeatureLevel::Level9_1;
-    let provided = |format| format_support(Some(level), format);
+    let format_support = FormatSupport::default();
+    let provided = |format| format_support.supports(Some(level), format);
     assert!(!level9_1::formats_qualify(provided));
 
     let color = level9_1::REQUIRED_FORMATS

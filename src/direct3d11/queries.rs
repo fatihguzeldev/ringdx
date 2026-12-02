@@ -413,10 +413,13 @@ impl FormatSupport {
                 | FORMAT_MIP
                 | FORMAT_CAST_WITHIN_BIT_LAYOUT;
             if format != family as u32 {
+                let depth_aspect = family.view_format(TextureAspect::Depth) == Some(format);
                 support |= FORMAT_SHADER_LOAD;
+                if depth_aspect {
+                    support |= roles & FORMAT_SHADER_SAMPLE;
+                }
                 if (roles & FORMAT_MULTISAMPLE_RENDERTARGET != 0 || self.supports_eight(physical))
-                    && (family.view_format(TextureAspect::Depth) == Some(format)
-                        || level != Some(FeatureLevel::Level10_0))
+                    && (depth_aspect || level != Some(FeatureLevel::Level10_0))
                 {
                     support |= FORMAT_MULTISAMPLE_LOAD;
                 }
@@ -456,6 +459,9 @@ impl FormatSupport {
             .find(|(_, (id, _))| *id == format)
             .map_or(0, |(index, (_, format))| {
                 let mut roles = self.textures[index].roles;
+                if format.attachment_depth() {
+                    roles &= !FORMAT_SHADER_SAMPLE;
+                }
                 if level.is_some_and(|level| level < FeatureLevel::Level11_0) {
                     roles &= !FORMAT_TYPED_UAV;
                 }

@@ -494,6 +494,124 @@ impl Probe {
                 }
             }
         }
+        use ringdx::direct3d11::{TextureData, queries::FORMAT_SHADER_SAMPLE};
+        for (format, depth, stencil, raw) in [
+            (
+                PixelFormat::Z24S8,
+                46,
+                47,
+                &[0, 0, 0x40, 3, 0xff, 0xff, 0xbf, 7][..],
+            ),
+            (
+                PixelFormat::Z32FloatS8,
+                21,
+                22,
+                &[0, 0, 0x80, 0x3e, 3, 0, 0, 0, 0, 0, 0x40, 0x3f, 7, 0, 0, 0],
+            ),
+        ] {
+            let filterable = renderer.modern_texture_support(format).shader_sample;
+            assert_eq!(
+                device.check_format_support(depth).map_err(js)? & FORMAT_SHADER_SAMPLE != 0,
+                filterable
+            );
+            assert_eq!(
+                device.check_format_support(stencil).map_err(js)? & FORMAT_SHADER_SAMPLE,
+                0
+            );
+            assert_eq!(
+                device.check_format_support(depth - 1).map_err(js)? & FORMAT_SHADER_SAMPLE,
+                0
+            );
+            if !filterable {
+                continue;
+            }
+            let fail = |error| js(format!("DXGI {depth} filtered depth: {error:?}"));
+            let desc = Texture2DDesc {
+                width: 2,
+                height: 1,
+                mip_levels: 1,
+                format,
+                bind: TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            };
+            let input = device
+                .create_typeless_depth_texture_2d(desc, 1)
+                .map_err(fail)?;
+            let source = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..desc
+                    },
+                    Some(&[TextureData {
+                        bytes: raw,
+                        row_pitch: raw.len() as u32,
+                    }]),
+                )
+                .map_err(fail)?;
+            ctx.copy_texture_2d(renderer, &input, &source)
+                .map_err(fail)?;
+            let sampled = device
+                .create_depth_shader_resource_view(&input, TextureAspect::Depth, 0, 1)
+                .map_err(fail)?;
+            let desc = Texture2DDesc {
+                width: 2,
+                height: 2,
+                format: PixelFormat::Typed(TypedFormat::Rgba32Float),
+                bind: TextureBind::RENDER_TARGET,
+                ..desc
+            };
+            let output = device.create_texture_2d(desc, None).map_err(fail)?;
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..desc
+                    },
+                    None,
+                )
+                .map_err(fail)?;
+            let view = device.create_render_target_view(&output).map_err(fail)?;
+            let sampler = device
+                .create_sampler_state(SamplerDesc {
+                    min: Filter::Linear,
+                    mag: Filter::Linear,
+                    mip: Filter::Linear,
+                    u: AddressMode::Clamp,
+                    v: AddressMode::Clamp,
+                    w: AddressMode::Clamp,
+                    lod_min: 0.,
+                    lod_max: f32::MAX,
+                })
+                .map_err(fail)?;
+            let shader = device
+                .create_pixel_shader(&modern_shader_bytes::addressed_sample_pixel_shader(
+                    0.5, 0., 0, false,
+                ))
+                .map_err(fail)?;
+            ctx.set_render_target(Some(&view)).map_err(fail)?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(fail)?;
+            ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+                .map_err(fail)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
+                .map_err(fail)?;
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.copy_texture_2d(renderer, &staging, &output)
+                .map_err(fail)?;
+            let mapped = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(fail)?;
+            let actual = &mapped.bytes().unwrap()[..16];
+            assert_eq!(
+                actual,
+                bytemuck::bytes_of(&[0.5f32, 0., 0., 1.]),
+                "DXGI {depth}"
+            );
+            mapped.unmap().map_err(fail)?;
+        }
         let desc = Texture2DDesc {
             width: 4,
             height: 4,

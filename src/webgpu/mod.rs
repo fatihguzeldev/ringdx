@@ -900,6 +900,7 @@ impl Render for Renderer {
                 texture_cube: self.limits.max_texture_array_layers >= 6,
                 mip: true,
                 cpu_lockable: true,
+                shader_sample: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
                 depth_stencil: true,
                 sample_count_four: true,
                 sample_count_eight: true,
@@ -921,6 +922,7 @@ impl Render for Renderer {
                 texture_cube: self.limits.max_texture_array_layers >= 6,
                 mip: true,
                 cpu_lockable: true,
+                shader_sample: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
                 depth_stencil: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
                 sample_count_eight: matches!(

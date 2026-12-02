@@ -261,8 +261,10 @@ impl Probe {
         let wide = device.create_domain_shader(&modern_shader_bytes::wide_tessellation_domain())
             .map_err(|error| js(format!("wide domain shader: {error:?}")))?;
         context.set_domain_shader(Some(&wide)).map_err(js)?;
-        {
-            let (varyings, red, green) = (1, [255, 0, 0, 255], [0, 255, 0, 255]);
+        for (varyings, red, green) in [
+            (1, [255, 0, 0, 255], [0, 255, 0, 255]),
+            (31, [255, 60, 30, 255], [120, 255, 30, 255]),
+        ] {
             let (_, bytes) = modern_shader_bytes::varying_shaders(varyings);
             let shader = device.create_pixel_shader(&bytes).map_err(js)?;
             context.set_pixel_shader(Some(&shader)).map_err(js)?;

@@ -557,15 +557,15 @@ impl Renderer {
             }
             return self.run_geometry(&capture, geometry, scopes, false, geometry_bounds);
         }
-        if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
-            return Err(RenderError::Unsupported);
-        }
+        let wide_varyings =
+            draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables;
         let Some(first) = first_attachment else {
             return Ok(());
         };
         let bounds = first.bounds();
         let samples = first.sample_count();
-        if samples == super::software::SAMPLES || !draw.occlusion_counts.is_empty() {
+        if wide_varyings || samples == super::software::SAMPLES || !draw.occlusion_counts.is_empty()
+        {
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
                 || remap.is_some()
             {

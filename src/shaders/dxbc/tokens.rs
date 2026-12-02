@@ -1,0 +1,594 @@
+use super::{ConstantBuffer, Input, ShaderError, ShaderStage, SystemValue, container::Chunk};
+
+const MAX_SIGNATURE_REGISTERS: usize = 32;
+const MAX_TEMPS: usize = 4096;
+const MAX_CONSTANT_SLOTS: usize = 14;
+const MAX_INSTRUCTIONS: usize = 65_536;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Register {
+    Temp(u32),
+    Input(u32),
+    Output(u32),
+    ConstantBuffer { slot: u32, register: u32 },
+    Immediate([u32; 4]),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Modifier {
+    Identity,
+    Negate,
+    Absolute,
+    AbsoluteNegate,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Source {
+    pub register: Register,
+    pub swizzle: [u8; 4],
+    pub modifier: Modifier,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Op {
+    Add,
+    And,
+    Div,
+    Dot(u8),
+    Exp2,
+    Fract,
+    IAdd,
+    IToF,
+    Log2,
+    Mad,
+    Min,
+    Max,
+    Mov,
+    Mul,
+    Not,
+    Or,
+    Floor,
+    Ceil,
+    Trunc,
+    InverseSqrt,
+    Sqrt,
+    UToF,
+    Xor,
+    Reciprocal,
+}
+
+impl Op {
+    fn new(code: u32, at: usize) -> Result<(Self, usize), ShaderError> {
+        Ok(match code {
+            0 => (Self::Add, 2),
+            1 => (Self::And, 2),
+            14 => (Self::Div, 2),
+            15..=17 => (Self::Dot((code - 13) as u8), 2),
+            25 => (Self::Exp2, 1),
+            26 => (Self::Fract, 1),
+            30 => (Self::IAdd, 2),
+            43 => (Self::IToF, 1),
+            47 => (Self::Log2, 1),
+            50 => (Self::Mad, 3),
+            51 => (Self::Min, 2),
+            52 => (Self::Max, 2),
+            54 => (Self::Mov, 1),
+            56 => (Self::Mul, 2),
+            59 => (Self::Not, 1),
+            60 => (Self::Or, 2),
+            65 => (Self::Floor, 1),
+            66 => (Self::Ceil, 1),
+            67 => (Self::Trunc, 1),
+            68 => (Self::InverseSqrt, 1),
+            75 => (Self::Sqrt, 1),
+            86 => (Self::UToF, 1),
+            87 => (Self::Xor, 2),
+            129 => (Self::Reciprocal, 1),
+            _ => return Err(ShaderError::unsupported(at, "DXBC opcode")),
+        })
+    }
+
+    fn floating_modifiers(self) -> bool {
+        !matches!(
+            self,
+            Self::And | Self::IAdd | Self::IToF | Self::Not | Self::Or | Self::UToF | Self::Xor
+        )
+    }
+
+    fn read_mask(self, write_mask: u8) -> u8 {
+        if let Self::Dot(count) = self {
+            (1 << count) - 1
+        } else {
+            write_mask
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Instruction {
+    pub operation: Op,
+    pub destination: Register,
+    pub mask: u8,
+    pub sources: [Source; 3],
+    pub source_count: usize,
+    pub saturate: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Program {
+    pub version: (u8, u8),
+    pub instructions: Vec<Instruction>,
+    pub input_masks: [u8; MAX_SIGNATURE_REGISTERS],
+    pub interpolation: [[u8; 4]; MAX_SIGNATURE_REGISTERS],
+    pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
+    pub temporaries: usize,
+    pub constants: Vec<ConstantBuffer>,
+    pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
+}
+
+#[derive(Clone, Copy)]
+enum Selection {
+    Mask(u8),
+    Swizzle([u8; 4]),
+}
+
+struct Operand {
+    register: Register,
+    selection: Selection,
+    modifier: Modifier,
+}
+
+enum File {
+    Input,
+    Output,
+}
+
+struct Cursor<'a> {
+    words: &'a [u32],
+    offset: usize,
+    position: usize,
+}
+
+impl Cursor<'_> {
+    fn at(&self) -> usize {
+        self.offset + self.position * 4
+    }
+
+    fn take(&mut self) -> Result<u32, ShaderError> {
+        let value = *self
+            .words
+            .get(self.position)
+            .ok_or_else(|| ShaderError::invalid(self.at(), "truncated DXBC instruction"))?;
+        self.position += 1;
+        Ok(value)
+    }
+
+    fn operand(&mut self) -> Result<Operand, ShaderError> {
+        let at = self.at();
+        let word = self.take()?;
+        let file = (word >> 12) & 255;
+        let dimensions = (word >> 20) & 3;
+        if word & 0x7fc0_0000 != 0 {
+            return Err(ShaderError::unsupported(
+                at,
+                "relative or wide DXBC operand index",
+            ));
+        }
+        let modifier = if word >> 31 != 0 {
+            match self.take()? {
+                1 => Modifier::Identity,
+                65 => Modifier::Negate,
+                129 => Modifier::Absolute,
+                193 => Modifier::AbsoluteNegate,
+                _ => return Err(ShaderError::unsupported(at, "DXBC operand extension")),
+            }
+        } else {
+            Modifier::Identity
+        };
+        let components = word & 3;
+        let selection = match (components, (word >> 2) & 3) {
+            (1, 0) if file == 4 || file == 1 => Selection::Swizzle([0; 4]),
+            (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
+            (2, 1) => {
+                Selection::Swizzle(std::array::from_fn(|i| ((word >> (4 + i * 2)) & 3) as u8))
+            }
+            (2, 2) if word & 0xfc0 == 0 => Selection::Swizzle([((word >> 4) & 3) as u8; 4]),
+            _ => return Err(ShaderError::invalid(at, "invalid DXBC operand components")),
+        };
+        let register = match (file, dimensions) {
+            (0, 1) => Register::Temp(self.take()?),
+            (1, 1) => Register::Input(self.take()?),
+            (2, 1) => Register::Output(self.take()?),
+            (4, 0) if components == 1 => Register::Immediate([self.take()?; 4]),
+            (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
+            (8, 2) => Register::ConstantBuffer {
+                slot: self.take()?,
+                register: self.take()?,
+            },
+            (0..=2 | 4 | 8, _) => {
+                return Err(ShaderError::invalid(
+                    at,
+                    "invalid DXBC operand index dimensions",
+                ));
+            }
+            _ => return Err(ShaderError::unsupported(at, "DXBC operand register file")),
+        };
+        Ok(Operand {
+            register,
+            selection,
+            modifier,
+        })
+    }
+}
+
+impl Operand {
+    fn write_mask(&self, at: usize) -> Result<u8, ShaderError> {
+        if let Selection::Mask(mask @ 1..=15) = self.selection
+            && matches!(self.modifier, Modifier::Identity)
+        {
+            return Ok(mask);
+        }
+        Err(ShaderError::invalid(at, "invalid DXBC write mask"))
+    }
+
+    fn source(self, at: usize) -> Result<Source, ShaderError> {
+        let swizzle = match self.selection {
+            Selection::Swizzle(swizzle) => swizzle,
+            Selection::Mask(_) if matches!(self.register, Register::Immediate(_)) => [0, 1, 2, 3],
+            _ => return Err(ShaderError::invalid(at, "invalid DXBC source selection")),
+        };
+        Ok(Source {
+            register: self.register,
+            swizzle,
+            modifier: self.modifier,
+        })
+    }
+}
+
+impl Program {
+    pub(super) fn parse(
+        chunk: Chunk<'_>,
+        stage: ShaderStage,
+        input: &[Input],
+        output: &[Input],
+    ) -> Result<Self, ShaderError> {
+        if chunk.bytes.len() > MAX_INSTRUCTIONS * 16 * 4 {
+            return Err(ShaderError::unsupported(
+                chunk.offset,
+                "DXBC program exceeds word limit",
+            ));
+        }
+        if !chunk.bytes.len().is_multiple_of(4) {
+            return Err(ShaderError::invalid(chunk.offset, "unaligned DXBC program"));
+        }
+        let words = chunk
+            .bytes
+            .chunks_exact(4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        let [version_token, len, ..] = words.as_slice() else {
+            return Err(ShaderError::invalid(
+                chunk.offset,
+                "truncated DXBC program header",
+            ));
+        };
+        if *len as usize != words.len() {
+            return Err(ShaderError::invalid(
+                chunk.offset + 4,
+                "DXBC program length mismatch",
+            ));
+        }
+        let stage_code = u32::from(stage == ShaderStage::Vertex);
+        if version_token >> 16 != stage_code || version_token & 0xff00 != 0 {
+            return Err(ShaderError::invalid(
+                chunk.offset,
+                "DXBC shader stage mismatch",
+            ));
+        }
+        let version = (
+            ((version_token >> 4) & 15) as u8,
+            (version_token & 15) as u8,
+        );
+        if !matches!(version, (4, 0 | 1) | (5, 0)) {
+            return Err(ShaderError::unsupported(
+                chunk.offset,
+                "DXBC shader model version",
+            ));
+        }
+        let mut program = Self {
+            version,
+            instructions: Vec::new(),
+            input_masks: [0; MAX_SIGNATURE_REGISTERS],
+            interpolation: [[0; 4]; MAX_SIGNATURE_REGISTERS],
+            written_outputs: [0; MAX_SIGNATURE_REGISTERS],
+            temporaries: 0,
+            constants: Vec::new(),
+            input_read: [0; MAX_SIGNATURE_REGISTERS],
+        };
+        let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
+        let mut read_constants = [false; MAX_CONSTANT_SLOTS];
+        let mut written_temps = Vec::new();
+        let mut declarations = true;
+        let mut finished = false;
+        let mut global_flags_declared = false;
+        let mut position = 2;
+        let mut instruction_count = 0;
+        while position < words.len() {
+            let at = chunk.offset + position * 4;
+            if finished {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "DXBC instructions after return",
+                ));
+            }
+            instruction_count += 1;
+            if instruction_count > MAX_INSTRUCTIONS {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "DXBC instruction count exceeds limit",
+                ));
+            }
+            let token = words[position];
+            if token >> 31 != 0 {
+                return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
+            }
+            let length = ((token >> 24) & 127) as usize;
+            if length == 0 || position + length > words.len() {
+                return Err(ShaderError::invalid(at, "invalid DXBC instruction length"));
+            }
+            let mut operands = Cursor {
+                words: &words[position + 1..position + length],
+                offset: at + 4,
+                position: 0,
+            };
+            position += length;
+            let controls = token & 0x00ff_f800;
+            let code = token & 2047;
+            match code {
+                89 | 95..=104 | 106 if !declarations => {
+                    return Err(ShaderError::invalid(
+                        at,
+                        "DXBC declaration after instruction",
+                    ));
+                }
+                89 => {
+                    if controls != 0 {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "dynamic DXBC constant buffer indexing",
+                        ));
+                    }
+                    let operand = operands.operand()?;
+                    let Register::ConstantBuffer {
+                        slot,
+                        register: registers,
+                    } = operand.register
+                    else {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC constant buffer declaration operand",
+                        ));
+                    };
+                    if !matches!(operand.modifier, Modifier::Identity)
+                        || slot as usize >= MAX_CONSTANT_SLOTS
+                        || !(1..=4096).contains(&registers)
+                        || program.constants.iter().any(|entry| entry.slot == slot)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC constant buffer declaration",
+                        ));
+                    }
+                    program.constants.push(ConstantBuffer {
+                        stage,
+                        slot,
+                        registers,
+                    });
+                }
+                95..=103 => {
+                    let file = if code <= 100 {
+                        File::Input
+                    } else {
+                        File::Output
+                    };
+                    let operand = operands.operand()?;
+                    let mask = operand.write_mask(at)?;
+                    let (signature, masks, register) = match (file, operand.register) {
+                        (File::Input, Register::Input(index))
+                            if (code <= 97) == (stage == ShaderStage::Vertex) =>
+                        {
+                            (input, &mut program.input_masks, index)
+                        }
+                        (File::Output, Register::Output(index)) => {
+                            (output, &mut output_masks, index)
+                        }
+                        _ => {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC declaration register or stage",
+                            ));
+                        }
+                    };
+                    let prior = masks.get_mut(register as usize).ok_or_else(|| {
+                        ShaderError::invalid(at, "DXBC declaration register out of range")
+                    })?;
+                    let system = match code {
+                        96 | 97 | 99 | 100 | 102 | 103 => match operands.take()? {
+                            1 => SystemValue::Position,
+                            6 => SystemValue::VertexId,
+                            8 => SystemValue::InstanceId,
+                            _ => {
+                                return Err(ShaderError::unsupported(
+                                    at,
+                                    "DXBC declared system semantic",
+                                ));
+                            }
+                        },
+                        101 if stage == ShaderStage::Pixel => SystemValue::Target,
+                        _ => SystemValue::Arbitrary,
+                    };
+                    let valid_mask = signature
+                        .iter()
+                        .filter(|param| param.location == register && param.system_value == system)
+                        .fold(0, |mask, param| mask | param.mask);
+                    if mask & !valid_mask != 0 || mask & *prior != 0 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC declaration disagrees with signature",
+                        ));
+                    }
+                    let mode = if (98..=100).contains(&code) && controls & !0x7800 == 0 {
+                        ((controls >> 11) & 15) as u8
+                    } else if controls == 0 {
+                        0
+                    } else {
+                        return Err(ShaderError::unsupported(at, "DXBC declaration controls"));
+                    };
+                    if mode > 7 || mode > 5 && version == (4, 0) {
+                        return Err(ShaderError::invalid(at, "invalid DXBC interpolation mode"));
+                    }
+                    if (98..=100).contains(&code) {
+                        for (i, slot) in program.interpolation[register as usize]
+                            .iter_mut()
+                            .enumerate()
+                        {
+                            if mask & (1 << i) != 0 {
+                                *slot = mode;
+                            }
+                        }
+                    }
+                    *prior |= mask;
+                }
+                104 => {
+                    let len = operands.take()? as usize;
+                    if controls != 0 || len > MAX_TEMPS || !written_temps.is_empty() || len == 0 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC temporary declaration",
+                        ));
+                    }
+                    written_temps.resize(len, 0);
+                    program.temporaries = len;
+                }
+                106 => {
+                    if global_flags_declared {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "duplicate DXBC global declaration",
+                        ));
+                    }
+                    if controls & !((1 << 11) | (1 << 15) | (1 << 19)) != 0 {
+                        return Err(ShaderError::unsupported(at, "DXBC global flags"));
+                    }
+                    global_flags_declared = true;
+                }
+                58 | 62 if controls == 0 => {
+                    declarations = false;
+                    finished = code == 62;
+                }
+                _ => {
+                    declarations = false;
+                    let (operation, source_count) = Op::new(code, at)?;
+                    let saturate = controls & 0x2000 != 0;
+                    if controls & !0x2000 != 0 || saturate && !operation.floating_modifiers() {
+                        return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));
+                    }
+                    let destination = operands.operand()?;
+                    let mask = destination.write_mask(at)?;
+                    let mut sources = [Source {
+                        register: Register::Immediate([0; 4]),
+                        swizzle: [0; 4],
+                        modifier: Modifier::Identity,
+                    }; 3];
+                    for source in &mut sources[..source_count] {
+                        *source = operands.operand()?.source(at)?;
+                        if !operation.floating_modifiers()
+                            && !matches!(source.modifier, Modifier::Identity)
+                        {
+                            return Err(ShaderError::unsupported(
+                                at,
+                                "integer DXBC source modifier",
+                            ));
+                        }
+                        let read = operation.read_mask(mask);
+                        let required = source
+                            .swizzle
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| read & (1 << i) != 0)
+                            .fold(0, |lanes, (_, lane)| lanes | (1 << lane));
+                        let available = match source.register {
+                            Register::Input(index) => {
+                                if let Some(read) = program.input_read.get_mut(index as usize) {
+                                    *read |= required;
+                                }
+                                program
+                                    .input_masks
+                                    .get(index as usize)
+                                    .copied()
+                                    .unwrap_or_default()
+                            }
+                            Register::Temp(index) => written_temps
+                                .get(index as usize)
+                                .copied()
+                                .unwrap_or_default(),
+                            Register::Immediate(_) => 15,
+                            Register::ConstantBuffer { slot, register }
+                                if program.constants.iter().any(|entry| {
+                                    entry.slot == slot && register < entry.registers
+                                }) =>
+                            {
+                                read_constants[slot as usize] = true;
+                                15
+                            }
+                            _ => 0,
+                        };
+                        if required & !available != 0 {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC source is unavailable or unwritten",
+                            ));
+                        }
+                    }
+                    let written = match destination.register {
+                        Register::Temp(index) => written_temps.get_mut(index as usize),
+                        Register::Output(index)
+                            if output_masks
+                                .get(index as usize)
+                                .is_some_and(|declared| mask & !declared == 0) =>
+                        {
+                            program.written_outputs.get_mut(index as usize)
+                        }
+                        _ => None,
+                    }
+                    .ok_or_else(|| ShaderError::invalid(at, "DXBC destination is not declared"))?;
+                    *written |= mask;
+                    program.instructions.push(Instruction {
+                        operation,
+                        destination: destination.register,
+                        mask,
+                        sources,
+                        source_count,
+                        saturate,
+                    });
+                }
+            }
+            if operands.position != operands.words.len() {
+                return Err(ShaderError::invalid(
+                    at,
+                    "unexpected trailing DXBC instruction operand",
+                ));
+            }
+        }
+        if !finished {
+            return Err(ShaderError::invalid(
+                chunk.offset,
+                "DXBC shader has no return",
+            ));
+        }
+        program
+            .constants
+            .retain(|buffer| read_constants[buffer.slot as usize]);
+        Ok(program)
+    }
+}

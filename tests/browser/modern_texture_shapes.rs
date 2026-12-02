@@ -518,6 +518,7 @@ async fn verify_modern_texture_shapes(
         }
     }
     verify_border_sampler(renderer, device, target, &addressed_view).await?;
+    verify_comparison_sampler(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await
 }
 
@@ -677,6 +678,142 @@ async fn verify_border_sampler(
             )));
         }
         map.unmap().map_err(js)?;
+    }
+    Ok(())
+}
+
+async fn verify_comparison_sampler(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use modern_shader_bytes as shader;
+    use ringdx::{
+        direct3d11::{
+            CpuAccess, MapMode, SamplerDesc, SamplerOptions, Texture2DDesc, TextureBind,
+            TextureData, TextureUsage,
+        },
+        graphics::{AddressMode, Compare, TypedFormat, modern::Filter},
+        shaders::ShaderStage,
+    };
+    let context = device.immediate_context();
+    let r16 = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 2,
+                height: 1,
+                mip_levels: 2,
+                format: PixelFormat::Typed(TypedFormat::R16Unorm),
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            Some(&[
+                TextureData {
+                    bytes: &[0, 0, 255, 255],
+                    row_pitch: 4,
+                },
+                TextureData {
+                    bytes: &[255, 255],
+                    row_pitch: 2,
+                },
+            ]),
+        )
+        .map_err(js)?;
+    let texture = device.create_shader_resource_view(&r16, 0, 2).map_err(js)?;
+    let output = device.create_texture_2d(target, None).map_err(js)?;
+    let rtv = device.create_render_target_view(&output).map_err(js)?;
+    let packed = device
+        .create_multisampled_texture_2d(target, 8)
+        .map_err(js)?;
+    let packed_target = device.create_render_target_view(&packed).map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..target
+            },
+            None,
+        )
+        .map_err(js)?;
+    let sampler = SamplerDesc {
+        min: Filter::Linear,
+        mag: Filter::Linear,
+        mip: Filter::Point,
+        u: AddressMode::Border,
+        v: AddressMode::Clamp,
+        w: AddressMode::Clamp,
+        lod_min: 0.,
+        lod_max: f32::MAX,
+    };
+    let state = SamplerOptions {
+        comparison: Some(Compare::LessEqual),
+        border_color: [0.75, 0., 0., 0.],
+        ..Default::default()
+    };
+    let plain = device
+        .create_sampler_state_with_options(sampler, state)
+        .map_err(js)?;
+    let biased = device
+        .create_sampler_state_with_options(
+            sampler,
+            SamplerOptions {
+                lod_bias: 1.,
+                ..state
+            },
+        )
+        .map_err(js)?;
+
+    for (u, reference, explicit, bound, state, expected) in [
+        (0.5, 0.5, false, true, Some(&plain), 128),
+        (0.5, 0.5, true, true, Some(&plain), 128),
+        (0.5, 0.5, true, true, Some(&biased), 255),
+        (0.25, -1., true, true, Some(&plain), 255),
+        (-0.5, 0.5, true, true, Some(&plain), 255),
+        (-0.5, 0.875, true, true, Some(&plain), 0),
+        (-0.5, 0.5, true, false, Some(&plain), 0),
+        (0.5, 0.5, true, true, None, 0),
+    ] {
+        let pixel = device
+            .create_pixel_shader(&shader::comparison_pixel_shader(
+                3,
+                [u, 0.5, 0., 0.],
+                reference,
+                explicit,
+            ))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, bound.then_some(&texture))
+            .map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, state)
+            .map_err(js)?;
+        for software in [false, true] {
+            context
+                .set_render_target(Some(if software { &packed_target } else { &rtv }))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            if software {
+                context
+                    .resolve_texture_2d(renderer, (&output, 0, 0), (&packed, 0, 0))
+                    .map_err(js)?;
+            }
+            context
+                .copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if map.bytes().unwrap()[..4] != [expected; 4] {
+                return Err(js(format!(
+                    "D3D11 comparison sampler ({u}, {reference}, {explicit}, {bound}, {software}) produced {:?}, expected {expected}",
+                    &map.bytes().unwrap()[..4]
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
     }
     Ok(())
 }

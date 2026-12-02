@@ -3,7 +3,7 @@ use crate::{
     dxgi,
     graphics::{
         Clear, Image, PixelFormat, RenderError, Renderer,
-        modern::{DepthReadOnly, TextureDimension},
+        modern::{DepthReadOnly, SamplePattern, TextureDimension},
     },
 };
 use std::rc::Rc;
@@ -261,6 +261,13 @@ impl Texture2D {
 }
 
 impl TextureStorage {
+    fn sample_pattern(&self) -> SamplePattern {
+        match self {
+            Self::Owned(owned) => owned.sample_pattern,
+            _ => SamplePattern::Default,
+        }
+    }
+
     fn image(&self) -> &Image {
         &self.levels()[0]
     }

@@ -58,6 +58,7 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.check_copy(renderer, dest, source)?;
         if dest.same_object(source)
+            || source.sample_count() > 1 && dest.sample_pattern() != source.sample_pattern()
             || dest.dimensions() != source.dimensions()
             || dest.desc().mip_levels != source.desc().mip_levels
             || dest.storage.levels().len() != source.storage.levels().len()
@@ -93,6 +94,9 @@ impl ImmediateContext {
         (source, source_mip, source_layer, region): (&Texture2D, u32, u32, Option<Rect>),
     ) -> Result<()> {
         self.check_copy(renderer, dest, source)?;
+        if source.sample_count() > 1 && dest.sample_pattern() != source.sample_pattern() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let source = source
             .storage
             .subresource(source_mip, source_layer)

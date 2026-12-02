@@ -299,6 +299,21 @@ impl ImmediateContext {
         let depth_image = depth.map(|view| view.1.image());
         let first_target = targets.iter().flatten().next().copied();
         let common = first_target.map(|view| view.1.image()).or(depth_image);
+        let pattern = first_target
+            .map(|view| &view.1)
+            .or_else(|| depth.map(|view| &view.1))
+            .map(|view| view.resource.sample_pattern())
+            .unwrap_or_default();
+        if common.is_some_and(|image| image.sample_count() > 1)
+            && targets
+                .iter()
+                .flatten()
+                .map(|view| &view.1)
+                .chain(depth.map(|view| &view.1))
+                .any(|view| view.resource.sample_pattern() != pattern)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if depth.is_some()
             && first_target.is_some_and(|target| target.1.resource.array_size() != 1)
             && level.is_some_and(|level| level <= FeatureLevel::Level9_3)

@@ -1,6 +1,6 @@
 use super::{
-    Device, Error, FeatureLevel, PixelFormat, Result, Texture2D, Texture2DDesc, TextureBind,
-    TextureData, TextureUsage,
+    Device, Error, FeatureLevel, PixelFormat, Result, Sampling, Texture2D, Texture2DDesc,
+    TextureBind, TextureData, TextureUsage,
 };
 use crate::graphics::modern::TextureDimension;
 
@@ -50,7 +50,7 @@ impl Device {
                 TextureDimension::D1Array
             },
             desc.array_size,
-            1,
+            Sampling::SINGLE,
             initial,
             None,
         )
@@ -74,7 +74,7 @@ impl Device {
             desc,
             TextureDimension::D2Array,
             array_size,
-            1,
+            Sampling::SINGLE,
             initial,
             None,
         )
@@ -95,7 +95,14 @@ impl Device {
         }
         let layers = cubes.checked_mul(6).ok_or(Error::INVALID_ARGUMENT)?;
         self.validate_texture_layers(layers)?;
-        self.create_color_or_depth_2d(desc, TextureDimension::CubeArray, layers, 1, initial, None)
+        self.create_color_or_depth_2d(
+            desc,
+            TextureDimension::CubeArray,
+            layers,
+            Sampling::SINGLE,
+            initial,
+            None,
+        )
     }
 
     pub(super) fn validate_texture_layers(&self, layers: u32) -> Result<()> {

@@ -10,7 +10,7 @@ use crate::{
     },
     graphics::{
         PixelFormat,
-        modern::{DepthReadOnly, TextureAspect, TextureDimension},
+        modern::{DepthReadOnly, SamplePattern, TextureAspect, TextureDimension},
     },
 };
 
@@ -53,6 +53,7 @@ impl Process {
                 desc,
                 layers,
                 samples,
+                pattern,
                 misc,
                 typeless_depth,
             }) => {
@@ -60,26 +61,32 @@ impl Process {
                     if misc & !4 != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
-                    let texture = device.create_typeless_depth_texture_2d_layers(
+                    let texture = device.create_typeless_depth_texture_2d_with_pattern(
                         desc,
                         samples,
                         layers,
                         misc == 4,
+                        pattern,
                     )?;
                     return self.publish_texture(host, args[2], Object::Texture2D(texture));
                 }
                 let rows = initial.as_ref().map(rows);
                 let initial = rows.as_deref();
                 let texture = match (samples, layers, misc & 4 != 0) {
+                    (1, layers, cube) if pattern != SamplePattern::Default => device
+                        .create_single_sample_texture_2d_with_pattern(
+                            desc, layers, cube, pattern, initial,
+                        )?,
                     (1, 1, false) => device.create_texture_2d(desc, initial)?,
                     (1, 6, true) => device.create_texture_cube(desc, initial)?,
                     (1, layers, true) if layers.is_multiple_of(6) => {
                         device.create_cube_texture_array(desc, layers / 6, initial)?
                     }
                     (1, layers, false) => device.create_texture_2d_array(desc, layers, initial)?,
-                    (samples, layers, false) if initial.is_none() => {
-                        device.create_multisampled_texture_2d_array(desc, samples, layers)?
-                    }
+                    (samples, layers, false) if initial.is_none() => device
+                        .create_multisampled_texture_2d_with_pattern(
+                            desc, samples, layers, pattern,
+                        )?,
                     _ => return Err(Error::UNSUPPORTED),
                 };
                 Object::Texture2D(texture)
@@ -348,7 +355,7 @@ impl Process {
                         array,
                         format,
                         texture.sample_count(),
-                        0,
+                        texture.sample_pattern() as u32,
                         usage,
                         desc.bind.0,
                         access,
@@ -497,6 +504,7 @@ struct Two {
     desc: Texture2DDesc,
     layers: u32,
     samples: u32,
+    pattern: SamplePattern,
     misc: u32,
     typeless_depth: bool,
 }
@@ -636,9 +644,11 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
 fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(24) != 0 || word(40) & !(4 | 1) != 0 {
+    if word(40) & !(4 | 1) != 0 {
         return Err(Error::UNSUPPORTED);
     }
+    let samples = word(20);
+    let pattern = SamplePattern::from_quality(word(24)).ok_or(Error::INVALID_ARGUMENT)?;
     let typeless = DepthTextureFormat::from_dxgi(word(16));
     Ok(Two {
         desc: Texture2DDesc {
@@ -653,7 +663,8 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
             bind: TextureBind(word(32)),
         },
         layers: word(12),
-        samples: word(20),
+        samples,
+        pattern,
         misc: word(40),
         typeless_depth: typeless.is_some(),
     })

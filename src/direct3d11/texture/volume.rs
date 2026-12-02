@@ -134,6 +134,7 @@ impl Device {
             },
             levels: Vec::new(),
             typeless_depth: None,
+            sample_pattern: super::SamplePattern::Default,
             dimension: TextureDimension::D3,
             layers: desc.depth,
         };

@@ -192,6 +192,20 @@ fn software_color_state(attachment: SoftwareColorTarget) -> RasterColorState {
     );
 }
 
+fn software_center_sample_pattern() -> bool {
+    return (draw_params.raster_state.w & 2u) != 0u;
+}
+
+fn software_sample_location(pixel: vec2<i32>, samples: u32, index: u32) -> vec2<i32> {
+    return raster_sample(pixel, select(samples, 1u, software_center_sample_pattern()), index);
+}
+
+fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples: u32) -> u32 {
+    let centered = software_center_sample_pattern();
+    let mask = raster_coverage(triangle, pixel, select(samples, 1u, centered));
+    return select(mask, (1u << samples) - 1u, centered && mask != 0u);
+}
+
 fn software_pixel(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     if any(pixel >= draw_params.scissor.zw) { return 0u; }
@@ -202,7 +216,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let color_base = (pixel.x + (pixel.y - draw_params.row_bounds.x) * draw_params.draw_state.x) * samples;
     let first_target = draw_params.targets[0];
     let single_color = SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
-    let alpha_to_coverage = draw_params.raster_state.w != 0u;
+    let alpha_to_coverage = (draw_params.raster_state.w & 1u) != 0u;
     let depth_format = draw_params.depth_state.x;
     let has_depth = depth_format != RASTER_DEPTH_NONE;
     let depth_words = u32(draw_params.depth_range.z);
@@ -270,7 +284,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                     && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
                     continue;
                 }
-                let covered = raster_coverage(triangle, vec2<i32>(pixel), samples);
+                let covered = software_pattern_coverage(triangle, vec2<i32>(pixel), samples);
                 if covered == 0u { continue; }
                 if whole_coverage == 0u { representative = triangle; }
                 whole_coverage |= covered;
@@ -286,7 +300,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         if covered == 0u { continue; }
         let input_coverage = covered;
         let centroid = select(
-            raster_sample(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
+            software_sample_location(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
             center, center_sampled_line || covered == full_mask
         );
         var facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
@@ -307,7 +321,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                     let i = triangle_for_sample[index];
                     triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
                 }
-                let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
+                let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
                 incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location));
             }
             visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
@@ -341,7 +355,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                 let i = triangle_for_sample[index];
                 triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
             }
-            let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
+            let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             if sample_frequency {
                 let result = software_fragment(item, row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
                 var color = result.colors[0];

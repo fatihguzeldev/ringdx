@@ -46,6 +46,7 @@ mod browser {
     include!("modern_depth_views.rs");
     include!("modern_color_ms_arrays.rs");
     include!("modern_native_msaa_slabs.rs");
+    include!("modern_sample_patterns.rs");
     include!("tessellation.rs");
     include!("modern_occlusion.rs");
     include!("modern_predication.rs");

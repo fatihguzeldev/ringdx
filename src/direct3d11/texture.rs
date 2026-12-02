@@ -3,7 +3,7 @@ use crate::{
     dxgi,
     graphics::{
         CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, TypedFormat,
-        modern::TextureDimension,
+        modern::{SamplePattern, TextureDimension},
     },
 };
 use std::{
@@ -70,10 +70,24 @@ pub struct TextureData<'a> {
     pub row_pitch: u32,
 }
 
+#[derive(Clone, Copy)]
+struct Sampling {
+    count: u32,
+    pattern: SamplePattern,
+}
+
+impl Sampling {
+    const SINGLE: Self = Self {
+        count: 1,
+        pattern: SamplePattern::Default,
+    };
+}
+
 pub(super) struct Allocation {
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
     typeless_depth: Option<DepthTextureFormat>,
+    pub(super) sample_pattern: SamplePattern,
     dimension: TextureDimension,
     layers: u32,
 }
@@ -146,6 +160,10 @@ impl Texture2D {
         self.image().sample_count()
     }
 
+    pub fn sample_pattern(&self) -> SamplePattern {
+        self.storage.sample_pattern()
+    }
+
     pub fn array_size(&self) -> u32 {
         self.storage.array_size()
     }
@@ -176,7 +194,14 @@ impl Device {
         desc: Texture2DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
-        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, 1, initial, None)
+        self.create_color_or_depth_2d(
+            desc,
+            TextureDimension::D2,
+            1,
+            Sampling::SINGLE,
+            initial,
+            None,
+        )
     }
 
     pub fn create_texture_cube(
@@ -184,7 +209,14 @@ impl Device {
         desc: Texture2DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
-        self.create_color_or_depth_2d(desc, TextureDimension::Cube, 6, 1, initial, None)
+        self.create_color_or_depth_2d(
+            desc,
+            TextureDimension::Cube,
+            6,
+            Sampling::SINGLE,
+            initial,
+            None,
+        )
     }
 
     pub fn create_multisampled_texture_2d(
@@ -200,6 +232,21 @@ impl Device {
         desc: Texture2DDesc,
         sample_count: u32,
         layers: u32,
+    ) -> Result<Texture2D> {
+        self.create_multisampled_texture_2d_with_pattern(
+            desc,
+            sample_count,
+            layers,
+            SamplePattern::Default,
+        )
+    }
+
+    pub fn create_multisampled_texture_2d_with_pattern(
+        &self,
+        desc: Texture2DDesc,
+        sample_count: u32,
+        layers: u32,
+        pattern: SamplePattern,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
         self.validate_texture_layers(layers)?;
@@ -244,7 +291,44 @@ impl Device {
         } else {
             TextureDimension::D2MsArray
         };
-        self.create_color_or_depth_2d(desc, dimension, layers, sample_count, None, None)
+        self.create_color_or_depth_2d(
+            desc,
+            dimension,
+            layers,
+            Sampling {
+                count: sample_count,
+                pattern,
+            },
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn create_single_sample_texture_2d_with_pattern(
+        &self,
+        desc: Texture2DDesc,
+        layers: u32,
+        cube: bool,
+        pattern: SamplePattern,
+        initial: Option<&[TextureData<'_>]>,
+    ) -> Result<Texture2D> {
+        use TextureDimension as Shape;
+        self.validate_texture_layers(layers)?;
+        let dimension = match (layers, cube) {
+            (1, false) => Shape::D2,
+            (_, false) => Shape::D2Array,
+            (6, true) => Shape::Cube,
+            (layers, true) if layers.is_multiple_of(6) => Shape::CubeArray,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        self.create_color_or_depth_2d(
+            desc,
+            dimension,
+            layers,
+            Sampling { count: 1, pattern },
+            initial,
+            None,
+        )
     }
 
     fn create_color_or_depth_2d(
@@ -252,11 +336,31 @@ impl Device {
         mut desc: Texture2DDesc,
         dimension: TextureDimension,
         layers: u32,
-        samples: u32,
+        sampling: Sampling,
         initial: Option<&[TextureData<'_>]>,
         typeless_depth: Option<DepthTextureFormat>,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
+        let Sampling {
+            count: samples,
+            pattern,
+        } = sampling;
+        if pattern != SamplePattern::Default {
+            if !matches!(samples, 1 | 4 | 8) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            use super::queries::{FORMAT_DEPTH_STENCIL, FORMAT_RENDER_TARGET};
+            if self
+                .feature_level()
+                .is_some_and(|level| level < FeatureLevel::Level10_1)
+                || samples == 1
+                    && self.2.formats.texture_roles(desc.format)
+                        & (FORMAT_RENDER_TARGET | FORMAT_DEPTH_STENCIL)
+                        == 0
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         let cube = matches!(
             dimension,
             TextureDimension::Cube | TextureDimension::CubeArray
@@ -340,6 +444,7 @@ impl Device {
             desc,
             levels: Vec::new(),
             typeless_depth,
+            sample_pattern: pattern,
             dimension,
             layers,
         };

@@ -777,11 +777,32 @@ impl DepthReadOnly {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SamplePattern {
+    #[default]
+    Default = 0,
+    Center = 0xffff_fffe,
+    Standard = 0xffff_ffff,
+}
+
+impl SamplePattern {
+    pub const fn from_quality(quality: u32) -> Option<Self> {
+        Some(match quality {
+            0 => Self::Default,
+            0xffff_fffe => Self::Center,
+            0xffff_ffff => Self::Standard,
+            _ => return None,
+        })
+    }
+}
+
 pub struct Draw<'a> {
     pub predicate: Option<&'a Predicate>,
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
     pub depth_read_only: DepthReadOnly,
+    pub sample_pattern: SamplePattern,
     pub pipeline: &'a Rc<Pipeline>,
     pub geometry: Option<GeometryDraw<'a>>,
     pub occlusion_counts: &'a [BufferMemory],

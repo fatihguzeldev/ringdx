@@ -344,12 +344,7 @@ impl FormatSupport {
         use crate::graphics::modern::TextureAspect;
 
         use super::DepthTextureFormat as Depth;
-        let depth_family = match format {
-            21 | 22 => Some(Depth::R32G8X24Typeless),
-            46 | 47 => Some(Depth::R24G8Typeless),
-            _ => Depth::from_dxgi(format),
-        };
-        if let Some(family) = depth_family {
+        if let Some(family) = Depth::from_shader_or_resource_dxgi(format) {
             let physical = family.pixel_format();
             let roles = self.texture_roles(physical);
             if !self.depth_shader_views
@@ -455,6 +450,14 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let support = self.check_format_support(format)?;
+        let (format, support) = if support != 0
+            && let Some(family) = super::DepthTextureFormat::from_shader_or_resource_dxgi(format)
+        {
+            let dsv = family.depth_stencil_format();
+            (dsv, self.2.formats.supports(self.feature_level(), dsv))
+        } else {
+            (format, support)
+        };
         let available = match sample_count {
             1 => support & (FORMAT_RENDER_TARGET | FORMAT_DEPTH_STENCIL) != 0,
             4 => support & FORMAT_MULTISAMPLE_RENDERTARGET != 0,

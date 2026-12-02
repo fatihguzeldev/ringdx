@@ -814,6 +814,14 @@ impl PreparedDraw {
                 .as_ref()
                 .map(|depth| depth.read_only)
                 .unwrap_or_default(),
+            sample_pattern: self
+                .targets
+                .iter()
+                .flatten()
+                .next()
+                .or(self.depth.as_ref())
+                .map(|view| view.resource.sample_pattern())
+                .unwrap_or_default(),
             pipeline: &self.pipeline,
             occlusion_counts: &[],
             geometry: self.geometry.as_ref().map(|pass| modern::GeometryDraw {

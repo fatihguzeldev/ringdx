@@ -456,6 +456,52 @@ fn guest_msaa_color_array_views_round_trip_explicit_slices() {
 }
 
 #[test]
+fn guest_fixed_sample_quality_round_trips_for_color_and_typeless_depth() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        for format in [44, 45, 46, 47] {
+            assert_eq!(device.check_multisample_quality_levels(format, 4), Ok(1));
+        }
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let descriptor = host.base + 128;
+
+        for (format, bind) in [(28, 0x28), (44, 0x48)] {
+            for (samples, quality) in [
+                (1, u32::MAX),
+                (1, u32::MAX - 1),
+                (4, u32::MAX),
+                (4, u32::MAX - 1),
+            ] {
+                let desc = [2, 2, 1, 1, format, samples, quality, 0, bind, 0, 0]
+                    .map(u32::to_le_bytes)
+                    .concat();
+                let input = host.store(0, &desc);
+                ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out]))
+                    .unwrap();
+                let texture = memory::pointer(&host, out).unwrap();
+                ready(process.invoke(&mut host, &mut backend, texture, 10, &[descriptor])).unwrap();
+                assert_eq!(&host.memory[128..172], desc);
+            }
+        }
+        let desc = [2, 2, 1, 1, 28, 4, 1, 0, 0x28, 0, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let input = host.store(0, &desc);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+}
+
+#[test]
 fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

@@ -1,12 +1,12 @@
 use super::{
-    Device, Error, FeatureLevel, ImmediateContext, Result, Texture1DDesc, Texture2D, Texture2DDesc,
-    TextureBind, TextureUsage,
+    Device, Error, FeatureLevel, ImmediateContext, Result, Sampling, Texture1DDesc, Texture2D,
+    Texture2DDesc, TextureBind, TextureUsage,
 };
 use crate::{
     direct3d11::AttachmentState,
     graphics::{
         PixelFormat, Renderer,
-        modern::{DepthReadOnly, TextureAspect, TextureDimension},
+        modern::{DepthReadOnly, SamplePattern, TextureAspect, TextureDimension},
     },
 };
 use std::rc::Rc;
@@ -31,6 +31,14 @@ impl DepthTextureFormat {
         }
     }
 
+    pub(crate) fn from_shader_or_resource_dxgi(format: u32) -> Option<Self> {
+        match format {
+            21 | 22 => Some(Self::R32G8X24Typeless),
+            46 | 47 => Some(Self::R24G8Typeless),
+            _ => Self::from_dxgi(format),
+        }
+    }
+
     fn from_pixel(format: PixelFormat) -> Option<Self> {
         match format {
             PixelFormat::Z32FloatS8 => Some(Self::R32G8X24Typeless),
@@ -50,7 +58,7 @@ impl DepthTextureFormat {
         }
     }
 
-    fn depth_stencil_format(self) -> u32 {
+    pub(crate) fn depth_stencil_format(self) -> u32 {
         match self {
             Self::R32G8X24Typeless => 20,
             Self::R32Typeless => 40,
@@ -115,6 +123,23 @@ impl Device {
         layers: u32,
         cube: bool,
     ) -> Result<Texture2D> {
+        self.create_typeless_depth_texture_2d_with_pattern(
+            desc,
+            samples,
+            layers,
+            cube,
+            SamplePattern::Default,
+        )
+    }
+
+    pub fn create_typeless_depth_texture_2d_with_pattern(
+        &self,
+        desc: Texture2DDesc,
+        samples: u32,
+        layers: u32,
+        cube: bool,
+        pattern: SamplePattern,
+    ) -> Result<Texture2D> {
         use TextureDimension as D;
         let dimension = match (samples, layers, cube) {
             (1, 1, false) => D::D2,
@@ -125,7 +150,15 @@ impl Device {
             (_, _, false) => D::D2MsArray,
             _ => return Err(Error::UNSUPPORTED),
         };
-        self.create_typeless_depth_texture(desc, dimension, layers, samples)
+        self.create_typeless_depth_texture(
+            desc,
+            dimension,
+            layers,
+            Sampling {
+                count: samples,
+                pattern,
+            },
+        )
     }
 
     pub fn create_typeless_depth_texture_1d(&self, desc: Texture1DDesc) -> Result<Texture2D> {
@@ -144,7 +177,7 @@ impl Device {
                 TextureDimension::D1Array
             },
             desc.array_size,
-            1,
+            Sampling::SINGLE,
         )
     }
 
@@ -153,9 +186,10 @@ impl Device {
         desc: Texture2DDesc,
         dimension: TextureDimension,
         layers: u32,
-        samples: u32,
+        sampling: Sampling,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
+        let samples = sampling.count;
         self.validate_texture_layers(layers)?;
         let format = DepthTextureFormat::from_pixel(desc.format).ok_or(Error::INVALID_ARGUMENT)?;
         let allowed = TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE;
@@ -175,7 +209,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.create_color_or_depth_2d(desc, dimension, layers, samples, None, Some(format))
+        self.create_color_or_depth_2d(desc, dimension, layers, sampling, None, Some(format))
     }
 
     pub fn create_depth_stencil_view(

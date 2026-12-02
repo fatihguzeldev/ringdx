@@ -12,7 +12,8 @@ use super::{Renderer, Resident, Result, compute::typed, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
     modern::{
-        BufferData, BufferMemory, COLOR_TARGET_SLOTS, Draw, Pipeline, Viewport, WeakBufferMemory,
+        BufferData, BufferMemory, COLOR_TARGET_SLOTS, Draw, Pipeline, SamplePattern, Viewport,
+        WeakBufferMemory,
     },
     programmable::{Assembly, FillMode, IndexWidth},
 };
@@ -640,6 +641,7 @@ impl Renderer {
             || software_lines
             || wireframe
             || software_viewport
+            || samples > 1 && draw.sample_pattern != SamplePattern::Default
             || unbound_coverage_target
             || draw
                 .attachments()

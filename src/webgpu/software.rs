@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 mod color_layout;
+mod depth_view;
 mod draw;
 mod native;
 mod native_depth;
@@ -27,6 +28,7 @@ pub(super) struct State {
     draw: draw::State,
     native: native::State,
     native_depth: native_depth::State,
+    depth_view: depth_view::State,
 }
 
 struct Surface {
@@ -142,6 +144,7 @@ fn encode(
 
 impl State {
     pub(super) fn prune(&mut self) {
+        self.depth_view.prune();
         self.surfaces
             .retain(|_, surface| surface.owner.upgrade().is_some());
     }

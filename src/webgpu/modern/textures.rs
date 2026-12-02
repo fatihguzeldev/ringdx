@@ -4,7 +4,8 @@ use crate::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
             Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc,
-            TEXTURE_LOAD_DEFAULTS_BINDING, TextureComponent, TextureDimension, TextureView,
+            TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureComponent, TextureDimension,
+            TextureView,
         },
     },
     shaders::dxbc::{ComputeShader, ResourceStage, SamplePair, SamplerUse, Shader, TextureUse},
@@ -179,6 +180,9 @@ fn validate_view(
     if view.dimension != binding.dimension || view.levels.is_empty() {
         return Err(RenderError::InvalidCall);
     }
+    if view.aspect != TextureAspect::Color {
+        return validate_depth_view(binding, view, filter, features);
+    }
     if let PixelFormat::Typed(format) = view.levels[0].format() {
         let layout = crate::webgpu::typed::Layout::select(format, features)
             .ok_or(RenderError::Unsupported)?;
@@ -213,6 +217,59 @@ fn validate_view(
             ) && image::format(level)? != image::COLOR
         {
             return Err(RenderError::Unsupported);
+        }
+    }
+    Ok(())
+}
+
+fn validate_depth_view(
+    binding: TextureUse,
+    view: &TextureView,
+    filter: bool,
+    features: wgpu::Features,
+) -> Result<()> {
+    let first = &view.levels[0];
+    let samples = first.sample_count();
+    let multisampled = binding.dimension == TextureDimension::D2Ms;
+    let compatible_samples = if multisampled {
+        matches!(samples, 4 | 8)
+            && (binding.samples == 0 || binding.samples == samples)
+            && binding.uses_array_samples()
+            && view.levels.len() == 1
+    } else {
+        binding.dimension == TextureDimension::D2 && samples == 1
+    };
+    let allowed_mips = u32::BITS - first.width().max(first.height()).leading_zeros();
+    if !compatible_samples
+        || view.depth_or_array_layers != 1
+        || view.srgb
+        || view.levels.len() as u32 > allowed_mips
+    {
+        return Err(RenderError::Unsupported);
+    }
+    let compatible_aspect = match view.aspect {
+        TextureAspect::Depth => {
+            binding.component == TextureComponent::Float
+                && (!filter || features.contains(wgpu::Features::FLOAT32_FILTERABLE))
+        }
+        TextureAspect::Stencil => {
+            binding.component == TextureComponent::Uint && !filter && first.format().has_stencil()
+        }
+        TextureAspect::Color => false,
+    };
+    if !compatible_aspect || !first.format().attachment_depth() {
+        return Err(RenderError::InvalidCall);
+    }
+    for (mip, level) in view.levels.iter().enumerate() {
+        if level.leased() {
+            return Err(RenderError::WouldBlock);
+        }
+        if level.format() != first.format()
+            || level.sample_count() != samples
+            || level.width() != (first.width() >> mip).max(1)
+            || level.height() != (first.height() >> mip).max(1)
+        {
+            return Err(RenderError::InvalidCall);
         }
     }
     Ok(())
@@ -292,6 +349,7 @@ struct View {
     revisions: Vec<(u64, u64)>,
     depth: u32,
     srgb: bool,
+    aspect: TextureAspect,
 }
 
 pub(in crate::webgpu) struct Bindings {
@@ -324,6 +382,7 @@ impl Bindings {
                     std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
                         && old.depth == new.depth_or_array_layers
                         && old.srgb == new.srgb
+                        && old.aspect == new.aspect
                         && old
                             .revisions
                             .iter()
@@ -417,9 +476,13 @@ impl Renderer {
         for &binding in draw.pipeline.textures() {
             if binding.dimension == TextureDimension::D2Ms
                 && !binding.uses_array_samples()
-                && view(draw, binding.stage, binding.slot)
-                    .and_then(|view| view.levels.first())
-                    .is_some_and(|image| self.uses_packed_samples(image))
+                && view(draw, binding.stage, binding.slot).is_some_and(|view| {
+                    view.aspect != TextureAspect::Color
+                        || view
+                            .levels
+                            .first()
+                            .is_some_and(|image| self.uses_packed_samples(image))
+                })
             {
                 slots[stage_index(binding.stage)] |= 1u128 << binding.slot;
             }
@@ -611,6 +674,7 @@ impl Renderer {
                     source: Rc::downgrade(&view.levels),
                     depth: view.depth_or_array_layers,
                     srgb: view.srgb,
+                    aspect: view.aspect,
                     revisions: view
                         .levels
                         .iter()
@@ -621,19 +685,23 @@ impl Renderer {
             let texture = if let Some(view) = view {
                 let format = view.levels[0].format();
                 if loads
-                    && (matches!(
-                        format,
-                        PixelFormat::R8Unorm
-                            | PixelFormat::Rg8Unorm
-                            | PixelFormat::Xrgb8888
-                            | PixelFormat::Xrgb8888Srgb
-                    ) || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
+                    && (view.aspect != TextureAspect::Color
+                        || matches!(
+                            format,
+                            PixelFormat::R8Unorm
+                                | PixelFormat::Rg8Unorm
+                                | PixelFormat::Xrgb8888
+                                | PixelFormat::Xrgb8888Srgb
+                        )
+                        || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
                         || matches!(format, PixelFormat::Typed(format) if format.lacks_alpha()))
                 {
                     let slot = binding.slot as usize;
                     load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
                 }
-                if binding.uses_array_samples() {
+                if view.aspect != TextureAspect::Color {
+                    self.depth_shader_view(view)?
+                } else if binding.uses_array_samples() {
                     self.software_sampled_planes(&view.levels[0])?
                 } else if view.dimension == TextureDimension::D2Ms {
                     let resident = self.realize(&view.levels[0], false)?;

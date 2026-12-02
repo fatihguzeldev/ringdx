@@ -43,6 +43,7 @@ mod browser {
     include!("modern_outputs.rs");
     include!("software_raster.rs");
     include!("software_msaa.rs");
+    include!("modern_depth_views.rs");
     include!("tessellation.rs");
     include!("modern_occlusion.rs");
     include!("modern_predication.rs");

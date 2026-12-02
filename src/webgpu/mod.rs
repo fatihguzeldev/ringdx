@@ -900,6 +900,10 @@ impl Render for Renderer {
         }
     }
 
+    fn supports_depth_shader_views(&self) -> bool {
+        true
+    }
+
     fn supports_modern_draw(&self) -> bool {
         true
     }

@@ -3331,6 +3331,10 @@ impl dispatch::CommandEncoderInterface for WebCommandEncoder {
             mapped_desc.set_timestamp_writes(&writes);
         }
 
+        if let Some(set) = desc.occlusion_query_set {
+            mapped_desc.set_occlusion_query_set(&set.inner.as_webgpu().inner);
+        }
+
         let render_pass = self.inner.begin_render_pass(&mapped_desc).unwrap();
 
         WebRenderPassEncoder {

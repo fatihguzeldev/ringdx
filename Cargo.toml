@@ -8,7 +8,7 @@ description = "DirectX graphics on WebGPU"
 crate-type = ["rlib", "cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { version = "=30.0.0", default-features = false, features = ["std", "webgpu", "wgsl"] }
+wgpu = { version = "=30.0.0", path = "vendor/wgpu", default-features = false, features = ["std", "webgpu", "wgsl"] }
 bcdec_rs = "=0.2.1"
 bytemuck = { version = "1", features = ["derive"] }
 wasm-bindgen = "0.2"

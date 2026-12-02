@@ -1,20 +1,24 @@
-use super::{Device, Error, ImmediateContext, RenderTargetView, Result};
-use crate::graphics::Renderer;
+use super::{
+    Buffer, Device, Error, ImmediateContext, RenderTargetView, Result, Texture2D, TextureData,
+    texture::TextureUpdate,
+};
+use crate::graphics::{Rect, Renderer};
 use std::rc::Rc;
 
-struct ClearCommand {
-    view: RenderTargetView,
-    color: [f32; 4],
+enum Command {
+    Clear(RenderTargetView, [f32; 4]),
+    UpdateBuffer(Buffer, Rc<[u8]>),
+    UpdateTexture(TextureUpdate),
 }
 
 pub struct DeferredContext {
     device: Device,
-    clears: Vec<ClearCommand>,
+    commands: Vec<Command>,
 }
 
 struct Recording {
     device: Device,
-    clears: Vec<ClearCommand>,
+    commands: Vec<Command>,
 }
 
 #[derive(Clone)]
@@ -25,7 +29,7 @@ impl Device {
         self.dxgi_device().check_live()?;
         Ok(DeferredContext {
             device: self.clone(),
-            clears: Vec::new(),
+            commands: Vec::new(),
         })
     }
 }
@@ -44,13 +48,45 @@ impl DeferredContext {
         if !self.device.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.clears
+        self.record(Command::Clear(target.clone(), color))
+    }
+
+    pub fn update_buffer(&mut self, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
+        let snapshot = buffer.capture_update(&self.device, bytes)?;
+        self.record(Command::UpdateBuffer(buffer.clone(), snapshot))
+    }
+
+    pub fn update_texture_2d(
+        &mut self,
+        texture: &Texture2D,
+        mip: u32,
+        region: Option<Rect>,
+        data: TextureData<'_>,
+    ) -> Result<()> {
+        self.update_texture_2d_at_layer(texture, mip, 0, region, data)
+    }
+
+    pub fn update_texture_2d_at_layer(
+        &mut self,
+        texture: &Texture2D,
+        mip: u32,
+        layer: u32,
+        region: Option<Rect>,
+        data: TextureData<'_>,
+    ) -> Result<()> {
+        if let Some(update) =
+            TextureUpdate::capture(&self.device, texture, mip, layer, region, data)?
+        {
+            self.record(Command::UpdateTexture(update))?;
+        }
+        Ok(())
+    }
+
+    fn record(&mut self, command: Command) -> Result<()> {
+        self.commands
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        self.clears.push(ClearCommand {
-            view: target.clone(),
-            color,
-        });
+        self.commands.push(command);
         Ok(())
     }
 
@@ -58,7 +94,7 @@ impl DeferredContext {
         self.device.dxgi_device().check_live()?;
         Ok(CommandList(Rc::new(Recording {
             device: self.device.clone(),
-            clears: std::mem::take(&mut self.clears),
+            commands: std::mem::take(&mut self.commands),
         })))
     }
 }
@@ -83,9 +119,16 @@ impl ImmediateContext {
         if !self.0.same_object(&commands.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        for clear in &commands.0.clears {
-            self.clear_view(renderer, &clear.view, clear.color)?;
+        for command in &commands.0.commands {
+            match command {
+                Command::Clear(view, color) => self.clear_view(renderer, view, *color)?,
+                Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
+                Command::UpdateTexture(update) => update.execute(self, renderer)?,
+            }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

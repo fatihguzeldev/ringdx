@@ -284,40 +284,128 @@ impl ImmediateContext {
         data: TextureData<'_>,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        if !self.0.same_object(&texture.device)
-            || texture.desc().usage != TextureUsage::Default
-            || texture.format().is_depth()
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        if !matches!(texture.storage, TextureStorage::Owned(_)) {
-            return Err(Error::UNSUPPORTED);
-        }
-        let image = texture
-            .storage
-            .subresource(mip, layer)
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        let bounds = image.bounds();
-        let region = region.unwrap_or(bounds);
-        if region.left >= region.right || region.top >= region.bottom {
+        let Some((image, region, rows)) =
+            texture_update(&self.0, texture, mip, layer, region, data)?
+        else {
             return Ok(());
-        }
-        if region.right > bounds.right || region.bottom > bounds.bottom {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let width = region.right - region.left;
-        let height = region.bottom - region.top;
-        let rows = Rows::new(width, height, image.format(), data)?;
+        };
+        self.update_image(renderer, image, region, &rows)
+    }
+
+    fn update_image(
+        &self,
+        renderer: &mut impl Renderer,
+        image: &Image,
+        region: Rect,
+        rows: &Rows<'_>,
+    ) -> Result<()> {
         // Resident GPU uploads and earlier shader reads must retire in command order.
         self.flush(renderer)?;
         if !image.cpu_is_current() {
+            let width = region.right - region.left;
+            let height = region.bottom - region.top;
             let source = rows.image(width, height, image.format())?;
             return renderer
                 .copy_rect(&source, source.bounds(), image, region.left, region.top)
                 .map_err(|error| self.0.render_error(error));
         }
-        write_rows(image, region, &rows)
+        write_rows(image, region, rows)
     }
+}
+
+pub(super) struct TextureUpdate {
+    image: Image,
+    region: Rect,
+    bytes: Vec<u8>,
+    row_pitch: u32,
+}
+
+impl TextureUpdate {
+    pub(super) fn capture(
+        device: &Device,
+        texture: &Texture2D,
+        mip: u32,
+        layer: u32,
+        region: Option<Rect>,
+        data: TextureData<'_>,
+    ) -> Result<Option<Self>> {
+        device.dxgi_device().check_live()?;
+        let Some((image, region, rows)) =
+            texture_update(device, texture, mip, layer, region, data)?
+        else {
+            return Ok(None);
+        };
+        let len = rows
+            .row_bytes
+            .checked_mul(rows.height)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        bytes.resize(len, 0);
+        rows.copy_into(&mut bytes, rows.row_bytes);
+        Ok(Some(Self {
+            image: image.clone(),
+            region,
+            bytes,
+            row_pitch: rows.row_bytes as u32,
+        }))
+    }
+
+    pub(super) fn execute(
+        &self,
+        context: &ImmediateContext,
+        renderer: &mut impl Renderer,
+    ) -> Result<()> {
+        let rows = Rows {
+            row_bytes: self.row_pitch as usize,
+            height: (self.region.bottom - self.region.top) as usize,
+            data: TextureData {
+                bytes: &self.bytes,
+                row_pitch: self.row_pitch,
+            },
+        };
+        context.update_image(renderer, &self.image, self.region, &rows)
+    }
+}
+
+fn texture_update<'a, 'b>(
+    device: &Device,
+    texture: &'a Texture2D,
+    mip: u32,
+    layer: u32,
+    region: Option<Rect>,
+    data: TextureData<'b>,
+) -> Result<Option<(&'a Image, Rect, Rows<'b>)>> {
+    if !device.same_object(&texture.device)
+        || texture.desc().usage != TextureUsage::Default
+        || texture.format().is_depth()
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if !matches!(texture.storage, TextureStorage::Owned(_)) {
+        return Err(Error::UNSUPPORTED);
+    }
+    let image = texture
+        .storage
+        .subresource(mip, layer)
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    let bounds = image.bounds();
+    let region = region.unwrap_or(bounds);
+    if region.left >= region.right || region.top >= region.bottom {
+        return Ok(None);
+    }
+    if region.right > bounds.right || region.bottom > bounds.bottom {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let width = region.right - region.left;
+    let height = region.bottom - region.top;
+    Ok(Some((
+        image,
+        region,
+        Rows::new(width, height, image.format(), data)?,
+    )))
 }
 
 fn write_rows(image: &Image, region: Rect, rows: &Rows<'_>) -> Result<()> {

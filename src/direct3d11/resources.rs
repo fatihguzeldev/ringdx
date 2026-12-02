@@ -129,6 +129,16 @@ impl Buffer {
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }
+    pub(super) fn capture_update(&self, device: &Device, bytes: &[u8]) -> Result<Rc<[u8]>> {
+        device.dxgi_device().check_live()?;
+        if !device.same_object(&self.0) || self.desc().usage != BufferUsage::Default {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        copy_contents(self.desc().byte_width, Some(bytes))
+    }
 }
 
 impl Device {
@@ -212,14 +222,14 @@ impl Device {
 
 impl ImmediateContext {
     pub fn update_buffer(&self, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
-        self.0.dxgi_device().check_live()?;
-        if !self.0.same_object(&buffer.0) || buffer.desc().usage != BufferUsage::Default {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        let replacement = buffer.capture_update(&self.0, bytes)?;
+        self.apply_update(buffer, replacement)
+    }
+
+    pub(super) fn apply_update(&self, buffer: &Buffer, replacement: Rc<[u8]>) -> Result<()> {
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        let replacement = copy_contents(buffer.desc().byte_width, Some(bytes))?;
         self.replace_buffer_bytes(buffer, replacement);
         Ok(())
     }

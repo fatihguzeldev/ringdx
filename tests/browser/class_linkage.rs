@@ -9,7 +9,7 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                AddressMode, Cull,
+                AddressMode, Cull, TypedFormat,
                 modern::{Filter, VertexFormat, Viewport},
                 programmable::Assembly,
             },
@@ -347,8 +347,12 @@ impl Probe {
                 Some(&linkage),
             )
             .map_err(js)?;
-        let first = linkage.create_class_instance("One", 0, 0, 0, 0).map_err(js)?;
-        let second = linkage.create_class_instance("One", 0, 1, 0, 0).map_err(js)?;
+        let first = linkage
+            .create_class_instance("One", 0, 0, 0, 0)
+            .map_err(js)?;
+        let second = linkage
+            .create_class_instance("One", 0, 1, 0, 0)
+            .map_err(js)?;
         system(&pixel, &[first, second])?;
         for (selector, expected) in [
             (0u32, [128, 0, 0, 255]),
@@ -360,16 +364,147 @@ impl Probe {
                 .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
                 .map_err(js)?;
             context.draw(renderer, 3, 0).map_err(js)?;
-            context.copy_texture_2d(renderer, &staging, &target).map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &target)
+                .map_err(js)?;
             let read = context
                 .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
                 .await
                 .map_err(js)?;
             let actual = &read.bytes().unwrap()[..4];
             if actual != expected {
-                return Err(js(format!("Runtime this and guest ICB index {selector} rendered {actual:?}, expected {expected:?}")));
+                return Err(js(format!(
+                    "Runtime this and guest ICB index {selector} rendered {actual:?}, expected {expected:?}"
+                )));
             }
             read.unmap().map_err(js)?;
+        }
+        for (slot, filter) in [(2, Filter::Point), (3, Filter::Linear)] {
+            let sampler = device
+                .create_sampler_state(SamplerDesc {
+                    min: filter,
+                    mag: filter,
+                    mip: Filter::Point,
+                    u: AddressMode::Clamp,
+                    v: AddressMode::Clamp,
+                    w: AddressMode::Clamp,
+                    lod_min: 0.,
+                    lod_max: f32::MAX,
+                })
+                .map_err(js)?;
+            context
+                .set_sampler(ShaderStage::Pixel, slot, Some(&sampler))
+                .map_err(js)?;
+        }
+        for (dimension, integer) in [(3, false), (5, false), (3, true)] {
+            let linkage = device.create_class_linkage().map_err(js)?;
+            let pixel = device
+                .create_pixel_shader_with_linkage(
+                    &modern_shader_bytes::class_runtime_texture_array_shader(dimension, integer),
+                    Some(&linkage),
+                )
+                .map_err(js)?;
+            let instance = linkage
+                .create_class_instance("One", 0, 0, 4, 2)
+                .map_err(js)?;
+            system(&pixel, &[instance])?;
+            for (slot, base) in [(4, 0u8), (5, 32)] {
+                let srv = if integer {
+                    let bytes = u32::from(base != 0).to_le_bytes();
+                    let texture = device
+                        .create_texture_2d(
+                            Texture2DDesc {
+                                width: 1,
+                                height: 1,
+                                format: PixelFormat::Typed(TypedFormat::R32Uint),
+                                bind: TextureBind::SHADER_RESOURCE,
+                                ..desc
+                            },
+                            Some(&[TextureData {
+                                bytes: &bytes,
+                                row_pitch: 4,
+                            }]),
+                        )
+                        .map_err(js)?;
+                    device
+                        .create_shader_resource_view(&texture, 0, 1)
+                        .map_err(js)?
+                } else if dimension == 5 {
+                    let mut texels = [base, 0, 0, 255].repeat(8);
+                    texels[7 * 4] += 128;
+                    let texture = device
+                        .create_texture_3d(
+                            Texture3DDesc {
+                                width: 2,
+                                height: 2,
+                                depth: 2,
+                                mip_levels: 1,
+                                format: desc.format,
+                                bind: TextureBind::SHADER_RESOURCE,
+                                usage: TextureUsage::Default,
+                            },
+                            Some(&[VolumeData {
+                                bytes: &texels,
+                                row_pitch: 8,
+                                slice_pitch: 16,
+                            }]),
+                        )
+                        .map_err(js)?;
+                    device
+                        .create_volume_shader_resource_view(&texture, 0, 1)
+                        .map_err(js)?
+                } else {
+                    let mut texels = [base, 0, 0, 255].repeat(4);
+                    texels[3 * 4] += 128;
+                    let texture = device
+                        .create_texture_2d(
+                            Texture2DDesc {
+                                bind: TextureBind::SHADER_RESOURCE,
+                                ..desc
+                            },
+                            Some(&[TextureData {
+                                bytes: &texels,
+                                row_pitch: 8,
+                            }]),
+                        )
+                        .map_err(js)?;
+                    device
+                        .create_shader_resource_view(&texture, 0, 1)
+                        .map_err(js)?
+                };
+                context
+                    .set_shader_resource(ShaderStage::Pixel, slot, Some(&srv))
+                    .map_err(js)?;
+            }
+            let expected: &[(u32, u32, u8)] = if integer {
+                &[(0, 0, 0), (1, 0, 255), (2, 0, 0)]
+            } else if dimension == 5 {
+                &[(0, 0, 128), (0, 1, 54), (1, 0, 160), (1, 1, 86), (2, 0, 0)]
+            } else {
+                &[(0, 0, 128), (0, 1, 72), (1, 0, 160), (1, 1, 104), (2, 0, 0)]
+            };
+            for &(texture, sampler, red) in expected {
+                let selection =
+                    constant(&[[f32::from_bits(texture), f32::from_bits(sampler), 0., 0.]])?;
+                context
+                    .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                    .map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                context
+                    .copy_texture_2d(renderer, &staging, &target)
+                    .map_err(js)?;
+                let read = context
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let actual = &read.bytes().unwrap()[..4];
+                if actual != [red, 0, 0, 255] {
+                    return Err(js(format!(
+                        "Class texture dimension {dimension}, integer={integer}, t[{texture}], s[{sampler}] rendered {actual:?}, expected red {red}"
+                    )));
+                }
+                read.unmap().map_err(js)?;
+            }
         }
         Ok(())
     }

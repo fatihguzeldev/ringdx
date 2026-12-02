@@ -2448,3 +2448,49 @@ fn runtime_this_and_guest_immediate_buffer_keep_separate_bounds() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn class_array_sampling_and_typed_loads_reflect_only_the_declared_members() {
+    use ringdx::shaders::dxbc::{
+        TextureComponent, TextureDimension, read_class_linkage, specialize_class_linkage,
+    };
+
+    for (dimension, expected, integer) in [
+        (3, TextureDimension::D2, false),
+        (5, TextureDimension::D3, false),
+        (3, TextureDimension::D2, true),
+    ] {
+        let bytes = fixtures::class_runtime_texture_array_shader(dimension, integer);
+        let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+        let mut bindings = linkage.default_bindings().unwrap();
+        bindings[0].offsets.texture = 4;
+        bindings[0].offsets.sampler = 2;
+        let specialized = specialize_class_linkage(&bytes, &bindings).unwrap();
+        let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+        let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        let component = if integer {
+            TextureComponent::Uint
+        } else {
+            TextureComponent::Float
+        };
+        let textures: Vec<_> = pipeline
+            .textures()
+            .iter()
+            .map(|texture| (texture.slot, texture.dimension, texture.component))
+            .collect();
+        assert_eq!(
+            textures,
+            [(4, expected, component), (5, expected, component)]
+        );
+        let samplers: Vec<_> = pipeline.samplers().iter().map(|s| s.slot).collect();
+        assert_eq!(samplers, if integer { &[][..] } else { &[2, 3][..] });
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}

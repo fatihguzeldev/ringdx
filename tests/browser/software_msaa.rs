@@ -9,6 +9,10 @@ impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
         true
     }
 
+    fn supports_pipeline_statistics(&self) -> bool {
+        true
+    }
+
     fn supports_occlusion_predicates(&self) -> bool {
         self.0.supports_occlusion_predicates()
     }

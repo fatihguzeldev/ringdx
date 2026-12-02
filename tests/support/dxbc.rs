@@ -340,6 +340,11 @@ pub fn compute_fill_shader_from(origin: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_group_statistics_shader() -> Vec<u8> {
+    shader(0x0005_0050, &[], &[], &[0x0400_009b, 3, 4, 5, 0x0100_003e])
+}
+
+#[allow(dead_code)]
 pub fn compute_workgroup_exchange_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

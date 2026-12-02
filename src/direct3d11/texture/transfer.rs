@@ -280,7 +280,11 @@ impl ImmediateContext {
             || !self.0.same_object(&source.device)
             || dest.desc().usage == TextureUsage::Immutable
             || !dest.is_writable() && !matches!(dest.storage, super::TextureStorage::Owned(_))
-            || !ColorFamily::copy_compatible(source.format(), dest.format())
+            || !texture_formats_copy_compatible(
+                self.0.feature_level(),
+                source.format(),
+                dest.format(),
+            )
             || dest.is_one_dimensional() != source.is_one_dimensional()
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -296,6 +300,22 @@ impl ImmediateContext {
         }
         Ok(())
     }
+}
+
+pub(super) fn texture_formats_copy_compatible(
+    level: Option<FeatureLevel>,
+    source: PixelFormat,
+    dest: PixelFormat,
+) -> bool {
+    use crate::graphics::TypedFormat::{R32Sint, R32Uint, Rgb9E5Float};
+    use PixelFormat::Typed;
+    ColorFamily::copy_compatible(source, dest)
+        || level.is_none_or(|level| level >= FeatureLevel::Level10_1)
+            && matches!(
+                (source, dest),
+                (Typed(Rgb9E5Float), Typed(R32Uint | R32Sint))
+                    | (Typed(R32Uint | R32Sint), Typed(Rgb9E5Float))
+            )
 }
 
 pub(super) fn validate_copy(

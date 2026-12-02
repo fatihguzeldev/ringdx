@@ -607,6 +607,7 @@ async fn verify_modern_texture_shapes(
     verify_gather_sampler(renderer, device, target).await?;
     verify_packed_rgb_sampling(renderer, device, target).await?;
     verify_predicated_texture_copies(renderer, device, target).await?;
+    verify_shared_exponent_copy(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
     verify_typeless_color_staging(renderer, device).await?;
@@ -897,6 +898,113 @@ async fn verify_predicated_texture_copies(
         mapped.unmap().map_err(js)?;
     }
     Ok(())
+}
+
+async fn verify_shared_exponent_copy(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+        graphics::{
+            AddressMode, TypedFormat,
+            modern::{Filter, SamplerDesc},
+        },
+        shaders::ShaderStage,
+    };
+    let ctx = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        format: PixelFormat::Typed(TypedFormat::R32Uint),
+        ..target
+    };
+    let integer = device.create_texture_2d(desc, None).map_err(js)?;
+    let view = device.create_render_target_view(&integer).map_err(js)?;
+    // Shared exponent 16 with mantissas 256, 128, and 64 encodes (1, 0.5, 0.25).
+    let word = (16u32 << 27) | (64 << 18) | (128 << 9) | 256;
+    ctx.clear_render_target_view(renderer, &view, [word as f32, 0., 0., 0.])
+        .map_err(js)?;
+    let shared = device
+        .create_texture_2d(
+            Texture2DDesc {
+                format: PixelFormat::Typed(TypedFormat::Rgb9E5Float),
+                bind: TextureBind::SHADER_RESOURCE,
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    let predicate = device.create_occlusion_predicate().map_err(js)?;
+    ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+    ctx.end_occlusion_predicate(renderer, &predicate)
+        .map_err(js)?;
+    ctx.set_predication(Some(&predicate), true).map_err(js)?;
+    ctx.copy_texture_2d(renderer, &shared, &integer)
+        .map_err(js)?;
+    ctx.set_predication(None, false).map_err(js)?;
+    let stage_desc = |desc: Texture2DDesc| Texture2DDesc {
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::Read),
+        ..desc
+    };
+    let bits = device
+        .create_texture_2d(
+            stage_desc(Texture2DDesc {
+                format: PixelFormat::Typed(TypedFormat::R32Sint),
+                ..desc
+            }),
+            None,
+        )
+        .map_err(js)?;
+    ctx.copy_texture_2d(renderer, &bits, &shared).map_err(js)?;
+    let mapping = ctx
+        .map_texture_2d(renderer, &bits, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    assert_eq!(mapping.bytes().unwrap(), word.to_le_bytes().repeat(4));
+    mapping.unmap().map_err(js)?;
+
+    let output = device.create_texture_2d(target, None).map_err(js)?;
+    let rtv = device.create_render_target_view(&output).map_err(js)?;
+    let read = device
+        .create_texture_2d(stage_desc(target), None)
+        .map_err(js)?;
+    let sampler = device
+        .create_sampler_state(SamplerDesc {
+            min: Filter::Point,
+            mag: Filter::Point,
+            mip: Filter::Point,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: f32::MAX,
+        })
+        .map_err(js)?;
+    let ps = device
+        .create_pixel_shader(&modern_shader_bytes::addressed_sample_pixel_shader(
+            0.75, 0., 0, false,
+        ))
+        .map_err(js)?;
+    let srv = device
+        .create_shader_resource_view(&shared, 0, 1)
+        .map_err(js)?;
+    ctx.set_render_target(Some(&rtv)).map_err(js)?;
+    ctx.set_pixel_shader(Some(&ps)).map_err(js)?;
+    ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+        .map_err(js)?;
+    ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&srv))
+        .map_err(js)?;
+    ctx.draw(renderer, 3, 0).map_err(js)?;
+    ctx.copy_texture_2d(renderer, &read, &output).map_err(js)?;
+    let mapping = ctx
+        .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    assert_eq!(&mapping.bytes().unwrap()[..4], &[255, 128, 64, 255]);
+    mapping.unmap().map_err(js)
 }
 
 async fn verify_typeless_color_staging(

@@ -1,6 +1,6 @@
 use super::{
-    Allocation, ColorFamily, Device, Error, FeatureLevel, ImmediateContext, Result, Rows,
-    Texture2DDesc, TextureBind, TextureData, TextureUsage, allocate_image, image_error, write_rows,
+    Allocation, Device, Error, FeatureLevel, ImmediateContext, Result, Rows, Texture2DDesc,
+    TextureBind, TextureData, TextureUsage, allocate_image, image_error, write_rows,
 };
 use crate::graphics::{Image, PixelFormat, Rect, Renderer, modern::TextureDimension};
 use std::{ops::Range, rc::Rc};
@@ -327,7 +327,11 @@ impl ImmediateContext {
         if !self.0.same_object(&dest.0)
             || !self.0.same_object(&source.0)
             || dest.desc().usage == TextureUsage::Immutable
-            || !ColorFamily::copy_compatible(source.desc().format, dest.desc().format)
+            || !super::transfer::texture_formats_copy_compatible(
+                self.0.feature_level(),
+                source.desc().format,
+                dest.desc().format,
+            )
         {
             return Err(Error::INVALID_ARGUMENT);
         }

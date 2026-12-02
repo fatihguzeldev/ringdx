@@ -1876,8 +1876,40 @@ pub fn typed_buffer_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
     triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::TypedBuffer))
 }
 
+#[allow(dead_code)]
+pub fn constant_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::Constants))
+}
+
+fn extended_constants() -> impl Iterator<Item = u32> {
+    (0..14).flat_map(|slot| [0x0400_0059, 0x0020_8e46, slot, 1 + u32::from(slot == 13)])
+}
+
+fn sum_constant_lane(lane: u32) -> Vec<u32> {
+    let destination = 0x0010_0002 | (0x10 << lane);
+    let mut code = vec![0x0500_0036, destination, 0, 0x4001, 0];
+    for (slot, register) in (0..14).map(|slot| (slot, 0)).chain([(13, 1)]) {
+        code.extend([
+            0x0800_0000,
+            destination,
+            0,
+            0x0010_0e46,
+            0,
+            0x0020_8e46,
+            slot,
+            register,
+        ]);
+    }
+    code
+}
+
+fn constant_to_color(lane: u32) -> [u32; 5] {
+    [0x0500_0036, 0x0010_2002 | (0x10 << lane), 1, 0x0010_0e46, 0]
+}
+
 #[derive(Clone, Copy)]
 enum ExtendedResource {
+    Constants,
     Buffer,
     TypedBuffer,
     Texture,
@@ -2035,6 +2067,12 @@ fn triangle_tessellation_pair(
             .position(|words| words == [0x0700_0036, 0x0010_20f2, 1])
             .unwrap();
         match resource {
+            ExtendedResource::Constants => {
+                hull.splice(
+                    color + 7..color + 7,
+                    sum_constant_lane(1).into_iter().chain(constant_to_color(1)),
+                );
+            }
             ExtendedResource::Texture => {
                 hull.splice(color..color + 7, sample_level(0x0010_20f2));
             }
@@ -2051,6 +2089,20 @@ fn triangle_tessellation_pair(
             .position(|words| words == [0x0500_0036, 0x0010_2012, 0])
             .unwrap();
         match resource {
+            ExtendedResource::Constants => {
+                // First edge factor comes from cb13[0].x instead of the immediate default.
+                hull.splice(
+                    factor..factor + 5,
+                    [0x0600_0036, 0x0010_2012, 0, 0x0020_8006, 13, 0],
+                );
+                hull.splice(6..6, extended_constants());
+                domain.splice(2..2, extended_constants());
+                let ret = domain.len() - 1;
+                domain.splice(
+                    ret..ret,
+                    sum_constant_lane(0).into_iter().chain(constant_to_color(0)),
+                );
+            }
             ExtendedResource::Texture => {
                 hull.splice(factor..factor + 5, texture_load(0x0010_2012, 0));
                 hull.splice(6..6, TEXTURE_T4.into_iter().chain(SAMPLER_S2));
@@ -2312,6 +2364,11 @@ pub fn compute_ms_load_shader(samples: u32, sample: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn constant_geometry_shader() -> Vec<u8> {
+    control_point_geometry_shader(3, 3, Some(ExtendedResource::Constants))
+}
+
+#[allow(dead_code)]
 pub fn buffer_geometry_shader() -> Vec<u8> {
     control_point_geometry_shader(3, 3, Some(ExtendedResource::Buffer))
 }
@@ -2338,6 +2395,11 @@ fn control_point_geometry_shader(
         0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
     ];
     match resource {
+        Some(ExtendedResource::Constants) => {
+            program.extend(extended_constants());
+            program.extend([0x0200_0068, 1]);
+            program.extend(sum_constant_lane(2));
+        }
         Some(ExtendedResource::Texture) => {
             program.extend(TEXTURE_T4);
             program.extend(SAMPLER_S2);
@@ -2369,6 +2431,7 @@ fn control_point_geometry_shader(
             0x0000_b001,
         ]);
         match resource {
+            Some(ExtendedResource::Constants) => program.extend(constant_to_color(2)),
             Some(ExtendedResource::Texture) => program.extend(sample_level(0x0010_2042)),
             Some(ExtendedResource::Buffer) => program.extend(structured_load(0x0010_2042, 1, 0, 4)),
             Some(ExtendedResource::Multisample(_)) => program.extend([

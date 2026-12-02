@@ -552,10 +552,15 @@ impl Probe {
         self.verify_extended_stage_resources(StageResources::UntypedBuffers).await?;
         self.verify_extended_stage_resources(StageResources::TypedBuffers).await
     }
+
+    pub async fn verify_d3d11_extended_stage_constants(&mut self) -> Result<(), JsValue> {
+        self.verify_extended_stage_resources(StageResources::Constants).await
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StageResources {
+    Constants,
     Textures,
     UntypedBuffers,
     TypedBuffers,
@@ -575,6 +580,7 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let (hull, domain) = match resource {
+            StageResources::Constants => modern_shader_bytes::constant_tessellation_shaders(),
             StageResources::Textures => modern_shader_bytes::sampled_tessellation_shaders(),
             StageResources::UntypedBuffers => modern_shader_bytes::buffer_tessellation_shaders(),
             StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_tessellation_shaders(),
@@ -582,6 +588,7 @@ impl Probe {
         let hull = device.create_hull_shader(&hull).map_err(js)?;
         let domain = device.create_domain_shader(&domain).map_err(js)?;
         let geometry = match resource {
+            StageResources::Constants => modern_shader_bytes::constant_geometry_shader(),
             StageResources::Textures => modern_shader_bytes::sampled_geometry_shader(),
             StageResources::UntypedBuffers => modern_shader_bytes::buffer_geometry_shader(),
             StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_geometry_shader(),
@@ -603,7 +610,30 @@ impl Probe {
         let source = device.create_buffer(BufferDesc {
             byte_width: size_of_val(&vertices) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
-        if resource == StageResources::TypedBuffers {
+        if resource == StageResources::Constants {
+            let constant = |data: [f32; 4]| {
+                device.create_buffer(
+                    BufferDesc {
+                        byte_width: 16,
+                        bind: BufferBind::CONSTANT,
+                        usage: BufferUsage::Immutable,
+                    },
+                    Some(bytemuck::bytes_of(&data)),
+                ).map_err(js)
+            };
+            for slot in 0..14 {
+                let amount = if slot == 13 { 3. / 64. } else { 1. / 64. };
+                let hull = constant([f32::from(slot == 13), amount, 0., 0.])?;
+                context.set_hull_constant_buffer(slot, Some(&hull)).map_err(js)?;
+                if slot != 12 {
+                    let value = if slot == 13 { 4. / 64. } else { amount };
+                    let domain = constant([value, 0., 0., 0.])?;
+                    context.set_domain_constant_buffer(slot, Some(&domain)).map_err(js)?;
+                }
+                let geom = constant([0., 0., amount, 0.])?;
+                context.set_geometry_constant_buffer(slot, Some(&geom)).map_err(js)?;
+            }
+        } else if resource == StageResources::TypedBuffers {
             let buffer = device.create_buffer(BufferDesc {
                 byte_width: 16, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
             }, Some(bytemuck::bytes_of(&[7f32, 1., 1., 9.]))).map_err(js)?;
@@ -672,23 +702,49 @@ impl Probe {
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
         context.set_hull_shader(Some(&hull)).map_err(js)?;
         context.set_domain_shader(Some(&domain)).map_err(js)?;
-        let draws = [
-            (None, true, [255, 255, 0, 255]),
-            (Some(&geometry), true, [255, 255, 255, 0]),
-            (None, false, [0, 255, 0, 255]),
-        ];
+        let draws = if resource == StageResources::Constants {
+            [
+                (None, true, [64, 64, 0, 255]),
+                (Some(&geometry), true, [64, 64, 64, 0]),
+                (None, false, [48, 64, 0, 255]),
+            ]
+        } else {
+            [
+                (None, true, [255, 255, 0, 255]),
+                (Some(&geometry), true, [255, 255, 255, 0]),
+                (None, false, [0, 255, 0, 255]),
+            ]
+        };
         for (gs, bound, expected) in draws.into_iter().take(2 + usize::from(resource != StageResources::Textures)) {
             context.set_geometry_shader(gs).map_err(js)?;
             if !bound {
-                context.set_stage_buffer_resource(ResourceStage::Domain, 4, None).map_err(js)?;
+                if resource == StageResources::Constants {
+                    context.set_domain_constant_buffer(13, None).map_err(js)?;
+                } else {
+                    context.set_stage_buffer_resource(ResourceStage::Domain, 4, None).map_err(js)?;
+                }
             }
             context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
-            context.draw(renderer, 3, 0).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(|err| {
+                js(format!("Extended-stage {resource:?} draw, GS {} and DS bound {bound}: {err:?}", gs.is_some()))
+            })?;
             context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
             let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
             let offset = map.row_pitch() as usize + 4;
             if map.bytes().unwrap()[offset..offset+4] != expected {
                 return Err(js(format!("Extended-stage resource commands ({resource:?}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        if resource == StageResources::Constants {
+            context.set_hull_constant_buffer(13, None).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let offset = map.row_pitch() as usize + 4;
+            if map.bytes().unwrap()[offset..offset + 4] != [0, 0, 0, 255] {
+                return Err(js("Unbinding HS cb13 did not cull the patch via a zero edge factor"));
             }
             map.unmap().map_err(js)?;
         }

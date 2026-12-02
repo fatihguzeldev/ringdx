@@ -322,7 +322,10 @@ fn expands_geometry_stream_records_with_restart_and_register_masks() {
     assert!(source.contains("geom_restart[0] = true;"));
     assert!(source.contains("vec4<u32>(select(0u, 1u, restart), stream, 0u, 0u)"));
     assert!(source.contains("select(geom_input_registers, geom_config.w, geom_config.w != 0u)"));
-    assert!(source.contains("geom_primitive_row * 1u * geom_input_stride"));
+    assert!(source.contains("geom_capture_row * 1u * geom_input_stride"));
+    assert!(source.contains(
+        "select(0u, geom_parameters.first_primitive, geom_parameters.patch_count != 0u)"
+    ));
     assert!(source.contains("geom_input_base + 0u * geom_input_stride + 1u"));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(
@@ -364,7 +367,9 @@ fn geometry_primitive_id_resets_for_each_graphics_instance() {
     assert!(shader.uses_instance_id());
     let source = shader.source();
     assert!(source.contains("geom_primitive_row = geom_invocation / 2u"));
-    assert!(source.contains("geom_row % max(geom_config.z, 1u)"));
+    assert!(source.contains("row % max(instances, 1u)"));
+    assert!(source.contains("geom_parameters.first_patch + lo"));
+    assert!(source.contains("@group(0) @binding(19) var<storage, read> geom_patch_counts"));
     assert!(source.contains("geom_instance = geom_invocation % 2u"));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(

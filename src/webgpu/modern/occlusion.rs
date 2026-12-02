@@ -214,6 +214,24 @@ impl Renderer {
         Ok(marker)
     }
 
+    pub(in crate::webgpu) fn read_pipeline_statistics(
+        &mut self,
+        scope: &BufferMemory,
+    ) -> Result<crate::graphics::GpuPipelineStatistics> {
+        use crate::graphics::{GpuPipelineStatistics, PipelineStatistics};
+        let marker = GpuPipelineStatistics::default();
+        let ready = marker.clone();
+        self.map_query::<{ PipelineStatistics::SIZE }>(scope, move |result| {
+            ready.finish(result.map(|bytes| {
+                let words = bytes.as_chunks::<8>().0;
+                PipelineStatistics::from_counters(std::array::from_fn(|i| {
+                    u64::from_le_bytes(words[i])
+                }))
+            }));
+        })?;
+        Ok(marker)
+    }
+
     fn map_query<const N: usize>(
         &mut self,
         scope: &BufferMemory,

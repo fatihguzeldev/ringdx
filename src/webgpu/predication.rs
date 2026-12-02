@@ -56,7 +56,9 @@ impl Renderer {
         let guarded = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D predicated indirect arguments"),
             size: u64::from(count) * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let params = self

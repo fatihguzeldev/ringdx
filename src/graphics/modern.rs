@@ -95,6 +95,7 @@ pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
     pub predicate: Option<&'a Predicate>,
     pub groups: DispatchGroups<'a>,
+    pub pipeline_statistics: &'a [BufferMemory],
     pub constants: &'a [Option<BufferMemory>],
     pub shader_resources: &'a [Option<StorageView>],
     pub unordered_access: &'a [Option<StorageView>],

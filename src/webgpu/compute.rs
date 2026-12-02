@@ -22,6 +22,7 @@ use wgpu::util::DeviceExt;
 
 mod capture_buffers;
 pub(super) mod stage_buffers;
+mod statistics;
 pub(super) mod typed;
 
 const BOUNDS_COUNT: usize = COMPUTE_BOUNDS_COUNT;
@@ -45,6 +46,7 @@ pub(super) struct State {
     counter_scratch: Option<wgpu::Buffer>,
     capture_srvs: Option<wgpu::Buffer>,
     commands: Vec<Command>,
+    statistics: Option<wgpu::ComputePipeline>,
 }
 
 pub(super) struct Command {
@@ -55,6 +57,7 @@ pub(super) struct Command {
     capture_srvs: Option<capture_buffers::Arena>,
     sampled: Option<Rc<sampled::Bindings>>,
     typed: Option<Rc<typed::Bindings>>,
+    statistics: Option<statistics::Command>,
 }
 
 // All counter UAVs share one shader binding while retaining independent view storage.
@@ -155,6 +158,9 @@ impl Renderer {
             if let Some(counter) = counter {
                 self.mark_buffer_memory_written(counter);
             }
+        }
+        for counter in dispatch.pipeline_statistics {
+            self.mark_buffer_memory_written(counter);
         }
         Ok(())
     }
@@ -363,6 +369,12 @@ impl Renderer {
         let sampled = sampled_layout
             .map(|layout| self.compute_shader_resources(dispatch, &layout))
             .transpose()?;
+        let statistics = statistics::Command::prepare(
+            self,
+            &groups,
+            shader.workgroup_size().into_iter().product(),
+            dispatch.pipeline_statistics,
+        )?;
         Ok(Command {
             pipeline,
             group,
@@ -371,6 +383,7 @@ impl Renderer {
             capture_srvs,
             sampled,
             typed: image_group,
+            statistics,
         })
     }
 
@@ -435,7 +448,9 @@ impl Renderer {
                     let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Direct3D indirect dispatch arguments"),
                         size: 12,
-                        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::INDIRECT
+                            | wgpu::BufferUsages::COPY_DST
+                            | wgpu::BufferUsages::COPY_SRC,
                         mapped_at_creation: false,
                     });
                     let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -590,6 +605,7 @@ impl Renderer {
 impl Command {
     fn requires_transfers(&self) -> bool {
         self.counters.is_some()
+            || self.statistics.is_some()
             || self.capture_srvs.is_some()
             || self
                 .typed
@@ -598,6 +614,9 @@ impl Command {
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(statistics) = &self.statistics {
+            statistics.encode(encoder);
+        }
         if let Some(srvs) = &self.capture_srvs {
             srvs.gather(encoder);
         }

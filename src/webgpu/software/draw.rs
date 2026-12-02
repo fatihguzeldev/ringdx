@@ -1016,6 +1016,7 @@ impl Renderer {
                         &input,
                     );
                     self.prepare_compute(&Dispatch {
+                        pipeline_statistics: &[],
                         textures: draw.textures[0],
                         samplers: draw.samplers[0],
                         predicate: None,

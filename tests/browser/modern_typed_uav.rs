@@ -469,6 +469,7 @@ impl Probe {
             let code = modern_shader_bytes::compute_store_texture_value(0x5555, components.map(f32::to_bits));
             let shader = std::rc::Rc::new(ComputeShader::parse(&code).map_err(js)?);
             self.renderer.dispatch_modern(&Dispatch {
+                pipeline_statistics: &[],
                 shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]),
                 constants: &[], shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
                 storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],

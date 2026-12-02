@@ -919,11 +919,13 @@ impl ImmediateContext {
             samplers[slot] = compute.samplers[slot].as_deref().copied();
         }
         let predicate = self.active_predication()?;
+        let pipeline_statistics = self.context_state().pipeline_statistics.borrow();
         renderer
             .dispatch_modern(&Dispatch {
                 predicate: predicate.as_ref(),
                 shader,
                 groups,
+                pipeline_statistics: pipeline_statistics.as_deref().map_or(&[], Vec::as_slice),
                 constants: &constants,
                 shader_resources: &shader_resources,
                 unordered_access: &unordered_access,

@@ -217,7 +217,7 @@ impl Renderer {
             + u32::from(shader.uses_texture_metadata())
             + u32::from(shader.needs_coherent_groups())
             + typed.uniform_count();
-        let fixed_storage = u32::from(uses_counters(shader)) + atomics + u32::from(atlas);
+        let fixed_storage = u32::from(uses_counters(shader)) + atomics;
         let buffer_srvs = shader.buffer_srv_count() as u32;
         let spill = uniforms::spill_bindings(&self.limits, constants, uniforms)?;
         let max_storage = self.limits.max_storage_buffers_per_shader_stage;

@@ -15,6 +15,7 @@ pub enum GeometryInput {
     Triangle,
     LineAdjacency,
     TriangleAdjacency,
+    Patch(u8),
 }
 
 impl GeometryInput {
@@ -25,6 +26,7 @@ impl GeometryInput {
             Self::Triangle => 3,
             Self::LineAdjacency => 4,
             Self::TriangleAdjacency => 6,
+            Self::Patch(points) => points as u32,
         }
     }
 }

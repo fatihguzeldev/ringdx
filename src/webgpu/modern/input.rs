@@ -162,9 +162,6 @@ pub(super) fn validate(
         return Err(RenderError::InvalidCall);
     }
 
-    let topology = draw.geometry.map_or(draw.pipeline.topology, |geometry| {
-        geometry.pipeline.topology()
-    });
     let gpu_indices = draw.indices.is_some_and(
         |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
     );
@@ -183,7 +180,7 @@ pub(super) fn validate(
         let bounds = if gather || pulls_attributes {
             None
         } else {
-            scanned.get(idx, draw.range.clone(), strip(topology))?
+            scanned.get(idx, draw.range.clone(), strip(draw.pipeline.topology))?
         };
         if let Some((min, max)) = bounds {
             let base = i64::from(draw.base_vertex);

@@ -3,7 +3,10 @@ use super::{
     shader::shader_error, stream_output,
 };
 use crate::{
-    graphics::{modern, programmable::Assembly},
+    graphics::{
+        modern::{self, InputTopology},
+        programmable::Assembly,
+    },
     shaders::dxbc::{self, GeometryInput, GeometryOutput, SystemValue},
 };
 use std::rc::Rc;
@@ -132,7 +135,7 @@ pub(super) fn link(
     program: &Program,
     pixel: Option<&dxbc::Shader>,
     inputs: Vec<modern::VertexInput>,
-    topology: Assembly,
+    topology: InputTopology,
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
     let capture = vertex.vertex_capture().map_err(shader_error)?;
     let raster = link_raster(vertex, vertex.outputs(), program, pixel, topology)?;
@@ -155,15 +158,17 @@ pub(super) fn link_raster(
     producer: &[dxbc::Input],
     program: &Program,
     pixel: Option<&dxbc::Shader>,
-    topology: Assembly,
+    topology: InputTopology,
 ) -> Result<modern::Pipeline> {
     let geometry = &program.shader;
-    if !matches!(
-        (topology, geometry.input_primitive()),
-        (Assembly::Points, GeometryInput::Point)
-            | (Assembly::Lines, GeometryInput::Line)
-            | (Assembly::Triangles, GeometryInput::Triangle)
-    ) {
+    let compatible = match (topology, geometry.input_primitive()) {
+        (InputTopology::Regular(Assembly::Points), GeometryInput::Point)
+        | (InputTopology::Regular(Assembly::Lines), GeometryInput::Line)
+        | (InputTopology::Regular(Assembly::Triangles), GeometryInput::Triangle) => true,
+        (InputTopology::Patch(expected), GeometryInput::Patch(declared)) => expected == declared,
+        _ => false,
+    };
+    if !compatible {
         return Err(Error::UNSUPPORTED);
     }
     for input in geometry.inputs() {

@@ -6,6 +6,7 @@ use super::{
 use crate::{
     graphics::{
         Cull, DeviceLimits, Image,
+        modern::InputTopology,
         modern::{COLOR_TARGET_SLOTS, Viewport},
         programmable::{Assembly, IndexWidth},
     },
@@ -108,12 +109,6 @@ impl ContextState {
                     .any(|bound| Rc::ptr_eq(bound, resource))
         });
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum InputTopology {
-    Regular(Assembly),
-    Patch(u8),
 }
 
 #[derive(Clone, Default)]

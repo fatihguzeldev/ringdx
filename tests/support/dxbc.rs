@@ -1322,18 +1322,29 @@ pub fn compute_counter_shader(order_preserving: bool, consume: bool) -> Vec<u8> 
 
 #[allow(dead_code)]
 pub fn tessellated_triangle_geometry_shader() -> Vec<u8> {
+    control_point_geometry_shader(false)
+}
+
+#[allow(dead_code)]
+pub fn untessellated_patch_geometry_shader() -> Vec<u8> {
+    control_point_geometry_shader(true)
+}
+
+fn control_point_geometry_shader(patch: bool) -> Vec<u8> {
+    let rows = if patch { 4 } else { 3 };
+    let primitive = if patch { 7 + rows } else { 3 };
     #[rustfmt::skip]
     let mut program = vec![
-        0x0100_185d, // dcl_input_primitive triangle
+        0x0100_005d | (primitive << 11), // dcl_input_primitive triangle or four-control-point patch
         0x0100_285c, // dcl_output_topology trianglestrip
         0x0200_005e, 3, // dcl_maxOutputVertexCount
-        0x0500_0061, 0x0020_10f2, 3, 0, 1, // dcl_input_siv v[3][0], position
-        0x0400_005f, 0x0020_10f2, 3, 1, // dcl_input v[3][1]
+        0x0500_0061, 0x0020_10f2, rows, 0, 1, // dcl_input_siv v[3][0], position
+        0x0400_005f, 0x0020_10f2, rows, 1, // dcl_input v[3][1]
         0x0200_005f, 0x0000_b001, // dcl_input vPrim
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
         0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
     ];
-    for vertex in 0..3 {
+    for vertex in [0, 1, rows - 1] {
         program.extend([
             0x0600_0036,
             0x0010_20f2,

@@ -1448,6 +1448,7 @@ impl Program {
                         3 => GeometryInput::Triangle,
                         6 => GeometryInput::LineAdjacency,
                         7 => GeometryInput::TriangleAdjacency,
+                        patch @ 8..=39 if version.0 >= 5 => GeometryInput::Patch((patch - 7) as u8),
                         _ => return Err(ShaderError::invalid(at, "DXBC geometry input primitive")),
                     };
                     if program.geometry.input.replace(primitive).is_some() {

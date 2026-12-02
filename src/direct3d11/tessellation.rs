@@ -1,10 +1,10 @@
 use super::{
     Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, Result,
-    context::{CONSTANT_SLOTS, InputTopology, replace},
+    context::{CONSTANT_SLOTS, replace},
     resources::BufferStorage,
     shader::shader_error,
 };
-use crate::shaders::dxbc;
+use crate::{graphics::modern::InputTopology, shaders::dxbc};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -200,6 +200,7 @@ pub(super) fn link(
         }
     };
     if let Some(geometry) = geometry {
+        let topology = InputTopology::Regular(topology);
         let raster =
             super::geometry::link_raster(vertex, domain.outputs(), geometry, pixel, topology)?;
         let geometry = modern::GeometryPipeline {

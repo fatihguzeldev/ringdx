@@ -1,13 +1,17 @@
 use super::{
     AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
-    InputTopology, LayoutState, Result,
+    LayoutState, Result,
     output::DrawOutput,
     sampling::{SAMPLER_SLOTS, has_conditional_npot_wrap},
     stage_index,
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, component_type, shader_error},
-    graphics::{Renderer, modern, programmable::IndexWidth},
+    graphics::{
+        Renderer,
+        modern::{self, InputTopology},
+        programmable::IndexWidth,
+    },
     shaders::dxbc,
 };
 use std::{ops::Range, rc::Rc};
@@ -119,7 +123,7 @@ impl ContextState {
             }
         }
         let (raster, geometry_plan, tessellation) = match (topology, hull, domain, geometry) {
-            (InputTopology::Regular(topology), None, None, Some(geometry)) => {
+            (topology, None, None, Some(geometry)) => {
                 let (raster, plan) = crate::direct3d11::geometry::link(
                     vertex,
                     geometry,

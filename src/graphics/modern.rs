@@ -94,6 +94,12 @@ pub struct StreamOutputBuffer {
     pub cursor: BufferMemory,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputTopology {
+    Regular(Assembly),
+    Patch(u8),
+}
+
 #[derive(Debug)]
 pub struct GeometryPipeline {
     pub(crate) shader: Rc<crate::shaders::dxbc::GeometryShader>,
@@ -101,7 +107,7 @@ pub struct GeometryPipeline {
     pub(crate) input_registers: u32,
     pub(crate) capture_registers: u32,
     pub(crate) inputs: Vec<VertexInput>,
-    pub(crate) topology: Assembly,
+    pub(crate) topology: InputTopology,
     pub(crate) stream_output: Option<Rc<StreamOutputLayout>>,
 }
 
@@ -118,7 +124,7 @@ impl GeometryPipeline {
         self.stream_output.as_deref()
     }
 
-    pub fn topology(&self) -> Assembly {
+    pub fn topology(&self) -> InputTopology {
         self.topology
     }
 }

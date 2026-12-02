@@ -21,7 +21,9 @@ pub use queries::EventQuery;
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
 pub use sampler::{SamplerDesc, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
-pub use texture::{ShaderResourceView, Texture2DDesc, TextureBind, TextureData, TextureUsage};
+pub use texture::{
+    DepthStencilView, ShaderResourceView, Texture2DDesc, TextureBind, TextureData, TextureUsage,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);
@@ -135,7 +137,7 @@ impl Device {
         }
         Ok(RenderTargetView(
             self.clone(),
-            Rc::new(RenderTargetState {
+            Rc::new(AttachmentState {
                 resource: resource.storage.clone(),
                 mip,
             }),
@@ -205,19 +207,19 @@ impl TextureStorage {
     }
 }
 
-struct RenderTargetState {
+struct AttachmentState {
     resource: TextureStorage,
     mip: u32,
 }
 
-impl RenderTargetState {
+impl AttachmentState {
     fn image(&self) -> &Image {
         &self.resource.levels()[self.mip as usize]
     }
 }
 
 #[derive(Clone)]
-pub struct RenderTargetView(Device, Rc<RenderTargetState>);
+pub struct RenderTargetView(Device, Rc<AttachmentState>);
 
 impl RenderTargetView {
     pub fn resource(&self) -> Texture2D {

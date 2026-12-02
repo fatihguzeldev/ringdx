@@ -1103,3 +1103,77 @@ fn sampler_objects_are_interned_and_context_slots_share_their_lease() {
     context.clear_state().unwrap();
     assert!(context.sampler(ShaderStage::Pixel, 3).is_none());
 }
+
+#[test]
+fn typed_depth_views_validate_bind_flags_and_output_extents() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::PixelFormat,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let queue = TestRenderer::default();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let depth_desc = Texture2DDesc {
+        width: 16,
+        height: 8,
+        mip_levels: 1,
+        format: PixelFormat::Z24S8,
+        bind: TextureBind::DEPTH_STENCIL,
+        usage: TextureUsage::Default,
+    };
+    let depth = device.create_texture_2d(depth_desc, None).unwrap();
+    let view = device.create_depth_stencil_view(&depth, 0).unwrap();
+    assert!(view.resource().same_object(&depth));
+    assert!(view.device().same_object(&device));
+    assert!(view.same_object(&view.clone()));
+    assert!(!view.same_object(&device.create_depth_stencil_view(&depth, 0).unwrap()));
+    assert!(sibling.create_depth_stencil_view(&depth, 0).is_err());
+    assert!(device.create_depth_stencil_view(&depth, 1).is_err());
+    assert!(device.create_render_target_view(&depth).is_err());
+    assert!(device.create_shader_resource_view(&depth, 0, 1).is_err());
+    assert!(
+        device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind::SHADER_RESOURCE | TextureBind::DEPTH_STENCIL,
+                    ..depth_desc
+                },
+                None
+            )
+            .is_err()
+    );
+
+    let context = device.immediate_context();
+    let color_desc = Texture2DDesc {
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        ..depth_desc
+    };
+    let color = device.create_texture_2d(color_desc, None).unwrap();
+    let target = device.create_render_target_view(&color).unwrap();
+    context
+        .set_render_targets(Some(&target), Some(&view))
+        .unwrap();
+    let (current_color, current_depth) = context.render_targets();
+    assert!(current_color.unwrap().same_object(&target));
+    assert!(current_depth.unwrap().same_object(&view));
+    let wrong = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                ..color_desc
+            },
+            None,
+        )
+        .unwrap();
+    let wrong_target = device.create_render_target_view(&wrong).unwrap();
+    assert_eq!(
+        context.set_render_targets(Some(&wrong_target), Some(&view)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(context.render_target().unwrap().same_object(&target));
+    context.set_render_target(Some(&target)).unwrap();
+    assert!(context.render_targets().1.is_none());
+}

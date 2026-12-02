@@ -5,7 +5,9 @@ use crate::{
 };
 use std::{ops::BitOr, rc::Rc};
 
+mod depth;
 mod view;
+pub use depth::DepthStencilView;
 pub use view::ShaderResourceView;
 pub(super) use view::ViewState;
 
@@ -15,6 +17,7 @@ pub struct TextureBind(pub u32);
 impl TextureBind {
     pub const SHADER_RESOURCE: Self = Self(0x8);
     pub const RENDER_TARGET: Self = Self(0x20);
+    pub const DEPTH_STENCIL: Self = Self(0x40);
 
     pub fn contains(self, flags: Self) -> bool {
         self.0 & flags.0 == flags.0
@@ -109,12 +112,19 @@ impl Device {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
-        if desc.width > max_extent
-            || desc.height > max_extent
-            || !(TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET).contains(desc.bind)
-            || !matches!(desc.format, PixelFormat::Argb8888 | PixelFormat::Abgr8888)
-        {
+        if desc.width > max_extent || desc.height > max_extent {
             return Err(Error::UNSUPPORTED);
+        }
+        match desc.format {
+            PixelFormat::Argb8888 | PixelFormat::Abgr8888
+                if (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
+                    .contains(desc.bind) => {}
+            PixelFormat::Z16 | PixelFormat::Z24S8
+                if desc.bind == TextureBind::DEPTH_STENCIL
+                    && desc.usage == TextureUsage::Default
+                    && desc.mip_levels == 1
+                    && initial.is_none() => {}
+            _ => return Err(Error::UNSUPPORTED),
         }
 
         let mut levels = Vec::new();
@@ -149,7 +159,10 @@ impl ImmediateContext {
         data: TextureData<'_>,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        if !self.0.same_object(&texture.device) || texture.desc().usage != TextureUsage::Default {
+        if !self.0.same_object(&texture.device)
+            || texture.desc().usage != TextureUsage::Default
+            || texture.format().is_depth()
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         if !matches!(texture.storage, TextureStorage::Owned(_)) {

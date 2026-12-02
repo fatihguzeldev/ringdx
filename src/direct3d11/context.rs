@@ -1,6 +1,5 @@
 use super::{
-    Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, InputLayout, PixelShader,
-    RenderTargetState, RenderTargetView, Result, VertexShader, resources::BufferStorage,
+    AttachmentState, Buffer, BufferBind, DepthStencilView, Device, Error, FeatureLevel, ImmediateContext, InputLayout, PixelShader, RenderTargetView, Result, VertexShader, resources::BufferStorage,
     shader::LayoutState,
 };
 use crate::{
@@ -67,7 +66,8 @@ impl ContextState {
 #[derive(Default)]
 pub(super) struct Bindings {
     // Only external child handles retain the device. The context keeps their storage alive.
-    target: Option<Rc<RenderTargetState>>,
+    target: Option<Rc<AttachmentState>>,
+    depth: Option<Rc<AttachmentState>>,
     resources: sampling::ResourceBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
@@ -102,25 +102,64 @@ fn stage_index(stage: ShaderStage) -> usize {
 
 impl ImmediateContext {
     pub fn set_render_target(&self, target: Option<&RenderTargetView>) -> Result<()> {
+        self.set_render_targets(target, None)
+    }
+
+    pub fn set_render_targets(
+        &self,
+        target: Option<&RenderTargetView>,
+        depth: Option<&DepthStencilView>,
+    ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        if target.is_some_and(|view| !self.0.same_object(&view.0)) {
+        if target.is_some_and(|view| !self.0.same_object(&view.0))
+            || depth.is_some_and(|view| !self.0.same_object(&view.0))
+        {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if let Some((target, depth)) = target.zip(depth) {
+            let target = target.1.image();
+            let depth = depth.1.image();
+            if target.width() != depth.width()
+                || target.height() != depth.height()
+                || target.sample_count() != depth.sample_count()
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
         }
         self.0.context_state().update(|bindings| {
             let removed =
                 target.is_some_and(|view| bindings.resources.unbind_overlapping(view.1.image()));
-            replace(
+            let target_changed = replace(
                 &mut bindings.target,
                 target.map(|view| view.1.clone()),
                 Rc::ptr_eq,
-            ) || removed
+            );
+            let depth_changed = replace(
+                &mut bindings.depth,
+                depth.map(|view| view.1.clone()),
+                Rc::ptr_eq,
+            );
+            removed || target_changed || depth_changed
         });
         Ok(())
     }
 
     pub fn render_target(&self) -> Option<RenderTargetView> {
+        self.render_targets().0
+    }
+
+    pub fn render_targets(&self) -> (Option<RenderTargetView>, Option<DepthStencilView>) {
         let bound = self.0.context_state().bindings.borrow();
-        Some(RenderTargetView(self.0.clone(), bound.target.clone()?))
+        (
+            bound
+                .target
+                .as_ref()
+                .map(|target| RenderTargetView(self.0.clone(), target.clone())),
+            bound
+                .depth
+                .as_ref()
+                .map(|depth| DepthStencilView(self.0.clone(), depth.clone())),
+        )
     }
 
     pub fn set_vertex_buffer(

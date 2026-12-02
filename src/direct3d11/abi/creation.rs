@@ -4,7 +4,7 @@ use crate::{
         Error,
         creation::{self as d3d11, CreatedDevice, CreatedSwapChain, DeviceOutputs, DeviceRequest},
     },
-    dxgi::{self, Output, SwapChainDesc, SwapEffect},
+    dxgi::{self, Output, SwapChainDesc, SwapChainDetails, SwapEffect},
     graphics::{PixelFormat, Renderer},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -54,14 +54,17 @@ impl Process {
             (0, _) => return Err(Error::INVALID_ARGUMENT),
             (address, _) => Some(swap_chain_desc(host, address)?),
         };
-        let (created, swap) = d3d11::create_device_and_swap_chain(
+        let (created, mut swap) = d3d11::create_device_and_swap_chain(
             &self.factory,
             renderer,
             request(&args, adapter.as_ref(), levels.as_deref()),
             outputs.device_outputs(),
-            desc,
+            desc.map(|desc| desc.native),
         )
         .await?;
+        if let Some((swap, desc)) = swap.as_mut().zip(desc) {
+            swap.dxgi_mut().set_creation_details(desc.details);
+        }
         self.publish_created(host, outputs, created, swap)
     }
 
@@ -222,10 +225,23 @@ pub(super) fn format(format: u32) -> Result<PixelFormat> {
     }
 }
 
-pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<SwapChainDesc> {
+#[derive(Clone, Copy)]
+pub(super) struct GuestSwapChainDesc {
+    pub(super) native: SwapChainDesc,
+    pub(super) details: SwapChainDetails,
+}
+
+pub(super) fn swap_chain_layout(host: &impl Host) -> (usize, usize) {
+    if memory::pointer_bytes(host) == 4 {
+        (44, 60)
+    } else {
+        (48, 72)
+    }
+}
+
+pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwapChainDesc> {
+    let (window_offset, size) = swap_chain_layout(host);
     let pointer_bytes = memory::pointer_bytes(host);
-    let window_offset = if pointer_bytes == 4 { 44 } else { 48 };
-    let size = if pointer_bytes == 4 { 60 } else { 72 };
     let mut bytes = [0; 72];
     memory::span(host, address, size)?;
     host.read(address, &mut bytes[..size])?;
@@ -243,15 +259,24 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<SwapChai
         1 => SwapEffect::Sequential,
         _ => return Err(Error::UNSUPPORTED),
     };
-    Ok(SwapChainDesc {
-        width: word(0),
-        height: word(4),
-        format: format(word(16))?,
-        buffer_count: word(40),
-        effect,
-        output: Output::Window {
-            handle: window,
-            extent: host.window_extent(window)?,
+    Ok(GuestSwapChainDesc {
+        native: SwapChainDesc {
+            width: word(0),
+            height: word(4),
+            format: format(word(16))?,
+            buffer_count: word(40),
+            effect,
+            output: Output::Window {
+                handle: window,
+                extent: host.window_extent(window)?,
+            },
+        },
+        details: SwapChainDetails {
+            refresh: [word(8), word(12)],
+            scanline_ordering: word(20),
+            scaling: word(24),
+            usage: word(36),
+            flags: word(tail + 8),
         },
     })
 }

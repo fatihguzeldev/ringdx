@@ -71,6 +71,18 @@ pub struct CreatedSwapChain {
 }
 
 impl CreatedSwapChain {
+    pub(super) async fn create(
+        factory: &dxgi::Factory,
+        renderer: &mut impl Renderer,
+        device: Device,
+        desc: dxgi::SwapChainDesc,
+    ) -> Result<Self> {
+        let chain = factory
+            .create_swap_chain(device.dxgi_device(), renderer, desc)
+            .await?;
+        Ok(Self { device, chain })
+    }
+
     pub fn device(&self) -> &Device {
         &self.device
     }
@@ -242,13 +254,10 @@ impl Prepared {
         };
 
         let device = self.make_device(renderer);
-        let chain = self
-            .adapter
-            .parent()
-            .create_swap_chain(device.dxgi_device(), renderer, desc)
-            .await?;
-        let created = self.output(Some(device.clone()), outputs);
-        Ok((created, Some(CreatedSwapChain { device, chain })))
+        let chain =
+            CreatedSwapChain::create(self.adapter.parent(), renderer, device.clone(), desc).await?;
+        let created = self.output(Some(device), outputs);
+        Ok((created, Some(chain)))
     }
 }
 

@@ -44,6 +44,10 @@ impl Process {
                 )?;
                 Ok(0)
             }
+            Object::Factory(factory) if slot == 10 => {
+                self.factory_create_swap_chain(host, renderer, &factory, args)
+                    .await
+            }
             Object::Factory(factory) if matches!(slot, 7 | 12) => {
                 args.count(2)?;
                 self.output(
@@ -117,6 +121,10 @@ impl Process {
                         .texture_from_back_buffer(chain.dxgi().get_buffer(args.u32(0))?)?;
                     self.output(host, args[2], Object::Texture2D(buffer), iid)?;
                     Ok(0)
+                }
+                SwapChainMethod::GetDesc => {
+                    args.count(1)?;
+                    super::swap_chain::get_desc(host, args[0], chain.borrow().dxgi())
                 }
                 SwapChainMethod::GetLastPresentCount => {
                     args.count(1)?;

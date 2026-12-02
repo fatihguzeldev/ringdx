@@ -1075,7 +1075,7 @@ pub(super) fn format(value: u32) -> Result<PixelFormat> {
         .ok_or(Error::UNSUPPORTED)
 }
 
-fn raw_format(value: PixelFormat) -> Result<u32> {
+pub(super) fn raw_format(value: PixelFormat) -> Result<u32> {
     queries::TEXTURE_FORMATS
         .iter()
         .find_map(|(raw, format)| (*format == value).then_some(*raw))

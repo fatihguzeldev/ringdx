@@ -27,6 +27,15 @@ pub struct SwapChainDesc {
     pub output: Output,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SwapChainDetails {
+    pub refresh: [u32; 2],
+    pub scanline_ordering: u32,
+    pub scaling: u32,
+    pub usage: u32,
+    pub flags: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResizeBuffers {
     pub width: u32,
@@ -108,6 +117,7 @@ impl BufferGeneration {
 pub struct SwapChain {
     device: Device,
     desc: SwapChainDesc,
+    details: SwapChainDetails,
     output: Output,
     generation: u64,
     buffers: Rc<BufferGeneration>,
@@ -135,6 +145,10 @@ impl Factory {
         Ok(SwapChain {
             device: device.clone(),
             desc,
+            details: SwapChainDetails {
+                usage: 0x20,
+                ..Default::default()
+            },
             output: desc.output,
             generation: 1,
             buffers,
@@ -150,6 +164,14 @@ impl SwapChain {
 
     pub fn desc(&self) -> SwapChainDesc {
         self.desc
+    }
+
+    pub(crate) fn details(&self) -> SwapChainDetails {
+        self.details
+    }
+
+    pub(crate) fn set_creation_details(&mut self, details: SwapChainDetails) {
+        self.details = details;
     }
 
     pub fn generation(&self) -> u64 {

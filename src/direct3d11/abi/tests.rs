@@ -2066,7 +2066,7 @@ fn swap_chain_desc_and_feature_level_list_decode_guest_pointer_width() {
         desc[window_offset + size] = 1;
         desc[window_offset + size + 4] = 1;
         let desc_addr = host.store(64, &desc);
-        let decoded = creation::swap_chain_desc(&host, desc_addr).unwrap();
+        let decoded = creation::swap_chain_desc(&host, desc_addr).unwrap().native;
         assert_eq!(decoded.effect, dxgi::SwapEffect::Sequential);
         assert_eq!(
             decoded.output,
@@ -2085,7 +2085,10 @@ fn swap_chain_desc_and_feature_level_list_decode_guest_pointer_width() {
             desc[16..20].copy_from_slice(&(typed as u32).to_le_bytes());
             let desc_addr = host.store(64, &desc);
             assert_eq!(
-                creation::swap_chain_desc(&host, desc_addr).unwrap().format,
+                creation::swap_chain_desc(&host, desc_addr)
+                    .unwrap()
+                    .native
+                    .format,
                 PixelFormat::Typed(typed)
             );
         }
@@ -4317,5 +4320,147 @@ fn guest_indirect_calls_use_the_ordered_renderer_entry_for_immediate_and_deferre
         ))
         .unwrap();
         assert_eq!(backend.0, [(4, false), (20, true)]);
+    }
+}
+
+#[test]
+fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
+    struct WindowBackend;
+    impl Renderer for WindowBackend {
+        fn modern_texture_support(
+            &self,
+            format: crate::graphics::PixelFormat,
+        ) -> crate::graphics::modern::TextureSupport {
+            crate::graphics::modern::TextureSupport {
+                display: matches!(format, crate::graphics::PixelFormat::Typed(format) if format.displayable()),
+                ..Default::default()
+            }
+        }
+
+        fn preload(&mut self, _: &crate::graphics::Image) -> std::result::Result<(), RenderError> {
+            Ok(())
+        }
+
+        fn with_present_window<T>(
+            &mut self,
+            _: u64,
+            _: u64,
+            operation: impl FnOnce(&mut Self) -> std::result::Result<T, RenderError>,
+        ) -> std::result::Result<T, RenderError> {
+            operation(self)
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = WindowBackend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out_device = host.base + 16;
+        let out_factory = host.base + 24;
+        process
+            .output(
+                &mut host,
+                out_device,
+                Object::Device(device),
+                Interface::DxgiDevice,
+            )
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                out_factory,
+                Object::Factory(factory),
+                Interface::DxgiFactory,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, out_device).unwrap();
+        let factory = memory::pointer(&host, out_factory).unwrap();
+        let (window_offset, size) = creation::swap_chain_layout(&host);
+        let pointer_size = memory::pointer_bytes(&host);
+        let hwnd = host.base + 128;
+        let window_end = window_offset + pointer_size;
+        let mut desc = [0; 72];
+        let words = [0u32, 0, 60000, 1001, 24, 2, 1, 1, 0, 0x20, 2];
+        for (bytes, word) in desc.chunks_exact_mut(4).zip(words) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        desc[window_offset..window_end].copy_from_slice(&hwnd.to_le_bytes()[..pointer_size]);
+        desc[window_end] = 1;
+        desc[window_end + 4] = 1;
+        let input = host.store(64, &desc[..size]);
+        let out_chain = host.base + 32;
+        let owned = process.entries.len();
+        let invalid = host.base + 1024;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                factory,
+                10,
+                &[device, input, invalid]
+            )),
+            Err(POINTER)
+        );
+        assert_eq!(process.entries.len(), owned);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                factory,
+                10,
+                &[device, input, out_chain]
+            )),
+            Ok(0)
+        );
+        let chain = memory::pointer(&host, out_chain).unwrap();
+        assert_eq!(
+            host.interface(chain).unwrap().interface(),
+            Interface::DxgiSwapChain
+        );
+        let out_desc = host.store(160, &[0x73; 72]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        desc[..4].copy_from_slice(&640u32.to_le_bytes());
+        desc[4..8].copy_from_slice(&480u32.to_le_bytes());
+        assert_eq!(&host.memory[160..160 + size], &desc[..size]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 13, &[0, 12, 8, 89, 0])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        desc[..4].copy_from_slice(&12u32.to_le_bytes());
+        desc[4..8].copy_from_slice(&8u32.to_le_bytes());
+        desc[16..20].copy_from_slice(&89u32.to_le_bytes());
+        assert_eq!(&host.memory[160..160 + size], &desc[..size]);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                chain,
+                8,
+                &[0, dxgi::PRESENT_TEST.into()]
+            )),
+            Ok(0)
+        );
+        let iid = host.store(240, &Interface::DxgiDevice.iid());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 7, &[iid, out_chain])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, out_chain).unwrap(), device);
     }
 }

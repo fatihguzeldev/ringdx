@@ -41,6 +41,7 @@ impl From<ImageError> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 mod swap_chain;
+pub(crate) use swap_chain::SwapChainDetails;
 pub use swap_chain::present::{
     PRESENT_DO_NOT_SEQUENCE, PRESENT_RESTART, PRESENT_TEST, PresentStatus,
 };

@@ -458,6 +458,35 @@ pub fn compute_all_buffer_srvs_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn coherent_compute_shader(coherent: bool, texture: bool) -> Vec<u8> {
+    coherent_compute_program(coherent, texture, None, false)
+}
+
+#[allow(dead_code)]
+pub fn conditional_coherent_compute_shader(divergent: bool, looped: bool) -> Vec<u8> {
+    coherent_compute_program(true, false, Some((divergent, looped, true, false)), false)
+}
+
+#[allow(dead_code)]
+pub fn divergent_memory_fence_shader(intervening_load: bool) -> Vec<u8> {
+    coherent_compute_program(
+        true,
+        false,
+        Some((true, false, false, intervening_load)),
+        false,
+    )
+}
+
+#[allow(dead_code)]
+pub fn conditional_full_tgsm_shader() -> Vec<u8> {
+    coherent_compute_program(true, false, Some((false, true, true, false)), true)
+}
+
+fn coherent_compute_program(
+    coherent: bool,
+    texture: bool,
+    branch: Option<(bool, bool, bool, bool)>,
+    shared: bool,
+) -> Vec<u8> {
     #[rustfmt::skip]
     let mut code = vec![
         0x0400_009e | (u32::from(coherent) << 16), 0x0011_e000, 0, 4,
@@ -492,6 +521,62 @@ pub fn coherent_compute_shader(coherent: bool, texture: bool) -> Vec<u8> {
             0x0700_00a4, 0x0011_e0f2, 1, 0x0010_0a86, 0, 0x0010_0556, 0,
         ]);
     }
+    if shared {
+        code.splice(4..4, [0x0400_009f, 0x0011_f000, 0, 32_768]);
+        let fence = code.iter().position(|&token| token == 0x0100_48be).unwrap();
+        #[rustfmt::skip]
+        code.splice(fence..fence, [
+            0x0600_0029, 0x0010_0082, 0, 0x0002_400a, 0x4001, 2,
+            0x0700_00a6, 0x0011_f012, 0, 0x0010_003a, 0, 0x0010_001a, 0,
+            0x0a00_00ad, 0x0011_f000, 0, 0x4002, 8, 0, 0, 0, 0x4001, 0,
+            0x0100_18be,
+        ]);
+        let fence = code
+            .iter()
+            .rposition(|&token| token == 0x0100_48be)
+            .unwrap();
+        #[rustfmt::skip]
+        code.splice(fence..fence, [
+            0x0700_00a5, 0x0010_0022, 0, 0x0010_003a, 0, 0x0011_f006, 0,
+            0x0900_00a8, 0x0011_e012, 0, 0x0010_000a, 0, 0x4001, 0, 0x0010_001a, 0,
+        ]);
+    }
+    if let Some((divergent, looped, rendezvous, intervening_load)) = branch {
+        let condition = if divergent { 0x0002_400a } else { 0x0002_100a };
+        let sync = if rendezvous { 0x0100_48be } else { 0x0100_40be };
+        let fence = code.iter().position(|&token| token == 0x0100_48be).unwrap();
+        #[rustfmt::skip]
+        let mut conditional = vec![
+            0x0600_0020, 0x0010_0042, 0, condition, 0x4001, 0, // ieq r0.z, id.x, 0
+            0x0304_001f, 0x0010_002a, 0,
+        ];
+        if intervening_load {
+            #[rustfmt::skip]
+            conditional.extend([
+                0x0500_0036, 0x0010_0042, 0, 0x4001, 0, // overwrite the saved branch's input
+                sync,
+                0x0900_00a7, 0x0010_0082, 0, 0x0010_000a, 0, 0x4001, 0, 0x0011_e006, 0,
+                0x0700_001e, 0x0010_0082, 0, 0x0010_003a, 0, 0x4001, 7,
+                0x0900_00a8, 0x0011_e012, 0, 0x0010_000a, 0, 0x4001, 0, 0x0010_003a, 0,
+            ]);
+        } else {
+            conditional.push(sync);
+        }
+        conditional.extend([0x0100_0012, sync, 0x0100_0015]); // else; sync; endif
+        code.splice(
+            fence..fence + 1,
+            looped
+                .then_some(0x0100_0030)
+                .into_iter()
+                .chain(conditional)
+                .chain(
+                    looped
+                        .then_some([0x0100_0002, 0x0100_0016])
+                        .into_iter()
+                        .flatten(),
+                ),
+        );
+    }
     for slot in 1..9 {
         if texture {
             #[rustfmt::skip]
@@ -515,6 +600,24 @@ pub fn coherent_compute_shader(coherent: bool, texture: bool) -> Vec<u8> {
         0x0100_0015,
         0x0100_003e,
     ]);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
+pub fn divergent_loop_fence_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0401_009e, 0x0011_e000, 0, 4,
+        0x0200_005f, 0x0002_4000,
+        0x0400_009b, 2, 1, 1,
+        0x0100_0030,
+        0x0204_0003, 0x0002_400a, // breakc_nz vThreadIDInGroupFlattened
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 0, 0x4001, 0, 0x4001, 42,
+        0x0100_40be, // pure device fence, no rendezvous
+        0x0100_0002,
+        0x0100_0016,
+        0x0100_003e,
+    ];
     shader(0x0005_0050, &[], &[], &code)
 }
 

@@ -72,6 +72,59 @@ fn coherent_admission_preserves_the_last_group_reads_after_fence() {
 }
 
 #[test]
+fn accepts_workgroup_uniform_barrier_control_and_rejects_per_lane_rendezvous() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for looped in [false, true] {
+        let shader = ComputeShader::parse(&fixtures::conditional_coherent_compute_shader(
+            false, looped,
+        ))
+        .unwrap();
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        assert!(
+            ComputeShader::parse(&fixtures::conditional_coherent_compute_shader(true, looped))
+                .is_err()
+        );
+    }
+    let shader = ComputeShader::parse(&fixtures::conditional_full_tgsm_shader()).unwrap();
+    assert_eq!(shader.workgroup_storage_bytes(), 32_768);
+    let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
+fn splits_divergent_if_arms_at_pure_memory_fences() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for intervening in [false, true] {
+        let shader =
+            ComputeShader::parse(&fixtures::divergent_memory_fence_shader(intervening)).unwrap();
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    assert_eq!(
+        ComputeShader::parse(&fixtures::divergent_loop_fence_shader())
+            .unwrap_err()
+            .reason,
+        "DXBC divergent memory fence inside switch or loop"
+    );
+}
+
+#[test]
 fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();

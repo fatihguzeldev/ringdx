@@ -9,7 +9,10 @@ impl Probe {
         let factory = Factory::new(vec![AdapterDesc::new(286)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let ctx = device.immediate_context();
-        let shader = device.create_compute_shader(&modern_shader_bytes::coherent_compute_shader(true, false)).map_err(js)?;
+        let shader = device.create_compute_shader(&modern_shader_bytes::conditional_coherent_compute_shader(false, true)).map_err(js)?;
+        let exclusive = device.create_compute_shader(&modern_shader_bytes::divergent_memory_fence_shader(false)).map_err(js)?;
+        let split = device.create_compute_shader(&modern_shader_bytes::divergent_memory_fence_shader(true)).map_err(js)?;
+        let full_tgsm = device.create_compute_shader(&modern_shader_bytes::conditional_full_tgsm_shader()).map_err(js)?;
         let make = |words: &[u32]| device.create_storage_buffer(
             BufferDesc { byte_width: size_of_val(words) as u32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
             BufferLayout::Structured { stride: 4 }, Some(bytemuck::cast_slice(words)),
@@ -32,7 +35,14 @@ impl Probe {
         ctx.end_occlusion_predicate(renderer, &blocked).map_err(js)?;
 
         let expect = [4u32, 101, 102, 103, 104, 105, 106, 107, 108, 836];
-        for (indirect, enabled) in [(false, true), (true, true), (false, false), (true, false)] {
+        let split_expected = [4u32, 108, 102, 110, 104, 112, 106, 114, 108, 864];
+        for (shader, indirect, enabled, expected) in [
+            (&shader, false, true, expect), (&shader, true, true, expect),
+            (&shader, false, false, [0;10]), (&shader, true, false, [0;10]),
+            (&exclusive, false, true, expect),
+            (&full_tgsm, false, true, expect),
+            (&split, false, true, split_expected),
+        ] {
             let data = make(&[0;10])?;
             let view = device.create_buffer_unordered_access_view(&data, 0..10).map_err(js)?;
             let scope = device.create_pipeline_statistics_query().map_err(js)?;
@@ -40,14 +50,14 @@ impl Probe {
             let reads = renderer.statistics().readbacks;
             if indirect {
                 let mut deferred = device.create_deferred_context().map_err(js)?;
-                deferred.set_compute_shader(Some(&shader)).map_err(js)?;
+                deferred.set_compute_shader(Some(shader)).map_err(js)?;
                 deferred.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
                 deferred.set_predication((!enabled).then_some(&blocked), false).map_err(js)?;
                 deferred.dispatch_indirect(&args, 4).map_err(js)?;
                 let command = deferred.finish_command_list().map_err(js)?;
                 ctx.execute_command_list(renderer, &command).map_err(js)?;
             } else {
-                ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+                ctx.set_compute_shader(Some(shader)).map_err(js)?;
                 ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
                 ctx.set_predication((!enabled).then_some(&blocked), false).map_err(js)?;
                 ctx.dispatch(renderer, [2, 2, 1]).map_err(js)?;
@@ -59,7 +69,6 @@ impl Probe {
             ctx.set_predication(None, false).map_err(js)?;
             ctx.copy_buffer_with_renderer(renderer, &staged, &data).map_err(js)?;
             let map = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
-            let expected = if enabled { expect } else { [0; 10] };
             let actual = map.bytes().unwrap();
             if actual != bytemuck::bytes_of(&expected) {
                 return Err(js(format!("Coherent dispatch indirect={indirect} enabled={enabled}: {actual:?}, expected {expected:?}")));

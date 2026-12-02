@@ -23,7 +23,10 @@ impl Renderer {
             }
             return self.copy_texture_samples_predicated(source.0, dest.0, predicate);
         }
-        if super::super::blocks::supported(source.0.format()) {
+        if [source.0, dest.0]
+            .into_iter()
+            .any(|plane| super::super::blocks::supported(plane.format()))
+        {
             return self.copy_block_rect(source, dest, Some(predicate));
         }
         self.gated_texture_bytes(source, dest, predicate, false)
@@ -72,33 +75,35 @@ impl Renderer {
         }
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.encode_gated_texture_copy(
+        self.encode_texture_byte_copy(
             &mut encoder,
             (&src.gpu.texture, region),
             (&dst.gpu.texture, [x, y]),
-            predicate,
+            Some(predicate),
         )?;
         self.queue.submit([encoder.finish()]);
         self.mark(dest);
         Ok(())
     }
 
-    pub(in crate::webgpu) fn encode_gated_texture_copy(
+    pub(in crate::webgpu) fn encode_texture_byte_copy(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         (source, region): (&wgpu::Texture, Rect),
         (dest, [x, y]): (&wgpu::Texture, [u32; 2]),
-        predicate: &Predicate,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         let aspect = wgpu::TextureAspect::All;
         let format = source.format();
-        if format != dest.format() {
-            return Err(RenderError::InvalidCall);
-        }
         let bpp = format
             .block_copy_size(Some(aspect))
             .ok_or(RenderError::Unsupported)?;
         let (block_x, block_y) = format.block_dimensions();
+        if dest.format().block_dimensions() != (block_x, block_y)
+            || dest.format().block_copy_size(Some(aspect)) != Some(bpp)
+        {
+            return Err(RenderError::InvalidCall);
+        }
         let extent =
             super::super::image::extent(region.right - region.left, region.bottom - region.top);
         let pitch = (extent.width.div_ceil(block_x) * bpp)
@@ -123,7 +128,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let before = scratch("Direct3D predicated texture destination bytes");
+        let before = predicate.map(|_| scratch("Direct3D predicated texture destination bytes"));
         let input = scratch("Direct3D predicated texture source bytes");
         for row in (0..rows).step_by(tile_rows as usize) {
             let tile = wgpu::Extent3d {
@@ -151,15 +156,20 @@ impl Renderer {
                 },
             };
             encoder.copy_texture_to_buffer(from, linear(&input), tile);
-            encoder.copy_texture_to_buffer(to, linear(&before), tile);
-            self.encode_unaligned_buffer_copy(
-                encoder,
-                (&input, 0),
-                (&before, 0),
-                pitch * tile.height.div_ceil(block_y),
-                Some(predicate),
-            )?;
-            encoder.copy_buffer_to_texture(linear(&before), to, tile);
+            let output = if let Some(before) = &before {
+                encoder.copy_texture_to_buffer(to, linear(before), tile);
+                self.encode_unaligned_buffer_copy(
+                    encoder,
+                    (&input, 0),
+                    (before, 0),
+                    pitch * tile.height.div_ceil(block_y),
+                    predicate,
+                )?;
+                before
+            } else {
+                &input
+            };
+            encoder.copy_buffer_to_texture(linear(output), to, tile);
         }
         Ok(())
     }

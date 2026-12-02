@@ -26,7 +26,10 @@ impl Renderer {
         if source.format().depth_color_compatible(dest.format()) {
             return self.copy_depth_color(source, dest, None);
         }
-        if super::blocks::supported(source.format()) {
+        if [source, dest]
+            .into_iter()
+            .any(|plane| super::blocks::supported(plane.format()))
+        {
             return self.copy_block_rect((source, region), (dest, [x, y]), None);
         }
         if self.uses_packed_sample_copy(source, dest) {

@@ -1,6 +1,9 @@
+mod decode;
+
 use super::{Renderer, Result, compressed, image, programmable::textures::upload_packed_rgb};
 use crate::graphics::{
-    CompressedFormat, Image, PixelFormat, Rect, RenderError, WeakImage, modern::Predicate,
+    CompressedFormat, Image, PixelFormat, Rect, RenderError, WeakImage, compressed as formats,
+    modern::Predicate,
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -14,6 +17,7 @@ pub(super) fn supported(format: PixelFormat) -> bool {
 #[derive(Default)]
 pub(super) struct Cache {
     surfaces: HashMap<u64, (WeakImage, u64, Rc<Surface>)>,
+    decoder: Option<wgpu::ComputePipeline>,
 }
 
 struct Surface {
@@ -97,7 +101,9 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         };
@@ -168,13 +174,19 @@ impl Renderer {
                 .filter(|&n| n != 0)
                 .ok_or(RenderError::InvalidCall)?,
         );
-        let to = Rect {
-            left: x,
-            top: y,
-            right: x.checked_add(width).ok_or(RenderError::InvalidCall)?,
-            bottom: y.checked_add(height).ok_or(RenderError::InvalidCall)?,
+        let integer_cast = formats::integer_copy_pair(format, dest.format());
+        let to = if integer_cast {
+            formats::integer_copy_dest(source, region, dest, [x, y])
+                .map_err(|_| RenderError::InvalidCall)?
+        } else {
+            Rect {
+                left: x,
+                top: y,
+                right: x.checked_add(width).ok_or(RenderError::InvalidCall)?,
+                bottom: y.checked_add(height).ok_or(RenderError::InvalidCall)?,
+            }
         };
-        if format != dest.format()
+        if !integer_cast && format != dest.format()
             || source.id() == dest.id()
             || source.region_layout(region).is_err()
             || dest.region_layout(to).is_err()
@@ -186,56 +198,85 @@ impl Renderer {
         }
         self.flush()?;
         self.block_surfaces.prune();
-        let src = self.block_surface(source)?;
-        let dst = self.block_surface(dest)?;
+        let src = supported(format)
+            .then(|| self.block_surface(source))
+            .transpose()?;
+        let dst = supported(dest.format())
+            .then(|| self.block_surface(dest))
+            .transpose()?;
+        let ordinary_source;
+        let ordinary_dest;
+        let from = if let Some(surface) = &src {
+            &surface.raw
+        } else {
+            ordinary_source = self.gpu(source)?;
+            &ordinary_source.texture
+        };
+        let target = if let Some(surface) = &dst {
+            &surface.raw
+        } else {
+            ordinary_dest = self.gpu(dest)?;
+            &ordinary_dest.texture
+        };
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut copy =
-            |from: &wgpu::Texture, to: &wgpu::Texture, rect: Rect, origin| -> Result<()> {
-                if let Some(predicate) = predicate {
-                    return self.encode_gated_texture_copy(
-                        &mut encoder,
-                        (from, rect),
-                        (to, origin),
-                        predicate,
-                    );
-                }
-                let mut from = from.as_image_copy();
-                let mut to = to.as_image_copy();
-                from.origin.x = rect.left;
-                from.origin.y = rect.top;
-                [to.origin.x, to.origin.y] = origin;
-                encoder.copy_texture_to_texture(
-                    from,
-                    to,
-                    image::extent(rect.right - rect.left, rect.bottom - rect.top),
-                );
-                Ok(())
-            };
-        let block_x = format.block_extent();
-        copy(
-            &src.raw,
-            &dst.raw,
-            Rect {
-                left: region.left / block_x,
-                right: region.right.div_ceil(block_x),
-                top: format.rows(region.top),
-                bottom: format.rows(region.bottom),
-            },
-            [x / block_x, format.rows(y)],
+        let to_blocks = formats::copy_rect_in_blocks(dest, to);
+        self.encode_block_texture_copy(
+            &mut encoder,
+            (from, formats::copy_rect_in_blocks(source, region)),
+            (target, [to_blocks.left, to_blocks.top]),
+            predicate,
         )?;
-        for (format, target) in &dst.decoded {
-            let input = src
-                .decoded
-                .iter()
-                .find_map(|(kind, texture)| (kind == format).then_some(texture))
-                .ok_or(RenderError::Unsupported)?;
-            copy(input, target, region, [x, y])?;
+        if let Some(dst) = &dst {
+            if let Some(src) = &src {
+                for (format, target) in &dst.decoded {
+                    let input = src
+                        .decoded
+                        .iter()
+                        .find_map(|(kind, texture)| (kind == format).then_some(texture))
+                        .ok_or(RenderError::Unsupported)?;
+                    self.encode_block_texture_copy(
+                        &mut encoder,
+                        (input, region),
+                        (target, [x, y]),
+                        predicate,
+                    )?;
+                }
+            } else {
+                self.decode_integer_blocks(&mut encoder, &dst.raw, &dst.decoded, to)?;
+            }
         }
         self.queue.submit([encoder.finish()]);
-        let revision = dest.mark_gpu_write();
-        self.block_surfaces
-            .surfaces
-            .insert(dest.id(), (dest.downgrade(), revision, dst));
+        if let Some(dst) = dst {
+            let revision = dest.mark_gpu_write();
+            self.block_surfaces
+                .surfaces
+                .insert(dest.id(), (dest.downgrade(), revision, dst));
+        } else {
+            self.mark(dest);
+        }
+        Ok(())
+    }
+
+    fn encode_block_texture_copy(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        (from, rect): (&wgpu::Texture, Rect),
+        (to, origin): (&wgpu::Texture, [u32; 2]),
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        if predicate.is_some() || from.format() != to.format() {
+            return self.encode_texture_byte_copy(encoder, (from, rect), (to, origin), predicate);
+        }
+        let mut from = from.as_image_copy();
+        let mut to = to.as_image_copy();
+        from.origin.x = rect.left;
+        from.origin.y = rect.top;
+        [to.origin.x, to.origin.y] = origin;
+        encoder.copy_texture_to_texture(
+            from,
+            to,
+            image::extent(rect.right - rect.left, rect.bottom - rect.top),
+        );
         Ok(())
     }
 

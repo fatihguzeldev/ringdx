@@ -266,8 +266,9 @@ impl ImmediateContext {
         let a = dest.desc();
         let b = source.desc();
         if dest.same_object(source)
-            || [a.width, a.height, a.depth, a.mip_levels]
-                != [b.width, b.height, b.depth, b.mip_levels]
+            || [a.depth, a.mip_levels] != [b.depth, b.mip_levels]
+            || !crate::graphics::compressed::integer_copy_pair(b.format, a.format)
+                && [a.width, a.height] != [b.width, b.height]
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -350,12 +351,11 @@ impl ImmediateContext {
         origin: [u32; 2],
     ) -> Result<()> {
         for (dest, source) in dest.iter().zip(source) {
-            super::transfer::validate_copy(
-                dest,
-                source,
-                rect.unwrap_or_else(|| source.bounds()),
-                origin,
-            )?;
+            if let Some(rect) = rect {
+                super::transfer::validate_copy(dest, source, rect, origin)?;
+            } else {
+                super::transfer::validate_whole_copy(dest, source)?;
+            }
         }
         for (dest, source) in dest.iter().zip(source) {
             self.copy_image(

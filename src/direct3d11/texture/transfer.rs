@@ -2,7 +2,7 @@ use super::{
     ColorFamily, Error, FeatureLevel, ImmediateContext, Result, ShaderResourceView, Texture2D,
     TextureBind, TextureUsage, image_error,
 };
-use crate::graphics::{Image, PixelFormat, Rect, Renderer, modern::TextureMutation};
+use crate::graphics::{Image, PixelFormat, Rect, Renderer, compressed, modern::TextureMutation};
 
 impl ImmediateContext {
     pub fn generate_mips(
@@ -87,14 +87,15 @@ impl ImmediateContext {
         self.check_copy(renderer, dest, source)?;
         if dest.same_object(source)
             || source.sample_count() > 1 && dest.sample_pattern() != source.sample_pattern()
-            || dest.dimensions() != source.dimensions()
+            || !compressed::integer_copy_pair(source.format(), dest.format())
+                && dest.dimensions() != source.dimensions()
             || dest.desc().mip_levels != source.desc().mip_levels
             || dest.storage.levels().len() != source.storage.levels().len()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
         for (dst, src) in dest.storage.levels().iter().zip(source.storage.levels()) {
-            validate_copy(dst, src, src.bounds(), [0, 0])?;
+            validate_whole_copy(dst, src)?;
         }
         for (dst, src) in dest.storage.levels().iter().zip(source.storage.levels()) {
             self.copy_image(renderer, dst, src, src.bounds(), [0, 0])?;
@@ -221,10 +222,13 @@ impl ImmediateContext {
         [x, y]: [u32; 2],
     ) -> Result<()> {
         let depth_color = source.format().depth_color_compatible(dest.format());
-        let alias =
-            (source.sample_count() == 1 && source.format() != dest.format() && !depth_color)
-                .then(|| source.reinterpret(dest.format()).map_err(image_error))
-                .transpose()?;
+        let compressed_cast = compressed::integer_copy_pair(source.format(), dest.format());
+        let alias = (source.sample_count() == 1
+            && source.format() != dest.format()
+            && !depth_color
+            && !compressed_cast)
+            .then(|| source.reinterpret(dest.format()).map_err(image_error))
+            .transpose()?;
         let source = alias.as_ref().unwrap_or(source);
         if let Some(predicate) = self.active_predication()? {
             return renderer
@@ -247,7 +251,11 @@ impl ImmediateContext {
             && dest.cpu_is_current()
         {
             // CPU-current planes can copy native bytes without staging through the GPU.
-            let to = copy_region(region, [x, y]);
+            let to = if compressed_cast {
+                compressed::integer_copy_dest(source, region, dest, [x, y]).map_err(image_error)?
+            } else {
+                copy_region(region, [x, y])
+            };
             let src = source.region_layout(region).map_err(image_error)?;
             let dst = dest.region_layout(to).map_err(image_error)?;
             return source
@@ -311,11 +319,21 @@ pub(super) fn texture_formats_copy_compatible(
     use PixelFormat::Typed;
     ColorFamily::copy_compatible(source, dest)
         || level.is_none_or(|level| level >= FeatureLevel::Level10_1)
-            && matches!(
-                (source, dest),
-                (Typed(Rgb9E5Float), Typed(R32Uint | R32Sint))
-                    | (Typed(R32Uint | R32Sint), Typed(Rgb9E5Float))
-            )
+            && (compressed::integer_copy_pair(source, dest)
+                || matches!(
+                    (source, dest),
+                    (Typed(Rgb9E5Float), Typed(R32Uint | R32Sint))
+                        | (Typed(R32Uint | R32Sint), Typed(Rgb9E5Float))
+                ))
+}
+
+pub(super) fn validate_whole_copy(dest: &Image, source: &Image) -> Result<()> {
+    if compressed::integer_copy_pair(source.format(), dest.format())
+        && !compressed::whole_integer_copy_matches(source, dest)
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    validate_copy(dest, source, source.bounds(), [0, 0])
 }
 
 pub(super) fn validate_copy(
@@ -324,20 +342,25 @@ pub(super) fn validate_copy(
     region: Rect,
     [x, y]: [u32; 2],
 ) -> Result<()> {
+    let compressed_cast = compressed::integer_copy_pair(source.format(), dest.format());
     if source.id() == dest.id()
         || source.sample_count() != dest.sample_count()
         || region.right > source.width()
         || region.bottom > source.height()
-        || x.checked_add(region.right - region.left)
-            .is_none_or(|right| right > dest.width())
-        || y.checked_add(region.bottom - region.top)
-            .is_none_or(|bottom| bottom > dest.height())
+        || !compressed_cast
+            && (x
+                .checked_add(region.right - region.left)
+                .is_none_or(|right| right > dest.width())
+                || y.checked_add(region.bottom - region.top)
+                    .is_none_or(|bottom| bottom > dest.height()))
         || (source.format().is_depth() || dest.format().is_depth() || source.sample_count() != 1)
             && (region != source.bounds() || region != dest.bounds() || x != 0 || y != 0)
     {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if matches!(
+    if compressed_cast {
+        compressed::integer_copy_dest(source, region, dest, [x, y]).map_err(image_error)?;
+    } else if matches!(
         source.format(),
         PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_) | PixelFormat::Typed(_)
     ) {

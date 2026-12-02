@@ -519,6 +519,7 @@ async fn verify_modern_texture_shapes(
     }
     verify_border_sampler(renderer, device, target, &addressed_view).await?;
     verify_comparison_sampler(renderer, device, target).await?;
+    verify_gather_sampler(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await
 }
 
@@ -888,6 +889,12 @@ async fn verify_comparison_sampler(
             [0; 4],
         ),
         (
+            shader::gather_pixel_shader(6, [1., 1., 1., 0.], 0, Some(0.5), None, false),
+            &first,
+            &plain,
+            [0, 255, 170, 255],
+        ),
+        (
             shader::mixed_comparison_cube_pixel_shader(),
             &first,
             &plain,
@@ -918,6 +925,221 @@ async fn verify_comparison_sampler(
         }
         map.unmap().map_err(js)?;
     }
+    Ok(())
+}
+
+async fn verify_gather_sampler(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use modern_shader_bytes as shader;
+    use ringdx::{
+        direct3d11::{
+            CpuAccess, MapMode, SamplerDesc, SamplerOptions, Texture2DDesc, TextureBind,
+            TextureData, TextureUsage,
+        },
+        graphics::{AddressMode, Compare, TypedFormat, modern::Filter},
+        shaders::ShaderStage,
+    };
+    let context = device.immediate_context();
+    let source = Texture2DDesc {
+        bind: TextureBind::SHADER_RESOURCE,
+        mip_levels: 2,
+        ..target
+    };
+    let texture = device
+        .create_texture_2d(
+            source,
+            Some(&[
+                TextureData {
+                    bytes: &[0, 0, 0, 255, 0, 64, 0, 255, 0, 128, 0, 255, 0, 255, 0, 255],
+                    row_pitch: 8,
+                },
+                TextureData {
+                    bytes: &[255, 32, 255, 255],
+                    row_pitch: 4,
+                },
+            ]),
+        )
+        .map_err(js)?;
+    let depth = device
+        .create_texture_2d(
+            Texture2DDesc {
+                format: PixelFormat::Typed(TypedFormat::R16Unorm),
+                ..source
+            },
+            Some(&[
+                TextureData {
+                    bytes: &[0, 0, 255, 255, 255, 255, 0, 0],
+                    row_pitch: 4,
+                },
+                TextureData {
+                    bytes: &[128, 128],
+                    row_pitch: 2,
+                },
+            ]),
+        )
+        .map_err(js)?;
+    let color_view = device
+        .create_shader_resource_view(&texture, 0, 2)
+        .map_err(js)?;
+    let depth_view = device
+        .create_shader_resource_view(&depth, 0, 2)
+        .map_err(js)?;
+    let output = device.create_texture_2d(target, None).map_err(js)?;
+    let view = device.create_render_target_view(&output).map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..target
+            },
+            None,
+        )
+        .map_err(js)?;
+    context.set_render_target(Some(&view)).map_err(js)?;
+    let desc = SamplerDesc {
+        min: Filter::Point,
+        mag: Filter::Linear,
+        mip: Filter::Point,
+        u: AddressMode::Border,
+        v: AddressMode::Clamp,
+        w: AddressMode::Clamp,
+        lod_min: 1.,
+        lod_max: f32::MAX,
+    };
+    let options = SamplerOptions {
+        border_color: [0.75; 4],
+        lod_bias: 2.,
+        ..Default::default()
+    };
+    let regular = device
+        .create_sampler_state_with_options(desc, options)
+        .map_err(js)?;
+    let compare = device
+        .create_sampler_state_with_options(
+            desc,
+            SamplerOptions {
+                comparison: Some(Compare::LessEqual),
+                ..options
+            },
+        )
+        .map_err(js)?;
+    for (source, sampler, component, reference, offset, expected) in [
+        (&color_view, &regular, 1, None, None, [128, 255, 64, 0]),
+        (
+            &color_view,
+            &regular,
+            1,
+            None,
+            Some([1, 0]),
+            [255, 191, 191, 64],
+        ),
+        (&depth_view, &compare, 0, Some(0.5), None, [255, 0, 255, 0]),
+        (
+            &depth_view,
+            &compare,
+            0,
+            Some(0.5),
+            Some([-1, 0]),
+            [255, 255, 0, 255],
+        ),
+    ] {
+        let code =
+            shader::gather_pixel_shader(3, [0.5, 0.5, 0., 0.], component, reference, offset, false);
+        let pixel = device.create_pixel_shader(&code).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(source))
+            .map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(sampler))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap()[..4] != expected {
+            return Err(js(format!(
+                "D3D11 gather ({component}, {reference:?}, {offset:?}) produced {:?}, expected {expected:?}",
+                &map.bytes().unwrap()[..4]
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+
+    let words = [1u32, 17, 0x1234_5678, 0xdead_beef];
+    let integers = device
+        .create_texture_2d(
+            Texture2DDesc {
+                format: PixelFormat::Typed(TypedFormat::R32Uint),
+                mip_levels: 1,
+                ..source
+            },
+            Some(&[TextureData {
+                bytes: bytemuck::bytes_of(&words),
+                row_pitch: 8,
+            }]),
+        )
+        .map_err(js)?;
+    let integer_srv = device
+        .create_shader_resource_view(&integers, 0, 1)
+        .map_err(js)?;
+    let integer_target = Texture2DDesc {
+        format: PixelFormat::Typed(TypedFormat::Rgba32Uint),
+        ..target
+    };
+    let integer_output = device.create_texture_2d(integer_target, None).map_err(js)?;
+    let integer_rtv = device
+        .create_render_target_view(&integer_output)
+        .map_err(js)?;
+    let integer_staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..integer_target
+            },
+            None,
+        )
+        .map_err(js)?;
+    let pixel = device
+        .create_pixel_shader(&shader::gather_pixel_shader(
+            3,
+            [0.5, 0.5, 0., 0.],
+            0,
+            None,
+            None,
+            true,
+        ))
+        .map_err(js)?;
+    context.set_render_target(Some(&integer_rtv)).map_err(js)?;
+    context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&integer_srv))
+        .map_err(js)?;
+    context
+        .set_sampler(ShaderStage::Pixel, 2, None)
+        .map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &integer_staging, &integer_output)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &integer_staging, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    let expected = [words[2], words[3], words[1], words[0]];
+    if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&expected) {
+        return Err(js("D3D11 gather changed integer bits or tap order"));
+    }
+    map.unmap().map_err(js)?;
     Ok(())
 }
 

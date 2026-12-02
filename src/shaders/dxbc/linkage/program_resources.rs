@@ -1,5 +1,8 @@
-use super::program::{Packet, extended_end, operand_end};
-use crate::shaders::ShaderError;
+use super::program::Packet;
+use crate::shaders::{
+    ShaderError,
+    dxbc::tokens::raw::{extended_end, operand_end},
+};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]

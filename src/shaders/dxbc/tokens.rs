@@ -32,6 +32,8 @@ pub(super) fn instruction_length(words: &[u32], offset: usize) -> Option<usize> 
 }
 const MAX_INSTRUCTIONS: usize = 65_536;
 mod flow;
+pub(super) mod raw;
+mod uniform_resources;
 use flow::Flow;
 const MAX_STORAGE_BINDINGS: usize = 136;
 const MAX_SHARED_WORDS: u32 = 8192;
@@ -1669,6 +1671,12 @@ impl Program {
     ) -> Result<Self, ShaderError> {
         use HullPhaseKind::{Fork, Join};
         let version = program.version;
+        let lowered = if version.0 == 5 {
+            uniform_resources::lower(words, offset)?
+        } else {
+            std::borrow::Cow::Borrowed(words)
+        };
+        let words = lowered.as_ref();
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
         let mut read_constants = [false; MAX_CONSTANT_SLOTS];
         let mut declared_textures = [None; TextureUse::SLOTS];
@@ -1724,7 +1732,8 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 69 | 72..=74 | 121 | 163..=165 | 167) {
+                if !matches!(code, 45 | 46 | 61 | 69..=74 | 109 | 121 | 126..=128 | 163..=165 | 167)
+                {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
                 operands.resource_extensions(token)?

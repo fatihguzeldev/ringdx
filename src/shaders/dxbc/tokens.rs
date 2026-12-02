@@ -1,4 +1,7 @@
-use super::{ConstantBuffer, Input, ShaderError, ShaderStage, SystemValue, container::Chunk};
+use super::{
+    ConstantBuffer, Input, SamplerUse, ShaderError, ShaderStage, SystemValue, TextureDimension,
+    TextureUse, container::Chunk,
+};
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
 const MAX_TEMPS: usize = 4096;
@@ -11,6 +14,8 @@ pub(super) enum Register {
     Input(u32),
     Output(u32),
     ConstantBuffer { slot: u32, register: u32 },
+    Resource(u32),
+    Sampler(u32),
     Immediate([u32; 4]),
 }
 
@@ -51,6 +56,7 @@ pub(super) enum Op {
     Ceil,
     Trunc,
     InverseSqrt,
+    Sample,
     Sqrt,
     UToF,
     Xor,
@@ -80,6 +86,7 @@ impl Op {
             66 => (Self::Ceil, 1),
             67 => (Self::Trunc, 1),
             68 => (Self::InverseSqrt, 1),
+            69 => (Self::Sample, 3),
             75 => (Self::Sqrt, 1),
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
@@ -91,7 +98,14 @@ impl Op {
     fn floating_modifiers(self) -> bool {
         !matches!(
             self,
-            Self::And | Self::IAdd | Self::IToF | Self::Not | Self::Or | Self::UToF | Self::Xor
+            Self::And
+                | Self::IAdd
+                | Self::IToF
+                | Self::Not
+                | Self::Or
+                | Self::Sample
+                | Self::UToF
+                | Self::Xor
         )
     }
 
@@ -100,10 +114,9 @@ impl Op {
     }
 
     fn read_mask(self, write_mask: u8) -> u8 {
-        if let Self::Dot(count) = self {
-            (1 << count) - 1
-        } else {
-            write_mask
+        match self {
+            Self::Dot(count) => (1 << count) - 1,
+            _ => write_mask,
         }
     }
 }
@@ -127,11 +140,14 @@ pub(super) struct Program {
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub temporaries: usize,
     pub constants: Vec<ConstantBuffer>,
+    pub textures: Vec<TextureUse>,
+    pub samplers: Vec<SamplerUse>,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
 }
 
 #[derive(Clone, Copy)]
 enum Selection {
+    Empty,
     Mask(u8),
     Swizzle([u8; 4]),
 }
@@ -191,6 +207,7 @@ impl Cursor<'_> {
         };
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
+            (0, 0) if matches!(file, 6 | 7) && word & 0xff0 == 0 => Selection::Empty,
             (1, 0) if file == 4 || file == 1 => Selection::Swizzle([0; 4]),
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
             (2, 1) => {
@@ -205,11 +222,13 @@ impl Cursor<'_> {
             (2, 1) => Register::Output(self.take()?),
             (4, 0) if components == 1 => Register::Immediate([self.take()?; 4]),
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
+            (6, 1) => Register::Sampler(self.take()?),
+            (7, 1) => Register::Resource(self.take()?),
             (8, 2) => Register::ConstantBuffer {
                 slot: self.take()?,
                 register: self.take()?,
             },
-            (0..=2 | 4 | 8, _) => {
+            (0..=2 | 4 | 6..=8, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -236,9 +255,14 @@ impl Operand {
     }
 
     fn source(self, at: usize) -> Result<Source, ShaderError> {
-        let swizzle = match self.selection {
-            Selection::Swizzle(swizzle) => swizzle,
-            Selection::Mask(_) if matches!(self.register, Register::Immediate(_)) => [0, 1, 2, 3],
+        let swizzle = match (self.selection, self.register) {
+            (Selection::Empty, Register::Sampler(_)) => [0, 1, 2, 3],
+            (Selection::Swizzle(swizzle), register)
+                if !matches!(register, Register::Sampler(_)) =>
+            {
+                swizzle
+            }
+            (Selection::Mask(_), Register::Immediate(_)) => [0, 1, 2, 3],
             _ => return Err(ShaderError::invalid(at, "invalid DXBC source selection")),
         };
         Ok(Source {
@@ -307,10 +331,16 @@ impl Program {
             written_outputs: [0; MAX_SIGNATURE_REGISTERS],
             temporaries: 0,
             constants: Vec::new(),
+            textures: Vec::new(),
+            samplers: Vec::new(),
             input_read: [0; MAX_SIGNATURE_REGISTERS],
         };
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
         let mut read_constants = [false; MAX_CONSTANT_SLOTS];
+        let mut declared_textures = [None; TextureUse::SLOTS];
+        let mut declared_samplers = [false; SamplerUse::SLOTS];
+        let mut read_textures = [false; TextureUse::SLOTS];
+        let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut written_temps = Vec::new();
         let mut declarations = true;
         let mut finished = false;
@@ -349,11 +379,69 @@ impl Program {
             let controls = token & 0x00ff_f800;
             let code = token & 2047;
             match code {
-                89 | 95..=104 | 106 if !declarations => {
+                88..=90 | 95..=104 | 106 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
                     ));
+                }
+                88 | 90 => {
+                    let operand = operands.operand()?;
+                    if !matches!(operand.selection, Selection::Empty)
+                        || !matches!(operand.modifier, Modifier::Identity)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC resource declaration",
+                        ));
+                    }
+                    let duplicate = match (code, operand.register) {
+                        (88, Register::Resource(slot)) => {
+                            let dimension = match controls >> 11 {
+                                3 => TextureDimension::D2,
+                                5 => TextureDimension::D3,
+                                6 => TextureDimension::Cube,
+                                _ => {
+                                    return Err(ShaderError::unsupported(
+                                        at,
+                                        "DXBC texture dimension",
+                                    ));
+                                }
+                            };
+                            if operands.take()? != 0x5555 {
+                                return Err(ShaderError::unsupported(at, "DXBC texture type"));
+                            }
+                            declared_textures
+                                .get_mut(slot as usize)
+                                .ok_or_else(|| {
+                                    ShaderError::invalid(at, "DXBC texture slot out of range")
+                                })?
+                                .replace(dimension)
+                                .is_some()
+                        }
+                        (90, Register::Sampler(slot)) if controls == 0 => {
+                            let defined =
+                                declared_samplers.get_mut(slot as usize).ok_or_else(|| {
+                                    ShaderError::invalid(at, "DXBC sampler slot out of range")
+                                })?;
+                            std::mem::replace(defined, true)
+                        }
+                        (90, Register::Sampler(_)) => {
+                            return Err(ShaderError::unsupported(at, "DXBC sampler mode"));
+                        }
+                        _ => {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC resource declaration",
+                            ));
+                        }
+                    };
+                    if duplicate {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "duplicate DXBC resource declaration",
+                        ));
+                    }
                 }
                 89 => {
                     if controls != 0 {
@@ -499,6 +587,12 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
+                    if matches!(operation, Op::Sample) && stage != ShaderStage::Pixel {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC sample requires the pixel stage",
+                        ));
+                    }
                     let saturate = controls & 0x2000 != 0;
                     if controls & !0x2000 != 0 || saturate && !operation.floating_modifiers() {
                         return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));
@@ -517,10 +611,37 @@ impl Program {
                         {
                             return Err(ShaderError::unsupported(
                                 at,
-                                "integer DXBC source modifier",
+                                "unsupported DXBC source modifier",
                             ));
                         }
-                        let read = operation.read_mask(mask);
+                    }
+                    let (read, values) = if matches!(operation, Op::Sample) {
+                        let (Register::Resource(texture), Register::Sampler(sampler)) =
+                            (sources[1].register, sources[2].register)
+                        else {
+                            return Err(ShaderError::invalid(at, "invalid DXBC sample resource"));
+                        };
+                        let dimension = declared_textures
+                            .get(texture as usize)
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| {
+                                ShaderError::invalid(at, "undeclared DXBC sampled texture")
+                            })?;
+                        if !declared_samplers
+                            .get(sampler as usize)
+                            .copied()
+                            .unwrap_or_default()
+                        {
+                            return Err(ShaderError::invalid(at, "undeclared DXBC sampler"));
+                        }
+                        read_textures[texture as usize] = true;
+                        read_samplers[sampler as usize] = true;
+                        (dimension.coordinate_mask(), &sources[..1])
+                    } else {
+                        (operation.read_mask(mask), &sources[..source_count])
+                    };
+                    for source in values {
                         let required = source
                             .swizzle
                             .iter()
@@ -599,6 +720,29 @@ impl Program {
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);
+        program.textures = read_textures
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, read)| {
+                declared_textures[slot]
+                    .filter(|_| read)
+                    .map(|dimension| TextureUse {
+                        stage,
+                        slot: slot as u32,
+                        dimension,
+                    })
+            })
+            .collect();
+        program.samplers = read_samplers
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, read)| {
+                read.then_some(SamplerUse {
+                    stage,
+                    slot: slot as u32,
+                })
+            })
+            .collect();
         Ok(program)
     }
 }

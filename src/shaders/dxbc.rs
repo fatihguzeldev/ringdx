@@ -43,6 +43,60 @@ pub struct ConstantBuffer {
     pub registers: u32,
 }
 
+pub const SAMPLED_RESOURCE_GROUP: u32 = 2;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TextureDimension {
+    D2,
+    D3,
+    Cube,
+}
+
+impl TextureDimension {
+    fn coordinate_mask(self) -> u8 {
+        match self {
+            Self::D2 => 3,
+            Self::D3 | Self::Cube => 7,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TextureUse {
+    pub stage: ShaderStage,
+    pub slot: u32,
+    pub dimension: TextureDimension,
+}
+
+impl TextureUse {
+    pub const SLOTS: usize = 128;
+
+    pub const fn binding(self) -> u32 {
+        resource_binding_base(self.stage) + self.slot
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SamplerUse {
+    pub stage: ShaderStage,
+    pub slot: u32,
+}
+
+impl SamplerUse {
+    pub const SLOTS: usize = 16;
+
+    pub const fn binding(self) -> u32 {
+        resource_binding_base(self.stage) + TextureUse::SLOTS as u32 + self.slot
+    }
+}
+
+const fn resource_binding_base(stage: ShaderStage) -> u32 {
+    match stage {
+        ShaderStage::Pixel => 0,
+        ShaderStage::Vertex => (TextureUse::SLOTS + SamplerUse::SLOTS) as u32,
+    }
+}
+
 #[derive(Debug)]
 pub struct Shader {
     stage: ShaderStage,
@@ -156,6 +210,8 @@ impl Shader {
 pub struct Pipeline {
     source: String,
     constants: Vec<ConstantBuffer>,
+    textures: Vec<TextureUse>,
+    samplers: Vec<SamplerUse>,
     varying_count: u32,
     vertex_id: bool,
     instance_id: bool,
@@ -176,9 +232,25 @@ impl Pipeline {
             .chain(&pixel.program.constants)
             .copied()
             .collect();
+        let textures = vertex
+            .program
+            .textures
+            .iter()
+            .chain(&pixel.program.textures)
+            .copied()
+            .collect();
+        let samplers = vertex
+            .program
+            .samplers
+            .iter()
+            .chain(&pixel.program.samplers)
+            .copied()
+            .collect();
         Ok(Self {
             source,
             constants,
+            textures,
+            samplers,
             varying_count,
             vertex_id,
             instance_id,
@@ -191,6 +263,14 @@ impl Pipeline {
 
     pub fn constant_buffers(&self) -> &[ConstantBuffer] {
         &self.constants
+    }
+
+    pub fn textures(&self) -> &[TextureUse] {
+        &self.textures
+    }
+
+    pub fn samplers(&self) -> &[SamplerUse] {
+        &self.samplers
     }
 
     pub fn varying_count(&self) -> u32 {

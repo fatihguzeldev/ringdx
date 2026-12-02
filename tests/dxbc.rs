@@ -9,6 +9,84 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn links_fxc_level_nine_texture_sample_with_live_bindings() {
+    let vertex = Shader::parse(level9::VERTEX_9_1, ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(level9::TEXTURE_9_1, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.varying_count(), 2);
+    let [texture] = pipeline.textures() else {
+        panic!("expected a single texture");
+    };
+    let [sampler] = pipeline.samplers() else {
+        panic!("expected a single sampler");
+    };
+    assert_eq!(
+        (texture.stage, texture.slot, texture.binding()),
+        (ShaderStage::Pixel, 0, 0)
+    );
+    assert_eq!(
+        (sampler.stage, sampler.slot, sampler.binding()),
+        (ShaderStage::Pixel, 0, 128)
+    );
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert!(
+        pipeline
+            .source()
+            .contains("textureSample(dx_tex0, dx_samp128,")
+    );
+}
+
+#[test]
+fn rejects_sampling_undeclared_texture_or_sampler() {
+    let bytes = level9::TEXTURE_9_1;
+    let sample = bytes
+        .windows(4)
+        .position(|word| word == 0x0900_0045u32.to_le_bytes())
+        .unwrap();
+    for word in [sample + 24, sample + 32] {
+        let mut damaged = bytes.to_vec();
+        damaged[word..word + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            Shader::parse(&damaged, ShaderStage::Pixel)
+                .unwrap_err()
+                .fault,
+            ShaderFault::Invalid,
+        );
+    }
+}
+
+#[test]
+fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
+    use ringdx::shaders::dxbc::TextureDimension;
+
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (token, dimension, binding_type) in [
+        (5, TextureDimension::D3, "texture_3d<f32>"),
+        (6, TextureDimension::Cube, "texture_cube<f32>"),
+    ] {
+        let bytes = fixtures::sample_pixel_shader(token);
+        let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.textures()[0].dimension, dimension);
+        assert!(pipeline.source().contains(binding_type));
+        assert!(pipeline.source().contains(".xyz).zyxw"));
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn links_original_fxc_level_nine_shaders() {
     use ringdx::shaders::dxbc::DownlevelProfile;
 

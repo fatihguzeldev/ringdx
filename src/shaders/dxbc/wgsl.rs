@@ -1,5 +1,6 @@
 use super::{
-    ComponentType, Input, Shader, ShaderError, ShaderStage, SystemValue,
+    ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, ShaderStage,
+    SystemValue, TextureDimension,
     tokens::{Modifier, Op, Register, Source},
 };
 use std::fmt::Write;
@@ -50,6 +51,7 @@ fn register(reg: Register, stage: ShaderStage) -> String {
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
         }
+        Register::Sampler(_) | Register::Resource(_) => unreachable!(),
     }
 }
 
@@ -69,7 +71,37 @@ fn source_bits(src: Source, stage: ShaderStage) -> String {
     }
 }
 
-fn evaluate(op: Op, source: &[Source], stage: ShaderStage) -> String {
+fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
+    let stage = shader.stage;
+    if matches!(op, Op::Sample) {
+        let (Register::Resource(texture), Register::Sampler(sampler)) =
+            (source[1].register, source[2].register)
+        else {
+            unreachable!()
+        };
+        let index = shader
+            .program
+            .textures
+            .binary_search_by_key(&texture, |texture| texture.slot)
+            .unwrap();
+        let texture = shader.program.textures[index];
+        let sampler = SamplerUse {
+            stage,
+            slot: sampler,
+        }
+        .binding();
+        let coordinates = source_bits(source[0], stage);
+        let coordinate_lanes = if texture.dimension == TextureDimension::D2 {
+            "xy"
+        } else {
+            "xyz"
+        };
+        let swizzle: String = source[1].swizzle.into_iter().map(lane).collect();
+        let texture = texture.binding();
+        return format!(
+            "bitcast<{BITS}>(textureSample(dx_tex{texture}, dx_samp{sampler}, bitcast<{FLOAT}>({coordinates}).{coordinate_lanes}).{swizzle})"
+        );
+    }
     let [a, b, c] = std::array::from_fn(|i| {
         source
             .get(i)
@@ -122,7 +154,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
         let expr = evaluate(
             instruction.operation,
             &instruction.sources[..instruction.source_count],
-            shader.stage,
+            shader,
         );
         let expr = if instruction.saturate {
             format!("saturate({expr})")
@@ -371,6 +403,19 @@ pub(super) fn link(
                 cb.registers
             )
             .unwrap();
+        }
+        for texture in &shader.program.textures {
+            let binding = texture.binding();
+            let texture_type = match texture.dimension {
+                TextureDimension::D2 => "texture_2d<f32>",
+                TextureDimension::D3 => "texture_3d<f32>",
+                TextureDimension::Cube => "texture_cube<f32>",
+            };
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {texture_type};").unwrap();
+        }
+        for sampler in &shader.program.samplers {
+            let binding = sampler.binding();
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
         }
     }
     if [vertex, pixel].iter().any(|shader| {

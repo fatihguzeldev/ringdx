@@ -23,3 +23,4 @@
 pub const VERTEX_9_1: &[u8] = include_bytes!("dxbc_level9/vertex_9_1.dxbc");
 pub const COLOR_9_1: &[u8] = include_bytes!("dxbc_level9/color_9_1.dxbc");
 pub const COLOR_9_3: &[u8] = include_bytes!("dxbc_level9/color_9_3.dxbc");
+pub const TEXTURE_9_1: &[u8] = include_bytes!("dxbc_level9/texture_9_1.dxbc");

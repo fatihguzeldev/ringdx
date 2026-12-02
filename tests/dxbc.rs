@@ -2571,3 +2571,26 @@ fn declares_only_shape_compatible_uniform_texture_and_sampler_slots() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn class_linkage_keeps_explicitly_declared_uniform_resources() {
+    use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
+
+    let bytes = fixtures::uniform_slots_with_class_shader(3);
+    let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+    let bindings = linkage.default_bindings().unwrap();
+    let specialized = specialize_class_linkage(&bytes, &bindings).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.textures().len(), 2);
+    assert_eq!(pipeline.samplers().len(), 2);
+    assert_eq!(pipeline.constant_buffers().len(), 3);
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

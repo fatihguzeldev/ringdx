@@ -2448,9 +2448,14 @@ pub fn uniform_cb_slot_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn uniform_texture_sampler_slots_shader(dimension: u32) -> Vec<u8> {
+    let code = uniform_texture_sampler_slots_code(dimension);
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+}
+
+fn uniform_texture_sampler_slots_code(dimension: u32) -> Vec<u32> {
     let declaration = 0x0400_0058 | (dimension << 11);
     #[rustfmt::skip]
-    let code = [
+    let code = vec![
         declaration, 0x0010_7000, 4, 0x5555,
         declaration, 0x0010_7000, 7, 0x5555,
         0x0400_1858, 0x0010_7000, 9, 0x4444, // unrelated UINT Texture2D
@@ -2466,7 +2471,59 @@ pub fn uniform_texture_sampler_slots_shader(dimension: u32) -> Vec<u8> {
         0x00d0_7e46, 4, 0x0010_000a, 0, 0x00d0_6000, 2, 0x0010_001a, 0,
         0x0100_003e,
     ];
-    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+    code
+}
+
+#[allow(dead_code)]
+pub fn uniform_slots_with_class_shader(dimension: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0200_0090, 0, // function body
+        0x0400_0091, 0, 1, 0, // table
+        0x0500_0092, 0, 1, 0x0001_0001, 0, // interface
+        0x0400_0059, 0x0020_8e46, 3, 1,
+        0x0400_0059, 0x0020_8e46, 7, 1,
+    ];
+    let mut ordinary = uniform_texture_sampler_slots_code(dimension);
+    ordinary.pop();
+    code.append(&mut ordinary);
+    #[rustfmt::skip]
+    code.extend([
+        // mov o0.g, cb[r0.y+3][0].x
+        0x0800_0036, 0x0010_2022, 0, 0x00e0_800a, 3, 0x0010_001a, 0, 0,
+        0x0500_0078, 0, 0x0021_3000, 0, 0, // fcall fp0[0][0]
+        0x0100_003e,
+        0x0300_002c, 0x0011_1000, 0,
+        0x0500_0036, 0x0010_2042, 0, 0x4001, 0x3e80_0000, // mov o0.b, 0.25
+        0x0100_003e,
+    ]);
+    let metadata = words(&[
+        0,
+        1,
+        1,
+        1,
+        0,
+        44,
+        28,
+        1,
+        1,
+        56,
+        60,
+        64,
+        0,
+        0,
+        0,
+        0,
+        0x0065_6e4f,
+    ]);
+    let mut executable = vec![0x50, code.len() as u32 + 2];
+    executable.extend(code);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSGN", signature(&[("SV_Target", 64, 0)], false)),
+        (b"IFCE", metadata),
+        (b"SHEX", words(&executable)),
+    ])
 }
 
 #[allow(dead_code)]

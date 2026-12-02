@@ -285,6 +285,40 @@ impl Probe {
             }
         }
 
+        let linkage = device.create_class_linkage().map_err(js)?;
+        let pixel = device
+            .create_pixel_shader_with_linkage(
+                &modern_shader_bytes::uniform_slots_with_class_shader(8),
+                Some(&linkage),
+            )
+            .map_err(js)?;
+        let class = linkage.create_class_instance("One", 0, 0, 0, 0).map_err(js)?;
+        context.set_pixel_shader_classes(Some(&pixel), &[class]).map_err(js)?;
+        for (slot, green) in [(3, 0.125f32), (7, 0.625)] {
+            let buffer = constant(bytemuck::bytes_of(&[green, 0., 0., 0.]))?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, slot, Some(&buffer))
+                .map_err(js)?;
+        }
+        for (slot, sampler, expected) in [
+            (0u32, 0u32, [32, 32, 64, 255]),
+            (3, 4, [160, 159, 64, 255]),
+            (1, 0, [0, 32, 64, 0]),
+            (1, 4, [0, 159, 64, 0]),
+        ] {
+            let selection = constant(bytemuck::bytes_of(&[slot, sampler, 0, 0]))?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            let actual = read_pixel(renderer).await?;
+            if actual != expected {
+                return Err(js(format!(
+                    "Linked class with uniform t slot {slot}, s slot {sampler}: {actual:?}, expected {expected:?}"
+                )));
+            }
+        }
+
         let pixel = device
             .create_pixel_shader(&modern_shader_bytes::uniform_raw_buffer_slots_shader())
             .map_err(js)?;

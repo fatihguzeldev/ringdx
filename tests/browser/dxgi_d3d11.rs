@@ -189,7 +189,10 @@ async fn verify_dxgi_fullscreen_without_host(
     capture: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ringdx::{
-        direct3d11::abi::{Export, Frame, Interface, Process, ReturnValue, SwapChainMethod},
+        direct3d11::abi::{
+            ContextMethod, DeviceMethod, Export, Frame, Interface, Process, ReturnValue,
+            SwapChainMethod,
+        },
         direct3d11::creation::{DRIVER_HARDWARE, SDK_VERSION},
         dxgi::{self, AdapterDesc, Factory},
         graphics::PointerWidth,
@@ -218,18 +221,19 @@ async fn verify_dxgi_fullscreen_without_host(
         host.memory[handle..tail].copy_from_slice(&window.to_le_bytes()[..pointer_size]);
         // Request exclusive fullscreen at creation.
         host.memory[tail + 4..tail + 8].copy_from_slice(&1u32.to_le_bytes());
+        host.memory[232..240].copy_from_slice(bytemuck::bytes_of(&[0xb100u32, 0xb000]));
         let words = [
             0,
             DRIVER_HARDWARE,
             0,
             0,
-            0,
-            0,
+            232,
+            2,
             SDK_VERSION,
             descriptor as u32,
             16,
             104,
-            0,
+            200,
             112,
         ];
         let frame = match width {
@@ -298,11 +302,11 @@ async fn verify_dxgi_fullscreen_without_host(
                 renderer,
                 swap,
                 SwapChainMethod::GetFullscreenState as u32,
-                &[32, 40],
+                &[32, 240],
             )
             .await
             .map_err(js)?;
-        if host.memory[32..36] != [0; 4] || host.pointer(40).map_err(js)? != 0 {
+        if host.memory[32..36] != [0; 4] || host.pointer(240).map_err(js)? != 0 {
             return Err(js("failed fullscreen claim changed guest output state"));
         }
         let present = process
@@ -318,6 +322,76 @@ async fn verify_dxgi_fullscreen_without_host(
         if present != 0 {
             return Err(js(format!(
                 "windowed test present returned {present:#x} after failed fullscreen"
+            )));
+        }
+        for object in [
+            swap,
+            target,
+            host.pointer(104).map_err(js)?,
+            host.pointer(112).map_err(js)?,
+        ] {
+            process
+                .invoke(&mut host, renderer, object, 2, &[])
+                .await
+                .map_err(js)?;
+        }
+        host.memory[tail..tail + 4].copy_from_slice(&1u32.to_le_bytes());
+        let creation = process
+            .invoke_export(
+                &mut host,
+                renderer,
+                Export::D3D11CreateDeviceAndSwapChain,
+                frame,
+            )
+            .await
+            .map_err(js)?;
+        let cleanup = if width == PointerWidth::Bits32 { 48 } else { 0 };
+        if creation.value != ReturnValue::HResult(0)
+            || creation.x86_stack_argument_bytes != cleanup
+            || host.memory[200..204] != 0xb000u32.to_le_bytes()
+        {
+            return Err(js(format!(
+                "combined windowed FL11_0 creation differed for {width:?}: {creation:?}"
+            )));
+        }
+        let swap = host.pointer(16).map_err(js)?;
+        let device = host.pointer(104).map_err(js)?;
+        let context = host.pointer(112).map_err(js)?;
+        let level = process
+            .invoke(
+                &mut host,
+                renderer,
+                device,
+                DeviceMethod::GetFeatureLevel as u32,
+                &[],
+            )
+            .await
+            .map_err(js)?;
+        host.memory[208..224].copy_from_slice(&Interface::Device.iid());
+        process
+            .invoke(
+                &mut host,
+                renderer,
+                swap,
+                SwapChainMethod::GetDevice as u32,
+                &[208, 224],
+            )
+            .await
+            .map_err(js)?;
+        let swap_device = host.pointer(224).map_err(js)?;
+        process
+            .invoke(
+                &mut host,
+                renderer,
+                context,
+                ContextMethod::GetDevice as u32,
+                &[224],
+            )
+            .await
+            .map_err(js)?;
+        if swap_device != device || host.pointer(224).map_err(js)? != device || level != 0xb000 {
+            return Err(js(format!(
+                "combined FL11_0 creation changed device identity for {width:?}"
             )));
         }
         verify_swap_chain_shader_input(renderer, &mut process, &mut host, swap, extent, capture)

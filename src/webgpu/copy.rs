@@ -11,17 +11,19 @@ impl Renderer {
         x: u32,
         y: u32,
     ) -> Result<()> {
-        if source.sample_count() != 1 || dest.sample_count() != 1 {
-            return Err(RenderError::Unsupported);
-        }
-        let full_depth = source.format().is_depth()
-            && source.id() != dest.id()
+        let multisampled = source.sample_count() != 1;
+        let full_subresource = source.id() != dest.id()
             && region == super::full(source)
             && region == super::full(dest)
             && x == 0
             && y == 0;
+        if source.sample_count() != dest.sample_count()
+            || (multisampled || source.format().is_depth()) && !full_subresource
+        {
+            return Err(RenderError::InvalidCall);
+        }
         if source.format() != dest.format()
-            || !full_depth
+            || !source.format().is_depth()
                 && !source.format().rgba8_target()
                 && !matches!(
                     source.format(),
@@ -50,16 +52,16 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        let src = self.gpu(source)?;
-        let dst = self.gpu(dest)?;
+        let src = self.realize(source, false)?;
+        let dst = self.realize(dest, multisampled)?;
         self.flush()?;
-        let mut input = src.texture.as_image_copy();
+        let mut input = src.gpu.texture.as_image_copy();
         input.origin = wgpu::Origin3d {
             x: region.left,
             y: region.top,
             z: 0,
         };
-        let mut output = dst.texture.as_image_copy();
+        let mut output = dst.gpu.texture.as_image_copy();
         output.origin = wgpu::Origin3d { x, y, z: 0 };
         let extent = image::extent(width, height);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -74,13 +76,21 @@ impl Renderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: src.texture.format(),
+                format: src.gpu.texture.format(),
                 usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             encoder.copy_texture_to_texture(input, scratch.as_image_copy(), extent);
             encoder.copy_texture_to_texture(scratch.as_image_copy(), output, extent);
         } else {
+            if let (Some(src), Some(dst)) = (&src.multisampled_color, &dst.multisampled_color) {
+                // Copy native sample bytes and the maintained single-sample resolve shadow.
+                encoder.copy_texture_to_texture(
+                    src.texture().as_image_copy(),
+                    dst.texture().as_image_copy(),
+                    extent,
+                );
+            }
             encoder.copy_texture_to_texture(input, output, extent);
         }
         let command = encoder.finish();

@@ -94,6 +94,9 @@ impl ImmediateContext {
             .storage
             .subresource(dest_mip, dest_layer)
             .ok_or(Error::INVALID_ARGUMENT)?;
+        if (source.sample_count() != 1 || source.format().is_depth()) && region.is_some() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let region = region.unwrap_or_else(|| source.bounds());
         if region.left >= region.right || region.top >= region.bottom {
             return Ok(());
@@ -212,7 +215,7 @@ fn validate_copy(dest: &Image, source: &Image, region: Rect, [x, y]: [u32; 2]) -
             .is_none_or(|right| right > dest.width())
         || y.checked_add(region.bottom - region.top)
             .is_none_or(|bottom| bottom > dest.height())
-        || source.format().is_depth()
+        || (source.format().is_depth() || source.sample_count() != 1)
             && (region != source.bounds() || region != dest.bounds() || x != 0 || y != 0)
     {
         return Err(Error::INVALID_ARGUMENT);

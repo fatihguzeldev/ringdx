@@ -5,11 +5,11 @@ async fn verify_modern_texture_shapes(
     use modern_shader_bytes as shader;
     use ringdx::{
         direct3d11::{
-            BufferBind, BufferDesc, BufferUsage, CpuAccess, InputElement, MapMode, Texture1DDesc,
-            Texture2DDesc, TextureBind, TextureData, TextureUsage,
+            BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, InputElement,
+            MapMode, Texture1DDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
         },
         graphics::{
-            AddressMode, Cull,
+            AddressMode, Compare, Cull, StencilOp, StencilState,
             modern::{Filter, SamplerDesc, TextureDimension, VertexFormat, Viewport},
             programmable::Assembly,
         },
@@ -94,18 +94,19 @@ async fn verify_modern_texture_shapes(
         )
         .map_err(js)?;
 
+    let multisample_desc = Texture2DDesc {
+        bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+        ..target
+    };
     let multisample = device
-        .create_multisampled_texture_2d(
-            Texture2DDesc {
-                bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
-                ..target
-            },
-            4,
-        )
+        .create_multisampled_texture_2d(multisample_desc, 4)
+        .map_err(js)?;
+    let copied = device
+        .create_multisampled_texture_2d(multisample_desc, 4)
         .map_err(js)?;
     let ms_target = device.create_render_target_view(&multisample).map_err(js)?;
     let ms_view = device
-        .create_shader_resource_view(&multisample, 0, 1)
+        .create_shader_resource_view(&copied, 0, 1)
         .map_err(js)?;
     let fill = device
         .create_pixel_shader(&shader::flat_pixel_shader())
@@ -117,8 +118,89 @@ async fn verify_modern_texture_shapes(
     context.set_blend_state(None, None, 1 << 1).map_err(js)?;
     context.set_pixel_shader(Some(&fill)).map_err(js)?;
     context.draw(renderer, 3, 0).map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &copied, &multisample)
+        .map_err(js)?;
     context.set_blend_state(None, None, u32::MAX).map_err(js)?;
     context.set_render_target(Some(&rtv)).map_err(js)?;
+    context
+        .resolve_texture_2d(renderer, (&output, 0, 0), (&copied, 0, 0))
+        .map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &readback, &output)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    if map.bytes().unwrap()[..4] != [191, 64, 0, 255] {
+        return Err(js(
+            "a copy of 4x samples did not preserve their explicit resolve",
+        ));
+    }
+    map.unmap().map_err(js)?;
+
+    if device.check_multisample_quality_levels(20, 4).map_err(js)? == 1 {
+        let desc = Texture2DDesc {
+            format: PixelFormat::Z32FloatS8,
+            bind: TextureBind::DEPTH_STENCIL,
+            ..target
+        };
+        let source = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+        let dest = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+        let source_view = device.create_depth_stencil_view(&source, 0).map_err(js)?;
+        let dest_view = device.create_depth_stencil_view(&dest, 0).map_err(js)?;
+        context
+            .clear_depth_stencil_view(renderer, &source_view, Some(0.75), Some(7))
+            .map_err(js)?;
+        context
+            .clear_depth_stencil_view(renderer, &dest_view, Some(0.25), Some(3))
+            .map_err(js)?;
+        context
+            .copy_texture_region(renderer, (&dest, 0, [0, 0]), (&source, 0, None))
+            .map_err(js)?;
+        let face = StencilState {
+            test: Compare::Equal,
+            fail: StencilOp::Keep,
+            depth_fail: StencilOp::Keep,
+            pass: StencilOp::Keep,
+            read_mask: 0xff,
+            write_mask: 0,
+        };
+        let depth = device
+            .create_depth_stencil_state(DepthStencilDesc {
+                depth_compare: Compare::Less,
+                stencil: Some([face; 2]),
+                ..Default::default()
+            })
+            .map_err(js)?;
+        context
+            .set_render_targets(Some(&ms_target), Some(&dest_view))
+            .map_err(js)?;
+        context
+            .set_depth_stencil_state(Some(&depth), 7)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &ms_target, [1., 0., 0., 1.])
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .resolve_texture_2d(renderer, (&output, 0, 0), (&multisample, 0, 0))
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &readback, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+            return Err(js("a 4x subresource copy changed depth or stencil tests"));
+        }
+        map.unmap().map_err(js)?;
+        context.set_render_targets(Some(&rtv), None).map_err(js)?;
+        context.set_depth_stencil_state(None, 0).map_err(js)?;
+    }
 
     let red = [91, 11, 12, 255];
     let green = [21, 93, 22, 255];

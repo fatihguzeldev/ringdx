@@ -2132,6 +2132,7 @@ fn multisampled_texture_validation_and_resolve_use_distinct_subresources() {
     assert_eq!(device.check_multisample_quality_levels(28, 4), Ok(1));
     assert_eq!(device.check_multisample_quality_levels(28, 8), Ok(0));
     let source = device.create_multisampled_texture_2d(desc, 4).unwrap();
+    let copy = device.create_multisampled_texture_2d(desc, 4).unwrap();
     let dest = device.create_texture_2d(desc, None).unwrap();
     assert_eq!(source.sample_count(), 4);
     assert_eq!(dest.sample_count(), 1);
@@ -2162,6 +2163,26 @@ fn multisampled_texture_validation_and_resolve_use_distinct_subresources() {
         .resolve_texture_2d(&mut queue, (&dest, 0, 0), (&source, 0, 0))
         .unwrap();
     assert_eq!(queue.texture_resolves, [(4, 1)]);
+    context.copy_texture_2d(&mut queue, &copy, &source).unwrap();
+    assert_eq!(queue.texture_copies.len(), 1);
+    assert_eq!(
+        context.copy_texture_region(
+            &mut queue,
+            (&copy, 0, [0, 0]),
+            (
+                &source,
+                0,
+                Some(ringdx::graphics::Rect {
+                    left: 0,
+                    top: 0,
+                    right: 8,
+                    bottom: 4
+                })
+            )
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(queue.texture_copies.len(), 1);
     assert_eq!(
         context.resolve_texture_2d(&mut queue, (&source, 0, 0), (&dest, 0, 0)),
         Err(Error::INVALID_ARGUMENT)

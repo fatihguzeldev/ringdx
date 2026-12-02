@@ -1,7 +1,7 @@
 use super::{
     ComputeConstantBuffer, CounterMode, CounterUse, Input, SamplePair, SamplerUse, ShaderError,
-    Stage, StorageAccess, StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension,
-    TextureUse,
+    Stage, StorageAccess, StorageKind, StorageTextureUse, StorageUse, SystemValue,
+    TextureComponent, TextureDimension, TextureUse,
     container::Chunk,
     geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
     tessellation::{DomainDeclarations, HullPhaseKind, TessellationDomain},
@@ -258,6 +258,7 @@ pub(super) enum Op {
     IToF,
     Load,
     LoadMs,
+    LoadTyped,
     LoadRaw,
     LoadStructured,
     Log2,
@@ -336,6 +337,7 @@ impl Op {
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
             129 => (Self::Reciprocal, 1),
+            163 => (Self::LoadTyped, 2),
             165 => (Self::LoadRaw, 2),
             167 => (Self::LoadStructured, 3),
             _ => return Err(ShaderError::unsupported(at, "DXBC opcode")),
@@ -354,6 +356,7 @@ impl Op {
                 | Self::IToF
                 | Self::Load
                 | Self::LoadMs
+                | Self::LoadTyped
                 | Self::LoadRaw
                 | Self::LoadStructured
                 | Self::Not
@@ -448,6 +451,11 @@ pub(super) enum Step {
         value: Source,
         mask: u8,
     },
+    StoreTyped {
+        slot: u32,
+        address: Source,
+        value: Source,
+    },
     Atomic(Atomic),
     Counter {
         slot: u32,
@@ -516,6 +524,7 @@ pub(super) struct Program {
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
+    pub storage_textures: Vec<StorageTextureUse>,
     pub counters: Vec<CounterUse>,
     pub shared_memory: BTreeMap<u32, SharedMemory>,
     pub shared_words: u32,
@@ -619,6 +628,33 @@ fn texture_component(token: u32, at: usize) -> Result<TextureComponent, ShaderEr
         0x4444 => TextureComponent::Uint,
         _ => return Err(ShaderError::unsupported(at, "DXBC texture type")),
     })
+}
+
+fn typed_storage_use(
+    bindings: &[StorageTextureUse],
+    slot: u32,
+    extension: &ResourceExtensions,
+    at: usize,
+) -> Result<usize, ShaderError> {
+    let index = bindings
+        .iter()
+        .position(|binding| binding.slot == slot)
+        .ok_or_else(|| ShaderError::invalid(at, "undeclared DXBC typed UAV"))?;
+    let binding = bindings[index];
+    if extension.offset.is_some() {
+        return Err(ShaderError::invalid(at, "DXBC typed UAV offset"));
+    }
+    if let Some((dimension, stride)) = extension.shape
+        && (stride != 0 || texture_dimension(dimension, at)? != binding.dimension)
+    {
+        return Err(ShaderError::invalid(at, "DXBC typed UAV extension shape"));
+    }
+    if let Some(format) = extension.format
+        && texture_component(format, at)? != binding.component
+    {
+        return Err(ShaderError::invalid(at, "DXBC typed UAV extension format"));
+    }
+    Ok(index)
 }
 
 impl Cursor<'_> {
@@ -1322,7 +1358,7 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 69 | 72..=74 | 165 | 167) {
+                if !matches!(code, 45 | 46 | 69 | 72..=74 | 163..=165 | 167) {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
                 operands.resource_extensions(token)?
@@ -1330,7 +1366,7 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
-                88..=106 | 143 | 147 | 149 | 153..=155 | 157..=162 | 206 if !declarations => {
+                88..=106 | 143 | 147 | 149 | 153..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
@@ -1550,6 +1586,50 @@ impl Program {
                     );
                     program.shared_words += words;
                 }
+                156 if stage == Stage::Compute => {
+                    let operand = operands.operand()?;
+                    let Register::Uav(slot) = operand.register else {
+                        return Err(ShaderError::invalid(at, "invalid DXBC typed UAV register"));
+                    };
+                    let dimension = texture_dimension((controls >> 11) & 31, at)?;
+                    if controls & !(31 << 11) != 0
+                        || !matches!(
+                            dimension,
+                            TextureDimension::D1
+                                | TextureDimension::D1Array
+                                | TextureDimension::D2
+                                | TextureDimension::D2Array
+                                | TextureDimension::D3
+                        )
+                    {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC typed UAV dimension or coherence",
+                        ));
+                    }
+                    if slot >= 8
+                        || !matches!(operand.selection, Selection::Empty)
+                        || !matches!(operand.modifier, Modifier::Identity)
+                        || program.storage_at(operand.register).is_some()
+                        || program
+                            .storage_textures
+                            .iter()
+                            .any(|view| view.slot == slot)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC typed UAV declaration",
+                        ));
+                    }
+                    let component = texture_component(operands.take()?, at)?;
+                    program.storage_textures.push(StorageTextureUse {
+                        slot,
+                        dimension,
+                        component,
+                        read: false,
+                        write: false,
+                    });
+                }
                 157..=158 | 161..=162 if stage == Stage::Compute => {
                     const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
                     let operand = operands.operand()?;
@@ -1585,6 +1665,11 @@ impl Program {
                         StorageKind::Raw
                     };
                     if program.storage_at(operand.register).is_some()
+                        || access == StorageAccess::ReadWrite
+                            && program
+                                .storage_textures
+                                .iter()
+                                .any(|view| view.slot == slot)
                         || access == StorageAccess::ReadOnly
                             && declared_textures[slot as usize].is_some()
                     {
@@ -2183,6 +2268,43 @@ impl Program {
                         signed: code == 38,
                     });
                 }
+                164 if stage == Stage::Compute && controls == 0 => {
+                    declarations = false;
+                    let destination = operands.operand()?;
+                    let Register::Uav(slot) = destination.register else {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC typed UAV destination",
+                        ));
+                    };
+                    if destination.write_mask(at)? != 15 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC typed UAV store needs all channels",
+                        ));
+                    }
+                    let index = typed_storage_use(
+                        &program.storage_textures,
+                        slot,
+                        &resource_extensions,
+                        at,
+                    )?;
+                    let mask = program.storage_textures[index].dimension.coordinate_mask();
+                    let address = operands.operand()?.source(at)?;
+                    let value = operands.operand()?.source(at)?;
+                    for (source, mask) in [(&address, mask), (&value, 15)] {
+                        if !matches!(source.modifier, Modifier::Identity) {
+                            return Err(ShaderError::invalid(at, "DXBC typed UAV store modifier"));
+                        }
+                        program.read(source, mask, &defined, &mut read_constants, at)?;
+                    }
+                    program.storage_textures[index].write = true;
+                    program.instructions.push(Step::StoreTyped {
+                        slot,
+                        address,
+                        value,
+                    });
+                }
                 166 | 168 if stage == Stage::Compute && controls == 0 => {
                     declarations = false;
                     let destination = operands.operand()?;
@@ -2465,6 +2587,28 @@ impl Program {
                         }
                         binding.mark_use(&mut used_storage, &mut used_shared);
                         (1, &sources[..source_count - 1])
+                    } else if matches!(operation, Op::LoadTyped) {
+                        if stage != Stage::Compute || controls != 0 {
+                            return Err(ShaderError::unsupported(
+                                at,
+                                "DXBC typed UAV load controls or stage",
+                            ));
+                        }
+                        let Register::Uav(slot) = sources[1].register else {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC typed UAV load operand",
+                            ));
+                        };
+                        let index = typed_storage_use(
+                            &program.storage_textures,
+                            slot,
+                            &resource_extensions,
+                            at,
+                        )?;
+                        let binding = &mut program.storage_textures[index];
+                        binding.read = true;
+                        (binding.dimension.coordinate_mask(), &sources[..1])
                     } else if operation.loads_texture() || operation.samples() {
                         let Register::Resource(texture) = sources[1].register else {
                             return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
@@ -2692,6 +2836,9 @@ impl Program {
         program
             .shared_memory
             .retain(|slot, _| used_shared.contains(slot));
+        program
+            .storage_textures
+            .retain(|binding| binding.read || binding.write);
         program.written_outputs = defined.outputs;
         program.declared_outputs = output_masks;
         program

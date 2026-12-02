@@ -1,8 +1,8 @@
 use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
 use crate::shaders::dxbc::{
-    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, Shader, Stage, StorageAccess, StorageKind,
-    StorageUse,
-    tokens::{ComputeInput, Source, Storage},
+    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_GROUP, Shader, Stage,
+    StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
+    tokens::{ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
 
@@ -247,4 +247,123 @@ fn cs_decrement(slot: u32) -> u32 {
     emit_program(&mut result, shader);
     result.push_str("}\n");
     result
+}
+
+pub(super) fn load_image(sources: &[Source]) -> String {
+    let Register::Uav(slot) = sources[1].register else {
+        unreachable!("validated typed UAV load");
+    };
+    let address = source_bits(sources[0], Stage::Compute);
+    let swizzle: String = sources[1].swizzle.into_iter().map(lane).collect();
+    format!("cs_read_image{slot}({address}).{swizzle}")
+}
+
+pub(in crate::shaders::dxbc) fn emit_storage_textures(
+    result: &mut String,
+    bindings: &[StorageTextureUse],
+    formats: &[Option<&str>; 8],
+) {
+    for &binding in bindings {
+        let slot = binding.slot;
+        let Some(format) = formats[slot as usize] else {
+            if binding.read {
+                writeln!(
+                    result,
+                    "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{ return {BITS}(0u); }}"
+                )
+                .unwrap();
+            }
+            if binding.write {
+                writeln!(
+                    result,
+                    "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{}}"
+                )
+                .unwrap();
+            }
+            continue;
+        };
+        let image = format!("cs_image{slot}");
+        let (dimension, coordinate, bound, layer) = match binding.dimension {
+            TextureDimension::D1 => (
+                "2d",
+                "vec2<i32>(i32(address.x), 0)",
+                "address.x >= size.x",
+                None,
+            ),
+            TextureDimension::D1Array => (
+                "2d_array",
+                "vec2<i32>(i32(address.x), 0)",
+                "address.x >= size.x",
+                Some("address.y"),
+            ),
+            TextureDimension::D2 => (
+                "2d",
+                "vec2<i32>(address.xy)",
+                "any(address.xy >= size)",
+                None,
+            ),
+            TextureDimension::D2Array => (
+                "2d_array",
+                "vec2<i32>(address.xy)",
+                "any(address.xy >= size)",
+                Some("address.z"),
+            ),
+            TextureDimension::D3 => (
+                "3d",
+                "vec3<i32>(address.xyz)",
+                "any(address.xyz >= size)",
+                None,
+            ),
+            _ => unreachable!("validated typed UAV dimension"),
+        };
+        let access = match (binding.read, binding.write) {
+            (true, true) => "read_write",
+            (true, false) => "read",
+            (false, true) => "write",
+            (false, false) => unreachable!("only live typed UAVs are emitted"),
+        };
+        let scalar = match binding.component {
+            TextureComponent::Float => "f32",
+            TextureComponent::Uint => "u32",
+            TextureComponent::Sint => "i32",
+        };
+        writeln!(result,
+            "@group({STORAGE_TEXTURE_GROUP}) @binding({slot}) var {image}: texture_storage_{dimension}<{format}, {access}>;"
+        ).unwrap();
+        let (coordinate, bound) = if let Some(layer) = layer {
+            (
+                format!("{coordinate}, i32({layer})"),
+                format!("{bound} || {layer} >= textureNumLayers({image})"),
+            )
+        } else {
+            (coordinate.to_owned(), bound.to_owned())
+        };
+        if binding.read {
+            let alpha = if binding.component == TextureComponent::Float {
+                "0x3f800000u"
+            } else {
+                "1u"
+            };
+            writeln!(
+                result,
+                "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{
+    let size = textureDimensions({image});
+    if {bound} {{ return {BITS}(0u, 0u, 0u, {alpha}); }}
+    return bitcast<{BITS}>(textureLoad({image}, {coordinate}));
+}}"
+            )
+            .unwrap();
+        }
+        if binding.write {
+            writeln!(
+                result,
+                "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{
+    let size = textureDimensions({image});
+    if {bound} {{ return; }}
+    textureStore({image}, {coordinate}, bitcast<vec4<{scalar}>>(value));
+}}"
+            )
+            .unwrap();
+        }
+    }
 }

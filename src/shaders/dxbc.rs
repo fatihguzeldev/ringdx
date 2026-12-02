@@ -154,9 +154,23 @@ pub struct ComputeConstantBuffer {
     pub registers: u32,
 }
 
+pub(crate) const STORAGE_TEXTURE_GROUP: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StorageTextureUse {
+    pub slot: u32,
+    pub dimension: TextureDimension,
+    pub component: TextureComponent,
+    pub read: bool,
+    pub write: bool,
+}
+
 #[derive(Debug)]
 pub struct ComputeShader {
     source: String,
+    #[cfg(target_arch = "wasm32")]
+    storage_suffix: usize,
+    storage_textures: Vec<StorageTextureUse>,
     workgroup_size: [u32; 3],
     workgroup_storage_bytes: u32,
     constants: Vec<ComputeConstantBuffer>,
@@ -190,10 +204,17 @@ impl ComputeShader {
             input,
             output,
         };
+        let mut source = wgsl::emit_compute(&shader);
+        #[cfg(target_arch = "wasm32")]
+        let storage_suffix = source.len();
+        wgsl::emit_storage_textures(&mut source, &shader.program.storage_textures, &[None; 8]);
         Ok(Self {
-            source: wgsl::emit_compute(&shader),
+            source,
+            #[cfg(target_arch = "wasm32")]
+            storage_suffix,
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
+            storage_textures: shader.program.storage_textures,
             workgroup_storage_bytes: if shader.program.shared_memory.is_empty() {
                 0
             } else {
@@ -210,6 +231,17 @@ impl ComputeShader {
 
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn source_with_storage_textures(&self, formats: &[Option<&str>; 8]) -> String {
+        let mut source = self.source[..self.storage_suffix].to_owned();
+        wgsl::emit_storage_textures(&mut source, &self.storage_textures, formats);
+        source
+    }
+
+    pub fn storage_textures(&self) -> &[StorageTextureUse] {
+        &self.storage_textures
     }
 
     pub fn workgroup_size(&self) -> [u32; 3] {
@@ -433,6 +465,9 @@ impl Shader {
                 samplers: Vec::new(),
                 pairs: Vec::new(),
                 uses_texture_load: false,
+                #[cfg(target_arch = "wasm32")]
+                storage_suffix: 0,
+                storage_textures: Vec::new(),
             },
             input_registers: input_registers as u32,
             output_registers: output_registers as u32,

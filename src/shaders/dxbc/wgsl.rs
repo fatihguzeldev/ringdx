@@ -23,7 +23,7 @@ pub(super) use vertex_capture::{
     INPUT as CAPTURE_INPUT, OUTPUT as CAPTURE_OUTPUT, emit_vertex_capture,
 };
 
-pub(super) use compute::emit_compute;
+pub(super) use compute::{emit_compute, emit_storage_textures};
 pub(super) use geometry::emit_geometry;
 pub(super) use software_fragment::emit_software_fragment;
 pub(super) use tessellation::{emit_domain, emit_hull};
@@ -260,6 +260,9 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize) -> String {
     let stage = shader.stage;
     if matches!(op, Op::LoadRaw | Op::LoadStructured) {
         return compute::storage_load(shader, source, mask);
+    }
+    if matches!(op, Op::LoadTyped) {
+        return compute::load_image(source);
     }
     if op.loads_texture() || op.samples() {
         return textures::evaluate(instruction, shader, i);
@@ -610,6 +613,16 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 } else {
                     writeln!(result, "{expression};").unwrap();
                 }
+                continue;
+            }
+            Step::StoreTyped {
+                slot,
+                address,
+                value,
+            } => {
+                let address = source_bits(*address, shader.stage);
+                let value = source_bits(*value, shader.stage);
+                writeln!(result, "cs_write_image{slot}({address}, {value});").unwrap();
                 continue;
             }
             Step::Store {

@@ -1502,3 +1502,36 @@ fn compute_reads_sampled_textures_with_compute_stage_bindings() {
         .unwrap();
     }
 }
+
+#[test]
+fn compute_reflects_a_typed_texture_uav_and_validates_full_stores() {
+    use ringdx::shaders::dxbc::{
+        ComputeShader, StorageTextureUse, TextureComponent, TextureDimension,
+    };
+    for (token, component) in [
+        (0x5555, TextureComponent::Float),
+        (0x4444, TextureComponent::Uint),
+        (0x3333, TextureComponent::Sint),
+    ] {
+        let shader =
+            ComputeShader::parse(&fixtures::compute_typed_uav_shader(token, 15, true)).unwrap();
+        assert_eq!(
+            shader.storage_textures(),
+            &[StorageTextureUse {
+                slot: 3,
+                dimension: TextureDimension::D2,
+                component,
+                read: true,
+                write: true,
+            }]
+        );
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        assert!(ComputeShader::parse(&fixtures::compute_typed_uav_shader(token, 1, true)).is_err());
+    }
+}

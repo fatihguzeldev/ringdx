@@ -1106,6 +1106,11 @@ impl Shader {
             .any(|instruction| instruction.operation.needs_quad())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn requires_quad_for_subroutines(&self) -> bool {
+        !self.program.subroutines.is_empty() && self.software_fragment_needs_quad()
+    }
+
     pub(crate) fn pulls_interpolation(&self) -> bool {
         self.program.pulled_inputs.iter().any(|&mask| mask != 0)
     }

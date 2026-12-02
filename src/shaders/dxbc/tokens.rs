@@ -34,6 +34,7 @@ const MAX_INSTRUCTIONS: usize = 65_536;
 mod barriers;
 mod flow;
 pub(super) mod raw;
+mod subroutines;
 mod uniform_resources;
 use flow::Flow;
 const MAX_STORAGE_BINDINGS: usize = 136;
@@ -710,6 +711,10 @@ pub(super) enum Step {
         condition: Option<(Source, bool)>,
     },
     Return(Option<(Source, bool)>),
+    Call {
+        label: u32,
+        condition: Option<(Source, bool)>,
+    },
     Discard {
         condition: Source,
         nonzero: bool,
@@ -774,6 +779,7 @@ impl Step {
 pub(super) struct Program {
     pub version: (u8, u8),
     pub instructions: Vec<Step>,
+    pub subroutines: BTreeMap<u32, usize>,
     pub input_masks: [u8; MAX_SIGNATURE_REGISTERS],
     pub interpolation: [[u8; 4]; MAX_SIGNATURE_REGISTERS],
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
@@ -1785,6 +1791,9 @@ impl Program {
             std::borrow::Cow::Borrowed(words)
         };
         let words = lowered.as_ref();
+        let ordinary_calls = subroutines::present(words);
+        let mut calls = Vec::new();
+        let mut subroutine = None;
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
         let mut read_constants = [false; MAX_CONSTANT_SLOTS];
         let mut declared_textures = [None; TextureUse::SLOTS];
@@ -1811,7 +1820,8 @@ impl Program {
         let mut instruction_count = 0;
         while position < words.len() {
             let at = offset + position * 4;
-            if finished {
+            let code = words[position] & 2047;
+            if finished && code != 44 {
                 return Err(ShaderError::unsupported(
                     at,
                     "DXBC instructions after return",
@@ -1836,8 +1846,7 @@ impl Program {
             };
             position += length;
             let controls = token & 0x00ff_f800;
-            let code = token & 2047;
-            if !flow.reachable && !matches!(code, 6 | 10 | 18 | 21..=23 | 58 | 62) {
+            if !flow.reachable && !matches!(code, 6 | 10 | 18 | 21..=23 | 44 | 58 | 62) {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
@@ -2742,7 +2751,11 @@ impl Program {
                             "invalid DXBC temporary declaration",
                         ));
                     }
-                    defined.temps.resize(len, 0);
+                    // A callee shares the caller's registers. Their initialization can
+                    // depend on call-site data; reads of undefined temporary lanes are undefined.
+                    defined
+                        .temps
+                        .resize(len, if ordinary_calls { 15 } else { 0 });
                     program.temporaries = len;
                 }
                 105 => {
@@ -2902,6 +2915,49 @@ impl Program {
                     flow.jump(&defined, exits, condition.is_some(), at)?;
                     program.instructions.push(Step::Jump { exits, condition });
                 }
+                4 | 5
+                    if (code == 4 && controls == 0)
+                        || (code == 5 && controls & !0x0004_0000 == 0) =>
+                {
+                    declarations = false;
+                    let condition = if code == 5 {
+                        let condition = operands.condition(at)?;
+                        program.read(&condition, 1, &defined, &mut read_constants, at)?;
+                        Some((condition, controls != 0))
+                    } else {
+                        None
+                    };
+                    let label = subroutines::label(&mut operands, at)?;
+                    calls.push(subroutines::Call {
+                        caller: subroutine,
+                        label,
+                        at,
+                    });
+                    program.instructions.push(Step::Call { label, condition });
+                }
+                44 if controls == 0 => {
+                    if !finished {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC label must follow a top-level return",
+                        ));
+                    }
+                    let label = subroutines::label(&mut operands, at)?;
+                    if program
+                        .subroutines
+                        .insert(label, program.instructions.len())
+                        .is_some()
+                    {
+                        return Err(ShaderError::invalid(at, "duplicate DXBC subroutine label"));
+                    }
+                    finished = false;
+                    subroutine = Some(label);
+                    flow = Flow::default();
+                    defined = Defined {
+                        temps: vec![15; program.temporaries],
+                        ..Defined::default()
+                    };
+                }
                 58 if controls == 0 => {
                     declarations = false;
                 }
@@ -2923,7 +2979,8 @@ impl Program {
                     flow.record_return(&defined, condition.is_some());
                     if condition.is_none() && !flow.active() {
                         finished = true;
-                    } else {
+                    }
+                    if !finished || ordinary_calls {
                         program.instructions.push(Step::Return(condition));
                     }
                 }
@@ -4052,7 +4109,12 @@ impl Program {
         program
             .storage_textures
             .retain(|binding| binding.read || binding.write || binding.dimensions);
-        program.written_outputs = flow.returned().outputs;
+        program.written_outputs = if ordinary_calls {
+            subroutines::validate(&program.subroutines, &calls)?;
+            subroutines::output_writes(&program.instructions)
+        } else {
+            flow.returned().outputs
+        };
         program.declared_outputs = output_masks;
         program
             .constants
@@ -4114,7 +4176,14 @@ impl Program {
             }
         }
         if stage == super::ResourceStage::Compute {
-            barriers::lower_control(&mut program)?;
+            if program.subroutines.is_empty() {
+                barriers::lower_control(&mut program)?;
+            } else {
+                program.schedule_fences = program
+                    .instructions
+                    .iter()
+                    .any(|step| matches!(step, Step::Barrier { .. }));
+            }
         }
         Ok(program)
     }

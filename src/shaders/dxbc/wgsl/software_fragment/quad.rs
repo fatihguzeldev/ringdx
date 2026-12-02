@@ -1,4 +1,8 @@
-use super::super::{BITS, FLOAT, Registers, case_label, emit_action, source_bits};
+use super::super::{
+    BITS, FLOAT, Registers, case_label, emit_action,
+    flow::{Flow, State},
+    source_bits,
+};
 use crate::shaders::dxbc::{
     Shader,
     tokens::{Op, Source, Step},
@@ -55,8 +59,13 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
         writeln!(result, "var x{bank}: array<array<{BITS}, {registers}>, 4>;").unwrap();
         writeln!(result, "let x{bank}_count = {registers}u;").unwrap();
     }
-    result.push_str("var dx_mask = 15u;\nvar dx_survives = 15u;\nvar dx_executing = 15u;\n");
     let registers = Registers::pixel_lane("dx_lane");
+    result.push_str("var dx_survives = 15u;\n");
+    if !shader.program.subroutines.is_empty() {
+        emit_subroutines(result, shader, registers);
+        return;
+    }
+    result.push_str("var dx_mask = 15u;\nvar dx_executing = 15u;\n");
     let mut branches = Vec::new();
     let mut blocks = Vec::new();
     // Keep all four register files through reconvergence. A discarded or
@@ -174,22 +183,79 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
             }
             _ => {
                 result.push_str("{\n");
-                if let Some(inst) = step.write().filter(|inst| inst.operation.needs_quad()) {
-                    // Snapshot first so a destination alias cannot change
-                    // another lane's derivative while the instruction runs.
-                    let bits = source_bits(inst.sources[0], registers);
-                    let value = if matches!(inst.operation, Op::Derivative(_)) {
-                        format!("dx_float({bits})")
-                    } else {
-                        format!("bitcast<{FLOAT}>({bits})")
-                    };
-                    writeln!(result, "var dx_quad_values: array<{FLOAT}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
-                }
+                emit_quad_values(result, step, registers);
                 result.push_str("for (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {\nif (dx_mask & (1u << dx_lane)) != 0u {\n");
                 emit_action(result, shader, i, step, registers);
                 result.push_str("}\n}\n}\n");
             }
         }
+    }
+}
+
+fn emit_subroutines(result: &mut String, shader: &Shader, registers: Registers) {
+    let flow = Flow::new(&shader.program);
+    let state = State::quad();
+    let end = shader.program.instructions.len();
+    state.declare(result);
+    // Finish the current call before advancing its caller. Within a frame, the
+    // earlier instruction orders branch arms and keeps loop exits reconvergent.
+    writeln!(
+        result,
+        "loop {{
+let parked = vec4<u32>({end}u);
+let depth = select(vec4<u32>(0u), dx_depth, dx_pc < parked);
+let deepest = max(max(depth.x, depth.y), max(depth.z, depth.w));
+let eligible = select(parked, dx_pc, dx_depth == vec4<u32>(deepest));
+let next = min(min(eligible.x, eligible.y), min(eligible.z, eligible.w));
+if next == {end}u {{ break; }}
+switch next {{"
+    )
+    .unwrap();
+    for (index, step) in shader.program.instructions.iter().enumerate() {
+        writeln!(result, "case {index}u: {{").unwrap();
+        let writes_uav = matches!(
+            step,
+            Step::Atomic(_) | Step::Counter { .. } | Step::Store { .. } | Step::StoreTyped { .. }
+        );
+        emit_quad_values(result, step, registers);
+        result.push_str(
+            "for (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {\nif eligible[dx_lane] == next {\n",
+        );
+        if !flow.control(
+            result,
+            index,
+            step,
+            "dx_survives &= ~(1u << dx_lane);",
+            registers,
+            &state,
+        ) {
+            if writes_uav {
+                result.push_str(
+                    "if dx_lane == dx_active && (dx_survives & (1u << dx_lane)) != 0u {\n",
+                );
+            }
+            emit_action(result, shader, index, step, registers);
+            if writes_uav {
+                result.push_str("}\n");
+            }
+            state.advance(result, index + 1);
+        }
+        result.push_str("}\n}\n}\n");
+    }
+    result.push_str("default: {}\n}\n}\n");
+}
+
+fn emit_quad_values(result: &mut String, step: &Step, registers: Registers) {
+    if let Some(inst) = step.write().filter(|inst| inst.operation.needs_quad()) {
+        // Snapshot first so a destination alias cannot change
+        // another lane's derivative while the instruction runs.
+        let bits = source_bits(inst.sources[0], registers);
+        let value = if matches!(inst.operation, Op::Derivative(_)) {
+            format!("dx_float({bits})")
+        } else {
+            format!("bitcast<{FLOAT}>({bits})")
+        };
+        writeln!(result, "var dx_quad_values: array<{FLOAT}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
     }
 }
 

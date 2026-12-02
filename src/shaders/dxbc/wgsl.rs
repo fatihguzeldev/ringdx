@@ -11,6 +11,7 @@ use std::fmt::Write;
 #[cfg(target_arch = "wasm32")]
 mod captured_interpolation;
 mod compute;
+mod flow;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use compute::pack_stage_buffer_srvs;
 mod geometry;
@@ -658,6 +659,10 @@ fn emit_program_with_discard(
             textures::hoist_gradient(result, shader, inst, i);
         }
     }
+    if !shader.program.subroutines.is_empty() {
+        flow::emit_scalar(result, shader, discard, registers);
+        return;
+    }
     let control = |index, condition| {
         let bits = source_bits(condition, registers);
         if shader
@@ -1003,6 +1008,7 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         | Step::EndSwitch
         | Step::Jump { .. }
         | Step::Return(_)
+        | Step::Call { .. }
         | Step::Discard { .. } => unreachable!(),
     };
     let expr = evaluate(instruction, shader, i, registers);

@@ -177,14 +177,24 @@ impl ImmediateContext {
         let height = rect.bottom - rect.top;
         let data = data.checked(width, height, back - front, allocation.desc.format)?;
         let levels = &levels[front as usize..back as usize];
-        self.flush(renderer)?;
+        let gpu = self.active_predication()?.is_some()
+            || levels.iter().any(|level| !level.cpu_is_current());
         for level in levels {
-            // Ensure every affected plane is writable before modifying any of them.
-            level.try_read(|_| ()).map_err(image_error)?;
+            level.region_layout(rect).map_err(image_error)?;
+            if level.leased() {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        if !gpu {
+            self.flush(renderer)?;
         }
         for (z, level) in levels.iter().enumerate() {
             let rows = Rows::new(width, height, level.format(), data.slice(z as u32))?;
-            write_rows(level, rect, &rows)?;
+            if gpu {
+                self.update_image(renderer, level, rect, &rows)?;
+            } else {
+                write_rows(level, rect, &rows)?;
+            }
         }
         Ok(())
     }

@@ -1,0 +1,503 @@
+use super::{Renderer, Result, compute};
+use crate::{
+    graphics::{
+        RenderError,
+        modern::{
+            BufferData, BufferMemory, Dispatch, Draw, GeometryDraw, StorageView, VertexFormat,
+            VertexStream,
+        },
+        programmable::IndexWidth,
+    },
+    shaders::dxbc::{GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader, SystemValue},
+};
+use std::{
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
+use wgpu::util::DeviceExt;
+
+const THREADS: u32 = 64;
+
+#[derive(Default)]
+pub(super) struct State {
+    assemble: Option<wgpu::ComputePipeline>,
+    expand: Option<wgpu::ComputePipeline>,
+    empty: Option<wgpu::Buffer>,
+    programs: HashMap<*const GeometryShader, Compiled>,
+}
+
+struct Compiled {
+    owner: Weak<GeometryShader>,
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl Renderer {
+    pub(super) fn run_geometry(
+        &mut self,
+        draw: &Draw<'_>,
+        geometry: GeometryDraw<'_>,
+    ) -> Result<()> {
+        let plan = geometry.pipeline;
+        let shader = &plan.shader;
+        let corners = shader.input_primitive().vertices();
+        let primitive_count = (draw.range.end - draw.range.start) / corners;
+        if primitive_count == 0 {
+            return Ok(());
+        }
+        let instances = draw.instances.end - draw.instances.start;
+        let total = primitive_count
+            .checked_mul(instances)
+            .ok_or(RenderError::Unsupported)?;
+        let records = total.checked_mul(corners).ok_or(RenderError::Unsupported)?;
+        let invocations = total
+            .checked_mul(shader.instances())
+            .ok_or(RenderError::Unsupported)?;
+        let emitted = invocations
+            .checked_mul(shader.max_vertices())
+            .ok_or(RenderError::Unsupported)?;
+        let registers = shader.output_register_count();
+        let factor = match shader.output_topology() {
+            GeometryOutput::PointList => 1,
+            GeometryOutput::LineStrip => 2,
+            GeometryOutput::TriangleStrip => 3,
+        };
+        let vertices = emitted
+            .checked_mul(factor)
+            .ok_or(RenderError::Unsupported)?;
+        let position = shader
+            .outputs()
+            .iter()
+            .find(|output| output.system_value == SystemValue::Position)
+            .ok_or(RenderError::InvalidCall)?
+            .location;
+        let capture_input =
+            self.geometry_buffer(records, (plan.input_register_count() + 1) * 16)?;
+        let capture_output = self.geometry_buffer(records, shader.input_register_count() * 16)?;
+        let output = self.geometry_buffer(emitted, (registers + 1) * 16)?;
+        let counts = self.geometry_buffer(invocations, 4)?;
+        let raster = self.geometry_buffer(vertices, registers * 16)?;
+        self.flush()?;
+        self.assemble_geometry(
+            draw,
+            geometry,
+            primitive_count,
+            corners,
+            records,
+            &capture_input,
+        )?;
+        let capture_input =
+            self.adopt_buffer_memory(capture_input.clone(), capture_input.size() as u32)?;
+        let capture_memory =
+            self.adopt_buffer_memory(capture_output.clone(), capture_output.size() as u32)?;
+        let view = |buffer: BufferMemory| {
+            Some(StorageView {
+                size: buffer.size(),
+                buffer,
+                offset: 0,
+            })
+        };
+        let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
+        self.run_compute(&Dispatch {
+            shader: &plan.capture,
+            groups: [dispatch[0], dispatch[1], 1],
+            constants: geometry.vertex_constants,
+            shader_resources: &[view(capture_input)],
+            unordered_access: &[view(capture_memory)],
+        })?;
+        self.flush()?;
+        self.invoke_geometry(
+            shader,
+            geometry.geometry_constants,
+            [&capture_output, &output, &counts],
+            [invocations, primitive_count],
+        )?;
+
+        let groups = grid(
+            invocations,
+            self.limits.max_compute_workgroups_per_dimension,
+        )?;
+        let pipeline = self.geometry.expand.get_or_insert_with(|| {
+            kernel(
+                &self.device,
+                "Direct3D geometry strip assembly",
+                include_str!("geometry/expand.wgsl"),
+                "expand",
+                None,
+            )
+        });
+        let uniforms = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D geometry strip constants"),
+                contents: bytemuck::bytes_of(&[
+                    invocations,
+                    shader.max_vertices(),
+                    registers,
+                    factor,
+                    position,
+                    groups[0] * THREADS,
+                    0,
+                    0,
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = bind(
+            &self.device,
+            &pipeline.get_bind_group_layout(0),
+            [&output, &counts, &raster, &uniforms],
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encode(&mut encoder, pipeline, &group, groups);
+        self.queue.submit([encoder.finish()]);
+        let size = raster.size() as u32;
+        let raster = self.adopt_buffer_memory(raster, size)?;
+        self.render_modern(&Draw {
+            geometry: None,
+            streams: &[Some(VertexStream {
+                slot: 0,
+                data: BufferData::Device(raster),
+                byte_offset: 0,
+                stride: registers * 16,
+                per_instance: false,
+            })],
+            indices: None,
+            base_vertex: 0,
+            range: 0..vertices,
+            instances: 0..1,
+            raster: draw.raster.clone(),
+            ..*draw
+        })
+    }
+
+    fn geometry_buffer(&self, count: u32, stride: u32) -> Result<wgpu::Buffer> {
+        let size = (u64::from(count) * u64::from(stride)).max(16);
+        if size
+            > self
+                .limits
+                .max_buffer_size
+                .min(self.limits.max_storage_buffer_binding_size)
+            || size > u64::from(u32::MAX)
+        {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D geometry register storage"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }))
+    }
+
+    fn assemble_geometry(
+        &mut self,
+        draw: &Draw<'_>,
+        geometry: GeometryDraw<'_>,
+        primitives: u32,
+        corners: u32,
+        records: u32,
+        dest: &wgpu::Buffer,
+    ) -> Result<()> {
+        let empty = self
+            .geometry
+            .empty
+            .get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D unused geometry input"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone();
+        let (indices, offset, width) = if let Some(indices) = draw.indices {
+            let width = match indices.format {
+                IndexWidth::U16 => 2,
+                IndexWidth::U32 => 4,
+            };
+            (
+                self.geometry_source(&indices.data)?,
+                indices.byte_offset,
+                width,
+            )
+        } else {
+            (empty.clone(), 0, 0)
+        };
+        let sources: Vec<_> = geometry
+            .pipeline
+            .inputs
+            .iter()
+            .map(|input| {
+                let stream = draw.streams[input.slot as usize]
+                    .as_ref()
+                    .ok_or(RenderError::InvalidCall)?;
+                Ok((input, stream, self.geometry_source(&stream.data)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let pipeline = self.geometry.assemble.get_or_insert_with(|| {
+            kernel(
+                &self.device,
+                "Direct3D geometry input assembly",
+                include_str!("geometry/assemble.wgsl"),
+                "assemble",
+                None,
+            )
+        });
+        let layout = pipeline.get_bind_group_layout(0);
+        let groups = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            let mut put = |source: &wgpu::Buffer, params: &[[u32; 4]; 37]| {
+                let uniforms = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Direct3D geometry input constants"),
+                        contents: bytemuck::cast_slice(params),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                let group = bind(&self.device, &layout, [source, &indices, dest, &uniforms]);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(groups[0], groups[1], 1);
+            };
+            let mut params = [[0; 4]; 37];
+            params[0] = [
+                draw.range.start,
+                draw.base_vertex as u32,
+                draw.instances.start,
+                0,
+            ];
+            params[1] = [
+                primitives,
+                corners,
+                geometry.pipeline.input_register_count() + 1,
+                records,
+            ];
+            params[3] = [offset, width, 0, 0];
+            params[4] = [0, groups[0] * THREADS, 1, 0];
+            put(&empty, &params);
+            for (input, stream, gpu) in sources {
+                params[2] = [
+                    stream.byte_offset / 4,
+                    stream.stride / 4,
+                    u32::from(input.per_instance),
+                    0,
+                ];
+                let attrs = input.attributes.iter().filter(|attribute| {
+                    attribute.location < geometry.pipeline.input_register_count()
+                });
+                params[4] = [attrs.clone().count() as u32, groups[0] * THREADS, 0, 0];
+                for (i, attribute) in attrs.enumerate() {
+                    let format = match attribute.format {
+                        VertexFormat::Uint8x4 => 1,
+                        VertexFormat::Unorm8x4 => 2,
+                        VertexFormat::Sint16x2 | VertexFormat::Sint16x4 => 3,
+                        VertexFormat::Snorm16x2 | VertexFormat::Snorm16x4 => 4,
+                        _ => 0,
+                    };
+                    params[5 + i] = [
+                        attribute.location,
+                        attribute.offset / 4,
+                        attribute.format.bytes() / 4,
+                        format,
+                    ];
+                }
+                put(&gpu, &params);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn invoke_geometry(
+        &mut self,
+        shader: &Rc<GeometryShader>,
+        constants: &[Option<BufferMemory>],
+        storage: [&wgpu::Buffer; 3],
+        [invocations, primitives]: [u32; 2],
+    ) -> Result<()> {
+        let uniforms: Vec<_> = shader
+            .constant_buffers()
+            .iter()
+            .map(|constant| {
+                let memory = constants
+                    .get(constant.slot as usize)
+                    .and_then(Option::as_ref);
+                let size = u64::from(constant.registers) * 16;
+                let buffer = self.compute_uniform(memory, size)?;
+                Ok((constant.slot + GEOMETRY_CONSTANT_BINDING_BASE, size, buffer))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let program = self.geometry.program(&self.device, shader);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let block = self.limits.max_compute_workgroups_per_dimension * THREADS;
+        for first in (0..invocations).step_by(block as usize) {
+            let count = (invocations - first).min(block);
+            let params = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D geometry dispatch constants"),
+                    contents: bytemuck::bytes_of(&[count, first, primitives, 0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let mut entries: Vec<_> = storage
+                .into_iter()
+                .chain([&params])
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            entries.extend(
+                uniforms
+                    .iter()
+                    .map(|(binding, size, buffer)| wgpu::BindGroupEntry {
+                        binding: *binding,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer,
+                            offset: 0,
+                            size: std::num::NonZeroU64::new(*size),
+                        }),
+                    }),
+            );
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D geometry shader resources"),
+                layout: &program.layout,
+                entries: &entries,
+            });
+            encode(
+                &mut encoder,
+                &program.pipeline,
+                &group,
+                [count.div_ceil(THREADS), 1],
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn geometry_source(&mut self, data: &BufferData) -> Result<wgpu::Buffer> {
+        if u64::from(data.size()).next_multiple_of(4) > self.limits.max_storage_buffer_binding_size
+        {
+            return Err(RenderError::Unsupported);
+        }
+        match data {
+            BufferData::Host(data) => self.bind_program_buffer(data),
+            BufferData::Device(data) => self.realize_buffer_memory(data),
+        }
+    }
+}
+
+impl State {
+    fn program(&mut self, device: &wgpu::Device, shader: &Rc<GeometryShader>) -> &Compiled {
+        let key = Rc::as_ptr(shader);
+        if !self.programs.contains_key(&key) && self.programs.len() >= 64 {
+            self.programs
+                .retain(|_, program| program.owner.strong_count() != 0);
+            if self.programs.len() >= 64 {
+                self.programs.clear();
+            }
+        }
+        self.programs.entry(key).or_insert_with(|| {
+            use wgpu::BufferBindingType::{Storage, Uniform};
+            let mut entries = vec![
+                compute::buffer_layout(0, Storage { read_only: true }, 16),
+                compute::buffer_layout(1, Storage { read_only: false }, 16),
+                compute::buffer_layout(2, Storage { read_only: false }, 4),
+                compute::buffer_layout(3, Uniform, 16),
+            ];
+            entries.extend(shader.constant_buffers().iter().map(|constant| {
+                compute::buffer_layout(
+                    constant.slot + GEOMETRY_CONSTANT_BINDING_BASE,
+                    Uniform,
+                    u64::from(constant.registers) * 16,
+                )
+            }));
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Direct3D geometry resource layout"),
+                entries: &entries,
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Direct3D geometry pipeline layout"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+            let pipeline = kernel(
+                device,
+                "Direct3D geometry shader",
+                shader.source(),
+                "geometry_main",
+                Some(&pipeline_layout),
+            );
+            Compiled {
+                owner: Rc::downgrade(shader),
+                layout,
+                pipeline,
+            }
+        })
+    }
+}
+
+fn kernel(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    entry_point: &str,
+    layout: Option<&wgpu::PipelineLayout>,
+) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout,
+        module: &module,
+        entry_point: Some(entry_point),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffers: [&wgpu::Buffer; 4],
+) -> wgpu::BindGroup {
+    let entries: [_; 4] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        binding: i as u32,
+        resource: buffers[i].as_entire_binding(),
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Direct3D geometry resources"),
+        layout,
+        entries: &entries,
+    })
+}
+
+fn encode(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::ComputePipeline,
+    group: &wgpu::BindGroup,
+    [x, y]: [u32; 2],
+) {
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.dispatch_workgroups(x, y, 1);
+}
+
+fn grid(count: u32, limit: u32) -> Result<[u32; 2]> {
+    let groups = count.div_ceil(THREADS);
+    let x = groups.min(limit);
+    let y = groups.div_ceil(x);
+    if y > limit {
+        return Err(RenderError::Unsupported);
+    }
+    Ok([x, y])
+}

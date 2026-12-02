@@ -232,6 +232,7 @@ async function run() {
   await verifyModernD3d11(candidate);
   await candidate.verify_d3d11_compute();
   await candidate.verify_modern_outputs();
+  await candidate.verify_modern_geometry();
   const wide = document.createElement("canvas");
   wide.width = wide.height = 4;
   let wideFrames = 0;

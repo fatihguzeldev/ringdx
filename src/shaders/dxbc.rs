@@ -406,6 +406,10 @@ impl Shader {
         &self.input
     }
 
+    pub fn outputs(&self) -> &[Input] {
+        &self.output
+    }
+
     fn reads_system_value(&self, value: SystemValue) -> bool {
         self.input.iter().any(|input| {
             input.system_value == value

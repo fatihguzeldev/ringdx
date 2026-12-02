@@ -315,6 +315,10 @@ impl Renderer {
             None
         };
         let physical_streams = self.limits.max_vertex_buffers;
+        if let Some(geometry) = draw.geometry {
+            input::validate(draw, &self.limits, &mut self.modern.scanned, 32)?;
+            return self.run_geometry(draw, geometry);
+        }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
         let available_streams = if overflow {
             guest_streams(&self.limits)

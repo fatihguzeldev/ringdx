@@ -42,6 +42,7 @@ mod browser {
     include!("modern_outputs.rs");
     include!("modern_streams.rs");
     include!("modern_compute.rs");
+    include!("geometry_d3d11.rs");
     include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");

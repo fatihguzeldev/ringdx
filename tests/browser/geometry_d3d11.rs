@@ -1,0 +1,127 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_modern_geometry(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+        };
+
+        let renderer = &mut self.renderer;
+        let factory =
+            ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 8,
+            height: 8,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let readback = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+            .map_err(js)?;
+        let geometry = device
+            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_triangle_shader())
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+            .map_err(js)?;
+        let element = |semantic, offset| InputElement {
+            semantic,
+            semantic_index: 0,
+            format: VertexFormat::Float4,
+            slot: 0,
+            offset,
+            per_instance: false,
+        };
+        let layout = device
+            .create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &vertex)
+            .map_err(js)?;
+        let positions: [[f32; 8]; 2] = [
+            [-0.5, 0., 0.5, 1., 1., 0., 0., 1.],
+            [0.5, 0., 0.5, 1., 0., 1., 0., 1.],
+        ];
+        let buffer = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&positions) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&positions)),
+            )
+            .map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&buffer), 32, 0)
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 8.,
+                height: 8.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context
+            .draw(renderer, 2, 0)
+            .map_err(|error| js(format!("geometry draw: {error:?}")))?;
+        context
+            .copy_texture_2d(renderer, &readback, &output)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("geometry processing read intermediate vertices back"));
+        }
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        for (x, y, expected) in [
+            (2, 4, [255, 0, 0, 255]),
+            (6, 4, [0, 255, 0, 255]),
+            (0, 0, [0, 0, 255, 255]),
+        ] {
+            let offset = y * map.row_pitch() as usize + x * 4;
+            let actual = &map.bytes().unwrap()[offset..offset + 4];
+            if actual != expected {
+                return Err(js(format!(
+                    "geometry output at {x},{y}: {actual:?}, expected {expected:?}"
+                )));
+            }
+        }
+        map.unmap().map_err(js)
+    }
+}

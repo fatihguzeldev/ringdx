@@ -15,6 +15,7 @@ mod compute;
 mod context;
 pub mod creation;
 mod features;
+mod geometry;
 pub mod queries;
 mod resources;
 mod sampler;
@@ -28,6 +29,7 @@ pub use context::{
     RasterizerState,
 };
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
+pub use geometry::GeometryShader;
 pub use queries::{EventQuery, TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
 pub use resources::{
     Buffer, BufferBind, BufferDesc, BufferLayout, BufferMapping, BufferUsage, CpuAccess, MapMode,

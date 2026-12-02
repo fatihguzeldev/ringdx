@@ -65,6 +65,31 @@ pub struct Dispatch<'a> {
     pub unordered_access: &'a [Option<StorageView>],
 }
 
+#[derive(Debug)]
+pub struct GeometryPipeline {
+    pub(crate) shader: Rc<crate::shaders::dxbc::GeometryShader>,
+    pub(crate) capture: Rc<crate::shaders::dxbc::ComputeShader>,
+    pub(crate) input_registers: u32,
+    pub(crate) inputs: Vec<VertexInput>,
+    pub(crate) topology: Assembly,
+}
+
+impl GeometryPipeline {
+    pub fn input_register_count(&self) -> u32 {
+        self.input_registers
+    }
+
+    pub fn topology(&self) -> Assembly {
+        self.topology
+    }
+}
+#[derive(Clone, Copy)]
+pub struct GeometryDraw<'a> {
+    pub pipeline: &'a GeometryPipeline,
+    pub vertex_constants: &'a [Option<BufferMemory>],
+    pub geometry_constants: &'a [Option<BufferMemory>],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VertexFormat {
     Float1,
@@ -163,6 +188,36 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    pub(crate) fn from_dxbc(
+        program: &crate::shaders::dxbc::Pipeline,
+        inputs: Vec<VertexInput>,
+        topology: Assembly,
+    ) -> Self {
+        Self {
+            source: Rc::from(program.source()),
+            inputs,
+            topology,
+            varying_count: program.varying_count(),
+            draw_ids: [program.uses_vertex_id(), program.uses_instance_id()],
+            textures: program.textures().to_vec(),
+            samplers: program.samplers().to_vec(),
+            sample_pairs: program.sample_pairs().to_vec(),
+            uses_texture_load: program.uses_texture_load(),
+            pixel_target_mask: program.pixel_target_mask(),
+            pixel_target_write_masks: program.pixel_target_write_masks(),
+            writes_depth: program.writes_depth(),
+            constants: program
+                .constant_buffers()
+                .iter()
+                .map(|buffer| ConstantBuffer {
+                    stage: buffer.stage,
+                    slot: buffer.slot,
+                    registers: buffer.registers,
+                })
+                .collect(),
+        }
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -295,6 +350,7 @@ pub struct Draw<'a> {
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
     pub pipeline: &'a Rc<Pipeline>,
+    pub geometry: Option<GeometryDraw<'a>>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<VertexStream>],
     pub constants: [&'a [Option<Rc<[u8]>>]; 2],

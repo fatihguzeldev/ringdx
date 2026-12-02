@@ -5,6 +5,7 @@ mod canvas_copy;
 mod composite;
 mod compressed;
 mod compute;
+mod geometry;
 mod mip;
 mod modern;
 mod modern_buffers;
@@ -128,6 +129,7 @@ pub struct Renderer {
     program: programmable::State,
     modern: modern::State,
     compute: compute::State,
+    geometry: geometry::State,
     modern_buffers: modern_buffers::Buffers,
     commands: Vec<Command>,
     sampled: HashSet<u64>,
@@ -265,6 +267,7 @@ impl Renderer {
             program: Default::default(),
             modern: Default::default(),
             compute: Default::default(),
+            geometry: Default::default(),
             modern_buffers: Default::default(),
             commands: Vec::new(),
             sampled: HashSet::new(),

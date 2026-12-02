@@ -1,0 +1,172 @@
+use super::{
+    Buffer, BufferBind, Device, Error, ImmediateContext, Result, resources::BufferStorage,
+    shader::shader_error,
+};
+use crate::{
+    graphics::{modern, programmable::Assembly},
+    shaders::dxbc::{self, GeometryInput, GeometryOutput, SystemValue},
+};
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub struct GeometryShader(pub(super) Device, pub(super) Rc<dxbc::GeometryShader>);
+
+impl GeometryShader {
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct GeometryBindings {
+    pub(super) shader: Option<Rc<dxbc::GeometryShader>>,
+    pub(super) constants: [Option<Rc<BufferStorage>>; super::context::CONSTANT_SLOTS],
+}
+
+impl Device {
+    pub fn create_geometry_shader(&self, bytecode: &[u8]) -> Result<GeometryShader> {
+        self.dxgi_device().check_live()?;
+        let geometry = dxbc::GeometryShader::parse(bytecode).map_err(shader_error)?;
+        if self
+            .feature_level()
+            .is_some_and(|level| !level.accepts_standard_shader_model(geometry.version()))
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(GeometryShader(self.clone(), Rc::new(geometry)))
+    }
+}
+
+impl ImmediateContext {
+    pub fn set_geometry_shader(&self, shader: Option<&GeometryShader>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if shader.is_some_and(|shader| !self.0.same_object(&shader.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.context_state().update(|bindings| {
+            super::context::replace(
+                &mut bindings.geometry.shader,
+                shader.map(|shader| shader.1.clone()),
+                Rc::ptr_eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn set_geometry_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if slot as usize >= super::context::CONSTANT_SLOTS
+            || buffer.is_some_and(|buffer| {
+                !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(BufferBind::CONSTANT)
+            })
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.context_state().update(|bindings| {
+            super::context::replace(
+                &mut bindings.geometry.constants[slot as usize],
+                buffer.map(|buffer| buffer.1.clone()),
+                Rc::ptr_eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn geometry_shader(&self) -> Option<GeometryShader> {
+        let bindings = self.context_state().bindings.borrow();
+        Some(GeometryShader(
+            self.0.clone(),
+            bindings.geometry.shader.clone()?,
+        ))
+    }
+}
+
+pub(super) fn link(
+    vertex: &dxbc::Shader,
+    geometry: &Rc<dxbc::GeometryShader>,
+    pixel: Option<&dxbc::Shader>,
+    inputs: Vec<modern::VertexInput>,
+    topology: Assembly,
+) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
+    if !matches!(
+        (topology, geometry.input_primitive()),
+        (Assembly::Points, GeometryInput::Point)
+            | (Assembly::Lines, GeometryInput::Line)
+            | (Assembly::Triangles, GeometryInput::Triangle)
+    ) {
+        return Err(Error::UNSUPPORTED);
+    }
+    let capture = vertex.vertex_capture().map_err(shader_error)?;
+    if capture.output_registers != geometry.input_register_count() {
+        return Err(Error::UNSUPPORTED);
+    }
+    for input in geometry.inputs() {
+        if matches!(
+            input.system_value,
+            SystemValue::PrimitiveId | SystemValue::GeometryInstanceId
+        ) {
+            continue;
+        }
+        let used = geometry
+            .input_read_masks()
+            .get(input.location as usize)
+            .copied()
+            .unwrap_or(0)
+            & input.mask;
+        if used == 0 {
+            continue;
+        }
+        if !vertex.outputs().iter().any(|output| {
+            output.semantic.eq_ignore_ascii_case(&input.semantic)
+                && output.semantic_index == input.semantic_index
+                && output.component_type == input.component_type
+                && output.system_value == input.system_value
+                && output.location == input.location
+                && used & !output.mask == 0
+        }) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+    }
+
+    let program =
+        dxbc::Pipeline::link_captured_outputs(geometry.outputs(), pixel).map_err(shader_error)?;
+    let mut registers = 0u32;
+    for output in geometry.outputs() {
+        registers |= 1u32 << output.location;
+    }
+    let attributes = (0..32)
+        .filter(|location| registers & (1 << location) != 0)
+        .map(|location| modern::VertexAttribute {
+            location,
+            offset: location * 16,
+            format: modern::VertexFormat::Uint4,
+        })
+        .collect();
+    let raster_topology = match geometry.output_topology() {
+        GeometryOutput::PointList => Assembly::Points,
+        GeometryOutput::LineStrip => Assembly::Lines,
+        GeometryOutput::TriangleStrip => Assembly::Triangles,
+    };
+    Ok((
+        modern::Pipeline::from_dxbc(
+            &program,
+            vec![modern::VertexInput {
+                slot: 0,
+                attributes,
+                per_instance: false,
+            }],
+            raster_topology,
+        ),
+        modern::GeometryPipeline {
+            shader: geometry.clone(),
+            capture: Rc::new(capture.program),
+            input_registers: capture.input_registers,
+            inputs,
+            topology,
+        },
+    ))
+}

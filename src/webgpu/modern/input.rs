@@ -130,6 +130,9 @@ pub(super) fn validate(
         return Err(RenderError::InvalidCall);
     }
 
+    let topology = draw.geometry.map_or(draw.pipeline.topology, |geometry| {
+        geometry.pipeline.topology()
+    });
     let gpu_indices = draw
         .indices
         .is_some_and(|index| index.data.host().is_none());
@@ -137,7 +140,7 @@ pub(super) fn validate(
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
-        let bounds = scanned.get(idx, draw.range.clone(), strip(draw.pipeline.topology))?;
+        let bounds = scanned.get(idx, draw.range.clone(), strip(topology))?;
         if let Some((min, max)) = bounds {
             let base = i64::from(draw.base_vertex);
             if i64::from(min) + base < 0 {
@@ -157,11 +160,19 @@ pub(super) fn validate(
         u64::from(draw.range.start)..u64::from(draw.range.end)
     };
 
+    let inputs = draw.geometry.map_or(draw.pipeline.inputs(), |geometry| {
+        geometry.pipeline.inputs.as_slice()
+    });
+    let attribute_limit = if draw.geometry.is_some() {
+        32
+    } else {
+        limits.max_vertex_attributes.min(32)
+    };
     let mut strides = [0; INPUT_SLOTS];
     let mut locations = 0u32;
     let mut previous = None;
     let mut vertex_capacity = u64::from(u32::MAX) + 1;
-    for (i, input) in draw.pipeline.inputs.iter().enumerate() {
+    for (i, input) in inputs.iter().enumerate() {
         let slot = input.slot as usize;
         if slot >= INPUT_SLOTS
             || i >= streams as usize
@@ -189,7 +200,7 @@ pub(super) fn validate(
         }
         let mut extent = 0;
         for a in &input.attributes {
-            if a.location >= limits.max_vertex_attributes.min(32)
+            if a.location >= attribute_limit
                 || !a.offset.is_multiple_of(4)
                 || locations & (1 << a.location) != 0
             {

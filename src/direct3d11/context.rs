@@ -23,7 +23,7 @@ pub use output::{
 mod sampling;
 
 pub(super) const VERTEX_SLOTS: usize = 32;
-const CONSTANT_SLOTS: usize = 14;
+pub(super) const CONSTANT_SLOTS: usize = 14;
 
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
@@ -44,7 +44,7 @@ impl ContextState {
         }
     }
 
-    fn update(&self, change: impl FnOnce(&mut Bindings) -> bool) {
+    pub(super) fn update(&self, change: impl FnOnce(&mut Bindings) -> bool) {
         let mut bindings = self.bindings.borrow_mut();
         if change(&mut bindings) {
             bindings.prepared = None;
@@ -75,6 +75,12 @@ impl ContextState {
                     .as_ref()
                     .is_some_and(|bound| Rc::ptr_eq(&bound.resource, resource))
                 || bindings
+                    .geometry
+                    .constants
+                    .iter()
+                    .flatten()
+                    .any(|bound| Rc::ptr_eq(bound, resource))
+                || bindings
                     .constants
                     .iter()
                     .flatten()
@@ -91,6 +97,7 @@ pub(super) struct Bindings {
     depth: Option<Rc<AttachmentState>>,
     resources: sampling::ResourceBindings,
     pub(super) compute: super::compute::ComputeBindings,
+    pub(super) geometry: super::geometry::GeometryBindings,
     output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
@@ -537,7 +544,7 @@ impl ImmediateContext {
     }
 }
 
-fn replace<T>(
+pub(super) fn replace<T>(
     current: &mut Option<T>,
     replacement: Option<T>,
     same: impl FnOnce(&T, &T) -> bool,

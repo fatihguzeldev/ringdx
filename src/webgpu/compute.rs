@@ -217,7 +217,7 @@ impl Renderer {
         self.compute.commands.clear();
     }
 
-    fn compute_uniform(
+    pub(super) fn compute_uniform(
         &mut self,
         memory: Option<&BufferMemory>,
         size: u64,
@@ -348,7 +348,7 @@ impl State {
     }
 }
 
-fn buffer_layout(
+pub(super) fn buffer_layout(
     binding: u32,
     ty: wgpu::BufferBindingType,
     size: u64,

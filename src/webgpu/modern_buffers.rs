@@ -19,7 +19,7 @@ struct Resident {
 }
 
 impl Renderer {
-    pub(super) fn adopt_vertex_storage(
+    pub(super) fn adopt_buffer_memory(
         &mut self,
         buffer: wgpu::Buffer,
         size: u32,

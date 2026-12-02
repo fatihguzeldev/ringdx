@@ -140,7 +140,7 @@ impl Layout {
             }
             packed[group] = Some(VertexStream {
                 slot: group as u32,
-                data: BufferData::Device(renderer.adopt_vertex_storage(output, size)?),
+                data: BufferData::Device(renderer.adopt_buffer_memory(output, size)?),
                 byte_offset: 0,
                 stride: if constant { 0 } else { stride },
                 per_instance: group == 1,

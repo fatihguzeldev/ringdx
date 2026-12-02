@@ -16,6 +16,7 @@ pub(super) struct PreparedDraw {
     targets: [Option<Rc<AttachmentState>>; modern::COLOR_TARGET_SLOTS],
     depth: Option<Rc<AttachmentState>>,
     pipeline: Rc<modern::Pipeline>,
+    geometry: Option<PreparedGeometry>,
     streams: Vec<Option<modern::VertexStream>>,
     indices: Option<modern::IndexBuffer>,
     constants: [[Option<Rc<[u8]>>; CONSTANT_SLOTS]; 2],
@@ -25,24 +26,44 @@ pub(super) struct PreparedDraw {
     output: DrawOutput,
 }
 
+struct PreparedGeometry {
+    plan: Rc<modern::GeometryPipeline>,
+    vertex_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
+    geometry_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
+}
+
+#[derive(Clone)]
+struct Program {
+    raster: Rc<modern::Pipeline>,
+    geometry: Option<Rc<modern::GeometryPipeline>>,
+}
+
 pub(super) struct ProgramVariant {
     vertex: Rc<dxbc::Shader>,
     pixel: Option<Rc<dxbc::Shader>>,
     layout: Option<Rc<LayoutState>>,
-    pipeline: Rc<modern::Pipeline>,
+    program: Program,
+    topology: Assembly,
+    geometry: Option<Rc<dxbc::GeometryShader>>,
 }
 
 impl ContextState {
-    fn program(&self, bindings: &Bindings, topology: Assembly) -> Result<Rc<modern::Pipeline>> {
+    fn program(&self, bindings: &Bindings, topology: Assembly) -> Result<Program> {
         let vertex = bindings
             .vertex_shader
             .as_ref()
             .ok_or(Error::INVALID_ARGUMENT)?;
         let pixel = bindings.pixel_shader.as_ref();
         let layout = bindings.layout.as_ref();
+        let geometry = bindings.geometry.shader.as_ref();
         let mut programs = self.programs.borrow_mut();
         if let Some(variant) = programs.iter().find(|variant| {
-            variant.pipeline.topology == topology
+            variant.topology == topology
+                && match (&variant.geometry, geometry) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                }
                 && Rc::ptr_eq(&variant.vertex, vertex)
                 && match (variant.pixel.as_ref(), pixel) {
                     (None, None) => true,
@@ -55,7 +76,7 @@ impl ContextState {
                     _ => false,
                 }
         }) {
-            return Ok(variant.pipeline.clone());
+            return Ok(variant.program.clone());
         }
 
         if !layout.map_or_else(
@@ -64,34 +85,31 @@ impl ContextState {
         ) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let program = match pixel {
-            Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
-            None => dxbc::Pipeline::link_without_pixel(vertex),
-        }
-        .map_err(shader_error)?;
-        let pipeline = Rc::new(modern::Pipeline {
-            source: Rc::from(program.source()),
-            inputs: layout.map_or_else(Vec::new, |layout| layout.inputs.clone()),
-            topology,
-            varying_count: program.varying_count(),
-            draw_ids: [program.uses_vertex_id(), program.uses_instance_id()],
-            textures: program.textures().to_vec(),
-            samplers: program.samplers().to_vec(),
-            sample_pairs: program.sample_pairs().to_vec(),
-            uses_texture_load: program.uses_texture_load(),
-            pixel_target_mask: program.pixel_target_mask(),
-            pixel_target_write_masks: program.pixel_target_write_masks(),
-            writes_depth: program.writes_depth(),
-            constants: program
-                .constant_buffers()
-                .iter()
-                .map(|buffer| modern::ConstantBuffer {
-                    stage: buffer.stage,
-                    slot: buffer.slot,
-                    registers: buffer.registers,
-                })
-                .collect(),
-        });
+        let inputs = layout.map_or_else(Vec::new, |layout| layout.inputs.clone());
+        let (raster, linked_geometry) = if let Some(geometry) = geometry {
+            let (raster, plan) = crate::direct3d11::geometry::link(
+                vertex,
+                geometry,
+                pixel.map(Rc::as_ref),
+                inputs,
+                topology,
+            )?;
+            (raster, Some(Rc::new(plan)))
+        } else {
+            let program = match pixel {
+                Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
+                None => dxbc::Pipeline::link_without_pixel(vertex),
+            }
+            .map_err(shader_error)?;
+            (
+                modern::Pipeline::from_dxbc(&program, inputs, topology),
+                None,
+            )
+        };
+        let program = Program {
+            raster: Rc::new(raster),
+            geometry: linked_geometry,
+        };
         if programs.len() == 16 {
             programs.remove(0);
         }
@@ -100,9 +118,11 @@ impl ContextState {
             vertex: vertex.clone(),
             pixel: pixel.cloned(),
             layout: layout.cloned(),
-            pipeline: pipeline.clone(),
+            program: program.clone(),
+            topology,
+            geometry: geometry.cloned(),
         });
-        Ok(pipeline)
+        Ok(program)
     }
 
     fn prepared(&self, downlevel: bool) -> Result<Option<Rc<PreparedDraw>>> {
@@ -119,13 +139,16 @@ impl ContextState {
         {
             return Ok(None);
         }
-        let pipeline = self.program(&bindings, topology)?;
-        let len = pipeline
-            .inputs
-            .last()
-            .map_or(0, |input| input.slot as usize + 1);
+        let Program {
+            raster: pipeline,
+            geometry,
+        } = self.program(&bindings, topology)?;
+        let inputs = geometry
+            .as_ref()
+            .map_or(pipeline.inputs(), |plan| plan.inputs.as_slice());
+        let len = inputs.last().map_or(0, |input| input.slot as usize + 1);
         let mut streams = vec![None; len];
-        for input in &pipeline.inputs {
+        for input in inputs {
             let binding = bindings.vertex[input.slot as usize]
                 .as_ref()
                 .ok_or(Error::INVALID_ARGUMENT)?;
@@ -181,10 +204,42 @@ impl ContextState {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let geometry = geometry
+            .map(|plan| -> Result<_> {
+                let capture = |memory: &[Option<Rc<super::super::resources::BufferStorage>>;
+                                    CONSTANT_SLOTS],
+                               constants: &[dxbc::ComputeConstantBuffer]|
+                 -> Result<_> {
+                    let mut result = std::array::from_fn(|_| None);
+                    for constant in constants {
+                        let slot = constant.slot as usize;
+                        if let Some(bound) = &memory[slot] {
+                            if bound.is_mapped() {
+                                return Err(Error::INVALID_CALL);
+                            }
+                            result[slot] = Some(bound.memory.clone());
+                        }
+                    }
+                    Ok(result)
+                };
+                Ok(PreparedGeometry {
+                    vertex_constants: capture(
+                        &bindings.constants[0],
+                        plan.capture.constant_buffers(),
+                    )?,
+                    geometry_constants: capture(
+                        &bindings.geometry.constants,
+                        plan.shader.constant_buffers(),
+                    )?,
+                    plan,
+                })
+            })
+            .transpose()?;
         let prepared = Rc::new(PreparedDraw {
             targets: bindings.targets.clone(),
             depth: bindings.depth.clone(),
             pipeline,
+            geometry,
             streams,
             indices: bindings.index.as_ref().and_then(|bound| {
                 bound
@@ -322,6 +377,11 @@ impl ImmediateContext {
                 }),
                 depth: prepared.depth.as_ref().map(|depth| depth.image()),
                 pipeline: &prepared.pipeline,
+                geometry: prepared.geometry.as_ref().map(|pass| modern::GeometryDraw {
+                    pipeline: &pass.plan,
+                    vertex_constants: &pass.vertex_constants,
+                    geometry_constants: &pass.geometry_constants,
+                }),
                 streams: &prepared.streams,
                 indices,
                 constants: [&prepared.constants[0], &prepared.constants[1]],

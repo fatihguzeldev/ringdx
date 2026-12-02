@@ -457,6 +457,57 @@ pub fn compute_all_buffer_srvs_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_full_resource_registers_shader() -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..8 {
+        code.extend([0x0480_009e, 0x0011_e000, slot, 4]);
+    }
+    for slot in 0..14 {
+        code.extend([0x0400_0059, 0x0020_8e46, slot, 1]);
+    }
+    for slot in 0..64 {
+        code.extend([0x0300_00a1, 0x0010_7000, slot]);
+    }
+    for slot in 64..128 {
+        let component = if slot < 96 { 0x4444 } else { 0x5555 };
+        code.extend([0x0400_1858, 0x0010_7000, slot, component]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+       0x0200_0068, 2, 0x0400_009b, 1, 1, 1,
+       0x0500_0036, 0x0010_0012, 0, 0x4001, 0,
+    ]);
+    for slot in 0..128 {
+        if slot < 64 {
+            code.extend([0x0700_00a5, 0x0010_0022, 0, 0x4001, 0, 0x0010_7006, slot]);
+        } else {
+            #[rustfmt::skip]
+            code.extend([
+                0x0a00_002d, 0x0010_0022, 0, 0x4002, 0, 0, 0, 0, 0x0010_7006, slot,
+            ]);
+            if slot >= 96 {
+                code.extend([0x0500_001c, 0x0010_0022, 0, 0x0010_001a, 0]);
+            }
+        }
+        code.extend([0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_001a, 0]);
+    }
+    for slot in 0..14 {
+        #[rustfmt::skip]
+        code.extend([0x0800_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0020_800a, slot, 0]);
+    }
+    for slot in 0..8 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0500_00b2, 0x0010_0012, 1, 0x0011_e000, slot,
+            0x0700_001e, 0x0010_0022, 1, 0x0010_000a, 0, 0x4001, slot,
+            0x0900_00a8, 0x0011_e012, slot, 0x0010_000a, 1, 0x4001, 0, 0x0010_001a, 1,
+        ]);
+    }
+    code.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn coherent_compute_shader(coherent: bool, texture: bool) -> Vec<u8> {
     coherent_compute_program(coherent, texture, None, false)
 }

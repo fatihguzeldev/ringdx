@@ -1,5 +1,89 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_compute_combined_bindings(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage, UavCounter},
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(288)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let shader = device.create_compute_shader(&modern_shader_bytes::compute_full_resource_registers_shader())
+            .map_err(|error| js(format!("Create full register compute shader: {error:?}")))?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        let data: [[u32; 4]; 64] = std::array::from_fn(|slot| [slot as u32 + 1, 0, 0, 0]);
+        let buffers = device.create_storage_buffer(
+            BufferDesc { byte_width: size_of_val(&data) as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default },
+            BufferLayout::Raw, Some(bytemuck::bytes_of(&data)),
+        ).map_err(js)?;
+        let texture = |format, value: u32| device.create_texture_2d(
+            Texture2DDesc { width: 1, height: 1, mip_levels: 1, format: PixelFormat::Typed(format),
+                bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default },
+            Some(&[TextureData { bytes: bytemuck::bytes_of(&value), row_pitch: 4 }]),
+        ).map_err(js);
+        let uint = texture(TypedFormat::R32Uint, 7)?;
+        let float = texture(TypedFormat::R32Float, 11f32.to_bits())?;
+        let int_view = device.create_shader_resource_view(&uint, 0, 1).map_err(js)?;
+        let float_view = device.create_shader_resource_view(&float, 0, 1).map_err(js)?;
+        for slot in 0..64 {
+            let at = slot * 4;
+            let view = device.create_buffer_shader_resource_view(&buffers, at..at + 1).map_err(js)?;
+            ctx.set_compute_shader_resource(slot, Some(&view)).map_err(js)?;
+            ctx.set_compute_texture_resource(slot + 64, Some(if slot < 32 { &int_view } else { &float_view })).map_err(js)?;
+        }
+        let mut constants = Vec::new();
+        for slot in 0..14 {
+            let uniform = device.create_buffer(BufferDesc {
+                byte_width: 16, bind: BufferBind::CONSTANT, usage: BufferUsage::Default,
+            }, Some(bytemuck::bytes_of(&[slot + 1, 0, 0, 0]))).map_err(js)?;
+            ctx.set_compute_constant_buffer(slot, Some(&uniform)).map_err(js)?;
+            constants.push(uniform);
+        }
+        let mut outputs = Vec::new();
+        let mut views = Vec::new();
+        let sentinel = 0xdead_beefu32;
+        for slot in 0..8 {
+            let output = device.create_storage_buffer(
+                BufferDesc { byte_width: 48, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                BufferLayout::Structured { stride: 4 },
+                Some(bytemuck::bytes_of(&[sentinel; 12])),
+            ).map_err(js)?;
+            let view = device.create_buffer_unordered_access_view_with_counter(&output, 1..11, UavCounter::Counter).map_err(js)?;
+            ctx.set_compute_unordered_access_view_with_initial_count(slot, Some(&view), slot + 1).map_err(js)?;
+            outputs.push(output);
+            views.push(view);
+        }
+        ctx.dispatch(renderer, [1,1,1]).map_err(|error| js(format!("Dispatch 8 writable/128 SRV/14 constants: {error:?}")))?;
+        ctx.update_buffer_with_renderer(renderer, &constants[13], bytemuck::bytes_of(&[114u32, 0, 0, 0])).map_err(js)?;
+        ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
+        let staging = |width| device.create_buffer(BufferDesc {
+            byte_width: width, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js);
+        let counts = staging(32)?;
+        let payload = staging(48)?;
+        for (slot, view) in views.iter().enumerate() {
+            ctx.copy_structure_count(renderer, &counts, slot as u32 * 4, view).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &payload, &outputs[slot]).map_err(js)?;
+            let read = ctx.map_buffer_with_renderer(renderer, &payload, MapMode::Read).await.map_err(js)?;
+            let mut expected = [sentinel; 12];
+            expected[slot + 2] = 2761 + slot as u32;
+            expected[slot + 3] = 2861 + slot as u32;
+            if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Full register compute UAV u{slot}: {:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
+        }
+        let expected: [u32;8] = std::array::from_fn(|slot| slot as u32 + 3);
+        let count = ctx.map_buffer_with_renderer(renderer, &counts, MapMode::Read).await.map_err(js)?;
+        if count.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Full register compute hidden counters: {:?}", count.bytes())));
+        }
+        count.unmap().map_err(js)?;
+        Ok(())
+    }
+
     pub async fn verify_d3d11_compute_buffer_srvs(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage},

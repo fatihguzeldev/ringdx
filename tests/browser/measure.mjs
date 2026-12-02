@@ -428,6 +428,35 @@ async function run() {
   await verify(candidate, "verify_d3d11_float_uav_exchange");
   await verify(candidate, "verify_d3d11_coherent_compute");
   await verify(candidate, "verify_d3d11_compute_buffer_srvs");
+  const computeBindingLimits = {
+    maxStorageBuffersPerShaderStage: 10,
+    maxUniformBuffersPerShaderStage: 12,
+    maxSampledTexturesPerShaderStage: 16,
+  };
+  if (Object.entries(computeBindingLimits).every(([name, count]) => adapter.limits[name] >= count)) {
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (descriptor) {
+      const requiredLimits = { ...descriptor.requiredLimits, ...computeBindingLimits };
+      const device = await requestDevice.call(this, { ...descriptor, requiredLimits });
+      for (const [name, expected] of Object.entries(computeBindingLimits)) {
+        if (device.limits[name] !== expected) {
+          throw Error(`D3D11 compute binding test requires ${name}=${expected}, got ${device.limits[name]}`);
+        }
+      }
+      return device;
+    };
+    let limited;
+    try {
+      limited = await setup(document.createElement("canvas"));
+    } finally {
+      GPUAdapter.prototype.requestDevice = requestDevice;
+    }
+    try {
+      await verify(limited, "verify_d3d11_compute_combined_bindings");
+    } finally {
+      limited.free();
+    }
+  }
   const nativeStores = await verify(candidate, "verify_d3d11_native_normalized_uav_stores");
   if (nativeStores !== 3) throw Error("D3D11 normalized UAV storage roles: " + nativeStores);
   await verify(candidate, "verify_d3d11_typed_uav_store_matrix");

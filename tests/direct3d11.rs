@@ -31,12 +31,17 @@ struct TestRenderer {
     clears: Vec<(Image, [f32; 4])>,
     remove_on_submit: bool,
     modern_draws: Vec<CapturedDraw>,
+    depth_clears: Vec<(u64, Option<f32>, Option<u8>)>,
     texture_scales: Vec<((u32, u32), (u32, u32))>,
     texture_copies: Vec<(u64, u64, ringdx::graphics::Rect, u32, u32)>,
 }
 
 struct CapturedDraw {
     target: u64,
+    depth: Option<u64>,
+    raster: ringdx::graphics::programmable::Raster,
+    scissor: Option<ringdx::graphics::Rect>,
+    blend_factor: [f32; 4],
     pipeline: Rc<modern::Pipeline>,
     vertex: Rc<[u8]>,
     constants: [Option<Rc<[u8]>>; 2],
@@ -56,6 +61,10 @@ impl Renderer for TestRenderer {
     fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> Result<(), RenderError> {
         self.modern_draws.push(CapturedDraw {
             target: draw.target.id(),
+            depth: draw.depth.map(Image::id),
+            raster: draw.raster.clone(),
+            scissor: draw.scissor,
+            blend_factor: draw.blend_constant,
             pipeline: draw.pipeline.clone(),
             vertex: draw.streams[3].as_ref().unwrap().data.clone(),
             constants: std::array::from_fn(|stage| draw.constants[stage][1].clone()),
@@ -69,6 +78,15 @@ impl Renderer for TestRenderer {
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError> {
         self.clears
             .push((clear.target.clone(), clear.color.unwrap()));
+        Ok(())
+    }
+    fn clear_depth_stencil(
+        &mut self,
+        depth: &Image,
+        z: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<(), RenderError> {
+        self.depth_clears.push((depth.id(), z, stencil));
         Ok(())
     }
     fn stretch_rect(
@@ -575,6 +593,49 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
     context
         .set_constant_buffer(ShaderStage::Pixel, 1, Some(&constants))
         .unwrap();
+    use ringdx::direct3d11::{BlendDesc, RasterizerDesc, Texture2DDesc, TextureBind, TextureUsage};
+    let depth = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 16,
+                height: 16,
+                mip_levels: 1,
+                format: PixelFormat::Z24S8,
+                bind: TextureBind::DEPTH_STENCIL,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let depth = device.create_depth_stencil_view(&depth, 0).unwrap();
+    context
+        .clear_depth_stencil_view(&mut queue, &depth, Some(4.0), Some(2))
+        .unwrap();
+    assert_eq!(queue.depth_clears[0].1, Some(1.0));
+    assert_eq!(queue.depth_clears[0].2, Some(2));
+    context
+        .set_render_targets(context.render_target().as_ref(), Some(&depth))
+        .unwrap();
+    let raster = device
+        .create_rasterizer_state(RasterizerDesc {
+            cull: ringdx::graphics::Cull::None,
+            scissor_enable: true,
+            ..Default::default()
+        })
+        .unwrap();
+    context.set_rasterizer_state(Some(&raster)).unwrap();
+    context
+        .set_scissor_rect(Some(ringdx::graphics::SignedRect::new(-5, 1, 14, 6)))
+        .unwrap();
+    let blend = device
+        .create_blend_state(BlendDesc {
+            write_mask: 3,
+            ..Default::default()
+        })
+        .unwrap();
+    context
+        .set_blend_state(Some(&blend), Some([0.25; 4]), u32::MAX)
+        .unwrap();
     context.draw_instanced(&mut queue, 3, 1, 2, 5).unwrap();
 
     let mut mapped = context
@@ -600,6 +661,23 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
     assert_eq!(
         (first.target, second.target),
         (first_storage, second_storage)
+    );
+    assert_eq!(first.depth, Some(queue.depth_clears[0].0));
+    assert_eq!(first.depth, second.depth);
+    assert!(first.raster.depth_write);
+    assert_eq!(first.raster.depth_test, ringdx::graphics::Compare::Less);
+    assert_eq!(first.raster.write_mask[0], 3);
+    assert_eq!(first.raster.sample_mask, 1);
+    assert_eq!(first.raster.cull, ringdx::graphics::Cull::None);
+    assert_eq!(first.blend_factor, [0.25; 4]);
+    assert_eq!(
+        first.scissor,
+        Some(ringdx::graphics::Rect {
+            left: 0,
+            top: 1,
+            right: 14,
+            bottom: 6
+        })
     );
     assert_eq!(
         (&*first.vertex, &*second.vertex),

@@ -1,7 +1,10 @@
 use super::{Device, Error, ImmediateContext, Result, replace};
 use crate::{
     direct3d11::{FeatureLevel, state_cache::StateCache},
-    graphics::{BlendFactor, Compare, Cull, SignedRect, StencilState, programmable::Blend},
+    graphics::{
+        BlendFactor, Compare, Cull, Rect, SignedRect, StencilState,
+        programmable::{Blend, Raster},
+    },
 };
 use std::rc::Rc;
 
@@ -127,6 +130,66 @@ pub(super) struct OutputBindings {
     sample_mask: Option<u32>,
     pub(super) rasterizer: Option<Rc<RasterizerDesc>>,
     scissor: Option<SignedRect>,
+}
+
+pub(super) struct DrawOutput {
+    pub(super) raster: Raster,
+    pub(super) scissor: Option<Rect>,
+    pub(super) stencil_reference: u32,
+    pub(super) blend_constant: [f32; 4],
+}
+
+impl OutputBindings {
+    pub(super) fn prepare(
+        &self,
+        cull_override: Option<Cull>,
+        depth: Option<crate::graphics::PixelFormat>,
+    ) -> DrawOutput {
+        let rasterizer = self.rasterizer.as_deref().copied().unwrap_or_default();
+        let depth_state = self.depth.as_deref().copied().unwrap_or_default();
+        let blend = self.blend.as_deref().copied().unwrap_or_default();
+        let mut raster = Raster {
+            cull: cull_override.unwrap_or(rasterizer.cull),
+            depth_bias: if depth.is_some() {
+                rasterizer.depth_bias
+            } else {
+                0
+            },
+            blend: blend.blend,
+            write_mask: [blend.write_mask, 0, 0, 0],
+            sample_mask: self.sample_mask.unwrap_or(u32::MAX) & 1,
+            ..Default::default()
+        };
+        if depth.is_some() && depth_state.depth_enable {
+            raster.depth_test = depth_state.depth_compare;
+            raster.depth_write = depth_state.depth_write;
+        }
+        if depth == Some(crate::graphics::PixelFormat::Z24S8) {
+            if let Some([front, back]) = depth_state.stencil {
+                let (cw, ccw) = if rasterizer.front_counter_clockwise {
+                    (back, front)
+                } else {
+                    (front, back)
+                };
+                raster.stencil = Some(cw);
+                raster.ccw_stencil = Some(ccw);
+            }
+        }
+        DrawOutput {
+            raster,
+            scissor: rasterizer.scissor_enable.then(|| {
+                let rect = self.scissor.unwrap_or(SignedRect::new(0, 0, 0, 0));
+                Rect {
+                    left: rect.left.max(0) as u32,
+                    top: rect.top.max(0) as u32,
+                    right: rect.right.max(0) as u32,
+                    bottom: rect.bottom.max(0) as u32,
+                }
+            }),
+            stencil_reference: self.stencil_ref.into(),
+            blend_constant: self.blend_factor.unwrap_or([1.0; 4]),
+        }
+    }
 }
 
 impl Device {

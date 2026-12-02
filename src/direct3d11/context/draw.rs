@@ -1,12 +1,12 @@
 use super::{
     AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
-    LayoutState, Result, sampling::SAMPLER_SLOTS, stage_index,
+    LayoutState, Result, output::DrawOutput, sampling::SAMPLER_SLOTS, stage_index,
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, shader_error},
     graphics::{
-        Cull, Renderer, modern,
-        programmable::{Assembly, Elements, Raster, Stream},
+        Renderer, modern,
+        programmable::{Assembly, Elements, Stream},
     },
     shaders::dxbc,
 };
@@ -22,7 +22,7 @@ pub(super) struct PreparedDraw {
     textures: [Vec<Option<modern::TextureView>>; 2],
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
     viewport: modern::Viewport,
-    cull: Cull,
+    output: DrawOutput,
 }
 
 pub(super) struct ProgramVariant {
@@ -100,6 +100,9 @@ impl ContextState {
         if let Some(prepared) = &bindings.prepared {
             return Ok(Some(prepared.clone()));
         }
+        if bindings.target.is_none() && bindings.depth.is_some() {
+            return Err(Error::UNSUPPORTED);
+        }
         let (Some(target), Some(viewport), Some(topology)) =
             (&bindings.target, bindings.viewport, bindings.topology)
         else {
@@ -175,7 +178,10 @@ impl ContextState {
             textures,
             samplers,
             viewport,
-            cull: bindings.cull.unwrap_or(Cull::CounterClockwise),
+            output: bindings.output.prepare(
+                bindings.cull,
+                bindings.depth.as_ref().map(|depth| depth.image().format()),
+            ),
         });
         bindings.prepared = Some(prepared.clone());
         Ok(Some(prepared))
@@ -289,13 +295,10 @@ impl ImmediateContext {
                 base_vertex: base_vertex.unwrap_or(0),
                 instances,
                 viewport: prepared.viewport,
-                raster: Raster {
-                    cull: prepared.cull,
-                    ..Default::default()
-                },
-                stencil_reference: 0,
-                blend_constant: [1.; 4],
-                scissor: None,
+                raster: prepared.output.raster.clone(),
+                stencil_reference: prepared.output.stencil_reference,
+                blend_constant: prepared.output.blend_constant,
+                scissor: prepared.output.scissor,
             })
             .map_err(|error| self.0.render_error(error))
     }

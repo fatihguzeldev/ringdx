@@ -50,7 +50,7 @@ impl Renderer {
             return false;
         };
         image.sample_count() == 1
-            && super::super::typed::Layout::raw(format, self.device.features()).is_some()
+            && super::super::typed::Layout::raw_surface(format, self.device.features()).is_some()
             && color_kind(image.format()).is_some()
     }
 

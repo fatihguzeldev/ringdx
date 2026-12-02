@@ -57,7 +57,17 @@ pub(super) fn emulates_color(format: PixelFormat) -> bool {
     use crate::graphics::TypedFormat as F;
     matches!(
         format,
-        PixelFormat::Typed(F::Rgba8Snorm | F::Rg8Snorm | F::R8Snorm)
+        PixelFormat::Typed(
+            F::Rgba8Snorm
+                | F::Rg8Snorm
+                | F::R8Snorm
+                | F::Rgba16Unorm
+                | F::Rgba16Snorm
+                | F::Rg16Unorm
+                | F::Rg16Snorm
+                | F::R16Unorm
+                | F::R16Snorm
+        )
     )
 }
 

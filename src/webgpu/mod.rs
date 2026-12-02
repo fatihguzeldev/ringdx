@@ -415,7 +415,7 @@ impl Renderer {
                 .map(|(native, _)| native)
                 .or_else(|| {
                     software::emulates_color(img.format())
-                        .then(|| typed::Layout::raw(format, features))
+                        .then(|| typed::Layout::raw_surface(format, features))
                         .flatten()
                 })
                 .ok_or(RenderError::Unsupported)?

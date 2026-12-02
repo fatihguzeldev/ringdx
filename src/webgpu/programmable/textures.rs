@@ -63,6 +63,7 @@ type BoundSamples = Vec<(wgpu::TextureView, wgpu::Sampler)>;
 pub(super) struct Textures {
     views: HashMap<SampleKey, (wgpu::TextureView, u64)>,
     samplers: HashMap<SamplerKey, wgpu::Sampler>,
+    normalized_uploads: [Option<wgpu::ComputePipeline>; 3],
     last: Option<(
         wgpu::BindGroupLayout,
         BoundSamples,
@@ -257,8 +258,11 @@ impl Renderer {
         };
         if view_dimension == View::D2
             && images.len() == 1
-            && matches!(upload, Some(DirectUpload::Typed(_)))
-            && self.images.contains_key(&head.id())
+            && let Some(DirectUpload::Typed(layout)) = upload
+            && self
+                .images
+                .get(&head.id())
+                .is_some_and(|resident| resident.gpu.texture.format() == layout.format())
         {
             return Ok(self.gpu(head)?.view);
         }
@@ -417,6 +421,19 @@ impl Renderer {
             let gpu = self.gpu(plane)?;
             let enc = encoder
                 .get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
+            let conversion;
+            let input = if gpu.texture.format() != texture.format() {
+                let Some(DirectUpload::Typed(layout)) = upload else {
+                    return Err(RenderError::Unsupported);
+                };
+                let signed = layout
+                    .normalized16_signed()
+                    .ok_or(RenderError::Unsupported)?;
+                conversion = self.expand_normalized16(enc, &gpu, layout.format(), signed)?;
+                &conversion
+            } else {
+                &gpu.texture
+            };
             if volume {
                 // A 2D-to-3D texture copy can lose nonzero z slices on Metal.
                 // Consecutive GPU copies reuse one buffer, sized for the largest remaining mip.
@@ -446,16 +463,95 @@ impl Renderer {
                         rows_per_image: None,
                     },
                 };
-                enc.copy_texture_to_buffer(gpu.texture.as_image_copy(), transfer, extent);
+                enc.copy_texture_to_buffer(input.as_image_copy(), transfer, extent);
                 enc.copy_buffer_to_texture(transfer, to, extent);
             } else {
-                enc.copy_texture_to_texture(gpu.texture.as_image_copy(), to, extent);
+                enc.copy_texture_to_texture(input.as_image_copy(), to, extent);
             }
         }
         if let Some(encoder) = encoder {
             self.queue.submit([encoder.finish()]);
         }
         Ok(())
+    }
+
+    fn expand_normalized16(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        src: &crate::webgpu::GpuImage,
+        format: wgpu::TextureFormat,
+        signed: bool,
+    ) -> Result<wgpu::Texture> {
+        use wgpu::TextureFormat as F;
+        let (index, components, token) = match format {
+            F::R32Float => (0, 1, "r32float"),
+            F::Rg32Float => (1, 2, "rg32float"),
+            F::Rgba32Float => (2, 4, "rgba32float"),
+            _ => return Err(RenderError::Unsupported),
+        };
+        let expanded = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("D3D11 exact normalized texture view plane"),
+            size: src.texture.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = expanded.create_view(&Default::default());
+        let pipeline = self.program.textures.normalized_uploads[index].get_or_insert_with(|| {
+            let source = include_str!("normalized16.wgsl").replace("EXPANDED_FORMAT", token);
+            let shader = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("D3D11 normalized texel expansion"),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("D3D11 normalized texel expansion"),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some("normalize"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("D3D11 normalized texel lane layout"),
+                contents: bytemuck::bytes_of(&[u32::from(signed), components, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("D3D11 normalized texture expansion resources"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&src.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(
+            expanded.width().div_ceil(8),
+            expanded.height().div_ceil(8),
+            1,
+        );
+        Ok(expanded)
     }
 }
 fn sampler(device: &wgpu::Device, key: SamplerKey) -> wgpu::Sampler {

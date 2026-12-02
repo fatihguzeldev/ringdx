@@ -52,9 +52,25 @@ impl Layout {
             .then_some(Self { format, upload })
     }
 
-    pub(super) fn raw(format: F, features: wgpu::Features) -> Option<W> {
+    pub(super) fn raw_surface(format: F, features: wgpu::Features) -> Option<W> {
         let layout = Self::select(format, features)?;
-        matches!(layout.upload, Upload::Raw).then_some(layout.format)
+        match layout.upload {
+            Upload::Raw => Some(layout.format),
+            Upload::Norm16 { .. } => Some(match layout.format {
+                W::R32Float => W::R16Uint,
+                W::Rg32Float => W::Rg16Uint,
+                W::Rgba32Float => W::Rgba16Uint,
+                _ => unreachable!("normalized 16-bit expansion uses floating-point textures"),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn normalized16_signed(self) -> Option<bool> {
+        match self.upload {
+            Upload::Norm16 { signed } => Some(signed),
+            _ => None,
+        }
     }
 
     pub(super) fn color_attachment(format: F, features: wgpu::Features) -> Option<(W, Flags)> {

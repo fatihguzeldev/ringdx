@@ -959,10 +959,19 @@ impl Probe {
                 0.5, 0.5, 0.5, 0.5,
             ]))
             .map_err(js)?;
-        for (format, components) in [
-            (TypedFormat::R8Snorm, 1),
-            (TypedFormat::Rg8Snorm, 2),
-            (TypedFormat::Rgba8Snorm, 4),
+        let ld = device
+            .create_pixel_shader(&modern_shader_bytes::load_pixel_shader(3, [0; 4]))
+            .map_err(js)?;
+        for (format, components, channel_bytes, signed) in [
+            (TypedFormat::R8Snorm, 1, 1, true),
+            (TypedFormat::Rg8Snorm, 2, 1, true),
+            (TypedFormat::Rgba8Snorm, 4, 1, true),
+            (TypedFormat::R16Snorm, 1, 2, true),
+            (TypedFormat::Rg16Snorm, 2, 2, true),
+            (TypedFormat::Rgba16Snorm, 4, 2, true),
+            (TypedFormat::R16Unorm, 1, 2, false),
+            (TypedFormat::Rg16Unorm, 2, 2, false),
+            (TypedFormat::Rgba16Unorm, 4, 2, false),
         ] {
             let desc = Texture2DDesc {
                 format: PixelFormat::Typed(format),
@@ -979,15 +988,36 @@ impl Probe {
                     None,
                 )
                 .map_err(js)?;
-            for (samples, red) in [(1, 64i8), (4, -79), (8, -103)] {
+            let (initial, red, clear, remaining) = match (channel_bytes, signed) {
+                (1, true) => (
+                    128u16,
+                    [64, -79, -103],
+                    [-1., -0.5, 1., 0.25],
+                    [-64, 127, 32],
+                ),
+                (2, true) => (
+                    32768,
+                    [16384, -20479, -26623],
+                    [-1., -0.5, 1., 0.25],
+                    [-16384, 32767, 8192],
+                ),
+                _ => (
+                    32768,
+                    [32768, 8192, 4096],
+                    [0., 0.125, 1., 0.25],
+                    [8192, 65535, 16384],
+                ),
+            };
+            for (samples, red) in [1, 4, 8].into_iter().zip(red) {
                 let fail = |error| js(format!("{samples}x {format:?} normalized color: {error:?}"));
-                let original = vec![128; 6 * components];
+                let original = initial.to_le_bytes()[..channel_bytes].repeat(6 * components);
+                let pixel_bytes = components * channel_bytes;
                 let texture = if samples == 1 {
                     device.create_texture_2d(
                         desc,
                         Some(&[ringdx::direct3d11::TextureData {
                             bytes: &original,
-                            row_pitch: (3 * components) as u32,
+                            row_pitch: (3 * pixel_bytes) as u32,
                         }]),
                     )
                 } else {
@@ -1000,16 +1030,24 @@ impl Probe {
                 ctx.set_blend_state(Some(&red_only), None, if samples == 1 { 1 } else { 4 })
                     .map_err(fail)?;
                 if samples > 1 {
-                    ctx.clear_render_target_view(renderer, &view, [-1., -0.5, 1., 0.25])
+                    ctx.clear_render_target_view(renderer, &view, clear)
                         .map_err(fail)?;
                 }
                 ctx.draw(renderer, 3, 0).map_err(fail)?;
                 let (source, expected) = if samples == 1 {
-                    (&texture, [red, -128, -128, -128])
+                    (
+                        &texture,
+                        [
+                            red,
+                            i32::from(initial),
+                            i32::from(initial),
+                            i32::from(initial),
+                        ],
+                    )
                 } else {
                     ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&texture, 0, 0))
                         .map_err(fail)?;
-                    (&resolved, [red, -64, 127, 32])
+                    (&resolved, [red, remaining[0], remaining[1], remaining[2]])
                 };
                 ctx.copy_texture_2d(renderer, &staging, source)
                     .map_err(fail)?;
@@ -1018,12 +1056,12 @@ impl Probe {
                     .await
                     .map_err(fail)?;
                 for row in map.bytes().unwrap().chunks_exact(map.row_pitch() as usize) {
-                    for pixel in row[..3 * components].chunks_exact(components) {
-                        if !pixel
-                            .iter()
-                            .zip(expected)
-                            .all(|(&actual, expect)| actual as i8 == expect)
-                        {
+                    for pixel in row[..3 * pixel_bytes].chunks_exact(pixel_bytes) {
+                        if !pixel.chunks_exact(channel_bytes).zip(expected).all(
+                            |(actual, expected)| {
+                                actual == &((expected as u16).to_le_bytes())[..channel_bytes]
+                            },
+                        ) {
                             return Err(js(format!(
                                 "{samples}x {format:?} pixels {pixel:?}, expected {expected:?}"
                             )));
@@ -1031,6 +1069,58 @@ impl Probe {
                     }
                 }
                 map.unmap().map_err(fail)?;
+                if samples == 1
+                    && matches!(format, TypedFormat::R16Unorm | TypedFormat::Rgba16Snorm)
+                {
+                    let output_desc = Texture2DDesc {
+                        format: PixelFormat::Typed(TypedFormat::Rgba32Float),
+                        ..desc
+                    };
+                    let output = device.create_texture_2d(output_desc, None).map_err(fail)?;
+                    let rtv = device.create_render_target_view(&output).map_err(fail)?;
+                    let staging = device
+                        .create_texture_2d(
+                            Texture2DDesc {
+                                bind: TextureBind(0),
+                                usage: TextureUsage::Staging(CpuAccess::Read),
+                                ..output_desc
+                            },
+                            None,
+                        )
+                        .map_err(fail)?;
+                    let input = device
+                        .create_shader_resource_view(&texture, 0, 1)
+                        .map_err(fail)?;
+                    ctx.set_render_target(Some(&rtv)).map_err(fail)?;
+                    ctx.set_blend_state(None, None, u32::MAX).map_err(fail)?;
+                    ctx.set_pixel_shader(Some(&ld)).map_err(fail)?;
+                    ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&input))
+                        .map_err(fail)?;
+                    ctx.draw(renderer, 3, 0).map_err(fail)?;
+                    ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
+                        .map_err(fail)?;
+                    ctx.copy_texture_2d(renderer, &staging, &output)
+                        .map_err(fail)?;
+                    let map = ctx
+                        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                        .await
+                        .map_err(fail)?;
+                    let expected = if signed {
+                        [-1., -1., 16384. / 32767., -1.]
+                    } else {
+                        [0., 0., 32768. / 65535., 1.]
+                    };
+                    let actual = std::array::from_fn::<_, 4, _>(|lane| {
+                        let bytes = map.bytes().unwrap();
+                        f32::from_le_bytes(bytes[lane * 4..][..4].try_into().unwrap())
+                    });
+                    if actual != expected {
+                        return Err(js(format!(
+                            "GPU-written {format:?} Load returned {actual:?}, expected {expected:?}"
+                        )));
+                    }
+                    map.unmap().map_err(fail)?;
+                }
             }
         }
         Ok(())

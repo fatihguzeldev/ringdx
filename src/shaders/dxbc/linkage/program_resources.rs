@@ -106,6 +106,7 @@ pub(super) fn immediate_index(
 pub(super) struct ResourceDecls {
     constants: BTreeMap<u32, (u32, bool)>,
     old_constants: BTreeMap<u32, usize>,
+    old_temps: Vec<usize>,
     resources: BTreeMap<u32, Option<(u32, u32)>>,
     samplers: BTreeMap<u32, Option<bool>>,
 }
@@ -113,6 +114,7 @@ pub(super) struct ResourceDecls {
 impl ResourceDecls {
     pub(super) fn declaration(&mut self, packet: Packet<'_>, offset: usize) {
         match *packet.words {
+            [0x0200_0068, _] => self.old_temps.push(offset),
             [_, 0x0020_8e46, slot, _] if packet.opcode() == 89 => {
                 self.old_constants.insert(slot, offset);
             }
@@ -213,8 +215,16 @@ impl ResourceDecls {
         Ok(())
     }
 
-    pub(super) fn add_missing(self, words: &mut Vec<u32>) {
+    pub(super) fn add_missing(self, words: &mut Vec<u32>, required_temps: u32) {
         let mut declarations = Vec::new();
+        if required_temps != 0 {
+            if self.old_temps.is_empty() {
+                declarations.extend([0x0200_0068, required_temps]);
+            }
+            for offset in self.old_temps {
+                words[offset + 1] = required_temps;
+            }
+        }
         for (slot, (registers, dynamic)) in self.constants {
             let flags = u32::from(dynamic) << 11;
             if let Some(offset) = self.old_constants.get(&slot).copied() {

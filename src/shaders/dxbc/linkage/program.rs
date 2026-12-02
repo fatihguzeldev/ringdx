@@ -10,10 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_WORDS: usize = 65_536 * 16;
 const MAX_NESTING: usize = 32;
+const MAX_TEMPS: u32 = 4096;
 
 const BREAK: u32 = 2;
 const CASE: u32 = 6;
 const DEFAULT: u32 = 10;
+const ENDLOOP: u32 = 22;
 const ENDSWITCH: u32 = 23;
 const LABEL: u32 = 44;
 const CUSTOMDATA: u32 = 53;
@@ -91,6 +93,10 @@ pub fn specialize_class_linkage(
     let (version, words) = decode(chunk)?;
     let program = Program::parse(&words[2..], chunk.offset + 8)?;
     program.validate(&linkage, chunk.offset)?;
+    let temp_base = program.temp_count();
+    if program.has_early_return() {
+        program.validate_temps(temp_base)?;
+    }
     let mut expansion = Expansion {
         program: &program,
         tables: &tables,
@@ -99,6 +105,8 @@ pub fn specialize_class_linkage(
         calls: Vec::new(),
         resources: ResourceDecls::default(),
         remaining_words: MAX_WORDS,
+        temp_base,
+        required_temps: 0,
     };
     for packet in &program.main {
         expansion
@@ -106,7 +114,9 @@ pub fn specialize_class_linkage(
             .declaration(*packet, expansion.words.len());
         expansion.emit(*packet, &mut KnownTemps::default())?;
     }
-    expansion.resources.add_missing(&mut expansion.words);
+    expansion
+        .resources
+        .add_missing(&mut expansion.words, expansion.required_temps);
     expansion.words[1] = expansion.words.len() as u32;
     parts.with_specialized_program(bytes, &expansion.words)
 }
@@ -255,6 +265,47 @@ impl<'a> Program<'a> {
         Ok(program)
     }
 
+    fn temp_count(&self) -> u32 {
+        self.main
+            .iter()
+            .filter_map(|packet| match packet.words {
+                &[0x0200_0068, count] => Some(count),
+                _ => None,
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn has_early_return(&self) -> bool {
+        self.functions.values().any(|list| {
+            list.iter()
+                .rev()
+                .skip(1)
+                .any(|packet| matches!(packet.opcode(), RET | RETC))
+        })
+    }
+
+    fn validate_temps(&self, temp_limit: u32) -> Result<(), ShaderError> {
+        for packet in self.main.iter().chain(self.functions.values().flatten()) {
+            let opcode = packet.opcode();
+            if matches!(opcode, CUSTOMDATA | 88..=106 | 113..=116 | 143..=162 | 206) {
+                continue;
+            }
+            let mut offset = if opcode == FCALL {
+                2
+            } else {
+                extended_end(packet.words, 0)
+                    .ok_or_else(|| packet.invalid("invalid DXBC class opcode"))?
+            };
+            while offset < packet.words.len() {
+                offset = decode_operand_end(packet.words, offset, 0, Some(temp_limit)).ok_or_else(
+                    || packet.invalid("DXBC class function uses an undeclared temporary"),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self, linkage: &ClassLinkage, at: usize) -> Result<(), ShaderError> {
         let slots = self
             .interfaces
@@ -292,15 +343,6 @@ impl<'a> Program<'a> {
                 return Err(ShaderError::invalid(
                     at,
                     "DXBC interface function must end in ret",
-                ));
-            }
-            if list[..list.len() - 1]
-                .iter()
-                .any(|op| matches!(op.opcode(), RET | RETC))
-            {
-                return Err(ShaderError::unsupported(
-                    at,
-                    "early return from DXBC interface function",
                 ));
             }
         }
@@ -371,6 +413,8 @@ struct Expansion<'a, 'b> {
     calls: Vec<u32>,
     resources: ResourceDecls,
     remaining_words: usize,
+    temp_base: u32,
+    required_temps: u32,
 }
 
 impl<'a, 'b> Expansion<'a, 'b> {
@@ -445,9 +489,37 @@ impl<'a, 'b> Expansion<'a, 'b> {
                 "recursive or deeply nested DXBC class call",
             ));
         }
+        let depth = self.calls.len() as u32;
         self.calls.push(body);
         let packets = &self.program.functions[&body];
-        for &packet in &packets[..packets.len() - 1] {
+        let packets = &packets[..packets.len() - 1];
+        let uses_return = packets
+            .iter()
+            .any(|packet| matches!(packet.opcode(), RET | RETC));
+        let return_flag = if uses_return {
+            let flag = self
+                .temp_base
+                .checked_add(depth)
+                .filter(|&slot| slot < MAX_TEMPS)
+                .ok_or_else(|| {
+                    ShaderError::unsupported(at, "DXBC interface return temporary limit")
+                })?;
+            self.required_temps = self.required_temps.max(flag + 1);
+            self.append(
+                &[0x0500_0036, 0x0010_0012, flag, 0x4001, 0, 0x0100_0030],
+                at,
+            )?;
+            Some(flag)
+        } else {
+            None
+        };
+        for &packet in packets {
+            if let Some(flag) = return_flag
+                && matches!(packet.opcode(), RET | RETC)
+            {
+                self.emit_return(packet, flag, temps)?;
+                continue;
+            }
             if packet.opcode() == FCALL {
                 self.emit(packet, temps)?;
             } else {
@@ -455,8 +527,42 @@ impl<'a, 'b> Expansion<'a, 'b> {
                 temps.observe(&rewritten);
                 self.append(&rewritten, packet.offset)?;
             }
+            // A return first leaves the innermost loop or switch. Propagate it to the call's loop.
+            if let Some(flag) = return_flag
+                && matches!(packet.opcode(), ENDLOOP | ENDSWITCH)
+            {
+                self.append(&[0x0304_0003, 0x0010_000a, flag], packet.offset)?;
+            }
+        }
+        if return_flag.is_some() {
+            self.append(&[0x0100_0002, 0x0100_0016], at)?;
+            temps.clear();
         }
         self.calls.pop();
+        Ok(())
+    }
+
+    fn emit_return(
+        &mut self,
+        packet: Packet<'b>,
+        flag: u32,
+        temps: &mut KnownTemps,
+    ) -> Result<(), ShaderError> {
+        let conditional = packet.opcode() == RETC;
+        if conditional {
+            let mut branch = self.rewrite(packet, temps)?;
+            branch[0] = (branch[0] & !2047) | 31;
+            self.append(&branch, packet.offset)?;
+        } else if packet.words != [0x0100_003e] {
+            return Err(packet.invalid("invalid DXBC class ret"));
+        }
+        self.append(
+            &[0x0500_0036, 0x0010_0012, flag, 0x4001, 1, 0x0100_0002],
+            packet.offset,
+        )?;
+        if conditional {
+            self.append(&[0x0100_0015], packet.offset)?;
+        }
         Ok(())
     }
 
@@ -518,35 +624,47 @@ pub(super) fn extended_end(words: &[u32], start: usize) -> Option<usize> {
 }
 
 pub(super) fn operand_end(words: &[u32], start: usize) -> Option<usize> {
-    fn parse(words: &[u32], start: usize, depth: usize) -> Option<usize> {
-        if depth > 1 {
-            return None;
-        }
-        let mut end = extended_end(words, start)?;
-        let token = words[start];
-        let dimensions = (token >> 20) & 3;
-        for index in 0..dimensions {
-            let representation = (token >> (22 + index * 3)) & 7;
-            end += match representation {
-                0 | 3 => 1,
-                1 | 4 => 2,
-                2 => 0,
-                _ => return None,
-            };
-            if representation >= 2 {
-                end = parse(words, end, depth + 1)?;
-            }
-        }
-        let file = (token >> 12) & 255;
-        if matches!(file, 4 | 5) {
-            let lanes = match token & 3 {
-                1 => 1,
-                2 => 4,
-                _ => return None,
-            };
-            end += lanes * if file == 4 { 1 } else { 2 };
-        }
-        (end <= words.len()).then_some(end)
+    decode_operand_end(words, start, 0, None)
+}
+
+fn decode_operand_end(
+    words: &[u32],
+    start: usize,
+    depth: usize,
+    temp_limit: Option<u32>,
+) -> Option<usize> {
+    if depth > 1 {
+        return None;
     }
-    parse(words, start, 0)
+    let mut end = extended_end(words, start)?;
+    let token = words[start];
+    let dimensions = (token >> 20) & 3;
+    let file = (token >> 12) & 255;
+    if let Some(limit) = temp_limit
+        && file == 0
+        && (dimensions != 1 || (token >> 22) & 7 != 0 || *words.get(end)? >= limit)
+    {
+        return None;
+    }
+    for index in 0..dimensions {
+        let representation = (token >> (22 + index * 3)) & 7;
+        end += match representation {
+            0 | 3 => 1,
+            1 | 4 => 2,
+            2 => 0,
+            _ => return None,
+        };
+        if representation >= 2 {
+            end = decode_operand_end(words, end, depth + 1, temp_limit)?;
+        }
+    }
+    if matches!(file, 4 | 5) {
+        let lanes = match token & 3 {
+            1 => 1,
+            2 => 4,
+            _ => return None,
+        };
+        end += lanes * if file == 4 { 1 } else { 2 };
+    }
+    (end <= words.len()).then_some(end)
 }

@@ -18,6 +18,7 @@ mod mapping;
 mod memory;
 mod queries;
 mod shaders;
+mod states;
 mod textures;
 mod transfers;
 mod uav;
@@ -90,6 +91,10 @@ enum Object {
     Query(queries::Query),
     Shader(shaders::Shader),
     InputLayout(super::InputLayout),
+    Blend(super::BlendState),
+    DepthState(super::DepthStencilState),
+    Rasterizer(super::RasterizerState),
+    Sampler(super::SamplerState),
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -132,6 +137,10 @@ impl Object {
             Self::Query(query) => query.interface(),
             Self::Shader(shader) => shader.interface(),
             Self::InputLayout(_) => Interface::InputLayout,
+            Self::Blend(_) => Interface::BlendState,
+            Self::DepthState(_) => Interface::DepthStencilState,
+            Self::Rasterizer(_) => Interface::RasterizerState,
+            Self::Sampler(_) => Interface::SamplerState,
         }
     }
 
@@ -181,6 +190,10 @@ impl Object {
             Self::Query(value) => (0, value.weak_native()),
             Self::Shader(value) => (0, value.weak_native()),
             Self::InputLayout(value) => (0, weak_native(&value.1)),
+            Self::Blend(value) => (0, weak_native(&value.1)),
+            Self::DepthState(value) => (0, weak_native(&value.1)),
+            Self::Rasterizer(value) => (0, weak_native(&value.1)),
+            Self::Sampler(value) => (0, weak_native(&value.1)),
         };
         // A Weak keeps its control block address unique even after its payload drops.
         let allocation = owner.as_ptr() as *const () as usize;

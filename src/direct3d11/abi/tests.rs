@@ -718,3 +718,57 @@ fn bound_guest_objects_keep_their_pointer_until_native_ownership_ends() {
         assert_ne!(memory::pointer(&host, out).unwrap(), original);
     }
 }
+
+#[test]
+fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 24;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, device, 40, &[out])).unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+
+        let raw = [1u32, 1, 2, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8]
+            .map(u32::to_le_bytes)
+            .concat();
+        let desc = host.store(64, &raw);
+        ready(process.invoke(&mut host, &mut backend, device, 21, &[desc, out])).unwrap();
+        let depth = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 36, &[depth, 97])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, depth, 2, &[])),
+            Ok(0)
+        );
+        let stencil = host.base + 128;
+        ready(process.invoke(&mut host, &mut backend, context, 92, &[out, stencil])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), depth);
+        assert_eq!(
+            u32::from_le_bytes(memory::read(&host, stencil).unwrap()),
+            97
+        );
+        let decoded = host.base + 256;
+        ready(process.invoke(&mut host, &mut backend, depth, 7, &[decoded])).unwrap();
+        assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
+
+        let raw = [0x15u32, 1, 2, 3, 0, 1, 1, 0, 0, 0, 0, 0, f32::MAX.to_bits()]
+            .map(u32::to_le_bytes)
+            .concat();
+        let desc = host.store(64, &raw);
+        ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])).unwrap();
+        let sampler = memory::pointer(&host, out).unwrap();
+        let size = memory::pointer_bytes(&host);
+        let binding = host.store(160, &sampler.to_le_bytes()[..size]);
+        ready(process.invoke(&mut host, &mut backend, context, 10, &[3, 1, binding])).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 75, &[3, 1, out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), sampler);
+        ready(process.invoke(&mut host, &mut backend, sampler, 7, &[decoded])).unwrap();
+        assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
+    }
+}

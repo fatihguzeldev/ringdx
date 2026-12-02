@@ -166,6 +166,10 @@ impl Process {
             | Object::RenderTarget(_)
             | Object::DepthStencil(_)
             | Object::TextureSrv(_) => self.texture_call(host, object, slot, args),
+            Object::Blend(_)
+            | Object::DepthState(_)
+            | Object::Rasterizer(_)
+            | Object::Sampler(_) => self.output_state_call(host, object, slot, args),
             Object::BufferSrv(_) | Object::BufferUav(_) => {
                 self.buffer_view_call(host, object, slot, args)
             }
@@ -329,6 +333,10 @@ impl Process {
                 device.check_feature_support(args.u32(0), &mut data)?;
                 memory::bytes(host, args[1], &data)
             }
+            DeviceMethod::CreateBlendState
+            | DeviceMethod::CreateDepthStencilState
+            | DeviceMethod::CreateRasterizerState
+            | DeviceMethod::CreateSamplerState => self.create_state(host, &device, method, args),
             DeviceMethod::CreateBuffer => self.create_buffer(host, &device, args),
             DeviceMethod::CreateTexture1D
             | DeviceMethod::CreateTexture2D
@@ -496,6 +504,24 @@ impl Process {
                 return self.viewport_state(host, &context, method, args);
             }
             ContextMethod::SOSetTargets => return self.set_stream_output(host, &context, args),
+            ContextMethod::VSSetShaderResources
+            | ContextMethod::PSSetShaderResources
+            | ContextMethod::VSGetShaderResources
+            | ContextMethod::PSGetShaderResources
+            | ContextMethod::VSSetSamplers
+            | ContextMethod::PSSetSamplers
+            | ContextMethod::VSGetSamplers
+            | ContextMethod::PSGetSamplers => {
+                return self.bind_graphics_samples(host, &context, method, args);
+            }
+            ContextMethod::OMSetBlendState
+            | ContextMethod::OMGetBlendState
+            | ContextMethod::OMSetDepthStencilState
+            | ContextMethod::OMGetDepthStencilState
+            | ContextMethod::RSSetState
+            | ContextMethod::RSGetState => {
+                return self.bind_output_state(host, &context, method, args);
+            }
             ContextMethod::OMSetRenderTargets => {
                 return self.set_render_targets(host, &context, args);
             }

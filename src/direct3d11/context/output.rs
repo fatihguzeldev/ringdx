@@ -58,7 +58,7 @@ impl Default for RasterizerDesc {
 }
 
 #[derive(Clone)]
-pub struct DepthStencilState(Device, Rc<DepthStencilDesc>);
+pub struct DepthStencilState(Device, pub(in crate::direct3d11) Rc<DepthStencilDesc>);
 
 impl DepthStencilState {
     pub fn desc(&self) -> DepthStencilDesc {
@@ -75,7 +75,7 @@ impl DepthStencilState {
 }
 
 #[derive(Clone)]
-pub struct BlendState(Device, Rc<BlendTargetsDesc>);
+pub struct BlendState(Device, pub(in crate::direct3d11) Rc<BlendTargetsDesc>);
 
 impl BlendState {
     pub fn desc(&self) -> BlendDesc {
@@ -96,7 +96,7 @@ impl BlendState {
 }
 
 #[derive(Clone)]
-pub struct RasterizerState(Device, Rc<RasterizerDesc>);
+pub struct RasterizerState(Device, pub(in crate::direct3d11) Rc<RasterizerDesc>);
 
 impl RasterizerState {
     pub fn desc(&self) -> RasterizerDesc {

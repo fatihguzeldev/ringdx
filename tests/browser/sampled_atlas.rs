@@ -1,0 +1,271 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_sampled_texture_atlas(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                SamplerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureUsage,
+                VolumeData,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                AddressMode, Cull, TypedFormat as F,
+                modern::{Filter, VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+            shaders::ShaderStage,
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(283)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let vs = device
+            .create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
+            .map_err(js)?;
+        let ps = device
+            .create_pixel_shader(&modern_shader_bytes::wide_sampled_atlas_shader())
+            .map_err(js)?;
+        let layout = device
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    format: VertexFormat::Float4,
+                    slot: 0,
+                    offset: 0,
+                    per_instance: false,
+                }],
+                &vs,
+            )
+            .map_err(js)?;
+        let triangle = [
+            [-1.0f32, 1., 0.5, 1.],
+            [3., 1., 0.5, 1.],
+            [-1., -3., 0.5, 1.],
+        ];
+        let vertices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 48,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&triangle)),
+            )
+            .map_err(js)?;
+        let target_desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Typed(F::Rgba32Float),
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let target = device.create_texture_2d(target_desc, None).map_err(js)?;
+        let rtv = device.create_render_target_view(&target).map_err(js)?;
+        let read = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..target_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&ps)).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&vertices), 16, 0)
+            .map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_cull_mode(Cull::None).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        ctx.set_render_target(Some(&rtv)).map_err(js)?;
+        let sampler = device
+            .create_sampler_state(SamplerDesc {
+                min: Filter::Linear,
+                mag: Filter::Linear,
+                mip: Filter::Point,
+                u: AddressMode::Clamp,
+                v: AddressMode::Clamp,
+                w: AddressMode::Clamp,
+                lod_min: 0.0,
+                lod_max: f32::MAX,
+            })
+            .map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 0, Some(&sampler))
+            .map_err(js)?;
+        let mut expected = 0;
+        let mut last = None;
+        let mut mutated = None;
+        for slot in 0..128 {
+            let weight = slot + 1;
+            let desc = Texture2DDesc {
+                usage: TextureUsage::Immutable,
+                bind: TextureBind::SHADER_RESOURCE,
+                ..target_desc
+            };
+            let (view, value) = match slot % 4 {
+                0 => {
+                    let a = half::f16::from_f32(weight as f32).to_bits();
+                    let b = half::f16::from_f32((weight + 2) as f32).to_bits();
+                    let texels = [a, 0, 0, 0, b, 0, 0, 0];
+                    let texture = device
+                        .create_texture_2d(
+                            Texture2DDesc {
+                                width: 2,
+                                format: PixelFormat::Typed(F::Rgba16Float),
+                                ..desc
+                            },
+                            Some(&[TextureData {
+                                bytes: bytemuck::bytes_of(&texels),
+                                row_pitch: 16,
+                            }]),
+                        )
+                        .map_err(js)?;
+                    (
+                        device
+                            .create_shader_resource_view(&texture, 0, 1)
+                            .map_err(js)?,
+                        weight + 1,
+                    )
+                }
+                1 => {
+                    let texture = device
+                        .create_texture_2d_array(
+                            Texture2DDesc {
+                                format: PixelFormat::Typed(F::R8Uint),
+                                ..desc
+                            },
+                            2,
+                            Some(&[
+                                TextureData {
+                                    bytes: &[211],
+                                    row_pitch: 1,
+                                },
+                                TextureData {
+                                    bytes: &[weight as u8],
+                                    row_pitch: 1,
+                                },
+                            ]),
+                        )
+                        .map_err(js)?;
+                    (
+                        device
+                            .create_shader_resource_view(&texture, 0, 1)
+                            .map_err(js)?,
+                        weight,
+                    )
+                }
+                2 => {
+                    let volume = [212, 213, -weight];
+                    let texture = device
+                        .create_texture_3d(
+                            Texture3DDesc {
+                                width: 1,
+                                height: 1,
+                                depth: 3,
+                                mip_levels: 1,
+                                format: PixelFormat::Typed(F::R32Sint),
+                                bind: TextureBind::SHADER_RESOURCE,
+                                usage: TextureUsage::Immutable,
+                            },
+                            Some(&[VolumeData {
+                                bytes: bytemuck::bytes_of(&volume),
+                                row_pitch: 4,
+                                slice_pitch: 4,
+                            }]),
+                        )
+                        .map_err(js)?;
+                    (
+                        device
+                            .create_volume_shader_resource_view(&texture, 0, 1)
+                            .map_err(js)?,
+                        -weight,
+                    )
+                }
+                _ => {
+                    let mip = weight as f32;
+                    let texture = device
+                        .create_texture_2d(
+                            Texture2DDesc {
+                                width: 2,
+                                height: 2,
+                                mip_levels: 2,
+                                format: PixelFormat::Typed(F::R32Float),
+                                bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+                                usage: TextureUsage::Default,
+                            },
+                            Some(&[
+                                TextureData {
+                                    bytes: bytemuck::bytes_of(&[214.0f32; 4]),
+                                    row_pitch: 8,
+                                },
+                                TextureData {
+                                    bytes: bytemuck::bytes_of(&mip),
+                                    row_pitch: 4,
+                                },
+                            ]),
+                        )
+                        .map_err(js)?;
+                    if slot == 3 {
+                        mutated = Some(
+                            device
+                                .create_render_target_view_at_mip(&texture, 1)
+                                .map_err(js)?,
+                        );
+                    }
+                    (
+                        device
+                            .create_shader_resource_view(&texture, 0, 2)
+                            .map_err(js)?,
+                        weight,
+                    )
+                }
+            };
+            if slot == 127 {
+                last = Some((view, value * weight));
+            } else {
+                ctx.set_shader_resource(ShaderStage::Pixel, slot as u32, Some(&view))
+                    .map_err(js)?;
+                expected += value * weight;
+            }
+        }
+        let (last, last_term) = last.unwrap();
+        let check = async |renderer: &mut Renderer, expected: i32| {
+            ctx.draw(renderer, 3, 0)
+                .map_err(|error| js(format!("128-slot sampled draw: {error:?}")))?;
+            ctx.copy_texture_2d(renderer, &read, &target).map_err(js)?;
+            let map = ctx
+                .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let rgba = [expected as f32, 0., 0., 1.];
+            if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&rgba) {
+                return Err(js(format!(
+                    "128-slot sampled output: {:?}, expected {rgba:?}",
+                    map.bytes()
+                )));
+            }
+            map.unmap().map_err(js)
+        };
+        check(renderer, expected).await?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 127, Some(&last))
+            .map_err(js)?;
+        check(renderer, expected + last_term).await?;
+        // A resident GPU write must invalidate the sampled atlas even when every SRV stays bound.
+        ctx.clear_render_target_view(renderer, &mutated.unwrap(), [11., 0., 0., 1.])
+            .map_err(js)?;
+        check(renderer, expected + last_term + (11 - 4) * 4).await
+    }
+}

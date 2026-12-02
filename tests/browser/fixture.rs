@@ -45,6 +45,7 @@ mod browser {
     include!("modern_texture_shapes.rs");
     include!("modern_resource_lod.rs");
     include!("modern_outputs.rs");
+    include!("sampled_atlas.rs");
     include!("modern_clip_distances.rs");
     include!("software_raster.rs");
     include!("software_msaa.rs");

@@ -34,27 +34,67 @@ pub(in crate::webgpu) fn layout(
     if declarations.is_empty() {
         return None;
     }
-    let mut entries: Vec<_> = declarations
-        .iter()
-        .map(|buffer| {
-            buffer_layout(
-                buffer.binding(),
-                BufferBindingType::Storage { read_only: true },
-                4,
-            )
-        })
-        .collect();
-    entries.push(buffer_layout(
-        STORAGE_BOUNDS_BINDING,
-        BufferBindingType::Uniform,
-        BOUNDS_BYTES,
-    ));
+    let mut entries = Vec::new();
+    extend_layout(
+        &mut entries,
+        declarations,
+        [14, STORAGE_BOUNDS_BINDING],
+        wgpu::ShaderStages::COMPUTE,
+    );
     Some(
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D graphics buffer SRVs"),
             entries: &entries,
         }),
     )
+}
+
+pub(in crate::webgpu) fn extend_layout(
+    entries: &mut Vec<wgpu::BindGroupLayoutEntry>,
+    declarations: &[StorageUse],
+    [base, bounds]: [u32; 2],
+    visibility: wgpu::ShaderStages,
+) {
+    if declarations.is_empty() {
+        return;
+    }
+    entries.extend(declarations.iter().map(|buffer| {
+        let mut entry = buffer_layout(
+            base + buffer.slot,
+            BufferBindingType::Storage { read_only: true },
+            4,
+        );
+        entry.visibility = visibility;
+        entry
+    }));
+    let mut entry = buffer_layout(bounds, BufferBindingType::Uniform, BOUNDS_BYTES);
+    entry.visibility = visibility;
+    entries.push(entry);
+}
+
+pub(in crate::webgpu) struct BufferSrvs {
+    buffers: Vec<BoundBuffer>,
+    bounds: wgpu::Buffer,
+    bounds_binding: u32,
+}
+
+impl BufferSrvs {
+    pub(in crate::webgpu) fn entries(&self) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
+        self.buffers
+            .iter()
+            .map(|buffer| wgpu::BindGroupEntry {
+                binding: buffer.binding,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer.buffer,
+                    offset: buffer.offset,
+                    size: NonZeroU64::new(buffer.size),
+                }),
+            })
+            .chain(std::iter::once(wgpu::BindGroupEntry {
+                binding: self.bounds_binding,
+                resource: self.bounds.as_entire_binding(),
+            }))
+    }
 }
 
 impl Renderer {
@@ -64,6 +104,22 @@ impl Renderer {
         declarations: &[StorageUse],
         views: &[Option<StorageView>],
     ) -> Result<wgpu::BindGroup> {
+        let bindings =
+            self.buffer_srv_resources(declarations, views, [14, STORAGE_BOUNDS_BINDING])?;
+        let entries: Vec<_> = bindings.entries().collect();
+        Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D graphics buffer SRVs"),
+            layout,
+            entries: &entries,
+        }))
+    }
+
+    pub(in crate::webgpu) fn buffer_srv_resources(
+        &mut self,
+        declarations: &[StorageUse],
+        views: &[Option<StorageView>],
+        [base, bounds_binding]: [u32; 2],
+    ) -> Result<BufferSrvs> {
         let mut bounds = [[0; 4]; BUFFER_SRV_SLOTS];
         let mut buffers = Vec::with_capacity(declarations.len());
         for declaration in declarations {
@@ -90,7 +146,7 @@ impl Renderer {
                     (buffer.clone(), 0, 4)
                 };
             buffers.push(BoundBuffer {
-                binding: declaration.binding(),
+                binding: base + declaration.slot,
                 buffer,
                 offset,
                 size,
@@ -103,25 +159,10 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&bounds),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        let mut entries: Vec<_> = buffers
-            .iter()
-            .map(|buffer| wgpu::BindGroupEntry {
-                binding: buffer.binding,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &buffer.buffer,
-                    offset: buffer.offset,
-                    size: NonZeroU64::new(buffer.size),
-                }),
-            })
-            .collect();
-        entries.push(wgpu::BindGroupEntry {
-            binding: STORAGE_BOUNDS_BINDING,
-            resource: range.as_entire_binding(),
-        });
-        Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Direct3D graphics buffer SRVs"),
-            layout,
-            entries: &entries,
-        }))
+        Ok(BufferSrvs {
+            buffers,
+            bounds: range,
+            bounds_binding,
+        })
     }
 }

@@ -77,6 +77,7 @@ const files = [
   ["/software-color.wgsl", [join(root, "src/webgpu/software_color.wgsl"), "text/plain"]],
   ["/software-color-oracle.wgsl", [join(root, "tests/support/software_color.wgsl"), "text/plain"]],
   ["/software-fragment-oracle.wgsl", [join(root, "tests/support/software_fragment.wgsl"), "text/plain"]],
+  ["/tessellation.mjs", [join(here, "tessellation.mjs"), "text/javascript"]],
   ["/software-raster.mjs", [join(here, "software_raster.mjs"), "text/javascript"]],
   ...["browser_fixture.js", "browser_fixture_bg.wasm"].map((n) => [
     "/generated/" + n,

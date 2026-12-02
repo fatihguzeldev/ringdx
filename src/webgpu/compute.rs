@@ -37,6 +37,7 @@ type PipelineKey = (
 
 #[derive(Default)]
 pub(super) struct State {
+    atomic_transfers: typed::AtomicTransferCache,
     pipelines: HashMap<PipelineKey, Compiled>,
     zero_uniform: Option<wgpu::Buffer>,
     padded: Vec<PaddedUniform>,

@@ -231,7 +231,7 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
-                Texture2DDesc, TextureBind, TextureData, TextureUsage,
+                Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureUsage, VolumeData,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::TypedFormat,
@@ -335,6 +335,46 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
 
+            let mut source = vec![0u32; 2048 * 257];
+            source[2048 * 257 - 1] = 0xffff_fff0;
+            let volume = device.create_texture_3d(
+                Texture3DDesc {
+                    width: 1, height: 2048, depth: 257, mip_levels: 1,
+                    format: PixelFormat::Typed(format),
+                    bind: TextureBind::UNORDERED_ACCESS | TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Default,
+                },
+                Some(&[VolumeData {
+                    bytes: bytemuck::cast_slice(&source), row_pitch: 4, slice_pitch: 8192,
+                }]),
+            ).map_err(js)?;
+            let volume_uav = device.create_volume_unordered_access_view(&volume, 0, 0, 257).map_err(js)?;
+            let address = [0, 2047, 256];
+            let atomic = device.create_compute_shader(&modern_shader_bytes::compute_typed_texture_atomics_at(component, 5, address)).map_err(js)?;
+            ctx.set_compute_shader(Some(&atomic)).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(3, Some(&volume_uav)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1])
+                .map_err(|error| js(format!("{format:?} compact atomic volume: {error:?}")))?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let expected = [[0xffff_fff0u32, 0xffff_fff3, 0xffff_fffd, 17], [23, 0, 0, 1]];
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("{format:?} compact atomic scratch differed: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+
+            let srv = device.create_volume_shader_resource_view(&volume, 0, 1).map_err(js)?;
+            let read = device.create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(5, address, component)).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(3, None).map_err(js)?;
+            ctx.set_compute_shader(Some(&read)).map_err(js)?;
+            ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&[[23u32, 0, 0, 1]; 2]) {
+                return Err(js(format!("{format:?} compact volume scatter differed: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
         }
         Ok(())
     }

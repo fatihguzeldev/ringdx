@@ -15,6 +15,7 @@ use wgpu::{
 };
 
 mod atomic;
+pub(super) use atomic::TransferCache as AtomicTransferCache;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::webgpu) struct Format(W, &'static str);

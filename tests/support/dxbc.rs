@@ -3188,6 +3188,36 @@ pub fn compute_typed_ms_load_shader(samples: u32, sample: u32, component: u32) -
 }
 
 #[allow(dead_code)]
+pub fn compute_ms_query_shader(array: bool, sample: u32) -> Vec<u8> {
+    let dimension = if array { 9 } else { 4 };
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x0400_0058 | dimension << 11, 0x0010_7000, 4, 0x5555,
+        0x0400_009e, 0x0011_e000, 0, 16,
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+    ];
+    for (index, (opcode, swizzle, sample)) in [
+        (111 | 0x800, 0xe4, None),
+        (111, 0xb1, None),
+        (110, 0xe4, Some(sample)),
+        (110, 0xe4, Some(u32::MAX)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let length = if sample.is_some() { 7 } else { 5 };
+        program.extend([length << 24 | opcode, 0x0010_00f2, 0, 0x0010_7006 | swizzle << 4, 4]);
+        if let Some(sample) = sample {
+            program.extend([0x4001, sample]);
+        }
+        program.extend([0x0900_00a8, 0x0011_e0f2, 0, 0x4001, index as u32, 0x4001, 0, 0x0010_0e46, 0]);
+    }
+    program.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &program)
+}
+
+#[allow(dead_code)]
 pub fn constant_geometry_shader() -> Vec<u8> {
     control_point_geometry_shader(3, 3, Some(ExtendedResource::Constants))
 }

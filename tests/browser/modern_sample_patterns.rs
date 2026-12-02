@@ -3,7 +3,7 @@ impl Probe {
     pub async fn verify_modern_sample_patterns(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, Error, InputElement,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, Error, InputElement,
                 MapMode, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
@@ -101,6 +101,61 @@ impl Probe {
                 None,
             )
             .map_err(js)?;
+        let output_desc = BufferDesc {
+            byte_width: 64,
+            bind: BufferBind::UNORDERED_ACCESS,
+            usage: BufferUsage::Default,
+        };
+        let output = device
+            .create_storage_buffer(output_desc, BufferLayout::Structured { stride: 16 }, None)
+            .map_err(js)?;
+        let query_results = device
+            .create_buffer(
+                BufferDesc { bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..output_desc },
+                None,
+            )
+            .map_err(js)?;
+        let uav = device.create_buffer_unordered_access_view(&output, 0..4).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&uav)).map_err(js)?;
+        for (array, sample, samples, pattern, expected_offset) in [
+            (false, 0, 4, SamplePattern::Default, [-0.125f32, -0.375]),
+            (false, 0, 4, SamplePattern::Standard, [-0.125, -0.375]),
+            (false, 7, 8, SamplePattern::Standard, [0.4375, -0.4375]),
+            (true, 5, 8, SamplePattern::Standard, [-0.4375, -0.0625]),
+            (true, 1, 4, SamplePattern::Standard, [0.375, -0.125]),
+            (true, 2, 4, SamplePattern::Center, [0., 0.]),
+            (false, 0, 0, SamplePattern::Default, [0., 0.]),
+        ] {
+            let shader = device
+                .create_compute_shader(&modern_shader_bytes::compute_ms_query_shader(array, sample))
+                .map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            let srv = if samples != 0 {
+                let texture = device
+                    .create_multisampled_texture_2d_with_pattern(
+                        Texture2DDesc { bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE, ..desc },
+                        samples, if array { 2 } else { 1 }, pattern,
+                    )
+                    .map_err(js)?;
+                Some(device.create_shader_resource_view(&texture, 0, 1).map_err(js)?)
+            } else {
+                None
+            };
+            ctx.set_compute_texture_resource(4, srv.as_ref()).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &query_results, &output).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &query_results, MapMode::Read).await.map_err(js)?;
+            let values = [
+                [samples, 0, 0, 0],
+                [0, (samples as f32).to_bits(), 0, 0],
+                [expected_offset[0].to_bits(), expected_offset[1].to_bits(), 0, 0],
+                [0; 4],
+            ];
+            if map.bytes() != Some(bytemuck::bytes_of(&values)) {
+                return Err(js(format!("{samples}x {pattern:?} array={array} sample={sample}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
 
         for (samples, standard_green) in [(4, 128), (8, 96)] {
             let standard = device

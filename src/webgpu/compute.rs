@@ -15,6 +15,7 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
+pub(super) mod stage_buffers;
 pub(super) mod typed;
 
 const BOUNDS_COUNT: usize = 136;
@@ -190,16 +191,9 @@ impl Renderer {
         for &storage in shader.storage_buffers() {
             let view = storage_view(dispatch, storage);
             let (buffer, offset, size) = if let Some(view) = view {
-                let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
-                let start = u64::from(view.offset);
-                let offset = start / alignment * alignment;
-                let base = start - offset;
-                bounds[storage.bounds_index() as usize] = [(base / 4) as u32, view.size / 4, 0, 0];
-                (
-                    self.realize_buffer_memory(&view.buffer)?,
-                    offset,
-                    base + u64::from(view.size),
-                )
+                let (offset, size, range) = storage_range(view, &self.limits)?;
+                bounds[storage.bounds_index() as usize] = range;
+                (self.realize_buffer_memory(&view.buffer)?, offset, size)
             } else {
                 let buffer = self
                     .compute
@@ -845,25 +839,35 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
             continue;
         };
         let write = storage.access == StorageAccess::ReadWrite;
-        if view.size == 0
-            || !((view.offset | view.size).is_multiple_of(4))
-            || view
-                .offset
-                .checked_add(view.size)
-                .is_none_or(|end| end > view.buffer.size())
-            || accesses
-                .iter()
-                .any(|&(id, writable)| id == view.buffer.id() && (write || writable))
+        if accesses
+            .iter()
+            .any(|&(id, writable)| id == view.buffer.id() && (write || writable))
         {
             return Err(RenderError::InvalidCall);
         }
-        let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
-        if u64::from(view.offset) % alignment + u64::from(view.size)
-            > limits.max_storage_buffer_binding_size
-        {
-            return Err(RenderError::Unsupported);
-        }
+        storage_range(view, limits)?;
         accesses.push((view.buffer.id(), write));
     }
     Ok(())
+}
+
+fn storage_range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u64, u64, [u32; 4])> {
+    if view.size == 0
+        || !(view.offset | view.size).is_multiple_of(4)
+        || view
+            .offset
+            .checked_add(view.size)
+            .is_none_or(|end| end > view.buffer.size())
+    {
+        return Err(RenderError::InvalidCall);
+    }
+    let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
+    let start = u64::from(view.offset);
+    let offset = start / alignment * alignment;
+    let base = start - offset;
+    let size = base + u64::from(view.size);
+    if size > limits.max_storage_buffer_binding_size {
+        return Err(RenderError::Unsupported);
+    }
+    Ok((offset, size, [(base / 4) as u32, view.size / 4, 0, 0]))
 }

@@ -1,5 +1,6 @@
 use super::{
-    Renderer, Result, compute,
+    Renderer, Result,
+    compute::{self, stage_buffers},
     modern::{IndirectRaster, textures},
 };
 use crate::{
@@ -7,7 +8,7 @@ use crate::{
         RenderError,
         modern::{
             BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
-            TextureBindings, VertexFormat, VertexInput, VertexStream,
+            VertexFormat, VertexInput, VertexStream,
         },
         programmable::IndexWidth,
     },
@@ -54,6 +55,7 @@ struct GeometryPageSource<'a> {
     bounds: Option<&'a wgpu::Buffer>,
     captured: Option<CapturedGeometry<'a>>,
     assembly: Option<&'a PrimitiveAssembly>,
+    resources: [&'a Option<wgpu::BindGroup>; 2],
 }
 
 struct Scratch {
@@ -91,6 +93,7 @@ struct Strips {
 struct Compiled {
     owner: Weak<GeometryShader>,
     sampled: Option<wgpu::BindGroupLayout>,
+    storage: Option<wgpu::BindGroupLayout>,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
 }
@@ -187,6 +190,34 @@ impl Renderer {
         if max_primitives == 0 {
             return Err(RenderError::Unsupported);
         }
+        let reflection = shader.sampled_resources();
+        let declarations = shader.storage_buffers();
+        textures::validate_stage_layout(
+            &self.limits,
+            reflection,
+            shader.constant_buffers().len() as u32 + 1 + u32::from(!declarations.is_empty()),
+        )?;
+        stage_buffers::validate(
+            &self.limits,
+            declarations,
+            4 + u32::from(shader.uses_primitive_id()),
+        )?;
+        let (buffer_layout, sampled_layout) = {
+            let program = self.geometry.program(&self.device, shader);
+            (program.storage.clone(), program.sampled.clone())
+        };
+        if buffer_layout.is_some() || sampled_layout.is_some() {
+            self.flush()?;
+        }
+        let buffers = buffer_layout
+            .as_ref()
+            .map(|layout| self.stage_buffer_srvs(layout, declarations, geometry.shader_resources))
+            .transpose()?;
+        let sampled = sampled_layout
+            .as_ref()
+            .map(|layout| self.stage_shader_resources(reflection, layout, geometry.resources))
+            .transpose()?
+            .map(|resources| resources.group.clone());
         let scratch_primitives = max_primitives as u32 + extra_primitives;
         let allocate = |stride| self.geometry_buffer(scratch_primitives, stride);
         let [
@@ -266,6 +297,7 @@ impl Renderer {
                         bounds,
                         captured,
                         assembly: assembly.as_ref(),
+                        resources: [&buffers, &sampled],
                     },
                 ),
             ) {
@@ -292,6 +324,7 @@ impl Renderer {
                 bounds,
                 captured,
                 assembly,
+                resources,
             },
         ): (bool, GeometryPageSource<'_>),
     ) -> Result<()> {
@@ -353,7 +386,7 @@ impl Renderer {
             &mut encoder,
             shader,
             geometry.geometry_constants,
-            geometry.resources,
+            resources,
             [
                 source_vertices,
                 &scratch.geometry_output,
@@ -743,7 +776,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         shader: &Rc<GeometryShader>,
         constants: &[Option<BufferMemory>],
-        resources: TextureBindings<'_>,
+        [buffers, sampled]: [&Option<wgpu::BindGroup>; 2],
         [vertex, output, counts, draw_bounds, patches]: [&wgpu::Buffer; 5],
         [
             invocations,
@@ -767,20 +800,10 @@ impl Renderer {
                 Ok((constant.slot + GEOMETRY_CONSTANT_BINDING_BASE, size, buffer))
             })
             .collect::<Result<Vec<_>>>()?;
-        let reflection = shader.sampled_resources();
-        textures::validate_stage_layout(&self.limits, reflection, uniforms.len() as u32 + 1)?;
-        let (layout, pipeline, sampled_layout) = {
+        let (layout, pipeline) = {
             let program = self.geometry.program(&self.device, shader);
-            (
-                program.layout.clone(),
-                program.pipeline.clone(),
-                program.sampled.clone(),
-            )
+            (program.layout.clone(), program.pipeline.clone())
         };
-        let sampled = sampled_layout
-            .as_ref()
-            .map(|layout| self.stage_shader_resources(reflection, layout, resources))
-            .transpose()?;
         let block = self.limits.max_compute_workgroups_per_dimension * THREADS;
         for first in (0..invocations).step_by(block as usize) {
             let count = (invocations - first).min(block);
@@ -834,8 +857,11 @@ impl Renderer {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
-            if let Some(sampled) = &sampled {
-                pass.set_bind_group(textures::GROUP, &sampled.group, &[]);
+            if let Some(buffers) = buffers {
+                pass.set_bind_group(stage_buffers::GROUP, buffers, &[]);
+            }
+            if let Some(sampled) = sampled {
+                pass.set_bind_group(textures::GROUP, sampled, &[]);
             }
             pass.dispatch_workgroups(count.div_ceil(THREADS), 1, 1);
         }
@@ -935,10 +961,18 @@ impl State {
                 entries: &entries,
             });
             let sampled = textures::stage_layout(device, shader.sampled_resources());
-            let groups = [Some(&layout), None, sampled.as_ref()];
+            let storage = stage_buffers::layout(device, shader.storage_buffers());
+            let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
+            let group_count = if sampled.is_some() {
+                3
+            } else if storage.is_some() {
+                2
+            } else {
+                1
+            };
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D geometry pipeline layout"),
-                bind_group_layouts: &groups[..if sampled.is_some() { 3 } else { 1 }],
+                bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
             let pipeline = kernel(
@@ -951,6 +985,7 @@ impl State {
             Compiled {
                 owner: Rc::downgrade(shader),
                 sampled,
+                storage,
                 layout,
                 pipeline,
             }

@@ -114,7 +114,7 @@ impl Probe {
         let output = device
             .create_storage_buffer(
                 BufferDesc {
-                    byte_width: 16,
+                    byte_width: 32,
                     bind: BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 },
@@ -123,14 +123,34 @@ impl Probe {
             )
             .map_err(js)?;
         let uav = device
-            .create_buffer_unordered_access_view(&output, 0..4)
+            .create_buffer_unordered_access_view(&output, 0..8)
             .map_err(js)?;
         let compute = device
             .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(
                 0.5f32.to_bits(),
             ))
             .map_err(js)?;
-        for case in 0..4 {
+        let gpu_indices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 20,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Default,
+                },
+                None,
+            )
+            .map_err(js)?;
+        let write_indices = |renderer: &mut Renderer, origin, groups| -> Result<(), JsValue> {
+            let shader = device
+                .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(origin))
+                .map_err(js)?;
+            context.set_compute_shader(Some(&shader)).map_err(js)?;
+            context
+                .set_compute_unordered_access_view(0, Some(&uav))
+                .map_err(js)?;
+            context.dispatch(renderer, [groups, 1, 1]).map_err(js)
+        };
+        for case in 0..7 {
             context
                 .clear_render_target_view(renderer, &view, [1., 1., 1., 1.])
                 .map_err(js)?;
@@ -144,10 +164,25 @@ impl Probe {
                     .copy_buffer_region_with_renderer(renderer, &geometry, 16, &output, 0..4)
                     .map_err(js)?;
             }
+            if case >= 4 {
+                let (origin, bytes, width) = match case {
+                    4 => (7, 8, IndexWidth::U32),
+                    5 => (1 << 29, 8, IndexWidth::U32),
+                    _ => (0x0008_0007, 4, IndexWidth::U16),
+                };
+                write_indices(renderer, origin, 1)?;
+                context
+                    .copy_buffer_region_with_renderer(renderer, &gpu_indices, 4, &output, 0..bytes)
+                    .map_err(js)?;
+                context
+                    .set_index_buffer(Some(&gpu_indices), width, 4)
+                    .map_err(js)?;
+            }
             match case {
                 0 => context.draw(renderer, 2, 0),
-                1 | 3 => context.draw_indexed(renderer, 2, 0, 0),
-                _ => context.draw(renderer, 2, 1 << 29),
+                2 => context.draw(renderer, 2, 1 << 29),
+                4 | 6 => context.draw_indexed(renderer, 2, 0, -7),
+                _ => context.draw_indexed(renderer, 2, 0, 0),
             }
             .map_err(js)?;
             context
@@ -158,7 +193,7 @@ impl Probe {
                 .await
                 .map_err(js)?;
             let pixels = mapped.bytes().unwrap();
-            let left = [if case == 3 { 128 } else { 255 }, 64, 0, 255];
+            let left = [if case >= 3 { 128 } else { 255 }, 64, 0, 255];
             for (pixel, rgba) in pixels.chunks_exact(4).enumerate() {
                 let expected = match pixel {
                     9 => left,
@@ -173,6 +208,130 @@ impl Probe {
             }
             mapped.unmap().map_err(js)?;
         }
+        let ids = device
+            .create_vertex_shader(&modern_shader_bytes::id_vertex_shader())
+            .map_err(js)?;
+        let layout = device
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    format: VertexFormat::Float4,
+                    slot: 0,
+                    offset: 0,
+                    per_instance: false,
+                }],
+                &ids,
+            )
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&ids)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &view, [1.; 4])
+            .map_err(js)?;
+        write_indices(renderer, 6, 1)?;
+        context
+            .copy_buffer_region_with_renderer(renderer, &gpu_indices, 4, &output, 0..12)
+            .map_err(js)?;
+        context
+            .set_index_buffer(Some(&gpu_indices), IndexWidth::U32, 4)
+            .map_err(js)?;
+        context
+            .draw_indexed_instanced(renderer, 2, 1, 1, -7, 9)
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &target)
+            .map_err(js)?;
+        let mapped = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let pixels = mapped.bytes().unwrap();
+        if pixels[36..44] != [223, 0, 128, 255, 255, 0, 128, 255] {
+            return Err(js(format!(
+                "GPU index shader IDs changed: {:?}",
+                &pixels[36..44]
+            )));
+        }
+        mapped.unmap().map_err(js)?;
+
+        context
+            .clear_render_target_view(renderer, &view, [1.; 4])
+            .map_err(js)?;
+        context.draw_indexed(renderer, 1, 100, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &target)
+            .map_err(js)?;
+        let mapped = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let pixels = mapped.bytes().unwrap();
+        if pixels[36..44] != [0, 0, 128, 255, 255, 255, 255, 255] {
+            return Err(js(format!(
+                "GPU index past its backing did not return zero: {:?}",
+                &pixels[36..44]
+            )));
+        }
+        mapped.unmap().map_err(js)?;
+
+        let lines: [[f32; 4]; 5] = [
+            [0., 0., 0., 1.],
+            [-0.75, 0.75, 0., 1.],
+            [-0.75, -0.75, 0., 1.],
+            [0.75, 0.75, 0., 1.],
+            [0.75, -0.75, 0., 1.],
+        ];
+        let lines = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&lines) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&lines)),
+            )
+            .map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&lines), 16, 0)
+            .map_err(js)?;
+        context
+            .set_index_buffer(Some(&gpu_indices), IndexWidth::U32, 0)
+            .map_err(js)?;
+        context
+            .set_topology(Some(Assembly::LineStrip))
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &view, [1.; 4])
+            .map_err(js)?;
+        write_indices(renderer, u32::MAX, 2)?;
+        for (dst, src) in [(0, 4..12), (8, 0..4), (12, 12..20)] {
+            context
+                .copy_buffer_region_with_renderer(renderer, &gpu_indices, dst, &output, src)
+                .map_err(js)?;
+        }
+        // Cut + base vertex wraps to the valid middle vertex. It must still cut.
+        context.draw_indexed(renderer, 5, 0, 1).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &target)
+            .map_err(js)?;
+        let mapped = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let pixels = mapped.bytes().unwrap();
+        let mut columns = 0u32;
+        for (pixel, rgba) in pixels.chunks_exact(4).enumerate() {
+            if rgba != [255; 4] {
+                columns |= 1 << (pixel % 4);
+            }
+        }
+        if columns != 0b1001 {
+            return Err(js(format!(
+                "GPU strip restart touched unexpected columns: {columns:04b}, {pixels:?}"
+            )));
+        }
+        mapped.unmap().map_err(js)?;
         Ok(())
     }
 }

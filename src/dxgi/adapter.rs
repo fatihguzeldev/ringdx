@@ -1,6 +1,6 @@
 use super::{Error, Result};
 use crate::graphics::{DeviceLoss, Renderer};
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdapterDesc {
@@ -80,8 +80,8 @@ impl Adapter {
 
 struct DeviceState {
     adapter: Adapter,
-    backend: Option<DeviceLoss>,
-    removed: Cell<bool>,
+    has_backend: bool,
+    loss: DeviceLoss,
 }
 
 #[derive(Clone)]
@@ -89,10 +89,11 @@ pub struct Device(Rc<DeviceState>);
 
 impl Device {
     pub fn new(adapter: Adapter, renderer: &impl Renderer) -> Self {
+        let backend = renderer.device_loss();
         Self(Rc::new(DeviceState {
             adapter,
-            backend: renderer.device_loss(),
-            removed: Cell::new(false),
+            has_backend: backend.is_some(),
+            loss: backend.unwrap_or_default(),
         }))
     }
 
@@ -105,7 +106,7 @@ impl Device {
     }
 
     pub(crate) fn check_live(&self) -> Result<()> {
-        if self.0.removed.get() || self.0.backend.as_ref().is_some_and(DeviceLoss::is_lost) {
+        if self.0.loss.is_lost() {
             Err(Error::DEVICE_REMOVED)
         } else {
             Ok(())
@@ -118,17 +119,21 @@ impl Device {
 
     pub(crate) fn check_backend(&self, backend: Option<&DeviceLoss>) -> Result<()> {
         self.check_live()?;
-        match (self.0.backend.as_ref(), backend) {
-            (Some(owner), Some(other)) if owner.same_device(other) => Ok(()),
-            (None, None) => Ok(()),
+        match (self.0.has_backend, backend) {
+            (true, Some(other)) if self.0.loss.same_device(other) => Ok(()),
+            (false, None) => Ok(()),
             _ => Err(Error::INVALID_CALL),
         }
+    }
+
+    pub(super) fn loss(&self) -> &DeviceLoss {
+        &self.0.loss
     }
 
     pub(crate) fn render_error(&self, error: crate::graphics::RenderError) -> Error {
         let error = Error::from(error);
         if error == Error::DEVICE_REMOVED {
-            self.0.removed.set(true);
+            self.0.loss.report();
         }
         error
     }

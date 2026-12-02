@@ -226,9 +226,11 @@ async fn prepare(
     for _ in 0..count {
         images.push(Image::gpu_surface(desc.width, desc.height, desc.format)?);
     }
-    let result = renderer.prepare_images(&images).await;
-    device.check_live()?;
-    result.map_err(|error| device.render_error(error))?;
+    device
+        .loss()
+        .while_live(renderer.prepare_images(&images))
+        .await?
+        .map_err(|error| device.render_error(error))?;
     Ok(images.into_iter().map(Rc::new).collect())
 }
 

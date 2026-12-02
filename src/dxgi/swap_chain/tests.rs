@@ -141,12 +141,13 @@ fn pending_resize_failure_or_device_loss_preserves_the_current_generation() {
         let mut context = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut context).is_pending());
         loss.report();
-        complete.complete();
         assert_eq!(
             future.as_mut().poll(&mut context),
             Poll::Ready(Err(Error::DEVICE_REMOVED))
         );
+        assert!(!complete.is_complete());
     }
+    complete.complete();
     assert_eq!(chain.desc(), desc);
     assert_eq!(chain.generation(), 1);
     assert!(matches!(chain.get_buffer(0), Err(Error::DEVICE_REMOVED)));

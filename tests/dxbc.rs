@@ -1,5 +1,7 @@
 #[path = "support/dxbc.rs"]
 mod fixtures;
+#[path = "support/dxbc_fxc.rs"]
+mod fxc;
 #[path = "support/dxbc_level9.rs"]
 mod level9;
 
@@ -45,6 +47,34 @@ fn compute_uses_dispatch_thread_and_structured_uav_bounds() {
     assert_eq!(module.entry_points[0].name, "compute_main");
     assert!(ComputeShader::parse(&fixtures::vertex_shader()).is_err());
     assert!(Shader::parse(&code, ShaderStage::Vertex).is_err());
+}
+
+#[test]
+fn translates_original_fxc_raw_uav_compute_shader() {
+    use ringdx::shaders::dxbc::{ComputeShader, StorageKind};
+    let shader = ComputeShader::parse(fxc::COMPUTE_RAW).unwrap();
+    assert_eq!(shader.workgroup_size(), [16, 8, 3]);
+    assert_eq!(shader.storage_buffers()[0].kind, StorageKind::Raw);
+    let source = shader.source();
+    for name in [
+        "global_invocation_id",
+        "workgroup_id",
+        "local_invocation_id",
+        "local_invocation_index",
+        "cs_load142(",
+        "cs_store142(",
+        "storageBarrier();",
+        "workgroupBarrier();",
+    ] {
+        assert!(source.contains(name), "{name}");
+    }
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
 }
 
 #[test]

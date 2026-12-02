@@ -189,6 +189,12 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize, mask: u8) -> S
         }
         Op::And => return format!("{a} & {b}"),
         Op::IAdd => return format!("{a} + {b}"),
+        Op::IMad => return format!("{a} * {b} + {c}"),
+        Op::ShiftLeft => return format!("{a} << ({b} & {BITS}(31u))"),
+        Op::ShiftRight(false) => return format!("{a} >> ({b} & {BITS}(31u))"),
+        Op::ShiftRight(true) => {
+            return format!("bitcast<{BITS}>(bitcast<vec4<i32>>({a}) >> ({b} & {BITS}(31u)))");
+        }
         Op::Not => return format!("~{a}"),
         Op::Or => return format!("{a} | {b}"),
         Op::Xor => return format!("{a} ^ {b}"),
@@ -296,6 +302,39 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 }
                 continue;
             }
+            Step::IntegerMultiply {
+                high,
+                low,
+                sources,
+                signed,
+            } => {
+                let a = source_bits(sources[0], shader.stage);
+                let b = source_bits(sources[1], shader.stage);
+                writeln!(result, "let dx_mul_a{i} = {a};\nlet dx_mul_b{i} = {b};").unwrap();
+                if let Some(target) = high {
+                    let expression = format!("dx_mul_high(dx_mul_a{i}, dx_mul_b{i}, {signed})");
+                    emit_write(
+                        result,
+                        *target,
+                        shader.stage,
+                        expression,
+                        false,
+                        format_args!("value{i}_hi"),
+                    );
+                }
+                if let Some(target) = low {
+                    let expression = format!("dx_mul_a{i} * dx_mul_b{i}");
+                    emit_write(
+                        result,
+                        *target,
+                        shader.stage,
+                        expression,
+                        false,
+                        format_args!("value{i}_lo"),
+                    );
+                }
+                continue;
+            }
             Step::If { condition, nonzero } => {
                 writeln!(result, "if {} {{", test(*condition, *nonzero)).unwrap();
                 continue;
@@ -310,6 +349,15 @@ fn emit_program(result: &mut String, shader: &Shader) {
             }
             Step::Discard { condition, nonzero } => {
                 writeln!(result, "if {} {{ discard; }}", test(*condition, *nonzero)).unwrap();
+                continue;
+            }
+            Step::Barrier { shared, storage } => {
+                if *shared {
+                    result.push_str("workgroupBarrier();\n");
+                }
+                if *storage {
+                    result.push_str("storageBarrier();\n");
+                }
                 continue;
             }
             Step::Store {
@@ -560,6 +608,32 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
 }
 
 fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
+    if shaders.iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .any(|step| matches!(step, Step::IntegerMultiply { high: Some(_), .. }))
+    }) {
+        result.push_str(
+            "fn dx_mul_high(a: vec4<u32>, b: vec4<u32>, signed: bool) -> vec4<u32> {
+            let half_mask = vec4<u32>(65535u);
+            let a_lo = a & half_mask;
+            let b_lo = b & half_mask;
+            let a_hi = a >> vec4<u32>(16u);
+            let b_hi = b >> vec4<u32>(16u);
+            let mid = a_hi * b_lo + ((a_lo * b_lo) >> vec4<u32>(16u));
+            let carry = ((mid & half_mask) + a_lo * b_hi) >> vec4<u32>(16u);
+            let high = a_hi * b_hi + (mid >> vec4<u32>(16u)) + carry;
+            if signed {
+                let sign = vec4<u32>(0x80000000u);
+                let zero = vec4<u32>(0u);
+                return high - select(zero, b, (a & sign) != zero) - select(zero, a, (b & sign) != zero);
+            }
+            return high;
+        }\n",
+        );
+    }
     if shaders.iter().any(|shader| {
         shader
             .program

@@ -71,6 +71,9 @@ pub(super) enum Op {
     Exp2,
     Fract,
     IAdd,
+    IMad,
+    ShiftLeft,
+    ShiftRight(bool),
     IToF,
     Load,
     LoadRaw,
@@ -113,7 +116,10 @@ impl Op {
             32 => (Self::CompareInt(Compare::Equal, false), 2),
             33 => (Self::CompareInt(Compare::GreaterEqual, true), 2),
             34 => (Self::CompareInt(Compare::Less, true), 2),
+            35 | 82 => (Self::IMad, 3),
             39 => (Self::CompareInt(Compare::NotEqual, false), 2),
+            41 => (Self::ShiftLeft, 2),
+            42 => (Self::ShiftRight(true), 2),
             43 => (Self::IToF, 1),
             45 => (Self::Load, 2),
             47 => (Self::Log2, 1),
@@ -137,6 +143,7 @@ impl Op {
             75 => (Self::Sqrt, 1),
             79 => (Self::CompareInt(Compare::Less, false), 2),
             80 => (Self::CompareInt(Compare::GreaterEqual, false), 2),
+            85 => (Self::ShiftRight(false), 2),
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
             129 => (Self::Reciprocal, 1),
@@ -152,6 +159,9 @@ impl Op {
             Self::And
                 | Self::CompareInt(..)
                 | Self::IAdd
+                | Self::IMad
+                | Self::ShiftLeft
+                | Self::ShiftRight(_)
                 | Self::IToF
                 | Self::Load
                 | Self::LoadRaw
@@ -204,6 +214,12 @@ pub(super) enum Step {
         source: Source,
         saturate: bool,
     },
+    IntegerMultiply {
+        high: Option<(Register, u8)>,
+        low: Option<(Register, u8)>,
+        sources: [Source; 2],
+        signed: bool,
+    },
     If {
         condition: Source,
         nonzero: bool,
@@ -220,6 +236,10 @@ pub(super) enum Step {
         offset: Option<Source>,
         value: Source,
         mask: u8,
+    },
+    Barrier {
+        shared: bool,
+        storage: bool,
     },
 }
 
@@ -353,6 +373,47 @@ impl Cursor<'_> {
             .ok_or_else(|| ShaderError::invalid(self.at(), "truncated DXBC instruction"))?;
         self.position += 1;
         Ok(value)
+    }
+
+    fn storage_load_extension(
+        &mut self,
+        mut token: u32,
+    ) -> Result<Option<StorageKind>, ShaderError> {
+        let mut shape = None;
+        let mut typed = false;
+        while token >> 31 != 0 {
+            let at = self.at();
+            token = self.take()?;
+            match token & 63 {
+                2 if shape.is_none() && token & 0x7f80_0000 == 0 => {
+                    let stride = (token >> 11) & 4095;
+                    shape = Some(match (token >> 6) & 31 {
+                        11 if stride == 0 => StorageKind::Raw,
+                        12 if stride != 0 => StorageKind::Structured { stride },
+                        _ => {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC storage load extension shape",
+                            ));
+                        }
+                    });
+                }
+                3 if !typed && token & 0x7fc0_0000 == 0 => {
+                    let format = (token >> 6) & 65535;
+                    if (0..4).any(|lane| !(1..=8).contains(&((format >> (lane * 4)) & 15))) {
+                        return Err(ShaderError::invalid(at, "DXBC storage load return type"));
+                    }
+                    typed = true;
+                }
+                _ => {
+                    return Err(ShaderError::unsupported(
+                        at,
+                        "DXBC storage opcode extension",
+                    ));
+                }
+            }
+        }
+        Ok(shape)
     }
 
     fn operand(&mut self) -> Result<Operand, ShaderError> {
@@ -633,9 +694,6 @@ impl Program {
                 ));
             }
             let token = words[position];
-            if token >> 31 != 0 {
-                return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
-            }
             let length = ((token >> 24) & 127) as usize;
             if length == 0 || position + length > words.len() {
                 return Err(ShaderError::invalid(at, "invalid DXBC instruction length"));
@@ -648,6 +706,14 @@ impl Program {
             position += length;
             let controls = token & 0x00ff_f800;
             let code = token & 2047;
+            let storage_extension = if token >> 31 != 0 {
+                if stage != Stage::Compute || !matches!(code, 165 | 167) {
+                    return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
+                }
+                operands.storage_load_extension(token)?
+            } else {
+                None
+            };
             match code {
                 88..=90 | 95..=104 | 106 | 155 | 157..=158 | 161..=162 if !declarations => {
                     return Err(ShaderError::invalid(
@@ -1037,6 +1103,44 @@ impl Program {
                         saturate: controls != 0,
                     });
                 }
+                38 | 81 if controls == 0 => {
+                    declarations = false;
+                    let high = operands.optional_destination(at)?;
+                    let low = operands.optional_destination(at)?;
+                    if matches!((high, low), (Some((a, am)), Some((b, bm))) if a == b && am & bm != 0)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "overlapping DXBC integer multiply destinations",
+                        ));
+                    }
+                    let sources = [
+                        operands.operand()?.source(at)?,
+                        operands.operand()?.source(at)?,
+                    ];
+                    let mask = high.map_or(0, |(_, mask)| mask) | low.map_or(0, |(_, mask)| mask);
+                    if mask == 0 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC integer multiply needs one destination",
+                        ));
+                    }
+                    for source in &sources {
+                        if !matches!(source.modifier, Modifier::Identity) {
+                            return Err(ShaderError::invalid(at, "DXBC integer multiply modifier"));
+                        }
+                        program.read(source, mask, &defined, &mut read_constants, at)?;
+                    }
+                    for destination in [high, low].into_iter().flatten() {
+                        defined.write(destination, &output_masks, program.declared_depth, at)?;
+                    }
+                    program.instructions.push(Step::IntegerMultiply {
+                        high,
+                        low,
+                        sources,
+                        signed: code == 38,
+                    });
+                }
                 166 | 168 if stage == Stage::Compute && controls == 0 => {
                     declarations = false;
                     let destination = operands.operand()?;
@@ -1081,6 +1185,17 @@ impl Program {
                         offset,
                         value,
                         mask,
+                    });
+                }
+                190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0 => {
+                    if !branches.is_empty() {
+                        return Err(ShaderError::unsupported(at, "DXBC barrier inside a branch"));
+                    }
+                    declarations = false;
+                    let storage = controls & 0x6000 != 0;
+                    program.instructions.push(Step::Barrier {
+                        shared: !storage || controls & 0x1000 != 0,
+                        storage,
                     });
                 }
                 _ => {
@@ -1163,6 +1278,12 @@ impl Program {
                             return Err(ShaderError::invalid(
                                 at,
                                 "DXBC storage load kind mismatch",
+                            ));
+                        }
+                        if storage_extension.is_some_and(|shape| shape != binding.kind) {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC storage extension disagrees with declaration",
                             ));
                         }
                         used_storage[binding.bounds_index() as usize] = true;

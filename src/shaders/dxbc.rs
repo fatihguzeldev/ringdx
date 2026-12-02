@@ -585,11 +585,38 @@ pub struct VertexCapture {
 }
 
 impl Shader {
-    pub(crate) fn with_sample_arrays(&self, slots: u128) -> Self {
+    pub(crate) fn with_texture_views(&self, arrays: u128, cubes: u128) -> Self {
         let mut shader = self.clone();
         for binding in &mut shader.program.textures {
-            if binding.dimension == TextureDimension::D2Ms && slots & (1u128 << binding.slot) != 0 {
+            let slot = 1u128 << binding.slot;
+            if arrays & slot != 0 {
                 binding.array_samples = true;
+            }
+            if cubes & slot != 0 {
+                binding.addressed_cube = true;
+            }
+        }
+        if cubes != 0 {
+            for sampler in &mut shader.program.samplers {
+                let mut native = false;
+                for pair in shader
+                    .program
+                    .sample_pairs
+                    .iter()
+                    .filter(|pair| pair.sampler_slot == sampler.slot)
+                {
+                    let texture = shader
+                        .program
+                        .textures
+                        .binary_search_by_key(&pair.texture_slot, |texture| texture.slot)
+                        .unwrap();
+                    if shader.program.textures[texture].addressed_cube {
+                        sampler.manual = true;
+                    } else {
+                        native |= pair.filters;
+                    }
+                }
+                sampler.native &= native;
             }
         }
         shader
@@ -627,7 +654,7 @@ impl Shader {
         if output_registers == 0 {
             return Err(ShaderError::invalid(0, "vertex capture has no outputs"));
         }
-        let slots = self
+        let arrays = self
             .program
             .textures
             .iter()
@@ -635,10 +662,26 @@ impl Shader {
                 texture.dimension == TextureDimension::D2Ms && !texture.uses_array_samples()
             })
             .fold(0u128, |slots, texture| slots | (1u128 << texture.slot));
-        // A compute capture accepts the same SRV whether its backing is native or packed.
+        let cubes = self
+            .program
+            .textures
+            .iter()
+            .filter(|texture| {
+                matches!(
+                    texture.dimension,
+                    TextureDimension::Cube | TextureDimension::CubeArray
+                ) && !texture.addressed_cube
+                    && self
+                        .program
+                        .sample_pairs
+                        .iter()
+                        .any(|pair| pair.texture_slot == texture.slot && pair.filters)
+            })
+            .fold(0u128, |slots, texture| slots | (1u128 << texture.slot));
+        // Compute capture fixes its view types before the actual views are bound.
         let specialized;
-        let shader = if slots != 0 {
-            specialized = self.with_sample_arrays(slots);
+        let shader = if arrays != 0 || cubes != 0 {
+            specialized = self.with_texture_views(arrays, cubes);
             &specialized
         } else {
             self

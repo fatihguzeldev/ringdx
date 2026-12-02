@@ -865,7 +865,7 @@ impl Bindings {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    specialized: HashMap<SampleArrays, SampleArrayProgram>,
+    specialized: HashMap<TextureShapes, TextureShapeProgram>,
     zero: HashMap<(TextureDimension, TextureDimension, TextureComponent), wgpu::TextureView>,
     samplers: Vec<(SamplerBinding, wgpu::Sampler)>,
     sampled_layouts: HashMap<Vec<wgpu::BindGroupLayoutEntry>, wgpu::BindGroupLayout>,
@@ -925,45 +925,62 @@ impl Cache {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct SampleArrays {
+struct TextureShapes {
     pipeline: *const Pipeline,
-    slots: [u128; 2],
+    arrays: [u128; 2],
+    cubes: [u128; 2],
 }
 
-struct SampleArrayProgram {
+struct TextureShapeProgram {
     owner: Weak<Pipeline>,
     pipeline: Rc<Pipeline>,
 }
 
 impl Renderer {
-    pub(super) fn specialize_sample_arrays(
+    pub(super) fn specialize_texture_views(
         &mut self,
         draw: &Draw<'_>,
     ) -> Result<Option<Rc<Pipeline>>> {
         use crate::graphics::modern::SoftwareVertex;
         use crate::shaders::dxbc::{Pipeline as DxbcPipeline, Shader};
 
-        let mut slots = [0u128; 2];
+        let mut arrays = [0u128; 2];
+        let mut cubes = [0u128; 2];
         for &binding in draw.pipeline.textures() {
+            let stage = stage_index(binding.stage);
+            let Some(view) = view(draw, binding.stage, binding.slot) else {
+                continue;
+            };
             if binding.dimension == TextureDimension::D2Ms
                 && !binding.uses_array_samples()
-                && view(draw, binding.stage, binding.slot).is_some_and(|view| {
-                    view.aspect != TextureAspect::Color
-                        || view
-                            .levels
-                            .first()
-                            .is_some_and(|image| self.uses_packed_samples(image))
+                && (view.aspect != TextureAspect::Color
+                    || view
+                        .levels
+                        .first()
+                        .is_some_and(|image| self.uses_packed_samples(image)))
+            {
+                arrays[stage] |= 1u128 << binding.slot;
+            }
+            if view.resource_min_lod > 0.0
+                && !binding.addressed_cube
+                && matches!(
+                    binding.dimension,
+                    TextureDimension::Cube | TextureDimension::CubeArray
+                )
+                && draw.pipeline.sample_pairs().iter().any(|pair| {
+                    pair.stage == binding.stage && pair.texture_slot == binding.slot && pair.filters
                 })
             {
-                slots[stage_index(binding.stage)] |= 1u128 << binding.slot;
+                cubes[stage] |= 1u128 << binding.slot;
             }
         }
-        if slots == [0, 0] {
+        if arrays == [0, 0] && cubes == [0, 0] {
             return Ok(None);
         }
-        let key = SampleArrays {
+        let key = TextureShapes {
             pipeline: Rc::as_ptr(draw.pipeline),
-            slots,
+            arrays,
+            cubes,
         };
         let variants = &mut self.modern.texture_cache.specialized;
         if let Some(program) = variants.get(&key)
@@ -978,14 +995,14 @@ impl Renderer {
         let mut pipeline = draw.pipeline.as_ref().clone();
         let stages = pipeline.software.as_mut().ok_or(RenderError::Unsupported)?;
         if let SoftwareVertex::Guest(vertex) = &mut stages.vertex
-            && slots[0] != 0
+            && (arrays[0] != 0 || cubes[0] != 0)
         {
-            *vertex = Rc::new(vertex.with_sample_arrays(slots[0]));
+            *vertex = Rc::new(vertex.with_texture_views(arrays[0], cubes[0]));
         }
         if let Some(pixel) = &mut stages.pixel
-            && slots[1] != 0
+            && (arrays[1] != 0 || cubes[1] != 0)
         {
-            *pixel = Rc::new(pixel.with_sample_arrays(slots[1]));
+            *pixel = Rc::new(pixel.with_texture_views(arrays[1], cubes[1]));
         }
         let captured;
         let vertex = match &stages.vertex {
@@ -1007,7 +1024,7 @@ impl Renderer {
         let pipeline = Rc::new(pipeline);
         variants.insert(
             key,
-            SampleArrayProgram {
+            TextureShapeProgram {
                 owner: Rc::downgrade(draw.pipeline),
                 pipeline: pipeline.clone(),
             },

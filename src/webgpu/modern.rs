@@ -649,7 +649,7 @@ impl Renderer {
         if indirect.is_none() && (draw.range.is_empty() || draw.instances.is_empty()) {
             return Ok(());
         }
-        let specialized = self.specialize_sample_arrays(draw)?;
+        let specialized = self.specialize_texture_views(draw)?;
         let rewritten = specialized.as_ref().map(|pipeline| Draw {
             pipeline,
             range: draw.range.clone(),

@@ -3612,6 +3612,11 @@ impl Program {
                                     mask = dimension.gradient_mask();
                                 } else if !comparison {
                                     filtered_pairs[texture as usize] |= 1 << sampler;
+                                    addressed_cubes[texture as usize] |=
+                                        matches!(
+                                            dimension,
+                                            TextureDimension::Cube | TextureDimension::CubeArray
+                                        ) && !matches!(stage, Stage::Vertex | Stage::Pixel);
                                 }
                             }
                             match operation {

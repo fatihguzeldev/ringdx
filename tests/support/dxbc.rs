@@ -3242,6 +3242,7 @@ fn sum_raw_buffer_lane(lane: u32) -> Vec<u32> {
     let mut words = vec![0x0500_0036, destination, 0, 0x4001, 0];
     for slot in 0..128 {
         let mut load = raw_load(destination, 1, 0);
+        load[5] = 0x0010_7006; // read the first word for each written lane
         load[6] = slot;
         words.extend(load);
         words.extend([0x0700_0000, destination, 0, 0x0010_0e46, 0, 0x0010_0e46, 1]);

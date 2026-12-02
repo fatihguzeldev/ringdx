@@ -8,7 +8,7 @@ use crate::{
         },
         programmable::IndexWidth,
     },
-    shaders::dxbc::{GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader, SystemValue},
+    shaders::dxbc::{GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader},
 };
 use std::{
     collections::HashMap,
@@ -32,6 +32,9 @@ struct Scratch {
     geometry_output: wgpu::Buffer,
     counts: wgpu::Buffer,
     raster: wgpu::Buffer,
+    local_prefix: wgpu::Buffer,
+    group_prefix: wgpu::Buffer,
+    arguments: wgpu::Buffer,
     capture_input: BufferMemory,
     capture_output: BufferMemory,
     raster_stream: BufferMemory,
@@ -40,9 +43,16 @@ struct Scratch {
 #[derive(Default)]
 pub(super) struct State {
     assemble: Option<wgpu::ComputePipeline>,
-    expand: Option<wgpu::ComputePipeline>,
+    strips: Option<Strips>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<*const GeometryShader, Compiled>,
+}
+
+struct Strips {
+    layout: wgpu::BindGroupLayout,
+    scan_group: wgpu::ComputePipeline,
+    scan_draw: wgpu::ComputePipeline,
+    expand: wgpu::ComputePipeline,
 }
 
 struct Compiled {
@@ -85,6 +95,7 @@ impl Renderer {
             emitted * (registers + 1) * 16,
             invocations * 4,
             vertices * registers * 16,
+            invocations * 4,
         ];
         let per_buffer_limit = self
             .limits
@@ -98,14 +109,23 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let allocate = |stride| self.geometry_buffer(max_primitives as u32, stride);
-        let [vertex_input, vertex_output, geometry_output, counts, raster] = bytes.map(allocate);
-        let (vertex_input, vertex_output, geometry_output, counts, raster) = (
-            vertex_input?,
-            vertex_output?,
-            geometry_output?,
-            counts?,
-            raster?,
-        );
+        let [
+            vertex_input,
+            vertex_output,
+            geometry_output,
+            counts,
+            raster,
+            local_prefix,
+        ] = bytes.map(allocate);
+        let (vertex_input, vertex_output, raster) = (vertex_input?, vertex_output?, raster?);
+        let group_prefix =
+            self.geometry_buffer((max_primitives as u32 * invocations).div_ceil(THREADS), 4)?;
+        let arguments = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D geometry raster arguments"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
         let scratch = Scratch {
             capture_input: self
                 .adopt_buffer_memory(vertex_input.clone(), vertex_input.size() as u32)?,
@@ -114,8 +134,11 @@ impl Renderer {
             raster_stream: self.adopt_buffer_memory(raster.clone(), raster.size() as u32)?,
             vertex_input,
             vertex_output,
-            geometry_output,
-            counts,
+            geometry_output: geometry_output?,
+            counts: counts?,
+            local_prefix: local_prefix?,
+            group_prefix,
+            arguments,
             raster,
         };
         let mut first = 0;
@@ -161,12 +184,6 @@ impl Renderer {
             GeometryOutput::TriangleStrip => 3,
         };
         let vertices = invocations * shader.max_vertices() * factor;
-        let position = shader
-            .outputs()
-            .iter()
-            .find(|output| output.system_value == SystemValue::Position)
-            .ok_or(RenderError::InvalidCall)?
-            .location;
         // Raster must consume the previous page before this page can reuse its buffers.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -208,15 +225,10 @@ impl Renderer {
             invocations,
             self.limits.max_compute_workgroups_per_dimension,
         )?;
-        let pipeline = self.geometry.expand.get_or_insert_with(|| {
-            kernel(
-                &self.device,
-                "Direct3D geometry strip assembly",
-                include_str!("geometry/expand.wgsl"),
-                "expand",
-                None,
-            )
-        });
+        let strips = self
+            .geometry
+            .strips
+            .get_or_insert_with(|| Strips::new(&self.device));
         let uniforms = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -226,8 +238,8 @@ impl Renderer {
                     shader.max_vertices(),
                     registers,
                     factor,
-                    position,
                     groups[0] * THREADS,
+                    invocations.div_ceil(THREADS),
                     0,
                     0,
                 ]),
@@ -235,17 +247,22 @@ impl Renderer {
             });
         let group = bind(
             &self.device,
-            &pipeline.get_bind_group_layout(0),
+            &strips.layout,
             [
                 &scratch.geometry_output,
                 &scratch.counts,
                 &scratch.raster,
                 &uniforms,
+                &scratch.local_prefix,
+                &scratch.group_prefix,
+                &scratch.arguments,
             ],
         );
-        encode(&mut encoder, pipeline, &group, groups);
+        encode(&mut encoder, &strips.scan_group, &group, groups);
+        encode(&mut encoder, &strips.scan_draw, &group, [1, 1]);
+        encode(&mut encoder, &strips.expand, &group, groups);
         self.queue.submit([encoder.finish()]);
-        self.render_modern(
+        self.render_modern_draw(
             &Draw {
                 geometry: None,
                 streams: &[Some(VertexStream {
@@ -263,6 +280,7 @@ impl Renderer {
                 ..*draw
             },
             scopes,
+            Some(&scratch.arguments),
         )
     }
 
@@ -500,6 +518,53 @@ impl Renderer {
     }
 }
 
+impl Strips {
+    fn new(device: &wgpu::Device) -> Self {
+        use wgpu::BufferBindingType::{Storage, Uniform};
+
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Direct3D geometry strip resources"),
+            entries: &[
+                compute::buffer_layout(0, Storage { read_only: true }, 16),
+                compute::buffer_layout(1, Storage { read_only: true }, 4),
+                compute::buffer_layout(2, Storage { read_only: false }, 16),
+                compute::buffer_layout(3, Uniform, 32),
+                compute::buffer_layout(4, Storage { read_only: false }, 4),
+                compute::buffer_layout(5, Storage { read_only: false }, 4),
+                compute::buffer_layout(6, Storage { read_only: false }, 16),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Direct3D geometry strip pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Direct3D geometry strip assembly"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("geometry/expand.wgsl").into()),
+        });
+        let pipeline = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Direct3D geometry strip assembly"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let scan_group = pipeline("scan_group");
+        let scan_draw = pipeline("scan_draw");
+        let expand = pipeline("expand");
+        Self {
+            layout,
+            scan_group,
+            scan_draw,
+            expand,
+        }
+    }
+}
+
 impl State {
     fn program(&mut self, device: &wgpu::Device, shader: &Rc<GeometryShader>) -> &Compiled {
         let key = Rc::as_ptr(shader);
@@ -571,12 +636,12 @@ fn kernel(
     })
 }
 
-fn bind(
+fn bind<const N: usize>(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    buffers: [&wgpu::Buffer; 4],
+    buffers: [&wgpu::Buffer; N],
 ) -> wgpu::BindGroup {
-    let entries: [_; 4] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+    let entries: [_; N] = std::array::from_fn(|i| wgpu::BindGroupEntry {
         binding: i as u32,
         resource: buffers[i].as_entire_binding(),
     });

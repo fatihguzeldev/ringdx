@@ -149,6 +149,7 @@ struct Command {
     bindings: Rc<Bindings>,
     viewport: Viewport,
     range: Range<u32>,
+    indirect: Option<wgpu::Buffer>,
     base_vertex: i32,
     instances: Range<u32>,
     ids: Option<Rc<draw_ids::Binding>>,
@@ -211,6 +212,15 @@ impl State {
 
 impl Renderer {
     pub(super) fn render_modern(&mut self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> Result<()> {
+        self.render_modern_draw(draw, scopes, None)
+    }
+
+    pub(super) fn render_modern_draw(
+        &mut self,
+        draw: &Draw<'_>,
+        scopes: &[BufferMemory],
+        indirect: Option<&wgpu::Buffer>,
+    ) -> Result<()> {
         self.live()?;
         if draw.range.start > draw.range.end
             || draw.instances.start > draw.instances.end
@@ -356,7 +366,7 @@ impl Renderer {
             let packed = cache.prepare(self, draw, validated.vertices);
             self.modern.packed = cache;
             let packed = packed?;
-            return self.render_modern(&packed.draw(draw), scopes);
+            return self.render_modern_draw(&packed.draw(draw), scopes, indirect);
         }
         uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits, self.device.features())?;
@@ -413,6 +423,7 @@ impl Renderer {
             occlusion_run,
             viewport: draw.viewport,
             range: draw.range.clone(),
+            indirect: indirect.cloned(),
             base_vertex: draw.base_vertex,
             instances: draw.instances.clone(),
             ids,
@@ -700,7 +711,9 @@ impl Renderer {
                         ids = current;
                     }
                 }
-                if command.bindings.index.is_some() {
+                if let Some(buffer) = &command.indirect {
+                    pass.draw_indirect(buffer, 0);
+                } else if command.bindings.index.is_some() {
                     pass.draw_indexed(
                         command.range.clone(),
                         command.base_vertex,

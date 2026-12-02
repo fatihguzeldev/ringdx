@@ -530,7 +530,7 @@ async fn verify_volume_transfers(
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{CpuAccess, Error, MapMode, Texture3DDesc, TextureBind, TextureBox, TextureUsage, VolumeData},
-        graphics::Rect,
+        graphics::{Rect, TypedFormat},
     };
 
     let context = device.immediate_context();
@@ -602,6 +602,16 @@ async fn verify_volume_transfers(
     }
     map0.unmap().map_err(js)?;
     map1.unmap().map_err(js)?;
+
+    let cast = device.create_texture_3d(Texture3DDesc {
+        format: PixelFormat::Typed(TypedFormat::Rgba8Uint), ..stage
+    }, None).map_err(js)?;
+    context.copy_texture_3d(renderer, &cast, &source).map_err(js)?;
+    let cast_map = context.map_texture_3d(renderer, &cast, 0, MapMode::Read).await.map_err(js)?;
+    if read(&cast_map, 1, 1, 1) != blue || read(&cast_map, 0, 0, 1) != red {
+        return Err(js("Compatible volume copy changed typed color bits"));
+    }
+    cast_map.unmap().map_err(js)?;
 
     let dynamic = device.create_texture_3d(Texture3DDesc {
         mip_levels: 1, bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Dynamic, ..desc

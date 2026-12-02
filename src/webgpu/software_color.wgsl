@@ -236,3 +236,48 @@ fn raster_merge_fragment_color(visible: u32, shader: array<vec4<u32>, 8>, per_sa
         (*samples)[index] = raster_color_sample((*samples)[index], input, state);
     }
 }
+
+fn raster_unpack_color(words: vec4<u32>, widths: vec4<u32>) -> vec4<u32> {
+    var channels: vec4<u32>;
+    var offset = 0u;
+    for (var lane = 0u; lane < 4u; lane++) {
+        let width = widths[lane];
+        if width != 0u {
+            channels[lane] = (words[offset / 32u] >> (offset % 32u)) & raster_width_mask(width);
+        }
+        offset += width;
+    }
+    return channels;
+}
+
+fn raster_pack_color(channels: vec4<u32>, widths: vec4<u32>) -> vec4<u32> {
+    var words: vec4<u32>;
+    var offset = 0u;
+    for (var lane = 0u; lane < 4u; lane++) {
+        let width = widths[lane];
+        if width != 0u {
+            words[offset / 32u] |= (channels[lane] & raster_width_mask(width)) << (offset % 32u);
+        }
+        offset += width;
+    }
+    return words;
+}
+
+fn raster_decode_float_color(bits: vec4<u32>, widths: vec4<u32>, kind: u32) -> vec4<f32> {
+    return vec4<f32>(
+        raster_decode_channel(bits.r, widths.r, 0u, kind),
+        raster_decode_channel(bits.g, widths.g, 1u, kind),
+        raster_decode_channel(bits.b, widths.b, 2u, kind),
+        raster_decode_channel(bits.a, widths.a, 3u, kind)
+    );
+}
+
+fn raster_encode_color(bits: vec4<u32>, widths: vec4<u32>, kind: u32) -> vec4<u32> {
+    var channels: vec4<u32>;
+    for (var lane = 0u; lane < 4u; lane++) {
+        if widths[lane] != 0u {
+            channels[lane] = raster_encode_channel(bits[lane], widths[lane], lane, kind);
+        }
+    }
+    return channels;
+}

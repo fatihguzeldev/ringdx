@@ -1,5 +1,6 @@
 use super::{
-    COLOR, OUTPUT, RASTER, SAMPLES, color_kind, depth_kind, depth_words, encode, kernel, uniform,
+    COLOR, ColorLayout, OUTPUT, RASTER, SAMPLES, color_kind, depth_kind, depth_words, encode,
+    kernel, uniform,
 };
 use crate::{
     graphics::{
@@ -188,6 +189,11 @@ impl Renderer {
         }
         let first_attachment = draw.attachments().next().ok_or(RenderError::InvalidCall)?;
         let samples = first_attachment.sample_count();
+        if samples != SAMPLES
+            && draw.targets[0].is_some_and(|image| !super::native::supports(image.format()))
+        {
+            return Err(RenderError::Unsupported);
+        }
         let triangle_count = (draw.range.end - draw.range.start) / 3;
         let total = triangle_count
             .checked_mul(draw.instances.end - draw.instances.start)
@@ -576,7 +582,8 @@ fn params(
             ]
         })
     };
-    let mut words = Vec::with_capacity(60);
+    let color_layout = draw.targets[0].and_then(|image| ColorLayout::select(image.format()));
+    let mut words = Vec::with_capacity(68);
     words.extend(
         [
             viewport.x,
@@ -618,9 +625,7 @@ fn params(
     words.extend(stencil(draw.raster.ccw_stencil.or(draw.raster.stencil)));
     words.extend([
         u32::from(draw.targets[0].is_some()),
-        draw.targets[0]
-            .and_then(|target| color_kind(target.format()))
-            .unwrap_or(2),
+        color_layout.map_or(2, |layout| layout.kind as u32),
         u32::from(color.write_mask & draw.pipeline.pixel_target_write_masks()[0]),
         u32::from(color.blend.is_some()),
     ]);
@@ -628,5 +633,7 @@ fn params(
     words.extend(blend(color.blend.map(|values| values[1])));
     words.extend(draw.blend_constant.map(f32::to_bits));
     words.extend([first, bounded, 0, 0]);
+    words.extend(color_layout.map_or([8; 4], |layout| layout.widths));
+    words.extend([color_layout.map_or(1, ColorLayout::words), 0, 0, 0]);
     words
 }

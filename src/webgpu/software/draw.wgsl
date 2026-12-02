@@ -20,6 +20,8 @@ struct SoftwareParams {
     alpha: vec4<u32>,
     constant_color: vec4<f32>,
     assembly: vec4<u32>,
+    color_widths: vec4<u32>,
+    color_words: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
@@ -72,14 +74,6 @@ fn software_stencil(clockwise: bool) -> RasterStencil {
     return RasterStencil(state.x != 0u, state.y, state.z, state.w, ops.x, ops.y, ops.z, ops.w);
 }
 
-fn software_unpack_color(bits: u32) -> vec4<u32> {
-    return (vec4<u32>(bits) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
-}
-
-fn software_pack_color(color: vec4<u32>) -> u32 {
-    return color.r | (color.g << 8u) | (color.b << 16u) | (color.a << 24u);
-}
-
 fn software_pixel(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     if any(pixel >= draw_params.scissor.zw) { return 0u; }
@@ -94,7 +88,14 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     var colors: array<vec4<u32>, 8>;
     var depths: array<RasterDepthStencilSample, 8>;
     for (var i = 0u; i < samples; i++) {
-        if has_color { colors[i] = software_unpack_color(target_color[base + i]); }
+        if has_color {
+            let offset = (base + i) * draw_params.color_words.x;
+            var packed: vec4<u32>;
+            for (var word = 0u; word < draw_params.color_words.x; word++) {
+                packed[word] = target_color[offset + word];
+            }
+            colors[i] = raster_unpack_color(packed, draw_params.color_widths);
+        }
         if has_depth {
             let offset = (base + i) * depth_words;
             let raw = target_depth[offset];
@@ -186,7 +187,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         passed += countOneBits(visible);
         if has_color {
             let state = RasterColorState(
-                RasterColorFormat(draw_params.color_state.y, vec4<u32>(8u)),
+                RasterColorFormat(draw_params.color_state.y, draw_params.color_widths),
                 draw_params.color_state.z, draw_params.color_state.w != 0u,
                 RasterBlend(draw_params.rgb.x, draw_params.rgb.y, draw_params.rgb.z),
                 RasterBlend(draw_params.alpha.x, draw_params.alpha.y, draw_params.alpha.z),
@@ -196,7 +197,13 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         }
     }
     for (var i = 0u; i < samples; i++) {
-        if has_color { target_color[base + i] = software_pack_color(colors[i]); }
+        if has_color {
+            let offset = (base + i) * draw_params.color_words.x;
+            let packed = raster_pack_color(colors[i], draw_params.color_widths);
+            for (var word = 0u; word < draw_params.color_words.x; word++) {
+                target_color[offset + word] = packed[word];
+            }
+        }
         if has_depth {
             let offset = (base + i) * depth_words;
             target_depth[offset] = depths[i].depth

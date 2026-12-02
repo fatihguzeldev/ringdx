@@ -763,6 +763,8 @@ impl Render for Renderer {
             let color = layout.is_some();
             let attachment = typed::Layout::color_attachment(format, features);
             let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
+            let software_eight =
+                attachment.is_some() && software::format_supported(PixelFormat::Typed(format));
             return TextureSupport {
                 texture_1d: color,
                 texture_2d: color,
@@ -774,10 +776,11 @@ impl Render for Renderer {
                 render_target: attachment.is_some(),
                 blendable: flags.contains(Flags::BLENDABLE),
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4),
-                sample_count_eight: software::format_supported(PixelFormat::Typed(format)),
+                sample_count_eight: software_eight,
                 multisample_resolve: flags
-                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
-                multisample_load: flags.contains(Flags::MULTISAMPLE_X4),
+                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
+                    || software_eight && !format.is_integer(),
+                multisample_load: flags.contains(Flags::MULTISAMPLE_X4) || software_eight,
                 cpu_lockable: true,
                 ..Default::default()
             };

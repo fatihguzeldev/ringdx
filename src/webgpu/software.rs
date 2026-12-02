@@ -1,8 +1,10 @@
 use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat, WeakImage};
+use crate::graphics::{Image, PixelFormat, RenderError, WeakImage};
+use color_layout::{ColorLayout, Kind};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
+mod color_layout;
 mod draw;
 mod native;
 mod native_depth;
@@ -16,8 +18,9 @@ const COLOR: &str = include_str!("software_color.wgsl");
 pub(super) struct State {
     surfaces: HashMap<u64, Surface>,
     clear: Option<wgpu::ComputePipeline>,
+    clear_color: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
-    sampled: [Option<wgpu::ComputePipeline>; 3],
+    sampled: [Option<wgpu::ComputePipeline>; 6],
     draw: draw::State,
     native: native::State,
     native_depth: native_depth::State,
@@ -51,13 +54,7 @@ fn depth_words(format: PixelFormat) -> u32 {
 }
 
 pub(super) fn color_kind(format: PixelFormat) -> Option<u32> {
-    Some(match format {
-        PixelFormat::Abgr8888 | PixelFormat::Argb8888 => 2,
-        PixelFormat::Abgr8888Srgb | PixelFormat::Argb8888Srgb => 4,
-        PixelFormat::Typed(TypedFormat::Rgba8Uint) => 5,
-        PixelFormat::Typed(TypedFormat::Rgba8Sint) => 6,
-        _ => return None,
-    })
+    ColorLayout::select(format).map(|color| color.kind as u32)
 }
 
 fn kernel(device: &wgpu::Device, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
@@ -148,7 +145,10 @@ impl Renderer {
         let size = u64::from(image.width())
             * u64::from(image.height())
             * u64::from(image.sample_count())
-            * u64::from(depth_words(image.format()))
+            * u64::from(
+                ColorLayout::select(image.format())
+                    .map_or_else(|| depth_words(image.format()), ColorLayout::words),
+            )
             * 4;
         if size
             > self
@@ -172,20 +172,51 @@ impl Renderer {
         if image.leased() {
             return Err(RenderError::WouldBlock);
         }
-        let kind = color_kind(image.format()).ok_or(RenderError::Unsupported)?;
-        let (index, format, format_name, shader_value) = match kind {
-            5 => (1, wgpu::TextureFormat::Rgba8Uint, "rgba8uint", "channels"),
-            6 => (
+        let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
+        let narrow = layout.widths.into_iter().all(|width| width <= 8);
+        let (index, format, format_name, shader_value) = match (layout.kind, narrow) {
+            (Kind::Uint, true) => (
+                1,
+                wgpu::TextureFormat::Rgba8Uint,
+                "rgba8uint",
+                PlaneValue::Unsigned,
+            ),
+            (Kind::Sint, true) => (
                 2,
                 wgpu::TextureFormat::Rgba8Sint,
                 "rgba8sint",
-                "bitcast<vec4<i32>>(channels << vec4<u32>(24u)) >> vec4<u32>(24u)",
+                PlaneValue::Signed,
             ),
+            (Kind::Uint, false) => (
+                4,
+                wgpu::TextureFormat::Rgba32Uint,
+                "rgba32uint",
+                PlaneValue::Unsigned,
+            ),
+            (Kind::Sint, false) => (
+                5,
+                wgpu::TextureFormat::Rgba32Sint,
+                "rgba32sint",
+                PlaneValue::Signed,
+            ),
+            (Kind::Unorm | Kind::Srgb, true)
+                if layout
+                    .widths
+                    .into_iter()
+                    .all(|width| matches!(width, 0 | 8)) =>
+            {
+                (
+                    0,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    "rgba8unorm",
+                    PlaneValue::Normalized,
+                )
+            }
             _ => (
-                0,
-                wgpu::TextureFormat::Rgba8Unorm,
-                "rgba8unorm",
-                "vec4<f32>(channels) / 255.0",
+                3,
+                wgpu::TextureFormat::Rgba32Float,
+                "rgba32float",
+                PlaneValue::Float,
             ),
         };
         if let Some((revision, view)) = self
@@ -233,9 +264,10 @@ impl Renderer {
             ..Default::default()
         });
         let pipeline = self.software.sampled[index].get_or_insert_with(|| {
-            let source = include_str!("software/sample_planes.wgsl")
+            let scatter = include_str!("software/sample_planes.wgsl")
                 .replace("SAMPLE_FORMAT", format_name)
-                .replace("SAMPLE_VALUE", shader_value);
+                .replace("SAMPLE_VALUE", shader_value.source());
+            let source = [RASTER, OUTPUT, COLOR, &scatter].join("\n");
             kernel(
                 &self.device,
                 "Direct3D software sample planes",
@@ -243,6 +275,11 @@ impl Renderer {
                 "write_planes",
             )
         });
+        let [r, g, b, a] = layout.widths;
+        let params = uniform(
+            &self.device,
+            &[r, g, b, a, layout.words(), layout.kind as u32, 0, 0],
+        );
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D software sample plane copy"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -254,6 +291,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&write),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
                 },
             ],
         });
@@ -271,44 +312,48 @@ impl Renderer {
     }
 
     pub(super) fn clear_software_color(&mut self, image: &Image, color: [f32; 4]) -> Result<()> {
-        match color_kind(image.format()) {
-            Some(5 | 6) => {
-                let signed = color_kind(image.format()) == Some(6);
-                let packed = color.map(|value| {
-                    let integer = crate::graphics::typed_format::integer_rtv_clear(value, signed);
-                    if signed {
-                        (integer.clamp(-128., 127.) as i8) as u8
-                    } else {
-                        integer.clamp(0., 255.) as u8
-                    }
-                });
-                return self.clear_software_words(image, &[(u32::from_le_bytes(packed), u32::MAX)]);
-            }
-            Some(2 | 4) => {}
-            _ => return Err(RenderError::Unsupported),
-        }
-        let pixels = color.map(|value| f64::from(value.clamp(0., 1.)));
-        let convert = |(lane, mut value): (usize, f64)| {
-            if image.format().is_srgb() && lane != 3 {
-                value = if value <= 0.0031308 {
-                    value * 12.92
-                } else {
-                    1.055 * value.powf(1. / 2.4) - 0.055
-                };
-            }
-            ((value * 255.).round_ties_even() as u32) << (8 * lane)
+        let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
+        use crate::graphics::typed_format::integer_rtv_clear;
+        let raw = match layout.kind {
+            Kind::Uint => color.map(|value| integer_rtv_clear(value, false) as u32),
+            Kind::Sint => color.map(|value| integer_rtv_clear(value, true) as i32 as u32),
+            _ => color.map(f32::to_bits),
         };
-        self.clear_software_words(
-            image,
-            &[(
-                pixels
-                    .into_iter()
-                    .enumerate()
-                    .map(convert)
-                    .fold(0, |a, b| a | b),
-                u32::MAX,
-            )],
-        )
+        self.flush()?;
+        let samples = self.software_surface(image)?;
+        let groups = (samples.size() / 4).div_ceil(64) as u32;
+        let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
+        let mut constants = [0u32; 12];
+        constants[..4].copy_from_slice(&raw);
+        constants[4..8].copy_from_slice(&layout.widths);
+        constants[8..].copy_from_slice(&[layout.words(), x * 64, layout.kind as u32, 0]);
+        let params = uniform(&self.device, &constants);
+        let pipeline = self.software.clear_color.get_or_insert_with(|| {
+            let source = [
+                RASTER,
+                OUTPUT,
+                COLOR,
+                include_str!("software/clear_color.wgsl"),
+            ]
+            .join("\n");
+            kernel(
+                &self.device,
+                "D3D11 software color clear",
+                &source,
+                "clear_colors",
+            )
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encode(
+            &mut encoder,
+            &self.device,
+            pipeline,
+            &[&samples, &params],
+            [x, groups.div_ceil(x)],
+        );
+        self.queue.submit([encoder.finish()]);
+        image.mark_gpu_write();
+        Ok(())
     }
 
     pub(super) fn clear_software_depth(
@@ -403,31 +448,55 @@ impl Renderer {
     }
 
     pub(super) fn resolve_software_surface(&mut self, source: &Image, dest: &Image) -> Result<()> {
+        let layout = ColorLayout::select(source.format()).ok_or(RenderError::InvalidCall)?;
         if source.sample_count() != SAMPLES
             || dest.sample_count() != 1
             || source.format() != dest.format()
             || source.bounds() != dest.bounds()
-            || !matches!(color_kind(source.format()), Some(2 | 4))
+            || matches!(layout.kind, Kind::Uint | Kind::Sint)
         {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
         let from = self.software_surface(source)?;
         let to = self.realize(dest, true)?;
-        let pitch = (dest.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let format = to.gpu.texture.format();
+        let bytes = format
+            .block_copy_size(None)
+            .ok_or(RenderError::Unsupported)?;
+        let pitch = (dest.width() * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let size = u64::from(pitch) * u64::from(dest.height());
+        if size
+            > self
+                .limits
+                .max_buffer_size
+                .min(self.limits.max_storage_buffer_binding_size)
+        {
+            return Err(RenderError::OutOfMemory);
+        }
+        let pixels_per_cell = (4 / bytes).max(1);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software color resolve"),
-            size: u64::from(pitch) * u64::from(dest.height()),
+            size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let [r, g, b, a] = layout.widths;
         let params = uniform(
             &self.device,
             &[
                 source.width(),
                 source.height(),
                 pitch / 4,
-                u32::from(source.format().is_srgb()),
+                layout.kind as u32,
+                r,
+                g,
+                b,
+                a,
+                layout.words(),
+                bytes,
+                u32::from(format == super::image::COLOR),
+                0,
             ],
         );
         let pipeline = self.software.resolve.get_or_insert_with(|| {
@@ -445,7 +514,10 @@ impl Renderer {
             &self.device,
             pipeline,
             &[&from, &staging, &params],
-            [source.width().div_ceil(8), source.height().div_ceil(8)],
+            [
+                source.width().div_ceil(8 * pixels_per_cell),
+                source.height().div_ceil(8),
+            ],
         );
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
@@ -462,5 +534,34 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.mark(dest);
         Ok(())
+    }
+}
+
+enum PlaneValue {
+    Unsigned,
+    Signed,
+    Float,
+    Normalized,
+}
+
+impl PlaneValue {
+    fn source(self) -> &'static str {
+        match self {
+            Self::Unsigned => {
+                "select(bits, vec4<u32>(0u, 0u, 0u, 1u), params.widths == vec4<u32>(0u))"
+            }
+            Self::Signed => {
+                "vec4<i32>(
+                integer_component(bits.r, params.widths.r, 0u),
+                integer_component(bits.g, params.widths.g, 1u),
+                integer_component(bits.b, params.widths.b, 2u),
+                integer_component(bits.a, params.widths.a, 3u)
+            )"
+            }
+            Self::Float => "raster_decode_float_color(bits, params.widths, params.shape.y)",
+            Self::Normalized => {
+                "raster_decode_float_color(bits, params.widths, RASTER_COLOR_UNORM)"
+            }
+        }
     }
 }

@@ -1,29 +1,55 @@
+struct ColorResolve {
+    extent: vec4<u32>,
+    widths: vec4<u32>,
+    shape: vec4<u32>,
+}
+
 @group(0) @binding(0) var<storage, read> samples: array<u32>;
 @group(0) @binding(1) var<storage, read_write> output: array<u32>;
-@group(0) @binding(2) var<uniform> params: vec4<u32>;
+@group(0) @binding(2) var<uniform> params: ColorResolve;
 
-fn unpack_rgba8(word: u32) -> vec4<u32> {
-    return (vec4<u32>(word) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
+fn resolve_color(pixel: vec2<u32>) -> vec4<u32> {
+    let base = (pixel.x + pixel.y * params.extent.x) * 8u;
+    let kind = params.extent.w;
+    var color: vec4<f32>;
+    for (var sample = 0u; sample < 8u; sample++) {
+        let index = (base + sample) * params.shape.x;
+        var packed: vec4<u32>;
+        for (var word = 0u; word < params.shape.x; word++) {
+            packed[word] = samples[index + word];
+        }
+        let bits = raster_unpack_color(packed, params.widths);
+        color += raster_decode_float_color(bits, params.widths, kind) * 0.125;
+    }
+    let bits = raster_encode_color(bitcast<vec4<u32>>(color), params.widths, kind);
+    if params.shape.z != 0u {
+        // Legacy colors expand to the renderer's byte-wise BGRA carrier. An
+        // encoded sRGB target still carries the same encoded bytes.
+        let bgra = raster_decode_float_color(bits, params.widths, RASTER_COLOR_UNORM).bgra;
+        let channels = raster_encode_color(bitcast<vec4<u32>>(bgra), vec4<u32>(8u), RASTER_COLOR_UNORM);
+        return raster_pack_color(channels, vec4<u32>(8u));
+    }
+    return raster_pack_color(bits, params.widths);
 }
 
 @compute @workgroup_size(8, 8)
 fn resolve_samples(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= params.xy) { return; }
-    let base = 8u * (id.x + id.y * params.x);
-    var color = vec4<f32>(0.0);
-    for (var sample = 0u; sample < 8u; sample++) {
-        var value = vec4<f32>(unpack_rgba8(samples[base + sample])) / 255.0;
-        if params.w != 0u {
-            value = vec4<f32>(raster_srgb_decode(value.r), raster_srgb_decode(value.g), raster_srgb_decode(value.b), value.a);
+    let bytes = params.shape.y;
+    let pixels_per_cell = max(1u, 4u / bytes);
+    let x = id.x * pixels_per_cell;
+    if x >= params.extent.x || id.y >= params.extent.y { return; }
+    let row = id.y * params.extent.z;
+    if pixels_per_cell > 1u {
+        var value = 0u;
+        for (var lane = 0u; lane < pixels_per_cell && x + lane < params.extent.x; lane++) {
+            value |= resolve_color(vec2<u32>(x + lane, id.y)).x << (lane * bytes * 8u);
         }
-        color += value;
+        output[row + id.x] = value;
+    } else {
+        let packed = resolve_color(vec2<u32>(x, id.y));
+        let words = bytes / 4u;
+        for (var word = 0u; word < words; word++) {
+            output[row + x * words + word] = packed[word];
+        }
     }
-    color *= 0.125;
-    let kind = select(RASTER_COLOR_UNORM, RASTER_COLOR_SRGB, params.w != 0u);
-    let raw = bitcast<vec4<u32>>(color);
-    let r = raster_encode_channel(raw.r, 8u, 0u, kind);
-    let g = raster_encode_channel(raw.g, 8u, 1u, kind);
-    let b = raster_encode_channel(raw.b, 8u, 2u, kind);
-    let a = raster_encode_channel(raw.a, 8u, 3u, kind);
-    output[id.x + id.y * params.z] = b | (g << 8u) | (r << 16u) | (a << 24u);
 }

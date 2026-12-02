@@ -413,6 +413,97 @@ impl Probe {
                 )));
             }
         }
+        use ringdx::graphics::TypedFormat;
+        ctx.set_depth_stencil_state(None, 0).map_err(js)?;
+        for (format, components) in [
+            (TypedFormat::R16Float, 1),
+            (TypedFormat::Rg32Float, 2),
+            (TypedFormat::Rgba16Float, 4),
+        ] {
+            let desc = Texture2DDesc {
+                format: PixelFormat::Typed(format),
+                bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                width: 3,
+                ..desc
+            };
+            let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+            let rtv = device.create_render_target_view(&multisample).map_err(js)?;
+            let sampled = device
+                .create_shader_resource_view(&multisample, 0, 1)
+                .map_err(js)?;
+            let render = device.create_texture_2d(desc, None).map_err(js)?;
+            let read = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..desc
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            let output = device.create_render_target_view(&render).map_err(js)?;
+            ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            ctx.set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 3.,
+                height: 2.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+            ctx.set_blend_state(None, None, 4).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [0.5, 0.25, 0.75, 1.0])
+                .map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&render, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            let load = device
+                .create_pixel_shader(&modern_shader_bytes::multisample_texture_load_shader(8, 2))
+                .map_err(js)?;
+            ctx.set_render_targets(Some(&output), None).map_err(js)?;
+            for (use_load, expected) in [
+                (false, [0.4375f32, 0.34375, 0.65625, 1.0]),
+                (true, [0., 1., 0., 1.]),
+            ] {
+                if use_load {
+                    ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
+                        .map_err(js)?;
+                    ctx.set_pixel_shader(Some(&load)).map_err(js)?;
+                    ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+                    ctx.draw(renderer, 3, 0).map_err(js)?;
+                }
+                ctx.copy_texture_2d(renderer, &read, &render).map_err(js)?;
+                let map = ctx
+                    .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let pixel_size = format.bytes_per_pixel() as usize;
+                for row in map.bytes().unwrap().chunks_exact(map.row_pitch() as usize) {
+                    for pixel in row[..3 * pixel_size].chunks_exact(pixel_size) {
+                        for lane in 0..components {
+                            let value = if format == TypedFormat::Rg32Float {
+                                f32::from_le_bytes(pixel[lane * 4..][..4].try_into().unwrap())
+                            } else {
+                                half::f16::from_le_bytes(pixel[lane * 2..][..2].try_into().unwrap())
+                                    .to_f32()
+                            };
+                            if value != expected[lane] {
+                                return Err(js(format!(
+                                    "8x {format:?} load={use_load}, got {value} expected {}",
+                                    expected[lane]
+                                )));
+                            }
+                        }
+                    }
+                }
+                map.unmap().map_err(js)?;
+            }
+            ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
+                .map_err(js)?;
+        }
         Ok(())
     }
 }

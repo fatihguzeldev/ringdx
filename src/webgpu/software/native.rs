@@ -1,9 +1,20 @@
 use super::{COLOR, OUTPUT, RASTER, kernel, uniform};
 use crate::{
-    graphics::Image,
+    graphics::{Image, PixelFormat, TypedFormat},
     webgpu::{Renderer, Resident, Result},
 };
 use std::{collections::HashMap, rc::Rc};
+
+pub(super) fn supports(format: PixelFormat) -> bool {
+    matches!(
+        format,
+        PixelFormat::Abgr8888
+            | PixelFormat::Argb8888
+            | PixelFormat::Abgr8888Srgb
+            | PixelFormat::Argb8888Srgb
+            | PixelFormat::Typed(TypedFormat::Rgba8Uint | TypedFormat::Rgba8Sint)
+    )
+}
 
 #[derive(Default)]
 pub(super) struct State {

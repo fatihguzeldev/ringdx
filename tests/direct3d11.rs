@@ -159,6 +159,61 @@ fn immediate_bindings_survive_context_reacquisition_and_release_with_the_device(
 }
 
 #[test]
+fn geometry_buffers_validate_size_usage_and_device_ownership() {
+    use ringdx::direct3d11::{BufferBind, BufferDesc, BufferUsage};
+
+    let queue = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let immutable = BufferDesc {
+        byte_width: 8,
+        bind: BufferBind::VERTEX | BufferBind::INDEX,
+        usage: BufferUsage::Immutable,
+    };
+    assert!(matches!(
+        device.create_buffer(immutable, None),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    assert!(matches!(
+        device.create_buffer(immutable, Some(&[0; 7])),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    let buffer = device.create_buffer(immutable, Some(&[0; 9])).unwrap();
+    assert_eq!(buffer.desc(), immutable);
+    assert!(buffer.device().same_object(&device));
+    assert!(buffer.same_object(&buffer.clone()));
+    assert!(!buffer.same_object(&device.create_buffer(immutable, Some(&[0; 8])).unwrap()));
+    assert_eq!(
+        device.immediate_context().update_buffer(&buffer, &[0; 8]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+
+    let mutable = device
+        .create_buffer(
+            BufferDesc {
+                usage: BufferUsage::Default,
+                ..immutable
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        sibling.immediate_context().update_buffer(&mutable, &[7; 8]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        device.immediate_context().update_buffer(&mutable, &[0; 7]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    device
+        .immediate_context()
+        .update_buffer(&mutable, &[7; 8])
+        .unwrap();
+}
+
+#[test]
 fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
     use ringdx::{direct3d::programmed as d3d9, graphics::PixelFormat};
 

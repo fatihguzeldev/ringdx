@@ -1,8 +1,10 @@
 use super::{Error, ImmediateContext, RenderTargetView, Result, TextureStorage};
+use crate::graphics::DeviceLimits;
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
+    pub(super) limits: DeviceLimits,
 }
 
 #[derive(Default)]

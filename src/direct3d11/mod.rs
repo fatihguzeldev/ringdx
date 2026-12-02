@@ -7,7 +7,9 @@ use std::{cell::RefCell, rc::Rc};
 
 mod command_list;
 mod context;
+mod resources;
 pub use command_list::{CommandList, DeferredContext};
+pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);
@@ -37,6 +39,7 @@ impl Device {
             dxgi::Device::new(adapter, renderer),
             Rc::new(context::ContextState {
                 bindings: RefCell::default(),
+                limits: renderer.device_limits(),
             }),
         )
     }

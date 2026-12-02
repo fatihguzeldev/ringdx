@@ -1099,11 +1099,7 @@ impl Shader {
     }
 
     pub(crate) fn software_fragment_needs_quad(&self) -> bool {
-        self.program
-            .instructions
-            .iter()
-            .filter_map(tokens::Step::write)
-            .any(|instruction| instruction.operation.needs_quad())
+        self.program.pixel_needs_quad
     }
 
     #[cfg(target_arch = "wasm32")]

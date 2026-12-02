@@ -798,6 +798,7 @@ pub(super) struct Program {
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
     pub uses_texture_load: bool,
+    pub pixel_needs_quad: bool,
     pub geometry: GeometryDeclarations,
     pub indexed_input: IndexedInputs,
     pub control_output: IndexedInputs,
@@ -4116,6 +4117,12 @@ impl Program {
             flow.returned().outputs
         };
         program.declared_outputs = output_masks;
+        program.pixel_needs_quad = stage == Stage::Pixel
+            && program
+                .instructions
+                .iter()
+                .filter_map(Step::write)
+                .any(|instruction| instruction.operation.needs_quad());
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);

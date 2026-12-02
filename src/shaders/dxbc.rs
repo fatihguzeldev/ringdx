@@ -136,7 +136,11 @@ const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
+pub(crate) const EXTENDED_STAGE_SRV_ARENA: u32 = 152;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wgsl::pack_stage_buffer_srvs;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
 pub(crate) const COHERENT_GROUPS_BINDING: u32 = 154;
 

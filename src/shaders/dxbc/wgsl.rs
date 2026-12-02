@@ -11,6 +11,8 @@ use std::fmt::Write;
 #[cfg(target_arch = "wasm32")]
 mod captured_interpolation;
 mod compute;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use compute::pack_stage_buffer_srvs;
 mod geometry;
 mod pull_interpolation;
 mod resource_info;

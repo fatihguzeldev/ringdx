@@ -16,6 +16,39 @@ use crate::{
 };
 use std::{ops::Range, rc::Rc};
 
+struct IndirectDraw {
+    prepared: Rc<PreparedDraw>,
+    indexed: bool,
+    occlusion: Rc<Vec<modern::BufferMemory>>,
+    counted_occlusion: Rc<Vec<modern::BufferMemory>>,
+    stream_queries: Rc<Vec<modern::StreamOutputQueryScope>>,
+    predicate: Option<modern::Predicate>,
+}
+
+impl IndirectDraw {
+    fn packet(&self) -> Result<modern::Draw<'_>> {
+        let indices = if self.indexed {
+            Some(
+                self.prepared
+                    .indices
+                    .as_ref()
+                    .map_err(|&error| error)?
+                    .as_ref()
+                    .ok_or(Error::UNSUPPORTED)?,
+            )
+        } else {
+            None
+        };
+        Ok(modern::Draw {
+            occlusion_counts: &self.counted_occlusion,
+            predicate: self.predicate.as_ref(),
+            ..self
+                .prepared
+                .packet(indices, 0..0, 0, 0..0, &self.stream_queries)
+        })
+    }
+}
+
 pub(super) struct PreparedDraw {
     targets: [Option<Rc<AttachmentState>>; modern::COLOR_TARGET_SLOTS],
     depth: Option<Rc<AttachmentState>>,
@@ -704,35 +737,81 @@ impl ImmediateContext {
         offset: u32,
         indexed: bool,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
-        arguments.check_indirect(&self.0, offset, if indexed { 20 } else { 16 })?;
-        let Some(prepared) = self.context_state().prepared(false)? else {
+        let Some(draw) = self.prepare_indirect_draw(renderer, arguments, offset, indexed)? else {
             return Ok(());
         };
-        let indices = if indexed {
-            Some(
-                prepared
-                    .indices
-                    .as_ref()
-                    .map_err(|&error| error)?
-                    .as_ref()
-                    .ok_or(Error::UNSUPPORTED)?,
-            )
-        } else {
-            None
-        };
-        let active_counts = self.context_state().counted_occlusion.borrow().clone();
-        let stream_queries = self.context_state().stream_output_queries.borrow().clone();
-        let predicate = self.active_predication()?;
-        let draw = modern::Draw {
-            occlusion_counts: &active_counts,
-            predicate: predicate.as_ref(),
-            ..prepared.packet(indices, 0..0, 0, 0..0, &stream_queries)
-        };
-        let scopes = self.context_state().occlusion.borrow().clone();
         renderer
-            .draw_modern_indirect(&draw, &arguments.1.memory, offset, &scopes)
+            .draw_modern_indirect(
+                &draw.packet()?,
+                &arguments.1.memory,
+                offset,
+                &draw.occlusion,
+            )
             .map_err(|error| self.0.render_error(error))
+    }
+
+    pub async fn draw_instanced_indirect_with_readback(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+    ) -> Result<()> {
+        self.submit_indirect_draw_with_readback(renderer, arguments, offset, false)
+            .await
+    }
+
+    pub async fn draw_indexed_instanced_indirect_with_readback(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+    ) -> Result<()> {
+        self.submit_indirect_draw_with_readback(renderer, arguments, offset, true)
+            .await
+    }
+
+    pub(in crate::direct3d11) async fn submit_indirect_draw_with_readback(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+        indexed: bool,
+    ) -> Result<()> {
+        let Some(draw) = self.prepare_indirect_draw(renderer, arguments, offset, indexed)? else {
+            return Ok(());
+        };
+        renderer
+            .draw_modern_indirect_with_readback(
+                &draw.packet()?,
+                &arguments.1.memory,
+                offset,
+                &draw.occlusion,
+            )
+            .await
+            .map_err(|error| self.0.render_error(error))
+    }
+
+    fn prepare_indirect_draw(
+        &self,
+        renderer: &impl Renderer,
+        arguments: &crate::direct3d11::Buffer,
+        offset: u32,
+        indexed: bool,
+    ) -> Result<Option<IndirectDraw>> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        arguments.check_indirect(&self.0, offset, if indexed { 20 } else { 16 })?;
+        let state = self.context_state();
+        let Some(prepared) = state.prepared(false)? else {
+            return Ok(None);
+        };
+        Ok(Some(IndirectDraw {
+            prepared,
+            indexed,
+            occlusion: state.occlusion.borrow().clone(),
+            counted_occlusion: state.counted_occlusion.borrow().clone(),
+            stream_queries: state.stream_output_queries.borrow().clone(),
+            predicate: self.active_predication()?,
+        }))
     }
 
     pub(in crate::direct3d11) fn submit_draw(

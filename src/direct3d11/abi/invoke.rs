@@ -519,7 +519,19 @@ impl Process {
             | ContextMethod::VSGetSamplers
             | ContextMethod::PSGetSamplers
             | ContextMethod::CSSetSamplers
-            | ContextMethod::CSGetSamplers => {
+            | ContextMethod::CSGetSamplers
+            | ContextMethod::GSSetShaderResources
+            | ContextMethod::GSGetShaderResources
+            | ContextMethod::GSSetSamplers
+            | ContextMethod::GSGetSamplers
+            | ContextMethod::HSSetShaderResources
+            | ContextMethod::HSGetShaderResources
+            | ContextMethod::HSSetSamplers
+            | ContextMethod::HSGetSamplers
+            | ContextMethod::DSSetShaderResources
+            | ContextMethod::DSGetShaderResources
+            | ContextMethod::DSSetSamplers
+            | ContextMethod::DSGetSamplers => {
                 return self.bind_sample_states(host, &context, method, args);
             }
             ContextMethod::OMSetBlendState

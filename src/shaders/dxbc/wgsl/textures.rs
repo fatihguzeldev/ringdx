@@ -123,7 +123,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
         unreachable!()
     };
     let sampler = SamplerUse {
-        stage: shader.stage.resources().unwrap(),
+        stage: shader.stage.resources(),
         slot,
     }
     .binding();
@@ -191,9 +191,14 @@ pub(super) fn emit_group(
     uses_texture_load: bool,
     group: u32,
 ) {
+    let mut textures = HashSet::new();
+    let mut samplers = HashSet::new();
     for shader in shaders {
         for texture in &shader.program.textures {
             let binding = texture.binding();
+            if !textures.insert(binding) {
+                continue;
+            }
             let (scalar, _) = texture_type(texture.component);
             let ty = binding_type(*texture);
             writeln!(
@@ -204,6 +209,9 @@ pub(super) fn emit_group(
         }
         for sampler in &shader.program.samplers {
             let binding = sampler.binding();
+            if !samplers.insert(binding) {
+                continue;
+            }
             writeln!(
                 result,
                 "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"

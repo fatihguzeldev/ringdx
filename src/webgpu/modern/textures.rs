@@ -6,12 +6,13 @@ use crate::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
             Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc, StorageView,
-            TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureComponent, TextureDimension,
-            TextureView,
+            TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureBindings, TextureComponent,
+            TextureDimension, TextureView,
         },
     },
     shaders::dxbc::{
-        ComputeShader, ResourceStage, SamplePair, SamplerUse, Shader, StorageUse, TextureUse,
+        ComputeShader, ResourceStage, SamplePair, SampledResources, SamplerUse, Shader, StorageUse,
+        TextureUse,
     },
 };
 use std::{
@@ -21,11 +22,15 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
-pub(super) const GROUP: u32 = SAMPLED_RESOURCE_GROUP;
+pub(in crate::webgpu) const GROUP: u32 = SAMPLED_RESOURCE_GROUP;
 
 fn stage_index(stage: ResourceStage) -> usize {
     match stage {
-        ResourceStage::Vertex | ResourceStage::Compute => 0,
+        ResourceStage::Vertex
+        | ResourceStage::Compute
+        | ResourceStage::Geometry
+        | ResourceStage::Hull
+        | ResourceStage::Domain => 0,
         ResourceStage::Pixel => 1,
     }
 }
@@ -34,7 +39,10 @@ fn visibility(stage: ResourceStage) -> wgpu::ShaderStages {
     match stage {
         ResourceStage::Vertex => wgpu::ShaderStages::VERTEX,
         ResourceStage::Pixel => wgpu::ShaderStages::FRAGMENT,
-        ResourceStage::Compute => wgpu::ShaderStages::COMPUTE,
+        ResourceStage::Compute
+        | ResourceStage::Geometry
+        | ResourceStage::Hull
+        | ResourceStage::Domain => wgpu::ShaderStages::COMPUTE,
     }
 }
 
@@ -86,6 +94,21 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             pixel_counters: false,
             defaults: program
                 .uses_texture_load()
+                .then_some(wgpu::ShaderStages::COMPUTE),
+        }
+    }
+}
+
+impl<'a> From<SampledResources<'a>> for Resources<'a> {
+    fn from(resources: SampledResources<'a>) -> Self {
+        Self {
+            textures: resources.textures,
+            samplers: resources.samplers,
+            pairs: resources.pairs,
+            pixel_uavs: &[],
+            pixel_counters: false,
+            defaults: resources
+                .uses_texture_load
                 .then_some(wgpu::ShaderStages::COMPUTE),
         }
     }
@@ -306,6 +329,39 @@ pub(in crate::webgpu) fn compute_layout(
     program: &ComputeShader,
 ) -> Option<wgpu::BindGroupLayout> {
     resource_layout(device, program.into(), |_| wgpu::ShaderStages::COMPUTE)
+}
+
+pub(in crate::webgpu) fn stage_layout(
+    device: &wgpu::Device,
+    resources: SampledResources<'_>,
+) -> Option<wgpu::BindGroupLayout> {
+    resource_layout(device, resources.into(), |_| wgpu::ShaderStages::COMPUTE)
+}
+
+pub(in crate::webgpu) fn validate_stage_layout(
+    limits: &wgpu::Limits,
+    resources: SampledResources<'_>,
+    uniforms: u32,
+) -> Result<()> {
+    if uniforms + u32::from(resources.uses_texture_load)
+        > limits.max_uniform_buffers_per_shader_stage
+        || !resources.textures.is_empty() && limits.max_bind_groups <= SAMPLED_RESOURCE_GROUP
+        || resources.textures.len() as u32 > limits.max_sampled_textures_per_shader_stage
+        || resources.samplers.len() as u32 > limits.max_samplers_per_shader_stage
+        || resources
+            .textures
+            .iter()
+            .any(|texture| texture.binding() >= limits.max_bindings_per_bind_group)
+        || resources
+            .samplers
+            .iter()
+            .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
+        || resources.uses_texture_load
+            && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
+    {
+        return Err(RenderError::Unsupported);
+    }
+    Ok(())
 }
 
 fn resource_layout(
@@ -593,15 +649,39 @@ impl Renderer {
         dispatch: &crate::graphics::modern::Dispatch<'_>,
         layout: &wgpu::BindGroupLayout,
     ) -> Result<Rc<Bindings>> {
-        let program: Resources<'_> = dispatch.shader.as_ref().into();
+        self.compute_resource_bindings(
+            dispatch.shader.as_ref().into(),
+            layout,
+            TextureBindings {
+                textures: dispatch.textures,
+                samplers: dispatch.samplers,
+            },
+        )
+    }
+
+    pub(in crate::webgpu) fn stage_shader_resources(
+        &mut self,
+        program: SampledResources<'_>,
+        layout: &wgpu::BindGroupLayout,
+        bindings: TextureBindings<'_>,
+    ) -> Result<Rc<Bindings>> {
+        self.compute_resource_bindings(program.into(), layout, bindings)
+    }
+
+    fn compute_resource_bindings(
+        &mut self,
+        program: Resources<'_>,
+        layout: &wgpu::BindGroupLayout,
+        bindings: TextureBindings<'_>,
+    ) -> Result<Rc<Bindings>> {
         let view = |binding: TextureUse| {
-            dispatch
+            bindings
                 .textures
                 .get(binding.slot as usize)
                 .and_then(Option::as_ref)
         };
         let sampler = |binding: SamplerUse| {
-            dispatch
+            bindings
                 .samplers
                 .get(binding.slot as usize)
                 .copied()

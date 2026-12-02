@@ -162,6 +162,10 @@ impl GeometryShader {
         self.shader.program.version
     }
 
+    pub fn sampled_resources(&self) -> super::SampledResources<'_> {
+        self.shader.sampled_resources()
+    }
+
     pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
         &self.shader.program.constants
     }

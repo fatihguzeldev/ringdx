@@ -28,12 +28,14 @@ enum Stage {
 }
 
 impl Stage {
-    fn resources(self) -> Option<ResourceStage> {
+    fn resources(self) -> ResourceStage {
         match self {
-            Self::Vertex => Some(ResourceStage::Vertex),
-            Self::Pixel => Some(ResourceStage::Pixel),
-            Self::Compute => Some(ResourceStage::Compute),
-            _ => None,
+            Self::Vertex => ResourceStage::Vertex,
+            Self::Pixel => ResourceStage::Pixel,
+            Self::Compute => ResourceStage::Compute,
+            Self::Geometry => ResourceStage::Geometry,
+            Self::Hull(_) => ResourceStage::Hull,
+            Self::Domain => ResourceStage::Domain,
         }
     }
 
@@ -340,6 +342,9 @@ pub enum ResourceStage {
     Vertex,
     Pixel,
     Compute,
+    Geometry,
+    Hull,
+    Domain,
 }
 
 impl ResourceStage {
@@ -347,7 +352,7 @@ impl ResourceStage {
         match self {
             Self::Vertex => Some(ShaderStage::Vertex),
             Self::Pixel => Some(ShaderStage::Pixel),
-            Self::Compute => None,
+            Self::Compute | Self::Geometry | Self::Hull | Self::Domain => None,
         }
     }
 }
@@ -421,9 +426,21 @@ pub struct SamplePair {
 
 const fn resource_binding_base(stage: ResourceStage) -> u32 {
     match stage {
-        ResourceStage::Pixel | ResourceStage::Compute => 0,
+        ResourceStage::Pixel
+        | ResourceStage::Compute
+        | ResourceStage::Geometry
+        | ResourceStage::Hull
+        | ResourceStage::Domain => 0,
         ResourceStage::Vertex => (TextureUse::SLOTS + SamplerUse::SLOTS) as u32,
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SampledResources<'a> {
+    pub textures: &'a [TextureUse],
+    pub samplers: &'a [SamplerUse],
+    pub pairs: &'a [SamplePair],
+    pub uses_texture_load: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -510,12 +527,17 @@ impl Shader {
 }
 
 impl Shader {
+    fn sampled_resources(&self) -> SampledResources<'_> {
+        SampledResources {
+            textures: &self.program.textures,
+            samplers: &self.program.samplers,
+            pairs: &self.program.sample_pairs,
+            uses_texture_load: self.uses_texture_load(),
+        }
+    }
+
     pub(crate) fn uses_texture_load(&self) -> bool {
-        self.program
-            .instructions
-            .iter()
-            .filter_map(tokens::Step::write)
-            .any(|instruction| instruction.operation.loads_texture())
+        self.program.uses_texture_load
     }
 
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {

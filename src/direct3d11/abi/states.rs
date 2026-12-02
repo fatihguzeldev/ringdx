@@ -520,7 +520,7 @@ impl Process {
         method: ContextMethod,
         args: Arguments<'_>,
     ) -> Result<u64> {
-        use crate::shaders::ShaderStage::{Pixel, Vertex};
+        use crate::shaders::dxbc::ResourceStage::{Domain, Geometry, Hull, Pixel, Vertex};
         use ContextMethod::*;
         args.count(3)?;
         let (stage, is_sampler, write) = match method {
@@ -532,6 +532,18 @@ impl Process {
             PSSetSamplers => (Some(Pixel), true, true),
             VSGetSamplers => (Some(Vertex), true, false),
             PSGetSamplers => (Some(Pixel), true, false),
+            GSSetShaderResources => (Some(Geometry), false, true),
+            GSGetShaderResources => (Some(Geometry), false, false),
+            GSSetSamplers => (Some(Geometry), true, true),
+            GSGetSamplers => (Some(Geometry), true, false),
+            HSSetShaderResources => (Some(Hull), false, true),
+            HSGetShaderResources => (Some(Hull), false, false),
+            HSSetSamplers => (Some(Hull), true, true),
+            HSGetSamplers => (Some(Hull), true, false),
+            DSSetShaderResources => (Some(Domain), false, true),
+            DSGetShaderResources => (Some(Domain), false, false),
+            DSSetSamplers => (Some(Domain), true, true),
+            DSGetSamplers => (Some(Domain), true, false),
             CSSetSamplers => (None, true, true),
             CSGetSamplers => (None, true, false),
             _ => unreachable!(),
@@ -558,10 +570,10 @@ impl Process {
         if !write {
             let bindings = (start..end).map(|slot| {
                 let object = match (stage, is_sampler) {
-                    (Some(stage), true) => state.sampler(stage, slot).map(Object::Sampler),
-                    (Some(stage), false) => {
-                        state.shader_resource(stage, slot).map(Object::TextureSrv)
-                    }
+                    (Some(stage), true) => state.stage_sampler(stage, slot).map(Object::Sampler),
+                    (Some(stage), false) => state
+                        .stage_shader_resource(stage, slot)
+                        .map(Object::TextureSrv),
                     (None, _) => state.compute_sampler(slot).map(Object::Sampler),
                 };
                 (at(slot), object, interface)
@@ -596,13 +608,13 @@ impl Process {
         for (slot, object) in (start..end).zip(objects) {
             match (stage, object) {
                 (Some(stage), Some(Object::Sampler(value))) => {
-                    bind!(set_sampler(stage, slot, Some(&value)))?
+                    bind!(set_stage_sampler(stage, slot, Some(&value)))?
                 }
                 (Some(stage), Some(Object::TextureSrv(value))) => {
-                    bind!(set_shader_resource(stage, slot, Some(&value)))?
+                    bind!(set_stage_shader_resource(stage, slot, Some(&value)))?
                 }
-                (Some(stage), None) if is_sampler => bind!(set_sampler(stage, slot, None))?,
-                (Some(stage), None) => bind!(set_shader_resource(stage, slot, None))?,
+                (Some(stage), None) if is_sampler => bind!(set_stage_sampler(stage, slot, None))?,
+                (Some(stage), None) => bind!(set_stage_shader_resource(stage, slot, None))?,
                 (None, Some(Object::Sampler(value))) => {
                     bind!(set_compute_sampler(slot, Some(&value)))?
                 }

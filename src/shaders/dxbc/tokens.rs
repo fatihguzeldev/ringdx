@@ -543,6 +543,7 @@ pub(super) struct Program {
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
+    pub uses_texture_load: bool,
     pub geometry: GeometryDeclarations,
     pub indexed_input: IndexedInputs,
     pub control_output: IndexedInputs,
@@ -1797,9 +1798,6 @@ impl Program {
                     }
                 }
                 88 | 90 => {
-                    if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_)) {
-                        return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
-                    }
                     let operand = operands.operand()?;
                     if !matches!(operand.selection, Selection::Empty)
                         || !matches!(operand.modifier, Modifier::Identity)
@@ -2672,11 +2670,6 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_))
-                        && (operation.loads_texture() || operation.samples())
-                    {
-                        return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
-                    }
                     if stage == Stage::Compute
                         && operation.samples()
                         && !matches!(operation, Op::SampleLevel)
@@ -2811,6 +2804,7 @@ impl Program {
                             return Err(ShaderError::invalid(at, "DXBC texture extension format"));
                         }
                         read_textures[texture as usize] = true;
+                        program.uses_texture_load |= operation.loads_texture();
                         let mut mask = dimension.coordinate_mask();
                         if operation.loads_texture() {
                             if matches!(
@@ -3059,9 +3053,7 @@ impl Program {
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);
-        let Some(stage) = stage.resources() else {
-            return Ok(program);
-        };
+        let stage = stage.resources();
         program.textures = read_textures
             .into_iter()
             .enumerate()

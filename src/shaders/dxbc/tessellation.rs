@@ -149,6 +149,10 @@ impl DomainShader {
         &self.shader.output
     }
 
+    pub fn sampled_resources(&self) -> super::SampledResources<'_> {
+        self.shader.sampled_resources()
+    }
+
     pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
         &self.shader.program.constants
     }
@@ -215,6 +219,10 @@ pub struct HullShader {
     constants: Vec<ComputeConstantBuffer>,
     phases: Vec<(HullPhaseKind, u32)>,
     source: String,
+    textures: Vec<super::TextureUse>,
+    samplers: Vec<super::SamplerUse>,
+    sample_pairs: Vec<super::SamplePair>,
+    uses_texture_load: bool,
 }
 
 pub(super) struct HullPhase {
@@ -468,6 +476,31 @@ impl HullShader {
             }
         }
         let sizes = signature_masks.map(|masks| register_count(&masks));
+        let mut textures = std::collections::BTreeMap::new();
+        let mut samplers = std::collections::BTreeMap::new();
+        let mut pairs = std::collections::BTreeMap::new();
+        let mut uses_texture_load = false;
+        for phase in &compiled {
+            let resources = phase.shader.sampled_resources();
+            for &texture in resources.textures {
+                if textures
+                    .insert(texture.slot, texture)
+                    .is_some_and(|previous| previous != texture)
+                {
+                    return Err(ShaderError::invalid(
+                        program.offset,
+                        "inconsistent DXBC hull phase resource",
+                    ));
+                }
+            }
+            for &sampler in resources.samplers {
+                samplers.insert(sampler.slot, sampler);
+            }
+            for &pair in resources.pairs {
+                pairs.insert((pair.texture_slot, pair.sampler_slot), pair);
+            }
+            uses_texture_load |= resources.uses_texture_load;
+        }
         let source = wgsl::emit_hull(layout, &compiled, constants.clone(), sizes, passthrough);
         let phases = compiled
             .iter()
@@ -488,12 +521,25 @@ impl HullShader {
             constants,
             phases,
             source,
+            textures: textures.into_values().collect(),
+            samplers: samplers.into_values().collect(),
+            sample_pairs: pairs.into_values().collect(),
+            uses_texture_load,
         })
     }
 
     pub fn source(&self) -> &str {
         &self.source
     }
+    pub fn sampled_resources(&self) -> super::SampledResources<'_> {
+        super::SampledResources {
+            textures: &self.textures,
+            samplers: &self.samplers,
+            pairs: &self.sample_pairs,
+            uses_texture_load: self.uses_texture_load,
+        }
+    }
+
     pub fn layout(&self) -> HullLayout {
         self.layout
     }
@@ -592,11 +638,11 @@ impl HullPrelude {
         let code = token & 2047;
         let controls = token >> 11 & 8191;
         let invalid = || ShaderError::invalid(at, "invalid DXBC hull global declaration");
+        if matches!(code, 88..=90) {
+            return Ok(false);
+        }
         if token >> 31 != 0 || instruction.len() != 1 + usize::from(code == 152) {
-            return match code {
-                89 => Ok(false),
-                _ => Err(invalid()),
-            };
+            return Err(invalid());
         }
         let duplicate = match code {
             147 if (1..=32).contains(&controls) => self.inputs.replace(controls).is_some(),
@@ -632,7 +678,7 @@ impl HullPrelude {
                 }
                 self.maximum.replace(maximum).is_some()
             }
-            89 | 106 => return Ok(false),
+            106 => return Ok(false),
             _ => return Err(invalid()),
         };
         if duplicate {

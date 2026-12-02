@@ -1,10 +1,13 @@
-use super::{Renderer, Result, compute, modern::IndirectRaster};
+use super::{
+    Renderer, Result, compute,
+    modern::{IndirectRaster, textures},
+};
 use crate::{
     graphics::{
         RenderError,
         modern::{
             BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
-            VertexFormat, VertexInput, VertexStream,
+            TextureBindings, VertexFormat, VertexInput, VertexStream,
         },
         programmable::IndexWidth,
     },
@@ -87,6 +90,7 @@ struct Strips {
 
 struct Compiled {
     owner: Weak<GeometryShader>,
+    sampled: Option<wgpu::BindGroupLayout>,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
 }
@@ -349,6 +353,7 @@ impl Renderer {
             &mut encoder,
             shader,
             geometry.geometry_constants,
+            geometry.resources,
             [
                 source_vertices,
                 &scratch.geometry_output,
@@ -738,6 +743,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         shader: &Rc<GeometryShader>,
         constants: &[Option<BufferMemory>],
+        resources: TextureBindings<'_>,
         [vertex, output, counts, draw_bounds, patches]: [&wgpu::Buffer; 5],
         [
             invocations,
@@ -761,7 +767,20 @@ impl Renderer {
                 Ok((constant.slot + GEOMETRY_CONSTANT_BINDING_BASE, size, buffer))
             })
             .collect::<Result<Vec<_>>>()?;
-        let program = self.geometry.program(&self.device, shader);
+        let reflection = shader.sampled_resources();
+        textures::validate_stage_layout(&self.limits, reflection, uniforms.len() as u32 + 1)?;
+        let (layout, pipeline, sampled_layout) = {
+            let program = self.geometry.program(&self.device, shader);
+            (
+                program.layout.clone(),
+                program.pipeline.clone(),
+                program.sampled.clone(),
+            )
+        };
+        let sampled = sampled_layout
+            .as_ref()
+            .map(|layout| self.stage_shader_resources(reflection, layout, resources))
+            .transpose()?;
         let block = self.limits.max_compute_workgroups_per_dimension * THREADS;
         for first in (0..invocations).step_by(block as usize) {
             let count = (invocations - first).min(block);
@@ -809,15 +828,16 @@ impl Renderer {
             }
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Direct3D geometry shader resources"),
-                layout: &program.layout,
+                layout: &layout,
                 entries: &entries,
             });
-            encode(
-                encoder,
-                &program.pipeline,
-                &group,
-                [count.div_ceil(THREADS), 1],
-            );
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            if let Some(sampled) = &sampled {
+                pass.set_bind_group(textures::GROUP, &sampled.group, &[]);
+            }
+            pass.dispatch_workgroups(count.div_ceil(THREADS), 1, 1);
         }
         Ok(())
     }
@@ -914,9 +934,11 @@ impl State {
                 label: Some("Direct3D geometry resource layout"),
                 entries: &entries,
             });
+            let sampled = textures::stage_layout(device, shader.sampled_resources());
+            let groups = [Some(&layout), None, sampled.as_ref()];
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D geometry pipeline layout"),
-                bind_group_layouts: &[Some(&layout)],
+                bind_group_layouts: &groups[..if sampled.is_some() { 3 } else { 1 }],
                 immediate_size: 0,
             });
             let pipeline = kernel(
@@ -928,6 +950,7 @@ impl State {
             );
             Compiled {
                 owner: Rc::downgrade(shader),
+                sampled,
                 layout,
                 pipeline,
             }

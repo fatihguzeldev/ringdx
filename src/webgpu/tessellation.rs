@@ -1,7 +1,7 @@
 use super::{
     Renderer, Result, compute,
     geometry::{AssemblyInput, CapturedGeometry, Page, bind, encode, grid, kernel},
-    modern::IndirectRaster,
+    modern::{IndirectRaster, textures},
 };
 use crate::{
     graphics::{
@@ -13,7 +13,8 @@ use crate::{
     },
     shaders::dxbc::{
         ComputeConstantBuffer, DOMAIN_CONSTANT_BINDING_BASE, HULL_CONSTANT_BINDING_BASE,
-        SystemValue, TessellationDomain, TessellationOutput, TessellationPartitioning,
+        SampledResources, SystemValue, TessellationDomain, TessellationOutput,
+        TessellationPartitioning,
     },
 };
 use std::{
@@ -160,11 +161,20 @@ impl Renderer {
                 4,
             ),
         ];
+        let reflections = [
+            plan.hull.sampled_resources(),
+            plan.domain.sampled_resources(),
+        ];
         let mut uniforms = Vec::with_capacity(2);
-        for (bound, declarations, first, storage) in constants {
-            if declarations.len() as u32 + 1 > self.limits.max_uniform_buffers_per_shader_stage
-                || storage > self.limits.max_storage_buffers_per_shader_stage
-            {
+        for ((bound, declarations, first, storage), reflection) in
+            constants.into_iter().zip(reflections)
+        {
+            textures::validate_stage_layout(
+                &self.limits,
+                reflection,
+                declarations.len() as u32 + 1,
+            )?;
+            if storage > self.limits.max_storage_buffers_per_shader_stage {
                 return Err(RenderError::Unsupported);
             }
             uniforms.push(self.tessellation_constants(bound, declarations, first)?);
@@ -222,6 +232,21 @@ impl Renderer {
             .entry(Rc::as_ptr(owner))
             .or_insert_with(|| Compiled::new(&self.device, owner));
         let (hull, domain) = (program.hull.clone(), program.domain.clone());
+        if hull.sampled.is_some() || domain.sampled.is_some() {
+            self.flush()?;
+        }
+        let hull_sampled = hull
+            .sampled
+            .as_ref()
+            .map(|layout| self.stage_shader_resources(reflections[0], layout, pass.hull_resources))
+            .transpose()?;
+        let domain_sampled = domain
+            .sampled
+            .as_ref()
+            .map(|layout| {
+                self.stage_shader_resources(reflections[1], layout, pass.domain_resources)
+            })
+            .transpose()?;
         let result = (|| {
             for instance in 0..instances {
                 for first in (0..primitives).step_by(max_patches as usize) {
@@ -239,6 +264,7 @@ impl Renderer {
                         &hull,
                         &domain,
                         [&uniforms[0], &uniforms[1]],
+                        [hull_sampled.as_deref(), domain_sampled.as_deref()],
                         factors,
                         (draw_count, rasterize),
                     )?;
@@ -261,6 +287,7 @@ impl Renderer {
         hull: &Stage,
         domain: &Stage,
         [hs_constants, ds_constants]: [&[Constant]; 2],
+        [hull_sampled, domain_sampled]: [Option<&textures::Bindings>; 2],
         [edges, inside]: [[u32; 4]; 2],
         (draw_count, rasterize): (Option<&wgpu::Buffer>, bool),
     ) -> Result<()> {
@@ -325,12 +352,15 @@ impl Renderer {
             ],
             hs_constants,
         );
-        encode(
-            &mut encoder,
-            &hull.pipeline,
-            &binding,
-            [count.div_ceil(THREADS), 1],
-        );
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&hull.pipeline);
+            pass.set_bind_group(0, &binding, &[]);
+            if let Some(sampled) = hull_sampled {
+                pass.set_bind_group(textures::GROUP, &sampled.group, &[]);
+            }
+            pass.dispatch_workgroups(count.div_ceil(THREADS), 1, 1);
+        }
         let params = self.tessellation_uniform(&[
             [count, patch, control, registers],
             edges,
@@ -365,6 +395,9 @@ impl Renderer {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&domain.pipeline);
             pass.set_bind_group(0, &binding, &[]);
+            if let Some(sampled) = domain_sampled {
+                pass.set_bind_group(textures::GROUP, &sampled.group, &[]);
+            }
             pass.dispatch_workgroups_indirect(&scratch.domain_args, 0);
         }
         let pipeline = &self.tessellation.finish.as_ref().unwrap().expand;
@@ -548,6 +581,7 @@ impl Compiled {
                 "hull_main",
                 &[true, false, false],
                 plan.hull.constant_buffers(),
+                plan.hull.sampled_resources(),
                 16,
             ),
             domain: Stage::new(
@@ -556,6 +590,7 @@ impl Compiled {
                 "domain_main",
                 &[true, true, true, false],
                 plan.domain.constant_buffers(),
+                plan.domain.sampled_resources(),
                 if plan.domain.uses_primitive_id() {
                     32
                 } else {
@@ -568,6 +603,7 @@ impl Compiled {
 
 #[derive(Clone)]
 struct Stage {
+    sampled: Option<wgpu::BindGroupLayout>,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
 }
@@ -579,6 +615,7 @@ impl Stage {
         entry: &str,
         storage: &[bool],
         constants: &[ComputeConstantBuffer],
+        resources: SampledResources<'_>,
         config_bytes: u64,
     ) -> Self {
         let mut entries: Vec<_> = storage
@@ -597,13 +634,19 @@ impl Stage {
             label: Some(entry),
             entries: &entries,
         });
+        let sampled = textures::stage_layout(device, resources);
+        let groups = [Some(&layout), None, sampled.as_ref()];
         let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(entry),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &groups[..if sampled.is_some() { 3 } else { 1 }],
             immediate_size: 0,
         });
         let pipeline = kernel(device, entry, source, entry, Some(&pipeline));
-        Self { layout, pipeline }
+        Self {
+            sampled,
+            layout,
+            pipeline,
+        }
     }
 
     fn resources<const N: usize>(

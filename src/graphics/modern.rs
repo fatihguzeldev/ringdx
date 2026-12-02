@@ -258,10 +258,17 @@ pub struct StreamOutputQueryScope {
 }
 
 #[derive(Clone, Copy)]
+pub struct TextureBindings<'a> {
+    pub textures: &'a [Option<TextureView>],
+    pub samplers: &'a [Option<SamplerDesc>],
+}
+
+#[derive(Clone, Copy)]
 pub struct GeometryDraw<'a> {
     pub pipeline: &'a GeometryPipeline,
     pub vertex_constants: &'a [Option<BufferMemory>],
     pub geometry_constants: &'a [Option<BufferMemory>],
+    pub resources: TextureBindings<'a>,
     pub stream_outputs: &'a [Option<StreamOutputBuffer>; 4],
     pub queries: &'a [StreamOutputQueryScope],
 }
@@ -292,6 +299,8 @@ pub struct TessellationDraw<'a> {
     pub vertex_constants: &'a [Option<BufferMemory>],
     pub hull_constants: &'a [Option<BufferMemory>],
     pub domain_constants: &'a [Option<BufferMemory>],
+    pub hull_resources: TextureBindings<'a>,
+    pub domain_resources: TextureBindings<'a>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

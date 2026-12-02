@@ -52,6 +52,7 @@ pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
         .unwrap();
     }
     emit_constants(&mut result, shader);
+    super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
     emit_numeric_helpers(&mut result, &[shader]);
     writeln!(
         result,
@@ -125,6 +126,11 @@ pub(in crate::shaders::dxbc) fn emit_hull(
         output: Vec::new(),
     };
     emit_constants(&mut result, &scope);
+    super::textures::emit(
+        &mut result,
+        &refs,
+        refs.iter().any(|phase| phase.uses_texture_load()),
+    );
     emit_numeric_helpers(&mut result, &refs);
     if refs
         .iter()

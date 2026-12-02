@@ -2,7 +2,7 @@ use super::{
     AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
     LayoutState, Result,
     output::DrawOutput,
-    sampling::{SAMPLER_SLOTS, has_conditional_npot_wrap},
+    sampling::{DRAW_RESOURCE_STAGES, SAMPLER_SLOTS, has_conditional_npot_wrap, resource_index},
     stage_index,
 };
 use crate::{
@@ -25,9 +25,9 @@ pub(super) struct PreparedDraw {
     streams: Vec<Option<modern::VertexStream>>,
     indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
-    textures: [Vec<Option<modern::TextureView>>; 2],
+    textures: [Vec<Option<modern::TextureView>>; DRAW_RESOURCE_STAGES],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
-    samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
+    samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
     viewport: modern::Viewport,
     output: DrawOutput,
 }
@@ -322,16 +322,35 @@ impl ContextState {
             .as_ref()
             .map(|plan| plan.capture.as_ref())
             .or_else(|| geometry.as_ref().map(|plan| plan.capture.as_ref()));
-        let mut textures: [Vec<_>; 2] = Default::default();
-        for texture in pipeline.textures().iter().chain(
-            vertex_capture
-                .into_iter()
-                .flat_map(dxbc::ComputeShader::textures),
-        ) {
-            let (stage, slot) = (
-                stage_index(texture.stage.graphics().unwrap()),
-                texture.slot as usize,
-            );
+        let stages = [
+            geometry
+                .as_ref()
+                .and_then(|plan| plan.stage.shader())
+                .map(|shader| shader.sampled_resources()),
+            tessellation
+                .as_ref()
+                .map(|plan| plan.hull.sampled_resources()),
+            tessellation
+                .as_ref()
+                .map(|plan| plan.domain.sampled_resources()),
+        ];
+        let mut textures: [Vec<_>; DRAW_RESOURCE_STAGES] = Default::default();
+        for texture in pipeline
+            .textures()
+            .iter()
+            .chain(
+                vertex_capture
+                    .into_iter()
+                    .flat_map(dxbc::ComputeShader::textures),
+            )
+            .chain(
+                stages
+                    .iter()
+                    .flatten()
+                    .flat_map(|resources| resources.textures),
+            )
+        {
+            let (stage, slot) = (resource_index(texture.stage)?, texture.slot as usize);
             if let Some(view) = bindings.resources.textures[stage]
                 .get(slot)
                 .and_then(Option::as_ref)
@@ -354,16 +373,23 @@ impl ContextState {
                 .and_then(|shader| shader.unordered_access_counter(usage.slot));
             slots[usage.slot as usize] = bindings.om.buffer_packet(*usage, counter)?;
         }
-        let mut samplers = [[None; SAMPLER_SLOTS]; 2];
-        for sampler in pipeline.samplers().iter().chain(
-            vertex_capture
-                .into_iter()
-                .flat_map(dxbc::ComputeShader::samplers),
-        ) {
-            let (stage, slot) = (
-                stage_index(sampler.stage.graphics().unwrap()),
-                sampler.slot as usize,
-            );
+        let mut samplers = [[None; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES];
+        for sampler in pipeline
+            .samplers()
+            .iter()
+            .chain(
+                vertex_capture
+                    .into_iter()
+                    .flat_map(dxbc::ComputeShader::samplers),
+            )
+            .chain(
+                stages
+                    .iter()
+                    .flatten()
+                    .flat_map(|resources| resources.samplers),
+            )
+        {
+            let (stage, slot) = (resource_index(sampler.stage)?, sampler.slot as usize);
             samplers[stage][slot] = bindings.resources.samplers[stage][slot].as_deref().copied();
         }
         if downlevel
@@ -718,6 +744,14 @@ impl ImmediateContext {
 }
 
 impl PreparedDraw {
+    fn texture_bindings(&self, stage: dxbc::ResourceStage) -> modern::TextureBindings<'_> {
+        let stage = resource_index(stage).unwrap();
+        modern::TextureBindings {
+            textures: &self.textures[stage],
+            samplers: &self.samplers[stage],
+        }
+    }
+
     fn packet<'a>(
         &'a self,
         indices: Option<&'a modern::IndexBuffer>,
@@ -743,6 +777,7 @@ impl PreparedDraw {
                 pipeline: &pass.plan,
                 vertex_constants: &pass.vertex_constants,
                 geometry_constants: &pass.geometry_constants,
+                resources: self.texture_bindings(dxbc::ResourceStage::Geometry),
                 stream_outputs: &pass.stream_outputs,
                 queries: stream_queries,
             }),
@@ -754,6 +789,8 @@ impl PreparedDraw {
                     vertex_constants: &pass.vertex_constants,
                     hull_constants: &pass.hull_constants,
                     domain_constants: &pass.domain_constants,
+                    hull_resources: self.texture_bindings(dxbc::ResourceStage::Hull),
+                    domain_resources: self.texture_bindings(dxbc::ResourceStage::Domain),
                 }),
             streams: &self.streams,
             indices,

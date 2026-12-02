@@ -550,7 +550,8 @@ impl Probe {
     pub async fn verify_d3d11_extended_stage_textures(&mut self) -> Result<(), JsValue> {
         self.verify_extended_stage_resources(StageResources::Textures).await?;
         self.verify_extended_stage_resources(StageResources::UntypedBuffers).await?;
-        self.verify_extended_stage_resources(StageResources::TypedBuffers).await
+        self.verify_extended_stage_resources(StageResources::TypedBuffers).await?;
+        self.verify_extended_stage_resources(StageResources::WideBuffers).await
     }
 
     pub async fn verify_d3d11_extended_stage_constants(&mut self) -> Result<(), JsValue> {
@@ -564,6 +565,7 @@ enum StageResources {
     Textures,
     UntypedBuffers,
     TypedBuffers,
+    WideBuffers,
 }
 
 impl Probe {
@@ -584,6 +586,7 @@ impl Probe {
             StageResources::Textures => modern_shader_bytes::sampled_tessellation_shaders(),
             StageResources::UntypedBuffers => modern_shader_bytes::buffer_tessellation_shaders(),
             StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_tessellation_shaders(),
+            StageResources::WideBuffers => modern_shader_bytes::wide_buffer_tessellation_shaders(),
         };
         let hull = device.create_hull_shader(&hull).map_err(js)?;
         let domain = device.create_domain_shader(&domain).map_err(js)?;
@@ -592,6 +595,7 @@ impl Probe {
             StageResources::Textures => modern_shader_bytes::sampled_geometry_shader(),
             StageResources::UntypedBuffers => modern_shader_bytes::buffer_geometry_shader(),
             StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_geometry_shader(),
+            StageResources::WideBuffers => modern_shader_bytes::wide_buffer_geometry_shader(),
         };
         let geometry = device.create_geometry_shader(&geometry).map_err(js)?;
         let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
@@ -632,6 +636,17 @@ impl Probe {
                 }
                 let geom = constant([0., 0., amount, 0.])?;
                 context.set_geometry_constant_buffer(slot, Some(&geom)).map_err(js)?;
+            }
+        } else if resource == StageResources::WideBuffers {
+            for (stage, value) in [(ResourceStage::Hull, 1f32/128.), (ResourceStage::Domain, 1./256.), (ResourceStage::Geometry, 1./512.)] {
+                let data = [[value, 0., 0., 0.]; 128];
+                let buffer = device.create_storage_buffer(BufferDesc {
+                    byte_width: size_of_val(&data) as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+                }, BufferLayout::Raw, Some(bytemuck::bytes_of(&data))).map_err(js)?;
+                for slot in 0..128 {
+                    let view = device.create_buffer_shader_resource_view(&buffer, 4 * slot..4 * slot + 4).map_err(js)?;
+                    context.set_stage_buffer_resource(stage, slot, Some(&view)).map_err(js)?;
+                }
             }
         } else if resource == StageResources::TypedBuffers {
             let buffer = device.create_buffer(BufferDesc {
@@ -707,6 +722,12 @@ impl Probe {
                 (None, true, [64, 64, 0, 255]),
                 (Some(&geometry), true, [64, 64, 64, 0]),
                 (None, false, [48, 64, 0, 255]),
+            ]
+        } else if resource == StageResources::WideBuffers {
+            [
+                (None, true, [128, 255, 0, 255]),
+                (Some(&geometry), true, [128, 255, 64, 0]),
+                (None, false, [127, 255, 0, 255]),
             ]
         } else {
             [

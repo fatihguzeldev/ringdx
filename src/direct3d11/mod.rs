@@ -66,10 +66,22 @@ impl From<dxgi::Error> for Error {
 }
 
 #[derive(Clone)]
-pub struct Device(dxgi::Device, Rc<context::ContextState>, creation::Profile);
+pub struct Device(
+    dxgi::Device,
+    Rc<context::ContextState>,
+    Rc<creation::Profile>,
+);
 
 impl Device {
     pub fn new(adapter: dxgi::Adapter, renderer: &impl Renderer) -> Self {
+        Self::with_profile(adapter, renderer, creation::Profile::for_renderer(renderer))
+    }
+
+    fn with_profile(
+        adapter: dxgi::Adapter,
+        renderer: &impl Renderer,
+        profile: creation::Profile,
+    ) -> Self {
         let limits = crate::graphics::DeviceLimits {
             streams: renderer.modern_vertex_streams(),
             ..renderer.device_limits()
@@ -77,7 +89,7 @@ impl Device {
         Self(
             dxgi::Device::new(adapter, renderer),
             Rc::new(context::ContextState::new(limits)),
-            creation::Profile::for_renderer(renderer),
+            Rc::new(profile),
         )
     }
 

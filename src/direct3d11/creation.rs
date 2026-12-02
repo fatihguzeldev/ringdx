@@ -187,10 +187,12 @@ fn prepare(
 
 impl Prepared {
     fn make_device(&self, renderer: &impl Renderer) -> Device {
-        let mut device = Device::new(self.adapter.clone(), renderer);
-        device.2.level = Some(self.level);
-        device.2.flags = self.flags;
-        device
+        let profile = Profile {
+            level: Some(self.level),
+            flags: self.flags,
+            ..Profile::for_renderer(renderer)
+        };
+        Device::with_profile(self.adapter.clone(), renderer, profile)
     }
 
     fn output(&self, device: Option<Device>, outputs: DeviceOutputs) -> CreatedDevice {

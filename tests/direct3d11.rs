@@ -2253,3 +2253,20 @@ fn compute_output_unbinds_aliased_input_assembler_buffers_in_either_order() {
     assert!(context.vertex_buffer(0).unwrap().0.same_object(&shared));
     assert!(context.index_buffer().unwrap().0.same_object(&shared));
 }
+
+#[test]
+fn child_handles_share_the_device_profile_without_copying_its_format_table() {
+    use ringdx::direct3d11::Buffer;
+
+    let pointer = size_of::<usize>();
+    assert_eq!(
+        size_of::<Device>(),
+        3 * pointer,
+        "Device holds only shared handles"
+    );
+    assert_eq!(
+        size_of::<Buffer>(),
+        4 * pointer,
+        "Buffer adds its own storage handle"
+    );
+}

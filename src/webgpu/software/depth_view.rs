@@ -1,4 +1,4 @@
-use super::{depth_kind, depth_words, kernel, uniform};
+use super::{OUTPUT, RASTER, depth_kind, depth_words, kernel, uniform};
 use crate::{
     graphics::{
         Image, RenderError,
@@ -11,7 +11,7 @@ use wgpu::{BindGroupEntry as Entry, BindingResource, TextureViewDimension as Dim
 
 #[derive(Default)]
 pub(super) struct State {
-    kernels: [Option<wgpu::ComputePipeline>; 2],
+    kernels: [[Option<wgpu::ComputePipeline>; 3]; 2],
     views: Vec<Plane>,
 }
 
@@ -68,12 +68,25 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (mip, level) in view.levels.iter().enumerate() {
             let kind = depth_kind(level.format()).ok_or(RenderError::InvalidCall)?;
-            let words = if self.uses_packed_samples(level) {
-                self.software_surface(level)?
+            let packed = self.uses_packed_samples(level);
+            let words = packed.then(|| self.software_surface(level)).transpose()?;
+            let native = if packed {
+                None
             } else {
-                let native = self.software_native_depth(level)?;
-                native.read(&mut self.software.native_depth, &self.device, &mut encoder);
-                native.words
+                let resident = self.realize(level, false)?;
+                Some(
+                    resident
+                        .gpu
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor {
+                            aspect: if index == 0 {
+                                wgpu::TextureAspect::DepthOnly
+                            } else {
+                                wgpu::TextureAspect::StencilOnly
+                            },
+                            ..Default::default()
+                        }),
+                )
             };
             let plane = texture.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level: mip as u32,
@@ -86,24 +99,64 @@ impl Renderer {
                 &self.device,
                 &[samples, kind, depth_words(level.format()), 0],
             );
-            let pipeline = self.software.depth_view.kernels[index].get_or_insert_with(|| {
-                kernel(
-                    &self.device,
-                    "D3D11 depth/stencil plane publication",
-                    concat!(
-                        include_str!("../normalized_color.wgsl"),
-                        include_str!("depth_view.wgsl")
-                    ),
-                    entry,
-                )
-            });
+            let shape = if packed {
+                0
+            } else if samples == 1 {
+                1
+            } else {
+                2
+            };
+            let pipeline =
+                self.software.depth_view.kernels[index][shape].get_or_insert_with(|| {
+                    let format = include_str!("../normalized_color.wgsl");
+                    let template = include_str!("depth_view.wgsl");
+                    let source = if packed {
+                        let read = include_str!("depth_view_words.wgsl");
+                        [format, &template.replace("READ_DEPTH_VIEW_SOURCE", read)].join("\n")
+                    } else {
+                        let (depth, stencil, sample) = if samples == 1 {
+                            ("texture_depth_2d", "texture_2d<u32>", "0")
+                        } else {
+                            (
+                                "texture_depth_multisampled_2d",
+                                "texture_multisampled_2d<u32>",
+                                "i32(sample)",
+                            )
+                        };
+                        let read = include_str!("depth_view_native.wgsl")
+                            .replace("NATIVE_DEPTH_VIEW", depth)
+                            .replace("NATIVE_STENCIL_VIEW", stencil)
+                            .replace("NATIVE_SAMPLE", sample);
+                        [
+                            format,
+                            RASTER,
+                            OUTPUT,
+                            &template.replace("READ_DEPTH_VIEW_SOURCE", &read),
+                        ]
+                        .join("\n")
+                    };
+                    kernel(
+                        &self.device,
+                        "D3D11 depth/stencil plane publication",
+                        &source,
+                        entry,
+                    )
+                });
+            let (input, binding) = match (&words, &native) {
+                (Some(words), _) => (words.as_entire_binding(), 0),
+                (None, Some(native)) => (
+                    BindingResource::TextureView(native),
+                    if index == 0 { 0 } else { 4 },
+                ),
+                _ => unreachable!(),
+            };
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("D3D11 depth/stencil plane publication"),
                 layout: &pipeline.get_bind_group_layout(0),
                 entries: &[
                     Entry {
-                        binding: 0,
-                        resource: words.as_entire_binding(),
+                        binding,
+                        resource: input,
                     },
                     Entry {
                         binding: if index == 0 { 1 } else { 2 },

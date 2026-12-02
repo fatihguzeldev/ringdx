@@ -4,6 +4,9 @@ use crate::shaders::dxbc::{
 };
 use std::fmt::Write;
 
+const BANKS: &str = "/* DXBC compressed atlas bindings */";
+#[cfg(any(test, target_arch = "wasm32"))]
+const BRANCH: &str = "/* DXBC compressed atlas loads */";
 const START: &str = "/* DXBC atlas native ";
 const ALTERNATE: &str = "/* DXBC atlas alternative\n";
 const END: &str = "\nDXBC atlas alternative */";
@@ -98,6 +101,34 @@ fn specialize(
     output.into()
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn enable_compressed_atlas_banks(
+    source: std::borrow::Cow<'_, str>,
+    group: u32,
+    banks: u16,
+) -> std::borrow::Cow<'_, str> {
+    use crate::shaders::dxbc::{SAMPLED_ATLAS_COMPRESSED_COUNT, SAMPLED_ATLAS_COMPRESSED_FIRST};
+    if banks == 0 {
+        return source;
+    }
+    let mut bindings = String::new();
+    let mut cases = String::from("switch placement.w {\n");
+    for index in (0..SAMPLED_ATLAS_COMPRESSED_COUNT).filter(|index| banks & (1 << index) != 0) {
+        let binding = SAMPLED_ATLAS_COMPRESSED_FIRST + index as u32;
+        writeln!(
+            bindings,
+            "@group({group}) @binding({binding}) var dx_atlas_bank{index}: texture_2d_array<f32>;"
+        )
+        .unwrap();
+        writeln!(cases, "case {}u: {{ return bitcast<vec4u>(textureLoad(dx_atlas_bank{index}, coordinate, i32(placement.z), 0)); }}", index + 1).unwrap();
+    }
+    cases.push_str("default: {}\n}");
+    source
+        .replace(BANKS, &bindings)
+        .replace(BRANCH, &cases)
+        .into()
+}
+
 pub(super) fn emit_header(result: &mut String, group: u32) {
     variants(result, |out, virtualized| {
         if virtualized {
@@ -108,6 +139,7 @@ pub(super) fn emit_header(result: &mut String, group: u32) {
                 "const dx_atlas_row_width = {SAMPLED_ATLAS_ROWS_WIDTH}u;"
             )
             .unwrap();
+            writeln!(out, "{BANKS}").unwrap();
             out.push_str(include_str!("sampled_atlas.wgsl"));
         }
     });
@@ -193,6 +225,35 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/dxbc.rs"
         ));
+    }
+
+    #[test]
+    fn validates_sparse_compressed_banks_in_the_virtual_sample_group() {
+        let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+        let pixel = Shader::parse(&fixtures::sample_pixel_shader(3), ShaderStage::Pixel).unwrap();
+        let program = Pipeline::link(&vertex, &pixel).unwrap();
+        let source = enable_extended_sampler_source(enable_compressed_atlas_banks(
+            enable_sampled_atlas_source(program.source().into()),
+            2,
+            0x2001,
+        ));
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        for (name, binding) in [("dx_atlas_bank0", 575), ("dx_atlas_bank13", 588)] {
+            assert!(
+                module
+                    .global_variables
+                    .iter()
+                    .any(|(_, var)| var.name.as_deref() == Some(name)
+                        && var.binding == Some(naga::ResourceBinding { group: 2, binding }))
+            );
+        }
     }
 
     #[test]

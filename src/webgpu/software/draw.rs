@@ -173,7 +173,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         let source = key
             .sampler_biases
             .specialize(fragment.into(), ResourceStage::Pixel);
-        fragment = key.sampled_atlas.source(source).into_owned();
+        fragment = key.sampled_atlas.source(source, 1).into_owned();
         fragment.push_str("
 struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,

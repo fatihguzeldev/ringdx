@@ -1103,7 +1103,7 @@ impl State {
                 uniforms::storage_source(&source, budget.spilled).into()
             };
             let source = bias.specialize(source, ResourceStage::Geometry);
-            let source = atlas.source(source);
+            let source = atlas.source(source, textures::GROUP);
             let pipeline = kernel(
                 device,
                 "Direct3D geometry shader",

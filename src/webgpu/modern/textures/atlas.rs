@@ -1,9 +1,10 @@
 use crate::{
     graphics::{
-        Image, PixelFormat, RenderError,
+        CompressedFormat, Image, PixelFormat, RenderError,
         modern::{TextureAspect, TextureComponent, TextureDimension, TextureView},
     },
     shaders::dxbc::{
+        SAMPLED_ATLAS_COMPRESSED_COUNT, SAMPLED_ATLAS_COMPRESSED_FIRST,
         SAMPLED_ATLAS_PIXELS_BINDING as PIXELS, SAMPLED_ATLAS_ROWS_WIDTH as ROWS_WIDTH, TextureUse,
     },
     webgpu::{Renderer, Result},
@@ -20,10 +21,42 @@ pub(in crate::webgpu) use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING as ME
 
 const HEADER_ROWS: usize = (2 * TextureUse::SLOTS + 16) * 2;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+const BANK_FORMATS: [CompressedFormat; SAMPLED_ATLAS_COMPRESSED_COUNT] = {
+    use CompressedFormat::*;
+    [
+        Bc1Unorm,
+        Bc1UnormSrgb,
+        Bc2Unorm,
+        Bc2UnormSrgb,
+        Bc3Unorm,
+        Bc3UnormSrgb,
+        Bc4Unorm,
+        Bc4Snorm,
+        Bc5Unorm,
+        Bc5Snorm,
+        Bc6hUf16,
+        Bc6hSf16,
+        Bc7Unorm,
+        Bc7UnormSrgb,
+    ]
+};
+const BANKS: usize = BANK_FORMATS.len() + 1;
+
+fn compressed_bank(image: &Image) -> Option<usize> {
+    let PixelFormat::Compressed(format) = image.format() else {
+        return None;
+    };
+    BANK_FORMATS.iter().position(|&item| item == format)
+}
+
+fn bank_binding(bank: usize) -> u32 {
+    SAMPLED_ATLAS_COMPRESSED_FIRST + bank as u32
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::webgpu) struct Mode {
     enabled: bool,
+    banks: u16,
     retained: [u64; (2 * TextureUse::SLOTS + 16).div_ceil(64)],
 }
 
@@ -62,26 +95,55 @@ impl Mode {
             return mode;
         }
         let mut sources = sources;
-        sources.sort_unstable_by_key(|&(texels, slot, ..)| (std::cmp::Reverse(texels), slot));
+        let compressed = |view: &TextureView| {
+            compressed_bank(&view.levels[0]).filter(|&bank| {
+                features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+                    && bank_binding(bank) < limits.max_bindings_per_bind_group
+            })
+        };
+        let available_banks = sources.iter().fold(0u16, |mask, source| {
+            compressed(source.3).map_or(mask, |bank| mask | 1 << bank)
+        });
+        sources.sort_unstable_by_key(|&(texels, slot, _, view)| {
+            let bpp = compressed(view).map_or(32, |bank| BANK_FORMATS[bank].block_bytes() / 8);
+            (std::cmp::Reverse(texels * u64::from(bpp)), slot)
+        });
         let mut available = [limits
             .max_sampled_textures_per_shader_stage
-            .saturating_sub(2); 2];
-        for (_, slot, binding, view) in sources {
+            .saturating_sub(2 + available_banks.count_ones()); 2];
+        for (_, slot, binding, view) in &sources {
             let lane = super::stage_index(binding.stage);
             if available[lane] == 0 {
                 continue;
             }
-            let filter = super::needs_filtering(pairs, binding);
-            if super::validate_view(binding, view, filter, features).is_ok() {
-                mode.retained[slot as usize / 64] |= 1 << (slot % 64);
+            let filter = super::needs_filtering(pairs, *binding);
+            if super::validate_view(*binding, view, filter, features).is_ok() {
+                mode.retained[*slot as usize / 64] |= 1 << (slot % 64);
                 available[lane] -= 1;
             }
         }
+        mode.banks = sources.iter().fold(0u16, |mask, source| {
+            if mode.retains(source.1) {
+                mask
+            } else {
+                compressed(source.3).map_or(mask, |bank| mask | 1 << bank)
+            }
+        });
         mode
     }
 
     pub(in crate::webgpu) fn enabled(self) -> bool {
         self.enabled
+    }
+
+    pub(super) fn binding_count(self) -> u32 {
+        u32::from(self.enabled) * 2 + self.banks.count_ones()
+    }
+
+    fn bank(self, image: &Image) -> usize {
+        compressed_bank(image)
+            .filter(|&bank| self.banks & (1 << bank) != 0)
+            .map_or(0, |bank| bank + 1)
     }
 
     pub(super) fn retains(self, binding: u32) -> bool {
@@ -95,16 +157,19 @@ impl Mode {
     pub(in crate::webgpu) fn source<'a>(
         self,
         source: std::borrow::Cow<'a, str>,
+        group: u32,
     ) -> std::borrow::Cow<'a, str> {
         if !self.enabled {
-            source
-        } else if self.retains_samplers() {
+            return source;
+        }
+        let source = if self.retains_samplers() {
             crate::shaders::dxbc::enable_sampled_atlas_source_for(source, |binding| {
                 self.retains(binding)
             })
         } else {
             crate::shaders::dxbc::enable_sampled_atlas_source(source)
-        }
+        };
+        crate::shaders::dxbc::enable_compressed_atlas_banks(source, group, self.banks)
     }
 }
 
@@ -123,7 +188,10 @@ pub(in crate::webgpu) fn stage_mode(
     })
 }
 
-pub(in crate::webgpu) fn layout(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 2] {
+pub(super) fn layout(
+    visibility: wgpu::ShaderStages,
+    mode: Mode,
+) -> impl Iterator<Item = wgpu::BindGroupLayoutEntry> {
     [
         wgpu::BindGroupLayoutEntry {
             binding: PIXELS,
@@ -146,12 +214,28 @@ pub(in crate::webgpu) fn layout(visibility: wgpu::ShaderStages) -> [wgpu::BindGr
             count: None,
         },
     ]
+    .into_iter()
+    .chain(
+        (0..BANK_FORMATS.len())
+            .filter(move |&bank| mode.banks & (1 << bank) != 0)
+            .map(move |bank| wgpu::BindGroupLayoutEntry {
+                binding: bank_binding(bank),
+                visibility,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            }),
+    )
 }
 
 pub(in crate::webgpu) struct Atlas {
     pixels: wgpu::TextureView,
     metadata: wgpu::TextureView,
     writable: wgpu::TextureView,
+    banks: [Option<wgpu::TextureView>; SAMPLED_ATLAS_COMPRESSED_COUNT],
     rows: Vec<[u32; 4]>,
     sources: Vec<PlaneKey>,
     revisions: RefCell<Vec<u64>>,
@@ -161,7 +245,7 @@ impl Atlas {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, plan: &Plan<'_>) -> Self {
         let storage = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Direct3D sampled resource atlas"),
-            size: plan.extent,
+            size: plan.extents[0].unwrap(),
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -207,6 +291,31 @@ impl Atlas {
             pixels: view(wgpu::TextureUsages::TEXTURE_BINDING),
             metadata: metadata.create_view(&Default::default()),
             writable: view(wgpu::TextureUsages::STORAGE_BINDING),
+            banks: std::array::from_fn(|bank| {
+                let size = plan.extents[bank + 1]?;
+                let format = crate::webgpu::compressed::Layout::select(
+                    BANK_FORMATS[bank],
+                    wgpu::Features::TEXTURE_COMPRESSION_BC,
+                    wgpu::TextureDimension::D2,
+                    size.width,
+                    size.height,
+                )
+                .format();
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Direct3D compressed sampled atlas"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                Some(texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                }))
+            }),
             rows: plan.rows.clone(),
             sources: plan.planes.iter().map(Plane::key).collect(),
             revisions: RefCell::default(),
@@ -222,7 +331,7 @@ impl Atlas {
                 .eq(plan.planes.iter().map(Plane::key))
     }
 
-    pub(in crate::webgpu) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
+    pub(super) fn entries(&self) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
         [
             wgpu::BindGroupEntry {
                 binding: PIXELS,
@@ -233,6 +342,13 @@ impl Atlas {
                 resource: wgpu::BindingResource::TextureView(&self.metadata),
             },
         ]
+        .into_iter()
+        .chain(self.banks.iter().enumerate().filter_map(|(bank, view)| {
+            Some(wgpu::BindGroupEntry {
+                binding: bank_binding(bank),
+                resource: wgpu::BindingResource::TextureView(view.as_ref()?),
+            })
+        }))
     }
 }
 
@@ -247,6 +363,7 @@ struct Plane<'a> {
     view: &'a TextureView,
     component: TextureComponent,
     sample: u32,
+    bank: usize,
     row: usize,
 }
 
@@ -261,6 +378,14 @@ struct PlaneKey {
 }
 
 impl Plane<'_> {
+    fn size(&self) -> (u32, u32) {
+        let alignment = if self.bank == 0 { 1 } else { 4 };
+        (
+            self.image.width().next_multiple_of(alignment),
+            self.image.height().next_multiple_of(alignment),
+        )
+    }
+
     fn key(&self) -> PlaneKey {
         PlaneKey {
             image: self.image.id(),
@@ -276,7 +401,7 @@ impl Plane<'_> {
 struct Plan<'a> {
     rows: Vec<[u32; 4]>,
     planes: Vec<Plane<'a>>,
-    extent: wgpu::Extent3d,
+    extents: [Option<wgpu::Extent3d>; BANKS],
 }
 
 impl<'a> Plan<'a> {
@@ -284,6 +409,7 @@ impl<'a> Plan<'a> {
         bindings: impl Iterator<Item = TextureUse>,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         limits: &wgpu::Limits,
+        mode: Mode,
     ) -> Result<Self> {
         let mut rows = vec![[0; 4]; HEADER_ROWS];
         let mut planes = Vec::new();
@@ -321,6 +447,7 @@ impl<'a> Plan<'a> {
                         view,
                         component: binding.component,
                         sample,
+                        bank: mode.bank(image),
                         row: rows.len(),
                     };
                     match placements.entry(plane.key()) {
@@ -334,7 +461,16 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let extent = place(&mut planes, &mut rows, limits)?;
+        let mut extents = [None; BANKS];
+        extents[0] = Some(wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        });
+        planes.sort_unstable_by_key(|plane| plane.bank);
+        for group in planes.chunk_by_mut(|left, right| left.bank == right.bank) {
+            extents[group[0].bank] = Some(place(group, &mut rows, limits)?);
+        }
         for (alias, original) in aliases {
             rows[alias] = rows[original];
         }
@@ -346,7 +482,7 @@ impl<'a> Plan<'a> {
         Ok(Self {
             rows,
             planes,
-            extent,
+            extents,
         })
     }
 }
@@ -361,15 +497,17 @@ fn place(
     let mut height = 1;
     let mut area = 0u64;
     for plane in planes.iter() {
-        width = width.max(plane.image.width());
-        height = height.max(plane.image.height());
-        area += u64::from(plane.image.width()) * u64::from(plane.image.height());
+        let (w, h) = plane.size();
+        width = width.max(w);
+        height = height.max(h);
+        area += u64::from(w) * u64::from(h);
     }
     if width > max || height > max {
         return Err(RenderError::Unsupported);
     }
     planes.sort_unstable_by_key(|plane| {
-        std::cmp::Reverse((plane.image.height(), plane.image.width()))
+        let (w, h) = plane.size();
+        std::cmp::Reverse((h, w))
     });
     let square = (area.isqrt() + 1).clamp(u64::from(width), u64::from(max)) as u32;
     let widths = [width, square, square.saturating_mul(2).min(max), max];
@@ -412,8 +550,7 @@ fn pack(
     let [mut layer, mut x, mut y, mut bottom] = [0u32; 4];
     let [mut used_width, mut used_height] = [1u32; 2];
     for plane in planes {
-        let w = plane.image.width();
-        let h = plane.image.height();
+        let (w, h) = plane.size();
         if x + w > width {
             x = 0;
             y = bottom;
@@ -428,7 +565,7 @@ fn pack(
             }
         }
         bottom = bottom.max(y + h);
-        position(plane.row, [x, y, layer, 0]);
+        position(plane.row, [x, y, layer, plane.bank as u32]);
         x += w;
         used_width = used_width.max(x);
         used_height = used_height.max(bottom);
@@ -445,8 +582,9 @@ impl Renderer {
         &mut self,
         bindings: impl Iterator<Item = TextureUse>,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+        mode: Mode,
     ) -> Result<Rc<Atlas>> {
-        let plan = Plan::new(bindings, view, &self.limits)?;
+        let plan = Plan::new(bindings, view, &self.limits, mode)?;
         let cached = self
             .modern
             .texture_cache
@@ -473,8 +611,40 @@ impl Renderer {
                 label: Some("Direct3D sampled atlas materialization"),
             });
         let mut snapshots = atlas.revisions.borrow_mut();
-        for (index, plane) in plan.planes.iter().enumerate() {
-            if snapshots.get(index) == Some(&revisions[index]) {
+        let dirty = plan
+            .planes
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| snapshots.get(index) != Some(&revisions[index]))
+            .map(|(_, plane)| plane);
+        let scratch_size = dirty
+            .clone()
+            .filter(|plane| plane.bank != 0 && !plane.image.cpu_is_current())
+            .map(|plane| {
+                u64::from(crate::webgpu::blocks::atlas_block_pitch(plane.image))
+                    * u64::from(plane.image.height().div_ceil(4))
+            })
+            .max()
+            .unwrap_or(0);
+        let scratch = (scratch_size != 0).then(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D compressed atlas transfer"),
+                size: scratch_size.min(self.limits.max_buffer_size).min(8 << 20),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        for plane in dirty {
+            if plane.bank != 0 {
+                let [x, y, layer, _] = plan.rows[plane.row];
+                let texture = atlas.banks[plane.bank - 1].as_ref().unwrap().texture();
+                self.copy_compressed_atlas_plane(
+                    &mut encoder,
+                    plane.image,
+                    texture,
+                    [x, y, layer],
+                    scratch.as_ref(),
+                )?;
                 continue;
             }
             let source = self.sampled_atlas_plane(plane)?;

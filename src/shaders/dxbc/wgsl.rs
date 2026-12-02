@@ -20,6 +20,8 @@ mod software_fragment;
 mod tessellation;
 mod textures;
 #[cfg(target_arch = "wasm32")]
+pub(crate) use textures::enable_compressed_atlas_banks;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use textures::{enable_sampled_atlas_source, enable_sampled_atlas_source_for};
 mod vertex_capture;
 #[cfg(target_arch = "wasm32")]

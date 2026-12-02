@@ -523,7 +523,11 @@ pub const TEXTURE_LOAD_DEFAULTS_BINDING: u32 = 288;
 pub const SAMPLED_ATLAS_PIXELS_BINDING: u32 = 573;
 pub const SAMPLED_ATLAS_ROWS_BINDING: u32 = 574;
 pub(crate) const SAMPLED_ATLAS_ROWS_WIDTH: u32 = 1024;
+pub const SAMPLED_ATLAS_COMPRESSED_FIRST: u32 = 575;
+pub const SAMPLED_ATLAS_COMPRESSED_COUNT: usize = 14;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wgsl::enable_compressed_atlas_banks;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wgsl::{enable_sampled_atlas_source, enable_sampled_atlas_source_for};
 

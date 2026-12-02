@@ -937,7 +937,7 @@ impl State {
             if spilled != 0 {
                 source = uniforms::storage_source(&source, spilled).into();
             }
-            let source = atlas.source(source);
+            let source = atlas.source(source, sampled::GROUP);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Direct3D compute shader"),
                 source: wgpu::ShaderSource::Wgsl(

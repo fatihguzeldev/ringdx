@@ -14,6 +14,11 @@ pub(super) fn supported(format: PixelFormat) -> bool {
     )
 }
 
+pub(super) fn atlas_block_pitch(image: &Image) -> u32 {
+    (image.width().div_ceil(4) * image.format().block_bytes())
+        .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     surfaces: HashMap<u64, (WeakImage, u64, Rc<Surface>)>,
@@ -314,6 +319,65 @@ impl Renderer {
             to,
             image::extent(rect.right - rect.left, rect.bottom - rect.top),
         );
+        Ok(())
+    }
+
+    pub(in crate::webgpu) fn copy_compressed_atlas_plane(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &Image,
+        dest: &wgpu::Texture,
+        [x, y, layer]: [u32; 3],
+        scratch: Option<&wgpu::Buffer>,
+    ) -> Result<()> {
+        let pixels = image::extent(
+            source.width().next_multiple_of(4),
+            source.height().next_multiple_of(4),
+        );
+        let mut target = dest.as_image_copy();
+        target.origin = wgpu::Origin3d { x, y, z: layer };
+        if source.cpu_is_current() {
+            return source
+                .try_read(|bytes| {
+                    image::write(
+                        &self.queue,
+                        target,
+                        bytes,
+                        source.pitch(),
+                        pixels.width,
+                        pixels.height,
+                    );
+                })
+                .map_err(|_| RenderError::WouldBlock);
+        }
+        let raw = self.block_surface(source, CopyContents::Packed)?;
+        let pitch = atlas_block_pitch(source);
+        let scratch = scratch.ok_or(RenderError::OutOfMemory)?;
+        let rows = (scratch.size() / u64::from(pitch)) as u32;
+        if rows == 0 {
+            return Err(RenderError::OutOfMemory);
+        }
+        let mut source = raw.raw.as_image_copy();
+        let extent = raw.raw.size();
+        let buffer = || wgpu::TexelCopyBufferInfo {
+            buffer: scratch,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: None,
+            },
+        };
+        for start in (0..extent.height).step_by(rows as usize) {
+            let count = rows.min(extent.height - start);
+            source.origin.y = start;
+            target.origin.y = y + start * 4;
+            encoder.copy_texture_to_buffer(source, buffer(), image::extent(extent.width, count));
+            encoder.copy_buffer_to_texture(
+                buffer(),
+                target,
+                image::extent(pixels.width, count * 4),
+            );
+        }
         Ok(())
     }
 

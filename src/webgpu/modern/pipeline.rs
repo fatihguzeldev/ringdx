@@ -245,7 +245,7 @@ impl State {
         {
             source = biases.specialize(source, stage);
         }
-        let source = key.sampled_atlas.source(source);
+        let source = key.sampled_atlas.source(source, textures::GROUP);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),
             source: wgpu::ShaderSource::Wgsl(source),

@@ -13,6 +13,8 @@ mod lod;
 mod sample_query;
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) use atlas::enable_compressed_atlas_banks;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use atlas::{enable_sampled_atlas_source, enable_sampled_atlas_source_for};
 
 use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};

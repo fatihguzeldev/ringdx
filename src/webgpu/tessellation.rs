@@ -858,7 +858,7 @@ impl Stage {
         } else {
             uniforms::storage_source(&source, budget.spilled).into()
         };
-        let source = atlas.source(source);
+        let source = atlas.source(source, textures::GROUP);
         let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));
         Self {
             sampled,

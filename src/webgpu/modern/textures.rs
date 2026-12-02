@@ -496,7 +496,7 @@ pub(super) fn validate(
         return Err(RenderError::Unsupported);
     }
     program.atlas = atlas;
-    let mut texture_counts = [2 * u32::from(atlas.enabled()); 2];
+    let mut texture_counts = [atlas.binding_count(); 2];
     for &binding in textures {
         if binding.binding() >= limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
@@ -794,7 +794,7 @@ fn resource_entries(
     }
     let mut entries = Vec::with_capacity(textures.len() + samplers.len());
     if program.atlas.enabled() {
-        entries.extend(atlas::layout(program.atlas_visibility));
+        entries.extend(atlas::layout(program.atlas_visibility, program.atlas));
     }
     entries.extend(
         textures
@@ -1376,6 +1376,7 @@ impl Renderer {
                         .copied()
                         .filter(|&binding| virtualized(binding)),
                     &view,
+                    program.atlas,
                 )
             })
             .transpose()?;

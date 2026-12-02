@@ -19,6 +19,24 @@ struct Resident {
 }
 
 impl Renderer {
+    pub(super) fn adopt_vertex_storage(
+        &mut self,
+        buffer: wgpu::Buffer,
+        size: u32,
+    ) -> Result<BufferMemory> {
+        self.reserve_buffer_slot()?;
+        let memory = BufferMemory::device_allocation(size);
+        self.modern_buffers.entries.insert(
+            memory.id(),
+            Resident {
+                owner: memory.downgrade(),
+                revision: memory.revision(),
+                buffer,
+            },
+        );
+        Ok(memory)
+    }
+
     pub(super) fn realize_buffer_memory(&mut self, memory: &BufferMemory) -> Result<wgpu::Buffer> {
         self.live()?;
         let previous = self.modern_buffers.entries.get(&memory.id());
@@ -40,15 +58,7 @@ impl Renderer {
             write_buffer(&self.queue, &buffer, &bytes);
             buffer
         } else {
-            if self.modern_buffers.entries.len() == self.modern_buffers.entries.capacity() {
-                self.modern_buffers
-                    .entries
-                    .retain(|_, item| item.owner.is_live());
-                self.modern_buffers
-                    .entries
-                    .try_reserve(1)
-                    .map_err(|_| RenderError::OutOfMemory)?;
-            }
+            self.reserve_buffer_slot()?;
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D resource buffer"),
@@ -71,6 +81,19 @@ impl Renderer {
             },
         );
         Ok(buffer)
+    }
+
+    fn reserve_buffer_slot(&mut self) -> Result<()> {
+        if self.modern_buffers.entries.len() == self.modern_buffers.entries.capacity() {
+            self.modern_buffers
+                .entries
+                .retain(|_, item| item.owner.is_live());
+            self.modern_buffers
+                .entries
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
+        }
+        Ok(())
     }
 
     pub(super) fn mark_buffer_memory_written(&mut self, memory: &BufferMemory) {

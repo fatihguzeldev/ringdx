@@ -167,7 +167,8 @@ impl Geometry {
     ) -> (wgpu::Buffer, bool) {
         let capacity = data.len().next_multiple_of(4);
         let window = (window.start & !3)..window.end.next_multiple_of(4);
-        let usage = wgpu::BufferUsages::INDEX | wgpu::BufferUsages::VERTEX;
+        let usage =
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE;
         let a = self.0.entry(data.as_ptr()).or_insert_with(|| {
             let full = window == (0..capacity);
             let buffer = if full {

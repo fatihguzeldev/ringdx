@@ -1,12 +1,15 @@
 use super::Result;
 use crate::graphics::{
     RenderError,
-    modern::{BufferData, Draw, Pipeline, VertexInput, VertexStream},
+    modern::{BufferData, Draw, Pipeline, VertexInput, VertexStream, WeakBufferMemory},
 };
+use crate::webgpu::Renderer;
 use std::{
     ops::Range,
     rc::{Rc, Weak},
 };
+
+mod gpu;
 
 const GROUPS: usize = 2;
 
@@ -14,6 +17,7 @@ const GROUPS: usize = 2;
 pub(in crate::webgpu::modern) struct Cache {
     layouts: Vec<Layout>,
     recent: [Option<CachedData>; 2],
+    pipeline: Option<wgpu::ComputePipeline>,
 }
 
 struct Layout {
@@ -32,9 +36,50 @@ struct AttributeCopy {
 }
 
 struct Source {
-    data: Weak<[u8]>,
+    data: SourceData,
     offset: u32,
     stride: u32,
+}
+
+enum SourceData {
+    Host(Weak<[u8]>),
+    Device {
+        id: u64,
+        revision: u64,
+        owner: WeakBufferMemory,
+    },
+}
+
+impl SourceData {
+    fn new(data: &BufferData) -> Self {
+        match data {
+            BufferData::Host(data) => Self::Host(Rc::downgrade(data)),
+            BufferData::Device(data) => Self::Device {
+                id: data.id(),
+                revision: data.revision(),
+                owner: data.downgrade(),
+            },
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Self::Host(data) => data.strong_count() != 0,
+            Self::Device { owner, .. } => owner.is_live(),
+        }
+    }
+
+    fn matches(&self, data: &BufferData) -> bool {
+        match (self, data) {
+            (Self::Host(old), BufferData::Host(data)) => {
+                std::ptr::addr_eq(old.as_ptr(), Rc::as_ptr(data))
+            }
+            (Self::Device { id, revision, .. }, BufferData::Device(data)) => {
+                *id == data.id() && *revision == data.revision()
+            }
+            _ => false,
+        }
+    }
 }
 
 struct CachedData {
@@ -74,10 +119,7 @@ impl Cache {
         for item in &mut self.recent {
             if item.as_ref().is_some_and(|entry| {
                 entry.pipeline.strong_count() == 0
-                    || entry
-                        .sources
-                        .iter()
-                        .any(|source| source.data.strong_count() == 0)
+                    || entry.sources.iter().any(|source| !source.data.live())
             }) {
                 *item = None;
             }
@@ -86,9 +128,9 @@ impl Cache {
 
     pub(in crate::webgpu::modern) fn prepare(
         &mut self,
+        renderer: &mut Renderer,
         draw: &Draw<'_>,
         vertices: Range<u64>,
-        max_buffer_size: u64,
     ) -> Result<Packed> {
         let instance_start = draw.instances.start;
         let instances = 0..draw.instances.end - instance_start;
@@ -127,13 +169,6 @@ impl Cache {
                 .iter()
                 .map(|input| draw.streams[input.slot as usize].as_ref().unwrap())
         };
-        if original_streams().any(|stream| stream.data.host().is_none())
-            || draw
-                .indices
-                .is_some_and(|indices| indices.data.host().is_none())
-        {
-            return Err(RenderError::Unsupported);
-        }
         let cached = self.recent.iter().flatten().find(|entry| {
             std::ptr::eq(entry.pipeline.as_ptr(), Rc::as_ptr(&layout.packed))
                 && entry.ranges == ranges
@@ -142,24 +177,28 @@ impl Cache {
                     .iter()
                     .zip(original_streams())
                     .all(|(old, current)| {
-                        std::ptr::addr_eq(
-                            old.data.as_ptr(),
-                            Rc::as_ptr(current.data.host().unwrap()),
-                        ) && old.offset == current.byte_offset
+                        old.data.matches(&current.data)
+                            && old.offset == current.byte_offset
                             && old.stride == current.stride
                     })
         });
         let streams = if let Some(cached) = cached {
             cached.streams.clone()
         } else {
-            let streams = Rc::new(layout.pack(draw.streams, &ranges, max_buffer_size)?);
+            let streams = Rc::new(
+                if original_streams().any(|stream| stream.data.host().is_none()) {
+                    layout.pack_gpu(renderer, &mut self.pipeline, draw.streams, &ranges)?
+                } else {
+                    layout.pack(draw.streams, &ranges, renderer.limits.max_buffer_size)?
+                },
+            );
             self.recent.rotate_right(1);
             self.recent[0] = Some(CachedData {
                 pipeline: Rc::downgrade(&layout.packed),
                 ranges,
                 sources: original_streams()
                     .map(|stream| Source {
-                        data: Rc::downgrade(stream.data.host().unwrap()),
+                        data: SourceData::new(&stream.data),
                         offset: stream.byte_offset,
                         stride: stream.stride,
                     })

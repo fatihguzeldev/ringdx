@@ -130,7 +130,10 @@ pub(super) fn validate(
         return Err(RenderError::InvalidCall);
     }
 
-    let vertices = if let Some(idx) = draw.indices {
+    let gpu_indices = draw
+        .indices
+        .is_some_and(|index| index.data.host().is_none());
+    let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
@@ -157,6 +160,7 @@ pub(super) fn validate(
     let mut strides = [0; INPUT_SLOTS];
     let mut locations = 0u32;
     let mut previous = None;
+    let mut vertex_capacity = u64::from(u32::MAX) + 1;
     for (i, input) in draw.pipeline.inputs.iter().enumerate() {
         let slot = input.slot as usize;
         if slot >= INPUT_SLOTS
@@ -219,7 +223,14 @@ pub(super) fn validate(
         {
             return Err(RenderError::InvalidCall);
         }
+        if gpu_indices && !input.per_instance && stride != 0 {
+            let available = buffer.data.size() - buffer.byte_offset - extent;
+            vertex_capacity = vertex_capacity.min(u64::from(available / stride) + 1);
+        }
         strides[i] = stride;
+    }
+    if gpu_indices {
+        vertices.end = vertex_capacity;
     }
     Ok(Validated { strides, vertices })
 }

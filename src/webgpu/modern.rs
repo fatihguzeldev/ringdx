@@ -290,11 +290,10 @@ impl Renderer {
             available_streams,
         )?;
         if overflow {
-            let packed = self.modern.packed.prepare(
-                draw,
-                validated.vertices,
-                self.limits.max_buffer_size,
-            )?;
+            let mut cache = std::mem::take(&mut self.modern.packed);
+            let packed = cache.prepare(self, draw, validated.vertices);
+            self.modern.packed = cache;
+            let packed = packed?;
             return self.render_modern(&packed.draw(draw));
         }
         uniforms::validate(draw, &self.limits)?;

@@ -28,11 +28,20 @@ impl WeakBufferMemory {
 
 impl BufferMemory {
     pub(crate) fn new(bytes: Rc<[u8]>) -> Self {
+        Self::allocate(bytes.len() as u32, Some(bytes))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn device_allocation(size: u32) -> Self {
+        Self::allocate(size, None)
+    }
+
+    fn allocate(size: u32, cpu: Option<Rc<[u8]>>) -> Self {
         Self(Rc::new(Contents {
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
-            size: bytes.len() as u32,
+            size,
             revision: Cell::new(0),
-            cpu: RefCell::new(Some(bytes)),
+            cpu: RefCell::new(cpu),
         }))
     }
 

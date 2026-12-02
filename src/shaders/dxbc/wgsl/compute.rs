@@ -1,8 +1,9 @@
 use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
 use crate::shaders::dxbc::{
-    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_GROUP, Shader, Stage,
-    StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
-    tokens::{ComputeInput, Register, Source, Storage},
+    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_META_BASE,
+    STORAGE_TEXTURE_GROUP, Shader, Stage, StorageAccess, StorageKind, StorageTextureUse,
+    StorageUse, TextureComponent, TextureDimension,
+    tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
 
@@ -177,7 +178,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
                     &mut result,
                     &binding.to_string(),
                     &format!("cs_buffer{binding}"),
-                    operations,
+                    operations.iter().copied(),
                 );
             }
         }
@@ -227,7 +228,12 @@ fn cs_decrement(slot: u32) -> u32 {
             );
         }
         if let Some(operations) = operations {
-            atomic::emit(&mut result, "_shared", "cs_shared", operations);
+            atomic::emit(
+                &mut result,
+                "_shared",
+                "cs_shared",
+                operations.iter().copied(),
+            );
         }
     }
     emit_numeric_helpers(&mut result, &[shader]);
@@ -265,6 +271,10 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
 ) {
     for &binding in bindings {
         let slot = binding.slot;
+        if binding.atomic() {
+            emit_atomic_image(result, binding, formats[slot as usize].is_some());
+            continue;
+        }
         let Some(format) = formats[slot as usize] else {
             if binding.read {
                 writeln!(
@@ -362,6 +372,76 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     if {bound} {{ return; }}
     textureStore({image}, {coordinate}, bitcast<vec4<{scalar}>>(value));
 }}"
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, bound: bool) {
+    let slot = binding.slot;
+    let functions = AtomicOp::ALL
+        .into_iter()
+        .filter(|operation| binding.atomic_ops & operation.bit() != 0);
+    if bound {
+        let data = format!("cs_image_data{slot}");
+        let shape = format!("cs_image_shape{slot}");
+        let meta = STORAGE_TEXTURE_ATOMIC_META_BASE + slot;
+        let coord = match binding.dimension {
+            TextureDimension::D1 => "vec3<u32>(address.x, 0u, 0u)",
+            TextureDimension::D1Array => "vec3<u32>(address.x, 0u, address.y)",
+            TextureDimension::D2 => "vec3<u32>(address.xy, 0u)",
+            TextureDimension::D2Array | TextureDimension::D3 => "address.xyz",
+            _ => unreachable!("valid atomic UAV shape"),
+        };
+        writeln!(result, "@group({STORAGE_TEXTURE_GROUP}) @binding({slot}) var<storage, read_write> {data}: array<atomic<u32>>;
+@group({STORAGE_TEXTURE_GROUP}) @binding({meta}) var<uniform> {shape}: vec4<u32>;
+
+fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{
+    let p = {coord};
+    if any(p >= {shape}.xyz) {{ return vec2<u32>(0u); }}
+    return vec2<u32>((p.z * {shape}.y + p.y) * {shape}.w + p.x, 1u);
+}}").unwrap();
+        atomic::emit(result, &format!("_image{slot}"), &data, functions);
+        if binding.read {
+            writeln!(
+                result,
+                "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{
+    let span = cs_image_range{slot}(address);
+    if span.y == 0u {{ return {BITS}(0u, 0u, 0u, 1u); }}
+    return {BITS}(atomicLoad(&{data}[span.x]), 0u, 0u, 1u);
+}}"
+            )
+            .unwrap();
+        }
+        if binding.write {
+            writeln!(
+                result,
+                "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{
+    let span = cs_image_range{slot}(address);
+    if span.y != 0u {{ atomicStore(&{data}[span.x], value.x); }}
+}}"
+            )
+            .unwrap();
+        }
+    } else {
+        writeln!(
+            result,
+            "fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{ return vec2<u32>(0u); }}"
+        )
+        .unwrap();
+        atomic::emit_null_image(result, slot, functions);
+        if binding.read {
+            writeln!(
+                result,
+                "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{ return {BITS}(0u); }}"
+            )
+            .unwrap();
+        }
+        if binding.write {
+            writeln!(
+                result,
+                "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{}}"
             )
             .unwrap();
         }

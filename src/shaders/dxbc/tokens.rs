@@ -172,6 +172,23 @@ pub(super) enum AtomicOp {
 }
 
 impl AtomicOp {
+    pub(super) const ALL: [Self; 10] = [
+        Self::Add,
+        Self::And,
+        Self::Or,
+        Self::Xor,
+        Self::Exchange,
+        Self::CompareExchange,
+        Self::MinSigned,
+        Self::MaxSigned,
+        Self::MinUnsigned,
+        Self::MaxUnsigned,
+    ];
+
+    pub(super) fn bit(self) -> u16 {
+        1 << self as u16
+    }
+
     fn decode(code: u32) -> Self {
         match code {
             169 | 181 => Self::And,
@@ -189,11 +206,17 @@ impl AtomicOp {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AtomicTarget {
+    Buffer(Storage),
+    Texture(u32),
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Atomic {
     pub operation: AtomicOp,
     pub destination: Option<(Register, u8)>,
-    pub storage: Storage,
+    pub target: AtomicTarget,
     pub address: Source,
     pub value: Source,
     pub compare: Option<Source>,
@@ -1628,6 +1651,7 @@ impl Program {
                         component,
                         read: false,
                         write: false,
+                        atomic_ops: 0,
                     });
                 }
                 157..=158 | 161..=162 if stage == Stage::Compute => {
@@ -2416,12 +2440,6 @@ impl Program {
                         ));
                     }
                     let resource = operands.operand()?;
-                    let storage = program
-                        .storage_at(resource.register)
-                        .filter(|binding| binding.writable())
-                        .ok_or_else(|| {
-                            ShaderError::invalid(at, "undeclared DXBC atomic storage")
-                        })?;
                     if !matches!(resource.selection, Selection::Empty)
                         || !matches!(resource.modifier, Modifier::Identity)
                     {
@@ -2437,11 +2455,47 @@ impl Program {
                         None
                     };
                     let value = operands.operand()?.source(at)?;
-                    let address_mask = if matches!(storage.kind(), StorageKind::Raw) {
-                        1
-                    } else {
-                        3
-                    };
+                    let (target, address_mask) =
+                        if let Some(storage) = program.storage_at(resource.register) {
+                            if !storage.writable() {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC atomic storage is read-only",
+                                ));
+                            }
+                            storage.mark_use(&mut used_storage, &mut used_shared);
+                            (
+                                AtomicTarget::Buffer(storage),
+                                if matches!(storage.kind(), StorageKind::Raw) {
+                                    1
+                                } else {
+                                    3
+                                },
+                            )
+                        } else {
+                            let Register::Uav(slot) = resource.register else {
+                                return Err(ShaderError::invalid(at, "invalid DXBC atomic UAV"));
+                            };
+                            let Some(binding) = program
+                                .storage_textures
+                                .iter_mut()
+                                .find(|binding| binding.slot == slot)
+                            else {
+                                return Err(ShaderError::invalid(at, "undeclared DXBC atomic UAV"));
+                            };
+                            if binding.component == TextureComponent::Float {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC typed atomics require integer data",
+                                ));
+                            }
+                            binding.atomic_ops |= operation.bit();
+                            binding.write = true;
+                            (
+                                AtomicTarget::Texture(slot),
+                                binding.dimension.coordinate_mask(),
+                            )
+                        };
                     for (source, mask) in [
                         (Some(&address), address_mask),
                         (compare.as_ref(), 1),
@@ -2460,11 +2514,10 @@ impl Program {
                     if let Some(destination) = destination {
                         program.write_destination(&mut defined, destination, &output_masks, at)?;
                     }
-                    storage.mark_use(&mut used_storage, &mut used_shared);
                     program.instructions.push(Step::Atomic(Atomic {
                         operation,
                         destination,
-                        storage,
+                        target,
                         address,
                         value,
                         compare,
@@ -2761,7 +2814,7 @@ impl Program {
             let Step::Atomic(atomic) = instruction else {
                 return false;
             };
-            let Storage::External(storage) = atomic.storage else {
+            let AtomicTarget::Buffer(Storage::External(storage)) = atomic.target else {
                 return false;
             };
             program

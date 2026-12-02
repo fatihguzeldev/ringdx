@@ -1530,9 +1530,7 @@ fn compute_reads_sampled_textures_with_compute_stage_bindings() {
 
 #[test]
 fn compute_reflects_a_typed_texture_uav_and_validates_full_stores() {
-    use ringdx::shaders::dxbc::{
-        ComputeShader, StorageTextureUse, TextureComponent, TextureDimension,
-    };
+    use ringdx::shaders::dxbc::{ComputeShader, TextureComponent, TextureDimension};
     for (token, component) in [
         (0x5555, TextureComponent::Float),
         (0x4444, TextureComponent::Uint),
@@ -1540,16 +1538,13 @@ fn compute_reflects_a_typed_texture_uav_and_validates_full_stores() {
     ] {
         let shader =
             ComputeShader::parse(&fixtures::compute_typed_uav_shader(token, 15, true)).unwrap();
-        assert_eq!(
-            shader.storage_textures(),
-            &[StorageTextureUse {
-                slot: 3,
-                dimension: TextureDimension::D2,
-                component,
-                read: true,
-                write: true,
-            }]
-        );
+        let [binding] = shader.storage_textures() else {
+            panic!("expected one typed UAV");
+        };
+        assert_eq!(binding.slot, 3);
+        assert_eq!(binding.dimension, TextureDimension::D2);
+        assert_eq!(binding.component, component);
+        assert!(binding.read && binding.write && !binding.atomic());
         let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
@@ -1559,4 +1554,29 @@ fn compute_reflects_a_typed_texture_uav_and_validates_full_stores() {
         .unwrap();
         assert!(ComputeShader::parse(&fixtures::compute_typed_uav_shader(token, 1, true)).is_err());
     }
+}
+
+#[test]
+fn typed_texture_atomics_distinguish_integer_formats_and_keep_null_bindings_valid() {
+    use ringdx::shaders::dxbc::{ComputeShader, TextureComponent, TextureDimension};
+    for (token, component) in [
+        (0x4444, TextureComponent::Uint),
+        (0x3333, TextureComponent::Sint),
+    ] {
+        let shader = ComputeShader::parse(&fixtures::compute_typed_texture_atomics(token)).unwrap();
+        let [use_] = shader.storage_textures() else {
+            panic!("expected one typed atomic resource");
+        };
+        assert_eq!(use_.dimension, TextureDimension::D2Array);
+        assert_eq!(use_.component, component);
+        assert!(use_.read && use_.write && use_.atomic());
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    assert!(ComputeShader::parse(&fixtures::compute_typed_texture_atomics(0x5555)).is_err());
 }

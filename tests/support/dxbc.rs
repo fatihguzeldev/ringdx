@@ -1727,6 +1727,11 @@ pub fn compute_typed_uav_at(
 
 #[allow(dead_code)]
 pub fn compute_uint_texture_load_at(dimension: u32, coord: [u32; 3]) -> Vec<u8> {
+    compute_integer_texture_load_at(dimension, coord, 0x4444)
+}
+
+#[allow(dead_code)]
+pub fn compute_integer_texture_load_at(dimension: u32, coord: [u32; 3], component: u32) -> Vec<u8> {
     shader(
         0x0005_0050,
         &[],
@@ -1739,7 +1744,7 @@ pub fn compute_uint_texture_load_at(dimension: u32, coord: [u32; 3]) -> Vec<u8> 
             0x0400_0058 | (dimension << 11),
             0x0010_7000,
             4,
-            0x4444,
+            component,
             0x0200_0068,
             1,
             0x0400_009b,
@@ -1768,4 +1773,26 @@ pub fn compute_uint_texture_load_at(dimension: u32, coord: [u32; 3]) -> Vec<u8> 
             0x0100_003e,
         ],
     )
+}
+
+#[allow(dead_code)]
+pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_409c, 0x0011_e000, 3, component, // texture2darray u3
+        0x0400_009e, 0x0011_e000, 0, 16, // RWStructuredBuffer u0
+        0x0200_0068, 2, // dcl_temps
+        0x0400_009b, 1, 1, 1,
+        // Consecutive operations on texel (1,0,1) return its previous values.
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 3, 0x0000_4002, 1, 0, 1, 0, 0x0000_4001, 3,
+        0x0c00_00ba, 0x0010_0022, 0, 0x0011_e000, 3, 0x0000_4002, 1, 0, 1, 0, 0x0000_4001, 0xffff_fffd,
+        0x0c00_00bd, 0x0010_0042, 0, 0x0011_e000, 3, 0x0000_4002, 1, 0, 1, 0, 0x0000_4001, 17,
+        0x0e00_00b9, 0x0010_0082, 0, 0x0011_e000, 3, 0x0000_4002, 1, 0, 1, 0, 0x0000_4001, 17, 0x0000_4001, 23,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x0000_4001, 0, 0x0000_4001, 0, 0x0010_0e46, 0,
+        // Ordinary typed load must observe the atomic update.
+        0x0a00_00a3, 0x0010_00f2, 1, 0x0000_4002, 1, 0, 1, 0, 0x0011_ee46, 3,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x0000_4001, 1, 0x0000_4001, 0, 0x0010_0e46, 1,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
 }

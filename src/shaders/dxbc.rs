@@ -156,6 +156,7 @@ pub struct ComputeConstantBuffer {
 }
 
 pub(crate) const STORAGE_TEXTURE_GROUP: u32 = 1;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_META_BASE: u32 = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StorageTextureUse {
@@ -164,6 +165,13 @@ pub struct StorageTextureUse {
     pub component: TextureComponent,
     pub read: bool,
     pub write: bool,
+    atomic_ops: u16,
+}
+
+impl StorageTextureUse {
+    pub fn atomic(self) -> bool {
+        self.atomic_ops != 0
+    }
 }
 
 #[derive(Debug)]

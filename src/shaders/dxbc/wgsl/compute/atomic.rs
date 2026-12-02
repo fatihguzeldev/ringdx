@@ -1,7 +1,7 @@
 use super::{Shader, Stage, storage_label};
 use crate::shaders::dxbc::{
     StorageKind,
-    tokens::{Atomic, AtomicOp, Step, Storage},
+    tokens::{Atomic, AtomicOp, AtomicTarget, Step, Storage},
     wgsl::source_bits,
 };
 use std::{
@@ -13,9 +13,10 @@ pub(super) fn uses(shader: &Shader) -> BTreeMap<Option<u32>, BTreeSet<AtomicOp>>
     let mut uses = BTreeMap::<_, BTreeSet<_>>::new();
     for step in &shader.program.instructions {
         if let Step::Atomic(inst) = step {
-            let binding = match inst.storage {
-                Storage::External(storage) => Some(storage.binding()),
-                Storage::Shared(_) => None,
+            let binding = match inst.target {
+                AtomicTarget::Buffer(Storage::External(storage)) => Some(storage.binding()),
+                AtomicTarget::Buffer(Storage::Shared(_)) => None,
+                AtomicTarget::Texture(_) => continue,
             };
             uses.entry(binding).or_default().insert(inst.operation);
         }
@@ -44,35 +45,45 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
     i: usize,
 ) -> String {
     let operation = name(inst.operation);
-    let binding = storage_label(inst.storage);
-    let target = match inst.storage {
-        Storage::External(_) => &binding,
-        Storage::Shared(_) => "_shared",
-    };
     let address = source_bits(inst.address, Stage::Compute);
     writeln!(result, "let atomic_address{i} = {address};").unwrap();
-    let offset = if matches!(inst.storage.kind(), StorageKind::Raw) {
-        "0u".into()
-    } else {
-        format!("atomic_address{i}.y")
+    let (target, span) = match inst.target {
+        AtomicTarget::Buffer(storage) => {
+            let binding = storage_label(storage);
+            let target = match storage {
+                Storage::External(_) => binding.clone(),
+                Storage::Shared(_) => "_shared".to_owned(),
+            };
+            let offset = if matches!(storage.kind(), StorageKind::Raw) {
+                "0u".into()
+            } else {
+                format!("atomic_address{i}.y")
+            };
+            (
+                target,
+                format!("cs_range{binding}(atomic_address{i}.x, {offset})"),
+            )
+        }
+        AtomicTarget::Texture(slot) => (
+            format!("_image{slot}"),
+            format!("cs_image_range{slot}(atomic_address{i})"),
+        ),
     };
     let value = source_bits(inst.value, Stage::Compute);
     let compare = inst.compare.map_or_else(
         || "0u".into(),
         |compare| format!("{}.x", source_bits(compare, Stage::Compute)),
     );
-    format!(
-        "cs_atomic_{operation}{target}(cs_range{binding}(atomic_address{i}.x, {offset}), {value}.x, {compare})"
-    )
+    format!("cs_atomic_{operation}{target}({span}, {value}.x, {compare})")
 }
 
 pub(super) fn emit(
     result: &mut String,
     target: &str,
     buffer: &str,
-    operations: &BTreeSet<AtomicOp>,
+    operations: impl IntoIterator<Item = AtomicOp>,
 ) {
-    for &operation in operations {
+    for operation in operations {
         writeln!(
             result,
             "fn cs_atomic_{}{target}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{
@@ -125,5 +136,18 @@ pub(super) fn emit(
             }
         };
         writeln!(result, "    return {builtin}(cell, value);\n}}").unwrap();
+    }
+}
+
+pub(super) fn emit_null_image(
+    result: &mut String,
+    slot: u32,
+    operations: impl IntoIterator<Item = AtomicOp>,
+) {
+    for operation in operations {
+        writeln!(result,
+            "fn cs_atomic_{}_image{slot}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{ return 0u; }}",
+            name(operation),
+        ).unwrap();
     }
 }

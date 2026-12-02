@@ -1805,6 +1805,63 @@ fn shader_with_patch(
     dxbc_parts(parts)
 }
 
+#[allow(dead_code)]
+pub fn class_linked_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_0059, 0x0020_8e46, 0, 1, // selector in cb0[0].x
+        0x0200_0090, 0, 0x0200_0090, 1, // dcl_function_body fb0, fb1
+        0x0400_0091, 0, 1, 0, 0x0400_0091, 1, 1, 1, // ft0={fb0}, ft1={fb1}
+        0x0600_0892, 0, 1, 0x0002_0002, 0, 1, // fp0[2][1]={ft0,ft1}
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0600_0036, 0x0010_0012, 1, 0x0020_800a, 0, 0, // mov r1.x, cb0[0].x
+        0x0600_0078, 0, 0x0421_3000, 0, 0x0010_000a, 1, // fcall fp0[r1.x][0]
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+        0x0300_002c, 0x0011_1000, 0, // label fb0
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0x3e80_0000, 0, 0, 0x3f80_0000,
+        0x0500_0056, 0x0010_0022, 0, 0x0011_d01a, 0, // utof r0.y, this[0].y
+        0x0100_003e,
+        0x0300_002c, 0x0011_1000, 1, // label fb1
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0x3f40_0000, 0, 0, 0x3f80_0000,
+        0x0500_0056, 0x0010_0022, 0, 0x0011_d01a, 1, // utof r0.y, this[1].y
+        0x0100_003e,
+    ];
+    let metadata = words(&[
+        0,
+        2,
+        1,
+        2,
+        0,
+        44,
+        28, // two class types, one span covering two slots
+        2,
+        2,
+        68,
+        72, // slot span, two type IDs and table IDs
+        80,
+        0x0001_0000,
+        0,
+        84,
+        0x0001_0000,
+        0, // names and arity
+        0x0001_0000,
+        0,
+        1, // type IDs 0/1, table IDs 0/1
+        0x0064_6552,
+        0x0044_6552, // "Red", "ReD"
+    ]);
+    let mut executable = vec![0x50, instructions.len() as u32 + 2];
+    executable.extend(instructions);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSGN", signature(&[("SV_Target", 64, 0)], false)),
+        (b"IFCE", metadata),
+        (b"SHEX", words(&executable)),
+    ])
+}
+
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];

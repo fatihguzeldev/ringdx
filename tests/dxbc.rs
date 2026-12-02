@@ -2153,3 +2153,39 @@ fn buffer_info_keeps_query_only_views_live_and_validates_extensions() {
         "DXBC buffer query shape"
     );
 }
+
+#[test]
+fn resolves_dx11_class_tables_and_interface_object_offsets() {
+    use ringdx::shaders::dxbc::{
+        ClassBinding, ClassOffsets, read_class_linkage, specialize_class_linkage,
+    };
+
+    let bytes = fixtures::class_linked_pixel_shader();
+    let reflection = read_class_linkage(&bytes).unwrap().unwrap();
+    let mut bindings = reflection.default_bindings().unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert!(specialize_class_linkage(&bytes, &bindings[..1]).is_err());
+    bindings[0].offsets.constant_vector = 1;
+    bindings[1] = ClassBinding {
+        type_id: 1,
+        offsets: ClassOffsets::default(),
+    };
+    let specialized = specialize_class_linkage(&bytes, &bindings).unwrap();
+    assert!(read_class_linkage(&specialized).unwrap().is_none());
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+
+    bindings[1].type_id = 2;
+    assert!(specialize_class_linkage(&bytes, &bindings).is_err());
+    bindings[1].type_id = 1;
+    bindings[1].offsets.constant_vector = 4096;
+    assert!(specialize_class_linkage(&bytes, &bindings).is_err());
+}

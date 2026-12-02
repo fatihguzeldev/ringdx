@@ -2,13 +2,26 @@ use super::program::{Packet, extended_end, operand_end};
 use crate::shaders::ShaderError;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy)]
+pub(super) struct MemberRange {
+    pub file: u32,
+    pub start: u32,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Fact {
+    value: Option<u32>,
+    member: Option<MemberRange>,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct KnownTemps(BTreeMap<u32, [Option<u32>; 4]>);
+pub(super) struct KnownTemps(BTreeMap<u32, [Fact; 4]>);
 
 impl KnownTemps {
     pub(super) fn assume(&mut self, operand: &[u32], value: u32) {
         if let Some((register, lane)) = scalar_temp(operand) {
-            self.0.entry(register).or_default()[lane] = Some(value);
+            self.0.entry(register).or_default()[lane].value = Some(value);
         }
     }
 
@@ -16,14 +29,18 @@ impl KnownTemps {
         self.0.clear();
     }
 
-    pub(super) fn scalar(&self, operand: &[u32]) -> Option<u32> {
+    fn fact(&self, operand: &[u32]) -> Option<Fact> {
         let (register, lane) = scalar_temp(operand)?;
-        self.0.get(&register)?[lane]
+        Some(self.0.get(&register)?[lane])
     }
 
-    pub(super) fn observe(&mut self, words: &[u32]) {
+    pub(super) fn scalar(&self, operand: &[u32]) -> Option<u32> {
+        self.fact(operand)?.value
+    }
+
+    pub(super) fn observe(&mut self, words: &[u32], members: [Option<MemberRange>; 4]) {
         let opcode = words[0] & 2047;
-        if !matches!(opcode, 54 | 45 | 46 | 69..=74 | 109 | 126..=128) {
+        if !matches!(opcode, 30 | 54 | 45 | 46 | 69..=74 | 109 | 126..=128) {
             self.clear();
             return;
         }
@@ -42,10 +59,23 @@ impl KnownTemps {
             self.clear();
             return;
         }
-        let values = if opcode == 54 && words[0] & 0x00ff_f800 == 0 {
-            self.value(&words[end..])
-        } else {
-            [None; 4]
+        let values = match (opcode, words[0] & 0x00ff_f800) {
+            (54, 0) => self.values(&words[end..], members),
+            (30, 0) if let Some(second) = operand_end(words, end) => {
+                let left = self.values(&words[end..second], [None; 4]);
+                let right = self.values(&words[second..], [None; 4]);
+                std::array::from_fn(|lane| {
+                    let (left, right) = (left[lane], right[lane]);
+                    Fact {
+                        value: left.value.zip(right.value).map(|(a, b)| a.wrapping_add(b)),
+                        member: match (left.member, right.member) {
+                            (Some(member), None) | (None, Some(member)) => Some(member),
+                            _ => None,
+                        },
+                    }
+                })
+            }
+            _ => [Fact::default(); 4],
         };
         let target = self.0.entry(slot).or_default();
         for (lane, value) in values.into_iter().enumerate() {
@@ -53,33 +83,99 @@ impl KnownTemps {
                 target[lane] = value;
             }
         }
-        if target.iter().all(Option::is_none) {
+        if target
+            .iter()
+            .all(|fact| fact.value.is_none() && fact.member.is_none())
+        {
             self.0.remove(&slot);
         }
     }
 
-    fn value(&self, operand: &[u32]) -> [Option<u32>; 4] {
+    fn values(&self, operand: &[u32], members: [Option<MemberRange>; 4]) -> [Fact; 4] {
+        let none = [Fact::default(); 4];
         let Some(&token) = operand.first() else {
-            return [None; 4];
+            return none;
         };
         if token >> 31 != 0 {
-            return [None; 4];
+            return none;
         }
         let values = match *operand {
-            [0x4001, value] => return [Some(value); 4],
-            [_, x, y, z, w] if token & 0xffff_f000 == 0x4000 => [x, y, z, w].map(Some),
+            [0x4001, value] => {
+                return [Fact {
+                    value: Some(value),
+                    member: None,
+                }; 4];
+            }
+            [_, x, y, z, w] if token & 0xffff_f000 == 0x4000 => {
+                let values = [x, y, z, w];
+                std::array::from_fn(|lane| Fact {
+                    value: Some(values[lane]),
+                    member: members[lane],
+                })
+            }
             [_, register] if token & 0xffff_f000 == 0x0010_0000 => {
                 self.0.get(&register).copied().unwrap_or_default()
             }
-            _ => return [None; 4],
+            _ => return none,
         };
         match (token >> 2) & 3 {
             0 => values,
             1 => std::array::from_fn(|i| values[((token >> (4 + 2 * i)) & 3) as usize]),
             2 => [values[((token >> 4) & 3) as usize]; 4],
-            _ => [None; 4],
+            _ => none,
         }
     }
+}
+
+pub(super) struct MemberSwitch<'a> {
+    pub selection: &'a [u32],
+    pub base: u32,
+    pub range: MemberRange,
+    pub destination: &'a [u32],
+}
+
+pub(super) fn member_switch<'a>(
+    packet: Packet<'a>,
+    temps: &KnownTemps,
+) -> Option<MemberSwitch<'a>> {
+    if !matches!(packet.opcode(), 45 | 46 | 61 | 69..=74 | 109 | 121 | 126..=128) {
+        return None;
+    }
+    let destination = extended_end(packet.words, 0)?;
+    let mut start = operand_end(packet.words, destination)?;
+    let destination = &packet.words[destination..start];
+    while start < packet.words.len() {
+        let end = operand_end(packet.words, start)?;
+        let operand = &packet.words[start..end];
+        let token = operand[0];
+        let file = (token >> 12) & 255;
+        let dimensions = (token >> 20) & 3;
+        let kind = (token >> 22) & 7;
+        start = end;
+        if !matches!(file, 6 | 7) || dimensions != 1 || !matches!(kind, 2 | 3) {
+            continue;
+        }
+        let index = extended_end(operand, 0)?;
+        let (base, selection) = if kind == 3 {
+            (*operand.get(index)?, operand.get(index + 1..)?)
+        } else {
+            (0, operand.get(index..)?)
+        };
+        if let Some(Fact {
+            value: None,
+            member: Some(range),
+        }) = temps.fact(selection)
+            && range.file == file
+        {
+            return Some(MemberSwitch {
+                selection,
+                base,
+                range,
+                destination,
+            });
+        }
+    }
+    None
 }
 
 fn scalar_temp(operand: &[u32]) -> Option<(u32, usize)> {

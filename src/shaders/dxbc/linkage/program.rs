@@ -1,6 +1,8 @@
 use super::{
     ClassBinding, ClassLinkage, MAX_INTERFACES, ReservedSlots,
-    program_resources::{KnownTemps, ResourceDecls, immediate_index},
+    program_resources::{
+        KnownTemps, MemberRange, MemberSwitch, ResourceDecls, immediate_index, member_switch,
+    },
 };
 use crate::shaders::{
     ShaderError,
@@ -108,6 +110,7 @@ pub fn specialize_class_linkage(
         program: &program,
         tables: &tables,
         bindings,
+        linkage: &linkage,
         words: vec![version, 0],
         calls: Vec::new(),
         resources: ResourceDecls::default(),
@@ -467,6 +470,7 @@ struct Expansion<'a, 'b> {
     program: &'a Program<'b>,
     tables: &'a [u32],
     bindings: &'a [ClassBinding],
+    linkage: &'a ClassLinkage,
     words: Vec<u32>,
     calls: Vec<u32>,
     resources: ResourceDecls,
@@ -493,9 +497,7 @@ impl<'a, 'b> Expansion<'a, 'b> {
             return self.append(packet.words, packet.offset);
         }
         if packet.opcode() != FCALL {
-            let rewritten = self.rewrite(packet, temps)?;
-            temps.observe(&rewritten);
-            return self.append(&rewritten, packet.offset);
+            return self.emit_instruction(packet, temps);
         }
         let call = self.program.call(packet)?;
         if call.relative.is_empty() {
@@ -549,6 +551,85 @@ impl<'a, 'b> Expansion<'a, 'b> {
             self.append(&[BREAK | (1 << 24)], packet.offset)?;
         }
         self.append(&[ENDSWITCH | (1 << 24)], packet.offset)
+    }
+
+    fn emit_instruction(
+        &mut self,
+        packet: Packet<'b>,
+        temps: &mut KnownTemps,
+    ) -> Result<(), ShaderError> {
+        if let Some(dispatch) = member_switch(packet, temps) {
+            self.emit_member_cases(packet, dispatch, temps)?;
+            temps.observe(packet.words, [None; 4]);
+            return Ok(());
+        }
+        let members = self.member_bases(packet, temps).unwrap_or_default();
+        let rewritten = self.rewrite(packet, temps)?;
+        temps.observe(&rewritten, members);
+        self.append(&rewritten, packet.offset)
+    }
+
+    fn member_bases(
+        &self,
+        packet: Packet<'b>,
+        temps: &KnownTemps,
+    ) -> Option<[Option<MemberRange>; 4]> {
+        if packet.opcode() != 54 {
+            return None;
+        }
+        let start = extended_end(packet.words, 0)?;
+        let source = operand_end(packet.words, start)?;
+        let token = *packet.words.get(source)?;
+        if (token >> 12) & 255 != 29 || (token >> 20) & 3 != 1 {
+            return None;
+        }
+        let at = extended_end(packet.words, source)?;
+        let slot = immediate_index(&packet.words[at..], (token >> 22) & 7, temps)?;
+        let binding = self.bindings.get(slot as usize)?;
+        let ty = self.linkage.types.get(binding.type_id as usize)?;
+        let offsets = binding.offsets;
+        Some([
+            None,
+            None,
+            (ty.textures != 0).then_some(MemberRange {
+                file: 7,
+                start: offsets.texture,
+                count: ty.textures,
+            }),
+            (ty.samplers != 0).then_some(MemberRange {
+                file: 6,
+                start: offsets.sampler,
+                count: ty.samplers,
+            }),
+        ])
+    }
+
+    fn emit_member_cases(
+        &mut self,
+        packet: Packet<'b>,
+        dispatch: MemberSwitch<'b>,
+        temps: &KnownTemps,
+    ) -> Result<(), ShaderError> {
+        let mut switch = vec![SWITCH | ((1 + dispatch.selection.len()) as u32) << 24];
+        switch.extend_from_slice(dispatch.selection);
+        self.append(&switch, packet.offset)?;
+        let range = dispatch.range.start..dispatch.range.start + dispatch.range.count;
+        for slot in range {
+            let value = slot.wrapping_sub(dispatch.base);
+            self.append(&[CASE | (3 << 24), 0x4001, value], packet.offset)?;
+            let mut known = temps.clone();
+            known.assume(dispatch.selection, value);
+            self.emit_instruction(packet, &mut known)?;
+            self.append(&[BREAK | (1 << 24)], packet.offset)?;
+        }
+        // Indexing outside the member array has no defined HLSL result. Null resources produce zero.
+        let mut fallback = vec![
+            DEFAULT | (1 << 24),
+            54 | ((3 + dispatch.destination.len()) as u32) << 24,
+        ];
+        fallback.extend_from_slice(dispatch.destination);
+        fallback.extend([0x4001, 0, BREAK | (1 << 24), ENDSWITCH | (1 << 24)]);
+        self.append(&fallback, packet.offset)
     }
 
     fn selected_body(&self, call: &Call<'_, 'b>, slot: u32, at: usize) -> Result<u32, ShaderError> {

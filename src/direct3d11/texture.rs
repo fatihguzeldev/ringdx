@@ -6,6 +6,7 @@ use crate::{
 use std::{ops::BitOr, rc::Rc};
 
 mod depth;
+mod transfer;
 mod view;
 pub use depth::DepthStencilView;
 pub use view::ShaderResourceView;

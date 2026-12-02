@@ -1,0 +1,122 @@
+use super::{
+    Error, ImmediateContext, Result, ShaderResourceView, Texture2D, TextureBind, TextureUsage,
+};
+use crate::graphics::{Image, Rect, Renderer};
+
+impl ImmediateContext {
+    pub fn generate_mips(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &ShaderResourceView,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        if !self.0.same_object(&view.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if !view
+            .resource()
+            .desc()
+            .bind
+            .contains(TextureBind::RENDER_TARGET)
+        {
+            return Ok(());
+        }
+        for levels in view.1.levels.windows(2) {
+            let source = &levels[0];
+            let dest = &levels[1];
+            renderer
+                .stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
+                .map_err(|error| self.0.render_error(error))?;
+        }
+        Ok(())
+    }
+
+    pub fn copy_texture_2d(
+        &self,
+        renderer: &mut impl Renderer,
+        dest: &Texture2D,
+        source: &Texture2D,
+    ) -> Result<()> {
+        self.check_copy(renderer, dest, source)?;
+        if dest.same_object(source)
+            || dest.dimensions() != source.dimensions()
+            || dest.desc().mip_levels != source.desc().mip_levels
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        for (dst, src) in dest.storage.levels().iter().zip(source.storage.levels()) {
+            validate_copy(dst, src, src.bounds(), [0, 0])?;
+        }
+        for (dst, src) in dest.storage.levels().iter().zip(source.storage.levels()) {
+            renderer
+                .copy_rect(src, src.bounds(), dst, 0, 0)
+                .map_err(|error| self.0.render_error(error))?;
+        }
+        Ok(())
+    }
+
+    pub fn copy_texture_region(
+        &self,
+        renderer: &mut impl Renderer,
+        (dest, dest_mip, origin): (&Texture2D, u32, [u32; 2]),
+        (source, source_mip, region): (&Texture2D, u32, Option<Rect>),
+    ) -> Result<()> {
+        self.check_copy(renderer, dest, source)?;
+        let subresource = |texture: &Texture2D, mip: u32| {
+            texture
+                .storage
+                .levels()
+                .get(mip as usize)
+                .cloned()
+                .ok_or(Error::INVALID_ARGUMENT)
+        };
+        let source = subresource(source, source_mip)?;
+        let dest = subresource(dest, dest_mip)?;
+        let region = region.unwrap_or_else(|| source.bounds());
+        if region.left >= region.right || region.top >= region.bottom {
+            return Ok(());
+        }
+        validate_copy(&dest, &source, region, origin)?;
+        renderer
+            .copy_rect(&source, region, &dest, origin[0], origin[1])
+            .map_err(|error| self.0.render_error(error))
+    }
+
+    fn check_copy(
+        &self,
+        renderer: &impl Renderer,
+        dest: &Texture2D,
+        source: &Texture2D,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        if !self.0.same_object(&dest.device)
+            || !self.0.same_object(&source.device)
+            || dest.desc().usage == TextureUsage::Immutable
+            || !dest.is_writable() && !matches!(dest.storage, super::TextureStorage::Owned(_))
+            || dest.format() != source.format()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+}
+
+fn validate_copy(dest: &Image, source: &Image, region: Rect, [x, y]: [u32; 2]) -> Result<()> {
+    if source.id() == dest.id()
+        || source.sample_count() != dest.sample_count()
+        || region.right > source.width()
+        || region.bottom > source.height()
+        || x.checked_add(region.right - region.left)
+            .is_none_or(|right| right > dest.width())
+        || y.checked_add(region.bottom - region.top)
+            .is_none_or(|bottom| bottom > dest.height())
+        || source.format().is_depth()
+            && (region != source.bounds() || region != dest.bounds() || x != 0 || y != 0)
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if source.leased() || dest.leased() {
+        return Err(Error::WAS_STILL_DRAWING);
+    }
+    Ok(())
+}

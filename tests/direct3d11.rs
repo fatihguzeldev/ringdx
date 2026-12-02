@@ -31,6 +31,8 @@ struct TestRenderer {
     clears: Vec<(Image, [f32; 4])>,
     remove_on_submit: bool,
     modern_draws: Vec<CapturedDraw>,
+    texture_scales: Vec<((u32, u32), (u32, u32))>,
+    texture_copies: Vec<(u64, u64, ringdx::graphics::Rect, u32, u32)>,
 }
 
 struct CapturedDraw {
@@ -67,6 +69,41 @@ impl Renderer for TestRenderer {
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError> {
         self.clears
             .push((clear.target.clone(), clear.color.unwrap()));
+        Ok(())
+    }
+    fn stretch_rect(
+        &mut self,
+        source: &Image,
+        from: ringdx::graphics::Rect,
+        dest: &Image,
+        to: ringdx::graphics::Rect,
+        linear: bool,
+    ) -> Result<(), RenderError> {
+        assert!(linear);
+        assert_eq!(
+            (from.left, from.top, from.right, from.bottom),
+            (0, 0, source.width(), source.height())
+        );
+        assert_eq!(
+            (to.left, to.top, to.right, to.bottom),
+            (0, 0, dest.width(), dest.height())
+        );
+        self.texture_scales.push((
+            (source.width(), source.height()),
+            (dest.width(), dest.height()),
+        ));
+        Ok(())
+    }
+    fn copy_rect(
+        &mut self,
+        source: &Image,
+        region: ringdx::graphics::Rect,
+        dest: &Image,
+        x: u32,
+        y: u32,
+    ) -> Result<(), RenderError> {
+        self.texture_copies
+            .push((source.id(), dest.id(), region, x, y));
         Ok(())
     }
     fn preload(&mut self, _: &Image) -> Result<(), RenderError> {
@@ -1176,4 +1213,68 @@ fn typed_depth_views_validate_bind_flags_and_output_extents() {
     assert!(context.render_target().unwrap().same_object(&target));
     context.set_render_target(Some(&target)).unwrap();
     assert!(context.render_targets().1.is_none());
+}
+
+#[test]
+fn texture_generation_and_copy_follow_the_selected_subresources() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::{PixelFormat, Rect},
+    };
+
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(adapter, &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 8,
+        height: 4,
+        mip_levels: 0,
+        format: PixelFormat::Argb8888,
+        bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let source = device.create_texture_2d(desc, None).unwrap();
+    let dest = device.create_texture_2d(desc, None).unwrap();
+    let view = device
+        .create_shader_resource_view(&source, 1, u32::MAX)
+        .unwrap();
+    context.generate_mips(&mut queue, &view).unwrap();
+    assert_eq!(queue.texture_scales, [((4, 2), (2, 1)), ((2, 1), (1, 1))]);
+
+    context.copy_texture_2d(&mut queue, &dest, &source).unwrap();
+    assert_eq!(
+        queue
+            .texture_copies
+            .iter()
+            .map(|(_, _, rect, _, _)| (rect.right, rect.bottom))
+            .collect::<Vec<_>>(),
+        [(8, 4), (4, 2), (2, 1), (1, 1)]
+    );
+    assert_eq!(
+        context.copy_texture_2d(&mut queue, &dest, &dest),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let region = Rect {
+        left: 1,
+        top: 1,
+        right: 2,
+        bottom: 2,
+    };
+    context
+        .copy_texture_region(&mut queue, (&dest, 1, [2, 0]), (&source, 1, Some(region)))
+        .unwrap();
+    assert_eq!(
+        queue
+            .texture_copies
+            .last()
+            .map(|(_, _, region, x, y)| (*region, *x, *y)),
+        Some((region, 2, 0))
+    );
+    assert_eq!(
+        context.copy_texture_region(&mut queue, (&dest, 1, [4, 0]), (&source, 1, Some(region))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(queue.texture_copies.len(), 5);
 }

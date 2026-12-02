@@ -112,6 +112,10 @@ pub(crate) const PIXEL_UAV_BINDING_BASE: u32 = TEXTURE_LOAD_DEFAULTS_BINDING + 1
 pub(crate) const PIXEL_UAV_BOUNDS_BINDING: u32 = PIXEL_UAV_BINDING_BASE + 8;
 pub(crate) const PIXEL_UAV_COUNTERS_BINDING: u32 = PIXEL_UAV_BOUNDS_BINDING + 1;
 pub(crate) const PIXEL_STORAGE_TEXTURE_BASE: u32 = PIXEL_UAV_COUNTERS_BINDING + 1;
+
+pub(crate) const fn raster_srv_binding(stage: usize, slot: u32) -> u32 {
+    PIXEL_STORAGE_TEXTURE_BASE + 16 + stage as u32 * (BUFFER_SRV_SLOTS as u32 + 1) + slot
+}
 const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
@@ -541,14 +545,32 @@ impl Shader {
         } else {
             self
         };
-        let source = wgsl::emit_vertex_capture(shader, input_registers, output_registers);
+        let input_slot = (0..BUFFER_SRV_SLOTS as u32)
+            .find(|slot| {
+                !self
+                    .program
+                    .storage
+                    .iter()
+                    .any(|buffer| buffer.slot == *slot)
+            })
+            .ok_or_else(|| {
+                ShaderError::unsupported(0, "vertex capture requires a spare SRV slot")
+            })?;
+        let input = StorageUse {
+            slot: input_slot,
+            ..wgsl::CAPTURE_INPUT
+        };
+        let source = wgsl::emit_vertex_capture(shader, input_registers, output_registers, input);
         Ok(VertexCapture {
             program: ComputeShader {
                 source,
                 workgroup_size: [64, 1, 1],
                 workgroup_storage_bytes: 0,
                 constants: self.program.constants.clone(),
-                storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
+                storage: [input, wgsl::CAPTURE_OUTPUT]
+                    .into_iter()
+                    .chain(self.program.storage.iter().copied())
+                    .collect(),
                 counters: Vec::new(),
                 textures: shader.program.textures.clone(),
                 samplers: self.program.samplers.clone(),
@@ -741,12 +763,11 @@ impl Shader {
     }
 
     pub(crate) fn has_unordered_access(&self) -> bool {
-        !self.program.storage.is_empty() || !self.program.storage_textures.is_empty()
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn software_unordered_access(&self) -> &[StorageUse] {
-        &self.program.storage
+        self.program
+            .storage
+            .iter()
+            .any(|usage| usage.access == StorageAccess::ReadWrite)
+            || !self.program.storage_textures.is_empty()
     }
 
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
@@ -909,6 +930,7 @@ pub struct Pipeline {
     pixel_target_write_masks: [u8; 8],
     pixel_target_components: [Option<ComponentType>; 8],
     pixel_uavs: Vec<StorageUse>,
+    raster_buffer_srvs: [Vec<StorageUse>; 2],
     pixel_storage_textures: Vec<StorageTextureUse>,
     pixel_counter_mask: u8,
     writes_depth: bool,
@@ -1009,7 +1031,22 @@ impl Pipeline {
             uses_texture_load,
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
-            pixel_uavs: pixel.program.storage.clone(),
+            pixel_uavs: pixel
+                .program
+                .storage
+                .iter()
+                .copied()
+                .filter(|usage| usage.access == StorageAccess::ReadWrite)
+                .collect(),
+            raster_buffer_srvs: [vertex, pixel].map(|shader| {
+                shader
+                    .program
+                    .storage
+                    .iter()
+                    .copied()
+                    .filter(|usage| usage.access == StorageAccess::ReadOnly)
+                    .collect()
+            }),
             pixel_storage_textures: pixel.program.storage_textures.clone(),
             pixel_counter_mask: pixel
                 .program
@@ -1083,6 +1120,10 @@ impl Pipeline {
 
     pub fn pixel_storage_textures(&self) -> &[StorageTextureUse] {
         &self.pixel_storage_textures
+    }
+
+    pub(crate) fn raster_buffer_srvs(&self) -> &[Vec<StorageUse>; 2] {
+        &self.raster_buffer_srvs
     }
 
     pub fn pixel_unordered_access(&self) -> &[StorageUse] {

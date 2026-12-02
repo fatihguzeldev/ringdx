@@ -21,6 +21,7 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
     vertex: &Shader,
     input_registers: usize,
     output_registers: usize,
+    input: StorageUse,
 ) -> String {
     let mut result = String::new();
     emit_constants(&mut result, vertex);
@@ -31,43 +32,46 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
         "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, 136>;"
     )
     .unwrap();
-    compute::emit_storage(&mut result, INPUT);
+    compute::emit_storage(&mut result, input);
     compute::emit_storage(&mut result, OUTPUT);
+    compute::emit_capture_buffer_srvs(&mut result, vertex);
     let in_stride = input_registers + 1;
     writeln!(result,
         "@compute @workgroup_size(64)
          fn compute_main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {{
            let record = id.x + grid.x * 64u * (id.y + grid.y * id.z);
-           if record >= cs_bounds[0].y / {}u || record >= cs_bounds[128].y / {}u {{ return; }}
+           if record >= cs_bounds[{}].y / {}u || record >= cs_bounds[128].y / {}u {{ return; }}
            let input = record * {in_stride}u;
            let output = record * {output_registers}u;",
-        in_stride * 4, output_registers * 4).unwrap();
+        input.slot, in_stride * 4, output_registers * 4).unwrap();
     if vertex.reads_system_value(SystemValue::VertexId)
         || vertex.reads_system_value(SystemValue::InstanceId)
     {
         writeln!(
             result,
             "let system = cs_load{}(input + {input_registers}u, 0u, 3u);",
-            INPUT.binding()
+            input.binding()
         )
         .unwrap();
     }
     emit_registers(&mut result, vertex);
-    for input in &vertex.input {
-        let slot = input.location;
-        let read = vertex.program.input_read[slot as usize] & input.mask;
+    for attribute in &vertex.input {
+        let slot = attribute.location;
+        let read = vertex.program.input_read[slot as usize] & attribute.mask;
         if read == 0 {
             continue;
         }
-        match input.system_value {
-            SystemValue::VertexId => emit_unpack(&mut result, input, "system.x", read, input.mask),
+        match attribute.system_value {
+            SystemValue::VertexId => {
+                emit_unpack(&mut result, attribute, "system.x", read, attribute.mask)
+            }
             SystemValue::InstanceId => {
-                emit_unpack(&mut result, input, "system.y", read, input.mask)
+                emit_unpack(&mut result, attribute, "system.y", read, attribute.mask)
             }
             SystemValue::Arbitrary => writeln!(
                 result,
                 "v{slot} = cs_load{}(input + {slot}u, 0u, {read}u);",
-                INPUT.binding()
+                input.binding()
             )
             .unwrap(),
             _ => unreachable!(),

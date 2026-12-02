@@ -50,12 +50,19 @@ pub(super) fn storage_bindings(
     let load_defaults = u32::from(pipeline.uses_texture_load());
     let max_uniform = limits.max_uniform_buffers_per_shader_stage;
     let mut uniforms = [
-        load_defaults + u32::from(ids) + u32::from(pulled || remapped),
-        load_defaults + u32::from(!pipeline.pixel_uavs.is_empty()) + pixel_atomics,
+        load_defaults
+            + u32::from(ids)
+            + u32::from(pulled || remapped)
+            + u32::from(!pipeline.buffer_srvs[0].is_empty()),
+        load_defaults
+            + u32::from(!pipeline.pixel_uavs.is_empty())
+            + pixel_atomics
+            + u32::from(!pipeline.buffer_srvs[1].is_empty()),
     ];
     let mut storage = [
-        if pulled { 3 } else { u32::from(remapped) },
-        u32::from(pull_varyings)
+        pipeline.buffer_srvs[0].len() as u32 + if pulled { 3 } else { u32::from(remapped) },
+        pipeline.buffer_srvs[1].len() as u32
+            + u32::from(pull_varyings)
             + pipeline.pixel_uavs.len() as u32
             + u32::from(pipeline.pixel_uav_counter_mask() != 0)
             + pixel_atomics,

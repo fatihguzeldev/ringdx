@@ -11,6 +11,7 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> Strin
     emit_constants(&mut source, shader);
     emit_numeric_helpers(&mut source, &[shader]);
     super::compute::emit_storage_bindings(&mut source, shader, 1);
+    super::compute::emit_raster_buffer_srvs(&mut source, shader, 1);
     super::textures::emit_group(&mut source, &[shader], shader.uses_texture_load(), 1);
     writeln!(
         source,

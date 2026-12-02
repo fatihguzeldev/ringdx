@@ -1936,12 +1936,6 @@ impl Program {
                     }
                     let duplicate = match (code, operand.register) {
                         (88, Register::Resource(slot)) if controls == 1 << 11 => {
-                            if matches!(stage, Stage::Vertex | Stage::Pixel) {
-                                return Err(ShaderError::unsupported(
-                                    at,
-                                    "DXBC typed vertex/pixel buffer SRV",
-                                ));
-                            }
                             let component = texture_component(operands.take()?, at)?;
                             if slot >= 128
                                 || program.storage_at(operand.register).is_some()

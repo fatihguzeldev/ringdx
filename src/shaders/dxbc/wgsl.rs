@@ -1345,6 +1345,11 @@ pub(super) fn link(
     }
     for shader in [vertex, pixel] {
         emit_constants(&mut result, shader);
+        compute::emit_raster_buffer_srvs(
+            &mut result,
+            shader,
+            crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
+        );
     }
     compute::emit_storage_bindings(
         &mut result,

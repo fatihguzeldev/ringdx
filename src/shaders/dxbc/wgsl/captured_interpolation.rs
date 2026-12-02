@@ -35,6 +35,11 @@ pub(in crate::shaders::dxbc) fn emit_captured_interpolation(
     emit_constants(&mut result, pixel);
     textures::emit(&mut result, &[pixel], uses_texture_load);
     emit_numeric_helpers(&mut result, &[pixel]);
+    super::compute::emit_raster_buffer_srvs(
+        &mut result,
+        pixel,
+        crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
+    );
     super::compute::emit_storage_bindings(
         &mut result,
         pixel,

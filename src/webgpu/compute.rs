@@ -719,6 +719,23 @@ pub(super) fn buffer_layout(
     }
 }
 
+pub(super) fn capture_inputs<'a>(
+    shader: &ComputeShader,
+    views: &[Option<StorageView>],
+    capture: &'a [Option<StorageView>; 1],
+) -> std::borrow::Cow<'a, [Option<StorageView>]> {
+    let slot = shader.storage_buffers()[0].slot as usize;
+    if views.is_empty() && slot == 0 {
+        return std::borrow::Cow::Borrowed(capture);
+    }
+    let mut bound = views.to_vec();
+    if bound.len() <= slot {
+        bound.resize(slot + 1, None);
+    }
+    bound[slot] = capture[0].clone();
+    std::borrow::Cow::Owned(bound)
+}
+
 fn storage_view<'a>(dispatch: &'a Dispatch<'_>, storage: StorageUse) -> Option<&'a StorageView> {
     let slots = match storage.access {
         StorageAccess::ReadOnly => dispatch.shader_resources,

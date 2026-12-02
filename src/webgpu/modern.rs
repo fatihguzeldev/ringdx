@@ -2,6 +2,7 @@ mod draw_ids;
 mod input;
 mod occlusion;
 mod pipeline;
+mod srv;
 pub(super) mod textures;
 mod uav;
 mod uniforms;
@@ -826,6 +827,7 @@ impl Renderer {
             );
         }
         textures::validate(draw, &self.limits, self.device.features())?;
+        self.prepare_raster_buffer_srvs(draw, 0..2)?;
         let storage_textures = self.prepare_pixel_textures(draw, textures::GROUP)?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
         let storage_constants = uniforms::storage_bindings(

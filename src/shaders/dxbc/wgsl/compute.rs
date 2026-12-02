@@ -51,7 +51,8 @@ pub(super) fn storage_load(
     registers: Registers,
 ) -> String {
     let resource = sources.last().unwrap();
-    let binding = storage_label(shader.program.storage_at(resource.register).unwrap());
+    let storage = shader.program.storage_at(resource.register).unwrap();
+    let binding = shader_storage_label(shader.stage, storage);
     let (address, offset) = storage_address(
         registers,
         sources[0],
@@ -70,6 +71,14 @@ pub(super) fn storage_load(
         });
     let swizzle: String = resource.swizzle.into_iter().map(lane).collect();
     format!("cs_load{binding}({address}, {offset}, {read}u).{swizzle}")
+}
+
+fn shader_storage_label(stage: Stage, storage: Storage) -> String {
+    if stage == Stage::Vertex {
+        format!("v{}", storage_label(storage))
+    } else {
+        storage_label(storage)
+    }
 }
 
 pub(super) fn storage_label(storage: Storage) -> String {
@@ -100,7 +109,14 @@ fn emit_storage_buffer(
     } else {
         (0, binding, storage.bounds_index())
     };
-    emit_buffer_at(result, storage, atomic, group, physical, index);
+    emit_buffer_at(
+        result,
+        storage,
+        atomic,
+        &binding.to_string(),
+        [group, physical, index],
+        "cs_bounds",
+    );
 }
 
 pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
@@ -115,11 +131,55 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
                 result,
                 buffer,
                 false,
-                EXTENDED_STAGE_SRV_GROUP,
-                buffer.binding(),
-                buffer.slot,
+                &buffer.binding().to_string(),
+                [EXTENDED_STAGE_SRV_GROUP, buffer.binding(), buffer.slot],
+                "cs_bounds",
             );
         }
+    }
+}
+
+pub(super) fn emit_raster_buffer_srvs(result: &mut String, shader: &Shader, group: u32) {
+    let stage = usize::from(shader.stage == Stage::Pixel);
+    let bounds = if stage == 0 {
+        "vs_srv_bounds"
+    } else {
+        "ps_srv_bounds"
+    };
+    let resources = shader
+        .program
+        .storage
+        .iter()
+        .copied()
+        .filter(|buffer| buffer.access == StorageAccess::ReadOnly);
+    if resources.clone().next().is_none() {
+        return;
+    }
+    let bounds_binding = crate::shaders::dxbc::raster_srv_binding(stage, BUFFER_SRV_SLOTS as u32);
+    writeln!(result, "@group({group}) @binding({bounds_binding}) var<uniform> {bounds}: array<{BITS}, {BUFFER_SRV_SLOTS}>;").unwrap();
+    for buffer in resources {
+        let physical = crate::shaders::dxbc::raster_srv_binding(stage, buffer.slot);
+        emit_buffer_at(
+            result,
+            buffer,
+            false,
+            &shader_storage_label(shader.stage, Storage::External(buffer)),
+            [group, physical, buffer.slot],
+            bounds,
+        );
+    }
+}
+
+pub(super) fn emit_capture_buffer_srvs(result: &mut String, vertex: &Shader) {
+    for &buffer in &vertex.program.storage {
+        emit_buffer_at(
+            result,
+            buffer,
+            false,
+            &shader_storage_label(vertex.stage, Storage::External(buffer)),
+            [0, buffer.binding(), buffer.slot],
+            "cs_bounds",
+        );
     }
 }
 
@@ -127,11 +187,10 @@ fn emit_buffer_at(
     result: &mut String,
     storage: StorageUse,
     atomic: bool,
-    group: u32,
-    physical: u32,
-    index: u32,
+    binding: &str,
+    [group, physical, index]: [u32; 3],
+    bounds: &str,
 ) {
-    let binding = storage.binding();
     let access = if storage.access == StorageAccess::ReadOnly {
         "read"
     } else {
@@ -145,9 +204,9 @@ fn emit_buffer_at(
     .unwrap();
     emit_access(
         result,
-        &binding.to_string(),
+        binding,
         &format!("cs_buffer{binding}"),
-        &format!("cs_bounds[{index}]"),
+        &format!("{bounds}[{index}]"),
         storage.kind,
         storage.access == StorageAccess::ReadWrite,
         atomic,
@@ -241,7 +300,12 @@ fn emit_access(
 }
 
 pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader, pixel_group: u32) {
-    if !shader.program.storage.is_empty() {
+    if shader
+        .program
+        .storage
+        .iter()
+        .any(|usage| usage.access == StorageAccess::ReadWrite)
+    {
         emit_storage_bindings_with_atomics(result, shader, pixel_group, &atomic::uses(shader));
         if uses_counters(shader) {
             emit_counter_bindings(
@@ -277,6 +341,9 @@ fn emit_storage_bindings_with_atomics(
         )
         .unwrap();
         for &storage in &program.storage {
+            if shader.stage == Stage::Pixel && storage.access == StorageAccess::ReadOnly {
+                continue;
+            }
             let binding = storage.binding();
             let operations = atomics.get(&Some(binding));
             emit_storage_buffer(

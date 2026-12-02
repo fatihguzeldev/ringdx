@@ -345,6 +345,9 @@ impl Renderer {
             count * corners,
             self.limits.max_compute_workgroups_per_dimension,
         )?;
+        let input = [view(&scratch.capture_input)];
+        let shader_resources =
+            crate::webgpu::compute::capture_inputs(&plan.capture, draw.buffer_srvs[0], &input);
         self.prepare_compute(&Dispatch {
             textures: draw.textures[0],
             samplers: draw.samplers[0],
@@ -352,7 +355,7 @@ impl Renderer {
             shader: &plan.capture,
             groups: DispatchGroups::Direct([groups[0], groups[1], 1]),
             constants: pass.vertex_constants,
-            shader_resources: &[view(&scratch.capture_input)],
+            shader_resources: &shader_resources,
             unordered_access: &[view(&scratch.capture_output)],
             storage_textures: &[],
         })?

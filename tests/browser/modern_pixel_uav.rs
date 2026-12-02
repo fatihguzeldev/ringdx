@@ -13,6 +13,7 @@ impl Probe {
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
+            shaders::dxbc::ResourceStage,
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
@@ -321,6 +322,40 @@ impl Probe {
             return Err(js(format!("Typed buffer SRV load, UAV store or pixel atomic differed: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+        let (vertex, pixel) = modern_shader_bytes::typed_buffer_raster_shaders();
+        let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
+        let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let make_srv = |channel: f32| {
+            let storage = device.create_buffer(BufferDesc {
+                byte_width: 16, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+            }, Some(bytemuck::bytes_of(&[7f32, 0., channel, 9.]))).map_err(js)?;
+            device.create_typed_buffer_shader_resource_view(&storage, TypedFormat::R32Float, 1..3).map_err(js)
+        };
+        let vs_data = make_srv(0.25)?;
+        let ps_data = make_srv(0.5)?;
+        context.set_stage_buffer_resource(ResourceStage::Pixel, 0, Some(&ps_data)).map_err(js)?;
+        for (msaa, vertex, red) in [
+            (false, Some(&vs_data), 64u8),
+            (true, Some(&vs_data), 64),
+            (true, None, 0),
+        ] {
+            let view = if msaa { &multisample_rtv } else { &rtv };
+            context.set_render_target(Some(view)).map_err(js)?;
+            context.set_stage_buffer_resource(ResourceStage::Vertex, 0, vertex).map_err(js)?;
+            context.clear_render_target_view(renderer, view, [0., 0., 1., 1.]).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            if msaa {
+                context.resolve_texture_2d(renderer, (&target, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            }
+            context.copy_texture_2d(renderer, &stage_tex, &target).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != [red, 128, 0, 255] {
+                return Err(js(format!("VS/PS typed t0, 8x={msaa}, VS bound {}: {:?}", vertex.is_some(), map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

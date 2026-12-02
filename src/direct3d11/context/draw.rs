@@ -26,7 +26,7 @@ pub(super) struct PreparedDraw {
     indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; DRAW_RESOURCE_STAGES],
-    shader_resources: [Vec<Option<modern::StorageView>>; 3],
+    shader_resources: [Vec<Option<modern::StorageView>>; DRAW_RESOURCE_STAGES],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
@@ -367,8 +367,14 @@ impl ContextState {
                 textures[stage][slot] = Some(view.texture_view());
             }
         }
-        let mut shader_resources: [Vec<_>; 3] = Default::default();
+        let mut shader_resources: [Vec<_>; DRAW_RESOURCE_STAGES] = Default::default();
         let storage_stages = [
+            Some(
+                vertex_capture.map_or(pipeline.buffer_srvs[0].as_slice(), |capture| {
+                    &capture.storage_buffers()[2..]
+                }),
+            ),
+            Some(pipeline.buffer_srvs[1].as_slice()),
             geometry
                 .as_ref()
                 .and_then(|plan| plan.stage.shader())
@@ -381,7 +387,7 @@ impl ContextState {
                 .map(|plan| plan.domain.storage_buffers()),
         ];
         for (index, declarations) in storage_stages.into_iter().enumerate() {
-            let bindings = &bindings.resources.views[index + 2];
+            let bindings = &bindings.resources.views[index];
             let views = &mut shader_resources[index];
             for declaration in declarations.into_iter().flatten() {
                 let slot = declaration.slot as usize;
@@ -829,7 +835,7 @@ impl PreparedDraw {
                 vertex_constants: &pass.vertex_constants,
                 geometry_constants: &pass.geometry_constants,
                 resources: self.texture_bindings(dxbc::ResourceStage::Geometry),
-                shader_resources: &self.shader_resources[0],
+                shader_resources: &self.shader_resources[2],
                 stream_outputs: &pass.stream_outputs,
                 queries: stream_queries,
             }),
@@ -843,14 +849,15 @@ impl PreparedDraw {
                     domain_constants: &pass.domain_constants,
                     hull_resources: self.texture_bindings(dxbc::ResourceStage::Hull),
                     domain_resources: self.texture_bindings(dxbc::ResourceStage::Domain),
-                    hull_buffers: &self.shader_resources[1],
-                    domain_buffers: &self.shader_resources[2],
+                    hull_buffers: &self.shader_resources[3],
+                    domain_buffers: &self.shader_resources[4],
                 }),
             streams: &self.streams,
             indices,
             constants: [&self.constants[0], &self.constants[1]],
             textures: [&self.textures[0], &self.textures[1]],
             pixel_uavs: &self.pixel_uavs,
+            buffer_srvs: [&self.shader_resources[0], &self.shader_resources[1]],
             pixel_storage_textures: &self.pixel_storage_textures,
             samplers: [&self.samplers[0], &self.samplers[1]],
             range,

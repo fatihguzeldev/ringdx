@@ -220,12 +220,14 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
         ]
         .join("\n");
         let label = "Direct3D software raster";
+        let draw_pipeline = draw.pipeline;
         let draw = kernel(device, label, &source, "software_draw");
         let fragment_resources = stages.pixel.as_ref().and_then(|pixel| {
             let (textures, samplers, _) = pixel.texture_resources();
             (!textures.is_empty()
                 || !samplers.is_empty()
-                || !pixel.software_unordered_access().is_empty()
+                || !draw_pipeline.pixel_uavs.is_empty()
+                || !draw_pipeline.buffer_srvs[1].is_empty()
                 || storage_formats.is_some_and(|formats| formats.iter().any(Option::is_some)))
             .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
         });
@@ -551,7 +553,10 @@ impl Renderer {
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
         let storage_textures = self.prepare_pixel_textures(draw, 1)?;
-        if !draw.pipeline.pixel_uavs.is_empty() || storage_textures.is_some() {
+        if !draw.pipeline.pixel_uavs.is_empty()
+            || storage_textures.is_some()
+            || !draw.pipeline.buffer_srvs[1].is_empty()
+        {
             let pixel_constants = draw
                 .pipeline
                 .constants
@@ -560,6 +565,7 @@ impl Renderer {
                 .count() as u32;
             let required_uniforms = 1
                 + u32::from(!draw.pipeline.pixel_uavs.is_empty())
+                + u32::from(!draw.pipeline.buffer_srvs[1].is_empty())
                 + pixel_constants
                 + u32::from(
                     stages
@@ -569,6 +575,7 @@ impl Renderer {
                 );
             let storage = 6
                 + draw.pipeline.pixel_uavs.len() as u32
+                + draw.pipeline.buffer_srvs[1].len() as u32
                 + u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
             if storage > self.limits.max_storage_buffers_per_shader_stage
                 || required_uniforms > self.limits.max_uniform_buffers_per_shader_stage
@@ -580,6 +587,7 @@ impl Renderer {
             }
         }
         let counters = self.prepare_pixel_uavs(draw)?;
+        self.prepare_raster_buffer_srvs(draw, 1..2)?;
         let storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
         let key = (Rc::as_ptr(draw.pipeline), storage_formats);
         let state = &mut self.software.draw;
@@ -809,66 +817,71 @@ impl Renderer {
                 page_units
             };
             let assembled_count;
-            let (output, vertex_count, first_captured) = if let Some((output, vertex_count)) =
-                captured
-            {
-                (output, vertex_count, first)
-            } else {
-                let capture = program.capture.as_ref().unwrap();
-                let buffers = capture_buffers.as_ref().unwrap();
-                let vertices = primitives_on_page * corners;
-                let expanded;
-                let (input, capture_start, vertex_count) = if let Some(assembly) = &assembly {
-                    assembled_count = assembly.encode(
-                        self,
-                        &mut encoder,
-                        draw,
-                        &Page {
-                            count: page_units,
-                            first_primitive: first_on_instance,
-                            first_instance: 0,
-                            primitives_per_instance: units,
-                        },
-                    );
-                    let instance = draw.instances.start + first / units;
-                    expanded = Draw {
-                        instances: instance..instance + 1,
-                        ..assembly.draw(draw, vertices)
-                    };
-                    (&expanded, 0, &assembled_count)
+            let (output, vertex_count, first_captured) =
+                if let Some((output, vertex_count)) = captured {
+                    (output, vertex_count, first)
                 } else {
-                    (draw, first, &empty_count)
+                    let capture = program.capture.as_ref().unwrap();
+                    let buffers = capture_buffers.as_ref().unwrap();
+                    let vertices = primitives_on_page * corners;
+                    let expanded;
+                    let (input, capture_start, vertex_count) = if let Some(assembly) = &assembly {
+                        assembled_count = assembly.encode(
+                            self,
+                            &mut encoder,
+                            draw,
+                            &Page {
+                                count: page_units,
+                                first_primitive: first_on_instance,
+                                first_instance: 0,
+                                primitives_per_instance: units,
+                            },
+                        );
+                        let instance = draw.instances.start + first / units;
+                        expanded = Draw {
+                            instances: instance..instance + 1,
+                            ..assembly.draw(draw, vertices)
+                        };
+                        (&expanded, 0, &assembled_count)
+                    } else {
+                        (draw, first, &empty_count)
+                    };
+                    self.assemble_raster_vertices(
+                        &mut encoder,
+                        input,
+                        capture.registers,
+                        corners,
+                        [primitives_on_page, capture_start],
+                        &buffers.input,
+                    )?;
+                    let view = |buffer: &BufferMemory, bytes| {
+                        Some(StorageView {
+                            counter: None,
+                            buffer: buffer.clone(),
+                            offset: 0,
+                            size: vertices * bytes,
+                        })
+                    };
+                    let input = [view(&buffers.input_memory, (capture.registers + 1) * 16)];
+                    let shader_resources = crate::webgpu::compute::capture_inputs(
+                        &capture.shader,
+                        draw.buffer_srvs[0],
+                        &input,
+                    );
+                    self.prepare_compute(&Dispatch {
+                        textures: draw.textures[0],
+                        samplers: draw.samplers[0],
+                        predicate: None,
+                        shader: &capture.shader,
+                        groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
+                        constants: &constants,
+                        shader_resources: &shader_resources,
+                        unordered_access: &[view(&buffers.output_memory, output_bytes)],
+                        storage_textures: &[],
+                    })?
+                    .encode(&mut encoder);
+                    (&buffers.output, vertex_count, 0)
                 };
-                self.assemble_raster_vertices(
-                    &mut encoder,
-                    input,
-                    capture.registers,
-                    corners,
-                    [primitives_on_page, capture_start],
-                    &buffers.input,
-                )?;
-                let view = |buffer: &BufferMemory, bytes| {
-                    Some(StorageView {
-                        counter: None,
-                        buffer: buffer.clone(),
-                        offset: 0,
-                        size: vertices * bytes,
-                    })
-                };
-                self.prepare_compute(&Dispatch {
-                    textures: draw.textures[0],
-                    samplers: draw.samplers[0],
-                    predicate: None,
-                    shader: &capture.shader,
-                    groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
-                    constants: &constants,
-                    shader_resources: &[view(&buffers.input_memory, (capture.registers + 1) * 16)],
-                    unordered_access: &[view(&buffers.output_memory, output_bytes)],
-                    storage_textures: &[],
-                })?
-                .encode(&mut encoder);
-                (&buffers.output, vertex_count, 0)
-            };
             let configuration = |tile: Rect| {
                 let rows = [
                     colors.binding(tile.top, &empty).1,

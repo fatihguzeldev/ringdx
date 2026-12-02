@@ -1,5 +1,9 @@
-use super::super::{Renderer, Result, compute::typed, image};
-use super::uav;
+use super::super::{
+    Renderer, Result,
+    compute::{stage_buffers, typed},
+    image,
+};
+use super::{srv, uav};
 use crate::shaders::dxbc::texture_load_vectors;
 use crate::{
     graphics::{
@@ -68,6 +72,23 @@ struct Resources<'a> {
     pixel_uavs: &'a [StorageUse],
     pixel_counters: bool,
     pixel_storage: &'a [StorageTextureUse],
+    buffer_srvs: [&'a [StorageUse]; 2],
+}
+
+struct StorageInputs<'a, 'b> {
+    pixel_uavs: &'a [Option<StorageView>],
+    typed: Option<&'b typed::Inputs<'a>>,
+    buffer_srvs: [&'a [Option<StorageView>]; 2],
+}
+
+impl<'a, 'b> StorageInputs<'a, 'b> {
+    fn draw(draw: &Draw<'a>, typed: Option<&'b typed::Inputs<'a>>) -> Self {
+        Self {
+            pixel_uavs: draw.pixel_uavs,
+            typed,
+            buffer_srvs: draw.buffer_srvs,
+        }
+    }
 }
 
 impl<'a> From<&'a Pipeline> for Resources<'a> {
@@ -79,6 +100,7 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
             pixel_uavs: &program.pixel_uavs,
             pixel_counters: program.pixel_uav_counter_mask() != 0,
             pixel_storage: &program.pixel_storage_textures,
+            buffer_srvs: [&program.buffer_srvs[0], &program.buffer_srvs[1]],
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
@@ -95,6 +117,7 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             pixel_uavs: &[],
             pixel_counters: false,
             pixel_storage: &[],
+            buffer_srvs: [&[], &[]],
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::COMPUTE),
@@ -111,6 +134,7 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
             pixel_uavs: &[],
             pixel_counters: false,
             pixel_storage: &[],
+            buffer_srvs: [&[], &[]],
             defaults: resources
                 .uses_texture_load
                 .then_some(wgpu::ShaderStages::COMPUTE),
@@ -406,6 +430,10 @@ fn resource_layout(
         && samplers.is_empty()
         && program.pixel_uavs.is_empty()
         && formats.is_none_or(|slots| slots.iter().all(Option::is_none))
+        && program
+            .buffer_srvs
+            .iter()
+            .all(|declarations| declarations.is_empty())
     {
         return None;
     }
@@ -452,6 +480,7 @@ fn resource_layout(
         });
     }
     uav::layout(&mut entries, program.pixel_uavs, program.pixel_counters);
+    srv::layout(&mut entries, program.buffer_srvs);
     if let Some(formats) = formats {
         typed::extend_layout(
             &mut entries,
@@ -482,18 +511,31 @@ pub(in crate::webgpu) struct Bindings {
     pub(in crate::webgpu) typed: Option<typed::Resources>,
     views: Vec<Option<View>>,
     storage: [Option<uav::Key>; 8],
+    srvs: [Vec<Option<srv::View>>; 2],
     samplers: Vec<Option<SamplerDesc>>,
 }
 
 impl Bindings {
     pub(super) fn matches(&self, draw: &Draw<'_>, typed: Option<&typed::Inputs<'_>>) -> bool {
         self.matches_typed(typed)
+            && self.matches_srvs(
+                [&draw.pipeline.buffer_srvs[0], &draw.pipeline.buffer_srvs[1]],
+                draw.buffer_srvs,
+            )
             && self.matches_resources(
                 draw.pipeline.as_ref().into(),
                 |binding| view(draw, binding.stage, binding.slot),
                 |binding| sampler(draw, binding.stage, binding.slot),
                 &uav::keys(&draw.pipeline.pixel_uavs, draw.pixel_uavs),
             )
+    }
+
+    fn matches_srvs(
+        &self,
+        declarations: [&[StorageUse]; 2],
+        views: [&[Option<StorageView>]; 2],
+    ) -> bool {
+        (0..2).all(|stage| srv::matches(&self.srvs[stage], declarations[stage], views[stage]))
     }
 
     fn matches_typed(&self, typed: Option<&typed::Inputs<'_>>) -> bool {
@@ -695,7 +737,7 @@ impl Renderer {
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
-            (draw.pixel_uavs, typed),
+            StorageInputs::draw(draw, typed),
         )
     }
 
@@ -742,7 +784,17 @@ impl Renderer {
                 .copied()
                 .flatten()
         };
-        self.dispatch_resource_bindings(program, layout, view, sampler, (&[], None))
+        self.dispatch_resource_bindings(
+            program,
+            layout,
+            view,
+            sampler,
+            StorageInputs {
+                pixel_uavs: &[],
+                typed: None,
+                buffer_srvs: [&[], &[]],
+            },
+        )
     }
 
     pub(in crate::webgpu) fn software_fragment_resources(
@@ -759,7 +811,8 @@ impl Renderer {
             samplers,
             pairs,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
-            pixel_uavs: shader.software_unordered_access(),
+            pixel_uavs: &draw.pipeline.pixel_uavs,
+            buffer_srvs: [&[], &draw.pipeline.buffer_srvs[1]],
             pixel_counters: draw.pipeline.pixel_uav_counter_mask() != 0,
             pixel_storage: &draw.pipeline.pixel_storage_textures,
         };
@@ -778,7 +831,7 @@ impl Renderer {
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
-            (draw.pixel_uavs, typed),
+            StorageInputs::draw(draw, typed),
         )
     }
 
@@ -788,7 +841,7 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
-        storage: (&[Option<StorageView>], Option<&typed::Inputs<'_>>),
+        storage: StorageInputs<'_, '_>,
     ) -> Result<Rc<Bindings>> {
         let feature = self.device.features();
         for &binding in program.textures {
@@ -821,9 +874,13 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
-        storage: (&[Option<StorageView>], Option<&typed::Inputs<'_>>),
+        storage: StorageInputs<'_, '_>,
     ) -> Result<Rc<Bindings>> {
-        let (pixel_uavs, typed) = storage;
+        let StorageInputs {
+            pixel_uavs,
+            typed,
+            buffer_srvs,
+        } = storage;
         let storage = uav::keys(program.pixel_uavs, pixel_uavs);
         if let Some((_, bound)) =
             self.modern
@@ -834,6 +891,7 @@ impl Renderer {
                 .find(|(previous, bound)| {
                     previous == layout
                         && bound.matches_typed(typed)
+                        && bound.matches_srvs(program.buffer_srvs, buffer_srvs)
                         && bound.matches_resources(program, &view, &sampler, &storage)
                 })
         {
@@ -1021,6 +1079,19 @@ impl Renderer {
         if let Some(storage) = &storage_resources {
             entries.extend(storage.entries());
         }
+        let mut srv_resources: [Option<stage_buffers::BufferSrvs>; 2] = [None, None];
+        for (stage, declarations) in program.buffer_srvs.into_iter().enumerate() {
+            if !declarations.is_empty() {
+                srv_resources[stage] = Some(self.buffer_srv_resources(
+                    declarations,
+                    buffer_srvs[stage],
+                    srv::bindings(stage),
+                )?);
+            }
+        }
+        for resources in srv_resources.iter().flatten() {
+            entries.extend(resources.entries());
+        }
         let typed = typed
             .map(|inputs| inputs.resources(self, program.pixel_storage))
             .transpose()?;
@@ -1037,6 +1108,9 @@ impl Renderer {
             typed,
             views,
             storage,
+            srvs: std::array::from_fn(|stage| {
+                srv::snapshot(program.buffer_srvs[stage], buffer_srvs[stage])
+            }),
             samplers,
         });
         self.modern.texture_cache.groups.rotate_right(1);

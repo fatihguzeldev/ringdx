@@ -571,6 +571,9 @@ impl Renderer {
             })
         };
         let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
+        let input = [view(capture_input.clone())];
+        let shader_resources =
+            crate::webgpu::compute::capture_inputs(&plan.capture, draw.buffer_srvs[0], &input);
         self.prepare_compute(&Dispatch {
             textures: draw.textures[0],
             samplers: draw.samplers[0],
@@ -578,7 +581,7 @@ impl Renderer {
             shader: &plan.capture,
             groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
             constants: geometry.vertex_constants,
-            shader_resources: &[view(capture_input.clone())],
+            shader_resources: &shader_resources,
             unordered_access: &[view(capture_output.clone())],
             storage_textures: &[],
         })?

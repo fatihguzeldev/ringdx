@@ -540,6 +540,19 @@ impl Process {
         slot: u32,
         arguments: &[u64],
     ) -> Result<u64> {
+        self.invoke_call(host, renderer, address, slot, arguments, &mut None)
+            .await
+    }
+
+    async fn invoke_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        address: u64,
+        slot: u32,
+        arguments: &[u64],
+        raised: &mut Option<Error>,
+    ) -> Result<u64> {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
         self.object(reference)?;
@@ -600,6 +613,7 @@ impl Process {
                             && device.dxgi_device().removal_reason()
                                 == Err(dxgi::Error::DRIVER_INTERNAL_ERROR)
                     }) {
+                        *raised = Some(Error::DRIVER_INTERNAL_ERROR);
                         return Err(Error::DRIVER_INTERNAL_ERROR);
                     }
                 }

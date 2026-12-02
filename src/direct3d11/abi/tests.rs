@@ -71,6 +71,7 @@ struct Guest {
     window_monitoring: Option<Option<(u64, u32)>>,
     dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
     exclusive: Option<Rc<ExclusiveOutput>>,
+    exclusive_error: Option<Error>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
 }
 
@@ -90,6 +91,7 @@ impl Guest {
             window_monitoring: None,
             dxgi_monitor: None,
             exclusive: None,
+            exclusive_error: None,
             shared_resources: None,
         }
     }
@@ -232,6 +234,9 @@ impl Host for Guest {
         window: u64,
         target: &dxgi::MonitorDesc,
     ) -> Result<dxgi::ModeChange<Box<dyn dxgi::FullscreenLease>>> {
+        if let Some(error) = self.exclusive_error {
+            return Err(error);
+        }
         let state = self
             .exclusive
             .as_ref()
@@ -4878,6 +4883,16 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
             ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, monitor])),
             Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
         );
+        host.exclusive_error = Some(Error::DRIVER_INTERNAL_ERROR);
+        let fullscreen_frame = frame(&mut host, 768, &[chain, 1, monitor], None);
+        assert_eq!(
+            ready(process.invoke_frame(&mut host, &mut backend, 10, fullscreen_frame)),
+            Ok(Completion {
+                value: ReturnValue::HResult(Error::DRIVER_INTERNAL_ERROR.0),
+                x86_stack_argument_bytes: if width == PointerWidth::Bits32 { 12 } else { 0 },
+            })
+        );
+        host.exclusive_error = None;
         let state = Rc::new(ExclusiveOutput::default());
         host.exclusive = Some(state.clone());
         let fullscreen = host.base + 384;

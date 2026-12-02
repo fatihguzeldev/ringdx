@@ -62,12 +62,6 @@ impl Signature {
     }
 
     fn complete(self, frame: Frame, result: Result<u64>) -> Result<Completion> {
-        if result == Err(Error::DRIVER_INTERNAL_ERROR) {
-            return Ok(Completion {
-                value: ReturnValue::NonContinuableException(Error::DRIVER_INTERNAL_ERROR.0),
-                x86_stack_argument_bytes: 0,
-            });
-        }
         let value = match self.result {
             ReturnKind::HResult => {
                 ReturnValue::HResult(result.unwrap_or_else(|error| error.0.into()) as u32)
@@ -173,15 +167,23 @@ impl Process {
             .signature(slot)
             .ok_or(super::NO_INTERFACE)?;
         let words = frame.args(host, signature, Some(address))?;
+        let mut raised = None;
         let result = self
-            .invoke(
+            .invoke_call(
                 host,
                 renderer,
                 address,
                 slot,
                 &words[1..usize::from(signature.args)],
+                &mut raised,
             )
             .await;
+        if let Some(error) = raised {
+            return Ok(Completion {
+                value: ReturnValue::NonContinuableException(error.0),
+                x86_stack_argument_bytes: 0,
+            });
+        }
         signature.complete(frame, result)
     }
 

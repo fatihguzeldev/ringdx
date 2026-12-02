@@ -19,6 +19,8 @@ pub enum ReturnValue {
     Unsigned(u32),
     Float(f32),
     Void,
+    /// Deliver a noncontinuable exception to the guest instead of retiring the call.
+    NonContinuableException(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +62,12 @@ impl Signature {
     }
 
     fn complete(self, frame: Frame, result: Result<u64>) -> Result<Completion> {
+        if result == Err(Error::DRIVER_INTERNAL_ERROR) {
+            return Ok(Completion {
+                value: ReturnValue::NonContinuableException(Error::DRIVER_INTERNAL_ERROR.0),
+                x86_stack_argument_bytes: 0,
+            });
+        }
         let value = match self.result {
             ReturnKind::HResult => {
                 ReturnValue::HResult(result.unwrap_or_else(|error| error.0.into()) as u32)

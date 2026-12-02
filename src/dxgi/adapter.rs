@@ -1,6 +1,6 @@
 use super::swap_chain::present::PendingPresents;
 use super::{Error, Result};
-use crate::graphics::{DeviceLoss, Renderer};
+use crate::graphics::{DeviceLoss, DeviceLossReason, Renderer};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +123,16 @@ impl Device {
         } else {
             Ok(())
         }
+    }
+
+    pub fn removal_reason(&self) -> Result<()> {
+        self.check_live().map_err(|error| {
+            if self.0.loss.reason() == Some(DeviceLossReason::DriverInternal) {
+                Error::DRIVER_INTERNAL_ERROR
+            } else {
+                error
+            }
+        })
     }
 
     pub(crate) fn check_renderer(&self, renderer: &impl Renderer) -> Result<()> {

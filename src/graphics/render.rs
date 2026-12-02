@@ -353,19 +353,53 @@ fn renderer_loss_retires_an_operation_even_when_its_work_never_completes() {
 }
 
 /// Shared with logical devices so loss is observable before the next queue operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DeviceLossReason {
+    Removed = 1,
+    DriverInternal = 2,
+}
+
+#[derive(Default)]
+struct DeviceLossState {
+    completion: BlitCompletion,
+    reason: std::sync::atomic::AtomicU8,
+}
+
 #[derive(Clone, Default)]
-pub struct DeviceLoss(BlitCompletion);
+pub struct DeviceLoss(std::sync::Arc<DeviceLossState>);
 impl DeviceLoss {
     pub(crate) fn same_device(&self, other: &Self) -> bool {
-        self.0.same_event(&other.0)
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn report(&self) {
-        self.0.complete();
+        self.report_reason(DeviceLossReason::Removed);
+    }
+
+    pub fn report_reason(&self, reason: DeviceLossReason) {
+        use std::sync::atomic::Ordering;
+        if self
+            .0
+            .reason
+            .compare_exchange(0, reason as u8, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
+        {
+            self.0.completion.complete();
+        }
+    }
+
+    pub fn reason(&self) -> Option<DeviceLossReason> {
+        use std::sync::atomic::Ordering;
+        match self.0.reason.load(Ordering::Acquire) {
+            1 => Some(DeviceLossReason::Removed),
+            2 => Some(DeviceLossReason::DriverInternal),
+            _ => None,
+        }
     }
 
     pub fn is_lost(&self) -> bool {
-        self.0.is_complete()
+        self.reason().is_some()
     }
 
     pub(crate) async fn while_live<T>(
@@ -378,7 +412,7 @@ impl DeviceLoss {
             task::Poll,
         };
         let mut operation = pin!(operation);
-        let mut loss = pin!(self.0.wait());
+        let mut loss = pin!(self.0.completion.wait());
         poll_fn(|cx| {
             if self.is_lost() {
                 return Poll::Ready(Err(RenderError::DeviceLost));

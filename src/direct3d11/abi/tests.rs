@@ -188,6 +188,96 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn driver_removal_reason_and_noncontinuable_guest_exception_are_distinct() {
+    use crate::graphics::{DeviceLoss, DeviceLossReason};
+
+    struct LostBackend(DeviceLoss);
+    impl Renderer for LostBackend {
+        fn device_loss(&self) -> Option<DeviceLoss> {
+            Some(self.0.clone())
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (flags, reason, expected_flush) in [
+            (
+                0,
+                DeviceLossReason::DriverInternal,
+                Err(Error::DEVICE_REMOVED),
+            ),
+            (1, DeviceLossReason::Removed, Err(Error::DEVICE_REMOVED)),
+            (
+                1,
+                DeviceLossReason::DriverInternal,
+                Ok(Completion {
+                    value: ReturnValue::NonContinuableException(Error::DRIVER_INTERNAL_ERROR.0),
+                    x86_stack_argument_bytes: 0,
+                }),
+            ),
+        ] {
+            let mut host = Guest::new(width);
+            let mut backend = LostBackend(DeviceLoss::default());
+            let factory = factory();
+            let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+            device.set_exception_mode(flags).unwrap();
+            let mut process = Process::new(factory);
+            let output = host.base + 64;
+            process
+                .output(
+                    &mut host,
+                    output,
+                    Object::Device(device.clone()),
+                    Interface::Device,
+                )
+                .unwrap();
+            let guest_device = memory::pointer(&host, output).unwrap();
+            process
+                .output(
+                    &mut host,
+                    output,
+                    Object::Immediate(device.immediate_context()),
+                    Interface::DeviceContext,
+                )
+                .unwrap();
+            let guest_context = memory::pointer(&host, output).unwrap();
+            backend.0.report_reason(reason);
+            backend.0.report();
+
+            let device_frame = frame(&mut host, 320, &[guest_device], None);
+            let got_reason = ready(process.invoke_frame(
+                &mut host,
+                &mut backend,
+                DeviceMethod::GetDeviceRemovedReason as u32,
+                device_frame,
+            ))
+            .unwrap();
+            let hresult = if reason == DeviceLossReason::DriverInternal {
+                Error::DRIVER_INTERNAL_ERROR.0
+            } else {
+                Error::DEVICE_REMOVED.0
+            };
+            assert_eq!(got_reason.value, ReturnValue::HResult(hresult));
+
+            let context_frame = frame(&mut host, 320, &[guest_context], None);
+            assert_eq!(
+                ready(process.invoke_frame(
+                    &mut host,
+                    &mut backend,
+                    ContextMethod::Flush as u32,
+                    context_frame
+                )),
+                expected_flush
+            );
+        }
+    }
+}
+
+#[test]
 fn guest_vertex_and_stream_output_getters_publish_current_bindings_and_exception_mode() {
     use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage, StreamOutputTarget};
 

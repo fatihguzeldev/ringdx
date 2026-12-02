@@ -547,6 +547,28 @@ impl Process {
                 let result = self
                     .invoke_method(host, renderer, reference, object, slot, args)
                     .await;
+                if result == Err(Error::DEVICE_REMOVED)
+                    && let Ok(object) = self.object(reference)
+                {
+                    let device = match object {
+                        Object::Device(device) => Some(device.clone()),
+                        Object::Immediate(context) => Some(context.device()),
+                        Object::Deferred(context) => {
+                            context.try_borrow().ok().map(|context| context.device())
+                        }
+                        Object::SwapChain(chain) => {
+                            chain.try_borrow().ok().map(|chain| chain.device().clone())
+                        }
+                        _ => None,
+                    };
+                    if device.is_some_and(|device| {
+                        device.exception_mode() != 0
+                            && device.dxgi_device().removal_reason()
+                                == Err(dxgi::Error::DRIVER_INTERNAL_ERROR)
+                    }) {
+                        return Err(Error::DRIVER_INTERNAL_ERROR);
+                    }
+                }
                 if reference.interface == Interface::DeviceContext
                     && slot == ContextMethod::ClearState as u32
                 {

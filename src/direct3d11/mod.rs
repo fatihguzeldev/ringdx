@@ -81,6 +81,7 @@ impl Error {
     pub const INVALID_CALL: Self = Self(0x887a0001);
     pub const UNSUPPORTED: Self = Self(0x887a0004);
     pub const DEVICE_REMOVED: Self = Self(0x887a0005);
+    pub const DRIVER_INTERNAL_ERROR: Self = Self(dxgi::Error::DRIVER_INTERNAL_ERROR.0);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
     pub const SDK_COMPONENT_MISSING: Self = Self(0x887a002d);
 }

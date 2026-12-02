@@ -20,10 +20,6 @@ struct Completion {
 pub struct BlitCompletion(Arc<Completion>);
 
 impl BlitCompletion {
-    pub(super) fn same_event(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
     pub fn complete(&self) {
         if self.0.retired.swap(true, Ordering::AcqRel) {
             return;

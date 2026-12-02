@@ -314,7 +314,7 @@ impl Process {
                 args.count(0)?;
                 Ok(device
                     .dxgi_device()
-                    .check_live()
+                    .removal_reason()
                     .err()
                     .map_or(0, |error| u64::from(error.0)))
             }

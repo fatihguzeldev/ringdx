@@ -1,5 +1,5 @@
 use super::{Renderer, Resident, Result, browser_errors::ScopeDevice, image};
-use crate::graphics::{Image, RenderError};
+use crate::graphics::{DeviceLossReason, Image, RenderError};
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -66,11 +66,16 @@ impl Renderer {
         let internal = internal.await.map_err(|_| RenderError::Unsupported)?;
         let memory = memory.await.map_err(|_| RenderError::Unsupported)?;
         let validation = validation.await.map_err(|_| RenderError::Unsupported)?;
+        if internal.into_option().is_some() {
+            self.fault.store(3, std::sync::atomic::Ordering::Release);
+            self.device_loss
+                .report_reason(DeviceLossReason::DriverInternal);
+        }
         self.live()?;
         if memory.into_option().is_some() {
             return Err(RenderError::OutOfMemory);
         }
-        if validation.into_option().is_some() || internal.into_option().is_some() {
+        if validation.into_option().is_some() {
             return Err(RenderError::Unsupported);
         }
         self.images.extend(prepared);

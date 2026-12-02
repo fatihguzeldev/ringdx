@@ -1,4 +1,4 @@
-use crate::graphics::DeviceLoss;
+use crate::graphics::{DeviceLoss, DeviceLossReason};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -42,7 +42,7 @@ pub(super) fn observe_uncaptured(
         };
         fault.fetch_max(code, Ordering::Release);
         if code == 3 {
-            loss.report();
+            loss.report_reason(DeviceLossReason::DriverInternal);
         }
     });
     device.set_onuncapturederror(Some(on_error.into_js_value().unchecked_ref()));

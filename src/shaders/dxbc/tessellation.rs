@@ -41,6 +41,14 @@ impl TessellationDomain {
         }
     }
 
+    fn factor_counts(self) -> [u32; 2] {
+        match self {
+            Self::Isoline => [2, 0],
+            Self::Triangle => [3, 1],
+            Self::Quad => [4, 2],
+        }
+    }
+
     pub(super) fn factor_system(self, factor: u32) -> Option<(SystemValue, u32)> {
         use SystemValue::{InsideTessFactor, TessFactor};
         match (self, factor) {
@@ -337,6 +345,7 @@ impl HullShader {
         let mut read_masks = [0u8; 32];
         let mut constants = Vec::<ComputeConstantBuffer>::new();
         let mut compiled = Vec::new();
+        let mut patch_declared = [0u8; 32];
         for (kind, start, end) in phases {
             let produced = if kind == HullPhaseKind::ControlPoint {
                 &output
@@ -377,6 +386,11 @@ impl HullShader {
             for (slot, mask) in parsed.input_read.iter().enumerate() {
                 read_masks[slot] |= mask;
             }
+            if kind != HullPhaseKind::ControlPoint {
+                for (mask, declared) in patch_declared.iter_mut().zip(parsed.declared_outputs) {
+                    *mask |= declared;
+                }
+            }
             for &buffer in &parsed.constants {
                 if !constants.contains(&buffer) {
                     if constants.iter().any(|other| other.slot == buffer.slot) {
@@ -402,6 +416,39 @@ impl HullShader {
                     output: Vec::new(),
                 },
             });
+        }
+        let expected = layout.domain.factor_counts();
+        let mut seen = [0u32; 2];
+        for param in &patch {
+            let kind = match param.system_value {
+                SystemValue::TessFactor => 0,
+                SystemValue::InsideTessFactor => 1,
+                _ => continue,
+            };
+            if param.semantic_index >= expected[kind]
+                || param.component_type != super::ComponentType::Float
+                || param.mask.count_ones() != 1
+                || patch_declared[param.location as usize] & param.mask == 0
+            {
+                return Err(ShaderError::invalid(
+                    program.offset,
+                    "invalid DXBC patch factor signature",
+                ));
+            }
+            let bit = 1 << param.semantic_index;
+            if seen[kind] & bit != 0 {
+                return Err(ShaderError::invalid(
+                    program.offset,
+                    "duplicate DXBC patch factor",
+                ));
+            }
+            seen[kind] |= bit;
+        }
+        if seen != expected.map(|count| (1 << count) - 1) {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "missing DXBC patch factor",
+            ));
         }
         if passthrough {
             for param in &input {
@@ -466,6 +513,50 @@ impl HullShader {
     pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
         &self.constants
     }
+
+    pub fn link_domain(&self, domain: &DomainShader) -> Result<(), ShaderError> {
+        if self.layout.domain != domain.domain()
+            || self.layout.output_control_points != domain.control_point_count()
+            || !matches_signature(
+                &self.outputs,
+                domain.control_points(),
+                domain.control_read_masks(),
+            )
+            || !matches_signature(
+                &self.patch,
+                domain.patch_constants(),
+                domain.patch_read_masks(),
+            )
+        {
+            return Err(ShaderError::invalid(
+                0,
+                "DXBC hull and domain interfaces differ",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn matches_signature(producer: &[Input], consumer: &[Input], reads: &[u8]) -> bool {
+    consumer.iter().all(|param| {
+        let required = if matches!(
+            param.system_value,
+            SystemValue::TessFactor | SystemValue::InsideTessFactor
+        ) {
+            param.mask
+        } else {
+            reads.get(param.location as usize).copied().unwrap_or(0) & param.mask
+        };
+        required == 0
+            || producer.iter().any(|output| {
+                output.location == param.location
+                    && output.mask & required == required
+                    && output.component_type == param.component_type
+                    && output.system_value == param.system_value
+                    && output.semantic_index == param.semantic_index
+                    && param.semantic.eq_ignore_ascii_case(&output.semantic)
+            })
+    })
 }
 
 #[derive(Default)]

@@ -1012,13 +1012,19 @@ fn shader(
     outputs: &[(&str, u32, u32)],
     instructions: &[u32],
 ) -> Vec<u8> {
+    shader_with_patch(version, inputs, outputs, &[], instructions)
+}
+
+fn shader_with_patch(
+    version: u32,
+    inputs: &[(&str, u32, u32)],
+    outputs: &[(&str, u32, u32)],
+    patch: &[(&str, u32, u32)],
+    instructions: &[u32],
+) -> Vec<u8> {
     let mut program = vec![version, 2 + instructions.len() as u32];
     program.extend_from_slice(instructions);
-    let mut data = vec![0; 44];
-    data[..4].copy_from_slice(b"DXBC");
-    data[20..24].copy_from_slice(&1u32.to_le_bytes());
-    data[28..32].copy_from_slice(&3u32.to_le_bytes());
-    for (part, (tag, content)) in [
+    let mut parts = vec![
         (b"ISGN", signature(inputs, true)),
         (b"OSGN", signature(outputs, false)),
         (
@@ -1029,10 +1035,16 @@ fn shader(
             },
             words(&program),
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    if !patch.is_empty() {
+        parts.push((b"PCSG", signature(patch, version >> 16 == 4)));
+    }
+    let count = parts.len();
+    let mut data = vec![0; 32 + 4 * count];
+    data[..4].copy_from_slice(b"DXBC");
+    data[20..24].copy_from_slice(&1u32.to_le_bytes());
+    data[28..32].copy_from_slice(&(count as u32).to_le_bytes());
+    for (part, (tag, content)) in parts.into_iter().enumerate() {
         let offset = data.len() as u32;
         data[32 + part * 4..36 + part * 4].copy_from_slice(&offset.to_le_bytes());
         data.extend_from_slice(tag);
@@ -1052,7 +1064,8 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
             (6 | 8, _) => (0, 1, 1),
-            (65, _) => (0, 3, 1),
+            (14 | 65, _) => (0, 3, 1),
+            (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),
             (64, target) => (target, 3, 15),
             _ => (0, 3, 15),
@@ -1075,4 +1088,66 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
 
 fn words(data: &[u32]) -> Vec<u8> {
     data.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+#[allow(dead_code)]
+pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
+    let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    let patch = [
+        ("SV_TessFactor", 13, 0),
+        ("SV_TessFactor", 13, 1),
+        ("SV_TessFactor", 13, 2),
+        ("SV_InsideTessFactor", 14, 3),
+    ];
+    let factor = factor.to_bits();
+    #[rustfmt::skip]
+    let hull = [
+        0x0100_0071, // hs_decls
+        0x0100_1893, 0x0100_1894, // 3 input and output control points
+        0x0100_1095, 0x0100_0896, 0x0100_1897, // triangle, integer, triangle_cw
+        0x0100_0072, // hs_control_point_phase
+        0x0200_005f, 0x0001_6000, // dcl_input vOutputControlPointID
+        0x0500_0061, 0x0020_10f2, 3, 0, 1, // dcl_input_siv v[3][0], position
+        0x0400_005f, 0x0020_10f2, 3, 1, // dcl_input v[3][1]
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0200_0068, 1, // dcl_temps 1
+        0x0400_0036, 0x0010_0012, 0, 0x0001_6001, // mov r0.x, vOutputControlPointID
+        0x0700_0036, 0x0010_20f2, 0, 0x00a0_1e46, 0x0010_000a, 0, 0, // mov o0, v[r0.x][0]
+        0x0700_0036, 0x0010_20f2, 1, 0x00a0_1e46, 0x0010_000a, 0, 1, // mov o1, v[r0.x][1]
+        0x0100_003e,
+        0x0100_0073, // hs_fork_phase
+        0x0400_0067, 0x0010_2012, 0, 17, // dcl_output_siv o0.x, finalTriUEq0EdgeTessFactor
+        0x0400_0067, 0x0010_2012, 1, 18, // finalTriVEq0EdgeTessFactor
+        0x0400_0067, 0x0010_2012, 2, 19, // finalTriWEq0EdgeTessFactor
+        0x0400_0067, 0x0010_2012, 3, 20, // finalTriInsideTessFactor
+        0x0500_0036, 0x0010_2012, 0, 0x0000_4001, factor,
+        0x0500_0036, 0x0010_2012, 1, 0x0000_4001, factor,
+        0x0500_0036, 0x0010_2012, 2, 0x0000_4001, factor,
+        0x0500_0036, 0x0010_2012, 3, 0x0000_4001, factor,
+        0x0100_003e,
+    ];
+    #[rustfmt::skip]
+    let domain = [
+        0x0100_1893, 0x0100_1095, // 3 control points, triangle
+        0x0500_0061, 0x0021_90f2, 3, 0, 1, // dcl_input_siv vcp[3][0], position
+        0x0400_005f, 0x0021_90f2, 3, 1, // dcl_input vcp[3][1]
+        0x0200_005f, 0x0001_c072, // dcl_input vDomain.xyz
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0200_0068, 1, // dcl_temps 1
+        // o0 = vcp[0][0] * u + vcp[1][0] * v + vcp[2][0] * w
+        0x0700_0038, 0x0010_00f2, 0, 0x0021_9e46, 0, 0, 0x0001_c00a,
+        0x0900_0032, 0x0010_00f2, 0, 0x0021_9e46, 1, 0, 0x0001_c01a, 0x0010_0e46, 0,
+        0x0900_0032, 0x0010_20f2, 0, 0x0021_9e46, 2, 0, 0x0001_c02a, 0x0010_0e46, 0,
+        // o1 = vcp[0][1] * u + vcp[1][1] * v + vcp[2][1] * w
+        0x0700_0038, 0x0010_00f2, 0, 0x0021_9e46, 0, 1, 0x0001_c00a,
+        0x0900_0032, 0x0010_00f2, 0, 0x0021_9e46, 1, 1, 0x0001_c01a, 0x0010_0e46, 0,
+        0x0900_0032, 0x0010_20f2, 1, 0x0021_9e46, 2, 1, 0x0001_c02a, 0x0010_0e46, 0,
+        0x0100_003e,
+    ];
+    (
+        shader_with_patch(0x0003_0050, &signature, &signature, &patch, &hull),
+        shader_with_patch(0x0004_0050, &signature, &signature, &patch, &domain),
+    )
 }

@@ -552,6 +552,31 @@ fn executes_pixel_shader_with_raw_inputs_and_outputs_in_compute() {
 }
 
 #[test]
+fn links_matching_triangle_patch_programs_and_raster_outputs() {
+    use ringdx::shaders::dxbc::{DomainShader, HullShader};
+
+    let (hull, domain) = fixtures::triangle_tessellation_shaders(2.0);
+    let hull = HullShader::parse(&hull).unwrap();
+    let domain = DomainShader::parse(&domain).unwrap();
+    hull.link_domain(&domain).unwrap();
+    let unrelated = DomainShader::parse(fxc::DOMAIN).unwrap();
+    assert!(hull.link_domain(&unrelated).is_err());
+    assert_eq!(hull.register_counts(), [2, 2, 4]);
+    assert_eq!(domain.control_read_masks(), [15, 15]);
+    let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();
+    let raster = Pipeline::link_captured_outputs(domain.outputs(), Some(&pixel)).unwrap();
+    for source in [hull.source(), domain.source(), raster.source()] {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

@@ -53,12 +53,12 @@ pub fn geometry_point_to_triangle_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn geometry_point_to_quad_shader() -> Vec<u8> {
+pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![
         0x0100_085d, // dcl_input_primitive point
         0x0100_285c, // dcl_output_topology trianglestrip
-        0x0200_005e, 4, // dcl_maxOutputVertexCount 4
+        0x0200_005e, max_vertices, // dcl_maxOutputVertexCount
         0x0500_0061, 0x0020_10f2, 1, 0, 1, // dcl_input_siv v[1][0], position
         0x0400_005f, 0x0020_10f2, 1, 1, // dcl_input v[1][1]
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position

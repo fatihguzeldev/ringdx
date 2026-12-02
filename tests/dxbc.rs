@@ -263,7 +263,7 @@ fn geometry_primitive_id_resets_for_each_graphics_instance() {
     assert!(shader.uses_instance_id());
     let source = shader.source();
     assert!(source.contains("geom_primitive_row = geom_invocation / 2u"));
-    assert!(source.contains("geom_primitive_row % max(geom_config.z, 1u)"));
+    assert!(source.contains("geom_row % max(geom_config.z, 1u)"));
     assert!(source.contains("geom_instance = geom_invocation % 2u"));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(

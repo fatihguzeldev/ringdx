@@ -45,7 +45,7 @@ impl Probe {
             .create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader())
             .map_err(js)?;
         let geometry = device
-            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_quad_shader())
+            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_quad_shader(4))
             .map_err(js)?;
         let pixel = device
             .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
@@ -202,6 +202,39 @@ impl Probe {
             verify_pixels(&map)?;
             map.unmap().map_err(js)?;
         }
+        let geometry = device
+            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_quad_shader(128))
+            .map_err(js)?;
+        let mut large = vec![[4., 0., 0.5, 1., 0., 1., 1.]; 12_000];
+        large[0] = positions[0];
+        *large.last_mut().unwrap() = positions[1];
+        let input = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(large.as_slice()) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::cast_slice(&large)),
+            )
+            .map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&input), 28, 0)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        context.draw(renderer, large.len() as u32, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &readback, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        verify_pixels(&map)?;
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

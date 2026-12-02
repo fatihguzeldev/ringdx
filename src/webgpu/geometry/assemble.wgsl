@@ -56,9 +56,10 @@ fn assemble(@builtin(global_invocation_id) id: vec3<u32>) {
     if record >= params.primitive.w {
         return;
     }
-    let per_instance = params.primitive.x * params.primitive.y;
-    let instance = record / per_instance;
-    let corner = record % per_instance;
+    let corners = params.primitive.y;
+    let primitive = params.draw.w + record / corners;
+    let instance = params.index.z + primitive / params.primitive.x;
+    let corner = (primitive % params.primitive.x) * corners + record % corners;
     let indexes = index_at(corner);
     let dst = record * params.primitive.z;
     if params.copy.z != 0u {

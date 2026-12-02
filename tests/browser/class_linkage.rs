@@ -97,10 +97,14 @@ impl Probe {
         let alternate = linkage.create_class_instance("ReD", 0, 0, 0, 0).map_err(js)?;
         let pixel = device.create_pixel_shader_with_linkage(&code, Some(&linkage)).map_err(js)?;
         let named = linkage.get_class_instance("Named", 0).map_err(js)?;
-        let system = |instances: &[ringdx::direct3d11::ClassInstance]| {
-            context.set_pixel_shader_classes(Some(&pixel), instances).map_err(js)?;
+        let base = linkage.create_class_instance("Red", 0, 0, 0, 0).map_err(js)?;
+        let early = device.create_pixel_shader_with_linkage(
+            &modern_shader_bytes::class_linked_early_return_shader(), Some(&linkage)
+        ).map_err(js)?;
+        let system = |pixel: &ringdx::direct3d11::PixelShader, instances: &[ringdx::direct3d11::ClassInstance]| {
+            context.set_pixel_shader_classes(Some(pixel), instances).map_err(js)?;
             let saved = context.shader_classes(ResourceStage::Pixel);
-            if !context.pixel_shader().is_some_and(|shader| shader.same_object(&pixel))
+            if !context.pixel_shader().is_some_and(|shader| shader.same_object(pixel))
                 || !saved.iter().zip(instances).all(|(found, expected)| found.same_object(expected))
                 || saved.len() != instances.len()
             {
@@ -108,10 +112,12 @@ impl Probe {
             }
             Ok(())
         };
-        for (types, vectors, selector, expected) in [
-            ([0, 1], [1, 0], 0, [64, 255, 0, 255]),
-            ([0, 1], [1, 0], 1, [191, 0, 0, 255]),
-            ([1, 0], [0, 1], 1, [64, 0, 0, 255]),
+        for (shader, types, vectors, selector, expected) in [
+            (&pixel, [0, 1], [1, 0], 0, [64, 255, 0, 255]),
+            (&pixel, [0, 1], [1, 0], 1, [191, 0, 0, 255]),
+            (&pixel, [1, 0], [0, 1], 1, [64, 0, 0, 255]),
+            (&early, [0, 0], [1, 0], 0, [128, 255, 0, 255]),
+            (&early, [0, 0], [1, 0], 1, [64, 255, 0, 255]),
         ] {
             let instances = std::array::from_fn::<_, 2, _>(|slot| {
                 if types[slot] == 1 {
@@ -119,7 +125,7 @@ impl Probe {
                 } else if vectors[slot] == 1 {
                     named.clone()
                 } else {
-                    unreachable!()
+                    base.clone()
                 }
             });
             let selection = device
@@ -132,7 +138,7 @@ impl Probe {
                     Some(bytemuck::bytes_of(&[selector as u32, 0, 0, 0])),
                 )
                 .map_err(js)?;
-            system(&instances)?;
+            system(shader, &instances)?;
             context
                 .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
                 .map_err(js)?;

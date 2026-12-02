@@ -2245,3 +2245,35 @@ fn reads_actual_fxc_class_resource_offsets() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn class_return_exits_only_the_callee_across_nested_loop_and_switch() {
+    use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
+
+    let bytes = fixtures::class_linked_early_return_shader();
+    let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+    let mut invalid = bytes.clone();
+    let write = [0x0500_0036u32, 0x0010_0012, 0, 0x4001, 0x3f00_0000]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let at = bytes
+        .windows(write.len())
+        .position(|packet| packet == write)
+        .unwrap();
+    invalid[at + 8..at + 12].copy_from_slice(&2u32.to_le_bytes());
+    assert!(specialize_class_linkage(&invalid, &linkage.default_bindings().unwrap()).is_err());
+
+    let specialized =
+        specialize_class_linkage(&bytes, &linkage.default_bindings().unwrap()).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

@@ -1835,8 +1835,17 @@ fn shader_with_patch(
 
 #[allow(dead_code)]
 pub fn class_linked_pixel_shader() -> Vec<u8> {
+    class_pixel_shader(false)
+}
+
+#[allow(dead_code)]
+pub fn class_linked_early_return_shader() -> Vec<u8> {
+    class_pixel_shader(true)
+}
+
+fn class_pixel_shader(early_return: bool) -> Vec<u8> {
     #[rustfmt::skip]
-    let instructions = [
+    let mut instructions = vec![
         0x0400_0059, 0x0020_8e46, 0, 1, // selector in cb0[0].x
         0x0200_0090, 0, 0x0200_0090, 1, // dcl_function_body fb0, fb1
         0x0400_0091, 0, 1, 0, 0x0400_0091, 1, 1, 1, // ft0={fb0}, ft1={fb1}
@@ -1856,6 +1865,27 @@ pub fn class_linked_pixel_shader() -> Vec<u8> {
         0x0500_0056, 0x0010_0022, 0, 0x0011_d01a, 1, // utof r0.y, this[1].y
         0x0100_003e,
     ];
+    if early_return {
+        let next_body = instructions
+            .windows(3)
+            .position(|words| words == [0x0300_002c, 0x0011_1000, 1])
+            .unwrap();
+        let ret = next_body - 1;
+        #[rustfmt::skip]
+        instructions.splice(ret..ret, [
+            0x0100_0030, // loop
+            0x0300_004c, 0x0010_000a, 1, // switch r1.x
+            0x0300_0006, 0x4001, 0, // case 0: break
+            0x0100_0002,
+            0x0100_000a, // default: retc_nz r1.x; break
+            0x0304_003f, 0x0010_000a, 1,
+            0x0100_0002,
+            0x0100_0017, // endswitch
+            0x0100_0002, // break
+            0x0100_0016, // endloop
+            0x0500_0036, 0x0010_0012, 0, 0x4001, 0x3f00_0000, // mov r0.x, l(0.5)
+        ]);
+    }
     let metadata = words(&[
         1,
         2,

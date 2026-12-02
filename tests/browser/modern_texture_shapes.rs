@@ -517,7 +517,168 @@ async fn verify_modern_texture_shapes(
             map.unmap().map_err(js)?;
         }
     }
+    verify_border_sampler(renderer, device, target, &addressed_view).await?;
     verify_integer_render_targets(renderer, device, target).await
+}
+
+async fn verify_border_sampler(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+    colored: &ringdx::direct3d11::ShaderResourceView,
+) -> Result<(), JsValue> {
+    use modern_shader_bytes as shader;
+    use ringdx::{
+        direct3d11::{
+            CpuAccess, MapMode, SamplerDesc, SamplerOptions, Texture2DDesc, TextureBind,
+            TextureData, TextureUsage,
+        },
+        graphics::{AddressMode, TypedFormat, modern::Filter},
+        shaders::ShaderStage,
+    };
+    let context = device.immediate_context();
+    let target = Texture2DDesc {
+        format: PixelFormat::Typed(TypedFormat::Rgba32Float),
+        ..target
+    };
+    let output = device.create_texture_2d(target, None).map_err(js)?;
+    let rtv = device.create_render_target_view(&output).map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..target
+            },
+            None,
+        )
+        .map_err(js)?;
+    context.set_render_target(Some(&rtv)).map_err(js)?;
+    let point = SamplerDesc {
+        min: Filter::Point,
+        mag: Filter::Point,
+        mip: Filter::Point,
+        u: AddressMode::Border,
+        v: AddressMode::Clamp,
+        w: AddressMode::Clamp,
+        lod_min: 0.,
+        lod_max: f32::MAX,
+    };
+    let color = [0.25, 0.5, 0.75, 1.];
+    let options = SamplerOptions {
+        border_color: color,
+        ..Default::default()
+    };
+    let bordering = device
+        .create_sampler_state_with_options(point, options)
+        .map_err(js)?;
+    let linear = device
+        .create_sampler_state_with_options(
+            SamplerDesc {
+                min: Filter::Linear,
+                mag: Filter::Linear,
+                mip: Filter::Linear,
+                ..point
+            },
+            options,
+        )
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(colored))
+        .map_err(js)?;
+    for (u, offset, sampler, expected) in [
+        (-0.125, 0, &bordering, color),
+        (1.125, 0, &bordering, color),
+        (0., 0, &linear, [0.625, 0.25, 0.375, 1.]),
+        (1., 0, &linear, [0.625, 0.75, 0.375, 1.]),
+        (-0.125, 1, &bordering, [1., 0., 0., 1.]),
+        (0.875, 1, &bordering, color),
+    ] {
+        let pixel = device
+            .create_pixel_shader(&shader::addressed_sample_pixel_shader(u, 0., offset, false))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(sampler))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "D3D11 Border sample at {u} {offset} produced {:?}",
+                bytemuck::cast_slice::<u8, f32>(&map.bytes().unwrap()[..16])
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+
+    let signed = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                format: PixelFormat::Typed(TypedFormat::R8Snorm),
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            Some(&[TextureData {
+                bytes: &[32],
+                row_pitch: 1,
+            }]),
+        )
+        .map_err(js)?;
+    let signed_view = device
+        .create_shader_resource_view(&signed, 0, 1)
+        .map_err(js)?;
+    let clamped = device
+        .create_sampler_state_with_options(
+            point,
+            SamplerOptions {
+                border_color: [-2., 0.5, 0.75, 0.25],
+                ..options
+            },
+        )
+        .map_err(js)?;
+    context
+        .set_sampler(ShaderStage::Pixel, 2, Some(&clamped))
+        .map_err(js)?;
+    let pixel = device
+        .create_pixel_shader(&shader::addressed_sample_pixel_shader(-1., 0., 0, false))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+    for (view, expected) in [
+        (Some(colored), [0.0f32, 0.5, 0.75, 0.25]),
+        (Some(&signed_view), [-1., 0., 0., 1.]),
+        (None, [0.; 4]),
+        (Some(colored), [0., 0.5, 0.75, 0.25]),
+    ] {
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, view)
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "D3D11 Border format defaults produced {:?}",
+                bytemuck::cast_slice::<u8, f32>(&map.bytes().unwrap()[..16])
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+    Ok(())
 }
 
 async fn verify_integer_render_targets(

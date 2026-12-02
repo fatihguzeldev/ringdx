@@ -1,6 +1,9 @@
 use super::{
     AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
-    LayoutState, Result, output::DrawOutput, sampling::SAMPLER_SLOTS, stage_index,
+    LayoutState, Result,
+    output::DrawOutput,
+    sampling::{SAMPLER_SLOTS, has_conditional_npot_wrap},
+    stage_index,
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, shader_error},
@@ -96,7 +99,7 @@ impl ContextState {
         Ok(pipeline)
     }
 
-    fn prepared(&self) -> Result<Option<Rc<PreparedDraw>>> {
+    fn prepared(&self, downlevel: bool) -> Result<Option<Rc<PreparedDraw>>> {
         let mut bindings = self.bindings.borrow_mut();
         if let Some(prepared) = &bindings.prepared {
             return Ok(Some(prepared.clone()));
@@ -160,6 +163,19 @@ impl ContextState {
         for sampler in pipeline.samplers() {
             let (stage, slot) = (stage_index(sampler.stage), sampler.slot as usize);
             samplers[stage][slot] = bindings.resources.samplers[stage][slot].as_deref().copied();
+        }
+        if downlevel
+            && pipeline.sample_pairs().iter().any(|pair| {
+                let stage = stage_index(pair.stage);
+                has_conditional_npot_wrap(
+                    textures[stage]
+                        .get(pair.texture_slot as usize)
+                        .and_then(Option::as_ref),
+                    samplers[stage][pair.sampler_slot as usize],
+                )
+            })
+        {
+            return Err(Error::INVALID_ARGUMENT);
         }
         let prepared = Rc::new(PreparedDraw {
             target: target.clone(),
@@ -272,7 +288,11 @@ impl ImmediateContext {
         if range.is_empty() || instances.is_empty() {
             return Ok(());
         }
-        let Some(prepared) = self.0.context_state().prepared()? else {
+        let downlevel = self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3);
+        let Some(prepared) = self.0.context_state().prepared(downlevel)? else {
             return Ok(());
         };
         let indices = if base_vertex.is_some() {

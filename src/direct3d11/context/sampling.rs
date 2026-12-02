@@ -1,7 +1,10 @@
 use super::{Error, ImmediateContext, Result, replace, stage_index};
 use crate::{
     direct3d11::{FeatureLevel, SamplerDesc, SamplerState, ShaderResourceView, texture::ViewState},
-    graphics::Image,
+    graphics::{
+        AddressMode, Image,
+        modern::{TextureDimension, TextureView},
+    },
     shaders::ShaderStage,
 };
 use std::rc::Rc;
@@ -123,4 +126,51 @@ impl ImmediateContext {
         }
         Ok(downlevel)
     }
+}
+
+pub(super) fn has_conditional_npot_wrap(
+    texture: Option<&TextureView>,
+    sampler: Option<SamplerDesc>,
+) -> bool {
+    let Some((texture, sampler)) = texture.zip(sampler) else {
+        return false;
+    };
+    let base = &texture.levels[0];
+    texture.dimension == TextureDimension::D2
+        && (!base.width().is_power_of_two() || !base.height().is_power_of_two())
+        && [sampler.u, sampler.v, sampler.w].contains(&AddressMode::Wrap)
+}
+
+#[cfg(test)]
+#[test]
+fn downlevel_npot_sampling_only_checks_the_used_wrap_pair() {
+    use crate::graphics::{PixelFormat, modern::Filter};
+
+    let view = |width| TextureView {
+        dimension: TextureDimension::D2,
+        depth_or_array_layers: 1,
+        levels: Rc::from([Image::new(width, 4, PixelFormat::Argb8888).unwrap()]),
+        srgb: false,
+    };
+    let sampler = SamplerDesc {
+        min: Filter::Point,
+        mag: Filter::Point,
+        mip: Filter::Point,
+        u: AddressMode::Mirror,
+        v: AddressMode::Clamp,
+        w: AddressMode::Wrap,
+        lod_min: 0.,
+        lod_max: f32::MAX,
+    };
+    assert!(has_conditional_npot_wrap(Some(&view(3)), Some(sampler)));
+    assert!(!has_conditional_npot_wrap(Some(&view(2)), Some(sampler)));
+    assert!(!has_conditional_npot_wrap(
+        Some(&view(3)),
+        Some(SamplerDesc {
+            w: AddressMode::Clamp,
+            ..sampler
+        })
+    ));
+    assert!(!has_conditional_npot_wrap(Some(&view(3)), None));
+    assert!(!has_conditional_npot_wrap(None, Some(sampler)));
 }

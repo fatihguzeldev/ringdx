@@ -1,6 +1,6 @@
 use super::{
-    BITS, emit_constants, emit_numeric_helpers, emit_program_with_discard, emit_registers,
-    scoped_constant,
+    BITS, Registers, emit_constants, emit_numeric_helpers, emit_program_with_discard,
+    emit_registers, scoped_constant,
 };
 use crate::shaders::dxbc::{SOFTWARE_CONSTANT_ARENA_BINDING, Shader};
 use std::fmt::Write;
@@ -36,7 +36,12 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
         quad::emit(&mut source, shader);
         ("[dx_active]", "(dx_survives & (1u << dx_active)) != 0u")
     } else {
-        writeln!(source, "fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, input_coverage: u32) -> DxSoftwareFragment {{").unwrap();
+        let interpolation = if shader.pulls_interpolation() {
+            ", dx_interpolation: SoftwareInterpolation"
+        } else {
+            ""
+        };
+        writeln!(source, "fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, input_coverage: u32{interpolation}) -> DxSoftwareFragment {{").unwrap();
         emit_registers(&mut source, shader);
         for (slot, &read) in shader.program.input_read.iter().enumerate() {
             if read != 0 {
@@ -47,6 +52,11 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
             &mut source,
             shader,
             "var discarded: DxSoftwareFragment; return discarded;",
+            Registers {
+                stage: shader.stage,
+                lane: None,
+                software_pixel: true,
+            },
         );
         ("", "true")
     };

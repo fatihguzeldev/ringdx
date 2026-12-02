@@ -32,6 +32,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod pull_interpolation;
+
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
@@ -179,6 +181,8 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
             .pixel
             .as_ref()
             .is_some_and(|pixel| pixel.sample_frequency());
+        let pulls_interpolation = draw.pipeline.pulls_interpolation;
+        let mut pull_lanes = [[None; 4]; 32];
         if let Some(pixel) = &stages.pixel {
             for (input, read, interpolation) in pixel.software_inputs() {
                 let slot = input.location;
@@ -250,6 +254,10 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
                         writeln!(fragment, "values[{slot}][{lane}] = software_vertex(row, 0u, {register}u)[{lane}];").unwrap();
                         continue;
                     }
+                    if pulls_interpolation && pixel.pulled_input_mask(slot) & (1 << lane) != 0 {
+                        pull_lanes[slot as usize][lane] =
+                            Some((register, matches!(mode, 2 | 3 | 6)));
+                    }
                     let weights = match mode {
                         2 => "center.perspective",
                         3 => "at_centroid.perspective",
@@ -263,9 +271,15 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
                 }
             }
         }
-        fragment.push_str("
+        fragment.push_str(
+            "
     return SoftwareFragmentInputs(values, at_sample.position.z);
-}
+}",
+        );
+        if pulls_interpolation {
+            pull_interpolation::emit(&mut fragment, pull_lanes);
+        }
+        fragment.push_str("
 fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     software_count_pixel();
     let current = software_fragment_inputs(row, triangle, reciprocal, pixel, centroid, sample, front_facing, sample_index);
@@ -274,12 +288,20 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
             && pixel.software_fragment_needs_quad()
         {
             let coverage = pixel.software_fragment_needs_coverage();
-            writeln!(fragment, "{}", include_str!("quad_inputs.wgsl")).unwrap();
+            let source = include_str!("quad_inputs.wgsl");
+            if pulls_interpolation {
+                pull_interpolation::emit_quad(&mut fragment, source);
+            } else {
+                fragment.push_str(source);
+            }
             writeln!(fragment, "const SOFTWARE_QUAD_COVERAGE = {coverage};").unwrap();
         } else {
-            fragment.push_str(
-                "return dx_software_fragment(current.registers, current.depth, input_coverage);\n}\n",
-            );
+            let evaluation = if pulls_interpolation {
+                ", SoftwareInterpolation(row, triangle, reciprocal, pixel, centroid)"
+            } else {
+                ""
+            };
+            writeln!(fragment, "return dx_software_fragment(current.registers, current.depth, input_coverage{evaluation});\n}}").unwrap();
         }
         let color_slots = draw
             .pipeline

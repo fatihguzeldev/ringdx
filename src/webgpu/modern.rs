@@ -312,6 +312,7 @@ impl Renderer {
             && draw.targets[0].is_none();
         first_attachment.is_none()
             || draw.pipeline.selects_viewport()
+            || draw.pipeline.pulls_interpolation
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines

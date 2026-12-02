@@ -444,6 +444,8 @@ pub struct Pipeline {
     pub(crate) writes_coverage: bool,
     pub(crate) reads_coverage: bool,
     pub(crate) force_early_depth_stencil: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) pulls_interpolation: bool,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
@@ -488,6 +490,8 @@ impl Pipeline {
             writes_coverage: program.writes_coverage(),
             reads_coverage: program.reads_coverage(),
             force_early_depth_stencil: program.forces_early_depth_stencil(),
+            #[cfg(target_arch = "wasm32")]
+            pulls_interpolation: program.pulls_interpolation(),
             constants: program
                 .constant_buffers()
                 .iter()
@@ -521,6 +525,8 @@ impl Pipeline {
             buffer_srvs: Default::default(),
             pixel_storage_textures: Vec::new(),
             pixel_counter_mask: 0,
+            #[cfg(target_arch = "wasm32")]
+            pulls_interpolation: false,
             writes_depth: false,
             writes_coverage: false,
             reads_coverage: false,

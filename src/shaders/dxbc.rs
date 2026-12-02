@@ -982,6 +982,15 @@ impl Shader {
             .any(|instruction| instruction.operation.needs_quad())
     }
 
+    pub(crate) fn pulls_interpolation(&self) -> bool {
+        self.program.pulled_inputs.iter().any(|&mask| mask != 0)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn pulled_input_mask(&self, slot: u32) -> u8 {
+        self.program.pulled_inputs[slot as usize]
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn reads_centroid_position(&self) -> bool {
         self.software_inputs().any(|(input, read, modes)| {
@@ -996,6 +1005,17 @@ impl Shader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn software_fragment_needs_coverage(&self) -> bool {
         self.program.input_coverage
+            || self
+                .program
+                .instructions
+                .iter()
+                .filter_map(tokens::Step::write)
+                .any(|instruction| {
+                    matches!(
+                        instruction.operation,
+                        tokens::Op::EvaluateInput(tokens::Evaluation::Centroid)
+                    )
+                })
             || self.software_inputs().any(|(_, read, modes)| {
                 modes
                     .into_iter()
@@ -1145,6 +1165,8 @@ pub struct Pipeline {
     writes_coverage: bool,
     reads_coverage: bool,
     force_early_depth_stencil: bool,
+    #[cfg(target_arch = "wasm32")]
+    pulls_interpolation: bool,
 }
 
 impl Pipeline {
@@ -1237,6 +1259,8 @@ impl Pipeline {
             vertex_id,
             instance_id,
             uses_texture_load,
+            #[cfg(target_arch = "wasm32")]
+            pulls_interpolation: pixel.pulls_interpolation(),
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
             pixel_uavs: pixel
@@ -1303,6 +1327,11 @@ impl Pipeline {
 
     pub fn uses_texture_load(&self) -> bool {
         self.uses_texture_load
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn pulls_interpolation(&self) -> bool {
+        self.pulls_interpolation
     }
 
     pub fn pixel_target_mask(&self) -> u8 {

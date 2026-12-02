@@ -12,6 +12,7 @@ use std::fmt::Write;
 mod captured_interpolation;
 mod compute;
 mod geometry;
+mod pull_interpolation;
 mod resource_info;
 mod software_fragment;
 mod tessellation;
@@ -86,11 +87,16 @@ fn scoped_constant(stage: Stage, slot: u32) -> String {
 struct Registers {
     stage: Stage,
     lane: Option<&'static str>,
+    software_pixel: bool,
 }
 
 impl From<Stage> for Registers {
     fn from(stage: Stage) -> Self {
-        Self { stage, lane: None }
+        Self {
+            stage,
+            lane: None,
+            software_pixel: false,
+        }
     }
 }
 
@@ -99,6 +105,15 @@ impl Registers {
         Self {
             stage: Stage::Pixel,
             lane: Some(lane),
+            software_pixel: true,
+        }
+    }
+
+    fn pixel_inputs(self) -> String {
+        if self.software_pixel {
+            self.local("inputs")
+        } else {
+            "dx_pixel_inputs".into()
         }
     }
 
@@ -179,6 +194,13 @@ fn register(reg: Register, registers: Registers) -> String {
             ..
         } => unreachable!(),
         Register::Input(n) => registers.local(format_args!("v{n}")),
+        Register::RelativeInput(index) => {
+            format!(
+                "{}[{}]",
+                registers.pixel_inputs(),
+                relative_index(index, registers)
+            )
+        }
         Register::IndexedInput {
             vertex: RegisterIndex::Immediate(vertex),
             register: RegisterIndex::Immediate(register),
@@ -344,6 +366,9 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
     }
     if matches!(op, Op::SampleInfo { .. } | Op::SamplePosition) {
         return textures::evaluate_sample_query(instruction, shader, registers);
+    }
+    if let Op::EvaluateInput(mode) = op {
+        return pull_interpolation::evaluate(mode, source, registers);
     }
     if op.loads_texture() || op.samples() {
         return textures::evaluate(instruction, shader, i, registers);
@@ -552,7 +577,7 @@ fn emit_write(
 }
 
 fn emit_program(result: &mut String, shader: &Shader) {
-    emit_program_with_discard(result, shader, "discard;");
+    emit_program_with_discard(result, shader, "discard;", shader.stage.into());
 }
 
 fn case_label(result: &mut String, values: &[Option<u32>]) {
@@ -574,7 +599,26 @@ fn case_label(result: &mut String, values: &[Option<u32>]) {
     result.push_str(": {\n");
 }
 
-fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str) {
+fn emit_program_with_discard(
+    result: &mut String,
+    shader: &Shader,
+    discard: &str,
+    registers: Registers,
+) {
+    if shader.stage == Stage::Pixel
+        && !registers.software_pixel
+        && shader.program.indexed_input.relative_attribute
+    {
+        writeln!(result, "let dx_pixel_inputs = array<{BITS}, 32>(").unwrap();
+        for (slot, &read) in shader.program.input_read.iter().enumerate() {
+            if read != 0 {
+                writeln!(result, "v{slot},").unwrap();
+            } else {
+                writeln!(result, "{BITS}(0u),").unwrap();
+            }
+        }
+        result.push_str(");\n");
+    }
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
     }
@@ -593,7 +637,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
         }
     }
     let test = |condition, nonzero| {
-        let bits = source_bits(condition, shader.stage);
+        let bits = source_bits(condition, registers);
         let sign = if nonzero { "!=" } else { "==" };
         format!("{bits}.x {sign} 0u")
     };
@@ -683,7 +727,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                     result.push_str("dx_return = true;\nbreak;\n");
                 }
             }
-            _ => emit_action(result, shader, i, step, shader.stage.into()),
+            _ => emit_action(result, shader, i, step, registers),
         }
     }
     if early_return {

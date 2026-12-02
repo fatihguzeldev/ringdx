@@ -70,6 +70,7 @@ pub(super) enum Register {
         index: RegisterIndex,
     },
     Input(u32),
+    RelativeInput(RelativeIndex),
     IndexedInput {
         vertex: RegisterIndex,
         register: RegisterIndex,
@@ -370,6 +371,7 @@ pub(super) enum Op {
     ResourceInfo(u32),
     SampleInfo { integer: bool },
     SamplePosition,
+    EvaluateInput(Evaluation),
     Select,
     Round,
     Floor,
@@ -389,6 +391,13 @@ pub(super) enum Op {
     UToF,
     Xor,
     Reciprocal,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Evaluation {
+    Snapped,
+    Sample,
+    Centroid,
 }
 
 impl Op {
@@ -511,6 +520,9 @@ impl Op {
             163 => (Self::LoadTyped, 2),
             165 => (Self::LoadRaw, 2),
             167 => (Self::LoadStructured, 3),
+            203 => (Self::EvaluateInput(Evaluation::Snapped), 2),
+            204 => (Self::EvaluateInput(Evaluation::Sample), 2),
+            205 => (Self::EvaluateInput(Evaluation::Centroid), 1),
             _ => return Err(ShaderError::unsupported(at, "DXBC opcode")),
         })
     }
@@ -791,6 +803,7 @@ pub(super) struct Program {
     pub shared_memory: BTreeMap<u32, SharedMemory>,
     pub shared_words: u32,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
+    pub pulled_inputs: [u8; MAX_SIGNATURE_REGISTERS],
 }
 
 #[derive(Clone, Default)]
@@ -1012,6 +1025,11 @@ impl Cursor<'_> {
             (Stage::Hull(ControlPoint), 22) | (Stage::Hull(Fork), 23) | (Stage::Hull(Join), 24)
         );
         let patch_input = matches!(self.stage, Stage::Domain | Stage::Hull(Join)) && file == 27;
+        let relative_pixel_input = !relative
+            && self.stage == Stage::Pixel
+            && file == 1
+            && dimensions == 1
+            && matches!(indices, 2 | 3);
         let relative_output = !relative
             && matches!(self.stage, Stage::Hull(Fork | Join))
             && file == 2
@@ -1035,6 +1053,7 @@ impl Cursor<'_> {
             && !array_index
             && !patch_index
             && !relative_output
+            && !relative_pixel_input
             && !literal_index
             && !uniform_constant_slot
         {
@@ -1082,7 +1101,10 @@ impl Cursor<'_> {
         };
         let register = match (file, dimensions) {
             (0, 1) => Register::Temp(self.take()?),
-            (1, 1) => Register::Input(self.take()?),
+            (1, 1) => match self.index(indices)? {
+                RegisterIndex::Immediate(index) => Register::Input(index),
+                RegisterIndex::Relative(index) => Register::RelativeInput(index),
+            },
             (1 | 25 | 26, 2) if indexed_input => Register::IndexedInput {
                 vertex: self.index(indices & 7)?,
                 register: self.index(indices >> 3)?,
@@ -1425,6 +1447,22 @@ impl Program {
                     .get(index as usize)
                     .copied()
                     .unwrap_or_default()
+            }
+            Register::RelativeInput(index) => {
+                let range = self.indexed_range(
+                    RegisterIndex::Relative(index),
+                    &self.indexed_input.attribute_ranges,
+                    defined,
+                    at,
+                )?;
+                self.indexed_input.relative_attribute = true;
+                let slots = range.start as usize..range.end as usize;
+                let mut available = range.mask;
+                for slot in slots {
+                    self.input_read[slot] |= required;
+                    available &= self.input_masks[slot];
+                }
+                available
             }
             Register::Temp(index) => defined
                 .temps
@@ -1809,12 +1847,20 @@ impl Program {
                         "DXBC declaration after instruction",
                     ));
                 }
-                91 if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_))
-                    && controls == 0 =>
+                91 if matches!(
+                    stage,
+                    Stage::Pixel | Stage::Geometry | Stage::Domain | Stage::Hull(_)
+                ) && controls == 0 =>
                 {
                     let operand = operands.operand()?;
                     let mask = operand.write_mask(at)?;
                     let (start, ranges, signature, indexed_output) = match operand.register {
+                        Register::Input(start) if stage == Stage::Pixel => (
+                            start,
+                            &mut program.indexed_input.attribute_ranges,
+                            input,
+                            false,
+                        ),
                         Register::IndexedInput {
                             vertex: RegisterIndex::Immediate(0),
                             register: RegisterIndex::Immediate(start),
@@ -3423,6 +3469,57 @@ impl Program {
                         let binding = &mut program.storage_textures[index];
                         binding.read = true;
                         (binding.dimension.coordinate_mask(), &sources[..1])
+                    } else if let Op::EvaluateInput(evaluation) = operation {
+                        if stage != Stage::Pixel
+                            || version.0 != 5
+                            || controls != 0
+                            || sources[..source_count]
+                                .iter()
+                                .any(|source| !matches!(source.modifier, Modifier::Identity))
+                        {
+                            return Err(ShaderError::invalid(at, "DXBC input evaluation controls"));
+                        }
+                        let slot = match sources[0].register {
+                            Register::Input(slot) => RegisterIndex::Immediate(slot),
+                            Register::RelativeInput(index) => RegisterIndex::Relative(index),
+                            _ => {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC input evaluation source",
+                                ));
+                            }
+                        };
+                        let range = program.indexed_range(
+                            slot,
+                            &program.indexed_input.attribute_ranges,
+                            &defined,
+                            at,
+                        )?;
+                        let lanes = (0..4)
+                            .filter(|lane| mask & (1 << lane) != 0)
+                            .fold(0u8, |reads, lane| reads | (1 << sources[0].swizzle[lane]));
+                        let slots = range.start as usize..range.end as usize;
+                        if input.iter().any(|param| {
+                            param.system_value == SystemValue::Position
+                                && slots.contains(&(param.location as usize))
+                                && param.mask & lanes != 0
+                        }) || matches!(evaluation, Evaluation::Sample)
+                            && sources[1].swizzle != [sources[1].swizzle[0]; 4]
+                        {
+                            return Err(ShaderError::invalid(at, "DXBC input evaluation operand"));
+                        }
+                        program.read(&sources[0], mask, &defined, &mut read_constants, at)?;
+                        for slot in slots {
+                            program.pulled_inputs[slot] |= lanes;
+                        }
+                        (
+                            if matches!(evaluation, Evaluation::Snapped) {
+                                3
+                            } else {
+                                1
+                            },
+                            &sources[1..source_count],
+                        )
                     } else if matches!(operation, Op::SampleInfo { .. } | Op::SamplePosition) {
                         let query_error = || ShaderError::invalid(at, "invalid DXBC sample query");
                         if resource_extensions.offset.is_some()
@@ -3739,6 +3836,20 @@ impl Program {
         }
         if !finished {
             return Err(ShaderError::invalid(offset, "DXBC shader has no return"));
+        }
+        if stage == Stage::Pixel {
+            for range in program.indexed_input.attribute_ranges.iter().flatten() {
+                let modes = &program.interpolation[range.start as usize..range.end as usize];
+                for lane in (0..4).filter(|&lane| range.mask & (1 << lane) != 0) {
+                    if modes[0][lane] == 0 || modes.iter().any(|mode| mode[lane] != modes[0][lane])
+                    {
+                        return Err(ShaderError::invalid(
+                            offset,
+                            "DXBC indexed pixel interpolation mode",
+                        ));
+                    }
+                }
+            }
         }
         if stage == Stage::Compute && program.workgroup_size.is_none() {
             return Err(ShaderError::invalid(

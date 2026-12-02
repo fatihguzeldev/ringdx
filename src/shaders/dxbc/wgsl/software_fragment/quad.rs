@@ -24,7 +24,12 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
 }\n",
         );
     }
-    writeln!(result, "fn dx_software_fragment(inputs: array<array<{BITS}, 32>, 4>, interpolated_depth: f32, input_coverage: vec4<u32>, dx_active: u32) -> DxSoftwareFragment {{").unwrap();
+    let interpolation = if shader.pulls_interpolation() {
+        ", dx_interpolation: array<SoftwareInterpolation,4>"
+    } else {
+        ""
+    };
+    writeln!(result, "fn dx_software_fragment(inputs: array<array<{BITS}, 32>, 4>, interpolated_depth: f32, input_coverage: vec4<u32>, dx_active: u32{interpolation}) -> DxSoftwareFragment {{").unwrap();
     for (slot, &read) in shader.program.input_read.iter().enumerate() {
         if read != 0 {
             writeln!(result, "let v{slot} = array(inputs[0][{slot}], inputs[1][{slot}], inputs[2][{slot}], inputs[3][{slot}]);").unwrap();

@@ -7,10 +7,12 @@
     let sample_mask = draw_params.draw_state.z & full_mask;
     var inputs: array<array<vec4<u32>, 32>, 4>;
     var coverage: vec4<u32>;
+    /* INTERPOLATION_LOCALS */
     for (var lane = 0u; lane < 4u; lane++) {
         if lane == lane_id {
             inputs[lane] = current.registers;
             coverage[lane] = input_coverage;
+            /* INTERPOLATION_CURRENT */
             continue;
         }
         let neighbor = base + vec2<i32>(i32(lane & 1u), i32(lane >> 1u));
@@ -27,8 +29,9 @@
         inputs[lane] = software_fragment_inputs(
             row, triangle, reciprocal, center, centroid_at, center + sample - pixel, front_facing, sample_index
         ).registers;
+        /* INTERPOLATION_NEIGHBOR */
     }
-    return dx_software_fragment(inputs, current.depth, coverage, lane_id);
+    return dx_software_fragment(inputs, current.depth, coverage, lane_id /* INTERPOLATION_ARGUMENT */);
 }
 
 fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, samples: u32) -> u32 {

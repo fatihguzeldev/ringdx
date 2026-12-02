@@ -126,29 +126,27 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                 }
             }
             Step::Write(inst) => {
-                let reads_memory = matches!(
-                    inst.operation,
-                    Op::Load
-                        | Op::LoadMs
-                        | Op::LoadTyped
-                        | Op::LoadTypedBuffer
-                        | Op::LoadRaw
-                        | Op::LoadStructured
-                        | Op::Sample
-                        | Op::SampleBias
-                        | Op::SampleLevel
-                        | Op::SampleGradient
-                        | Op::SampleWithHoistedGradient
-                        | Op::SampleCompare
-                        | Op::SampleCompareLevelZero
-                        | Op::SampleCompareWithHoistedGradient
-                        | Op::Gather { .. }
-                );
+                let sources = &inst.sources[..inst.source_count];
+                let resource = match inst.operation {
+                    Op::Load | Op::LoadMs | Op::LoadTyped | Op::LoadTypedBuffer => {
+                        Some(sources[1].register)
+                    }
+                    Op::LoadRaw | Op::LoadStructured => {
+                        sources.last().map(|source| source.register)
+                    }
+                    _ => None,
+                };
+                // Read-only bindings cannot overlap drawable writes. A fetch can
+                // therefore be uniform if every lane uses the same address and inputs.
+                let mutable =
+                    resource.is_some_and(|register| !matches!(register, Register::Resource(_)));
                 dependence.assign(
                     Some((inst.destination, inst.mask)),
-                    if reads_memory { DIVERGENT } else { control },
-                    &inst.sources[..inst.source_count],
-                    matches!(inst.operation, Op::Dot(_) | Op::ResourceInfo(_)),
+                    if mutable { DIVERGENT } else { control },
+                    sources,
+                    resource.is_some()
+                        || inst.operation.samples()
+                        || matches!(inst.operation, Op::Dot(_) | Op::ResourceInfo(_)),
                 );
             }
             Step::SinCos {

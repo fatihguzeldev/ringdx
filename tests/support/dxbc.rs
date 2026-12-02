@@ -655,6 +655,34 @@ fn coherent_compute_program(
 }
 
 #[allow(dead_code)]
+pub fn read_only_compute_fence_shader(varying_address: bool) -> Vec<u8> {
+    let index = if varying_address {
+        0x0002_400a
+    } else {
+        0x0002_100a
+    };
+    #[rustfmt::skip]
+    let code = [
+        0x0400_009e, 0x0011_e000, 0, 4, // structured u0
+        0x0300_00a1, 0x0010_7000, 0, // raw t0
+        0x0200_005f, 0x0002_1012,
+        0x0200_005f, 0x0002_4000,
+        0x0200_0068, 1,
+        0x0400_009b, 2, 1, 1,
+        0x0600_0029, 0x0010_0012, 0, index, 0x4001, 2,
+        0x0700_00a5, 0x0010_0022, 0, 0x0010_000a, 0, 0x0010_7006, 0, // ld_raw r0.y, r0.x, t0.xxxx
+        0x0304_001f, 0x0010_001a, 0,
+        0x0100_48be,
+        0x0600_0029, 0x0010_0042, 0, 0x0002_100a, 0x4001, 1,
+        0x0600_001e, 0x0010_0042, 0, 0x0010_002a, 0, 0x0002_400a,
+        0x0900_00a8, 0x0011_e012, 0, 0x0010_002a, 0, 0x4001, 0, 0x4001, 77,
+        0x0100_0015,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn divergent_loop_fence_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let code = [

@@ -119,6 +119,18 @@ fn splits_divergent_if_arms_at_pure_memory_fences() {
 }
 
 #[test]
+fn recognizes_workgroup_uniform_reads_from_read_only_resources() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    assert!(ComputeShader::parse(&fixtures::read_only_compute_fence_shader(false)).is_ok());
+    assert_eq!(
+        ComputeShader::parse(&fixtures::read_only_compute_fence_shader(true))
+            .unwrap_err()
+            .reason,
+        "DXBC thread-group barrier requires provably uniform control"
+    );
+}
+
+#[test]
 fn schedules_compute_fences_after_divergent_loops_switches_and_returns() {
     use ringdx::shaders::dxbc::ComputeShader;
     for (bytecode, shared_bytes) in [

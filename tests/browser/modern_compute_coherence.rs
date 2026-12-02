@@ -101,6 +101,24 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
         }
+        let selector = device.create_storage_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default },
+            BufferLayout::Raw, Some(bytemuck::bytes_of(&[1u32, 0, 0, 0])),
+        ).map_err(js)?;
+        let selector = device.create_buffer_shader_resource_view(&selector, 0..4).map_err(js)?;
+        let data = make(&[0;10])?;
+        let values = device.create_buffer_unordered_access_view(&data, 0..10).map_err(js)?;
+        let shader = device.create_compute_shader(&modern_shader_bytes::read_only_compute_fence_shader(false)).map_err(js)?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        ctx.set_compute_shader_resource(0, Some(&selector)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&values)).map_err(js)?;
+        ctx.dispatch(renderer, [2,1,1]).map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staged, &data).map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[77u32, 77, 0, 0, 0, 0, 0, 0, 0, 0]) {
+            return Err(js(format!("SRV-selected group barrier chose the wrong groups: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
         let image = device.create_texture_2d(Texture2DDesc {
             width: 10, height: 1, mip_levels: 1,
             format: PixelFormat::Typed(ringdx::graphics::TypedFormat::R32Uint),

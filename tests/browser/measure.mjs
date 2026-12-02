@@ -252,7 +252,7 @@ async function run() {
   await verify(candidate, "verify_software_msaa");
   await verify(candidate, "verify_d3d11_compute");
   await verify(candidate, "verify_d3d11_compute_textures");
-
+  await verify(candidate, "verify_d3d11_typed_texture_uav");
   await verify(candidate, "verify_d3d11_uav_counters");
   await verify(candidate, "verify_modern_indirect_draw");
   await verify(candidate, "verify_modern_outputs");

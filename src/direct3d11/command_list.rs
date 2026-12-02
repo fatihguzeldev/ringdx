@@ -583,6 +583,7 @@ deferred_bindings! {
     fn set_compute_shader(shader: Option<&ComputeShader>);
     fn set_compute_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_compute_shader_resource(slot: u32, view: Option<&BufferShaderResourceView>);
+    fn set_compute_texture_unordered_access_view(slot: u32, view: Option<&super::TextureUnorderedAccessView>);
     fn set_compute_texture_resource(slot: u32, view: Option<&ShaderResourceView>);
     fn set_compute_sampler(slot: u32, sampler: Option<&SamplerState>);
     fn set_compute_unordered_access_view(slot: u32, view: Option<&BufferUnorderedAccessView>);

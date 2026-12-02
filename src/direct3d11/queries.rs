@@ -138,6 +138,9 @@ pub const FORMAT_MULTISAMPLE_RESOLVE: u32 = 0x40000;
 pub const FORMAT_DISPLAY: u32 = 0x80000;
 pub const FORMAT_MULTISAMPLE_RENDERTARGET: u32 = 0x200000;
 pub const FORMAT_MULTISAMPLE_LOAD: u32 = 0x400000;
+pub const FORMAT_TYPED_UAV: u32 = 0x2000000;
+pub const FORMAT2_UAV_TYPED_LOAD: u32 = 0x40;
+pub const FORMAT2_UAV_TYPED_STORE: u32 = 0x80;
 
 pub const FEATURE_THREADING: u32 = 0;
 pub const FEATURE_DOUBLES: u32 = 1;
@@ -246,14 +249,21 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 68] = [
 #[derive(Clone, Copy)]
 pub(super) struct FormatSupport {
     modern_draw: bool,
-    textures: [(u32, bool); TEXTURE_FORMATS.len()],
+    textures: [TextureCapabilities; TEXTURE_FORMATS.len()],
+}
+
+#[derive(Clone, Copy, Default)]
+struct TextureCapabilities {
+    roles: u32,
+    eight_samples: bool,
+    support2: u32,
 }
 
 impl Default for FormatSupport {
     fn default() -> Self {
         Self {
             modern_draw: false,
-            textures: [(0, false); TEXTURE_FORMATS.len()],
+            textures: [TextureCapabilities::default(); TEXTURE_FORMATS.len()],
         }
     }
 }
@@ -264,7 +274,19 @@ impl FormatSupport {
             modern_draw: renderer.supports_modern_draw(),
             textures: TEXTURE_FORMATS.map(|(_, format)| {
                 let support = renderer.modern_texture_support(format);
-                (texture_roles(support), support.sample_count_eight)
+                TextureCapabilities {
+                    roles: texture_roles(support),
+                    eight_samples: support.sample_count_eight,
+                    support2: (if support.typed_uav_load {
+                        FORMAT2_UAV_TYPED_LOAD
+                    } else {
+                        0
+                    }) | (if support.typed_uav_store {
+                        FORMAT2_UAV_TYPED_STORE
+                    } else {
+                        0
+                    }),
+                }
             }),
         }
     }
@@ -273,21 +295,31 @@ impl FormatSupport {
         TEXTURE_FORMATS
             .iter()
             .position(|&(_, known)| known == format)
-            .map_or(0, |i| self.textures[i].0)
+            .map_or(0, |i| self.textures[i].roles)
     }
 
     pub(super) fn supports_eight(&self, format: PixelFormat) -> bool {
         TEXTURE_FORMATS
             .iter()
             .zip(self.textures)
-            .any(|(&(_, known), (_, available))| known == format && available)
+            .any(|(&(_, known), caps)| known == format && caps.eight_samples)
     }
 
     pub(super) fn supports_eight_dxgi(&self, format: u32) -> bool {
         TEXTURE_FORMATS
             .iter()
             .zip(self.textures)
-            .any(|(&(dxgi, _), (_, available))| dxgi == format && available)
+            .any(|(&(dxgi, _), caps)| dxgi == format && caps.eight_samples)
+    }
+
+    fn supports2(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
+        if level.is_some_and(|level| level < FeatureLevel::Level11_0) {
+            return 0;
+        }
+        TEXTURE_FORMATS
+            .iter()
+            .position(|&(dxgi, _)| dxgi == format)
+            .map_or(0, |index| self.textures[index].support2)
     }
 
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
@@ -296,7 +328,10 @@ impl FormatSupport {
             .enumerate()
             .find(|(_, (id, _))| *id == format)
             .map_or(0, |(index, (_, format))| {
-                let mut roles = self.textures[index].0;
+                let mut roles = self.textures[index].roles;
+                if level.is_some_and(|level| level < FeatureLevel::Level11_0) {
+                    roles &= !FORMAT_TYPED_UAV;
+                }
                 if level.is_some_and(|level| level <= FeatureLevel::Level9_3) {
                     roles &= !(FORMAT_TEXTURE1D | FORMAT_MULTISAMPLE_LOAD);
                 }
@@ -343,6 +378,7 @@ fn texture_roles(roles: TextureSupport) -> u32 {
         (roles.texture_3d, FORMAT_TEXTURE3D),
         (roles.texture_cube, FORMAT_TEXTURECUBE),
         (roles.shader_load, FORMAT_SHADER_LOAD),
+        (roles.typed_uav_store, FORMAT_TYPED_UAV),
         (roles.shader_sample, FORMAT_SHADER_SAMPLE),
         (roles.mip, FORMAT_MIP),
         (roles.mip_autogen, FORMAT_MIP_AUTOGEN),
@@ -405,7 +441,7 @@ impl Device {
             let value = if feature == FEATURE_FORMAT_SUPPORT {
                 support
             } else {
-                0
+                self.2.formats.supports2(self.feature_level(), format)
             };
             data[4..].copy_from_slice(&value.to_le_bytes());
         } else {

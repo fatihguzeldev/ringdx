@@ -398,6 +398,7 @@ impl Renderer {
                     constants: &constants,
                     shader_resources: &[view(&buffers.input_memory, (capture.registers + 1) * 16)],
                     unordered_access: &[view(&buffers.output_memory, output_bytes)],
+                    storage_textures: &[],
                 })?
                 .encode(&mut encoder);
                 (&buffers.output, &empty_count, 0)

@@ -47,13 +47,7 @@ impl ImmediateContext {
         let state = self.context_state();
         let mut bindings = state.bindings.borrow_mut();
         let view = view
-            .filter(|view| {
-                bindings
-                    .targets
-                    .iter()
-                    .flatten()
-                    .all(|target| !view.1.covers(target.image()))
-            })
+            .filter(|view| !bindings.texture_output_overlaps(&view.1))
             .map(|view| view.1.clone());
         let slots = &mut bindings.resources.textures[stage_index(stage)];
         if downlevel

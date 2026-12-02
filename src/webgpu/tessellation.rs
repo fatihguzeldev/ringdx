@@ -305,6 +305,7 @@ impl Renderer {
             constants: pass.vertex_constants,
             shader_resources: &[view(&scratch.capture_input)],
             unordered_access: &[view(&scratch.capture_output)],
+            storage_textures: &[],
         })?
         .encode(&mut encoder);
 

@@ -137,11 +137,34 @@ pub(super) struct Bindings {
 
 impl Bindings {
     pub(super) fn texture_output_overlaps(&self, view: &super::texture::ViewState) -> bool {
-        self.targets
-            .iter()
-            .flatten()
-            .chain(self.depth.iter())
-            .any(|target| view.covers(target.image()))
+        self.compute.writes_texture(view)
+            || self
+                .targets
+                .iter()
+                .flatten()
+                .chain(self.depth.iter())
+                .any(|target| view.covers(target.image()))
+    }
+
+    pub(super) fn unbind_for_compute_write(&mut self, image: &Image) {
+        let mut changed = self.resources.unbind_overlapping(image);
+        for target in self
+            .targets
+            .iter_mut()
+            .chain(std::iter::once(&mut self.depth))
+        {
+            if target
+                .as_ref()
+                .is_some_and(|target| target.image().id() == image.id())
+            {
+                *target = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.prepared = None;
+        }
+        self.compute.unbind_texture_output(image);
     }
 
     pub(super) fn streams_to(&self, resource: &Rc<BufferStorage>) -> bool {
@@ -277,6 +300,7 @@ impl ImmediateContext {
                 if let Some(view) = requested {
                     changed |= bindings.resources.unbind_overlapping(view.1.image());
                     bindings.compute.unbind_texture(view.1.image());
+                    bindings.compute.unbind_texture_output(view.1.image());
                 }
                 changed |= replace(existing, requested.map(|v| v.1.clone()), Rc::ptr_eq);
             }

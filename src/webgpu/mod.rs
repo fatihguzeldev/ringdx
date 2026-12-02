@@ -113,6 +113,7 @@ pub struct Statistics {
 pub struct Renderer {
     limits: wgpu::Limits,
     fallback_adapter: bool,
+    read_write_storage_textures: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     fault: Arc<AtomicU8>,
@@ -197,6 +198,10 @@ impl Renderer {
                 max_storage_buffers_per_shader_stage,
                 136
             ),
+            max_storage_textures_per_shader_stage: available!(
+                max_storage_textures_per_shader_stage,
+                8
+            ),
             max_uniform_buffers_per_shader_stage: available!(
                 max_uniform_buffers_per_shader_stage,
                 16
@@ -262,6 +267,9 @@ impl Renderer {
         Ok(Self {
             limits,
             fallback_adapter,
+            read_write_storage_textures: instance
+                .wgsl_language_features()
+                .contains(wgpu::WgslLanguageFeatures::ReadOnlyAndReadWriteStorageTextures),
             indexed: Default::default(),
             device,
             queue,
@@ -775,6 +783,9 @@ impl Render for Renderer {
                 texture_3d: color && self.limits.max_texture_dimension_3d != 0,
                 texture_cube: color && self.limits.max_texture_array_layers >= 6,
                 shader_load: color,
+                typed_uav_store: compute::typed::support(format, features, false),
+                typed_uav_load: self.read_write_storage_textures
+                    && compute::typed::support(format, features, true),
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
                 render_target: attachment.is_some(),
@@ -855,6 +866,8 @@ impl Render for Renderer {
             texture_2d: true,
             texture_3d: volume_or_cube && self.limits.max_texture_dimension_3d > 0,
             texture_cube: volume_or_cube && self.limits.max_texture_array_layers >= 6,
+            typed_uav_store: false,
+            typed_uav_load: false,
             shader_load: true,
             shader_sample: true,
             mip: volume_or_cube,

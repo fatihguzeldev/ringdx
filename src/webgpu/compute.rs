@@ -15,6 +15,8 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
+pub(super) mod typed;
+
 const BOUNDS_COUNT: usize = 136;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
@@ -22,7 +24,7 @@ const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
 #[derive(Default)]
 pub(super) struct State {
-    pipelines: HashMap<*const ComputeShader, Compiled>,
+    pipelines: HashMap<(*const ComputeShader, typed::Formats), Compiled>,
     zero_uniform: Option<wgpu::Buffer>,
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
@@ -36,6 +38,7 @@ pub(super) struct Command {
     groups: Workgroups,
     counters: Option<CounterCopies>,
     sampled: Option<Rc<sampled::Bindings>>,
+    typed: Option<Rc<typed::Bindings>>,
 }
 
 // All counter UAVs share one shader binding while retaining independent view storage.
@@ -69,6 +72,8 @@ struct Compiled {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     sampled: Option<wgpu::BindGroupLayout>,
+    typed: Option<wgpu::BindGroupLayout>,
+    last_typed: Option<Rc<typed::Bindings>>,
     last: Option<Bindings>,
 }
 
@@ -117,6 +122,17 @@ impl Renderer {
                 self.mark_buffer_memory_written(&view.buffer);
             }
         }
+        for binding in dispatch.shader.storage_textures() {
+            if binding.write
+                && let Some(view) = dispatch
+                    .storage_textures
+                    .get(binding.slot as usize)
+                    .copied()
+                    .flatten()
+            {
+                self.mark(view.image);
+            }
+        }
         for (_, counter) in active_counters(dispatch) {
             if let Some(counter) = counter {
                 self.mark_buffer_memory_written(counter);
@@ -126,6 +142,7 @@ impl Renderer {
     }
 
     pub(super) fn prepare_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<Command> {
+        let typed = typed::Inputs::new(self, dispatch)?;
         let groups = if let Some(predicate) = dispatch.predicate {
             let guarded = match dispatch.groups {
                 DispatchGroups::Direct(groups) => {
@@ -212,7 +229,10 @@ impl Renderer {
                 size: COUNTER_BYTES,
             });
         }
-        let compiled = self.compute.pipeline(&self.device, shader)?;
+        for image in typed.images.into_iter().flatten() {
+            self.realize(image, false)?;
+        }
+        let compiled = self.compute.pipeline(&self.device, shader, typed.formats)?;
         let group = if let Some(last) = &compiled.last
             && last.buffers == buffers
             && last.bounds == bounds
@@ -257,9 +277,29 @@ impl Renderer {
             group
         };
         let pipeline = compiled.pipeline.clone();
-        let sampled = compiled
-            .sampled
+        let sampled_layout = compiled.sampled.clone();
+        let typed_layout = compiled.typed.clone();
+        let ids = typed
+            .images
+            .map(|image| image.map(crate::graphics::Image::id));
+        let mut image_group = compiled
+            .last_typed
             .clone()
+            .filter(|cached| cached.images == ids);
+        if let Some(layout) = typed_layout
+            && image_group.is_none()
+        {
+            let group = Rc::new(typed.bind(self, &layout));
+            if let Some(compiled) = self
+                .compute
+                .pipelines
+                .get_mut(&(Rc::as_ptr(shader), typed.formats))
+            {
+                compiled.last_typed = Some(group.clone());
+            }
+            image_group = Some(group);
+        }
+        let sampled = sampled_layout
             .map(|layout| self.compute_shader_resources(dispatch, &layout))
             .transpose()?;
         Ok(Command {
@@ -268,6 +308,7 @@ impl Renderer {
             groups,
             counters,
             sampled,
+            typed: image_group,
         })
     }
 
@@ -335,7 +376,11 @@ impl Renderer {
     }
 
     pub(super) fn release_compute_bindings(&mut self, shader: &Rc<ComputeShader>) {
-        if let Some(compiled) = self.compute.pipelines.get_mut(&Rc::as_ptr(shader)) {
+        if let Some(compiled) = self
+            .compute
+            .pipelines
+            .get_mut(&(Rc::as_ptr(shader), [None; 8]))
+        {
             compiled.last = None;
         }
     }
@@ -358,12 +403,14 @@ impl Renderer {
             let mut pipeline = None;
             let mut group = None;
             let mut resources = None;
+            let mut typed_group = None;
             while let Some(command) = queued.next_if(|command| command.counters.is_none()) {
                 if pipeline != Some(&command.pipeline) {
                     pass.set_pipeline(&command.pipeline);
                     pipeline = Some(&command.pipeline);
                     group = None;
                     resources = None;
+                    typed_group = None;
                 }
                 if group != Some(&command.group) {
                     pass.set_bind_group(0, &command.group, &[]);
@@ -378,6 +425,16 @@ impl Renderer {
                         &[],
                     );
                     resources = Some(&sampled.group);
+                }
+                if let Some(typed) = &command.typed
+                    && typed_group != Some(&typed.group)
+                {
+                    pass.set_bind_group(
+                        crate::shaders::dxbc::STORAGE_TEXTURE_GROUP,
+                        &typed.group,
+                        &[],
+                    );
+                    typed_group = Some(&typed.group);
                 }
                 command.dispatch(&mut pass);
             }
@@ -458,6 +515,13 @@ impl Command {
                     &[],
                 );
             }
+            if let Some(typed) = &self.typed {
+                pass.set_bind_group(
+                    crate::shaders::dxbc::STORAGE_TEXTURE_GROUP,
+                    &typed.group,
+                    &[],
+                );
+            }
             self.dispatch(&mut pass);
         }
         if let Some(counters) = &self.counters {
@@ -477,18 +541,25 @@ impl Command {
 
 impl State {
     pub(super) fn uses_image(&self, id: u64) -> bool {
-        self.commands
-            .iter()
-            .filter_map(|command| command.sampled.as_ref())
-            .any(|binding| binding.images().any(|image| image == id))
+        self.commands.iter().any(|command| {
+            command
+                .sampled
+                .as_ref()
+                .is_some_and(|binding| binding.images().any(|image| image == id))
+                || command
+                    .typed
+                    .as_ref()
+                    .is_some_and(|binding| binding.images.contains(&Some(id)))
+        })
     }
 
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
         shader: &Rc<ComputeShader>,
+        formats: typed::Formats,
     ) -> Result<&mut Compiled> {
-        let key = Rc::as_ptr(shader);
+        let key = (Rc::as_ptr(shader), formats);
         if !self.pipelines.contains_key(&key) {
             if self.pipelines.len() >= 64 {
                 self.pipelines
@@ -536,8 +607,15 @@ impl State {
                 entries: &entries,
             });
             let sampled = sampled::compute_layout(device, shader);
-            let groups = [Some(&layout), None, sampled.as_ref()];
-            let group_count = if sampled.is_some() { 3 } else { 1 };
+            let typed = typed::layout(device, &formats, shader.storage_textures());
+            let groups = [Some(&layout), typed.as_ref(), sampled.as_ref()];
+            let group_count = if sampled.is_some() {
+                3
+            } else if typed.is_some() {
+                2
+            } else {
+                1
+            };
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D compute pipeline layout"),
                 bind_group_layouts: &groups[..group_count],
@@ -545,7 +623,15 @@ impl State {
             });
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Direct3D compute shader"),
-                source: wgpu::ShaderSource::Wgsl(shader.source().into()),
+                source: wgpu::ShaderSource::Wgsl(if typed.is_some() {
+                    shader
+                        .source_with_storage_textures(
+                            &formats.map(|value| value.map(typed::Format::wgsl)),
+                        )
+                        .into()
+                } else {
+                    shader.source().into()
+                }),
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("Direct3D compute pipeline"),
@@ -562,6 +648,8 @@ impl State {
                     pipeline,
                     layout,
                     sampled,
+                    typed,
+                    last_typed: None,
                     last: None,
                 },
             );

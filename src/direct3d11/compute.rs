@@ -6,11 +6,14 @@ use super::{
 use crate::{
     graphics::{
         Image, Renderer,
-        modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
+        modern::{BufferMemory, Dispatch, DispatchGroups, StorageTexture, StorageView},
     },
     shaders::dxbc,
 };
 use std::{ops::Range, rc::Rc};
+
+mod typed;
+pub use typed::TextureUnorderedAccessView;
 
 const RESOURCES: usize = 128;
 const OUTPUTS: usize = 8;
@@ -141,6 +144,7 @@ pub(super) struct ComputeBindings {
     resources: Vec<Option<ShaderResource>>,
     samplers: [Option<Rc<SamplerDesc>>; SAMPLERS],
     outputs: [Option<Rc<View>>; OUTPUTS],
+    texture_outputs: [Option<Rc<typed::TypedView>>; OUTPUTS],
 }
 
 impl ComputeBindings {
@@ -167,6 +171,24 @@ impl ComputeBindings {
                 *input = None;
             }
         }
+    }
+
+    pub(super) fn unbind_texture_output(&mut self, image: &Image) {
+        for output in &mut self.texture_outputs {
+            if output
+                .as_ref()
+                .is_some_and(|view| view.image.id() == image.id())
+            {
+                *output = None;
+            }
+        }
+    }
+
+    pub(super) fn writes_texture(&self, resource: &ViewState) -> bool {
+        self.texture_outputs
+            .iter()
+            .flatten()
+            .any(|view| resource.covers(&view.image))
     }
 
     fn set_resource(&mut self, slot: usize, resource: Option<ShaderResource>) -> Result<()> {
@@ -452,6 +474,7 @@ impl ImmediateContext {
                 }
             }
         }
+        compute.texture_outputs[slot] = None;
         compute.outputs[slot] = view.map(|view| view.1.clone());
         Ok(view
             .and_then(|view| view.1.counter.as_ref())
@@ -603,6 +626,9 @@ impl ImmediateContext {
                     &mut shader_resources[slot],
                 ),
                 dxbc::StorageAccess::ReadWrite => {
+                    if compute.texture_outputs[slot].is_some() {
+                        return Err(Error::INVALID_CALL);
+                    }
                     (compute.outputs[slot].as_ref(), &mut unordered_access[slot])
                 }
             };
@@ -618,6 +644,19 @@ impl ImmediateContext {
             *target = view
                 .map(|view| view.packet(reflected.kind, counter))
                 .transpose()?;
+        }
+        let mut storage_textures = [None; OUTPUTS];
+        for binding in shader.storage_textures() {
+            let slot = binding.slot as usize;
+            if compute.outputs[slot].is_some() {
+                return Err(Error::INVALID_CALL);
+            }
+            if let Some(view) = &compute.texture_outputs[slot] {
+                storage_textures[slot] = Some(StorageTexture {
+                    image: &view.image,
+                    dimension: view.dimension,
+                });
+            }
         }
         let mut textures = Vec::new();
         if let Some(last) = shader.textures().last() {
@@ -646,6 +685,7 @@ impl ImmediateContext {
                 constants: &constants,
                 shader_resources: &shader_resources,
                 unordered_access: &unordered_access,
+                storage_textures: &storage_textures,
                 textures: &textures,
                 samplers: &samplers,
             })

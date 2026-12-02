@@ -31,6 +31,7 @@ impl TextureBind {
     pub const SHADER_RESOURCE: Self = Self(0x8);
     pub const RENDER_TARGET: Self = Self(0x20);
     pub const DEPTH_STENCIL: Self = Self(0x40);
+    pub const UNORDERED_ACCESS: Self = Self(0x80);
 
     pub fn contains(self, flags: Self) -> bool {
         self.0 & flags.0 == flags.0
@@ -245,6 +246,11 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let staging = matches!(desc.usage, TextureUsage::Staging(_));
+        if desc.bind.contains(TextureBind::UNORDERED_ACCESS)
+            && (desc.usage != TextureUsage::Default || samples != 1)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if staging && desc.bind.0 != 0
             || desc.usage == TextureUsage::Dynamic
                 && (desc.bind != TextureBind::SHADER_RESOURCE
@@ -345,7 +351,7 @@ impl Device {
     fn supports_typed_2d(&self, desc: Texture2DDesc, dimension: TextureDimension) -> bool {
         use super::queries::{
             FORMAT_RENDER_TARGET, FORMAT_SHADER_LOAD, FORMAT_SHADER_SAMPLE, FORMAT_TEXTURE2D,
-            FORMAT_TEXTURECUBE,
+            FORMAT_TEXTURECUBE, FORMAT_TYPED_UAV,
         };
 
         let PixelFormat::Typed(format) = desc.format else {
@@ -353,7 +359,16 @@ impl Device {
         };
         let roles = self.2.formats.texture_roles(desc.format);
         typed_available(self.feature_level(), format)
-            && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET).contains(desc.bind)
+            && (TextureBind::SHADER_RESOURCE
+                | TextureBind::RENDER_TARGET
+                | TextureBind::UNORDERED_ACCESS)
+                .contains(desc.bind)
+            && (!desc.bind.contains(TextureBind::UNORDERED_ACCESS)
+                || matches!(dimension, TextureDimension::D1 | TextureDimension::D2)
+                    && self
+                        .feature_level()
+                        .is_none_or(|level| level >= FeatureLevel::Level11_0)
+                    && roles & FORMAT_TYPED_UAV != 0)
             && roles & FORMAT_TEXTURE2D != 0
             && (!desc.bind.contains(TextureBind::SHADER_RESOURCE)
                 || roles & (FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE) != 0)

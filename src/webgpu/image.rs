@@ -61,10 +61,18 @@ fn surface_texture(
     format: wgpu::TextureFormat,
     samples: u32,
 ) -> wgpu::Texture {
-    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::TEXTURE_BINDING
         | wgpu::TextureUsages::COPY_DST
         | wgpu::TextureUsages::COPY_SRC;
+    if samples == 1
+        && format
+            .guaranteed_format_features(device.features())
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+    {
+        usage |= wgpu::TextureUsages::STORAGE_BINDING;
+    }
     let srgb = [COLOR.add_srgb_suffix()];
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("legacy surface"),

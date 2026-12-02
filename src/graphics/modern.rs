@@ -69,6 +69,12 @@ pub enum DispatchGroups<'a> {
     },
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StorageTexture<'a> {
+    pub image: &'a Image,
+    pub dimension: TextureDimension,
+}
+
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
     pub predicate: Option<&'a Predicate>,
@@ -76,6 +82,7 @@ pub struct Dispatch<'a> {
     pub constants: &'a [Option<BufferMemory>],
     pub shader_resources: &'a [Option<StorageView>],
     pub unordered_access: &'a [Option<StorageView>],
+    pub storage_textures: &'a [Option<StorageTexture<'a>>],
     pub textures: &'a [Option<TextureView>],
     pub samplers: &'a [Option<SamplerDesc>],
 }
@@ -466,6 +473,8 @@ pub struct TextureSupport {
     pub texture_3d: bool,
     pub texture_cube: bool,
     pub shader_load: bool,
+    pub typed_uav_store: bool,
+    pub typed_uav_load: bool,
     pub shader_sample: bool,
     pub mip: bool,
     pub mip_autogen: bool,

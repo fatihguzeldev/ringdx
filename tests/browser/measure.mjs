@@ -232,7 +232,17 @@ async function run() {
   await verifyModernD3d11(candidate);
   await candidate.verify_d3d11_compute();
   await candidate.verify_modern_outputs();
-  await candidate.verify_modern_geometry();
+  let geometrySubmissions = 0;
+  const submit = GPUQueue.prototype.submit;
+  GPUQueue.prototype.submit = function (commands) {
+    geometrySubmissions++;
+    return submit.call(this, commands);
+  };
+  try {
+    await candidate.verify_modern_geometry(() => geometrySubmissions);
+  } finally {
+    GPUQueue.prototype.submit = submit;
+  }
   await candidate.verify_d3d11_occlusion();
   const wide = document.createElement("canvas");
   wide.width = wide.height = 4;

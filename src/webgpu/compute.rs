@@ -25,7 +25,7 @@ pub(super) struct State {
     commands: Vec<Command>,
 }
 
-struct Command {
+pub(super) struct Command {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     groups: [u32; 3],
@@ -70,6 +70,23 @@ impl Renderer {
             self.flush()?;
         }
 
+        let command = self.prepare_compute(dispatch)?;
+        self.compute
+            .commands
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        self.compute.commands.push(command);
+        for &storage in dispatch.shader.storage_buffers() {
+            if storage.access == StorageAccess::ReadWrite
+                && let Some(view) = storage_view(dispatch, storage)
+            {
+                self.mark_buffer_memory_written(&view.buffer);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<Command> {
         let shader = dispatch.shader;
         let mut buffers =
             Vec::with_capacity(shader.constant_buffers().len() + shader.storage_buffers().len());
@@ -167,24 +184,11 @@ impl Renderer {
             });
             group
         };
-        let pipeline = compiled.pipeline.clone();
-        self.compute
-            .commands
-            .try_reserve(1)
-            .map_err(|_| RenderError::OutOfMemory)?;
-        self.compute.commands.push(Command {
-            pipeline,
+        Ok(Command {
+            pipeline: compiled.pipeline.clone(),
             group,
             groups: dispatch.groups,
-        });
-        for &storage in shader.storage_buffers() {
-            if storage.access == StorageAccess::ReadWrite
-                && let Some(view) = storage_view(dispatch, storage)
-            {
-                self.mark_buffer_memory_written(&view.buffer);
-            }
-        }
-        Ok(())
+        })
     }
 
     pub(super) fn flush_compute(&mut self) {
@@ -268,6 +272,16 @@ impl Renderer {
             buffer: buffer.clone(),
         });
         Ok(buffer)
+    }
+}
+
+impl Command {
+    pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        let [x, y, z] = self.groups;
+        pass.dispatch_workgroups(x, y, z);
     }
 }
 

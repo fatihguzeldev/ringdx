@@ -79,12 +79,12 @@ impl Renderer {
         let counts = self.geometry_buffer(invocations, 4)?;
         let raster = self.geometry_buffer(vertices, registers * 16)?;
         self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
         self.assemble_geometry(
+            &mut encoder,
             draw,
             geometry,
-            primitive_count,
-            corners,
-            records,
+            [primitive_count, corners, records],
             &capture_input,
         )?;
         let capture_input =
@@ -99,15 +99,16 @@ impl Renderer {
             })
         };
         let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
-        self.run_compute(&Dispatch {
+        self.prepare_compute(&Dispatch {
             shader: &plan.capture,
             groups: [dispatch[0], dispatch[1], 1],
             constants: geometry.vertex_constants,
             shader_resources: &[view(capture_input)],
             unordered_access: &[view(capture_memory)],
-        })?;
-        self.flush()?;
+        })?
+        .encode(&mut encoder);
         self.invoke_geometry(
+            &mut encoder,
             shader,
             geometry.geometry_constants,
             [&capture_output, &output, &counts],
@@ -148,7 +149,6 @@ impl Renderer {
             &pipeline.get_bind_group_layout(0),
             [&output, &counts, &raster, &uniforms],
         );
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         encode(&mut encoder, pipeline, &group, groups);
         self.queue.submit([encoder.finish()]);
         let size = raster.size() as u32;
@@ -198,11 +198,10 @@ impl Renderer {
 
     fn assemble_geometry(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
         geometry: GeometryDraw<'_>,
-        primitives: u32,
-        corners: u32,
-        records: u32,
+        [primitives, corners, records]: [u32; 3],
         dest: &wgpu::Buffer,
     ) -> Result<()> {
         let empty = self
@@ -252,7 +251,6 @@ impl Renderer {
         });
         let layout = pipeline.get_bind_group_layout(0);
         let groups = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
@@ -317,12 +315,12 @@ impl Renderer {
                 put(&gpu, &params);
             }
         }
-        self.queue.submit([encoder.finish()]);
         Ok(())
     }
 
     fn invoke_geometry(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         shader: &Rc<GeometryShader>,
         constants: &[Option<BufferMemory>],
         storage: [&wgpu::Buffer; 3],
@@ -341,7 +339,6 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>>>()?;
         let program = self.geometry.program(&self.device, shader);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let block = self.limits.max_compute_workgroups_per_dimension * THREADS;
         for first in (0..invocations).step_by(block as usize) {
             let count = (invocations - first).min(block);
@@ -379,13 +376,12 @@ impl Renderer {
                 entries: &entries,
             });
             encode(
-                &mut encoder,
+                encoder,
                 &program.pipeline,
                 &group,
                 [count.div_ceil(THREADS), 1],
             );
         }
-        self.queue.submit([encoder.finish()]);
         Ok(())
     }
 

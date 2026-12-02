@@ -1,6 +1,9 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_modern_geometry(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_modern_geometry(
+        &mut self,
+        submissions: &js_sys::Function,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
@@ -101,12 +104,21 @@ impl Probe {
         context
             .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
             .map_err(js)?;
+        context.flush(renderer).map_err(js)?;
         let visible = device.create_occlusion_predicate().map_err(js)?;
         context.begin_occlusion_predicate(&visible).map_err(js)?;
         let reads = renderer.statistics().readbacks;
+        let submitted = || submissions.call0(&JsValue::UNDEFINED);
+        let before = submitted()?.as_f64().unwrap();
         context
             .draw(renderer, 2, 0)
             .map_err(|error| js(format!("geometry draw: {error:?}")))?;
+        let geometry_submissions = submitted()?.as_f64().unwrap() - before;
+        if geometry_submissions != 1.0 {
+            return Err(js(format!(
+                "geometry processing used {geometry_submissions} GPU queue submissions"
+            )));
+        }
         context
             .copy_texture_2d(renderer, &readback, &output)
             .map_err(js)?;

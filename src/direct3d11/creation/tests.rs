@@ -124,9 +124,7 @@ fn ready<F: Future>(future: F) -> F::Output {
 #[test]
 fn bad_adapter_driver_software_sdk_and_flag_requests_are_invalid() {
     let own = factory();
-    let foreign = factory();
     let local = own.enum_adapter(0).unwrap();
-    let remote = foreign.enum_adapter(0).unwrap();
     let renderer = Backend::default();
     for options in [
         DeviceRequest {
@@ -143,11 +141,6 @@ fn bad_adapter_driver_software_sdk_and_flag_requests_are_invalid() {
         },
         DeviceRequest {
             adapter: Some(&local),
-            ..Default::default()
-        },
-        DeviceRequest {
-            adapter: Some(&remote),
-            driver_type: DRIVER_UNKNOWN,
             ..Default::default()
         },
         DeviceRequest {
@@ -171,6 +164,25 @@ fn bad_adapter_driver_software_sdk_and_flag_requests_are_invalid() {
             Some(Error::INVALID_ARGUMENT)
         );
     }
+}
+
+#[test]
+fn an_explicit_adapter_retains_its_factory_instead_of_the_default_inventory() {
+    let default_factory = factory();
+    let explicit_factory = factory();
+    let adapter = explicit_factory.enum_adapter(0).unwrap();
+    let renderer = Backend::default();
+    let request = DeviceRequest {
+        adapter: Some(&adapter),
+        driver_type: DRIVER_UNKNOWN,
+        ..Default::default()
+    };
+    let prepared = prepare(&default_factory, &renderer, request, |_| {
+        Ok(FeatureLevel::Level11_0)
+    })
+    .unwrap();
+    assert!(prepared.adapter.same_object(&adapter));
+    assert!(!prepared.adapter.parent().same_object(&default_factory));
 }
 
 #[test]

@@ -153,9 +153,6 @@ fn prepare(
         || request.driver_type > DRIVER_WARP
         || (request.adapter.is_some() != (request.driver_type == DRIVER_UNKNOWN))
         || ((request.software != 0) != (request.driver_type == DRIVER_SOFTWARE))
-        || request
-            .adapter
-            .is_some_and(|adapter| !factory.same_object(adapter.parent()))
     {
         return Err(Error::INVALID_ARGUMENT);
     }

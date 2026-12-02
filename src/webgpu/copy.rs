@@ -11,6 +11,9 @@ impl Renderer {
         x: u32,
         y: u32,
     ) -> Result<()> {
+        if source.sample_count() != 1 || dest.sample_count() != 1 {
+            return Err(RenderError::Unsupported);
+        }
         let full_depth = source.format().is_depth()
             && source.id() != dest.id()
             && region == super::full(source)
@@ -88,6 +91,30 @@ impl Renderer {
         self.mark(dest);
         Ok(())
     }
+
+    pub(super) fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
+        if source.sample_count() == 1
+            || dest.sample_count() != 1
+            || source.format().is_depth()
+            || source.format() != dest.format()
+            || super::full(dest) != super::full(source)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let src = self.gpu(source)?;
+        // Finish the producing render pass and copy its single-sample output.
+        self.flush()?;
+        let dst = self.realize(dest, true)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            src.texture.as_image_copy(),
+            dst.gpu.texture.as_image_copy(),
+            src.texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        self.mark(dest);
+        Ok(())
+    }
 }
 
 impl Renderer {
@@ -97,6 +124,8 @@ impl Renderer {
         if blit.source.format() != PixelFormat::Argb8888
             || blit.destination.format() != PixelFormat::Argb8888
             || blit.source.id() == blit.destination.id()
+            || blit.source.sample_count() != 1
+            || blit.destination.sample_count() != 1
         {
             return Err(RenderError::Unsupported);
         }

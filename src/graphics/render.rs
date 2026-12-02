@@ -301,6 +301,7 @@ pub struct DeviceLimits {
     pub streams: u32,
     pub stride: u32,
     pub render_targets: u32,
+    pub multisample_four: bool,
 }
 impl Default for DeviceLimits {
     fn default() -> Self {
@@ -311,6 +312,7 @@ impl Default for DeviceLimits {
             streams: 8,
             stride: 2048,
             render_targets: 4,
+            multisample_four: false,
         }
     }
 }
@@ -583,6 +585,9 @@ pub trait Renderer {
         _target: Rect,
         _linear: bool,
     ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+    fn resolve_color(&mut self, _source: &Image, _dest: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
     /// Copy one native-format rectangle without a CPU visibility boundary.

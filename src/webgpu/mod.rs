@@ -43,7 +43,18 @@ struct Resident {
     reservation: Option<crate::graphics::VideoReservation>,
     owner: WeakImage,
     gpu: GpuImage,
+    multisampled_color: Option<wgpu::TextureView>,
     revision: Cell<u64>,
+}
+impl Resident {
+    fn color_attachment(&self, clear: Option<wgpu::Color>) -> wgpu::RenderPassColorAttachment<'_> {
+        let mut color = attachment(
+            self.multisampled_color.as_ref().unwrap_or(&self.gpu.view),
+            clear,
+        );
+        color.resolve_target = self.multisampled_color.as_ref().map(|_| &self.gpu.view);
+        color
+    }
 }
 struct Batch {
     last_untextured: Option<(Key, [u32; 4])>,
@@ -303,6 +314,11 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let format = image::format(img)?;
+        let multisampled = img.sample_count() != 1;
+        if multisampled && !overwrite && img.revision() != 0 {
+            // Sample contents cannot be restored from resolved CPU bytes.
+            return Err(RenderError::Unsupported);
+        }
         // A queue upload must follow all previously recorded consumers of the old bytes.
         if self.images.contains_key(&img.id()) {
             if self.pending_use(img.id()) {
@@ -314,25 +330,40 @@ impl Renderer {
         let reservation = img
             .reserve_video_memory()
             .map_err(|_| RenderError::OutOfMemory)?;
-        let gpu = self
-            .images
-            .get(&img.id())
-            .map(|r| r.gpu.clone())
-            .unwrap_or_else(|| {
-                GpuImage::new(
-                    &self.device,
-                    &self.shaders,
-                    img.width(),
-                    img.height(),
-                    format,
-                )
+        let (gpu, multisampled_color) = if let Some(r) = self.images.get(&img.id()) {
+            (r.gpu.clone(), r.multisampled_color.clone())
+        } else if multisampled && format.is_depth_stencil_format() {
+            (GpuImage::multisampled(&self.device, img, format), None)
+        } else {
+            let gpu = GpuImage::new(
+                &self.device,
+                &self.shaders,
+                img.width(),
+                img.height(),
+                format,
+            );
+            let color = multisampled.then(|| {
+                let ms = GpuImage::multisampled(&self.device, img, format).view;
+                if !overwrite && img.format() == PixelFormat::Xrgb8888 {
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    let mut initial = attachment(&ms, Some(wgpu::Color::BLACK));
+                    initial.resolve_target = Some(&gpu.view);
+                    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(initial)],
+                        ..Default::default()
+                    }));
+                    self.queue.submit([encoder.finish()]);
+                }
+                ms
             });
+            (gpu, color)
+        };
         let previous = self
             .images
             .get(&img.id())
             .filter(|_| !img.format().is_depth())
             .map(|r| r.revision.get());
-        let bytes = if overwrite || img.zero_gpu_initialization() {
+        let bytes = if overwrite || multisampled || img.zero_gpu_initialization() {
             0
         } else {
             img.upload_changes(previous, |rect| {
@@ -351,6 +382,7 @@ impl Renderer {
             reservation,
             owner: img.downgrade(),
             gpu,
+            multisampled_color,
             revision: Cell::new(img.revision()),
         });
         self.images.insert(img.id(), Rc::clone(&record));
@@ -396,7 +428,10 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         if depth.is_some_and(|z| {
-            !z.format().is_depth() || z.width() != target.width() || z.height() != target.height()
+            !z.format().is_depth()
+                || z.width() != target.width()
+                || z.height() != target.height()
+                || z.sample_count() != target.sample_count()
         }) {
             return Err(RenderError::InvalidCall);
         }
@@ -580,6 +615,7 @@ impl Render for Renderer {
             stride: self.limits.max_vertex_buffer_array_stride,
             render_targets: self.limits.max_color_attachments,
             buffer_bytes: self.limits.max_buffer_size,
+            multisample_four: true,
         }
     }
 
@@ -698,9 +734,15 @@ impl Render for Renderer {
         stencil: bool,
         words: &[u32],
     ) -> Result<()> {
+        if target.sample_count() != 1 {
+            return Err(RenderError::Unsupported);
+        }
         self.upload_depth_plane(target, rect, stencil, words)
     }
     fn copy_depth_field(&mut self, field: &Image, depth: &Image, rects: &[Rect]) -> Result<()> {
+        if field.sample_count() != 1 || depth.sample_count() != 1 {
+            return Err(RenderError::Unsupported);
+        }
         Renderer::copy_depth_field(self, field, depth, rects)
     }
     fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
@@ -740,6 +782,9 @@ impl Render for Renderer {
         if !image.cpu_is_current() || image.leased() {
             return Err(RenderError::WouldBlock);
         }
+        if image.sample_count() != 1 && image.revision() != 0 {
+            return Err(RenderError::Unsupported);
+        }
         self.indexed.evict(&self.queue, image.id());
         if self.images.contains_key(&image.id()) {
             self.flush()?;
@@ -766,7 +811,13 @@ impl Render for Renderer {
         target: Rect,
         linear: bool,
     ) -> Result<()> {
+        if src.sample_count() != 1 || dst.sample_count() != 1 {
+            return Err(RenderError::Unsupported);
+        }
         self.scale_surface(src, source, dst, target, linear)
+    }
+    fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
+        Renderer::resolve_color(self, source, dest)
     }
     fn copy_rect(
         &mut self,
@@ -837,7 +888,10 @@ impl Render for Renderer {
             && z.height() >= clear.target.height()
             && (z.width() != clear.target.width() || z.height() != clear.target.height())
         {
-            if !renderable(clear.target.format()) {
+            if !renderable(clear.target.format())
+                || z.sample_count() != 1
+                || clear.target.sample_count() != 1
+            {
                 return Err(RenderError::Unsupported);
             }
             if z.leased() || clear.target.leased() {
@@ -933,6 +987,7 @@ impl Render for Renderer {
             let key = Key {
                 state,
                 depth: clear.depth.map(image::format).transpose()?,
+                samples: clear.target.sample_count(),
                 color_mask: if color.is_some() {
                     color_mask(clear.target)
                 } else {
@@ -1032,6 +1087,7 @@ impl Renderer {
         let key = Key {
             state: draw.state,
             depth: draw.depth.map(image::format).transpose()?,
+            samples: draw.target.sample_count(),
             color_mask: color_mask(draw.target),
             stages: draw.stages.map(|s| s.program),
             packed_green_bits: green_bits,

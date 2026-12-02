@@ -146,6 +146,7 @@ struct Storage {
     height: u32,
     pitch: u32,
     format: PixelFormat,
+    samples: u8,
     revision: Cell<u64>,
     #[cfg(any(target_arch = "wasm32", test))]
     dirty_since: Cell<u64>,
@@ -202,6 +203,7 @@ impl std::fmt::Debug for Storage {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("format", &self.format)
+            .field("samples", &self.samples)
             .field("revision", &self.revision.get())
             .finish()
     }
@@ -296,13 +298,27 @@ impl Image {
         height: u32,
         format: PixelFormat,
     ) -> Result<Self, ImageError> {
+        Self::gpu_surface_with_samples(width, height, format, 1)
+    }
+
+    pub(crate) fn gpu_surface_with_samples(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        samples: u32,
+    ) -> Result<Self, ImageError> {
+        if !matches!(samples, 1 | 4) {
+            return Err(ImageError::InvalidLayout);
+        }
         let pitch = width
             .checked_mul(format.bytes_per_pixel())
             .and_then(|n| n.checked_next_multiple_of(4))
             .ok_or(ImageError::InvalidLayout)?;
         Self::byte_len(width, height, format, pitch)?;
         let mut image = Self::from_parts(width, height, format, pitch, Vec::new(), None)?;
-        Rc::get_mut(&mut image.0).unwrap().gpu_preferred = true;
+        let storage = Rc::get_mut(&mut image.0).unwrap();
+        storage.gpu_preferred = true;
+        storage.samples = samples as u8;
         Ok(image)
     }
     /// Materialize native storage only for a CPU access or a format's retained unused bits.
@@ -384,6 +400,7 @@ impl Image {
             height,
             pitch,
             format,
+            samples: 1,
             revision: Cell::new(0),
             #[cfg(any(target_arch = "wasm32", test))]
             dirty_since: Cell::new(0),
@@ -411,6 +428,9 @@ impl Image {
     }
     pub fn format(&self) -> PixelFormat {
         self.0.format
+    }
+    pub fn sample_count(&self) -> u32 {
+        u32::from(self.0.samples)
     }
     pub fn revision(&self) -> u64 {
         self.caller_change();

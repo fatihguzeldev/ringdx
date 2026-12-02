@@ -4,6 +4,9 @@ use crate::graphics::{Image, PixelFormat, RenderError};
 impl Renderer {
     pub async fn readback(&mut self, image: &Image) -> Result<()> {
         self.live()?;
+        if image.format().is_depth() && image.sample_count() != 1 {
+            return Err(RenderError::Unsupported);
+        }
         if image.leased() {
             return Err(RenderError::WouldBlock);
         }

@@ -74,6 +74,12 @@ impl Device {
                 op: blendop(rs(op))?,
             })
         };
+        let multisampled = self.targets[0]
+            .as_ref()
+            .is_some_and(|s| s.image.sample_count() != 1);
+        if multisampled && rs(161) == 0 {
+            return Err(Error::NOT_AVAILABLE);
+        }
         Ok(p::Raster {
             fill: match rs(8) {
                 1 => p::FillMode::Points,
@@ -136,6 +142,11 @@ impl Device {
             },
             write_mask: [168, 190, 191, 192].map(|key| (rs(key) & 15) as u8),
             srgb_write: rs(194) != 0,
+            sample_mask: if multisampled {
+                rs(162) & 0xf
+            } else {
+                u32::MAX
+            },
         })
     }
 }

@@ -116,6 +116,7 @@ pub struct Raster {
     pub blend: Option<[Blend; 2]>,
     pub write_mask: [u8; 4],
     pub srgb_write: bool,
+    pub sample_mask: u32,
 }
 impl Default for Raster {
     fn default() -> Self {
@@ -131,6 +132,7 @@ impl Default for Raster {
             blend: None,
             write_mask: [15; 4],
             srgb_write: false,
+            sample_mask: u32::MAX,
         }
     }
 }

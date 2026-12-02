@@ -8,6 +8,7 @@ use wgpu::{BlendComponent, ColorWrites, TextureFormat};
 pub(super) struct Key {
     pub state: DrawState,
     pub depth: Option<TextureFormat>,
+    pub samples: u32,
     pub color_mask: ColorWrites,
     pub stages: [StageProgram; 2],
     pub packed_green_bits: u8,
@@ -517,7 +518,10 @@ impl Shaders {
                     stencil,
                     bias: Default::default(),
                 }),
-            multisample: Default::default(),
+            multisample: wgpu::MultisampleState {
+                count: key.map_or(1, |key| key.samples),
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module,
                 entry_point: Some(if packed.is_some() {

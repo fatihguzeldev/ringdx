@@ -8,6 +8,7 @@ impl Renderer {
         let limit = self.limits.max_texture_dimension_2d;
         if images.iter().any(|image| {
             !image.zero_gpu_initialization()
+                || image.sample_count() != 1
                 || image.leased()
                 || self.images.contains_key(&image.id())
                 || image.width() > limit
@@ -44,6 +45,7 @@ impl Renderer {
                     reservation,
                     owner: image.downgrade(),
                     gpu,
+                    multisampled_color: None,
                     revision: Cell::new(image.revision()),
                 }),
             ));

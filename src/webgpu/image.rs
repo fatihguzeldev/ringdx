@@ -18,21 +18,7 @@ impl GpuImage {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> Self {
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            | wgpu::TextureUsages::COPY_SRC;
-        let srgb = [COLOR.add_srgb_suffix()];
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("legacy surface"),
-            size: extent(width, height),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage,
-            view_formats: if format == COLOR { &srgb } else { &[] },
-        });
+        let texture = surface_texture(device, extent(width, height), format, 1);
         let view = texture.create_view(&Default::default());
         let sampled = (!format.is_depth_stencil_format()).then(|| shaders.texture(device, &view));
         Self {
@@ -41,6 +27,50 @@ impl GpuImage {
             sampled,
         }
     }
+
+    pub(super) fn multisampled(
+        device: &wgpu::Device,
+        image: &Image,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let texture = surface_texture(
+            device,
+            extent(image.width(), image.height()),
+            format,
+            image.sample_count(),
+        );
+        let view = texture.create_view(&Default::default());
+        Self {
+            texture,
+            view,
+            sampled: None,
+        }
+    }
+}
+
+fn surface_texture(
+    device: &wgpu::Device,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::Texture {
+    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    if samples == 1 {
+        usage |= wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC;
+    }
+    let srgb = [COLOR.add_srgb_suffix()];
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("legacy surface"),
+        size,
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: if format == COLOR { &srgb } else { &[] },
+    })
 }
 
 pub(super) fn extent(width: u32, height: u32) -> wgpu::Extent3d {

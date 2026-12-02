@@ -160,7 +160,7 @@ impl Renderer {
             self.stats.geometry_patch_bytes_staged += staged;
         }
         {
-            let colors = [Some(attachment(&batch.color.gpu.view, batch.color_clear))];
+            let colors = [Some(batch.color.color_attachment(batch.color_clear))];
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("legacy draws"),
                 color_attachments: &colors,

@@ -306,6 +306,7 @@ impl Renderer {
             std::rc::Rc::new(Resident {
                 reservation: None,
                 owner: image.downgrade(),
+                multisampled_color: None,
                 gpu: image::GpuImage::new(
                     &self.device,
                     &self.shaders,

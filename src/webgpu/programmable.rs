@@ -31,6 +31,7 @@ struct Target {
     id: u64,
     resident: Rc<Resident>,
     view: wgpu::TextureView,
+    resolve: Option<wgpu::TextureView>,
 }
 struct Pass {
     colors: Vec<Option<Target>>,
@@ -147,7 +148,7 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
         .first()
         .and_then(Option::as_ref)
         .ok_or(RenderError::InvalidCall)?;
-    let (w, h) = (first.width(), first.height());
+    let (w, h, samples) = (first.width(), first.height(), first.sample_count());
     let invalid = || RenderError::InvalidCall;
     if draw.colors.len() > 4
         || draw.colors.len() > limits.max_color_attachments as usize
@@ -170,7 +171,7 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
         ) {
             return Err(RenderError::Unsupported);
         }
-        if (color.width(), color.height()) != (w, h)
+        if (color.width(), color.height(), color.sample_count()) != (w, h, samples)
             || draw.colors[..i]
                 .iter()
                 .flatten()
@@ -182,11 +183,14 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
             return Err(RenderError::WouldBlock);
         }
     }
-    if draw
-        .depth
-        .is_some_and(|z| !z.format().is_depth() || z.width() < w || z.height() < h)
-        || draw.raster.stencil.is_some()
-            && draw.depth.is_none_or(|z| z.format() != PixelFormat::Z24S8)
+    if draw.depth.is_some_and(|z| {
+        !z.format().is_depth()
+            || z.sample_count() != samples
+            || z.width() < w
+            || z.height() < h
+            || samples != 1 && (z.width(), z.height()) != (w, h)
+    }) || draw.raster.stencil.is_some()
+        && draw.depth.is_none_or(|z| z.format() != PixelFormat::Z24S8)
         || draw.depth.is_none()
             && (draw.raster.depth_write
                 || draw.raster.depth_test != Compare::Always
@@ -199,7 +203,9 @@ fn validate(draw: &Draw, limits: &wgpu::Limits) -> Result<(Viewport, Rect)> {
     }
     for binding in draw.textures {
         if binding.images.iter().any(|i| {
-            i.format().is_depth() || draw.colors.iter().flatten().any(|c| c.id() == i.id())
+            i.format().is_depth()
+                || i.sample_count() != 1
+                || draw.colors.iter().flatten().any(|c| c.id() == i.id())
         }) {
             return Err(invalid());
         }
@@ -553,20 +559,33 @@ impl Renderer {
                         } else {
                             None
                         };
+                        let view_desc = wgpu::TextureViewDescriptor {
+                            format: Some(color_format),
+                            ..Default::default()
+                        };
                         let view = if let Some(texture) = texture {
-                            texture.create_view(&wgpu::TextureViewDescriptor {
-                                format: Some(color_format),
-                                ..Default::default()
-                            })
+                            texture.create_view(&view_desc)
                         } else if draw.raster.srgb_write {
-                            gpu.texture.create_view(&wgpu::TextureViewDescriptor {
-                                format: Some(color_format),
-                                ..Default::default()
-                            })
+                            gpu.texture.create_view(&view_desc)
                         } else {
                             gpu.view.clone()
                         };
-                        Target { id, resident, view }
+                        let (view, resolve) = if let Some(ms) = &resident.multisampled_color {
+                            let ms = if draw.raster.srgb_write {
+                                ms.texture().create_view(&view_desc)
+                            } else {
+                                ms.clone()
+                            };
+                            (ms, Some(view))
+                        } else {
+                            (view, None)
+                        };
+                        Target {
+                            id,
+                            resident,
+                            view,
+                            resolve,
+                        }
                     })
                 })
                 .collect();
@@ -575,7 +594,15 @@ impl Renderer {
                 depth: depth.map(|(id, resident)| {
                     let stencil = resident.gpu.texture.format().has_stencil_aspect();
                     let view = resident.gpu.view.clone();
-                    (Target { id, resident, view }, stencil)
+                    (
+                        Target {
+                            id,
+                            resident,
+                            view,
+                            resolve: None,
+                        },
+                        stencil,
+                    )
                 }),
                 padded,
                 srgb: draw.raster.srgb_write,
@@ -663,7 +690,13 @@ impl Renderer {
             let colors = batch
                 .colors
                 .iter()
-                .map(|c| c.as_ref().map(|target| attachment(&target.view, None)))
+                .map(|c| {
+                    c.as_ref().map(|target| {
+                        let mut color = attachment(&target.view, None);
+                        color.resolve_target = target.resolve.as_ref();
+                        color
+                    })
+                })
                 .collect::<Vec<_>>();
             let depth_stencil_attachment = batch.depth.as_ref().map(|(target, stencil)| {
                 wgpu::RenderPassDepthStencilAttachment {

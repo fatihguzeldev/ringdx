@@ -20,6 +20,7 @@ struct Variant {
     raster: Raster,
     colors: Vec<Option<wgpu::TextureFormat>>,
     depth: Option<wgpu::TextureFormat>,
+    samples: u32,
 }
 struct Compiled {
     owner: Weak<PipelineShader>,
@@ -181,6 +182,7 @@ impl Pipelines {
             },
             colors,
             depth,
+            samples: draw.colors[0].as_ref().unwrap().sample_count(),
         };
         if compiled.variants.len() >= 256 && !compiled.variants.contains_key(&key) {
             compiled.variants.clear();
@@ -333,7 +335,11 @@ fn build(
             ..Default::default()
         },
         depth_stencil,
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: key.samples,
+            mask: u64::from(key.raster.sample_mask),
+            alpha_to_coverage_enabled: false,
+        },
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some("pixel_main"),

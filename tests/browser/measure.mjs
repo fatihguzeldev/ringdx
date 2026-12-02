@@ -307,6 +307,7 @@ async function verifyLimitedAtomicPaging(setup) {
   } finally {
     GPUAdapter.prototype.requestDevice = requestDevice;
   }
+  await verify(portable, "verify_d3d11_reject_unqualified_device");
   await verify(portable, "verify_d3d11_typed_uav_store_matrix");
   const createBuffer = GPUDevice.prototype.createBuffer;
   const pages = [];

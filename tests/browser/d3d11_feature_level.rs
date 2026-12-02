@@ -1,5 +1,19 @@
 #[wasm_bindgen]
 impl Probe {
+    pub fn verify_d3d11_reject_unqualified_device(&self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{Error, creation::{DeviceOutputs, DeviceRequest, create_device}},
+            dxgi::{AdapterDesc, Factory},
+        };
+        let factory = Factory::new(vec![AdapterDesc::new(283)]).map_err(js)?;
+        let request = DeviceRequest { feature_levels: Some(&[0xb000]), ..DeviceRequest::default() };
+        let outputs = DeviceOutputs { device: true, immediate_context: true };
+        if !matches!(create_device(&factory, &self.renderer, request, outputs), Err(Error::UNSUPPORTED)) {
+            return Err(js("FL11_0 was selected below the mandatory UAV and occlusion budgets"));
+        }
+        Ok(())
+    }
+
     pub async fn verify_d3d11_level_11_creation(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

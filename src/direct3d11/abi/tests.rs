@@ -11,6 +11,24 @@ use std::{
 
 struct Backend;
 impl Renderer for Backend {
+    fn supports_depth_shader_views(&self) -> bool {
+        true
+    }
+
+    fn modern_texture_support(
+        &self,
+        format: crate::graphics::PixelFormat,
+    ) -> crate::graphics::modern::TextureSupport {
+        let depth = format == crate::graphics::PixelFormat::Z24S8;
+        crate::graphics::modern::TextureSupport {
+            texture_2d: depth,
+            mip: depth,
+            depth_stencil: depth,
+            sample_count_four: depth,
+            ..Default::default()
+        }
+    }
+
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
@@ -139,6 +157,151 @@ fn ready<F: Future>(future: F) -> F::Output {
 
 fn factory() -> dxgi::Factory {
     dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap()
+}
+
+#[test]
+fn guest_typeless_depth_and_stencil_views_preserve_descriptors_and_resource_identity() {
+    use crate::shaders::ShaderStage;
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (samples, srv_dimension, dsv_dimension) in [(1, 4, 3), (4, 6, 5)] {
+            let mut host = Guest::new(width);
+            let mut process = Process::new(factory());
+            let mut backend = Backend;
+            let out = host.base + 64;
+            let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+            let context = device.immediate_context();
+            process
+                .output(&mut host, out, Object::Device(device), Interface::Device)
+                .unwrap();
+            let device = memory::pointer(&host, out).unwrap();
+
+            let words = [8, 8, 1, 1, 44, samples, 0, 0, 0x48, 0, 0];
+            let desc = words.map(u32::to_le_bytes).concat();
+            let input = host.store(0, &desc);
+            ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
+            let texture = memory::pointer(&host, out).unwrap();
+            let descriptor = host.base + 128;
+            ready(process.invoke(&mut host, &mut backend, texture, 10, &[descriptor])).unwrap();
+            assert_eq!(&host.memory[128..172], desc);
+
+            for (slot, view_format, view_dimension, read_desc) in [
+                (10, 45, dsv_dimension, 8),
+                (7, 46, srv_dimension, 8),
+                (7, 47, srv_dimension, 8),
+            ] {
+                assert_eq!(
+                    ready(process.invoke(
+                        &mut host,
+                        &mut backend,
+                        device,
+                        slot,
+                        &[texture, 0, out]
+                    )),
+                    Err(Error::INVALID_ARGUMENT)
+                );
+                let mut view_desc = [view_format, view_dimension, 0, 0, 0, 0];
+                if slot == 7 && samples == 1 {
+                    view_desc[3] = 1;
+                }
+                let expected = view_desc.map(u32::to_le_bytes).concat();
+                let input = host.store(0, &expected);
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    slot,
+                    &[texture, input, out],
+                ))
+                .unwrap();
+                let view = memory::pointer(&host, out).unwrap();
+                ready(process.invoke(&mut host, &mut backend, view, read_desc, &[descriptor]))
+                    .unwrap();
+                assert_eq!(&host.memory[128..152], expected);
+                ready(process.invoke(&mut host, &mut backend, view, 7, &[out])).unwrap();
+                let resource = memory::pointer(&host, out).unwrap();
+                assert_eq!(
+                    host.interface(resource).unwrap().id,
+                    host.interface(texture).unwrap().id
+                );
+
+                let object = process.object(host.interface(view).unwrap()).unwrap();
+                match object {
+                    Object::DepthStencil(dsv) => {
+                        context.set_render_targets(None, Some(dsv)).unwrap()
+                    }
+                    Object::TextureSrv(srv) => {
+                        context
+                            .set_shader_resource(ShaderStage::Pixel, 4, Some(srv))
+                            .unwrap();
+                        assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
+                        context.set_render_targets(None, None).unwrap();
+                        context
+                            .set_shader_resource(ShaderStage::Pixel, 4, Some(srv))
+                            .unwrap();
+                        assert!(context.shader_resource(ShaderStage::Pixel, 4).is_some());
+                    }
+                    _ => unreachable!(),
+                }
+                if view_format == 46 {
+                    let wrong_format = host.store(
+                        0,
+                        &[41, view_dimension, 0, 1, 0, 0]
+                            .map(u32::to_le_bytes)
+                            .concat(),
+                    );
+                    assert_eq!(
+                        ready(process.invoke(
+                            &mut host,
+                            &mut backend,
+                            device,
+                            slot,
+                            &[texture, wrong_format, out]
+                        )),
+                        Err(Error::INVALID_ARGUMENT)
+                    );
+                    let wrong_dimension = host.store(
+                        0,
+                        &[46, 10 - view_dimension, 0, 1, 0, 0]
+                            .map(u32::to_le_bytes)
+                            .concat(),
+                    );
+                    assert_eq!(
+                        ready(process.invoke(
+                            &mut host,
+                            &mut backend,
+                            device,
+                            slot,
+                            &[texture, wrong_dimension, out]
+                        )),
+                        Err(Error::INVALID_ARGUMENT)
+                    );
+                    let dsv_desc = host.store(
+                        0,
+                        &[45, dsv_dimension, 0, 0, 0, 0]
+                            .map(u32::to_le_bytes)
+                            .concat(),
+                    );
+                    ready(process.invoke(
+                        &mut host,
+                        &mut backend,
+                        device,
+                        10,
+                        &[texture, dsv_desc, out],
+                    ))
+                    .unwrap();
+                    let dsv = memory::pointer(&host, out).unwrap();
+                    let Object::DepthStencil(dsv) =
+                        process.object(host.interface(dsv).unwrap()).unwrap()
+                    else {
+                        unreachable!()
+                    };
+                    context.set_render_targets(None, Some(dsv)).unwrap();
+                    assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
+                }
+            }
+        }
+    }
 }
 
 #[test]

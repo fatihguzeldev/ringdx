@@ -545,6 +545,9 @@ pub trait Renderer {
     fn supports_modern_draw(&self) -> bool {
         false
     }
+    fn supports_depth_shader_views(&self) -> bool {
+        false
+    }
     fn draw_modern(&mut self, _draw: &super::modern::Draw<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }

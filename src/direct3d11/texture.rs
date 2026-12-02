@@ -19,7 +19,7 @@ pub use mapping::TextureMapping;
 mod transfer;
 mod view;
 mod volume;
-pub use depth::DepthStencilView;
+pub use depth::{DepthStencilView, DepthTextureFormat};
 pub(super) use view::ViewState;
 pub use view::{ShaderResourceView, TextureResource};
 pub use volume::{Texture3D, Texture3DDesc, TextureBox, VolumeData};
@@ -73,6 +73,7 @@ pub struct TextureData<'a> {
 pub(super) struct Allocation {
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
+    typeless_depth: Option<DepthTextureFormat>,
     dimension: TextureDimension,
     layers: u32,
 }
@@ -134,6 +135,13 @@ impl Texture2D {
         self.storage.dimension()
     }
 
+    pub fn typeless_depth_format(&self) -> Option<DepthTextureFormat> {
+        match &self.storage {
+            TextureStorage::Owned(owned) => owned.typeless_depth,
+            _ => None,
+        }
+    }
+
     pub fn sample_count(&self) -> u32 {
         self.image().sample_count()
     }
@@ -168,7 +176,7 @@ impl Device {
         desc: Texture2DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
-        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, 1, initial)
+        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, 1, initial, None)
     }
 
     pub fn create_texture_cube(
@@ -176,7 +184,7 @@ impl Device {
         desc: Texture2DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
-        self.create_color_or_depth_2d(desc, TextureDimension::Cube, 6, 1, initial)
+        self.create_color_or_depth_2d(desc, TextureDimension::Cube, 6, 1, initial, None)
     }
 
     pub fn create_multisampled_texture_2d(
@@ -214,7 +222,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.create_color_or_depth_2d(desc, TextureDimension::D2Ms, 1, sample_count, None)
+        self.create_color_or_depth_2d(desc, TextureDimension::D2Ms, 1, sample_count, None, None)
     }
 
     fn create_color_or_depth_2d(
@@ -224,6 +232,7 @@ impl Device {
         layers: u32,
         samples: u32,
         initial: Option<&[TextureData<'_>]>,
+        typeless_depth: Option<DepthTextureFormat>,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
         let cube = matches!(
@@ -297,9 +306,9 @@ impl Device {
                 if format.attachment_depth()
                     && self.supports_depth_format(format)
                     && !cube
-                    && desc.bind == TextureBind::DEPTH_STENCIL
+                    && (typeless_depth.is_some()
+                        || desc.bind == TextureBind::DEPTH_STENCIL && desc.mip_levels == 1)
                     && desc.usage == TextureUsage::Default
-                    && desc.mip_levels == 1
                     && initial.is_none() => {}
             _ => return Err(Error::UNSUPPORTED),
         }
@@ -307,6 +316,7 @@ impl Device {
         let mut allocation = Allocation {
             desc,
             levels: Vec::new(),
+            typeless_depth,
             dimension,
             layers,
         };

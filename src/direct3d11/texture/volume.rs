@@ -133,6 +133,7 @@ impl Device {
                 usage: desc.usage,
             },
             levels: Vec::new(),
+            typeless_depth: None,
             dimension: TextureDimension::D3,
             layers: desc.depth,
         };

@@ -52,6 +52,7 @@ impl Device {
             desc.array_size,
             1,
             initial,
+            None,
         )
     }
 
@@ -69,7 +70,14 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         }
         self.validate_texture_layers(array_size)?;
-        self.create_color_or_depth_2d(desc, TextureDimension::D2Array, array_size, 1, initial)
+        self.create_color_or_depth_2d(
+            desc,
+            TextureDimension::D2Array,
+            array_size,
+            1,
+            initial,
+            None,
+        )
     }
 
     pub fn create_cube_texture_array(
@@ -87,7 +95,7 @@ impl Device {
         }
         let layers = cubes.checked_mul(6).ok_or(Error::INVALID_ARGUMENT)?;
         self.validate_texture_layers(layers)?;
-        self.create_color_or_depth_2d(desc, TextureDimension::CubeArray, layers, 1, initial)
+        self.create_color_or_depth_2d(desc, TextureDimension::CubeArray, layers, 1, initial, None)
     }
 
     fn validate_texture_layers(&self, layers: u32) -> Result<()> {

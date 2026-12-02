@@ -251,6 +251,7 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 70] = [
 #[derive(Clone, Copy)]
 pub(super) struct FormatSupport {
     modern_draw: bool,
+    depth_shader_views: bool,
     textures: [TextureCapabilities; TEXTURE_FORMATS.len()],
 }
 
@@ -265,6 +266,7 @@ impl Default for FormatSupport {
     fn default() -> Self {
         Self {
             modern_draw: false,
+            depth_shader_views: false,
             textures: [TextureCapabilities::default(); TEXTURE_FORMATS.len()],
         }
     }
@@ -274,6 +276,7 @@ impl FormatSupport {
     pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
         Self {
             modern_draw: renderer.supports_modern_draw(),
+            depth_shader_views: renderer.supports_depth_shader_views(),
             textures: TEXTURE_FORMATS.map(|(_, format)| {
                 let support = renderer.modern_texture_support(format);
                 TextureCapabilities {
@@ -291,6 +294,10 @@ impl FormatSupport {
                 }
             }),
         }
+    }
+
+    pub(super) fn depth_shader_views(&self) -> bool {
+        self.depth_shader_views
     }
 
     pub(super) fn texture_roles(&self, format: PixelFormat) -> u32 {
@@ -325,6 +332,35 @@ impl FormatSupport {
     }
 
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
+        use crate::graphics::modern::TextureAspect;
+
+        use super::DepthTextureFormat as Depth;
+        let depth_family = match format {
+            21 | 22 => Some(Depth::R32G8X24Typeless),
+            46 | 47 => Some(Depth::R24G8Typeless),
+            _ => Depth::from_dxgi(format),
+        };
+        if let Some(family) = depth_family {
+            let physical = family.pixel_format();
+            let roles = self.texture_roles(physical);
+            if !self.depth_shader_views
+                || roles & FORMAT_DEPTH_STENCIL == 0
+                || level.is_some_and(|level| level < FeatureLevel::Level10_0)
+            {
+                return 0;
+            }
+            let mut support = FORMAT_TEXTURE2D | FORMAT_MIP;
+            if format != family as u32 {
+                support |= FORMAT_SHADER_LOAD;
+                if (roles & FORMAT_MULTISAMPLE_RENDERTARGET != 0 || self.supports_eight(physical))
+                    && (family.view_format(TextureAspect::Depth) == Some(format)
+                        || level != Some(FeatureLevel::Level10_0))
+                {
+                    support |= FORMAT_MULTISAMPLE_LOAD;
+                }
+            }
+            return support;
+        }
         let texture = TEXTURE_FORMATS
             .iter()
             .enumerate()

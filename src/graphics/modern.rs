@@ -552,9 +552,18 @@ pub struct TextureSupport {
     pub display: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum TextureAspect {
+    #[default]
+    Color,
+    Depth,
+    Stencil,
+}
+
 #[derive(Clone, Debug)]
 pub struct TextureView {
     pub levels: Rc<[Image]>,
+    pub aspect: TextureAspect,
     pub dimension: TextureDimension,
     pub depth_or_array_layers: u32,
     pub srgb: bool,

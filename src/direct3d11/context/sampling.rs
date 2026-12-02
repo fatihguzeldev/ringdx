@@ -146,6 +146,7 @@ fn downlevel_npot_sampling_only_checks_the_used_wrap_pair() {
     use crate::graphics::{PixelFormat, modern::Filter};
 
     let view = |width| TextureView {
+        aspect: Default::default(),
         dimension: TextureDimension::D2,
         depth_or_array_layers: 1,
         levels: Rc::from([Image::new(width, 4, PixelFormat::Argb8888).unwrap()]),

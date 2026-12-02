@@ -4,7 +4,7 @@ use super::{
 };
 use crate::graphics::{
     Image,
-    modern::{TextureDimension, TextureView},
+    modern::{TextureAspect, TextureDimension, TextureView},
 };
 use std::{ops::Range, rc::Rc};
 
@@ -13,6 +13,7 @@ pub(in crate::direct3d11) struct ViewState {
     mips: Range<u32>,
     layers: Range<u32>,
     dimension: TextureDimension,
+    aspect: TextureAspect,
     pub(in crate::direct3d11) levels: Rc<[Image]>,
 }
 
@@ -20,6 +21,7 @@ impl ViewState {
     pub(in crate::direct3d11) fn texture_view(&self) -> TextureView {
         TextureView {
             levels: self.levels.clone(),
+            aspect: self.aspect,
             dimension: self.dimension,
             depth_or_array_layers: self.array_size(),
             srgb: self.levels[0].format().is_srgb(),
@@ -89,6 +91,13 @@ impl ShaderResourceView {
     pub fn dimension(&self) -> TextureDimension {
         self.1.dimension
     }
+    pub fn aspect(&self) -> TextureAspect {
+        self.1.aspect
+    }
+
+    pub(crate) fn depth_view_format(&self) -> Option<u32> {
+        self.1.resource.typeless_depth?.view_format(self.aspect())
+    }
 
     pub fn first_array_layer(&self) -> u32 {
         self.1.layers.start
@@ -121,7 +130,38 @@ impl Device {
         let TextureStorage::Owned(owned) = &resource.storage else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        self.create_resource_view(owned, owned.dimension, most_detailed_mip, mip_levels, None)
+        self.create_resource_view(
+            owned,
+            owned.dimension,
+            most_detailed_mip,
+            mip_levels,
+            None,
+            TextureAspect::Color,
+        )
+    }
+
+    pub fn create_depth_shader_resource_view(
+        &self,
+        resource: &Texture2D,
+        aspect: TextureAspect,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+    ) -> Result<ShaderResourceView> {
+        self.dxgi_device().check_live()?;
+        if !self.same_object(&resource.device) || aspect == TextureAspect::Color {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let TextureStorage::Owned(owned) = &resource.storage else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        self.create_resource_view(
+            owned,
+            owned.dimension,
+            most_detailed_mip,
+            mip_levels,
+            None,
+            aspect,
+        )
     }
 
     pub fn create_shader_resource_view_at_layers(
@@ -149,6 +189,7 @@ impl Device {
             most_detailed_mip,
             mip_levels,
             Some(first_array_layer..end),
+            TextureAspect::Color,
         )
     }
 
@@ -168,6 +209,7 @@ impl Device {
             most_detailed_mip,
             mip_levels,
             None,
+            TextureAspect::Color,
         )
     }
 
@@ -178,7 +220,16 @@ impl Device {
         most_detailed_mip: u32,
         mip_levels: u32,
         array_layers: Option<Range<u32>>,
+        aspect: TextureAspect,
     ) -> Result<ShaderResourceView> {
+        let compatible_aspect = owned
+            .typeless_depth
+            .map_or(aspect == TextureAspect::Color, |format| {
+                format.view_format(aspect).is_some()
+            });
+        if !compatible_aspect {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let end = if mip_levels == u32::MAX {
             owned.desc.mip_levels
         } else {
@@ -237,6 +288,7 @@ impl Device {
                 mips: most_detailed_mip..end,
                 layers,
                 dimension,
+                aspect,
                 levels,
             }),
         ))

@@ -182,7 +182,9 @@ impl ImmediateContext {
                 bound.compute.unbind_texture_output(image);
             }
             if let Some(depth) = depth {
-                bound.compute.unbind_texture(depth.1.image());
+                let image = depth.1.image();
+                changed |= bound.resources.unbind_overlapping(image);
+                bound.compute.unbind_texture(image);
             }
             for (index, slot) in bound.targets.iter_mut().enumerate() {
                 let target = targets

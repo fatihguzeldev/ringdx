@@ -329,6 +329,7 @@ impl Renderer {
             || draw.pipeline.selects_viewport()
             || draw.pipeline.pulls_interpolation
             || draw.pipeline.reads_primitive_id
+            || draw.pipeline.clips_or_culls()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines

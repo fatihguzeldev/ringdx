@@ -6,7 +6,7 @@ fn software_line_mode() -> u32 {
     return draw_params.raster_state.z & 3u;
 }
 
-fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool, region: SoftwareRegion) -> SoftwarePrimitive {
+fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool, region: SoftwareRegion, user: RasterClipDistances) -> SoftwarePrimitive {
     var result: SoftwarePrimitive;
     if !all(abs(a) <= vec4<f32>(3.402823466e+38))
         || !all(abs(b) <= vec4<f32>(3.402823466e+38)) {
@@ -14,15 +14,16 @@ fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool, region: SoftwareReg
     }
     var start = RasterClipVertex(a, vec3<f32>(1.0, 0.0, 0.0));
     var end = RasterClipVertex(b, vec3<f32>(0.0, 1.0, 0.0));
-    let planes = select(4u, 6u, depth_clip);
-    for (var plane = 0u; plane < planes; plane++) {
-        let d = raster_distance(start.position, plane);
-        let e = raster_distance(end.position, plane);
+    let frustum = select(4u, 6u, depth_clip);
+    for (var plane = 0u; plane < frustum + RASTER_EXTRA_CLIP_PLANES; plane++) {
+        let edge = select(plane, 6u, plane >= frustum);
+        let d = raster_clip_distance(start, plane, frustum, user);
+        let e = raster_clip_distance(end, plane, frustum, user);
         if d < 0.0 && e < 0.0 { return result; }
         if d < 0.0 {
-            start = raster_intersection(start, end, -d, e, plane);
+            start = raster_intersection(start, end, -d, e, edge);
         } else if e < 0.0 {
-            end = raster_intersection(end, start, -e, d, plane);
+            end = raster_intersection(end, start, -e, d, edge);
         }
     }
     if start.position.w <= 0.0 || end.position.w <= 0.0 { return result; }
@@ -137,7 +138,7 @@ fn line_exit_diamond(a: vec2<i32>, b: vec2<i32>, center: vec2<i32>) -> bool {
     return true;
 }
 
-fn line_alpha(polygon: array<RasterVertex, 9>, center: vec2<i32>) -> f32 {
+fn line_alpha(polygon: array<RasterVertex, RASTER_POLYGON_VERTICES>, center: vec2<i32>) -> f32 {
     var corners: array<vec2<f32>, 8>;
     var length = 4u;
     for (var i = 0u; i < 4u; i++) {

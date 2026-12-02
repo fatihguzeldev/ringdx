@@ -422,6 +422,16 @@ pub(crate) enum SoftwareVertex {
     },
 }
 
+#[cfg(target_arch = "wasm32")]
+impl SoftwareVertex {
+    pub(crate) fn outputs(&self) -> &[crate::shaders::dxbc::Input] {
+        match self {
+            Self::Guest(shader) => shader.outputs(),
+            Self::Captured { outputs, .. } => outputs,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Pipeline {
     pub(crate) source: Rc<str>,
@@ -456,6 +466,17 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn clips_or_culls(&self) -> bool {
+        self.software.as_ref().is_some_and(|stages| {
+            stages
+                .vertex
+                .outputs()
+                .iter()
+                .any(|output| output.system_value.is_clip_or_cull())
+        })
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn selects_viewport(&self) -> bool {
         self.software.as_ref().is_some_and(|stages| {

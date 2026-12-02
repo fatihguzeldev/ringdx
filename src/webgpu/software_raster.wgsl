@@ -1,10 +1,14 @@
+const RASTER_EXTRA_CLIP_PLANES = 0u;
+const RASTER_POLYGON_VERTICES = 9u + RASTER_EXTRA_CLIP_PLANES;
+alias RasterClipDistances = array<vec3<f32>, max(1u, RASTER_EXTRA_CLIP_PLANES)>;
+
 struct RasterClipVertex {
     position: vec4<f32>,
     weights: vec3<f32>,
 }
 
 struct RasterPolygon {
-    vertices: array<RasterClipVertex, 9>,
+    vertices: array<RasterClipVertex, RASTER_POLYGON_VERTICES>,
     len: u32,
 }
 
@@ -31,12 +35,17 @@ fn raster_intersection(outside: RasterClipVertex, inside: RasterClipVertex, d: f
         case 2u: { p.y = -p.w; }
         case 3u: { p.y = p.w; }
         case 4u: { p.z = 0.0; }
-        default: { p.z = p.w; }
+        case 5u: { p.z = p.w; }
+        default: {}
     }
     return RasterClipVertex(p, outside.weights * (1.0 - t) + inside.weights * t);
 }
 
 fn raster_clip(positions: array<vec4<f32>, 3>, depth_clip: bool) -> RasterPolygon {
+    return raster_clip_distances(positions, depth_clip, RasterClipDistances());
+}
+
+fn raster_clip_distances(positions: array<vec4<f32>, 3>, depth_clip: bool, user: RasterClipDistances) -> RasterPolygon {
     var polygon: RasterPolygon;
     for (var i = 0u; i < 3u; i++) {
         let p = positions[i];
@@ -48,19 +57,20 @@ fn raster_clip(positions: array<vec4<f32>, 3>, depth_clip: bool) -> RasterPolygo
         polygon.vertices[i] = RasterClipVertex(p, weights);
     }
     polygon.len = 3u;
-    let planes = select(4u, 6u, depth_clip);
-    for (var plane = 0u; plane < planes && polygon.len != 0u; plane++) {
+    let frustum = select(4u, 6u, depth_clip);
+    for (var plane = 0u; plane < frustum + RASTER_EXTRA_CLIP_PLANES && polygon.len != 0u; plane++) {
+        let edge = select(plane, 6u, plane >= frustum);
         var output: RasterPolygon;
         var previous = polygon.vertices[polygon.len - 1u];
-        var d = raster_distance(previous.position, plane);
+        var d = raster_clip_distance(previous, plane, frustum, user);
         for (var i = 0u; i < polygon.len; i++) {
             let current = polygon.vertices[i];
-            let e = raster_distance(current.position, plane);
+            let e = raster_clip_distance(current, plane, frustum, user);
             if d < 0.0 && e > 0.0 {
-                output.vertices[output.len] = raster_intersection(previous, current, -d, e, plane);
+                output.vertices[output.len] = raster_intersection(previous, current, -d, e, edge);
                 output.len++;
             } else if e < 0.0 && d > 0.0 {
-                output.vertices[output.len] = raster_intersection(current, previous, -e, d, plane);
+                output.vertices[output.len] = raster_intersection(current, previous, -e, d, edge);
                 output.len++;
             }
             if e >= 0.0 {
@@ -81,6 +91,13 @@ fn raster_clip(positions: array<vec4<f32>, 3>, depth_clip: bool) -> RasterPolygo
         }
     }
     return positive;
+}
+
+fn raster_clip_distance(vertex: RasterClipVertex, plane: u32, frustum: u32, user: RasterClipDistances) -> f32 {
+    if RASTER_EXTRA_CLIP_PLANES != 0u && plane >= frustum {
+        return dot(user[plane - frustum], vertex.weights);
+    }
+    return raster_distance(vertex.position, plane);
 }
 
 struct RasterVertex {

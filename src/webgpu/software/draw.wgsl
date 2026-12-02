@@ -1,5 +1,5 @@
 struct SoftwarePrimitive {
-    polygon: array<RasterVertex, 9>,
+    polygon: array<RasterVertex, RASTER_POLYGON_VERTICES>,
     bounds: vec4<i32>,
     lengths: vec4<u32>,
 }
@@ -70,6 +70,11 @@ fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
     return captured[vertex * draw_params.geometry.y + slot];
 }
 
+struct SoftwareDistances {
+    clip: RasterClipDistances,
+    rejected: bool,
+}
+
 fn software_point(position: vec4<f32>, depth_clip: bool, region: SoftwareRegion) -> SoftwarePrimitive {
     var result: SoftwarePrimitive;
     if !all(abs(position) <= vec4<f32>(3.402823466e+38))
@@ -114,6 +119,14 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         return;
     }
     software_count_clipping(1u, 0u);
+    let distances = software_primitive_distances(row);
+    if distances.rejected || (SOFTWARE_CORNERS == 1u && software_reject_point(distances.clip)) {
+        let edges = select(1u, 3u, software_wireframe());
+        for (var edge = 0u; edge < edges; edge++) {
+            primitive_page.rows[row * edges + edge].lengths.x = 0u;
+        }
+        return;
+    }
     let position_slot = draw_params.geometry.z;
     let depth_clip = draw_params.raster_state.x != 0u;
     let primitive_id = software_primitive_id(row);
@@ -130,7 +143,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     if SOFTWARE_CORNERS == 2u {
         var line = raster_line(
             bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
-            bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip, region
+            bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip, region, distances.clip
         );
         line.lengths.z = region_index;
         line.lengths.w = primitive_id;
@@ -138,11 +151,11 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         primitive_page.rows[row] = line;
         return;
     }
-    let clipped = raster_clip(array<vec4<f32>, 3>(
+    let clipped = raster_clip_distances(array<vec4<f32>, 3>(
         bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
-    ), depth_clip);
+    ), depth_clip, distances.clip);
     software_count_clipping(0u, clipped.len - min(clipped.len, 2u));
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
@@ -190,6 +203,13 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     } else {
         primitive_page.rows[row] = result;
     }
+}
+
+fn software_reject_point(planes: RasterClipDistances) -> bool {
+    for (var plane = 0u; plane < RASTER_EXTRA_CLIP_PLANES; plane++) {
+        if planes[plane].x < 0.0 { return true; }
+    }
+    return false;
 }
 
 fn software_stencil(clockwise: bool) -> RasterStencil {

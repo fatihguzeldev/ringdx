@@ -33,10 +33,12 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod distances;
 mod pull_interpolation;
 
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
+const RASTER_VERTEX_BYTES: u32 = 32;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
 const STATISTIC_BYTES: u32 =
     (crate::graphics::PipelineStatistics::SIZE as u32).next_multiple_of(16);
@@ -82,6 +84,7 @@ struct Program {
     output_registers: u32,
     position: u32,
     color_slots: usize,
+    primitive_bytes: u32,
     setup: wgpu::ComputePipeline,
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<(wgpu::BindGroupLayout, bool)>,
@@ -101,13 +104,12 @@ impl Program {
         corners: u32,
         key: &ProgramKey,
     ) -> Result<Self> {
-        let (outputs, capture, output_registers) = match &stages.vertex {
+        let (capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
                 let translated = vertex
                     .vertex_capture()
                     .map_err(|_| RenderError::Unsupported)?;
                 (
-                    vertex.outputs(),
                     Some(Capture {
                         shader: Rc::new(translated.program),
                         registers: translated.input_registers,
@@ -115,8 +117,10 @@ impl Program {
                     translated.output_registers,
                 )
             }
-            SoftwareVertex::Captured { outputs, registers } => (outputs.as_ref(), None, *registers),
+            SoftwareVertex::Captured { registers, .. } => (None, *registers),
         };
+        let outputs = stages.vertex.outputs();
+        let (clip_planes, distances) = distances::source(outputs);
         let position = outputs
             .iter()
             .find(|input| input.system_value == SystemValue::Position)
@@ -350,8 +354,16 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
                 "fn software_count_clipping(invocations: u32, primitives: u32) {}\nfn software_count_pixel() {}\nfn software_count_input(rows: u32) {}",
             )
         };
+        let raster_core = if clip_planes != 0 {
+            std::borrow::Cow::Owned(RASTER.replace(
+                "const RASTER_EXTRA_CLIP_PLANES = 0u;",
+                &format!("const RASTER_EXTRA_CLIP_PLANES = {clip_planes}u;"),
+            ))
+        } else {
+            std::borrow::Cow::Borrowed(RASTER)
+        };
         let source = [
-            RASTER,
+            &raster_core,
             OUTPUT,
             COLOR,
             &fragment,
@@ -359,6 +371,7 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
             &raster,
             statistics,
             &viewport_source,
+            &distances,
         ]
         .join("\n");
         let label = "Direct3D software raster";
@@ -380,6 +393,7 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
             output_registers,
             position,
             color_slots,
+            primitive_bytes: PRIMITIVE_BYTES + clip_planes * RASTER_VERTEX_BYTES,
             setup: kernel(device, label, &source, "software_setup"),
             draw,
             fragment_resources,
@@ -884,7 +898,7 @@ impl Renderer {
             1,
             PRIMITIVE_PAGE_HEADER_BYTES
                 + u32::from(!draw.pipeline_statistics.is_empty()) * STATISTIC_BYTES
-                + length * edges * PRIMITIVE_BYTES,
+                + length * edges * program.primitive_bytes,
         )?;
         let capture_buffers = program
             .capture

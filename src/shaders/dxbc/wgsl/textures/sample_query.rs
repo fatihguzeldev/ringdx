@@ -1,8 +1,32 @@
-use super::{BITS, FLOAT, Registers, lane, source_bits};
+use super::{BITS, FLOAT, Registers, atlas, lane, source_bits};
 use crate::shaders::dxbc::{
     Shader, Stage, TEXTURE_CENTER_OFFSET, TEXTURE_RASTER_OFFSET, TextureDimension,
     tokens::{Instruction, Op, Register},
 };
+use std::fmt::Write;
+
+pub(super) fn emit(result: &mut String, texture: crate::shaders::dxbc::TextureUse) {
+    let binding = texture.binding();
+    let slot = texture.slot;
+    let lane_index = usize::from(texture.stage == crate::shaders::dxbc::ResourceStage::Pixel);
+    let word = lane((slot / u32::BITS) as u8);
+    let bit = 1u32 << (slot % u32::BITS);
+    let sample_four = format!("(dx_load_alpha[{}].{word} & {bit}u) != 0u", 2 + lane_index);
+    atlas::variants(result, |output, virtualized| {
+        let samples = if virtualized {
+            format!("dx_atlas_samples(dx_tex{binding})")
+        } else if texture.dimension == TextureDimension::D2Ms && !texture.uses_array_samples() {
+            format!("textureNumSamples(dx_tex{binding})")
+        } else {
+            format!("min(textureNumLayers(dx_tex{binding}), select(8u, 4u, {sample_four}))")
+        };
+        writeln!(
+            output,
+            "fn dx_sample_count{binding}() -> u32 {{ return {samples}; }}"
+        )
+        .unwrap();
+    });
+}
 
 pub(in crate::shaders::dxbc::wgsl) fn evaluate(
     instruction: &Instruction,
@@ -44,16 +68,8 @@ fn texture_query(shader: &Shader, slot: u32) -> (String, String) {
         .binary_search_by_key(&slot, |texture| texture.slot)
         .unwrap()];
     let binding = texture.binding();
-    let samples = if texture.dimension == TextureDimension::D2Ms && !texture.uses_array_samples() {
-        format!("textureNumSamples(dx_tex{binding})")
-    } else {
-        format!(
-            "min(textureNumLayers(dx_tex{binding}), select(8u, 4u, {}))",
-            flags(2)
-        )
-    };
     (
-        format!("select(0u, {samples}, {})", flags(4)),
+        format!("select(0u, dx_sample_count{binding}(), {})", flags(4)),
         flags(TEXTURE_CENTER_OFFSET),
     )
 }

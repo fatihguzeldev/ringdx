@@ -17,6 +17,8 @@ mod resource_info;
 mod software_fragment;
 mod tessellation;
 mod textures;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use textures::enable_sampled_atlas_source;
 mod vertex_capture;
 #[cfg(target_arch = "wasm32")]
 pub(super) mod vertex_pull;

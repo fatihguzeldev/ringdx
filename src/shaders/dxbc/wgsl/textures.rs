@@ -7,9 +7,13 @@ use crate::shaders::dxbc::{
 };
 use std::{collections::HashSet, fmt::Write};
 
+pub(super) mod atlas;
 mod gather;
 mod lod;
 mod sample_query;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use atlas::enable_sampled_atlas_source;
 
 use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};
 
@@ -78,10 +82,7 @@ fn layer(bits: &str, texture: TextureUse) -> String {
         _ => return String::new(),
     };
     let binding = texture.binding();
-    let count = if texture.addressed_cube { " / 6u" } else { "" };
-    format!(
-        ", clamp(i32(round(bitcast<{FLOAT}>({bits}).{lane})), 0, i32(textureNumLayers(dx_tex{binding}){count}) - 1)"
-    )
+    format!(", dx_sample_layer{binding}(bitcast<{FLOAT}>({bits}).{lane})")
 }
 
 fn load_helper_name(texture: TextureUse) -> &'static str {
@@ -137,7 +138,7 @@ fn addressed_dimension(texture: TextureUse) -> Option<&'static str> {
     }
 }
 
-fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
+fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str, virtualized: bool) {
     let (coords, dimensions, weight, taps, anisotropy) = match tex.dimension {
         D1 => (
             ".xy",
@@ -188,40 +189,49 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
     } else {
         include_str!("sampler_texel_tap.wgsl")
     };
-    result.push_str(
-        &include_str!("sampler_addressed_texture.wgsl")
-            .replace("NAME", name)
-            .replace("TYPE", &format!("{}<f32>", binding_type(tex)))
-            .replace("TAP_BODY", tap)
-            .replace(
-                "POINT_TAP",
-                if tex.addressed_cube {
-                    "clamp(base, vec3<i32>(0), size - vec3<i32>(1))"
-                } else {
-                    "base"
-                },
-            )
-            .replace("COORDS", coords)
-            .replace(
-                "DIMENSIONS_I32",
-                &format!("vec3<i32>({dimensions})").replace("SIZE", "i32"),
-            )
-            .replace(
-                "DIMENSIONS_F32",
-                &format!("vec3<f32>({dimensions})").replace("SIZE", "f32"),
-            )
-            .replace("WEIGHT", weight)
-            .replace("TAPS", &format!("{taps}u"))
-            .replace("ANISOTROPY", anisotropy)
-            .replace(
-                "CHANNEL_MASK",
-                match tex.dimension {
-                    D1 | D1Array => "vec3<u32>(7u, 0u, 0u)",
-                    D2 | D2Array | Cube | CubeArray => "vec3<u32>(7u, 7u, 0u)",
-                    _ => "vec3<u32>(7u)",
-                },
-            ),
-    );
+    let binding = if virtualized {
+        "DxAtlasTexture".into()
+    } else {
+        format!("{}<f32>", binding_type(tex))
+    };
+    let source = include_str!("sampler_addressed_texture.wgsl")
+        .replace("NAME", name)
+        .replace("TYPE", &binding)
+        .replace("TAP_BODY", tap)
+        .replace(
+            "POINT_TAP",
+            if tex.addressed_cube {
+                "clamp(base, vec3<i32>(0), size - vec3<i32>(1))"
+            } else {
+                "base"
+            },
+        )
+        .replace("COORDS", coords)
+        .replace(
+            "DIMENSIONS_I32",
+            &format!("vec3<i32>({dimensions})").replace("SIZE", "i32"),
+        )
+        .replace(
+            "DIMENSIONS_F32",
+            &format!("vec3<f32>({dimensions})").replace("SIZE", "f32"),
+        )
+        .replace("WEIGHT", weight)
+        .replace("TAPS", &format!("{taps}u"))
+        .replace("ANISOTROPY", anisotropy)
+        .replace(
+            "CHANNEL_MASK",
+            match tex.dimension {
+                D1 | D1Array => "vec3<u32>(7u, 0u, 0u)",
+                D2 | D2Array | Cube | CubeArray => "vec3<u32>(7u, 7u, 0u)",
+                _ => "vec3<u32>(7u)",
+            },
+        );
+    let source = if virtualized {
+        atlas::template(source, tex.dimension, "f32")
+    } else {
+        source
+    };
+    result.push_str(&source);
 }
 
 fn sampler_texture_settings(
@@ -247,7 +257,7 @@ fn emit_sample(
     inst: &Instruction,
     quad: bool,
     helpers: &mut HashSet<String>,
-    dimensions: &mut HashSet<TextureDimension>,
+    dimensions: &mut [HashSet<TextureDimension>; 2],
 ) {
     let texture = sampled_texture(&inst.sources, shader);
     let binding = texture.binding();
@@ -287,19 +297,6 @@ fn emit_sample(
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
     let sample_bias = format!("dx_sampler_bias{sampler}");
     let settings = format!("dx_sampler_settings{sampler}");
-    let addressed = addressed_dimension(texture);
-    let template_dimension = if texture.addressed_cube {
-        Cube
-    } else {
-        texture.dimension
-    };
-    if let Some(dimension) = addressed
-        && dimensions.insert(template_dimension)
-    {
-        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
-        emit_addressed_dimension(result, texture, dimension);
-        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
-    }
     let border = sampler_texture_settings(result, binding, sampler, helpers);
     let compare_args = if comparison { ", reference: f32" } else { "" };
     let extra = match (inst.operation, quad) {
@@ -312,100 +309,126 @@ fn emit_sample(
         (Op::SampleLevel, false) => ", lod: f32",
         _ => ", dx: vecDIM<f32>, dy: vecDIM<f32>",
     };
-    writeln!(
-        result,
-        "fn {function}(uv: vec{dims}<f32>{layer}{extra}{compare_args}) -> vec4<f32> {{",
-        extra = extra.replace("DIM", &dims.to_string())
-    )
-    .unwrap();
-    let stage = usize::from(texture.stage == ResourceStage::Pixel) + 4;
-    let word = lane((texture.slot / u32::BITS) as u8);
-    let bit = texture.slot % u32::BITS;
-    writeln!(
-        result,
-        "if ((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u) == 0u {{ return vec4<f32>(0.0); }}"
-    )
-    .unwrap();
-    if let Some(dimension) = addressed {
-        let extend = |value| {
-            if dims == 3 {
-                value
-            } else {
-                format!("vec3<f32>({value}, 0.0)")
-            }
-        };
-        let (uv, slice) = if texture.addressed_cube {
-            (
-                "vec3<f32>(dx_cube_uv(projection), 0.0)".to_owned(),
-                format!("{slice} * 6 + i32(projection.face)"),
-            )
+    let mut sources = [String::new(), String::new()];
+    for (variant, (result, dimensions)) in sources.iter_mut().zip(dimensions).enumerate() {
+        let virtualized = variant != 0;
+        let mut texture = texture;
+        texture.addressed_cube |= virtualized && matches!(texture.dimension, Cube | CubeArray);
+        let addressed = addressed_dimension(texture);
+        let template_dimension = if texture.addressed_cube {
+            Cube
         } else {
-            (extend("uv".to_owned()), slice.to_owned())
+            texture.dimension
         };
-        let [x, y, z] = inst
-            .texture_offset
-            .map_or([0; 3], |offset| spatial_offset(texture.dimension, offset));
-        let coords = format!("dx_tex{binding}, {uv}, {slice}");
-        let mut setting = settings.clone();
-        if texture.addressed_cube {
-            setting = format!(
-                "vec4<u32>({settings}.x, ({settings}.y & ~511u) | 219u, {settings}.z, {settings}.w)"
-            );
+        if let Some(dimension) = addressed
+            && dimensions.insert(template_dimension)
+        {
+            writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
+            emit_addressed_dimension(result, texture, dimension, virtualized);
+            writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
         }
-        let filter = if comparison {
-            format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
-        } else {
-            "DX_ORDINARY_SAMPLE".to_owned()
-        };
-        let options = format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
-        let minimum = resource_min_lod(texture);
-        let fallback_alpha = fallback_alpha(texture);
-        let empty = format!(
-            "if minimum > f32(textureNumLevels(dx_tex{binding}) - 1u) {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
-        );
-        let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
-            let detail = if comparison { "0.0" } else { "lod" };
-            format!("dx_addressed_level_{dimension}({coords}, {detail} + {sample_bias}, {options})")
-        } else {
-            let implicit = !quad
-                && matches!(
-                    inst.operation,
-                    Op::Sample | Op::SampleBias | Op::SampleCompare
-                );
-            let gradient = |value: &str| {
-                if texture.addressed_cube {
-                    format!("dx_cube_gradient(projection, {value})")
+        writeln!(
+            result,
+            "fn {function}(uv: vec{dims}<f32>{layer}{extra}{compare_args}) -> vec4<f32> {{",
+            extra = extra.replace("DIM", &dims.to_string())
+        )
+        .unwrap();
+        let stage = usize::from(texture.stage == ResourceStage::Pixel) + 4;
+        let word = lane((texture.slot / u32::BITS) as u8);
+        let bit = texture.slot % u32::BITS;
+        writeln!(
+            result,
+            "if ((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u) == 0u {{ return vec4<f32>(0.0); }}"
+        )
+        .unwrap();
+        if let Some(dimension) = addressed {
+            let extend = |value| {
+                if dims == 3 {
+                    value
                 } else {
-                    extend(value.to_owned())
+                    format!("vec3<f32>({value}, 0.0)")
                 }
             };
-            let dx = gradient(if implicit { "dpdx(uv)" } else { "dx" });
-            let dy = gradient(if implicit { "dpdy(uv)" } else { "dy" });
-            let bias = if comparison {
-                sample_bias.clone()
-            } else if quad {
-                format!("{sample_bias} + bias")
-            } else if matches!(inst.operation, Op::SampleBias) {
-                format!("{sample_bias} + clamp(bias, -16.0, 15.99)")
+            let (uv, slice) = if texture.addressed_cube {
+                (
+                    "vec3<f32>(dx_cube_uv(projection), 0.0)".to_owned(),
+                    format!("{slice} * 6 + i32(projection.face)"),
+                )
             } else {
-                sample_bias.clone()
+                (extend("uv".to_owned()), slice.to_owned())
             };
-            format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
-        };
-        if comparison || texture.addressed_cube {
-            let condition = if comparison {
-                format!("{border}_bound && {settings}.x != 0u")
+            let [x, y, z] = inst
+                .texture_offset
+                .map_or([0; 3], |offset| spatial_offset(texture.dimension, offset));
+            let coords = format!("dx_tex{binding}, {uv}, {slice}");
+            let mut setting = settings.clone();
+            if texture.addressed_cube {
+                setting = format!(
+                    "vec4<u32>({settings}.x, ({settings}.y & ~511u) | 219u, {settings}.z, {settings}.w)"
+                );
+            }
+            let filter = if comparison {
+                format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
             } else {
-                format!("{border}_bound")
+                "DX_ORDINARY_SAMPLE".to_owned()
             };
-            let projection = if texture.addressed_cube {
-                "let projection = dx_cube_project(uv);"
+            let options =
+                format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
+            let minimum = resource_min_lod(texture);
+            let fallback_alpha = fallback_alpha(texture);
+            let levels = if virtualized {
+                "dx_atlas_levels"
             } else {
-                ""
+                "textureNumLevels"
             };
-            writeln!(
-                result,
-                "{EXTENDED_SAMPLER_SOURCE_OPEN}
+            let empty = format!(
+                "if minimum > f32({levels}(dx_tex{binding}) - 1u) {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
+            );
+            let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
+                let detail = if comparison { "0.0" } else { "lod" };
+                format!(
+                    "dx_addressed_level_{dimension}({coords}, {detail} + {sample_bias}, {options})"
+                )
+            } else {
+                let implicit = !quad
+                    && matches!(
+                        inst.operation,
+                        Op::Sample | Op::SampleBias | Op::SampleCompare
+                    );
+                let gradient = |value: &str| {
+                    if texture.addressed_cube {
+                        format!("dx_cube_gradient(projection, {value})")
+                    } else {
+                        extend(value.to_owned())
+                    }
+                };
+                let dx = gradient(if implicit { "dpdx(uv)" } else { "dx" });
+                let dy = gradient(if implicit { "dpdy(uv)" } else { "dy" });
+                let bias = if comparison {
+                    sample_bias.clone()
+                } else if quad {
+                    format!("{sample_bias} + bias")
+                } else if matches!(inst.operation, Op::SampleBias) {
+                    format!("{sample_bias} + clamp(bias, -16.0, 15.99)")
+                } else {
+                    sample_bias.clone()
+                };
+                format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
+            };
+            if comparison || texture.addressed_cube || virtualized {
+                let condition = if comparison {
+                    format!("{border}_bound && {settings}.x != 0u")
+                } else {
+                    format!("{border}_bound")
+                };
+                let projection = if texture.addressed_cube {
+                    "let projection = dx_cube_project(uv);"
+                } else {
+                    ""
+                };
+                writeln!(
+                    result,
+                    "{EXTENDED_SAMPLER_SOURCE_OPEN}
                 let minimum = {minimum};
                 if {condition} {{
                     {empty}
@@ -415,13 +438,13 @@ fn emit_sample(
             {EXTENDED_SAMPLER_SOURCE_CLOSE}
                 return vec4<f32>(0.0);
             }}"
-            )
-            .unwrap();
-            return;
-        }
-        writeln!(
-            result,
-            "{EXTENDED_SAMPLER_SOURCE_OPEN}
+                )
+                .unwrap();
+                continue;
+            }
+            writeln!(
+                result,
+                "{EXTENDED_SAMPLER_SOURCE_OPEN}
             let minimum = {minimum};
             if minimum > 0.0 || ({settings}.y & 0x80000000u) != 0u {{
                 if !{border}_bound {{ return vec4<f32>(0.0); }}
@@ -429,54 +452,58 @@ fn emit_sample(
                 return {sample};
             }}
             {EXTENDED_SAMPLER_SOURCE_CLOSE}"
-        )
-        .unwrap();
-    }
-    if quad {
-        writeln!(
-            result,
-            "let scale = exp2({sample_bias} + bias);
+            )
+            .unwrap();
+        }
+        if quad {
+            writeln!(
+                result,
+                "let scale = exp2({sample_bias} + bias);
         return textureSampleGrad({args}, dx * scale, dy * scale{offset});"
-        )
-        .unwrap();
-    } else {
-        match inst.operation {
-            Op::Sample => {
-                writeln!(
-                    result,
-                    "if {sample_bias} == 0.0 {{ return textureSample({args}{offset}); }}
+            )
+            .unwrap();
+        } else {
+            match inst.operation {
+                Op::Sample => {
+                    writeln!(
+                        result,
+                        "if {sample_bias} == 0.0 {{ return textureSample({args}{offset}); }}
             return textureSampleBias({args}, {sample_bias}{offset});"
-                )
-                .unwrap();
-            }
-            Op::SampleBias => {
-                // WGSL clamps a supplied bias, but Direct3D adds both independently.
-                writeln!(
+                    )
+                    .unwrap();
+                }
+                Op::SampleBias => {
+                    // WGSL clamps a supplied bias, but Direct3D adds both independently.
+                    writeln!(
                     result,
                     "if {sample_bias} == 0.0 {{ return textureSampleBias({args}, bias{offset}); }}
             let scale = exp2({sample_bias} + clamp(bias, -16.0, 15.99));
             return textureSampleGrad({args}, dpdx(uv) * scale, dpdy(uv) * scale{offset});"
                 )
-                .unwrap();
-            }
-            Op::SampleLevel => {
-                writeln!(
-                    result,
-                    "return textureSampleLevel({args}, lod + {sample_bias}{offset});"
-                )
-                .unwrap();
-            }
-            _ => {
-                writeln!(
-                    result,
-                    "let scale = exp2({sample_bias});
+                    .unwrap();
+                }
+                Op::SampleLevel => {
+                    writeln!(
+                        result,
+                        "return textureSampleLevel({args}, lod + {sample_bias}{offset});"
+                    )
+                    .unwrap();
+                }
+                _ => {
+                    writeln!(
+                        result,
+                        "let scale = exp2({sample_bias});
             return textureSampleGrad({args}, dx * scale, dy * scale{offset});"
-                )
-                .unwrap();
+                    )
+                    .unwrap();
+                }
             }
         }
+        writeln!(result, "}}").unwrap();
     }
-    writeln!(result, "}}").unwrap();
+    atlas::variants(result, |output, virtualized| {
+        output.push_str(&sources[usize::from(virtualized)])
+    });
 }
 pub(super) fn evaluate(
     inst: &Instruction,
@@ -618,7 +645,7 @@ pub(super) fn emit_group(
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
         result.push_str(include_str!("sampler_addressing.wgsl"));
         result.push_str(include_str!("sampler_comparison.wgsl"));
-        if shaders.iter().any(|shader| {
+        let native_cube = shaders.iter().any(|shader| {
             shader
                 .program
                 .textures
@@ -636,8 +663,27 @@ pub(super) fn emit_group(
                                 Cube | CubeArray
                             )
                     })
-        }) {
-            result.push_str(include_str!("sampler_cube.wgsl"));
+        });
+        let atlas_cube = shaders.iter().any(|shader| {
+            shader
+                .program
+                .textures
+                .iter()
+                .any(|texture| matches!(texture.dimension, Cube | CubeArray))
+        });
+        if native_cube || atlas_cube {
+            let cube = include_str!("sampler_cube.wgsl");
+            atlas::variants(result, |output, virtualized| {
+                if virtualized {
+                    output.push_str(&atlas::template(
+                        cube.replace("texture_2d_array<f32>", "DxAtlasTexture"),
+                        Cube,
+                        "f32",
+                    ));
+                } else if native_cube {
+                    output.push_str(cube);
+                }
+            });
         }
         if shaders.iter().any(|shader| {
             shader
@@ -654,8 +700,14 @@ pub(super) fn emit_group(
     let mut textures = HashSet::new();
     let mut samplers = HashSet::new();
     let mut sample_helpers = HashSet::new();
-    let mut mirror_dimensions = HashSet::new();
+    let mut mirror_dimensions = [HashSet::new(), HashSet::new()];
     let software_quads = group != SAMPLED_RESOURCE_GROUP;
+    if shaders
+        .iter()
+        .any(|shader| !shader.program.textures.is_empty())
+    {
+        atlas::emit_header(result, group);
+    }
     for shader in shaders {
         for texture in &shader.program.textures {
             let binding = texture.binding();
@@ -664,11 +716,10 @@ pub(super) fn emit_group(
             }
             let (scalar, _) = texture_type(texture.component);
             let ty = binding_type(*texture);
-            writeln!(
-                result,
-                "@group({group}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;"
-            )
-            .unwrap();
+            atlas::emit_binding(result, *texture, group, ty, scalar);
+            if texture.dimension.is_multisampled() {
+                sample_query::emit(result, *texture);
+            }
         }
         for sampler in &shader.program.samplers {
             let binding = sampler.binding();
@@ -681,11 +732,15 @@ pub(super) fn emit_group(
             )
             .unwrap();
             if sampler.native {
-                writeln!(
-                    result,
-                    "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
-                )
-                .unwrap();
+                atlas::variants(result, |output, virtualized| {
+                    if !virtualized {
+                        writeln!(
+                            output,
+                            "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
+                        )
+                        .unwrap();
+                    }
+                });
             }
         }
         for inst in shader.program.instructions.iter().filter_map(Step::write) {
@@ -764,7 +819,13 @@ pub(super) fn emit_group(
                     texture.component,
                     texture.uses_array_samples(),
                 )) {
-                    emit_load(result, texture);
+                    atlas::variants(result, |output, virtualized| {
+                        if virtualized {
+                            emit_atlas_load(output, texture);
+                        } else {
+                            emit_load(output, texture);
+                        }
+                    });
                 }
             }
         }
@@ -855,4 +916,64 @@ fn emit_load(result: &mut String, texture: TextureUse) {
     if {check} {{ return fallback; }}
     return textureLoad(tex, {coords}{layer}, {level});
 }}").unwrap();
+}
+
+fn emit_atlas_load(result: &mut String, texture: TextureUse) {
+    let (scalar, suffix) = texture_type(texture.component);
+    let name = load_helper_name(texture);
+    let dimension = texture.dimension;
+    let multisampled = dimension.is_multisampled();
+    let sample_tail = match dimension {
+        D2Ms => ", sample: u32",
+        D2MsArray => ", sample: u32, samples: u32",
+        _ => "",
+    };
+    let (mip, sample) = if multisampled {
+        ("0u", "sample")
+    } else {
+        ("address.w", "0u")
+    };
+    let (position, layer, out_of_range) = match dimension {
+        D1 => (
+            "vec2<i32>(i32(address.x), 0)",
+            "0u",
+            "address.x >= extent.x",
+        ),
+        D1Array => (
+            "vec2<i32>(i32(address.x), 0)",
+            "address.y",
+            "address.x >= extent.x || address.y >= dx_atlas_layers(tex)",
+        ),
+        D2 | D2Ms => (
+            "vec2<i32>(address.xy)",
+            "0u",
+            "any(address.xy >= extent.xy)",
+        ),
+        D2Array | D2MsArray => (
+            "vec2<i32>(address.xy)",
+            "address.z",
+            "any(address.xy >= extent.xy) || address.z >= dx_atlas_layers(tex)",
+        ),
+        D3 => (
+            "vec2<i32>(address.xy)",
+            "address.z",
+            "any(address.xyz >= extent)",
+        ),
+        Cube | CubeArray => unreachable!(),
+    };
+    let mip_check = if multisampled {
+        ""
+    } else {
+        "if minimum > f32(levels - 1u) || f32(mip) < floor(minimum) { return fallback; }"
+    };
+    writeln!(result, "fn dx_load_{name}{suffix}(tex: DxAtlasTexture, address: {BITS}, fallback_alpha: {scalar}, minimum: f32{sample_tail}) -> vec4<{scalar}> {{
+    let fallback = vec4<{scalar}>(0, 0, 0, fallback_alpha);
+    let levels = dx_atlas_levels(tex);
+    let mip = {mip};
+    if mip >= levels || {sample} >= dx_atlas_samples(tex) {{ return fallback; }}
+    {mip_check}
+    let extent = dx_atlas_dims(tex, mip);
+    if {out_of_range} {{ return fallback; }}
+    return bitcast<vec4<{scalar}>>(dx_atlas_texel(tex, {position}, {layer}, mip, {sample}));
+}}" ).unwrap();
 }

@@ -1,4 +1,4 @@
-use super::{BITS, Registers, lane, source_bits};
+use super::{BITS, Registers, lane, source_bits, textures::atlas};
 use crate::shaders::dxbc::{
     ResourceStage, Shader, StorageTextureUse, TextureDimension, TextureUse,
     tokens::{Register, Source},
@@ -74,35 +74,44 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
         );
         let dimension = texture.dimension;
         let tex = format!("dx_tex{binding}");
-        let (levels, extent) = if dimension.is_multisampled() {
-            ("1u".into(), format!("textureDimensions({tex})"))
-        } else {
-            (
-                format!("textureNumLevels({tex})"),
-                format!("textureDimensions({tex}, mip)"),
-            )
-        };
-        let layers = if dimension == TextureDimension::D2MsArray {
-            format!(
-                "textureNumLayers({tex}) / select(8u, 4u, (dx_load_alpha[{}].{word} & {}u) != 0u)",
-                stage + 2,
-                1u32 << bit
-            )
-        } else {
-            format!("textureNumLayers({tex})")
-        };
-        let size = size(dimension, &layers);
-        writeln!(
-            result,
-            "fn dx_resinfo{binding}(mip: u32) -> {BITS} {{
+        atlas::variants(result, |output, virtualized| {
+            let (levels, extent) = if virtualized {
+                (
+                    format!("dx_atlas_levels({tex})"),
+                    format!("dx_atlas_dims({tex}, mip)"),
+                )
+            } else if dimension.is_multisampled() {
+                ("1u".into(), format!("textureDimensions({tex})"))
+            } else {
+                (
+                    format!("textureNumLevels({tex})"),
+                    format!("textureDimensions({tex}, mip)"),
+                )
+            };
+            let layers = if virtualized {
+                format!("dx_atlas_layers({tex})")
+            } else if dimension == TextureDimension::D2MsArray {
+                format!(
+                    "textureNumLayers({tex}) / select(8u, 4u, (dx_load_alpha[{}].{word} & {}u) != 0u)",
+                    stage + 2,
+                    1u32 << bit
+                )
+            } else {
+                format!("textureNumLayers({tex})")
+            };
+            let size = size(dimension, &layers);
+            writeln!(
+                output,
+                "fn dx_resinfo{binding}(mip: u32) -> {BITS} {{
     if !({present}) {{ return {BITS}(0u); }}
     let levels = {levels};
     if mip >= levels {{ return {BITS}(0u, 0u, 0u, levels); }}
     let extent = {extent};
     return {BITS}({size}, levels);
 }}"
-        )
-        .unwrap();
+            )
+            .unwrap();
+        });
     }
 }
 

@@ -1,6 +1,6 @@
 use super::{
     BITS, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, Instruction, Op, Register,
-    Registers, SamplerUse, Shader, TextureDimension, coordinates, lane, resource_min_lod,
+    Registers, SamplerUse, Shader, TextureDimension, atlas, coordinates, lane, resource_min_lod,
     sampled_texture, sampler_texture_settings, source_bits,
 };
 use std::{collections::HashSet, fmt::Write};
@@ -45,26 +45,37 @@ pub(super) fn emit(
     } else {
         ("", "vec3<f32>(dx, 0.0)", "vec3<f32>(dy, 0.0)")
     };
-    let size = if dimension == D3 {
-        format!("vec3<f32>(textureDimensions(dx_tex{texture}, 0))")
-    } else {
-        format!("vec3<f32>(vec2<f32>(textureDimensions(dx_tex{texture}, 0)), 1.0)")
-    };
     let anisotropy = if matches!(dimension, D2 | D2Array) {
         format!("({settings}.y >> 12u) & 31u")
     } else {
         "1u".to_owned()
     };
-    writeln!(
-        result,
-        "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>) -> vec4<f32> {{
+    atlas::variants(result, |output, virtualized| {
+        let size = match (dimension == D3, virtualized) {
+            (true, true) => format!("vec3<f32>(dx_atlas_dims(dx_tex{texture}, 0u))"),
+            (false, true) => {
+                format!("vec3<f32>(vec2<f32>(dx_atlas_dims(dx_tex{texture}, 0u).xy), 1.0)")
+            }
+            (true, false) => format!("vec3<f32>(textureDimensions(dx_tex{texture}, 0))"),
+            (false, false) => {
+                format!("vec3<f32>(vec2<f32>(textureDimensions(dx_tex{texture}, 0)), 1.0)")
+            }
+        };
+        let levels = if virtualized {
+            "dx_atlas_levels"
+        } else {
+            "textureNumLevels"
+        };
+        writeln!(
+            output,
+            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>) -> vec4<f32> {{
 {EXTENDED_SAMPLER_SOURCE_OPEN}
     if {metadata}_bound {{
         {projection}
         let size = {size};
         let detail = dx_sample_footprint({dx} * size, {dy} * size, {anisotropy}).lod
             + dx_sampler_bias{sampler};
-        let last = f32(textureNumLevels(dx_tex{texture}) - 1u);
+        let last = f32({levels}(dx_tex{texture}) - 1u);
         let minimum = {minimum};
         let clamped = clamp(max(dx_sampler_lod(detail, {settings}), minimum), 0.0, last);
         if minimum > last {{ return vec4<f32>(0.0, detail, 0.0, 0.0); }}
@@ -73,8 +84,9 @@ pub(super) fn emit(
 {EXTENDED_SAMPLER_SOURCE_CLOSE}
     return vec4<f32>(0.0);
 }}"
-    )
-    .unwrap();
+        )
+        .unwrap();
+    });
 }
 
 pub(super) fn evaluate(

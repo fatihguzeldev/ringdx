@@ -1,0 +1,199 @@
+use crate::shaders::dxbc::{
+    SAMPLED_ATLAS_PIXELS_BINDING, SAMPLED_ATLAS_ROWS_BINDING, TextureDimension, TextureUse,
+};
+use std::fmt::Write;
+
+const START: &str = "/* DXBC atlas native */";
+const ALTERNATE: &str = "/* DXBC atlas alternative\n";
+const END: &str = "\nDXBC atlas alternative */";
+
+pub(in crate::shaders::dxbc::wgsl) fn variants(
+    output: &mut String,
+    emit: impl Fn(&mut String, bool),
+) {
+    output.push_str(START);
+    emit(output, false);
+    output.push_str(ALTERNATE);
+    emit(output, true);
+    output.push_str(END);
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn enable_sampled_atlas_source(
+    source: std::borrow::Cow<'_, str>,
+) -> std::borrow::Cow<'_, str> {
+    let Some((head, _)) = source.split_once(START) else {
+        return source;
+    };
+    let mut output = String::with_capacity(source.len());
+    output.push_str(head);
+    let mut rest = &source[head.len()..];
+    while let Some((head, pair)) = rest.split_once(START) {
+        output.push_str(head);
+        let (_, alternative) = pair.split_once(ALTERNATE).expect("DXBC atlas alternative");
+        let (contents, tail) = alternative.split_once(END).expect("DXBC atlas terminator");
+        output.push_str(contents);
+        rest = tail;
+    }
+    output.push_str(rest);
+    output.into()
+}
+
+pub(super) fn emit_header(result: &mut String, group: u32) {
+    variants(result, |out, virtualized| {
+        if virtualized {
+            writeln!(out, "@group({group}) @binding({SAMPLED_ATLAS_PIXELS_BINDING}) var dx_atlas_pixels: texture_2d_array<u32>;").unwrap();
+            writeln!(out, "@group({group}) @binding({SAMPLED_ATLAS_ROWS_BINDING}) var<storage, read> dx_atlas_rows: array<vec4<u32>>;").unwrap();
+            out.push_str(include_str!("sampled_atlas.wgsl"));
+        }
+    });
+}
+
+pub(super) fn emit_binding(
+    result: &mut String,
+    texture: TextureUse,
+    group: u32,
+    ty: &str,
+    scalar: &str,
+) {
+    use TextureDimension::*;
+    let binding = texture.binding();
+    variants(result, |out, virtualized| {
+        if virtualized {
+            let volume = texture.dimension == D3;
+            writeln!(
+                out,
+                "const dx_tex{binding} = DxAtlasTexture({binding}u, {volume});"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                out,
+                "@group({group}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;"
+            )
+            .unwrap();
+        }
+        let layers = match (texture.dimension, virtualized) {
+            (CubeArray, true) => format!("dx_atlas_layers(dx_tex{binding}) / 6u"),
+            (D1Array | D2Array, true) => format!("dx_atlas_layers(dx_tex{binding})"),
+            (CubeArray, false) if texture.addressed_cube => {
+                format!("textureNumLayers(dx_tex{binding}) / 6u")
+            }
+            (D1Array | D2Array | CubeArray, false) => format!("textureNumLayers(dx_tex{binding})"),
+            _ => return,
+        };
+        writeln!(out, "fn dx_sample_layer{binding}(value: f32) -> i32 {{ return clamp(i32(round(value)), 0, max(i32({layers}) - 1, 0)); }}").unwrap();
+    });
+}
+
+pub(super) fn template(source: String, dim: TextureDimension, scalar: &str) -> String {
+    use TextureDimension::*;
+    let extent = if dim == TextureDimension::D3 {
+        ")"
+    } else {
+        ").xy"
+    };
+    let shape = match dim {
+        D1 | D2 => "plane",
+        D1Array | D2Array | Cube | CubeArray => "array",
+        D3 => "volume",
+        D2Ms | D2MsArray => unreachable!(),
+    };
+    source
+        .replace(
+            "textureDimensions(tex, lod)",
+            &format!("dx_atlas_dims(tex, u32(lod){extent}"),
+        )
+        .replace(
+            "textureDimensions(tex, 0)",
+            &format!("dx_atlas_dims(tex, 0u{extent}"),
+        )
+        .replace("textureNumLevels(tex)", "dx_atlas_levels(tex)")
+        .replace(
+            "textureLoad(tex,",
+            &format!("dx_atlas_tap_{shape}_{scalar}(tex,"),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shaders::{
+        ShaderStage,
+        dxbc::{ComputeShader, Pipeline, Shader, enable_extended_sampler_source},
+    };
+
+    #[allow(dead_code)]
+    mod fixtures {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxbc.rs"
+        ));
+    }
+
+    #[test]
+    fn only_generated_atlas_variants_are_substituted() {
+        let mut source = String::from("head\n");
+        variants(&mut source, |output, virtualized| {
+            output.push_str(if virtualized { "sampled" } else { "native" });
+        });
+        source.push_str("\ntail\n");
+        variants(&mut source, |output, virtualized| {
+            if !virtualized {
+                output.push_str("physical sampler");
+            }
+        });
+        assert_eq!(
+            enable_sampled_atlas_source(source.into()),
+            "head\nsampled\ntail\n"
+        );
+    }
+
+    #[test]
+    fn validates_atlas_loads_sampling_and_resource_queries() {
+        let validate = |source: &str| {
+            let source = enable_extended_sampler_source(enable_sampled_atlas_source(source.into()));
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+        };
+
+        let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+        let mut pixels: Vec<_> = [2, 3, 5, 6, 7, 8, 10]
+            .map(fixtures::sample_pixel_shader)
+            .into();
+        pixels.extend([
+            fixtures::sample_level_pixel_shader(1.0),
+            fixtures::sample_bias_pixel_shader(),
+            fixtures::mixed_comparison_cube_pixel_shader(),
+            fixtures::gather_pixel_shader(6, [0.0, 0.0, 1.0, 0.0], 0, None, None, true),
+            fixtures::gather_pixel_shader(8, [0.0; 4], 0, Some(0.2), Some([1, 0]), false),
+            fixtures::lod_pixel_shader(0x50, 10),
+            fixtures::multisample_texture_load_shader(4, 3),
+            fixtures::multisample_array_load_shader(8, 1, 7),
+        ]);
+        for pixel in pixels {
+            let pixel = Shader::parse(&pixel, ShaderStage::Pixel).unwrap();
+            validate(Pipeline::link(&vertex, &pixel).unwrap().source());
+        }
+        for dimension in 2..=10 {
+            let shader = ComputeShader::parse(&fixtures::compute_texture_dimensions_shader(
+                dimension, false,
+            ))
+            .unwrap();
+            validate(shader.source());
+        }
+        for sample in [false, true] {
+            let code = fixtures::compute_texture_shader(sample);
+            validate(ComputeShader::parse(&code).unwrap().source());
+            let code = fixtures::textured_vertex_shader(sample);
+            let vertex = Shader::parse(&code, ShaderStage::Vertex).unwrap();
+            validate(vertex.vertex_capture().unwrap().program.source());
+        }
+    }
+}

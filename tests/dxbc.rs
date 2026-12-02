@@ -1084,9 +1084,8 @@ fn samples_logical_resource_arrays_with_rounded_clamped_layers() {
         let source = pipeline.source();
         assert!(source.contains(&format!("var dx_tex4: {ty}<f32>;")));
         if let Some(layer) = layer {
-            assert!(source.contains(&format!(
-                ".{layer})), 0, i32(textureNumLayers(dx_tex4)) - 1)"
-            )));
+            assert!(source.contains("fn dx_sample_layer4(value: f32) -> i32"));
+            assert!(source.contains(&format!(".{layer})")));
         }
         if matches!(dimension, TextureDimension::D1 | TextureDimension::D1Array) {
             assert!(source.contains(".x, 0.5)"));

@@ -442,7 +442,7 @@ impl ComputeShader {
 pub(super) const EXTENDED_SAMPLER_SOURCE_OPEN: &str = "/* Direct3D sampler addressing source";
 pub(super) const EXTENDED_SAMPLER_SOURCE_CLOSE: &str = "Direct3D sampler addressing source */";
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn enable_extended_sampler_source(
     source: std::borrow::Cow<'_, str>,
 ) -> std::borrow::Cow<'_, str> {
@@ -457,6 +457,11 @@ pub(crate) fn enable_extended_sampler_source(
 
 pub const SAMPLED_RESOURCE_GROUP: u32 = 2;
 pub const TEXTURE_LOAD_DEFAULTS_BINDING: u32 = 288;
+pub const SAMPLED_ATLAS_PIXELS_BINDING: u32 = 573;
+pub const SAMPLED_ATLAS_ROWS_BINDING: u32 = 574;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wgsl::enable_sampled_atlas_source;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TextureDimension {

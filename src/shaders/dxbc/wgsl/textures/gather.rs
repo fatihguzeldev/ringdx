@@ -1,5 +1,5 @@
 use super::{
-    BITS, FLOAT, Registers, binding_type, coordinates, fallback_alpha, lane, layer,
+    BITS, FLOAT, Registers, atlas, binding_type, coordinates, fallback_alpha, lane, layer,
     resource_min_lod, sampler_texture_settings, source_bits, texture_type,
 };
 use crate::shaders::dxbc::{
@@ -104,7 +104,9 @@ pub(super) fn emit(
     };
     let helper = format!("{shape}_{scalar}");
     if helpers.insert(format!("gather_type_{helper}")) {
-        emit_type(result, texture, scalar, &helper);
+        atlas::variants(result, |output, virtualized| {
+            emit_type(output, texture, scalar, &helper, virtualized);
+        });
     }
 
     let binding = texture.binding();
@@ -136,11 +138,17 @@ pub(super) fn emit(
     let channel = gather.component;
     let minimum = resource_min_lod(texture);
     let fallback_alpha = fallback_alpha(texture);
-    writeln!(result, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32) -> vec4<{scalar}> {{
+    atlas::variants(result, |output, virtualized| {
+        let levels = if virtualized {
+            "dx_atlas_levels"
+        } else {
+            "textureNumLevels"
+        };
+        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{
             let minimum = {minimum};
-            if minimum >= 1.0 || minimum > f32(textureNumLevels(dx_tex{binding}) - 1u) {{
+            if minimum >= 1.0 || minimum > f32({levels}(dx_tex{binding}) - 1u) {{
                 let fallback = vec4<{scalar}>(0, 0, 0, {scalar}({fallback_alpha}));
                 return vec4<{scalar}>(dx_gather_component_{helper}(fallback, {channel}u, {comparison_control}));
             }}
@@ -150,9 +158,16 @@ pub(super) fn emit(
         {EXTENDED_SAMPLER_SOURCE_CLOSE}
         return vec4<{scalar}>(0);
     }}").unwrap();
+    });
 }
 
-fn emit_type(result: &mut String, texture: TextureUse, scalar: &str, name: &str) {
+fn emit_type(
+    result: &mut String,
+    texture: TextureUse,
+    scalar: &str,
+    name: &str,
+    virtualized: bool,
+) {
     let component = if texture.component == ComponentType::Float {
         "dx_compare_sample(loaded, comparison)[channel]".to_owned()
     } else {
@@ -187,13 +202,22 @@ fn emit_type(result: &mut String, texture: TextureUse, scalar: &str, name: &str)
 fn dx_gather_component_{name}(loaded: vec4<{scalar}>, channel: u32, comparison: DxSamplerComparison) -> {scalar} {{
         return {component};
     }}").unwrap();
-    result.push_str(
-        &include_str!("../sampler_gather_color.wgsl")
-            .replace("TAP_BODY", &body)
-            .replace("VALUE", &value)
-            .replace("NAME", name)
-            .replace("TYPE", &format!("{}<{scalar}>", binding_type(texture)))
-            .replace("SCALAR", scalar),
-    );
+    let binding = if virtualized {
+        "DxAtlasTexture".into()
+    } else {
+        format!("{}<{scalar}>", binding_type(texture))
+    };
+    let source = include_str!("../sampler_gather_color.wgsl")
+        .replace("TAP_BODY", &body)
+        .replace("VALUE", &value)
+        .replace("NAME", name)
+        .replace("TYPE", &binding)
+        .replace("SCALAR", scalar);
+    let source = if virtualized {
+        atlas::template(source, texture.dimension, scalar)
+    } else {
+        source
+    };
+    result.push_str(&source);
     writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
 }

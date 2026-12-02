@@ -1,0 +1,64 @@
+struct DxAtlasTexture {
+    slot: u32,
+    volume: bool,
+}
+
+fn dx_atlas_levels(tex: DxAtlasTexture) -> u32 {
+    return dx_atlas_rows[tex.slot * 2u + 1u].x;
+}
+
+fn dx_atlas_samples(tex: DxAtlasTexture) -> u32 {
+    return dx_atlas_rows[tex.slot * 2u + 1u].y;
+}
+
+fn dx_atlas_layers(tex: DxAtlasTexture) -> u32 {
+    return dx_atlas_rows[tex.slot * 2u].w;
+}
+
+fn dx_atlas_dims(tex: DxAtlasTexture, mip: u32) -> vec3<u32> {
+    let size = dx_atlas_rows[tex.slot * 2u].yzw;
+    return max(size >> vec3<u32>(min(mip, 31u)), vec3<u32>(1u));
+}
+
+fn dx_atlas_texel(tex: DxAtlasTexture, position: vec2<i32>, layer: u32, mip: u32, sample: u32) -> vec4<u32> {
+    let header = dx_atlas_rows[tex.slot * 2u];
+    let samples = dx_atlas_samples(tex);
+    var row = header.x;
+    if tex.volume {
+        for (var level = 0u; level < mip; level += 1u) {
+            row += max(header.w >> level, 1u);
+        }
+    } else {
+        row += mip * header.w * samples;
+    }
+    let placement = dx_atlas_rows[row + layer * samples + sample];
+    return textureLoad(dx_atlas_pixels, position + vec2<i32>(placement.xy), i32(placement.z), 0);
+}
+
+fn dx_atlas_tap_plane_f32(tex: DxAtlasTexture, position: vec2<i32>, mip: i32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(dx_atlas_texel(tex, position, 0u, u32(mip), 0u));
+}
+
+fn dx_atlas_tap_array_f32(tex: DxAtlasTexture, position: vec2<i32>, layer: i32, mip: i32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(dx_atlas_texel(tex, position, u32(layer), u32(mip), 0u));
+}
+
+fn dx_atlas_tap_volume_f32(tex: DxAtlasTexture, position: vec3<i32>, mip: i32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(dx_atlas_texel(tex, position.xy, u32(position.z), u32(mip), 0u));
+}
+
+fn dx_atlas_tap_plane_u32(tex: DxAtlasTexture, position: vec2<i32>, mip: i32) -> vec4<u32> {
+    return dx_atlas_texel(tex, position, 0u, u32(mip), 0u);
+}
+
+fn dx_atlas_tap_array_u32(tex: DxAtlasTexture, position: vec2<i32>, layer: i32, mip: i32) -> vec4<u32> {
+    return dx_atlas_texel(tex, position, u32(layer), u32(mip), 0u);
+}
+
+fn dx_atlas_tap_plane_i32(tex: DxAtlasTexture, position: vec2<i32>, mip: i32) -> vec4<i32> {
+    return bitcast<vec4<i32>>(dx_atlas_texel(tex, position, 0u, u32(mip), 0u));
+}
+
+fn dx_atlas_tap_array_i32(tex: DxAtlasTexture, position: vec2<i32>, layer: i32, mip: i32) -> vec4<i32> {
+    return bitcast<vec4<i32>>(dx_atlas_texel(tex, position, u32(layer), u32(mip), 0u));
+}

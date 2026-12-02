@@ -18,6 +18,17 @@ impl Probe {
             fail_next_allocation,
         )
         .await;
+        let result = match result {
+            Ok(()) => {
+                verify_dxgi_fullscreen_without_host(
+                    &mut self.renderer,
+                    window,
+                    [canvas.width(), canvas.height()],
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
         let cleanup = self.renderer.unregister_present_window(window).map_err(js);
         result.and(cleanup)
     }
@@ -166,6 +177,123 @@ async fn verify_dxgi_back_buffer(
         return Err(js(
             "DXGI preparation or presentation staged back buffer bytes on the CPU",
         ));
+    }
+    Ok(())
+}
+
+async fn verify_dxgi_fullscreen_without_host(
+    renderer: &mut Renderer,
+    window: u64,
+    extent: [u32; 2],
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::abi::{Interface, Process, SwapChainMethod},
+        direct3d11::creation::{DRIVER_HARDWARE, SDK_VERSION},
+        dxgi::{self, AdapterDesc, Factory},
+        graphics::PointerWidth,
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let factory = Factory::new(vec![AdapterDesc::new(7)]).map_err(js)?;
+        let mut process = Process::new(factory);
+        let mut host = FeatureLevelGuest {
+            width,
+            memory: [0; 256],
+            interfaces: Vec::new(),
+            window: Some((window, extent)),
+        };
+        let descriptor = 128;
+        let words = [extent[0], extent[1], 60, 1, 28, 0, 0, 1, 0, 0x20, 2];
+        for (index, word) in words.into_iter().enumerate() {
+            let offset = descriptor + index * 4;
+            host.memory[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let (window_offset, pointer_size) = match width {
+            PointerWidth::Bits32 => (44, 4),
+            PointerWidth::Bits64 => (48, 8),
+        };
+        let handle = descriptor + window_offset;
+        let tail = handle + pointer_size;
+        host.memory[handle..tail].copy_from_slice(&window.to_le_bytes()[..pointer_size]);
+        host.memory[tail..tail + 4].copy_from_slice(&1u32.to_le_bytes());
+        host.memory[tail + 4..tail + 8].copy_from_slice(&1u32.to_le_bytes());
+        process
+            .d3d11_create_device_and_swap_chain(
+                &mut host,
+                renderer,
+                [
+                    0,
+                    DRIVER_HARDWARE.into(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SDK_VERSION.into(),
+                    descriptor as u64,
+                    16,
+                    0,
+                    0,
+                    0,
+                ],
+            )
+            .await
+            .map_err(js)?;
+        let swap = host.pointer(16).map_err(js)?;
+        process
+            .invoke(
+                &mut host,
+                renderer,
+                swap,
+                SwapChainMethod::GetContainingOutput as u32,
+                &[24],
+            )
+            .await
+            .map_err(js)?;
+        let target = host.pointer(24).map_err(js)?;
+        if host.reference(target).map_err(js)?.interface() != Interface::DxgiOutput {
+            return Err(js("DXGI window has no monitor identity"));
+        }
+        let status = process
+            .invoke(
+                &mut host,
+                renderer,
+                swap,
+                SwapChainMethod::SetFullscreenState as u32,
+                &[1, target],
+            )
+            .await;
+        if status != Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()) {
+            return Err(js(format!(
+                "a browser canvas claimed exclusive fullscreen: {status:?}"
+            )));
+        }
+        process
+            .invoke(
+                &mut host,
+                renderer,
+                swap,
+                SwapChainMethod::GetFullscreenState as u32,
+                &[32, 40],
+            )
+            .await
+            .map_err(js)?;
+        if host.memory[32..36] != [0; 4] || host.pointer(40).map_err(js)? != 0 {
+            return Err(js("failed fullscreen claim changed guest output state"));
+        }
+        let present = process
+            .invoke(
+                &mut host,
+                renderer,
+                swap,
+                SwapChainMethod::Present as u32,
+                &[0, dxgi::PRESENT_TEST.into()],
+            )
+            .await
+            .map_err(js)?;
+        if present != 0 {
+            return Err(js(format!(
+                "windowed test present returned {present:#x} after failed fullscreen"
+            )));
+        }
     }
     Ok(())
 }

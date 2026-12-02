@@ -441,6 +441,88 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_d3d11_float_uav_exchange(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(285)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        for (format, expected) in [(41u32, 8), (42, 0x3f), (43, 0x3f), (3, 0)] {
+            let mut caps = [0; 8];
+            caps[..4].copy_from_slice(&format.to_le_bytes());
+            device.check_feature_support(3, &mut caps).map_err(js)?;
+            let actual = u32::from_le_bytes(caps[4..].try_into().unwrap());
+            if actual & 0x3f != expected {
+                return Err(js(format!("Format {format} atomic Support2 {actual:#x}, wanted {expected:#x}")));
+            }
+        }
+        let output = device.create_storage_buffer(
+            BufferDesc { byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Structured { stride: 16 }, None,
+        ).map_err(js)?;
+        let target = device.create_buffer_unordered_access_view(&output, 0..2).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 32, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&target)).map_err(js)?;
+        let initial = [0x7fc0_1234u32; 6];
+        let desc = Texture2DDesc { width: 3, height: 2, mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Float), bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default };
+        let texture = device.create_texture_2d(desc, Some(&[TextureData {
+            bytes: bytemuck::bytes_of(&initial), row_pitch: 12,
+        }])).map_err(js)?;
+        let readback = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let image_view = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+        let buffer = device.create_buffer(BufferDesc {
+            byte_width: 24, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, Some(bytemuck::bytes_of(&initial))).map_err(js)?;
+        let buffer_view = device.create_typed_buffer_unordered_access_view(&buffer, TypedFormat::R32Float, 3..5).map_err(js)?;
+        let staged_words = device.create_buffer(BufferDesc {
+            byte_width: 24, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let replacement = 0x8000_0000;
+        for dimension in [3, 1] {
+            let code = modern_shader_bytes::float_uav_exchange_shader(dimension, true, replacement);
+            let shader = device.create_compute_shader(&code).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            if dimension == 3 {
+                ctx.set_compute_texture_unordered_access_view(3, Some(&image_view)).map_err(js)?;
+            } else {
+                ctx.set_compute_unordered_access_view(3, Some(&buffer_view)).map_err(js)?;
+            }
+            ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let result = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let actual = result.bytes().unwrap();
+            let expected = [[initial[4], 0, 0, 0], [replacement, 0, 0, 1f32.to_bits()]];
+            if actual != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Float exchange dimension {dimension} old/new inputs: {actual:?}")));
+            }
+            result.unmap().map_err(js)?;
+        }
+        let mut expected = initial;
+        expected[4] = replacement;
+        ctx.copy_texture_2d(renderer, &readback, &texture).map_err(js)?;
+        let result = ctx.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        if result.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js("R32_FLOAT texture exchange failed to preserve adjacent NaN payloads"));
+        }
+        result.unmap().map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staged_words, &buffer).map_err(js)?;
+        let result = ctx.map_buffer_with_renderer(renderer, &staged_words, MapMode::Read).await.map_err(js)?;
+        if result.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js("R32_FLOAT typed buffer exchange did not write its view-relative word"));
+        }
+        result.unmap().map_err(js)?;
+        Ok(())
+    }
+
     pub async fn verify_d3d11_atomic_paging(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

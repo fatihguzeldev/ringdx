@@ -83,6 +83,137 @@ impl Probe {
             return Err(js("D3D11 unbound UAV dispatch modified an earlier view"));
         }
         map.unmap().map_err(js)?;
-        Ok(())
+        verify_gpu_index_draw(&mut self.renderer, &device, &output).await
     }
+}
+
+async fn verify_gpu_index_draw(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    gpu_output: &ringdx::direct3d11::Buffer,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, CpuAccess, InputElement, MapMode, Texture2DDesc,
+            TextureBind, TextureUsage,
+        },
+        graphics::{
+            Cull, PixelFormat,
+            modern::{VertexFormat, Viewport},
+            programmable::{Assembly, IndexWidth},
+        },
+    };
+
+    let context = device.immediate_context();
+    let index = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: 64,
+                bind: BufferBind::INDEX,
+                usage: BufferUsage::Default,
+            },
+            None,
+        )
+        .map_err(js)?;
+    context
+        .copy_buffer_with_renderer(renderer, &index, gpu_output)
+        .map_err(js)?;
+
+    let vertices: [[f32; 8]; 3] = [
+        [-1., 1., 0., 1., 1., 0., 0., 1.],
+        [3., 1., 0., 1., 1., 0., 0., 1.],
+        [-1., -3., 0., 1., 1., 0., 0., 1.],
+    ];
+    let vertex = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: size_of_val(&vertices) as u32,
+                bind: BufferBind::VERTEX,
+                usage: BufferUsage::Immutable,
+            },
+            Some(bytemuck::bytes_of(&vertices)),
+        )
+        .map_err(js)?;
+    let vs = device
+        .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+        .map_err(js)?;
+    let ps = device
+        .create_pixel_shader(&modern_shader_bytes::pixel_shader())
+        .map_err(js)?;
+    let attribute = |semantic, offset| InputElement {
+        semantic,
+        semantic_index: 0,
+        format: VertexFormat::Float4,
+        slot: 0,
+        offset,
+        per_instance: false,
+    };
+    let layout = device
+        .create_input_layout(&[attribute("POSITION", 0), attribute("COLOR", 16)], &vs)
+        .map_err(js)?;
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let output = device.create_texture_2d(desc, None).map_err(js)?;
+    let readback = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    let target = device.create_render_target_view(&output).map_err(js)?;
+    context.set_render_target(Some(&target)).map_err(js)?;
+    context.set_vertex_shader(Some(&vs)).map_err(js)?;
+    context.set_pixel_shader(Some(&ps)).map_err(js)?;
+    context.set_input_layout(Some(&layout)).map_err(js)?;
+    context
+        .set_vertex_buffer(0, Some(&vertex), 32, 0)
+        .map_err(js)?;
+    context
+        .set_index_buffer(Some(&index), IndexWidth::U32, 0)
+        .map_err(js)?;
+    context.set_cull_mode(Cull::None).map_err(js)?;
+    context
+        .set_topology(Some(Assembly::Triangles))
+        .map_err(js)?;
+    context
+        .set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+        .map_err(js)?;
+    let readbacks = renderer.statistics().readbacks;
+    context.draw_indexed(renderer, 3, 3, -7).map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &readback, &output)
+        .map_err(js)?;
+    if renderer.statistics().readbacks != readbacks {
+        return Err(js("D3D11 drawing read compute indices back to the CPU"));
+    }
+    let map = context
+        .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    if map.bytes().unwrap()[..4] != [128, 0, 0, 255] {
+        return Err(js(
+            "D3D11 compute-written indices did not drive the graphics draw",
+        ));
+    }
+    map.unmap().map_err(js)
 }

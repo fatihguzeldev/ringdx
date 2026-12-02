@@ -292,7 +292,8 @@ async function verifyLimitedAtomicPaging(setup) {
   GPUAdapter.prototype.requestDevice = function (options = {}) {
     return requestDevice.call(this, {
       ...options,
-      requiredFeatures: (options.requiredFeatures || []).filter(feature => feature !== "bgra8unorm-storage"),
+      requiredFeatures: (options.requiredFeatures || []).filter(feature =>
+        feature !== "bgra8unorm-storage" && feature !== "rg11b10ufloat-renderable"),
       requiredLimits: {
         ...options.requiredLimits,
         maxBufferSize: 256 << 20,
@@ -306,9 +307,7 @@ async function verifyLimitedAtomicPaging(setup) {
   } finally {
     GPUAdapter.prototype.requestDevice = requestDevice;
   }
-  if (await verify(portable, "verify_d3d11_native_normalized_uav_stores") !== 3) {
-    throw Error("D3D11 storage fallback omitted normalized BGRA without native storage");
-  }
+  await verify(portable, "verify_d3d11_typed_uav_store_matrix");
   const createBuffer = GPUDevice.prototype.createBuffer;
   const pages = [];
   GPUDevice.prototype.createBuffer = function (desc) {

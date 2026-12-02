@@ -1,7 +1,7 @@
 use super::super::{Renderer, Result, image, software, typed};
 use crate::{
     graphics::{
-        Image, PixelFormat, RenderError, TypedFormat,
+        Image, PixelFormat, RenderError,
         modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
     shaders::dxbc::{
@@ -29,11 +29,8 @@ impl Format {
             | PixelFormat::R8Unorm
             | PixelFormat::Rg8Unorm
             | PixelFormat::A8Unorm => W::Bgra8Unorm,
-            PixelFormat::Typed(TypedFormat::Rgba8Snorm) => W::Rgba8Snorm,
             PixelFormat::Typed(format) if format.packed16_channels().is_none() => {
-                typed::Layout::color_attachment(format, features)
-                    .map(|(native, _)| native)
-                    .or_else(|| typed::Layout::raw_surface(format, features))?
+                typed::Layout::resident_format(format, features)?
             }
             _ => return None,
         };

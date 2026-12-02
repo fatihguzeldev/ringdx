@@ -445,19 +445,7 @@ impl Renderer {
         }
         let format = if let PixelFormat::Typed(format) = img.format() {
             let features = self.device.features();
-            typed::Layout::color_attachment(format, features)
-                .map(|(native, _)| native)
-                .or_else(|| {
-                    typed::Layout::select(format, features)
-                        .filter(|layout| layout.rgb32_alpha().is_some())
-                        .map(typed::Layout::format)
-                })
-                .or_else(|| {
-                    software::emulates_color(img.format())
-                        .then(|| typed::Layout::raw_surface(format, features))
-                        .flatten()
-                })
-                .ok_or(RenderError::Unsupported)?
+            typed::Layout::resident_format(format, features).ok_or(RenderError::Unsupported)?
         } else {
             image::format(img)?
         };

@@ -68,6 +68,17 @@ impl Layout {
         }
     }
 
+    pub(super) fn resident_format(format: F, features: wgpu::Features) -> Option<W> {
+        Self::color_attachment(format, features)
+            .map(|(native, _)| native)
+            .or_else(|| Self::raw_surface(format, features))
+            .or_else(|| {
+                Self::select(format, features)
+                    .filter(|layout| layout.rgb32_alpha().is_some())
+                    .map(Self::format)
+            })
+    }
+
     pub(super) fn normalized16_signed(self) -> Option<bool> {
         match self.upload {
             Upload::Norm16 { signed } => Some(signed),

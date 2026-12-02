@@ -1986,6 +1986,20 @@ fn swap_chain_desc_and_feature_level_list_decode_guest_pointer_width() {
             }
         );
         assert_eq!(decoded.buffer_count, 2);
+        use crate::graphics::{PixelFormat, TypedFormat};
+        for typed in [
+            TypedFormat::Rgba16Float,
+            TypedFormat::Rgb10A2Unorm,
+            TypedFormat::Rgb10A2XrBias,
+        ] {
+            desc[16..20].copy_from_slice(&(typed as u32).to_le_bytes());
+            let desc_addr = host.store(64, &desc);
+            assert_eq!(
+                creation::swap_chain_desc(&host, desc_addr).unwrap().format,
+                PixelFormat::Typed(typed)
+            );
+        }
+
         let levels = host.store(0, &0xdead_u32.to_le_bytes());
         let out = host.store(32, &[0xda; 8]);
         assert_eq!(
@@ -3933,6 +3947,41 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
                 )),
                 Err(Error::INVALID_ARGUMENT)
             );
+        }
+    }
+}
+
+#[test]
+fn device_creation_rejects_partially_overlapping_guest_outputs() {
+    use crate::direct3d11::creation::*;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let renderer = Backend;
+        let out = host.store(64, &[0xac; 16]);
+        let pointer_overlap = out + memory::pointer_bytes(&host) as u64 - 1;
+        for (level, context) in [(pointer_overlap, 0), (0, pointer_overlap)] {
+            assert_eq!(
+                process.d3d11_create_device(
+                    &mut host,
+                    &renderer,
+                    [
+                        0,
+                        DRIVER_HARDWARE.into(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SDK_VERSION.into(),
+                        out,
+                        level,
+                        context
+                    ],
+                ),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(memory::read::<16>(&host, out).unwrap(), [0xac; 16]);
+            assert!(host.interfaces.is_empty());
         }
     }
 }

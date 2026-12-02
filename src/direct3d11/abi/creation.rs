@@ -76,13 +76,27 @@ impl Process {
     }
 
     fn check_outputs(&self, host: &impl Host, outputs: Outputs) -> Result<()> {
-        for address in [outputs.swap, outputs.device, outputs.context] {
-            if address != 0 {
-                memory::validate_output(host, address, memory::pointer_bytes(host))?;
+        let pointer = memory::pointer_bytes(host);
+        let outputs = [
+            (outputs.swap, pointer),
+            (outputs.device, pointer),
+            (outputs.context, pointer),
+            (outputs.level, 4),
+        ];
+        for (index, &(address, len)) in outputs.iter().enumerate() {
+            if address == 0 {
+                continue;
             }
-        }
-        if outputs.level != 0 {
-            memory::validate_output(host, outputs.level, 4)?;
+            memory::validate_output(host, address, len)?;
+            let start = u128::from(address);
+            let end = start + len as u128;
+            if outputs[..index].iter().any(|&(previous, size)| {
+                previous != 0
+                    && start < u128::from(previous) + size as u128
+                    && u128::from(previous) < end
+            }) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
         }
         Ok(())
     }
@@ -197,13 +211,15 @@ fn feature_levels(host: &impl Host, address: u64, count: u32) -> Result<Option<V
 }
 
 pub(super) fn format(format: u32) -> Result<PixelFormat> {
-    Ok(match format {
-        28 => PixelFormat::Abgr8888,
-        29 => PixelFormat::Abgr8888Srgb,
-        87 => PixelFormat::Argb8888,
-        91 => PixelFormat::Argb8888Srgb,
-        _ => return Err(Error::UNSUPPORTED),
-    })
+    let format = super::textures::format(format)?;
+    match format {
+        PixelFormat::Abgr8888
+        | PixelFormat::Abgr8888Srgb
+        | PixelFormat::Argb8888
+        | PixelFormat::Argb8888Srgb => Ok(format),
+        PixelFormat::Typed(typed) if typed.displayable() => Ok(format),
+        _ => Err(Error::UNSUPPORTED),
+    }
 }
 
 pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<SwapChainDesc> {

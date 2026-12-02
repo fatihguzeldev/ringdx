@@ -24,27 +24,17 @@ impl Renderer {
         captured: Option<CapturedGeometry<'_>>,
     ) -> Result<()> {
         let plan = geometry.pipeline;
-        let corners = match plan.topology() {
-            InputTopology::Regular(Assembly::Points) => 1,
-            InputTopology::Regular(Assembly::Lines | Assembly::LineStrip) => 2,
-            InputTopology::Regular(Assembly::Triangles | Assembly::TriangleStrip) => 3,
-            InputTopology::Patch(corners) => u32::from(corners),
+        let topology = plan.topology();
+        let corners = match topology {
+            InputTopology::Adjacency(variant) if variant.raster() == Assembly::Lines => 2,
+            InputTopology::Adjacency(_) => 3,
+            topology => topology.input_corners(),
         };
         let registers = plan.capture_register_count();
         let valid_vertices = draw.range.end - draw.range.start;
-        let strip = matches!(
-            plan.topology(),
-            InputTopology::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
-        );
-        let indexed = draw.indices.is_some();
-        let units = if indexed {
-            valid_vertices
-        } else if strip {
-            valid_vertices.saturating_sub(corners - 1)
-        } else {
-            valid_vertices / corners
-        };
-        if valid_vertices < corners {
+        let indexed = captured.is_none() && draw.indices.is_some();
+        let units = topology.assembly_units(valid_vertices, indexed);
+        if units == 0 {
             return Ok(());
         }
 
@@ -108,7 +98,7 @@ impl Renderer {
         let bounds = guarded.as_ref().or(bounds);
         let [input_stride, output_stride] =
             [(plan.input_register_count() + 1) * 16, registers * 16];
-        let assemble_primitives = strip || indexed;
+        let assemble_primitives = topology.needs_assembly(indexed);
         let per_vertex =
             u64::from(input_stride + output_stride + 4 * u32::from(assemble_primitives));
         let buffer_limit = self
@@ -120,6 +110,8 @@ impl Renderer {
             .min(buffer_limit / u64::from(input_stride.max(output_stride)))
             .min(u64::from(workgroup_limit) * u64::from(THREADS))
             / u64::from(corners);
+        let extra_primitives = topology.assembly_extra_primitives(indexed);
+        let max_patches = max_patches.saturating_sub(u64::from(extra_primitives));
         if max_patches == 0 {
             return Err(RenderError::Unsupported);
         }
@@ -129,8 +121,9 @@ impl Renderer {
         } else {
             max_patches
         };
-        let vertex_input = self.geometry_buffer(max_patches * corners, input_stride)?;
-        let vertex_output = self.geometry_buffer(max_patches * corners, output_stride)?;
+        let scratch_primitives = max_patches + extra_primitives;
+        let vertex_input = self.geometry_buffer(scratch_primitives * corners, input_stride)?;
+        let vertex_output = self.geometry_buffer(scratch_primitives * corners, output_stride)?;
         let capture_input =
             self.adopt_buffer_memory(vertex_input.clone(), vertex_input.size() as u32)?;
         let capture_output =
@@ -148,14 +141,16 @@ impl Renderer {
                     self,
                     draw,
                     bounds,
-                    max_patches * corners,
-                    [corners, u32::from(strip)],
+                    scratch_primitives * corners,
+                    topology,
+                    corners,
+                    false,
                 )
             })
             .transpose()?;
         let assembled = assembly
             .as_ref()
-            .map(|assembly| assembly.draw(draw, max_patches * corners));
+            .map(|assembly| assembly.draw(draw, scratch_primitives * corners));
         let result = (|| {
             for instance in 0..(draw.instances.end - draw.instances.start) {
                 for first in (0..units).step_by(max_patches as usize) {
@@ -173,12 +168,8 @@ impl Renderer {
                     } else {
                         self.passthrough_arguments(&mut encoder, bounds, [first, count, corners, 0])
                     };
-                    let page = if assemble_primitives {
-                        Page {
-                            first_primitive: 0,
-                            primitives_per_instance: count,
-                            ..page
-                        }
+                    let page = if let Some(assembly) = &assembly {
+                        assembly.capture_page(page)
                     } else {
                         page
                     };
@@ -205,7 +196,7 @@ impl Renderer {
                             streams: &streams,
                             indices: None,
                             base_vertex: 0,
-                            range: 0..count * corners,
+                            range: 0..page.count * corners,
                             instances: 0..1,
                             raster: draw.raster.clone(),
                             ..*draw

@@ -192,6 +192,12 @@ pub(super) fn link_raster(
                     InputTopology::Regular(Assembly::Triangles | Assembly::TriangleStrip),
                     GeometryInput::Triangle,
                 ) => true,
+                (InputTopology::Adjacency(adjacency), GeometryInput::LineAdjacency) => {
+                    adjacency.raster() == Assembly::Lines
+                }
+                (InputTopology::Adjacency(adjacency), GeometryInput::TriangleAdjacency) => {
+                    adjacency.raster() == Assembly::Triangles
+                }
                 (InputTopology::Patch(expected), GeometryInput::Patch(declared)) => {
                     expected == declared
                 }
@@ -225,7 +231,10 @@ pub(super) fn link_raster(
             (program.stage.clone(), topology)
         }
         GeometryStage::Passthrough(signature) => {
-            for slot in output.unwrap().slots.iter().flatten() {
+            for slot in output
+                .into_iter()
+                .flat_map(|output| output.slots.iter().flatten())
+            {
                 for &[source, _] in &slot.components {
                     let register = source / 4;
                     let mask = 1 << (source % 4);
@@ -244,6 +253,7 @@ pub(super) fn link_raster(
                 ) => topology,
                 InputTopology::Regular(Assembly::LineStrip) => Assembly::Lines,
                 InputTopology::Regular(Assembly::TriangleStrip) => Assembly::Triangles,
+                InputTopology::Adjacency(adjacency) => adjacency.raster(),
                 InputTopology::Patch(_) if !rasterized => Assembly::Points,
                 _ => return Err(Error::UNSUPPORTED),
             };

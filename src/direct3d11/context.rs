@@ -542,9 +542,40 @@ impl ImmediateContext {
         Ok(())
     }
 
+    pub(super) fn input_topology(&self) -> Option<InputTopology> {
+        self.context_state().bindings.borrow().topology
+    }
+
     pub fn topology(&self) -> Option<Assembly> {
-        match self.context_state().bindings.borrow().topology {
+        match self.input_topology() {
             Some(InputTopology::Regular(topology)) => Some(topology),
+            _ => None,
+        }
+    }
+
+    pub fn set_adjacency_topology(&self, topology: Option<super::Adjacency>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if topology.is_some()
+            && self
+                .0
+                .feature_level()
+                .is_some_and(|level| level < super::FeatureLevel::Level10_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.context_state().update(|bindings| {
+            replace(
+                &mut bindings.topology,
+                topology.map(InputTopology::Adjacency),
+                PartialEq::eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn adjacency_topology(&self) -> Option<super::Adjacency> {
+        match self.input_topology() {
+            Some(InputTopology::Adjacency(topology)) => Some(topology),
             _ => None,
         }
     }

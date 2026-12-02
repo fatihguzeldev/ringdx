@@ -133,6 +133,20 @@ impl ContextState {
                 )?;
                 (raster, Some(Rc::new(plan)), None)
             }
+            (InputTopology::Adjacency(_), None, None, None) => {
+                let program = crate::direct3d11::geometry::Program {
+                    stage: modern::GeometryStage::Passthrough(Rc::from(vertex.outputs())),
+                    stream_output: None,
+                };
+                let (raster, plan) = crate::direct3d11::geometry::link(
+                    vertex,
+                    &program,
+                    pixel.map(Rc::as_ref),
+                    inputs,
+                    topology,
+                )?;
+                (raster, Some(Rc::new(plan)), None)
+            }
             (InputTopology::Regular(topology), None, None, None) => {
                 let program = match pixel {
                     Some(pixel) => dxbc::Pipeline::link(vertex, pixel),

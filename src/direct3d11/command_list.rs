@@ -1,9 +1,9 @@
 use super::{
-    BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
-    DepthStencilState, DepthStencilView, Device, DomainShader, Error, EventQuery, FeatureLevel,
-    GeometryShader, HullShader, ImmediateContext, InputLayout, OcclusionPredicate, OcclusionQuery,
-    PixelShader, RasterizerState, RenderTargetView, Result, SamplerState, ShaderResourceView,
-    Texture2D, TextureData, TimestampQuery, VertexShader,
+    Adjacency, BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView,
+    ComputeShader, DepthStencilState, DepthStencilView, Device, DomainShader, Error, EventQuery,
+    FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout, OcclusionPredicate,
+    OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
+    ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -13,7 +13,7 @@ use super::{
 use crate::{
     graphics::{
         Cull, Rect, Renderer, SignedRect,
-        modern::{BufferMemory, Viewport},
+        modern::{BufferMemory, InputTopology, Viewport},
         programmable::{Assembly, IndexWidth},
     },
     shaders::ShaderStage,
@@ -526,8 +526,16 @@ impl DeferredContext {
         })))
     }
 
+    pub(super) fn input_topology(&self) -> Option<InputTopology> {
+        self.context.input_topology()
+    }
+
     pub fn topology(&self) -> Option<Assembly> {
         self.context.topology()
+    }
+
+    pub fn adjacency_topology(&self) -> Option<Adjacency> {
+        self.context.adjacency_topology()
     }
 
     pub fn patch_topology(&self) -> Option<u8> {
@@ -563,6 +571,7 @@ deferred_bindings! {
     fn set_constant_buffer(stage: ShaderStage, slot: u32, buffer: Option<&Buffer>);
     fn set_viewport(viewport: Option<Viewport>);
     fn set_topology(topology: Option<Assembly>);
+    fn set_adjacency_topology(topology: Option<Adjacency>);
     fn set_patch_topology(control_points: Option<u8>);
     fn set_cull_mode(cull: Cull);
     fn set_vertex_shader(shader: Option<&VertexShader>);

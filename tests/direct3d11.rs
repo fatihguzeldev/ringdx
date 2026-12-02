@@ -2322,7 +2322,7 @@ fn child_handles_share_the_device_profile_without_copying_its_format_table() {
 
 #[test]
 fn tessellation_state_switches_topology_and_keeps_device_ownership() {
-    use ringdx::graphics::programmable::Assembly;
+    use ringdx::{direct3d11::Adjacency, graphics::programmable::Assembly};
 
     let renderer = TestRenderer::default();
     let factory = Factory::new(vec![AdapterDesc::new(0)]).unwrap();
@@ -2350,14 +2350,27 @@ fn tessellation_state_switches_topology_and_keeps_device_ownership() {
     );
     assert!(context.hull_shader().unwrap().same_object(&hull));
     assert!(context.domain_shader().unwrap().same_object(&domain));
-    context.set_topology(Some(Assembly::Lines)).unwrap();
+    context
+        .set_adjacency_topology(Some(Adjacency::LineStrip))
+        .unwrap();
     assert_eq!(context.patch_topology(), None);
+    assert_eq!(context.adjacency_topology(), Some(Adjacency::LineStrip));
+    context.set_topology(Some(Assembly::Lines)).unwrap();
+    assert_eq!(context.adjacency_topology(), None);
 
     let mut deferred = device.create_deferred_context().unwrap();
     deferred.set_patch_topology(Some(3)).unwrap();
+    deferred
+        .set_adjacency_topology(Some(Adjacency::TriangleStrip))
+        .unwrap();
+    assert_eq!(
+        deferred.adjacency_topology(),
+        Some(Adjacency::TriangleStrip)
+    );
     deferred.set_domain_shader(Some(&domain)).unwrap();
     assert!(deferred.domain_shader().unwrap().same_object(&domain));
     deferred.finish_command_list().unwrap();
     assert_eq!(deferred.patch_topology(), None);
+    assert_eq!(deferred.adjacency_topology(), None);
     assert!(deferred.domain_shader().is_none());
 }

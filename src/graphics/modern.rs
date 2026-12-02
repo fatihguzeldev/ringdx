@@ -108,7 +108,70 @@ pub struct StreamOutputBuffer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputTopology {
     Regular(Assembly),
+    Adjacency(Adjacency),
     Patch(u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Adjacency {
+    LineList,
+    LineStrip,
+    TriangleList,
+    TriangleStrip,
+}
+
+impl Adjacency {
+    pub(crate) fn raster(self) -> Assembly {
+        match self {
+            Self::LineList | Self::LineStrip => Assembly::Lines,
+            Self::TriangleList | Self::TriangleStrip => Assembly::Triangles,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl InputTopology {
+    pub(crate) fn input_corners(self) -> u32 {
+        match self {
+            Self::Regular(Assembly::Points) => 1,
+            Self::Regular(Assembly::Lines | Assembly::LineStrip) => 2,
+            Self::Regular(Assembly::Triangles | Assembly::TriangleStrip) => 3,
+            Self::Adjacency(Adjacency::LineList | Adjacency::LineStrip) => 4,
+            Self::Adjacency(Adjacency::TriangleList | Adjacency::TriangleStrip) => 6,
+            Self::Patch(corners) => u32::from(corners),
+        }
+    }
+
+    pub(crate) fn strip(self) -> bool {
+        matches!(
+            self,
+            Self::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
+                | Self::Adjacency(Adjacency::LineStrip | Adjacency::TriangleStrip)
+        )
+    }
+
+    pub(crate) fn assembly_units(self, vertices: u32, indexed: bool) -> u32 {
+        if vertices < self.input_corners() {
+            return 0;
+        }
+        if indexed {
+            vertices
+        } else if self == Self::Adjacency(Adjacency::TriangleStrip) {
+            (vertices - 4) / 2
+        } else if self.strip() {
+            vertices - self.input_corners() + 1
+        } else {
+            vertices / self.input_corners()
+        }
+    }
+
+    pub(crate) fn assembly_extra_primitives(self, indexed: bool) -> u32 {
+        u32::from(indexed && self == Self::Adjacency(Adjacency::TriangleStrip))
+    }
+
+    pub(crate) fn needs_assembly(self, indexed: bool) -> bool {
+        indexed || self.strip() || matches!(self, Self::Adjacency(_))
+    }
 }
 
 #[derive(Clone, Debug)]

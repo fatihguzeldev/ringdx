@@ -107,6 +107,38 @@ pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn geometry_adjacency_shader(triangle: bool) -> Vec<u8> {
+    let rows = if triangle { 6 } else { 4 };
+    let topology = if triangle { 7 } else { 6 };
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x0100_005d | (topology << 11), // dcl_input_primitive lineadj or triangleadj
+        0x0100_085c, // dcl_output_topology pointlist
+        0x0200_005e, rows, // dcl_maxOutputVertexCount
+        0x0400_005f, 0x0020_10f2, rows, 1, // dcl_input v[rows][1]
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+    ];
+    for row in 0..rows {
+        program.extend([
+            0x0600_0036,
+            0x0010_20f2,
+            0,
+            0x0020_1e46,
+            row,
+            1,
+            0x0100_0013,
+        ]);
+    }
+    program.push(0x0100_003e);
+    shader(
+        0x0002_0040,
+        &[("COLOR", 0, 1)],
+        &[("VALUE", 0, 0)],
+        &program,
+    )
+}
+
+#[allow(dead_code)]
 pub fn geometry_system_ids_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

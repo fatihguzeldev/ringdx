@@ -1,7 +1,7 @@
 use super::{Page, Renderer, Result, bind, encode, kernel};
 use crate::graphics::{
-    modern::{BufferData, Draw, IndexBuffer},
-    programmable::{Assembly, IndexWidth},
+    modern::{Adjacency, BufferData, Draw, IndexBuffer, InputTopology},
+    programmable::IndexWidth,
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
@@ -15,6 +15,7 @@ pub(in crate::webgpu) struct PrimitiveAssembly {
     pending: wgpu::Buffer,
     corners: u32,
     flags: u32,
+    extra_primitives: u32,
     arguments: wgpu::Buffer,
 }
 
@@ -25,16 +26,14 @@ impl PrimitiveAssembly {
         max_vertices: u32,
         corners: u32,
     ) -> Result<Self> {
-        let strip = matches!(
-            draw.pipeline.topology,
-            Assembly::LineStrip | Assembly::TriangleStrip
-        );
         Self::new(
             renderer,
             draw,
             None,
             max_vertices,
-            [corners, u32::from(strip)],
+            InputTopology::Regular(draw.pipeline.topology),
+            corners,
+            false,
         )
     }
 
@@ -43,7 +42,9 @@ impl PrimitiveAssembly {
         draw: &Draw<'_>,
         bounds: Option<&wgpu::Buffer>,
         max_vertices: u32,
-        [corners, flags]: [u32; 2],
+        topology: InputTopology,
+        corners: u32,
+        primitive_ids: bool,
     ) -> Result<Self> {
         let bounds = bounds.cloned().unwrap_or_else(|| {
             renderer
@@ -68,6 +69,12 @@ impl PrimitiveAssembly {
                 mapped_at_creation: false,
             })
         };
+        let adjacency = match topology {
+            InputTopology::Adjacency(Adjacency::LineList | Adjacency::LineStrip) => 4,
+            InputTopology::Adjacency(Adjacency::TriangleList | Adjacency::TriangleStrip) => 8,
+            _ => 0,
+        };
+        let flags = adjacency | (u32::from(primitive_ids) << 1) | u32::from(topology.strip());
         Ok(Self {
             indices: IndexBuffer {
                 data: BufferData::Device(memory),
@@ -77,13 +84,10 @@ impl PrimitiveAssembly {
             source,
             expanded,
             bounds,
-            pending: buffer(
-                "Direct3D partial primitive and prefix",
-                33 * 4,
-                Usage::STORAGE,
-            ),
+            pending: buffer("Direct3D partial primitive and prefix", 8, Usage::STORAGE),
             corners,
             flags,
+            extra_primitives: topology.assembly_extra_primitives(draw.indices.is_some()),
             arguments: buffer(
                 "Direct3D primitive assembly arguments",
                 16,
@@ -105,6 +109,16 @@ impl PrimitiveAssembly {
             raster: source.raster.clone(),
             predicate: None,
             ..*source
+        }
+    }
+
+    pub(super) fn capture_page(&self, page: Page) -> Page {
+        let count = page.count + self.extra_primitives;
+        Page {
+            first_primitive: 0,
+            count,
+            primitives_per_instance: count,
+            ..page
         }
     }
 

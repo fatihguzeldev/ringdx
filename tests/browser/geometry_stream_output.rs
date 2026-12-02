@@ -775,3 +775,119 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_adjacency(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{Adjacency, BufferBind, BufferDesc, BufferUsage, CpuAccess, Device,
+                InputElement, MapMode, StreamOutputElement, StreamOutputTarget, Texture2DDesc,
+                TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::IndexWidth},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(244)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex_bytecode = modern_shader_bytes::geometry_vertex_shader();
+        let vertex = device.create_vertex_shader(&vertex_bytecode).map_err(js)?;
+        let layout = device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12,
+                format: VertexFormat::Float4, per_instance: false },
+        ], &vertex).map_err(js)?;
+        let inputs: [[f32; 7]; 12] = std::array::from_fn(|index| [0., 0., 0.5, 0., 0., 0., index as f32]);
+        let buffer = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32, bind, usage: BufferUsage::Default,
+        }, Some(bytes)).map_err(js);
+        let input = buffer(bytemuck::bytes_of(&inputs), BufferBind::VERTEX)?;
+        let mut restart = vec![u16::MAX; 8193];
+        restart[8185..].copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        let restart = buffer(bytemuck::cast_slice(&restart), BufferBind::INDEX)?;
+        let make = |bytecode: &[u8], semantic| device.create_geometry_shader_with_stream_output(bytecode, &[
+            StreamOutputElement { semantic: Some(semantic), semantic_index: 0, first_component: 3,
+                components: 1, output_slot: 0 },
+        ], &[4], false).map_err(js);
+        let null = make(&vertex_bytecode, "COLOR")?;
+        let line = make(&modern_shader_bytes::geometry_adjacency_shader(false), "VALUE")?;
+        let triangle = make(&modern_shader_bytes::geometry_adjacency_shader(true), "VALUE")?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&input), 28, 0).map_err(js)?;
+        let marker = 0x8123_4567;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 80, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let cases: [(_, _, _, &[u16], &[u16]); 5] = [
+            (Adjacency::LineList, &line, 8, &[0, 1, 2, 3, 4, 5, 6, 7], &[1, 2, 5, 6]),
+            (Adjacency::LineStrip, &line, 5, &[0, 1, 2, 3, 1, 2, 3, 4], &[1, 2, 2, 3]),
+            (Adjacency::TriangleList, &triangle, 12, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], &[0, 2, 4, 6, 8, 10]),
+            (Adjacency::TriangleStrip, &triangle, 11, &[0, 1, 2, 6, 4, 3, 2, 5, 6, 8, 4, 0, 4, 2, 6, 9, 8, 7], &[0, 2, 4, 2, 6, 4, 4, 6, 8]),
+            (Adjacency::TriangleStrip, &triangle, 8193, &[0, 1, 2, 6, 4, 3, 2, 5, 6, 7, 4, 0], &[0, 2, 4, 2, 6, 4]),
+        ];
+        for (topology, shader, count, all, interior) in cases {
+            context.set_adjacency_topology(Some(topology)).map_err(js)?;
+            if context.adjacency_topology() != Some(topology) {
+                return Err(js("D3D11 adjacency topology was not retained"));
+            }
+            for (shader, expected) in [(shader, all), (&null, interior)] {
+                let target = buffer(bytemuck::bytes_of(&[marker; 20]), BufferBind::STREAM_OUTPUT)?;
+                context.set_geometry_shader(Some(shader)).map_err(js)?;
+                context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &target, offset: 0 })]).map_err(js)?;
+                if count > 12 {
+                    context.set_index_buffer(Some(&restart), IndexWidth::U16, 0).map_err(js)?;
+                    context.draw_indexed(renderer, count, 0, 0).map_err(js)?;
+                } else {
+                    context.draw(renderer, count, 0).map_err(js)?;
+                }
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                context.copy_buffer_with_renderer(renderer, &staging, &target).map_err(js)?;
+                let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                let mut words = [marker; 20];
+                for (target, value) in words.iter_mut().zip(expected) {
+                    *target = f32::from(*value).to_bits();
+                }
+                if map.bytes().unwrap() != bytemuck::bytes_of(&words) {
+                    return Err(js(format!("D3D11 adjacency {topology:?} #{count} ({} inputs): {:x?}", expected.len(), map.bytes().unwrap())));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        context.set_geometry_shader(None).map_err(js)?;
+        context.set_adjacency_topology(Some(Adjacency::TriangleList)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let geometry: [[f32; 7]; 6] = [
+            [-1., 1., 0.5, 1., 0., 0., 1.],
+            [1., 1., 0.5, 0., 1., 0., 1.],
+            [0., 1., 0.5, 1., 0., 0., 1.],
+            [1., -1., 0.5, 0., 1., 0., 1.],
+            [-1., -1., 0.5, 1., 0., 0., 1.],
+            [1., 1., 0.5, 0., 1., 0., 1.],
+        ];
+        let input = buffer(bytemuck::bytes_of(&geometry), BufferBind::VERTEX)?;
+        context.set_vertex_buffer(0, Some(&input), 28, 0).map_err(js)?;
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let color = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&color).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+        context.draw(renderer, 6, 0).map_err(js)?;
+        context.copy_texture_2d(renderer, &staging, &color).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let row = map.row_pitch() as usize;
+        let pixels = map.bytes().unwrap();
+        if pixels[row + 4..row + 8] != [255, 0, 0, 255] || pixels[row + 24..row + 28] != [0, 0, 255, 255] {
+            return Err(js("D3D11 adjacency rasterization included adjacent vertices"));
+        }
+        map.unmap().map_err(js)?;
+        Ok(())
+    }
+}

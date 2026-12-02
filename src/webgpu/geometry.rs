@@ -3,10 +3,10 @@ use crate::{
     graphics::{
         RenderError,
         modern::{
-            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, InputTopology,
-            StorageView, VertexFormat, VertexInput, VertexStream,
+            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
+            VertexFormat, VertexInput, VertexStream,
         },
-        programmable::{Assembly, IndexWidth},
+        programmable::IndexWidth,
     },
     shaders::dxbc::{GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader},
 };
@@ -136,23 +136,14 @@ impl Renderer {
             return self.run_passthrough(draw, geometry, scopes, rasterize, bounds, captured);
         };
         let corners = shader.input_primitive().vertices();
-        let valid_vertices = draw.range.end - draw.range.start;
-        if valid_vertices < corners {
+        let topology = plan.topology();
+        let indexed = captured.is_none() && draw.indices.is_some();
+        let assemble = topology.needs_assembly(indexed);
+        let extra_primitives = topology.assembly_extra_primitives(indexed);
+        let units = topology.assembly_units(draw.range.end - draw.range.start, indexed);
+        if units == 0 {
             return Ok(());
         }
-        let strip = matches!(
-            plan.topology(),
-            InputTopology::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
-        );
-        let indexed = captured.is_none() && draw.indices.is_some();
-        let assemble = strip || indexed;
-        let units = if indexed {
-            valid_vertices
-        } else if strip {
-            valid_vertices - corners + 1
-        } else {
-            valid_vertices / corners
-        };
         let total = u64::from(units) * u64::from(draw.instances.end - draw.instances.start);
         let registers = shader.output_register_count();
         let factor = match shader.output_topology() {
@@ -182,6 +173,7 @@ impl Renderer {
             u64::from(bytes.iter().sum::<u32>() + u32::from(assemble) * corners * 4);
         let max_primitives = (SCRATCH_BYTES.max(primitive_bytes) / primitive_bytes)
             .min(per_buffer_limit / u64::from(*bytes.iter().max().unwrap()))
+            .saturating_sub(u64::from(extra_primitives))
             .min(total);
         let max_primitives = if indexed {
             max_primitives.min(u64::from(INDEXED_ASSEMBLY_PAGE))
@@ -191,7 +183,8 @@ impl Renderer {
         if max_primitives == 0 {
             return Err(RenderError::Unsupported);
         }
-        let allocate = |stride| self.geometry_buffer(max_primitives as u32, stride);
+        let scratch_primitives = max_primitives as u32 + extra_primitives;
+        let allocate = |stride| self.geometry_buffer(scratch_primitives, stride);
         let [
             vertex_input,
             vertex_output,
@@ -202,7 +195,7 @@ impl Renderer {
         ] = bytes.map(allocate);
         let (vertex_input, vertex_output, raster) = (vertex_input?, vertex_output?, raster?);
         let group_prefix =
-            self.geometry_buffer((max_primitives as u32 * invocations).div_ceil(THREADS), 4)?;
+            self.geometry_buffer((scratch_primitives * invocations).div_ceil(THREADS), 4)?;
         let arguments = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D geometry raster arguments"),
             size: 16,
@@ -230,8 +223,10 @@ impl Renderer {
                 self,
                 draw,
                 guarded.as_ref().or(bounds),
-                max_primitives as u32 * corners,
-                [corners, 2 | u32::from(strip)],
+                scratch_primitives * corners,
+                topology,
+                corners,
+                shader.uses_primitive_id(),
             )?)
         } else {
             None
@@ -299,6 +294,16 @@ impl Renderer {
         let plan = geometry.pipeline;
         let shader = plan.stage.shader().unwrap();
         let corners = shader.input_primitive().vertices();
+        // Raster must consume the previous page before this page can reuse its buffers.
+        self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let arguments = assembly.map(|assembly| assembly.encode(self, &mut encoder, draw, &page));
+        let page = if let Some(assembly) = assembly {
+            assembly.capture_page(page)
+        } else {
+            page
+        };
+        let assembled = assembly.map(|assembly| assembly.draw(draw, page.count * corners));
         let invocations = page.count * shader.instances();
         let registers = shader.output_register_count();
         let factor = match shader.output_topology() {
@@ -307,20 +312,6 @@ impl Renderer {
             GeometryOutput::TriangleStrip => 3,
         };
         let vertices = invocations * shader.max_vertices() * factor;
-        // Raster must consume the previous page before this page can reuse its buffers.
-        self.flush()?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let arguments = assembly.map(|assembly| assembly.encode(self, &mut encoder, draw, &page));
-        let assembled = assembly.map(|assembly| assembly.draw(draw, page.count * corners));
-        let page = if assembly.is_some() {
-            Page {
-                first_primitive: 0,
-                primitives_per_instance: page.count,
-                ..page
-            }
-        } else {
-            page
-        };
         let source_vertices = if let Some(captured) = captured {
             captured.vertices
         } else {

@@ -102,7 +102,7 @@ impl ImmediateContext {
     }
 
     pub fn patch_topology(&self) -> Option<u8> {
-        match self.context_state().bindings.borrow().topology {
+        match self.input_topology() {
             Some(InputTopology::Patch(points)) => Some(points),
             _ => None,
         }

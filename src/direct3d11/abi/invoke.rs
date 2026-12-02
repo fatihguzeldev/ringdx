@@ -4,10 +4,11 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device},
+    direct3d11::{Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device},
     dxgi,
     graphics::{
         Renderer,
+        modern::InputTopology,
         programmable::{Assembly, IndexWidth},
     },
 };
@@ -585,24 +586,20 @@ impl Process {
                 let topology = args.u32(0);
                 if (33..=64).contains(&topology) {
                     call!(set_patch_topology(Some((topology - 32) as u8)))?;
+                } else if let Some(adjacency) = decode_adjacency(topology) {
+                    call!(set_adjacency_topology(Some(adjacency)))?;
                 } else {
                     call!(set_topology(decode_topology(topology)?))?;
                 }
             }
             ContextMethod::IAGetPrimitiveTopology => {
                 args.count(1)?;
-                let (patch, topology) = match &context {
-                    Object::Immediate(ctx) => (ctx.patch_topology(), ctx.topology()),
-                    Object::Deferred(ctx) => {
-                        let ctx = ctx.borrow();
-                        (ctx.patch_topology(), ctx.topology())
-                    }
+                let topology = match &context {
+                    Object::Immediate(ctx) => ctx.input_topology(),
+                    Object::Deferred(ctx) => ctx.borrow().input_topology(),
                     _ => unreachable!(),
                 };
-                let value = patch.map_or_else(
-                    || encode_topology(topology),
-                    |points| u32::from(points) + 32,
-                );
+                let value = encode_topology(topology);
                 return memory::bytes(host, args[0], &value.to_le_bytes());
             }
             ContextMethod::IASetIndexBuffer => {
@@ -733,6 +730,16 @@ impl Process {
     }
 }
 
+fn decode_adjacency(value: u32) -> Option<Adjacency> {
+    match value {
+        10 => Some(Adjacency::LineList),
+        11 => Some(Adjacency::LineStrip),
+        12 => Some(Adjacency::TriangleList),
+        13 => Some(Adjacency::TriangleStrip),
+        _ => None,
+    }
+}
+
 fn decode_topology(value: u32) -> Result<Option<Assembly>> {
     Ok(Some(match value {
         0 => return Ok(None),
@@ -745,14 +752,23 @@ fn decode_topology(value: u32) -> Result<Option<Assembly>> {
     }))
 }
 
-fn encode_topology(topology: Option<Assembly>) -> u32 {
+fn encode_topology(topology: Option<InputTopology>) -> u32 {
     match topology {
         None => 0,
-        Some(Assembly::Points) => 1,
-        Some(Assembly::Lines) => 2,
-        Some(Assembly::LineStrip) => 3,
-        Some(Assembly::Triangles) => 4,
-        Some(Assembly::TriangleStrip) => 5,
+        Some(InputTopology::Regular(assembly)) => match assembly {
+            Assembly::Points => 1,
+            Assembly::Lines => 2,
+            Assembly::LineStrip => 3,
+            Assembly::Triangles => 4,
+            Assembly::TriangleStrip => 5,
+        },
+        Some(InputTopology::Adjacency(adjacency)) => match adjacency {
+            Adjacency::LineList => 10,
+            Adjacency::LineStrip => 11,
+            Adjacency::TriangleList => 12,
+            Adjacency::TriangleStrip => 13,
+        },
+        Some(InputTopology::Patch(points)) => u32::from(points) + 32,
     }
 }
 

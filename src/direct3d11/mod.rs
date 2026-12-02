@@ -31,7 +31,7 @@ mod state_cache;
 mod stream_output;
 mod tessellation;
 mod texture;
-pub use crate::shaders::dxbc::CounterMode as UavCounter;
+pub use crate::{graphics::modern::Adjacency, shaders::dxbc::CounterMode as UavCounter};
 pub use command_list::{CommandList, DeferredContext};
 pub use compute::{
     BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader, TextureUnorderedAccessView,

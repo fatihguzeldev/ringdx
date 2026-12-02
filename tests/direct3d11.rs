@@ -78,3 +78,57 @@ fn a_backend_removal_result_stays_visible_on_the_device() {
     );
     assert_eq!(queue.submissions, 1);
 }
+
+#[test]
+fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
+    use ringdx::{direct3d::programmed as d3d9, graphics::PixelFormat};
+
+    let queue = TestRenderer::default();
+    let foreign = TestRenderer::default();
+    let legacy = d3d9::Factory::for_renderer(d3d9::SdkProfile::D3d9Ex, Default::default(), &queue);
+    let desc = AdapterDesc::new(legacy.adapter_luid(0).unwrap())
+        .with_legacy_id(legacy.adapter_guid(0).unwrap());
+    let factory = Factory::new(vec![desc]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let foreign = Device::new(factory.enum_adapter(0).unwrap(), &foreign);
+    let mut legacy_device = legacy
+        .create_device(
+            1,
+            1,
+            d3d9::PresentationParameters::windowed(2, 2, PixelFormat::Xrgb8888),
+        )
+        .unwrap();
+    let mut shared = d3d9::SharedResources::new();
+    let (texture, token) = shared
+        .export_texture(
+            &mut legacy_device,
+            d3d9::SharedTextureDesc {
+                width: 2,
+                height: 2,
+                format: PixelFormat::Abgr8888,
+                usage: d3d9::Usage(d3d9::Usage::RENDER_TARGET),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        foreign.open_shared_resource(&shared, token),
+        Err(Error::INVALID_CALL)
+    ));
+
+    let first = device.open_shared_resource(&shared, token).unwrap();
+    drop(texture);
+    let second = device.open_shared_resource(&shared, token).unwrap();
+    assert!(first.same_object(&first.clone()));
+    assert!(!first.same_object(&second));
+    assert!(second.device().same_object(&device));
+    let view = device.create_render_target_view(&second).unwrap();
+    assert!(view.resource().same_object(&second));
+    assert!(view.device().same_object(&device));
+    drop((first, second));
+    assert!(device.open_shared_resource(&shared, token).is_ok());
+    drop(view);
+    assert!(matches!(
+        device.open_shared_resource(&shared, token),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+}

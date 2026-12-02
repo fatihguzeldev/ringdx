@@ -1,4 +1,5 @@
 use crate::{
+    direct3d::programmed::{self as legacy, interop::SharedTextureLease},
     dxgi,
     graphics::{Clear, Image, PixelFormat, RenderError, Renderer},
 };
@@ -58,13 +59,39 @@ impl Device {
         }
         Ok(Texture2D {
             device: self.clone(),
-            buffer,
+            storage: TextureStorage::BackBuffer(buffer),
+        })
+    }
+
+    pub fn open_shared_resource(
+        &self,
+        resources: &legacy::SharedResources,
+        token: legacy::SharedToken,
+    ) -> Result<Texture2D> {
+        self.0.check_live()?;
+        let adapter = self
+            .0
+            .adapter()
+            .desc()
+            .legacy_id()
+            .ok_or(Error::UNSUPPORTED)?;
+        let shared = SharedTextureLease::open(resources, token, adapter).map_err(|error| {
+            if error == legacy::Error::NOT_AVAILABLE {
+                Error::UNSUPPORTED
+            } else {
+                Error::INVALID_ARGUMENT
+            }
+        })?;
+        self.0.check_backend(shared.backend())?;
+        Ok(Texture2D {
+            device: self.clone(),
+            storage: TextureStorage::Shared(Rc::new(shared)),
         })
     }
 
     pub fn create_render_target_view(&self, resource: &Texture2D) -> Result<RenderTargetView> {
         self.0.check_live()?;
-        if !self.same_object(&resource.device) || !resource.buffer.is_writable() {
+        if !self.same_object(&resource.device) || !resource.is_writable() {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(RenderTargetView(Rc::new(resource.clone())))
@@ -74,7 +101,13 @@ impl Device {
 #[derive(Clone)]
 pub struct Texture2D {
     device: Device,
-    buffer: dxgi::BackBuffer,
+    storage: TextureStorage,
+}
+
+#[derive(Clone)]
+enum TextureStorage {
+    BackBuffer(dxgi::BackBuffer),
+    Shared(Rc<SharedTextureLease>),
 }
 
 impl Texture2D {
@@ -83,7 +116,11 @@ impl Texture2D {
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
-        self.buffer.same_object(&other.buffer)
+        match (&self.storage, &other.storage) {
+            (TextureStorage::BackBuffer(a), TextureStorage::BackBuffer(b)) => a.same_object(b),
+            (TextureStorage::Shared(a), TextureStorage::Shared(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -94,8 +131,18 @@ impl Texture2D {
         self.image().format()
     }
 
+    fn is_writable(&self) -> bool {
+        match &self.storage {
+            TextureStorage::BackBuffer(buffer) => buffer.is_writable(),
+            TextureStorage::Shared(_) => true,
+        }
+    }
+
     fn image(&self) -> &Image {
-        self.buffer.image()
+        match &self.storage {
+            TextureStorage::BackBuffer(buffer) => buffer.image(),
+            TextureStorage::Shared(shared) => shared.image(),
+        }
     }
 }
 

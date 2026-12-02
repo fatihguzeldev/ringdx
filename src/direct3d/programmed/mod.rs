@@ -94,7 +94,7 @@ pub use device::{Device, DeviceStatus, PresentStatus, PresentationParameters, Sw
 
 pub use state::{StateBlock, StateBlockKind, StreamBinding, TextureBinding};
 
-pub mod interop;
+pub(crate) mod interop;
 mod memory;
 mod sharing;
 pub use memory::{Residency, ResourceRef, TextureCreate, VolumeBox, VolumeLock};

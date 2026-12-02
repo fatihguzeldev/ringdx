@@ -3,8 +3,9 @@ impl Probe {
     pub async fn verify_d3d9_shared_texture(&mut self) -> Result<(), JsValue> {
         use d3d::programmed::{
             Factory, Pool, PresentationParameters, SharedResources, SharedTextureDesc, SurfaceKind,
-            Usage, interop::SharedContext11,
+            Usage,
         };
+        use ringdx::{direct3d11, dxgi};
         let factory = Factory::for_renderer(
             d3d::programmed::SdkProfile::D3d9Ex,
             Default::default(),
@@ -25,19 +26,25 @@ impl Probe {
             .open_texture(&mut reader, handle, desc)
             .map_err(js)?;
         let surface = imported.surface(0, 0).map_err(js)?;
-        let mut context = SharedContext11::new(factory.adapter_guid(0).map_err(js)?);
-        let rt = context
-            .open_shared_resource(&registry, handle)
-            .map_err(js)?;
+        let adapter = dxgi::AdapterDesc::new(factory.adapter_luid(0).map_err(js)?)
+            .with_legacy_id(factory.adapter_guid(0).map_err(js)?);
+        let dxgi = dxgi::Factory::new(vec![adapter]).map_err(js)?;
+        let device = direct3d11::Device::new(dxgi.enum_adapter(0).map_err(js)?, &self.renderer);
+        let context = device.immediate_context();
+        let shared = device.open_shared_resource(&registry, handle).map_err(js)?;
+        let target = device.create_render_target_view(&shared).map_err(js)?;
         let before = self.renderer.statistics();
         context
-            .clear_render_target_view(&rt, [1.0, 0.25, 0.0, 0.5])
+            .clear_render_target_view(&mut self.renderer, &target, [1.0, 0.25, 0.0, 0.5])
             .map_err(js)?;
         context.flush(&mut self.renderer).map_err(js)?;
-        if self.renderer.statistics().readbacks != before.readbacks
-            || rt.image().id() != surface.image().id()
+        let after = self.renderer.statistics();
+        if after.readbacks != before.readbacks
+            || after.texture_bytes_uploaded != before.texture_bytes_uploaded
         {
-            return Err(js("interop duplicated or read back the shared allocation"));
+            return Err(js(
+                "interop transferred shared texture contents through the CPU",
+            ));
         }
         let read = reader
             .create_surface(
@@ -63,10 +70,10 @@ impl Probe {
             ));
         }
         context
-            .clear_render_target_view(&rt, [0.0, 0.0, 1.0, 0.0])
+            .clear_render_target_view(&mut self.renderer, &target, [0.0, 0.0, 1.0, 0.0])
             .map_err(js)?;
-        drop((texture, rt, surface, imported));
-        if context.open_shared_resource(&registry, handle).is_ok() {
+        drop((texture, target, shared, surface, imported));
+        if device.open_shared_resource(&registry, handle).is_ok() {
             return Err(js(
                 "queued GPU command extended the legacy handle's lifetime",
             ));

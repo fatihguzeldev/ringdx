@@ -1,5 +1,5 @@
 use super::*;
-use crate::graphics::{Image, PixelFormat};
+use crate::graphics::{DeviceLoss, Image, PixelFormat};
 use std::{
     collections::HashMap,
     rc::{Rc, Weak},
@@ -84,10 +84,15 @@ pub(super) struct SharedBacking {
     pub(super) priority: std::cell::Cell<u32>,
     desc: Desc,
     adapter: [u8; 16],
+    backend: Option<DeviceLoss>,
     creator: u64,
     storage: Storage,
 }
 impl SharedBacking {
+    pub(super) fn backend(&self) -> Option<&DeviceLoss> {
+        self.backend.as_ref()
+    }
+
     pub(super) fn interop_image(&self) -> Result<Image> {
         if let (Desc::Texture(d), Storage::Texture(levels)) = (&self.desc, &self.storage)
             && d.kind == TextureKind::Texture2D
@@ -194,6 +199,7 @@ impl SharedResources {
             adapter: device
                 .factory()
                 .adapter_guid(device.creation_parameters().adapter)?,
+            backend: device.factory().backend_loss(),
             creator: device.process_id(),
         });
         if self.tokens.len() == self.tokens.capacity() {

@@ -549,13 +549,17 @@ impl Renderer {
                 }
             })
         });
+        let v = draw.viewport;
+        let right = v.x + v.width;
+        let bottom = v.y + v.height;
         let scissor = bounds.map(|bounds| {
-            draw.scissor.map_or(bounds, |rect| Rect {
-                left: rect.left.max(bounds.left),
-                top: rect.top.max(bounds.top),
-                right: rect.right.min(bounds.right),
-                bottom: rect.bottom.min(bounds.bottom),
-            })
+            let rect = draw.scissor.unwrap_or(bounds);
+            Rect {
+                left: rect.left.max(bounds.left).max(v.x.floor() as u32),
+                top: rect.top.max(bounds.top).max(v.y.floor() as u32),
+                right: rect.right.min(bounds.right).min(right.floor() as u32),
+                bottom: rect.bottom.min(bounds.bottom).min(bottom.floor() as u32),
+            }
         });
         let empty_scissor =
             scissor.is_some_and(|rect| rect.left >= rect.right || rect.top >= rect.bottom);
@@ -615,11 +619,20 @@ impl Renderer {
                 draw.pipeline.topology,
                 Assembly::Triangles | Assembly::TriangleStrip
             );
+        let extent = self.limits.max_texture_dimension_2d as f32;
+        let headroom = 2.0 * extent;
+        let software_viewport = v.width > extent
+            || v.height > extent
+            || v.x < -headroom
+            || v.y < -headroom
+            || right > headroom - 1.0
+            || bottom > headroom - 1.0;
         if first_attachment.is_none()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines
             || wireframe
+            || software_viewport
             || draw
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))

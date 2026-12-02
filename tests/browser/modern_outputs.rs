@@ -315,6 +315,41 @@ impl Probe {
             .map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
         read(renderer, &textures[0], [0, 0, 255, 255]).await?;
+        context
+            .set_viewport(Some(Viewport {
+                x: -20_000.,
+                y: -20_000.,
+                width: 20_002.,
+                height: 20_002.,
+                ..viewport
+            }))
+            .map_err(js)?;
+        context.set_render_target(Some(&views[0])).map_err(js)?;
+        context.set_pixel_shader(Some(&color)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &views[0], [1., 0., 0., 1.])
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &textures[0])
+            .map_err(js)?;
+        let mapped = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        for (index, rgba) in mapped.bytes().unwrap().chunks_exact(4).enumerate() {
+            let expected = if index % 4 < 2 && index / 4 < 2 {
+                [0, 255, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            };
+            if rgba != expected {
+                return Err(js(format!(
+                    "oversized D3D11 viewport pixel {index}: {rgba:?}"
+                )));
+            }
+        }
+        mapped.unmap().map_err(js)?;
         context.set_viewport(Some(viewport)).map_err(js)?;
         context.set_pixel_shader(Some(&multi)).map_err(js)?;
         context.set_blend_state(None, None, 0x55).map_err(js)?;

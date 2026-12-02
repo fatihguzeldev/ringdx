@@ -62,6 +62,7 @@ pub(super) struct State {
     assemble: Option<wgpu::ComputePipeline>,
     strips: Option<Strips>,
     passthrough_count: Option<wgpu::ComputePipeline>,
+    passthrough_assembly: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<*const GeometryShader, Compiled>,

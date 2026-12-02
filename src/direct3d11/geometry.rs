@@ -230,6 +230,8 @@ pub(super) fn link_raster(
                 InputTopology::Regular(
                     topology @ (Assembly::Points | Assembly::Lines | Assembly::Triangles),
                 ) => topology,
+                InputTopology::Regular(Assembly::LineStrip) => Assembly::Lines,
+                InputTopology::Regular(Assembly::TriangleStrip) => Assembly::Triangles,
                 InputTopology::Patch(_) if !rasterized => Assembly::Points,
                 _ => return Err(Error::UNSUPPORTED),
             };

@@ -465,7 +465,7 @@ impl Probe {
                 StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
-            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
         };
 
         let renderer = &mut self.renderer;
@@ -579,6 +579,54 @@ impl Probe {
             return Err(js("NULL GS stream output store crossed its complete-primitive capacity"));
         }
         map.unmap().map_err(js)?;
+
+        let capture_alpha = device.create_geometry_shader_with_stream_output(&bytecode, &[
+            StreamOutputElement { output_slot: 0, ..elements[2] },
+        ], &[4], false).map_err(js)?;
+        let mut distinct = vertices;
+        for (index, row) in distinct.iter_mut().enumerate() {
+            row[6] = 10.0 + index as f32;
+        }
+        let input = buffer(bytemuck::bytes_of(&distinct), BufferBind::VERTEX)?;
+        let mut strip = vec![u16::MAX; 8202];
+        strip[8194..].copy_from_slice(&[2, 3, 4, 5, u16::MAX, 1, 2, 3]);
+        let strip = buffer(bytemuck::cast_slice(&strip), BufferBind::INDEX)?;
+        let list = buffer(bytemuck::cast_slice(&[1u32, 2, u32::MAX, 3, 4, 5, u32::MAX, 6, 5]), BufferBind::INDEX)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 44, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        context.set_geometry_shader(Some(&capture_alpha)).map_err(js)?;
+        context.set_input_layout(Some(&source_layout)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&input), 28, 0).map_err(js)?;
+        let cases: [(_, _, &[f32]); 4] = [
+            (Assembly::TriangleStrip, None, &[11., 12., 13., 12., 14., 13.]),
+            (Assembly::TriangleStrip, Some((&strip, IndexWidth::U16, 4, 8197, 3)),
+                &[11., 12., 13., 12., 14., 13., 10., 11., 12.]),
+            (Assembly::Triangles, Some((&list, IndexWidth::U32, 0, 9, 0)), &[12., 13., 14.]),
+            (Assembly::LineStrip, None, &[11., 12., 12., 13., 13., 14.]),
+        ];
+        for (topology, indices, expected) in cases {
+            let target = buffer(bytemuck::bytes_of(&[marker; 11]), BufferBind::STREAM_OUTPUT)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &target, offset: 0 })]).map_err(js)?;
+            context.set_topology(Some(topology)).map_err(js)?;
+            if let Some((indices, width, offset, count, first)) = indices {
+                context.set_index_buffer(Some(indices), width, offset).map_err(js)?;
+                context.draw_indexed(renderer, count, first, -1).map_err(js)?;
+            } else {
+                context.draw(renderer, 4, 1).map_err(js)?;
+            }
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &staging, &target).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let mut data = [marker; 11];
+            for (slot, value) in data.iter_mut().zip(expected) {
+                *slot = value.to_bits();
+            }
+            if map.bytes().unwrap() != bytemuck::bytes_of(&data) {
+                return Err(js(format!("NULL GS {topology:?} primitive order: {:x?}", map.bytes().unwrap())));
+            }
+            map.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

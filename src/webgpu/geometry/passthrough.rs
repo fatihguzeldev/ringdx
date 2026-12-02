@@ -1,6 +1,9 @@
 use super::{
     CapturedGeometry, Page, Renderer, Result, SCRATCH_BYTES, THREADS, bind, encode, kernel,
 };
+
+mod assembly;
+
 use crate::{
     graphics::{
         RenderError,
@@ -9,7 +12,10 @@ use crate::{
     },
     webgpu::{modern::IndirectRaster, predication::Arguments},
 };
+use assembly::PrimitiveAssembly;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
+
+const INDEXED_ASSEMBLY_PAGE: u32 = 8192;
 
 impl Renderer {
     pub(super) fn run_passthrough(
@@ -24,15 +30,25 @@ impl Renderer {
         let plan = geometry.pipeline;
         let corners = match plan.topology() {
             InputTopology::Regular(Assembly::Points) => 1,
-            InputTopology::Regular(Assembly::Lines) => 2,
-            InputTopology::Regular(Assembly::Triangles) => 3,
+            InputTopology::Regular(Assembly::Lines | Assembly::LineStrip) => 2,
+            InputTopology::Regular(Assembly::Triangles | Assembly::TriangleStrip) => 3,
             InputTopology::Patch(corners) => u32::from(corners),
-            _ => return Err(RenderError::Unsupported),
         };
         let registers = plan.capture_register_count();
         let valid_vertices = draw.range.end - draw.range.start;
-        let primitives = valid_vertices / corners;
-        if primitives == 0 {
+        let strip = matches!(
+            plan.topology(),
+            InputTopology::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
+        );
+        let indexed = draw.indices.is_some();
+        let units = if indexed {
+            valid_vertices
+        } else if strip {
+            valid_vertices.saturating_sub(corners - 1)
+        } else {
+            valid_vertices / corners
+        };
+        if valid_vertices < corners {
             return Ok(());
         }
 
@@ -96,7 +112,9 @@ impl Renderer {
         let bounds = guarded.as_ref().or(bounds);
         let [input_stride, output_stride] =
             [(plan.input_register_count() + 1) * 16, registers * 16];
-        let per_vertex = u64::from(input_stride + output_stride);
+        let assemble_primitives = strip || indexed;
+        let per_vertex =
+            u64::from(input_stride + output_stride + 4 * u32::from(assemble_primitives));
         let buffer_limit = self
             .limits
             .max_buffer_size
@@ -109,7 +127,12 @@ impl Renderer {
         if max_patches == 0 {
             return Err(RenderError::Unsupported);
         }
-        let max_patches = primitives.min(max_patches as u32);
+        let max_patches = units.min(max_patches as u32);
+        let max_patches = if indexed {
+            max_patches.min(INDEXED_ASSEMBLY_PAGE)
+        } else {
+            max_patches
+        };
         let vertex_input = self.geometry_buffer(max_patches * corners, input_stride)?;
         let vertex_output = self.geometry_buffer(max_patches * corners, output_stride)?;
         let capture_input =
@@ -123,30 +146,56 @@ impl Renderer {
             stride: output_stride,
             per_instance: false,
         })];
+        let assembly = assemble_primitives
+            .then(|| PrimitiveAssembly::new(self, draw, bounds, max_patches * corners))
+            .transpose()?;
+        let assembled = assembly.as_ref().map(|assembly| Draw {
+            indices: Some(&assembly.indices),
+            base_vertex: if indexed {
+                draw.base_vertex
+            } else {
+                draw.range.start as i32
+            },
+            range: 0..max_patches * corners,
+            instances: draw.instances.clone(),
+            raster: draw.raster.clone(),
+            predicate: None,
+            ..*draw
+        });
         let result = (|| {
             for instance in 0..(draw.instances.end - draw.instances.start) {
-                for first in (0..primitives).step_by(max_patches as usize) {
-                    let count = (primitives - first).min(max_patches);
+                for first in (0..units).step_by(max_patches as usize) {
+                    let count = (units - first).min(max_patches);
                     self.flush()?;
                     let mut encoder = self.device.create_command_encoder(&Default::default());
+                    let page = Page {
+                        count,
+                        first_primitive: first,
+                        first_instance: instance,
+                        primitives_per_instance: units,
+                    };
+                    let arguments = if let Some(assembly) = &assembly {
+                        assembly.encode(self, &mut encoder, draw, &page, corners, strip)
+                    } else {
+                        self.passthrough_arguments(&mut encoder, bounds, [first, count, corners, 0])
+                    };
+                    let page = if assemble_primitives {
+                        Page {
+                            first_primitive: 0,
+                            primitives_per_instance: count,
+                            ..page
+                        }
+                    } else {
+                        page
+                    };
                     self.capture_geometry_inputs(
                         &mut encoder,
-                        draw,
+                        assembled.as_ref().unwrap_or(draw),
                         geometry,
-                        &Page {
-                            count,
-                            first_primitive: first,
-                            first_instance: instance,
-                            primitives_per_instance: primitives,
-                        },
+                        &page,
                         corners,
                         (&vertex_input, &capture_input, &capture_output),
                     )?;
-                    let arguments = self.passthrough_arguments(
-                        &mut encoder,
-                        bounds,
-                        [first, count, corners, 0],
-                    );
                     self.encode_stream_output(
                         &mut encoder,
                         geometry,

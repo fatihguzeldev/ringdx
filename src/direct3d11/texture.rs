@@ -255,15 +255,13 @@ impl Device {
         }
         let mut max_extent = self.context_state().limits.texture_2d;
         if let Some(level) = self.feature_level() {
-            max_extent = max_extent.min(level.minimum_limits().texture_2d);
+            let requirements = level.minimum_limits();
+            max_extent = max_extent.min(if cube {
+                requirements.texture_cube
+            } else {
+                requirements.texture_2d
+            });
             if level <= FeatureLevel::Level9_3 {
-                if cube {
-                    max_extent = max_extent.min(if level <= FeatureLevel::Level9_2 {
-                        512
-                    } else {
-                        4096
-                    });
-                }
                 if desc.bind.0 == 0 && !staging
                     || (desc.mip_levels > 1 || cube)
                         && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two())

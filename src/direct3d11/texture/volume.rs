@@ -84,12 +84,7 @@ impl Device {
         }
         let mut limit = self.context_state().limits.texture_3d.min(2048);
         if let Some(level) = self.feature_level() {
-            let profile_limit = match level {
-                FeatureLevel::Level9_1 => 256,
-                FeatureLevel::Level9_2 | FeatureLevel::Level9_3 => 512,
-                _ => level.minimum_limits().texture_3d,
-            };
-            limit = limit.min(profile_limit);
+            limit = limit.min(level.minimum_limits().texture_3d);
             if level <= FeatureLevel::Level9_3 && !dims.into_iter().all(u32::is_power_of_two) {
                 return Err(Error::INVALID_ARGUMENT);
             }

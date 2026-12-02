@@ -404,3 +404,45 @@ fn native_level_nine_uses_downlevel_shaders_and_ia_rules() {
         Err(Error::INVALID_ARGUMENT)
     );
 }
+
+#[test]
+fn feature_level_nine_volume_limit_does_not_inherit_renderer_capacity() {
+    use crate::direct3d11::{Texture3DDesc, TextureBind, TextureUsage};
+
+    let factory = factory();
+    let renderer = Backend::default();
+    let desc = Texture3DDesc {
+        width: 256,
+        height: 1,
+        depth: 1,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::SHADER_RESOURCE,
+        usage: TextureUsage::Default,
+    };
+    for level in [
+        FeatureLevel::Level9_1,
+        FeatureLevel::Level9_2,
+        FeatureLevel::Level9_3,
+    ] {
+        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_| Ok(level))
+            .unwrap()
+            .make_device(&renderer);
+        assert!(device.create_texture_3d(desc, None).is_ok());
+        assert_eq!(
+            device
+                .create_texture_3d(Texture3DDesc { width: 512, ..desc }, None)
+                .err(),
+            Some(Error::UNSUPPORTED)
+        );
+    }
+    let mid = prepare(&factory, &renderer, DeviceRequest::default(), |_| {
+        Ok(FeatureLevel::Level10_0)
+    })
+    .unwrap()
+    .make_device(&renderer);
+    assert!(
+        mid.create_texture_3d(Texture3DDesc { width: 512, ..desc }, None)
+            .is_ok()
+    );
+}

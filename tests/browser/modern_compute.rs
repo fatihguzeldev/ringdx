@@ -145,8 +145,69 @@ impl Probe {
         }
         mapping.unmap().map_err(js)?;
         verify_gpu_uniform_draws(&mut self.renderer, &device).await?;
+        verify_compute_atomics(&mut self.renderer, &device).await?;
         verify_indirect_dispatch(&mut self.renderer, &device).await
     }
+}
+
+async fn verify_compute_atomics(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{
+        BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode,
+    };
+
+    let context = device.immediate_context();
+    let initial = [5u32, 0xffff_fff9, 4, 0];
+    let desc = BufferDesc {
+        byte_width: 16,
+        bind: BufferBind::UNORDERED_ACCESS,
+        usage: BufferUsage::Default,
+    };
+    let storage = device
+        .create_storage_buffer(
+            desc,
+            BufferLayout::Structured { stride: 16 },
+            Some(bytemuck::bytes_of(&initial)),
+        )
+        .map_err(js)?;
+    let view = device
+        .create_buffer_unordered_access_view(&storage, 0..1)
+        .map_err(js)?;
+    let shader = device
+        .create_compute_shader(&modern_shader_bytes::compute_structured_atomic_shader())
+        .map_err(js)?;
+    let staging = device
+        .create_buffer(
+            BufferDesc {
+                usage: BufferUsage::Staging(CpuAccess::Read),
+                bind: BufferBind(0),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    context.set_compute_shader(Some(&shader)).map_err(js)?;
+    context
+        .set_compute_unordered_access_view(0, Some(&view))
+        .map_err(js)?;
+    context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+    context
+        .copy_buffer_with_renderer(renderer, &staging, &storage)
+        .map_err(js)?;
+    let map = context
+        .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+        .await
+        .map_err(js)?;
+    let expected = [8u32, 0xffff_fff8, 9, 0xffff_fff9];
+    if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+        return Err(js(format!(
+            "compute atomic results differed: {:?}",
+            map.bytes()
+        )));
+    }
+    map.unmap().map_err(js)
 }
 
 async fn verify_indirect_dispatch(

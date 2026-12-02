@@ -1104,6 +1104,11 @@ pub fn denorm_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
+    varying_shader_pair(count, false)
+}
+
+#[allow(dead_code)]
+pub fn varying_shader_pair(count: u32, pixel_uav: bool) -> (Vec<u8>, Vec<u8>) {
     assert!((1..32).contains(&count));
     let names: Vec<_> = (1..=count).map(|index| format!("VARY{index}")).collect();
     let mut varyings = vec![("SV_Position", 1, 0)];
@@ -1127,6 +1132,9 @@ pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
     for index in 1..=count {
         pixel.extend([0x0300_1062, 0x0010_10f2, index]); // dcl_input_ps linear vN
     }
+    if pixel_uav {
+        pixel.extend([0x0300_009d, 0x0011_e000, 1]); // dcl_uav_raw u1
+    }
     #[rustfmt::skip]
     pixel.extend([
         0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
@@ -1143,6 +1151,11 @@ pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
             0x0010_1e46,
             index,
         ]); // add r0, r0, vN
+    }
+    if pixel_uav {
+        // atomic_or u1, l(0,0,0,0), l(0x21)
+        #[rustfmt::skip]
+        pixel.extend([0x0a00_00aa, 0x0011_e000, 1, 0x0000_4002, 0, 0, 0, 0, 0x0000_4001, 0x21]);
     }
     pixel.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0100_003e]);
     (

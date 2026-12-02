@@ -763,9 +763,6 @@ impl Renderer {
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
         let pull_varyings = wide_varyings && captured;
-        if pull_varyings && !draw.pipeline.pixel_uavs.is_empty() {
-            return Err(RenderError::Unsupported);
-        }
         let pulled = pull_varyings || input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
         let available_streams = if overflow {
             guest_streams(&self.limits)

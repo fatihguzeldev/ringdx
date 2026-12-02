@@ -33,8 +33,9 @@ impl Probe {
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                InputElement, MapMode, OutputUav, OutputUavSlot, StreamOutputElement,
+                StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
             },
             graphics::{
                 Cull,
@@ -264,11 +265,24 @@ impl Probe {
         let wide = device.create_domain_shader(&modern_shader_bytes::wide_tessellation_domain())
             .map_err(|error| js(format!("wide domain shader: {error:?}")))?;
         context.set_domain_shader(Some(&wide)).map_err(js)?;
+        let uav_data = device.create_storage_buffer(
+            BufferDesc {byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default},
+            BufferLayout::Raw, None,
+        ).map_err(js)?;
+        let uav = device.create_buffer_unordered_access_view(&uav_data, 0..1).map_err(js)?;
+        let uav_readback = device.create_buffer(
+            BufferDesc {byte_width: 4, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read)},
+            None,
+        ).map_err(js)?;
+        context.set_output_merger(
+            Some((&[Some(&target)], None)),
+            Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&uav)), initial_count: u32::MAX}])),
+        ).map_err(js)?;
         for (varyings, red, green) in [
             (1, [255, 0, 0, 255], [0, 255, 0, 255]),
             (31, [255, 60, 30, 255], [120, 255, 30, 255]),
         ] {
-            let (_, bytes) = modern_shader_bytes::varying_shaders(varyings);
+            let (_, bytes) = modern_shader_bytes::varying_shader_pair(varyings, varyings == 31);
             let shader = device.create_pixel_shader(&bytes).map_err(js)?;
             context.set_pixel_shader(Some(&shader)).map_err(js)?;
             context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
@@ -286,6 +300,12 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        context.copy_buffer_with_renderer(renderer, &uav_readback, &uav_data).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &uav_readback, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != 0x21u32.to_le_bytes() {
+            return Err(js(format!("Tessellated pixel UAV atomic differed: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
         let auxiliary = device.create_texture_2d(desc, None).map_err(js)?;
         let auxiliary_target = device.create_render_target_view(&auxiliary).map_err(js)?;
         let shaped = device.create_domain_shader(&modern_shader_bytes::tessellation_interpolation_domain())

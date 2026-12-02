@@ -35,6 +35,11 @@ pub(in crate::shaders::dxbc) fn emit_captured_interpolation(
     emit_constants(&mut result, pixel);
     textures::emit(&mut result, &[pixel], uses_texture_load);
     emit_numeric_helpers(&mut result, &[pixel]);
+    super::compute::emit_storage_bindings(
+        &mut result,
+        pixel,
+        crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
+    );
     let words = stride / 4;
     writeln!(result, "@group(3) @binding(2) var<storage, read> dx_capture_input: array<u32>;
 fn dx_capture_register(row: u32, slot: u32) -> {BITS} {{

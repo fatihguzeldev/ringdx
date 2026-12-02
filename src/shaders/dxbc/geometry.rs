@@ -117,6 +117,8 @@ impl GeometryShader {
                 param.system_value,
                 SystemValue::Arbitrary
                     | SystemValue::Position
+                    | SystemValue::ClipDistance
+                    | SystemValue::CullDistance
                     | SystemValue::PrimitiveId
                     | SystemValue::GeometryInstanceId
             )
@@ -124,10 +126,11 @@ impl GeometryShader {
             .iter()
             .flatten()
             .any(|param| match param.system_value {
-                SystemValue::Arbitrary | SystemValue::Position => false,
-                SystemValue::ViewportArrayIndex
-                | SystemValue::RenderTargetArrayIndex
-                | SystemValue::PrimitiveId => {
+                SystemValue::Arbitrary
+                | SystemValue::Position
+                | SystemValue::ClipDistance
+                | SystemValue::CullDistance => false,
+                SystemValue::ViewportArrayIndex | SystemValue::RenderTargetArrayIndex | SystemValue::PrimitiveId => {
                     param.mask.count_ones() != 1
                         || param.component_type != super::ComponentType::Uint
                         || param.semantic_index != 0

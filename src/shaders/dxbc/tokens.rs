@@ -2580,6 +2580,8 @@ impl Program {
                     let (system, semantic_index) = match code {
                         96 | 97 | 99 | 100 | 102 | 103 => match operands.take()? {
                             1 => (SystemValue::Position, None),
+                            2 => (SystemValue::ClipDistance, None),
+                            3 => (SystemValue::CullDistance, None),
                             system @ (4 | 5)
                                 if stage == Stage::Pixel
                                     || stage == Stage::Geometry && code >= 102 =>
@@ -2653,6 +2655,15 @@ impl Program {
                         || stage == Stage::Pixel && system == SystemValue::PrimitiveId && mode != 1
                     {
                         return Err(ShaderError::invalid(at, "invalid DXBC interpolation mode"));
+                    }
+                    if stage == Stage::Pixel
+                        && system == SystemValue::ClipDistance
+                        && !matches!(mode, 2 | 3)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC clip distance needs perspective interpolation",
+                        ));
                     }
                     if (98..=100).contains(&code) {
                         for (i, slot) in program.interpolation[register as usize]

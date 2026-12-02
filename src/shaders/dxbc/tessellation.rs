@@ -93,7 +93,10 @@ impl DomainShader {
             || input.iter().chain(&output).any(|param| {
                 !matches!(
                     param.system_value,
-                    SystemValue::Arbitrary | SystemValue::Position
+                    SystemValue::Arbitrary
+                        | SystemValue::Position
+                        | SystemValue::ClipDistance
+                        | SystemValue::CullDistance
                 )
             })
             || patch.iter().any(|param| {
@@ -253,7 +256,10 @@ impl HullShader {
             || input.iter().chain(&output).any(|param| {
                 !matches!(
                     param.system_value,
-                    SystemValue::Arbitrary | SystemValue::Position
+                    SystemValue::Arbitrary
+                        | SystemValue::Position
+                        | SystemValue::ClipDistance
+                        | SystemValue::CullDistance
                 )
             })
             || patch.iter().any(|param| {

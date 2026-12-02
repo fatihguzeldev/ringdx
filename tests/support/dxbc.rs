@@ -3,6 +3,75 @@ pub fn vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn distance_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_005f, 0x0010_10f2, 0,
+        0x0300_005f, 0x0010_10f2, 1,
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0.xyzw, position
+        0x0400_0067, 0x0010_2032, 1, 2, // dcl_output_siv o1.xy, clipDistance
+        0x0400_0067, 0x0010_20c2, 1, 3, // dcl_output_siv o1.zw, cullDistance
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
+        0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 1,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0), ("DISTANCE", 0, 1)],
+        &[
+            ("SV_Position", 1, 0),
+            ("SV_ClipDistance", 2, 1),
+            ("SV_CullDistance", 3, 1),
+        ],
+        &code,
+    )
+}
+
+#[allow(dead_code)]
+pub fn distance_pixel_shader(interpolation: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_0064 | (interpolation << 11), 0x0010_1032, 1, 2, // dcl_input_ps_siv linear v1.xy, clipDistance
+        0x0400_0864, 0x0010_10c2, 1, 3, // dcl_input_ps_siv constant v1.zw, cullDistance
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 1,
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_ClipDistance", 2, 1), ("SV_CullDistance", 3, 1)],
+        &[("SV_Target", 64, 0)],
+        &code,
+    )
+}
+
+#[allow(dead_code)]
+pub fn distance_geometry_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0100_185d, // dcl_input_primitive triangle
+        0x0100_285c, // dcl_output_topology trianglestrip
+        0x0200_005e, 3,
+        0x0500_0061, 0x0020_10f2, 3, 0, 1,
+        0x0500_0061, 0x0020_1032, 3, 1, 2,
+        0x0500_0061, 0x0020_10c2, 3, 1, 3,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0400_0067, 0x0010_2032, 1, 2,
+        0x0400_0067, 0x0010_20c2, 1, 3,
+    ];
+    for row in 0..3 {
+        code.extend([
+            0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, row, 0,
+            0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, row, 1,
+            0x0100_0013, // emit
+        ]);
+    }
+    code.push(0x0100_003e);
+    let signature = [("SV_Position", 1, 0), ("SV_ClipDistance", 2, 1), ("SV_CullDistance", 3, 1)];
+    shader(0x0002_0050, &signature, &signature, &code)
+}
+
+#[allow(dead_code)]
 pub fn texture_coordinate_vertex_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
@@ -2679,6 +2748,8 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
+            (2, _) => (0, 3, 3),
+            (3, _) => (0, 3, 12),
             (4..=10 | 66, _) => (0, 1, 1),
             (14 | 65 | 67 | 68, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),

@@ -13,6 +13,27 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn clip_cull_distances_are_float_and_allow_distinct_modes_in_one_register() {
+    let vs = Shader::parse(&fixtures::distance_vertex_shader(), ShaderStage::Vertex).unwrap();
+    for allowed in [2, 3] {
+        let ps = Shader::parse(
+            &fixtures::distance_pixel_shader(allowed),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        let pipeline = Pipeline::link(&vs, &ps).unwrap();
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    assert!(Shader::parse(&fixtures::distance_pixel_shader(4), ShaderStage::Pixel).is_err());
+}
+
+#[test]
 fn parses_full_pixel_constants_with_typed_uav_dimensions() {
     Shader::parse(
         &fixtures::constant_shader_typed_dimensions(3),

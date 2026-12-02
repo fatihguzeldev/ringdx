@@ -1246,7 +1246,10 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
     for input in &pixel.input {
         if !matches!(
             input.system_value,
-            SystemValue::Arbitrary | SystemValue::RenderTargetArrayIndex
+            SystemValue::Arbitrary
+                | SystemValue::RenderTargetArrayIndex
+                | SystemValue::ClipDistance
+                | SystemValue::CullDistance
         ) {
             continue;
         }

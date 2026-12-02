@@ -81,6 +81,8 @@ pub enum DownlevelProfile {
 pub enum SystemValue {
     Arbitrary,
     Position,
+    ClipDistance,
+    CullDistance,
     RenderTargetArrayIndex,
     ViewportArrayIndex,
     Target,
@@ -96,6 +98,12 @@ pub enum SystemValue {
     Coverage,
     TessFactor,
     InsideTessFactor,
+}
+
+impl SystemValue {
+    pub(crate) fn is_clip_or_cull(self) -> bool {
+        matches!(self, Self::ClipDistance | Self::CullDistance)
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -817,6 +825,7 @@ impl Shader {
                 (ShaderStage::Pixel, SystemValue::Position) => {
                     param.component_type == ComponentType::Float
                 }
+                (ShaderStage::Pixel, SystemValue::ClipDistance | SystemValue::CullDistance) => true,
                 (
                     ShaderStage::Pixel,
                     SystemValue::FrontFace
@@ -864,6 +873,9 @@ impl Shader {
                     param.mask == 15
                         && param.component_type == ComponentType::Float
                         && param.semantic_index == 0
+                }
+                (ShaderStage::Vertex, SystemValue::ClipDistance | SystemValue::CullDistance) => {
+                    true
                 }
                 (ShaderStage::Pixel, SystemValue::Target) => {
                     (downlevel.is_none() || param.component_type == ComponentType::Float)

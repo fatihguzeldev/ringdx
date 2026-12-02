@@ -348,6 +348,8 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
             }
             0 => SystemValue::Arbitrary,
             1 => SystemValue::Position,
+            2 => SystemValue::ClipDistance,
+            3 => SystemValue::CullDistance,
             4 => SystemValue::RenderTargetArrayIndex,
             5 => SystemValue::ViewportArrayIndex,
             6 => SystemValue::VertexId,
@@ -393,6 +395,18 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
                 "invalid DXBC signature register or mask",
             ));
         }
+        if system_value.is_clip_or_cull()
+            && (component_type != ComponentType::Float
+                || !semantic.eq_ignore_ascii_case(match system_value {
+                    SystemValue::ClipDistance => "SV_ClipDistance",
+                    _ => "SV_CullDistance",
+                }))
+        {
+            return Err(ShaderError::invalid(
+                at,
+                "invalid DXBC clip/cull distance signature",
+            ));
+        }
         if result.iter().any(|other| {
             (other.location == location && other.mask & mask != 0)
                 || (other.semantic_index == semantic_index
@@ -411,6 +425,20 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
             mask,
             system_value,
         });
+    }
+    for signature in &streams {
+        let registers = signature
+            .iter()
+            .filter(|entry| entry.system_value.is_clip_or_cull())
+            .fold(0u32, |registers, entry| {
+                registers | (1u32 << entry.location)
+            });
+        if registers.count_ones() > 2 {
+            return Err(ShaderError::invalid(
+                part.offset,
+                "DXBC clip/cull distances exceed two registers",
+            ));
+        }
     }
     Ok(streams)
 }

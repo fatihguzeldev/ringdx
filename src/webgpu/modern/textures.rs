@@ -401,19 +401,10 @@ pub(super) fn validate(
     if limits.max_bind_groups <= GROUP {
         return Err(RenderError::Unsupported);
     }
-    if draw.pipeline.uses_texture_load() {
-        let ids = draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id();
-        let mut uniforms = [1 + u32::from(ids), 1];
-        for buffer in draw.pipeline.constant_buffers() {
-            uniforms[stage_index(buffer.stage.into())] += 1;
-        }
-        if TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
-            || uniforms
-                .into_iter()
-                .any(|count| count > limits.max_uniform_buffers_per_shader_stage)
-        {
-            return Err(RenderError::Unsupported);
-        }
+    if draw.pipeline.uses_texture_load()
+        && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
+    {
+        return Err(RenderError::Unsupported);
     }
     let program = Resources::from(draw.pipeline.as_ref());
     let mut texture_counts = [0; 2];

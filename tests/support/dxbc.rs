@@ -1514,6 +1514,9 @@ fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32], dimensions
     for slot in uavs + 1..=uavs + dimensions {
         code.extend([0x0400_189c, 0x0011_e000, slot, 0x4444]); // RWTexture2D<uint>
     }
+    if dimensions != 0 {
+        code.extend([0x0400_1858, 0x0010_7000, 127, 0x5555]); // Texture2D<float> t127
+    }
     for &slot in buffers {
         if slot == 5 {
             code.extend([0x0400_00a2, 0x0010_7000, slot, 8]); // StructuredBuffer<float2>
@@ -1616,6 +1619,11 @@ fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32], dimensions
             0x0010_0e46,
             0,
         ]);
+    }
+    if dimensions != 0 {
+        // ld r1.z, l(0,0,0,0), t127.xxxx; add r0.z, r0, r1
+        code.extend([0x0a00_002d, 0x0010_0042, 1, 0x4002, 0, 0, 0, 0, 0x0010_7006, 127]);
+        code.extend([0x0700_0000, 0x0010_0042, 0, 0x0010_0e46, 0, 0x0010_0e46, 1]);
     }
     let output = u32::from(!pixel);
     code.extend([0x0500_0036, 0x0010_20f2, output, 0x0010_0e46, 0]);

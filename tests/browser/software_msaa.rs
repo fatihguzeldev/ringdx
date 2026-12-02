@@ -1842,7 +1842,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
-                InputElement, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+                InputElement, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind,
+                TextureData, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -2077,6 +2078,21 @@ impl Probe {
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         ctx.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots)))
             .map_err(|err| js(format!("D3D11 typed UAV dimension output bindings: {err:?}")))?;
+        let source = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    format: PixelFormat::R8Unorm,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                Some(&[TextureData {
+                    bytes: &[32, 0, 0, 0],
+                    row_pitch: 2,
+                }]),
+            )
+            .map_err(js)?;
+        let srv = device.create_shader_resource_view(&source, 0, 1).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 127, Some(&srv)).map_err(js)?;
         for counted in [true, false] {
             let query = counted
                 .then(|| device.create_occlusion_query())
@@ -2097,7 +2113,7 @@ impl Probe {
                 .await
                 .map_err(js)?;
             let actual = &read.bytes().unwrap()[..4];
-            if actual != [64, 64, 191, 255] {
+            if actual != [64, 64, 223, 255] {
                 return Err(js(format!(
                     "14 PS constants + typed UAV dimensions with counted={counted} rendered {actual:?}"
                 )));

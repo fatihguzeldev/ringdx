@@ -559,31 +559,32 @@ impl Renderer {
         } else {
             Some(self.software_native_color(source)?)
         };
-        let from = match &imported {
-            Some(native) => native.words.clone(),
-            None => self.software_surface(source)?,
-        };
+        let packed = imported
+            .is_none()
+            .then(|| self.packed_surface(source))
+            .transpose()?;
+        let rows = packed
+            .as_ref()
+            .map_or(source.height(), |surface| surface.slab_at(0).rows);
+        let slabs = imported
+            .iter()
+            .map(|native| (0, source.height(), &native.words))
+            .chain(packed.iter().flat_map(|surface| {
+                surface
+                    .slabs()
+                    .map(|slab| (slab.first_row, slab.rows, &slab.words))
+            }));
         let to = self.realize(dest, predicate.is_none())?;
         let format = to.gpu.texture.format();
         let bytes = format
             .block_copy_size(None)
             .ok_or(RenderError::Unsupported)?;
         let pitch = (dest.width() * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let size = u64::from(pitch) * u64::from(dest.height());
-        if size
-            > self
-                .limits
-                .max_buffer_size
-                .min(self.limits.max_storage_buffer_binding_size)
-        {
+        let size = u64::from(pitch) * u64::from(rows);
+        if size > self.packed_storage_limit() {
             return Err(RenderError::OutOfMemory);
         }
         let pixels_per_cell = (4 / bytes).max(1);
-        let groups = [
-            source.width().div_ceil(8 * pixels_per_cell),
-            source.height().div_ceil(8),
-        ];
-        let guarded = self.guard_software_dispatch(predicate, groups)?;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software color resolve"),
             size,
@@ -593,37 +594,39 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let [r, g, b, a] = layout.widths;
-        let params = uniform(
-            &self.device,
-            &[
-                source.width(),
-                source.height(),
-                pitch / 4,
-                layout.kind as u32,
-                r,
-                g,
-                b,
-                a,
-                layout.words(),
-                bytes,
-                match source.format() {
-                    PixelFormat::Typed(packed) if packed.packed16_channels().is_some() => 2,
-                    _ => u32::from(format == super::image::COLOR),
-                },
-                source.sample_count(),
-            ],
-        );
-        let pipeline = self.software.resolve.get_or_insert_with(|| {
-            let shader = [RASTER, OUTPUT, COLOR, include_str!("software/resolve.wgsl")].join("\n");
-            kernel(
-                &self.device,
-                "Direct3D software color resolve",
-                &shader,
-                "resolve_samples",
-            )
-        });
+        let mut params = [
+            source.width(),
+            0,
+            pitch / 4,
+            layout.kind as u32,
+            r,
+            g,
+            b,
+            a,
+            layout.words(),
+            bytes,
+            match source.format() {
+                PixelFormat::Typed(packed) if packed.packed16_channels().is_some() => 2,
+                _ => u32::from(format == super::image::COLOR),
+            },
+            source.sample_count(),
+        ];
+        let pipeline = self
+            .software
+            .resolve
+            .get_or_insert_with(|| {
+                let shader =
+                    [RASTER, OUTPUT, COLOR, include_str!("software/resolve.wgsl")].join("\n");
+                kernel(
+                    &self.device,
+                    "Direct3D software color resolve",
+                    &shader,
+                    "resolve_samples",
+                )
+            })
+            .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if let Some(native) = imported {
+        if let Some(native) = &imported {
             native.read(&mut self.software.native, &self.device, &mut encoder);
         }
         let linear = wgpu::TexelCopyBufferInfo {
@@ -634,19 +637,30 @@ impl Renderer {
                 rows_per_image: None,
             },
         };
-        let extent = to.gpu.texture.size();
-        if guarded.is_some() {
-            encoder.copy_texture_to_buffer(to.gpu.texture.as_image_copy(), linear, extent);
+        for (first_row, rows, from) in slabs {
+            params[1] = rows;
+            let uniform = uniform(&self.device, &params);
+            let groups = [
+                source.width().div_ceil(8 * pixels_per_cell),
+                rows.div_ceil(8),
+            ];
+            let guarded = self.guard_software_dispatch(predicate, groups)?;
+            let mut image = to.gpu.texture.as_image_copy();
+            image.origin.y = first_row;
+            let extent = super::image::extent(source.width(), rows);
+            if guarded.is_some() {
+                encoder.copy_texture_to_buffer(image, linear, extent);
+            }
+            encode(
+                &mut encoder,
+                &self.device,
+                &pipeline,
+                &[from, &staging, &uniform],
+                groups,
+                guarded.as_ref(),
+            );
+            encoder.copy_buffer_to_texture(linear, image, extent);
         }
-        encode(
-            &mut encoder,
-            &self.device,
-            pipeline,
-            &[&from, &staging, &params],
-            groups,
-            guarded.as_ref(),
-        );
-        encoder.copy_buffer_to_texture(linear, to.gpu.texture.as_image_copy(), extent);
         self.queue.submit([encoder.finish()]);
         self.mark(dest);
         Ok(())

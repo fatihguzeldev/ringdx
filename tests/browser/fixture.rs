@@ -43,6 +43,7 @@ mod browser {
     include!("modern_outputs.rs");
     include!("modern_occlusion.rs");
     include!("modern_null_input.rs");
+    include!("modern_vertex_bounds.rs");
     include!("modern_streams.rs");
     include!("modern_compute.rs");
     include!("modern_indirect_draw.rs");

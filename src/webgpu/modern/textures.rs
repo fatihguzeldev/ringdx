@@ -884,6 +884,7 @@ pub(in crate::webgpu) struct Bindings {
     raster_samples: [u32; 2],
     atlas_slots: Option<Vec<TextureUse>>,
     atlas_mode: atlas::Mode,
+    _atlas: Option<Rc<atlas::Atlas>>,
 }
 
 impl Bindings {
@@ -1621,6 +1622,7 @@ impl Renderer {
             raster_samples: program.raster_samples,
             atlas_slots: program.atlas.enabled().then(|| program.textures.to_vec()),
             atlas_mode: program.atlas,
+            _atlas: realized_atlas,
         });
         if arena.is_none() {
             self.modern.texture_cache.groups.rotate_right(1);

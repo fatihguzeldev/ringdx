@@ -1,6 +1,6 @@
 use crate::{
     graphics::{
-        Image, RenderError,
+        Image, PixelFormat, RenderError,
         modern::{TextureAspect, TextureComponent, TextureDimension, TextureView},
     },
     shaders::dxbc::{
@@ -8,7 +8,12 @@ use crate::{
     },
     webgpu::{Renderer, Result},
 };
-use std::{num::NonZeroU64, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, hash_map::Entry},
+    num::NonZeroU64,
+    rc::{Rc, Weak},
+};
 use wgpu::util::DeviceExt;
 
 pub(in crate::webgpu) use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING as METADATA;
@@ -146,9 +151,77 @@ pub(in crate::webgpu) fn layout(visibility: wgpu::ShaderStages) -> [wgpu::BindGr
 pub(in crate::webgpu) struct Atlas {
     pixels: wgpu::TextureView,
     metadata: wgpu::TextureView,
+    writable: wgpu::TextureView,
+    rows: Vec<[u32; 4]>,
+    sources: Vec<PlaneKey>,
+    revisions: RefCell<Vec<u64>>,
 }
 
 impl Atlas {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, plan: &Plan<'_>) -> Self {
+        let storage = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Direct3D sampled resource atlas"),
+            size: plan.extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let view = |usage| {
+            storage.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                usage: Some(usage),
+                ..Default::default()
+            })
+        };
+        let size = wgpu::Extent3d {
+            width: ROWS_WIDTH,
+            height: (plan.rows.len() as u32).div_ceil(ROWS_WIDTH),
+            depth_or_array_layers: 1,
+        };
+        let metadata = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Direct3D sampled atlas metadata"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mut padded_rows = plan.rows.clone();
+        padded_rows.resize((size.width * size.height) as usize, [0; 4]);
+        queue.write_texture(
+            metadata.as_image_copy(),
+            bytemuck::cast_slice(&padded_rows),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(ROWS_WIDTH * 16),
+                rows_per_image: None,
+            },
+            size,
+        );
+        Self {
+            pixels: view(wgpu::TextureUsages::TEXTURE_BINDING),
+            metadata: metadata.create_view(&Default::default()),
+            writable: view(wgpu::TextureUsages::STORAGE_BINDING),
+            rows: plan.rows.clone(),
+            sources: plan.planes.iter().map(Plane::key).collect(),
+            revisions: RefCell::default(),
+        }
+    }
+
+    fn matches(&self, plan: &Plan<'_>) -> bool {
+        self.rows == plan.rows
+            && self
+                .sources
+                .iter()
+                .copied()
+                .eq(plan.planes.iter().map(Plane::key))
+    }
+
     pub(in crate::webgpu) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
         [
             wgpu::BindGroupEntry {
@@ -164,7 +237,10 @@ impl Atlas {
 }
 
 #[derive(Default)]
-pub(super) struct Cache([Option<wgpu::ComputePipeline>; 3]);
+pub(super) struct Cache {
+    uploads: [Option<wgpu::ComputePipeline>; 3],
+    recent: [Weak<Atlas>; 2],
+}
 
 struct Plane<'a> {
     image: &'a Image,
@@ -172,6 +248,29 @@ struct Plane<'a> {
     component: TextureComponent,
     sample: u32,
     row: usize,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct PlaneKey {
+    image: u64,
+    format: PixelFormat,
+    aspect: TextureAspect,
+    srgb: bool,
+    component: TextureComponent,
+    sample: u32,
+}
+
+impl Plane<'_> {
+    fn key(&self) -> PlaneKey {
+        PlaneKey {
+            image: self.image.id(),
+            format: self.image.format(),
+            aspect: self.view.aspect,
+            srgb: self.view.srgb,
+            component: self.component,
+            sample: self.sample,
+        }
+    }
 }
 
 struct Plan<'a> {
@@ -188,6 +287,8 @@ impl<'a> Plan<'a> {
     ) -> Result<Self> {
         let mut rows = vec![[0; 4]; HEADER_ROWS];
         let mut planes = Vec::new();
+        let mut placements = HashMap::new();
+        let mut aliases = Vec::new();
         for binding in bindings {
             let Some(view) = view(binding) else { continue };
             let first = view.levels.first().ok_or(RenderError::InvalidCall)?;
@@ -215,18 +316,28 @@ impl<'a> Plan<'a> {
             rows[slot + 1] = [mips, samples, 0, 0];
             for image in view.levels.iter() {
                 for sample in 0..samples {
-                    planes.push(Plane {
+                    let plane = Plane {
                         image,
                         view,
                         component: binding.component,
                         sample,
                         row: rows.len(),
-                    });
+                    };
+                    match placements.entry(plane.key()) {
+                        Entry::Occupied(previous) => aliases.push((plane.row, *previous.get())),
+                        Entry::Vacant(entry) => {
+                            entry.insert(plane.row);
+                            planes.push(plane);
+                        }
+                    }
                     rows.push([0; 4]);
                 }
             }
         }
         let extent = place(&mut planes, &mut rows, limits)?;
+        for (alias, original) in aliases {
+            rows[alias] = rows[original];
+        }
         let max_size = u64::from(limits.max_texture_dimension_2d);
         if u64::from(ROWS_WIDTH) > max_size || rows.len() as u64 > u64::from(ROWS_WIDTH) * max_size
         {
@@ -330,39 +441,43 @@ fn pack(
 }
 
 impl Renderer {
-    pub(in crate::webgpu) fn realize_sampled_atlas<'a>(
+    pub(super) fn realize_sampled_atlas<'a>(
         &mut self,
         bindings: impl Iterator<Item = TextureUse>,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
-    ) -> Result<Atlas> {
-        let mut plan = Plan::new(bindings, view, &self.limits)?;
+    ) -> Result<Rc<Atlas>> {
+        let plan = Plan::new(bindings, view, &self.limits)?;
+        let cached = self
+            .modern
+            .texture_cache
+            .atlas
+            .recent
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|previous| previous.matches(&plan));
+        let new = cached.is_none();
+        let atlas = cached.unwrap_or_else(|| Rc::new(Atlas::new(&self.device, &self.queue, &plan)));
+        let revisions: Vec<_> = plan
+            .planes
+            .iter()
+            .map(|plane| plane.image.revision())
+            .collect();
+        if !new && *atlas.revisions.borrow() == revisions {
+            return Ok(atlas);
+        }
+        // An older draw can still hold this atlas in a queued pass. Submit it before updating pixels.
         self.flush()?;
-        let storage = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Direct3D sampled resource atlas"),
-            size: plan.extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[],
-        });
-        let view = |usage| {
-            storage.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                usage: Some(usage),
-                ..Default::default()
-            })
-        };
-        let writable = view(wgpu::TextureUsages::STORAGE_BINDING);
-        let pixels = view(wgpu::TextureUsages::TEXTURE_BINDING);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Direct3D sampled atlas materialization"),
             });
-        for plane in plan.planes {
-            let source = self.sampled_atlas_plane(&plane)?;
+        let mut snapshots = atlas.revisions.borrow_mut();
+        for (index, plane) in plan.planes.iter().enumerate() {
+            if snapshots.get(index) == Some(&revisions[index]) {
+                continue;
+            }
+            let source = self.sampled_atlas_plane(plane)?;
             let parameters = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -385,7 +500,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&writable),
+                        resource: wgpu::BindingResource::TextureView(&atlas.writable),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -403,37 +518,14 @@ impl Renderer {
             );
         }
         self.queue.submit([encoder.finish()]);
-        let rows = wgpu::Extent3d {
-            width: ROWS_WIDTH,
-            height: (plan.rows.len() as u32).div_ceil(ROWS_WIDTH),
-            depth_or_array_layers: 1,
-        };
-        let metadata = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Direct3D sampled atlas metadata"),
-            size: rows,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        plan.rows
-            .resize((rows.width * rows.height) as usize, [0; 4]);
-        self.queue.write_texture(
-            metadata.as_image_copy(),
-            bytemuck::cast_slice(&plan.rows),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(ROWS_WIDTH * 16),
-                rows_per_image: None,
-            },
-            rows,
-        );
-        Ok(Atlas {
-            pixels,
-            metadata: metadata.create_view(&Default::default()),
-        })
+        *snapshots = revisions;
+        drop(snapshots);
+        if new {
+            let recent = &mut self.modern.texture_cache.atlas.recent;
+            recent.rotate_right(1);
+            recent[0] = Rc::downgrade(&atlas);
+        }
+        Ok(atlas)
     }
 
     fn sampled_atlas_plane(&mut self, plane: &Plane<'_>) -> Result<wgpu::TextureView> {
@@ -491,7 +583,7 @@ impl Cache {
             TextureComponent::Uint => (1, "u32", wgpu::TextureSampleType::Uint),
             TextureComponent::Sint => (2, "i32", wgpu::TextureSampleType::Sint),
         };
-        self.0[index].get_or_insert_with(|| {
+        self.uploads[index].get_or_insert_with(|| {
             let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
                 binding,
                 ty,

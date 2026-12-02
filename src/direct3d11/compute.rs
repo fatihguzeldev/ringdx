@@ -90,6 +90,15 @@ pub(super) struct ComputeBindings {
     outputs: [Option<Rc<View>>; OUTPUTS],
 }
 
+impl ComputeBindings {
+    pub(super) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {
+        self.outputs
+            .iter()
+            .flatten()
+            .any(|out| Rc::ptr_eq(&out.storage, resource))
+    }
+}
+
 impl Device {
     pub fn create_compute_shader(&self, bytecode: &[u8]) -> Result<ComputeShader> {
         self.check_compute()?;
@@ -199,13 +208,7 @@ impl ImmediateContext {
         }
         let mut state = self.context_state().bindings.borrow_mut();
         let compute = &mut state.compute;
-        let view = view.filter(|view| {
-            !compute
-                .outputs
-                .iter()
-                .flatten()
-                .any(|out| Rc::ptr_eq(&out.storage, &view.1.storage))
-        });
+        let view = view.filter(|view| !compute.writes_buffer(&view.1.storage));
         if slot >= compute.resources.len() {
             if view.is_none() {
                 return Ok(());
@@ -231,6 +234,9 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut state = self.context_state().bindings.borrow_mut();
+        if let Some(view) = view {
+            state.unbind_input_buffer(&view.1.storage);
+        }
         let compute = &mut state.compute;
         if let Some(view) = view {
             let overlaps = |other: &Rc<View>| Rc::ptr_eq(&view.1.storage, &other.storage);

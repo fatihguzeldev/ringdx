@@ -1955,3 +1955,68 @@ fn multisampled_texture_validation_and_resolve_use_distinct_subresources() {
         Err(Error::INVALID_ARGUMENT)
     );
 }
+
+#[test]
+fn compute_output_unbinds_aliased_input_assembler_buffers_in_either_order() {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage},
+        graphics::programmable::IndexWidth,
+    };
+
+    let renderer = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(0)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let context = device.immediate_context();
+    let shared = device
+        .create_storage_buffer(
+            BufferDesc {
+                byte_width: 32,
+                bind: BufferBind::VERTEX | BufferBind::INDEX | BufferBind::UNORDERED_ACCESS,
+                usage: BufferUsage::Default,
+            },
+            BufferLayout::Raw,
+            None,
+        )
+        .unwrap();
+    let unrelated = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: 32,
+                bind: BufferBind::VERTEX,
+                usage: BufferUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let writable = device
+        .create_buffer_unordered_access_view(&shared, 4..8)
+        .unwrap();
+    context.set_vertex_buffer(0, Some(&shared), 16, 0).unwrap();
+    context
+        .set_vertex_buffer(1, Some(&unrelated), 16, 0)
+        .unwrap();
+    context
+        .set_index_buffer(Some(&shared), IndexWidth::U32, 0)
+        .unwrap();
+    context
+        .set_compute_unordered_access_view(0, Some(&writable))
+        .unwrap();
+    assert!(context.vertex_buffer(0).is_none());
+    assert!(context.index_buffer().is_none());
+    assert!(context.vertex_buffer(1).unwrap().0.same_object(&unrelated));
+
+    context.set_vertex_buffer(0, Some(&shared), 16, 0).unwrap();
+    context
+        .set_index_buffer(Some(&shared), IndexWidth::U32, 0)
+        .unwrap();
+    assert!(context.vertex_buffer(0).is_none());
+    assert!(context.index_buffer().is_none());
+
+    context.set_compute_unordered_access_view(0, None).unwrap();
+    context.set_vertex_buffer(0, Some(&shared), 16, 0).unwrap();
+    context
+        .set_index_buffer(Some(&shared), IndexWidth::U32, 0)
+        .unwrap();
+    assert!(context.vertex_buffer(0).unwrap().0.same_object(&shared));
+    assert!(context.index_buffer().unwrap().0.same_object(&shared));
+}

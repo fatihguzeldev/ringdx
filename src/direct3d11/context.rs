@@ -114,6 +114,30 @@ pub(super) struct Bindings {
 }
 
 impl Bindings {
+    pub(super) fn unbind_input_buffer(&mut self, resource: &Rc<BufferStorage>) {
+        let mut changed = false;
+        for vertex in &mut self.vertex {
+            if vertex
+                .as_ref()
+                .is_some_and(|binding| Rc::ptr_eq(&binding.resource, resource))
+            {
+                *vertex = None;
+                changed = true;
+            }
+        }
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|binding| Rc::ptr_eq(&binding.resource, resource))
+        {
+            self.index = None;
+            changed = true;
+        }
+        if changed {
+            self.discard_prepared();
+        }
+    }
+
     pub(super) fn discard_prepared(&mut self) {
         self.prepared = None;
     }
@@ -292,6 +316,7 @@ impl ImmediateContext {
             offset,
         });
         state.update(|bindings| {
+            let binding = binding.filter(|item| !bindings.compute.writes_buffer(&item.resource));
             replace(&mut bindings.vertex[slot as usize], binding, |a, b| {
                 a.stride == b.stride && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })
@@ -337,6 +362,7 @@ impl ImmediateContext {
             offset,
         });
         self.context_state().update(|bindings| {
+            let binding = binding.filter(|item| !bindings.compute.writes_buffer(&item.resource));
             replace(&mut bindings.index, binding, |a, b| {
                 a.format == b.format && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })

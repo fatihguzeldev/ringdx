@@ -1,4 +1,4 @@
-use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, storage_range};
+use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, storage_copy_range, storage_range};
 use crate::{
     graphics::{RenderError, modern::StorageView},
     shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, StorageUse},
@@ -58,8 +58,8 @@ impl Renderer {
             let Some(view) = views.get(slot).and_then(Option::as_ref) else {
                 continue;
             };
-            let (_, _, mut range) = storage_range(view, &self.limits)?;
-            let size = u64::from(view.size);
+            let (_, _, mut range) = storage_range(view, declaration.access, &self.limits)?;
+            let (offset, size) = storage_copy_range(view);
             let next = bytes + size;
             if next > limit || u32::try_from(next / 4).is_err() {
                 return Err(RenderError::Unsupported);
@@ -68,7 +68,7 @@ impl Renderer {
             bounds[slot] = range;
             copies.push(Copy {
                 source: self.realize_buffer_memory(&view.buffer)?,
-                offset: u64::from(view.offset),
+                offset,
                 destination: bytes,
                 size,
             });

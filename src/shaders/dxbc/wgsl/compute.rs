@@ -289,7 +289,7 @@ fn emit_access(
     let count = match kind {
         StorageKind::Raw => "range.y * 4u".into(),
         StorageKind::Structured { stride } => format!("range.y / {}u", stride / 4),
-        StorageKind::Typed { .. } => "range.y / max(1u, range.z)".into(),
+        StorageKind::Typed { .. } => "range.y / max(1u, range.z * (range.w & 7u))".into(),
     };
     writeln!(
         result,
@@ -306,14 +306,21 @@ fn emit_access(
 }}\n"
         )
         .unwrap(),
-        StorageKind::Typed { .. } => writeln!(
-            result,
-            "    let width = bounds.z;
-    if width == 0u || address >= bounds.y / width {{ return vec2<u32>(0u); }}
-    return vec2<u32>(bounds.x + address * width, width);
+        StorageKind::Typed { .. } => {
+            let start = if writable {
+                "bounds.x + address * bounds.z"
+            } else {
+                "bounds.x * 4u + (bounds.w >> 3u) + address * stride"
+            };
+            writeln!(
+                result,
+                "    let stride = bounds.z * (bounds.w & 7u);
+    if stride == 0u || address >= bounds.y / stride {{ return vec2<u32>(0u); }}
+    return vec2<u32>({start}, bounds.z);
 }}"
-        )
-        .unwrap(),
+            )
+            .unwrap();
+        }
         StorageKind::Structured { stride } => {
             let stride = stride / 4;
             writeln!(
@@ -343,13 +350,43 @@ fn emit_access(
     } else {
         item.clone()
     };
+    let load = match kind {
+        StorageKind::Typed { component, .. } if !writable => {
+            let item = format!("{buffer}[byte_index >> 2u]");
+            let word = if atomic {
+                format!("atomicLoad(&{item})")
+            } else {
+                item
+            };
+            let expand = match component {
+                TextureComponent::Float => "dx_half_as_float(word >> shift)",
+                TextureComponent::Sint => {
+                    "bitcast<u32>(extractBits(bitcast<i32>(word), shift, lane_bytes * 8u))"
+                }
+                TextureComponent::Uint => "extractBits(word, shift, lane_bytes * 8u)",
+            };
+            format!(
+                "let lane_bytes = {bounds}.w & 7u;
+        let byte_index = span.x + lane * lane_bytes;
+        let word = {word};
+        if lane_bytes == 4u {{
+            value[lane] = word;
+        }} else {{
+            let shift = (byte_index & 3u) * 8u;
+            value[lane] = {expand};
+        }}"
+            )
+        }
+        _ => format!("value[lane] = {read};"),
+    };
     writeln!(
         result,
         "fn cs_load{binding}(address: u32, offset: u32, mask: u32) -> {BITS} {{
     let span = cs_range{binding}(address, offset);
     var value = {zero};
     for (var lane = 0u; lane < min(4u, span.y); lane++) {{
-        if ((1u << lane) & mask) != 0u {{ value[lane] = {read}; }}
+        if ((1u << lane) & mask) == 0u {{ continue; }}
+        {load}
     }}
     return value;
 }}"

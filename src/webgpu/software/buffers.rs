@@ -5,7 +5,7 @@ use crate::{
     },
     webgpu::{
         Renderer, Result,
-        compute::{COUNTER_BYTES, storage_range},
+        compute::{COUNTER_BYTES, storage_copy_range, storage_range},
     },
 };
 use wgpu::util::DeviceExt;
@@ -84,9 +84,9 @@ impl Renderer {
             let Some(view) = views.get(usage.slot as usize).and_then(Option::as_ref) else {
                 continue;
             };
-            let (_, _, mut bounds) = storage_range(view, &self.limits)?;
+            let (_, _, mut bounds) = storage_range(view, usage.access, &self.limits)?;
             let base = end;
-            let size = u64::from(view.size);
+            let (offset, size) = storage_copy_range(view);
             end += size;
             if end > limit || u32::try_from(end / 4).is_err() {
                 return Err(RenderError::Unsupported);
@@ -95,7 +95,7 @@ impl Renderer {
             metadata[usage.bounds_index() as usize] = bounds;
             transfers.push(Transfer {
                 resource: self.realize_buffer_memory(&view.buffer)?,
-                offset: u64::from(view.offset),
+                offset,
                 size,
                 base,
                 writable,

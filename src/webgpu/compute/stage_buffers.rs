@@ -164,27 +164,28 @@ impl Renderer {
         let mut buffers = Vec::with_capacity(declarations.len());
         for declaration in declarations {
             let slot = declaration.slot as usize;
-            let (buffer, offset, size) =
-                if let Some(view) = views.get(slot).and_then(Option::as_ref) {
-                    let (offset, size, range) = storage_range(view, &self.limits)?;
-                    bounds[slot] = range;
-                    (self.realize_buffer_memory(&view.buffer)?, offset, size)
-                } else {
-                    // All null SRVs share one inert backing; each declared range has length zero.
-                    let buffer = self
-                        .compute
-                        .null_storage
-                        .entry(STORAGE_BOUNDS_BINDING)
-                        .or_insert_with(|| {
-                            self.device.create_buffer(&wgpu::BufferDescriptor {
-                                label: Some("Direct3D unbound shader buffer"),
-                                size: 4,
-                                usage: wgpu::BufferUsages::STORAGE,
-                                mapped_at_creation: false,
-                            })
-                        });
-                    (buffer.clone(), 0, 4)
-                };
+            let (buffer, offset, size) = if let Some(view) =
+                views.get(slot).and_then(Option::as_ref)
+            {
+                let (offset, size, range) = storage_range(view, declaration.access, &self.limits)?;
+                bounds[slot] = range;
+                (self.realize_buffer_memory(&view.buffer)?, offset, size)
+            } else {
+                // All null SRVs share one inert backing; each declared range has length zero.
+                let buffer = self
+                    .compute
+                    .null_storage
+                    .entry(STORAGE_BOUNDS_BINDING)
+                    .or_insert_with(|| {
+                        self.device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Direct3D unbound shader buffer"),
+                            size: 4,
+                            usage: wgpu::BufferUsages::STORAGE,
+                            mapped_at_creation: false,
+                        })
+                    });
+                (buffer.clone(), 0, 4)
+            };
             buffers.push(BoundBuffer {
                 binding: base + declaration.slot,
                 buffer,

@@ -147,9 +147,98 @@ impl Probe {
         verify_gpu_uniform_draws(&mut self.renderer, &device).await?;
         verify_compute_atomics(&mut self.renderer, &device).await?;
         verify_compute_buffer_dimensions(&mut self.renderer, &device).await?;
+        verify_packed_buffer_reads(&mut self.renderer, &device).await?;
         verify_bit_operations(&mut self.renderer, &device).await?;
         verify_indirect_dispatch(&mut self.renderer, &device).await
     }
+}
+
+async fn verify_packed_buffer_reads(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, MapMode, queries::FORMAT_BUFFER},
+        graphics::TypedFormat,
+    };
+
+    let context = device.immediate_context();
+    let shader = device
+        .create_compute_shader(&modern_shader_bytes::compute_packed_buffer_shader())
+        .map_err(js)?;
+    context.set_compute_shader(Some(&shader)).map_err(js)?;
+    for (slot, (format, bytes, range)) in (2..).zip([
+        (TypedFormat::R8Sint, &[0x11, 0xf9, 0x07, 0x69, 0xfd][..], 1..5),
+        (TypedFormat::Rg16Uint, bytemuck::cast_slice(&[1u16, 9, 11, 53, 60000, 2]), 1..3),
+        (TypedFormat::R16Float, bytemuck::cast_slice(&[0x3c00u16, 0xb800, 0x3d00, 0x0001, 0x4000]), 1..4),
+    ]) {
+        if device.check_format_support(format as u32).map_err(js)? & FORMAT_BUFFER == 0 {
+            return Err(js(format!("Packed buffer role missing: {format:?}")));
+        }
+        let buffer = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: bytes.len() as u32,
+                    bind: BufferBind::SHADER_RESOURCE,
+                    usage: BufferUsage::Default,
+                },
+                Some(bytes),
+            )
+            .map_err(js)?;
+        let view = device
+            .create_typed_buffer_shader_resource_view(&buffer, format, range)
+            .map_err(js)?;
+        context.set_compute_shader_resource(slot, Some(&view)).map_err(js)?;
+    }
+
+    let guard = [777u32; 4];
+    let records = [
+        [(-7i32) as u32, 0, 0, 1],
+        [(-3i32) as u32, 0, 0, 1],
+        [0, 0, 0, 1],
+        [60000, 2, 0, 1],
+        [(-0.5f32).to_bits(), 0, 0, 1.0f32.to_bits()],
+        [0x3380_0000, 0, 0, 1.0f32.to_bits()],
+        [0, 0, 0, 1.0f32.to_bits()],
+        [4; 4],
+        [2; 4],
+        [3; 4],
+    ];
+    let initial = [guard; 12];
+    let desc = BufferDesc {
+        byte_width: size_of_val(&initial) as u32,
+        bind: BufferBind::UNORDERED_ACCESS,
+        usage: BufferUsage::Default,
+    };
+    let output = device.create_buffer(desc, Some(bytemuck::bytes_of(&initial))).map_err(js)?;
+    let view = device
+        .create_typed_buffer_unordered_access_view(&output, TypedFormat::Rgba32Uint, 1..11)
+        .map_err(js)?;
+    let staging = device
+        .create_buffer(
+            BufferDesc { bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc },
+            None,
+        )
+        .map_err(js)?;
+    context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+
+    for bound in [true, false] {
+        if !bound {
+            for slot in 2..5 {
+                context.set_compute_shader_resource(slot, None).map_err(js)?;
+            }
+        }
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let mut expected = initial;
+        expected[1..11].copy_from_slice(if bound { &records } else { &[[0; 4]; 10] });
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Packed buffer bytes differ with views bound={bound}: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+    }
+    Ok(())
 }
 
 async fn verify_compute_buffer_dimensions(

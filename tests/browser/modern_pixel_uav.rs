@@ -419,34 +419,47 @@ impl Probe {
         }
         map.unmap().map_err(js)?;
 
-        for (raw_structured, (vertex, pixel)) in [
-            (false, modern_shader_bytes::typed_buffer_raster_shaders()),
-            (true, modern_shader_bytes::raw_structured_raster_shaders()),
+        for (format, (vertex, pixel)) in [
+            (Some(TypedFormat::R32Float), modern_shader_bytes::typed_buffer_raster_shaders()),
+            (Some(TypedFormat::R16Float), modern_shader_bytes::typed_buffer_raster_shaders()),
+            (None, modern_shader_bytes::raw_structured_raster_shaders()),
         ] {
+            let raw_structured = format.is_none();
             let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
             let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
             context.set_vertex_shader(Some(&vertex)).map_err(js)?;
             context.set_pixel_shader(Some(&pixel)).map_err(js)?;
-            let make_srv = |layout: BufferLayout, values: &[f32]| {
+            let make_srv = |layout: BufferLayout, bytes: &[u8]| {
                 let desc = BufferDesc {
-                    byte_width: (values.len() * 4) as u32,
+                    byte_width: bytes.len() as u32,
                     bind: BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 };
-                let bytes = Some(bytemuck::cast_slice(values));
-                if raw_structured {
-                    let storage = device.create_storage_buffer(desc, layout, bytes).map_err(js)?;
+                if let Some(format) = format {
+                    let storage = device.create_buffer(desc, Some(bytes)).map_err(js)?;
+                    device.create_typed_buffer_shader_resource_view(&storage, format, 1..3).map_err(js)
+                } else {
+                    let storage = device.create_storage_buffer(desc, layout, Some(bytes)).map_err(js)?;
                     let range = if layout == BufferLayout::Raw { 4..6 } else { 1..3 };
                     device.create_buffer_shader_resource_view(&storage, range).map_err(js)
-                } else {
-                    let storage = device.create_buffer(desc, bytes).map_err(js)?;
-                    device.create_typed_buffer_shader_resource_view(&storage, TypedFormat::R32Float, 1..3).map_err(js)
                 }
             };
-            let raw = [7f32, 8., 9., 7., 0., 0.25, 9., 9.];
-            let vs_data = make_srv(BufferLayout::Raw, if raw_structured { &raw } else { &[7f32, 0., 0.25, 9.] })?;
-            let structured = [7f32, 9., 0., 3., 0., 0.5, 8., 9.];
-            let ps_data = make_srv(BufferLayout::Structured {stride: 8}, if raw_structured { &structured } else { &[7f32, 0., 0.5, 9.] })?;
+            let (vs_bytes, ps_bytes) = match format {
+                None => (
+                    bytemuck::cast_slice(&[7f32, 8., 9., 7., 0., 0.25, 9., 9.]),
+                    bytemuck::cast_slice(&[7f32, 9., 0., 3., 0., 0.5, 8., 9.]),
+                ),
+                Some(TypedFormat::R16Float) => (
+                    bytemuck::cast_slice(&[0x3c00u16, 0, 0x3400, 0x4000]),
+                    bytemuck::cast_slice(&[0x3c00u16, 0, 0x3800, 0x4000]),
+                ),
+                _ => (
+                    bytemuck::cast_slice(&[7f32, 0., 0.25, 9.]),
+                    bytemuck::cast_slice(&[7f32, 0., 0.5, 9.]),
+                ),
+            };
+            let vs_data = make_srv(BufferLayout::Raw, vs_bytes)?;
+            let ps_data = make_srv(BufferLayout::Structured {stride: 8}, ps_bytes)?;
             context.set_stage_buffer_resource(ResourceStage::Pixel, 0, Some(&ps_data)).map_err(js)?;
             for (msaa, vertex, red) in [
                 (false, Some(&vs_data), 64u8),
@@ -464,9 +477,12 @@ impl Probe {
                 context.copy_texture_2d(renderer, &stage_tex, &target).map_err(js)?;
                 let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
                 if map.bytes().unwrap()[..4] != [red, 128, 0, 255] {
-                    return Err(js(format!("VS/PS buffer t0, raw/structured={raw_structured}, 8x={msaa}, VS bound {}: {:?}", vertex.is_some(), map.bytes())));
+                    return Err(js(format!("VS/PS buffer t0, format={format:?}, 8x={msaa}, VS bound {}: {:?}", vertex.is_some(), map.bytes())));
                 }
                 map.unmap().map_err(js)?;
+            }
+            if format == Some(TypedFormat::R16Float) {
+                continue;
             }
             let view = if raw_structured {
                 device.create_buffer_unordered_access_view(&vs_data.resource(), 4..5)

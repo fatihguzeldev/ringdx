@@ -164,7 +164,7 @@ impl Renderer {
                 BufferData::Device(buffer) => id == buffer.id(),
                 BufferData::Host(_) => false,
             };
-            storage_range(view, &self.limits)?;
+            storage_range(view, usage.access, &self.limits)?;
             if ids.contains(&Some(id))
                 || draw
                     .streams
@@ -249,7 +249,7 @@ impl Renderer {
             let slot = usage.slot as usize;
             let (buffer, base, size) = if let Some(view) = views.get(slot).and_then(Option::as_ref)
             {
-                let (base, size, bounds) = storage_range(view, &self.limits)?;
+                let (base, size, bounds) = storage_range(view, usage.access, &self.limits)?;
                 metadata[slot] = bounds;
                 (self.realize_buffer_memory(&view.buffer)?, base, size)
             } else {

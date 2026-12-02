@@ -26,36 +26,11 @@ const OUTPUTS: usize = 8;
 const CONSTANTS: usize = 14;
 const SAMPLERS: usize = 16;
 
-const TYPED_BUFFER_FORMATS: &[(TypedFormat, dxbc::TextureComponent)] = {
-    use TypedFormat::*;
-    use dxbc::ComponentType::*;
-    &[
-        (R32Float, Float),
-        (Rg32Float, Float),
-        (Rgb32Float, Float),
-        (Rgba32Float, Float),
-        (R32Uint, Uint),
-        (Rg32Uint, Uint),
-        (Rgb32Uint, Uint),
-        (Rgba32Uint, Uint),
-        (R32Sint, Sint),
-        (Rg32Sint, Sint),
-        (Rgb32Sint, Sint),
-        (Rgba32Sint, Sint),
-    ]
-};
-
 pub(super) fn decode_typed_buffer_format(value: u32) -> Option<TypedFormat> {
-    TYPED_BUFFER_FORMATS
+    TypedFormat::BUFFER_VIEWS
         .iter()
-        .map(|&(format, _)| format)
+        .map(|&(format, _, _)| format)
         .find(|&format| format as u32 == value)
-}
-
-fn typed_buffer_component(format: TypedFormat) -> Option<dxbc::TextureComponent> {
-    TYPED_BUFFER_FORMATS
-        .iter()
-        .find_map(|&(candidate, component)| (format == candidate).then_some(component))
 }
 
 #[derive(Clone)]
@@ -254,7 +229,9 @@ impl View {
                 dxbc::StorageKind::Structured { stride: b },
             ) => a == b,
             (ViewLayout::Typed(format), dxbc::StorageKind::Typed { component, atomic }) => {
-                typed_buffer_component(format) == Some(component)
+                format
+                    .buffer_view()
+                    .is_some_and(|(kind, _)| kind == component)
                     && (!atomic || matches!(format, TypedFormat::R32Uint | TypedFormat::R32Sint))
             }
             _ => false,
@@ -497,9 +474,12 @@ impl Device {
         } else {
             FeatureLevel::Level10_0
         };
+        let Some((_, lane_bytes)) = format.buffer_view() else {
+            return Err(Error::UNSUPPORTED);
+        };
         if self.feature_level().is_some_and(|level| level < minimum)
-            || typed_buffer_component(format).is_none()
-            || bind == BufferBind::UNORDERED_ACCESS && format.bytes_per_pixel() == 12
+            || bind == BufferBind::UNORDERED_ACCESS
+                && (lane_bytes < 4 || format.bytes_per_pixel() == 12)
         {
             return Err(Error::UNSUPPORTED);
         }

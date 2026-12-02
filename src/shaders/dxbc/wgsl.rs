@@ -1,5 +1,5 @@
 use super::{
-    ComponentType, Input, Shader, ShaderError, Stage, SystemValue,
+    ComponentType, Input, Shader, ShaderError, Stage, StorageAccess, StorageKind, SystemValue,
     tokens::{
         AttributeRange, Compare, Derivative, GeometryId, IndexedInputs, Instruction, IntegerPair,
         Modifier, Op, Register, RegisterIndex, RelativeIndex, RelativeRegister, Source, Step,
@@ -1244,6 +1244,18 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
                 inst.operation,
                 Op::BitExtract(_) | Op::BitInsert | Op::FloatToHalf | Op::HalfToFloat
             )
+        })
+        || shaders.iter().any(|shader| {
+            shader.program.storage.iter().any(|usage| {
+                usage.access == StorageAccess::ReadOnly
+                    && matches!(
+                        usage.kind,
+                        StorageKind::Typed {
+                            component: ComponentType::Float,
+                            ..
+                        }
+                    )
+            })
         })
     {
         result.push_str(include_str!("wgsl/bit_conversions.wgsl"));

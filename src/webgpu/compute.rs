@@ -239,7 +239,7 @@ impl Renderer {
         for &storage in physical_storage {
             let view = storage_view(dispatch, storage);
             let (buffer, offset, size) = if let Some(view) = view {
-                let (offset, size, range) = storage_range(view, &self.limits)?;
+                let (offset, size, range) = storage_range(view, storage.access, &self.limits)?;
                 bounds[storage.bounds_index() as usize] = range;
                 (self.realize_buffer_memory(&view.buffer)?, offset, size)
             } else {
@@ -972,7 +972,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         {
             return Err(RenderError::InvalidCall);
         }
-        storage_range(view, limits)?;
+        storage_range(view, storage.access, limits)?;
         accesses.push((view.buffer.id(), write));
     }
     Ok(())
@@ -980,10 +980,22 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
 
 pub(super) fn storage_range(
     view: &StorageView,
+    access: StorageAccess,
     limits: &wgpu::Limits,
 ) -> Result<(u64, u64, [u32; 4])> {
+    let (stride, lanes, lane_bytes) = if let Some(format) = view.typed_format {
+        let (_, lane_bytes) = format.buffer_view().ok_or(RenderError::InvalidCall)?;
+        let stride = format.bytes_per_pixel();
+        if access == StorageAccess::ReadWrite && (lane_bytes != 4 || stride == 12) {
+            return Err(RenderError::InvalidCall);
+        }
+        (stride, stride / lane_bytes, lane_bytes)
+    } else {
+        (4, 0, 0)
+    };
     if view.size == 0
-        || !(view.offset | view.size).is_multiple_of(4)
+        || !view.offset.is_multiple_of(stride)
+        || !view.size.is_multiple_of(stride)
         || view
             .offset
             .checked_add(view.size)
@@ -995,12 +1007,29 @@ pub(super) fn storage_range(
     let start = u64::from(view.offset);
     let offset = start / alignment * alignment;
     let base = start - offset;
-    let size = base + u64::from(view.size);
+    let size = (base + u64::from(view.size)).next_multiple_of(4);
     if size > limits.max_storage_buffer_binding_size {
         return Err(RenderError::Unsupported);
     }
-    let lanes = view
-        .typed_format
-        .map_or(0, |format| format.bytes_per_pixel() / 4);
-    Ok((offset, size, [(base / 4) as u32, view.size / 4, lanes, 0]))
+    let bounds = if lanes == 0 {
+        [(base / 4) as u32, view.size / 4, 0, 0]
+    } else {
+        // Typed counts are bytes. Store the start's byte lane alongside the channel width.
+        [
+            (base / 4) as u32,
+            view.size,
+            lanes,
+            lane_bytes | ((base % 4) as u32) << 3,
+        ]
+    };
+    Ok((offset, size, bounds))
+}
+
+pub(super) fn storage_copy_range(view: &StorageView) -> (u64, u64) {
+    let start = u64::from(view.offset);
+    let offset = start & !3;
+    (
+        offset,
+        (start - offset + u64::from(view.size)).next_multiple_of(4),
+    )
 }

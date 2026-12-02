@@ -2932,6 +2932,65 @@ pub fn compute_typed_buffer_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_packed_buffer_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_0858, 0x0010_7000, 2, 0x3333, // Buffer<int> t2
+        0x0400_0858, 0x0010_7000, 3, 0x4444, // Buffer<uint2> t3
+        0x0400_0858, 0x0010_7000, 4, 0x5555, // Buffer<float> t4
+        0x0400_089c, 0x0011_e000, 0, 0x4444, // RWBuffer<uint4> u0
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+    ];
+    for (output, (slot, element)) in [
+        (2, Some(0)),
+        (2, Some(3)),
+        (2, Some(4)),
+        (3, Some(1)),
+        (4, Some(0)),
+        (4, Some(2)),
+        (4, Some(3)),
+        (2, None),
+        (3, None),
+        (4, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(element) = element {
+            instructions.extend([
+                0x0a00_002d,
+                0x0010_00f2,
+                0,
+                0x4002,
+                element,
+                0,
+                0,
+                0,
+                0x0010_7e46,
+                slot,
+            ]);
+        } else {
+            instructions.extend([0x0500_0079, 0x0010_00f2, 0, 0x0010_7000, slot]);
+        }
+        instructions.extend([
+            0x0a00_00a4,
+            0x0011_e0f2,
+            0,
+            0x4002,
+            output as u32,
+            0,
+            0,
+            0,
+            0x0010_0e46,
+            0,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn pixel_typed_buffer_atomic_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

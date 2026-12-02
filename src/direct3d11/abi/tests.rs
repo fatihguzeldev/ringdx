@@ -2485,6 +2485,8 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
             (DeviceMethod::CreateUnorderedAccessView, 42, 20, 1, 3),
             (DeviceMethod::CreateShaderResourceView, 8, 24, 0, 2),
             (DeviceMethod::CreateUnorderedAccessView, 3, 20, 1, 1),
+            (DeviceMethod::CreateShaderResourceView, 64, 24, 3, 6),
+            (DeviceMethod::CreateShaderResourceView, 54, 24, 1, 2),
         ] {
             let bytes = words(&[format, 1, first, count, 0, 0]);
             let descriptor = host.store(96, &bytes[..length]);
@@ -2505,7 +2507,7 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
                 memory::read_vec(&host, decoded, length).unwrap(),
                 bytes[..length]
             );
-            let invalid = host.store(160, &words(&[format, 1, 7, 2, 0, 0]));
+            let invalid = host.store(160, &words(&[format, 1, 32, 2, 0, 0]));
             assert_eq!(
                 ready(process.invoke(
                     &mut host,

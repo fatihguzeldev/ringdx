@@ -99,10 +99,16 @@ fn shader_buffer_format_support_uses_the_same_view_formats_as_creation() {
         dev.check_format_support(0),
         Ok(FORMAT_BUFFER | FORMAT_CPU_LOCKABLE)
     );
-    for format in [2, 3, 4, 6, 7, 8, 16, 17, 18, 41, 42, 43] {
-        assert_eq!(dev.check_format_support(format), Ok(FORMAT_BUFFER));
+    for format in [
+        2, 3, 4, 6, 7, 8, 10, 12, 14, 16, 17, 18, 30, 32, 34, 36, 38, 41, 42, 43, 50, 52, 54, 57,
+        59, 62, 64,
+    ] {
+        assert_eq!(
+            dev.check_format_support(format).unwrap() & FORMAT_BUFFER,
+            FORMAT_BUFFER
+        );
     }
-    for format in [1, 5, 10, 28, 39, 57, 61] {
+    for format in [1, 5, 11, 28, 39, 56, 61] {
         assert_eq!(dev.check_format_support(format).unwrap() & FORMAT_BUFFER, 0);
     }
 }

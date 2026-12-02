@@ -1,3 +1,5 @@
+use crate::shaders::dxbc::ComponentType;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum TypedFormat {
@@ -47,6 +49,48 @@ pub enum TypedFormat {
 }
 
 impl TypedFormat {
+    pub(crate) const BUFFER_VIEWS: &[(Self, ComponentType, u32)] = {
+        use ComponentType::*;
+        use TypedFormat::*;
+        &[
+            (R32Float, Float, 4),
+            (Rg32Float, Float, 4),
+            (Rgb32Float, Float, 4),
+            (Rgba32Float, Float, 4),
+            (R32Uint, Uint, 4),
+            (Rg32Uint, Uint, 4),
+            (Rgb32Uint, Uint, 4),
+            (Rgba32Uint, Uint, 4),
+            (R32Sint, Sint, 4),
+            (Rg32Sint, Sint, 4),
+            (Rgb32Sint, Sint, 4),
+            (Rgba32Sint, Sint, 4),
+            (R16Float, Float, 2),
+            (Rg16Float, Float, 2),
+            (Rgba16Float, Float, 2),
+            (R16Uint, Uint, 2),
+            (Rg16Uint, Uint, 2),
+            (Rgba16Uint, Uint, 2),
+            (R16Sint, Sint, 2),
+            (Rg16Sint, Sint, 2),
+            (Rgba16Sint, Sint, 2),
+            (R8Uint, Uint, 1),
+            (Rg8Uint, Uint, 1),
+            (Rgba8Uint, Uint, 1),
+            (R8Sint, Sint, 1),
+            (Rg8Sint, Sint, 1),
+            (Rgba8Sint, Sint, 1),
+        ]
+    };
+
+    pub(crate) fn buffer_view(self) -> Option<(ComponentType, u32)> {
+        Self::BUFFER_VIEWS
+            .iter()
+            .find_map(|&(format, component, lane_bytes)| {
+                (self == format).then_some((component, lane_bytes))
+            })
+    }
+
     pub const fn is_integer(self) -> bool {
         matches!(
             self,

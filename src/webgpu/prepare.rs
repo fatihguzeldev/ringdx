@@ -1,6 +1,8 @@
-use super::{Renderer, Resident, Result, image};
+use super::{Renderer, Resident, Result, browser_errors::ScopeDevice, image};
 use crate::graphics::{Image, RenderError};
 use std::{cell::Cell, rc::Rc};
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
 impl Renderer {
     pub(super) async fn prepare_surface_images(&mut self, images: &[Image]) -> Result<()> {
@@ -25,10 +27,13 @@ impl Renderer {
             .try_reserve_exact(images.len())
             .map_err(|_| RenderError::OutOfMemory)?;
 
-        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
-        for image in images {
+        // Inspect browser errors here so GPUInternalError never enters wgpu's error conversion.
+        let device = self.device.as_webgpu().ok_or(RenderError::Unsupported)?;
+        let scoped = device.unchecked_ref::<ScopeDevice>();
+        scoped.push_error_scope("validation");
+        scoped.push_error_scope("out-of-memory");
+        scoped.push_error_scope("internal");
+        let allocation: Result<()> = images.iter().try_for_each(|image| {
             let reservation = image
                 .reserve_video_memory()
                 .map_err(|_| RenderError::OutOfMemory)?;
@@ -49,20 +54,22 @@ impl Renderer {
                     revision: Cell::new(image.revision()),
                 }),
             ));
-        }
+            Ok(())
+        });
 
         // Pop this operation's scopes before yielding to other guest work.
-        let internal = internal.pop();
-        let memory = memory.pop();
-        let validation = validation.pop();
-        let internal = internal.await;
-        let memory = memory.await;
-        let validation = validation.await;
+        let internal = JsFuture::from(device.pop_error_scope());
+        let memory = JsFuture::from(device.pop_error_scope());
+        let validation = JsFuture::from(device.pop_error_scope());
+        allocation?;
+        let internal = internal.await.map_err(|_| RenderError::Unsupported)?;
+        let memory = memory.await.map_err(|_| RenderError::Unsupported)?;
+        let validation = validation.await.map_err(|_| RenderError::Unsupported)?;
         self.live()?;
-        if memory.is_some() {
+        if memory.into_option().is_some() {
             return Err(RenderError::OutOfMemory);
         }
-        if validation.is_some() || internal.is_some() {
+        if validation.into_option().is_some() || internal.into_option().is_some() {
             return Err(RenderError::Unsupported);
         }
         self.images.extend(prepared);

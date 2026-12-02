@@ -1,4 +1,5 @@
 mod batch;
+mod browser_errors;
 mod canvas;
 mod canvas_copy;
 mod composite;
@@ -171,19 +172,11 @@ impl Renderer {
             loss.store(3, Ordering::Release);
             lost.report();
         });
-        let error = fault.clone();
-        let lost = device_loss.clone();
-        device.on_uncaptured_error(Arc::new(move |failure| {
-            let code = match failure {
-                wgpu::Error::OutOfMemory { .. } => 2,
-                wgpu::Error::Validation { .. } => 1,
-                wgpu::Error::Internal { .. } => 3,
-            };
-            error.fetch_max(code, Ordering::Release);
-            if code == 3 {
-                lost.report();
-            }
-        }));
+        browser_errors::observe_uncaptured(
+            device.as_webgpu().ok_or(RenderError::Unsupported)?,
+            fault.clone(),
+            device_loss.clone(),
+        );
         let limits = device.limits();
         let shaders = Shaders::new(&device);
         let white = GpuImage::new(&device, &shaders, 1, 1, COLOR);

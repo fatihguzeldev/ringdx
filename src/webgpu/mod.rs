@@ -871,10 +871,10 @@ impl Render for Renderer {
         &mut self,
         draw: &crate::graphics::modern::Draw<'_>,
         cursor: &crate::graphics::modern::BufferMemory,
-        offset_stride: [u32; 2],
+        offset_stride_capacity: [u32; 3],
         scopes: &[crate::graphics::modern::BufferMemory],
     ) -> Result<()> {
-        self.render_auto(draw, cursor, offset_stride, scopes)
+        self.render_auto(draw, cursor, offset_stride_capacity, scopes)
     }
 
     fn finish_occlusion(

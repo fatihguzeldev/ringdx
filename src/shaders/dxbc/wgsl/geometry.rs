@@ -27,8 +27,10 @@ pub(in crate::shaders::dxbc) fn emit_geometry(shader: &Shader) -> String {
 struct GeometryParameters {{
     dispatch: {BITS},
     first_primitive: u32,
+    use_draw_count: u32,
 }}
 @group(0) @binding(3) var<uniform> geom_parameters: GeometryParameters;
+@group(0) @binding(4) var<storage, read> geom_draw_vertices: u32;
 const geom_input_registers = {inputs}u;
 const geom_max_vertices = {vertices_out}u;
 fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: ptr<function, {output_array}>) -> u32 {{
@@ -56,7 +58,12 @@ fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let geom_config = geom_parameters.dispatch;
     if id.x >= geom_config.x {{ return; }}
     let geom_invocation = geom_config.y + id.x;
-    let geom_primitive_row = geom_invocation / {instances}u;{primitive_id}
+    let geom_primitive_row = geom_invocation / {instances}u;
+    if geom_parameters.use_draw_count != 0u
+        && geom_primitive_row + geom_parameters.first_primitive >= geom_draw_vertices / {vertices_in}u {{
+        geom_counts[geom_invocation] = 0u;
+        return;
+    }}{primitive_id}
     let geom_instance = geom_invocation % {instances}u;
     let geom_input_stride = select(geom_input_registers, geom_config.w, geom_config.w != 0u);
     let geom_input_base = geom_primitive_row * {vertices_in}u * geom_input_stride;

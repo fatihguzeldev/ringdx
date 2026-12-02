@@ -69,10 +69,14 @@ impl Renderer {
             .stream_output
             .get_or_insert_with(|| State::new(&self.device));
         let mut params = [0u32; 12];
+        for (slot, declaration) in layout.slots.iter().enumerate() {
+            if let Some(declaration) = declaration {
+                params[slot] = declaration.stride;
+            }
+        }
         params[8] = primitive_size;
         let mut cursors = [&state.empty; 4];
-        for (slot, layout, bound, _, cursor) in &resources {
-            params[*slot] = layout.stride;
+        for (slot, _, bound, _, cursor) in &resources {
             params[4 + *slot] = bound.memory.size();
             cursors[*slot] = cursor;
         }

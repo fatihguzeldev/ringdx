@@ -71,6 +71,7 @@ impl Renderer {
         geometry: GeometryDraw<'_>,
         scopes: &[BufferMemory],
         rasterize: bool,
+        bounds: Option<&wgpu::Buffer>,
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
@@ -165,7 +166,7 @@ impl Renderer {
                     primitives_per_instance: primitive_count,
                 },
                 scopes,
-                rasterize,
+                (rasterize, bounds),
             ) {
                 break Err(error);
             }
@@ -182,7 +183,7 @@ impl Renderer {
         scratch: &Scratch,
         page: Page,
         scopes: &[BufferMemory],
-        rasterize: bool,
+        (rasterize, bounds): (bool, Option<&wgpu::Buffer>),
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
@@ -216,6 +217,7 @@ impl Renderer {
             unordered_access: &[view(scratch.capture_output.clone())],
         })?
         .encode(&mut encoder);
+        let draw_bounds = bounds.or(self.geometry.empty.as_ref()).unwrap().clone();
         self.invoke_geometry(
             &mut encoder,
             shader,
@@ -224,12 +226,14 @@ impl Renderer {
                 &scratch.vertex_output,
                 &scratch.geometry_output,
                 &scratch.counts,
+                &draw_bounds,
             ],
             [
                 invocations,
                 page.primitives_per_instance,
                 plan.capture_register_count(),
                 page.first_primitive,
+                u32::from(bounds.is_some()),
             ],
         )?;
 
@@ -455,8 +459,14 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         shader: &Rc<GeometryShader>,
         constants: &[Option<BufferMemory>],
-        storage: [&wgpu::Buffer; 3],
-        [invocations, primitives, stride, first_primitive]: [u32; 4],
+        [vertex, output, counts, draw_bounds]: [&wgpu::Buffer; 4],
+        [
+            invocations,
+            primitives,
+            stride,
+            first_primitive,
+            use_draw_count,
+        ]: [u32; 5],
     ) -> Result<()> {
         let uniforms: Vec<_> = shader
             .constant_buffers()
@@ -484,15 +494,14 @@ impl Renderer {
                         primitives,
                         stride,
                         first_primitive,
-                        0,
+                        use_draw_count,
                         0,
                         0,
                     ]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
-            let mut entries: Vec<_> = storage
+            let mut entries: Vec<_> = [vertex, output, counts, &params, draw_bounds]
                 .into_iter()
-                .chain([&params])
                 .enumerate()
                 .map(|(binding, buffer)| wgpu::BindGroupEntry {
                     binding: binding as u32,
@@ -602,6 +611,7 @@ impl State {
                 compute::buffer_layout(1, Storage { read_only: false }, 16),
                 compute::buffer_layout(2, Storage { read_only: false }, 4),
                 compute::buffer_layout(3, Uniform, 32),
+                compute::buffer_layout(4, Storage { read_only: true }, 4),
             ];
             entries.extend(shader.constant_buffers().iter().map(|constant| {
                 compute::buffer_layout(

@@ -443,7 +443,7 @@ impl ImmediateContext {
 
     pub fn draw_auto(&self, renderer: &mut impl Renderer) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        let (cursor, offset_stride) = {
+        let (cursor, offset_stride_capacity) = {
             let bindings = self.context_state().bindings.borrow();
             let buffer = bindings.vertex[0].as_ref().ok_or(Error::INVALID_CALL)?;
             if buffer.stride == 0 {
@@ -454,7 +454,14 @@ impl ImmediateContext {
                 .stream_cursor
                 .clone()
                 .ok_or(Error::INVALID_CALL)?;
-            (cursor, [buffer.offset, buffer.stride])
+            (
+                cursor,
+                [
+                    buffer.offset,
+                    buffer.stride,
+                    buffer.resource.desc.byte_width,
+                ],
+            )
         };
         let Some(prepared) = self.context_state().prepared(false)? else {
             return Ok(());
@@ -462,7 +469,7 @@ impl ImmediateContext {
         let draw = prepared.packet(None, 0..0, 0, 0..0);
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
-            .draw_modern_auto(&draw, &cursor, offset_stride, &scopes)
+            .draw_modern_auto(&draw, &cursor, offset_stride_capacity, &scopes)
             .map_err(|error| self.0.render_error(error))
     }
 

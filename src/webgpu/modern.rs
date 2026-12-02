@@ -154,6 +154,7 @@ pub(super) struct IndirectRaster {
     buffer: wgpu::Buffer,
     offset: u64,
     ids: Option<Rc<draw_ids::Binding>>,
+    bounds_geometry: bool,
 }
 
 impl IndirectRaster {
@@ -162,6 +163,7 @@ impl IndirectRaster {
             buffer: buffer.clone(),
             offset: 0,
             ids: None,
+            bounds_geometry: false,
         }
     }
 }
@@ -344,6 +346,7 @@ impl Renderer {
                 buffer,
                 offset: u64::from(offset),
                 ids,
+                bounds_geometry: false,
             }),
         )
     }
@@ -352,17 +355,16 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         cursor: &BufferMemory,
-        [offset, stride]: [u32; 2],
+        [offset, stride, bytes]: [u32; 3],
         scopes: &[BufferMemory],
     ) -> Result<()> {
         self.live()?;
-        if draw.geometry.is_some()
-            || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
-        {
-            return Err(RenderError::Unsupported);
-        }
         if cursor.size() != 4 || stride == 0 {
             return Err(RenderError::InvalidCall);
+        }
+        let capacity = bytes.saturating_sub(offset) / stride;
+        if capacity == 0 {
+            return Ok(());
         }
         self.flush()?;
         let filled = self.realize_buffer_memory(cursor)?;
@@ -422,19 +424,30 @@ impl Renderer {
             pass.dispatch_workgroups(1, 1, 1);
         }
         self.queue.submit([encoder.finish()]);
-        let ids = self.modern.draw_ids.record(
-            &self.device,
-            &self.limits,
-            draw,
-            &mut self.stats.geometry_bytes_uploaded,
-        )?;
+        let upper = Draw {
+            range: 0..capacity,
+            instances: 0..1,
+            raster: draw.raster.clone(),
+            ..*draw
+        };
+        let ids = if draw.geometry.is_some() {
+            None
+        } else {
+            self.modern.draw_ids.record(
+                &self.device,
+                &self.limits,
+                &upper,
+                &mut self.stats.geometry_bytes_uploaded,
+            )?
+        };
         self.render_modern_draw(
-            draw,
+            &upper,
             scopes,
             Some(&IndirectRaster {
                 buffer: arguments,
                 offset: 0,
                 ids,
+                bounds_geometry: true,
             }),
         )
     }
@@ -465,20 +478,28 @@ impl Renderer {
         if indirect.is_none() && (draw.range.is_empty() || draw.instances.is_empty()) {
             return Ok(());
         }
-        if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
-            return Err(RenderError::Unsupported);
-        }
+        let geometry_bounds = indirect
+            .filter(|args| args.bounds_geometry)
+            .map(|args| &args.buffer);
+        let first_attachment = draw.attachments().next();
+        let scissor = first_attachment.map(|image| {
+            let bounds = image.bounds();
+            draw.scissor.map_or(bounds, |rect| Rect {
+                right: rect.right.min(bounds.right),
+                bottom: rect.bottom.min(bounds.bottom),
+                ..rect
+            })
+        });
+        let empty_scissor =
+            scissor.is_some_and(|rect| rect.left >= rect.right || rect.top >= rect.bottom);
         if let Some(geometry) = draw.geometry
-            && geometry
-                .pipeline
-                .stream_output
-                .as_ref()
-                .is_some_and(|layout| {
-                    !layout.rasterized
-                        || draw.attachments().next().is_none()
-                        || draw.viewport.width == 0.0
-                        || draw.viewport.height == 0.0
-                })
+            && geometry.pipeline.stream_output().is_some_and(|layout| {
+                !layout.rasterized
+                    || first_attachment.is_none()
+                    || empty_scissor
+                    || draw.viewport.width == 0.0
+                    || draw.viewport.height == 0.0
+            })
         {
             let capture = Draw {
                 viewport: Viewport {
@@ -495,9 +516,12 @@ impl Renderer {
                 ..*draw
             };
             input::validate(&capture, &self.limits, &mut self.modern.scanned, 32, false)?;
-            return self.run_geometry(&capture, geometry, scopes, false);
+            return self.run_geometry(&capture, geometry, scopes, false, geometry_bounds);
         }
-        let Some(first) = draw.attachments().next() else {
+        if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
+            return Err(RenderError::Unsupported);
+        }
+        let Some(first) = first_attachment else {
             return Ok(());
         };
         let bounds = first.bounds();
@@ -589,14 +613,10 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let scissor = draw.scissor.map_or(bounds, |rect| Rect {
-            right: rect.right.min(bounds.right),
-            bottom: rect.bottom.min(bounds.bottom),
-            ..rect
-        });
-        if scissor.left >= scissor.right || scissor.top >= scissor.bottom {
+        if empty_scissor {
             return Ok(());
         }
+        let scissor = scissor.unwrap();
         let depth_format = if let Some(depth) = draw.depth {
             if !depth.format().attachment_depth()
                 || draw.raster.stencil.is_some() && !depth.format().has_stencil()
@@ -610,7 +630,7 @@ impl Renderer {
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {
             input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
-            return self.run_geometry(draw, geometry, scopes, true);
+            return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
         let available_streams = if overflow {

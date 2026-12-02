@@ -6,7 +6,7 @@ use super::{
 };
 
 pub const GEOMETRY_WORKGROUP_SIZE: u32 = 64;
-pub const GEOMETRY_CONSTANT_BINDING_BASE: u32 = 4;
+pub const GEOMETRY_CONSTANT_BINDING_BASE: u32 = 5;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GeometryInput {

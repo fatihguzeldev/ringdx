@@ -4,8 +4,15 @@ use std::rc::Rc;
 
 pub use crate::graphics::modern::SamplerDesc;
 
-type Key = [u32; 10];
+type Key = [u32; 11];
 pub(super) type SamplerCache = StateCache<Key, SamplerBinding>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SamplerOptions {
+    pub max_anisotropy: Option<u32>,
+    pub lod_bias: f32,
+    pub mirror_once: [bool; 3],
+}
 
 #[derive(Clone)]
 pub struct SamplerState(pub(super) Device, pub(super) Rc<SamplerBinding>);
@@ -23,6 +30,10 @@ impl SamplerState {
         self.1.lod_bias()
     }
 
+    pub fn mirror_once(&self) -> [bool; 3] {
+        self.1.mirror_once()
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -34,7 +45,7 @@ impl SamplerState {
 
 impl Device {
     pub fn create_sampler_state(&self, desc: SamplerDesc) -> Result<SamplerState> {
-        self.create_sampler(desc, None, 0.)
+        self.create_sampler_state_with_options(desc, SamplerOptions::default())
     }
 
     pub fn create_anisotropic_sampler_state(
@@ -42,7 +53,13 @@ impl Device {
         desc: SamplerDesc,
         max_anisotropy: u32,
     ) -> Result<SamplerState> {
-        self.create_sampler(desc, Some(max_anisotropy), 0.)
+        self.create_sampler_state_with_options(
+            desc,
+            SamplerOptions {
+                max_anisotropy: Some(max_anisotropy),
+                ..Default::default()
+            },
+        )
     }
 
     pub fn create_biased_sampler_state(
@@ -50,22 +67,29 @@ impl Device {
         desc: SamplerDesc,
         lod_bias: f32,
     ) -> Result<SamplerState> {
-        self.create_sampler(desc, None, lod_bias)
+        self.create_sampler_state_with_options(
+            desc,
+            SamplerOptions {
+                lod_bias,
+                ..Default::default()
+            },
+        )
     }
 
-    pub(super) fn create_sampler(
+    pub fn create_sampler_state_with_options(
         &self,
         desc: SamplerDesc,
-        max_anisotropy: Option<u32>,
-        lod_bias: f32,
+        options: SamplerOptions,
     ) -> Result<SamplerState> {
         self.dxgi_device().check_live()?;
-        let binding = match max_anisotropy {
+        let binding = match options.max_anisotropy {
             Some(max) => SamplerBinding::anisotropic(desc, max).ok_or(Error::INVALID_ARGUMENT)?,
             None => desc.into(),
         }
-        .with_lod_bias(lod_bias)
-        .ok_or(Error::INVALID_ARGUMENT)?;
+        .with_lod_bias(options.lod_bias)
+        .ok_or(Error::INVALID_ARGUMENT)?
+        .with_mirror_once(options.mirror_once);
+        let desc = binding.desc();
         if !desc.lod_min.is_finite()
             || !desc.lod_max.is_finite()
             || desc.lod_min > desc.lod_max
@@ -78,7 +102,10 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if [desc.u, desc.v, desc.w].contains(&AddressMode::Border) {
+        if [desc.u, desc.v, desc.w].contains(&AddressMode::Border)
+            || (self.feature_level() == Some(FeatureLevel::Level9_1)
+                && options.mirror_once.contains(&true))
+        {
             return Err(Error::UNSUPPORTED);
         }
         let lod_bits = |lod: f32| if lod == 0.0 { 0 } else { lod.to_bits() };
@@ -93,6 +120,13 @@ impl Device {
             lod_bits(desc.lod_max),
             u32::from(binding.max_anisotropy().unwrap_or_default()),
             binding.lod_bias().to_bits(),
+            options
+                .mirror_once
+                .into_iter()
+                .enumerate()
+                .fold(0, |mask, (axis, enabled)| {
+                    mask | (u32::from(enabled) << axis)
+                }),
         ];
         let binding = self.context_state().samplers.intern(key, binding)?;
         Ok(SamplerState(self.clone(), binding))

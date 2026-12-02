@@ -83,7 +83,7 @@ pub(super) struct State {
     primitive_assembly: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
-    programs: HashMap<(*const GeometryShader, textures::SamplerBiases), Compiled>,
+    programs: HashMap<(*const GeometryShader, textures::SamplerSettings), Compiled>,
 }
 
 struct Strips {
@@ -207,7 +207,7 @@ impl Renderer {
             4 + u32::from(shader.uses_primitive_id()),
         )?;
         let program = {
-            let bias = textures::SamplerBiases::new(
+            let bias = textures::SamplerSettings::new(
                 reflection.samplers.iter().copied(),
                 geometry.resources.samplers,
             );
@@ -944,7 +944,7 @@ impl State {
         &mut self,
         device: &wgpu::Device,
         shader: &Rc<GeometryShader>,
-        bias: textures::SamplerBiases,
+        bias: textures::SamplerSettings,
     ) -> &Compiled {
         let key = (Rc::as_ptr(shader), bias.clone());
         if !self.programs.contains_key(&key) && self.programs.len() >= 64 {

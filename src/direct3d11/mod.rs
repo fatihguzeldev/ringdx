@@ -55,7 +55,7 @@ pub use queries::{
 pub use resources::{
     Buffer, BufferBind, BufferDesc, BufferLayout, BufferMapping, BufferUsage, CpuAccess, MapMode,
 };
-pub use sampler::{SamplerDesc, SamplerState};
+pub use sampler::{SamplerDesc, SamplerOptions, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
 pub use stream_output::{STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputTarget};
 pub use tessellation::{DomainShader, HullShader};

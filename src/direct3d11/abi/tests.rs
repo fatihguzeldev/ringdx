@@ -1200,16 +1200,17 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
         assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
 
         let mut previous = 0;
-        for (filter, max_anisotropy, lod_bias) in [
-            (0x15u32, 1, 0.0f32),
-            (0x55, 1, 0.),
-            (0x55, 4, 0.),
-            (0x55, 4, -1.5),
-            (0x55, 16, 0.),
+        for (filter, max_anisotropy, lod_bias, address_u) in [
+            (0x15u32, 1, 0.0f32, 1),
+            (0x55, 1, 0., 1),
+            (0x55, 4, 0., 1),
+            (0x55, 4, -1.5, 1),
+            (0x55, 16, 0., 3),
+            (0x55, 16, 0., 5),
         ] {
             let raw = [
                 filter,
-                1,
+                address_u,
                 2,
                 3,
                 lod_bias.to_bits(),

@@ -66,20 +66,42 @@ fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerBi
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
-pub(in crate::webgpu) struct SamplerBiases(Option<Rc<[u32; SamplerUse::SLOTS]>>);
+pub(in crate::webgpu) struct SamplerSettings(Option<Rc<[[u32; 4]; SamplerUse::SLOTS]>>);
 
-impl SamplerBiases {
+impl SamplerSettings {
     pub fn new(
         samplers: impl Iterator<Item = SamplerUse>,
         state: &[Option<SamplerBinding>],
     ) -> Self {
-        let mut words = [0; SamplerUse::SLOTS];
+        let mut settings = None;
         for sampler in samplers {
-            if let Some(sampler_state) = state.get(sampler.slot as usize).copied().flatten() {
-                words[sampler.slot as usize] = sampler_state.lod_bias().to_bits();
+            if let Some(state) = state.get(sampler.slot as usize).copied().flatten() {
+                let mirror = state.mirror_once();
+                let mirrored = mirror.contains(&true);
+                let bias = state.lod_bias().to_bits();
+                if !mirrored && bias == 0 {
+                    continue;
+                }
+                let words = &mut settings.get_or_insert_with(|| [[0; 4]; SamplerUse::SLOTS])
+                    [sampler.slot as usize];
+                words[0] = bias;
+                if mirrored {
+                    let desc = state.desc();
+                    let modes = [desc.u, desc.v, desc.w];
+                    for (axis, mirror) in mirror.into_iter().enumerate() {
+                        let address = if mirror { 5 } else { modes[axis] as u32 + 1 };
+                        words[1] |= address << (axis * 3);
+                    }
+                    for (filter, mode) in [desc.min, desc.mag, desc.mip].into_iter().enumerate() {
+                        words[1] |= u32::from(mode == Filter::Linear) << (filter + 9);
+                    }
+                    words[1] |= u32::from(state.max_anisotropy().unwrap_or(1)) << 12;
+                    words[2] = desc.lod_min.to_bits();
+                    words[3] = desc.lod_max.to_bits();
+                }
             }
         }
-        Self((words != [0; SamplerUse::SLOTS]).then(|| Rc::new(words)))
+        Self(settings.map(Rc::new))
     }
 
     pub fn draw(draw: &Draw<'_>, stage: ResourceStage) -> Self {
@@ -93,26 +115,37 @@ impl SamplerBiases {
         )
     }
 
-    pub fn specialize<'a>(&self, source: Cow<'a, str>, stage: ResourceStage) -> Cow<'a, str> {
-        let Some(biases) = self.0.as_ref() else {
+    pub fn specialize<'a>(&self, mut source: Cow<'a, str>, stage: ResourceStage) -> Cow<'a, str> {
+        let Some(settings) = self.0.as_ref() else {
             return source;
         };
-        biases
-            .iter()
-            .enumerate()
-            .filter(|&(_, &bias)| bias != 0)
-            .fold(source, |source, (slot, &bias)| {
-                let binding = SamplerUse {
-                    stage,
-                    slot: slot as u32,
-                }
-                .binding();
-                let prefix = format!("const dx_sampler_bias{binding} = ");
-                Cow::Owned(source.replace(
-                    &format!("{prefix}0.0f;"),
-                    &format!("{prefix}{:?}f;", f32::from_bits(bias)),
-                ))
-            })
+        for (slot, &[bias, modes, min, max]) in settings.iter().enumerate() {
+            if bias == 0 && modes == 0 {
+                continue;
+            }
+            let binding = SamplerUse {
+                stage,
+                slot: slot as u32,
+            }
+            .binding();
+            let declaration = format!(
+                "const dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
+            );
+            if let Some(start) = source.find(&declaration) {
+                source.to_mut().replace_range(
+                    start..start + declaration.len(),
+                    &format!(
+                        "const dx_sampler_settings{binding} = vec4<u32>(0u, {modes}u, {min}u, {max}u);\nconst dx_sampler_bias{binding} = {:?}f;",
+                        f32::from_bits(bias),
+                    ),
+                );
+            }
+        }
+        if settings.iter().any(|words| words[1] != 0) {
+            crate::shaders::dxbc::enable_mirror_once_source(source)
+        } else {
+            source
+        }
     }
 }
 
@@ -632,9 +665,7 @@ impl Bindings {
                 .samplers
                 .iter()
                 .zip(program.samplers)
-                .all(|(&old, binding)| {
-                    old == sampler(*binding).map(SamplerBinding::without_lod_bias)
-                })
+                .all(|(&old, binding)| old == sampler(*binding).map(SamplerBinding::native_sampler))
     }
 
     pub(super) fn live(&self) -> bool {
@@ -670,21 +701,19 @@ impl Cache {
     }
 
     fn sampler(&mut self, device: &wgpu::Device, binding: Option<SamplerBinding>) -> wgpu::Sampler {
-        let binding = binding
-            .map(SamplerBinding::without_lod_bias)
-            .unwrap_or_else(|| {
-                SamplerDesc {
-                    min: Filter::Linear,
-                    mag: Filter::Linear,
-                    mip: Filter::Linear,
-                    u: AddressMode::Clamp,
-                    v: AddressMode::Clamp,
-                    w: AddressMode::Clamp,
-                    lod_min: 0.,
-                    lod_max: f32::MAX,
-                }
-                .into()
-            });
+        let binding = binding.unwrap_or_else(|| {
+            SamplerDesc {
+                min: Filter::Linear,
+                mag: Filter::Linear,
+                mip: Filter::Linear,
+                u: AddressMode::Clamp,
+                v: AddressMode::Clamp,
+                w: AddressMode::Clamp,
+                lod_min: 0.,
+                lod_max: f32::MAX,
+            }
+            .into()
+        });
         if let Some((_, sampler)) = self.samplers.iter().find(|(key, _)| *key == binding) {
             return sampler.clone();
         }
@@ -1119,7 +1148,7 @@ impl Renderer {
             .samplers
             .iter()
             .copied()
-            .map(|binding| sampler(binding).map(SamplerBinding::without_lod_bias))
+            .map(|binding| sampler(binding).map(SamplerBinding::native_sampler))
             .collect();
         let native_samplers: Vec<_> = samplers
             .iter()

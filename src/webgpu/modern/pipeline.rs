@@ -15,7 +15,7 @@ use std::rc::{Rc, Weak};
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Key {
     program: *const Pipeline,
-    sampler_biases: [textures::SamplerBiases; 2],
+    sampler_biases: [textures::SamplerSettings; 2],
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
     depth_bias_slope: u32,
@@ -66,7 +66,7 @@ impl Key {
         Self {
             program: Rc::as_ptr(draw.pipeline),
             sampler_biases: [ResourceStage::Vertex, ResourceStage::Pixel]
-                .map(|stage| textures::SamplerBiases::draw(draw, stage)),
+                .map(|stage| textures::SamplerSettings::draw(draw, stage)),
             strides,
             raster,
             depth_bias_slope: if !triangle || depth.is_none() || draw.depth_bias_slope == 0.0 {

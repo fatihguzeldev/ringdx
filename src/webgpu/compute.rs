@@ -28,7 +28,11 @@ const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
 pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
-type PipelineKey = (*const ComputeShader, typed::Formats, sampled::SamplerBiases);
+type PipelineKey = (
+    *const ComputeShader,
+    typed::Formats,
+    sampled::SamplerSettings,
+);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -248,7 +252,7 @@ impl Renderer {
             self.realize(image, false)?;
         }
         let sampler_biases =
-            sampled::SamplerBiases::new(shader.samplers().iter().copied(), dispatch.samplers);
+            sampled::SamplerSettings::new(shader.samplers().iter().copied(), dispatch.samplers);
         let key = (Rc::as_ptr(shader), typed.formats, sampler_biases);
         let compiled = self.compute.pipeline(&self.device, shader, &key, spilled)?;
         let group = if let Some(last) = &compiled.last
@@ -407,7 +411,7 @@ impl Renderer {
         shader: &Rc<ComputeShader>,
         samplers: &[Option<SamplerBinding>],
     ) {
-        let biases = sampled::SamplerBiases::new(shader.samplers().iter().copied(), samplers);
+        let biases = sampled::SamplerSettings::new(shader.samplers().iter().copied(), samplers);
         if let Some(compiled) =
             self.compute
                 .pipelines

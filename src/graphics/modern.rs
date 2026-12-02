@@ -682,6 +682,7 @@ pub struct SamplerBinding {
     desc: SamplerDesc,
     max_anisotropy: Option<u8>,
     lod_bias: f32,
+    mirror_once: [bool; 3],
 }
 
 impl SamplerBinding {
@@ -691,6 +692,7 @@ impl SamplerBinding {
                 desc,
                 max_anisotropy: Some(max_anisotropy as u8),
                 lod_bias: 0.,
+                mirror_once: [false; 3],
             })
     }
 
@@ -702,9 +704,20 @@ impl SamplerBinding {
         Some(self)
     }
 
+    pub fn with_mirror_once(mut self, axes: [bool; 3]) -> Self {
+        self.mirror_once = axes;
+        self
+    }
+
+    pub fn mirror_once(self) -> [bool; 3] {
+        self.mirror_once
+    }
+
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn without_lod_bias(mut self) -> Self {
+    pub(crate) fn native_sampler(mut self) -> Self {
         self.lod_bias = 0.;
+        self.desc = self.desc();
+        self.mirror_once = [false; 3];
         self
     }
 
@@ -713,7 +726,16 @@ impl SamplerBinding {
     }
 
     pub fn desc(self) -> SamplerDesc {
-        self.desc
+        let mut desc = self.desc;
+        for (address, enabled) in [&mut desc.u, &mut desc.v, &mut desc.w]
+            .into_iter()
+            .zip(self.mirror_once)
+        {
+            if enabled {
+                *address = AddressMode::Clamp;
+            }
+        }
+        desc
     }
 
     pub fn max_anisotropy(self) -> Option<u8> {
@@ -727,6 +749,7 @@ impl From<SamplerDesc> for SamplerBinding {
             desc,
             max_anisotropy: None,
             lod_bias: 0.,
+            mirror_once: [false; 3],
         }
     }
 }

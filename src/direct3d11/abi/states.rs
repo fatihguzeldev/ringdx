@@ -6,7 +6,7 @@ use super::{
 use crate::{
     direct3d11::{
         BlendDesc, BlendTargetsDesc, DepthStencilDesc, Device, RasterizerDesc, RasterizerOptions,
-        SamplerDesc, SamplerState,
+        SamplerDesc, SamplerOptions, SamplerState,
     },
     graphics::{
         AddressMode, BlendFactor, Compare, Cull, StencilOp, StencilState,
@@ -36,8 +36,8 @@ impl Process {
                 Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?)
             }
             DeviceMethod::CreateSamplerState => {
-                let (desc, max_anisotropy, lod_bias) = sampler_desc(host, args[0])?;
-                Object::Sampler(device.create_sampler(desc, max_anisotropy, lod_bias)?)
+                let (desc, options) = sampler_desc(host, args[0])?;
+                Object::Sampler(device.create_sampler_state_with_options(desc, options)?)
             }
             _ => unreachable!(),
         };
@@ -383,7 +383,7 @@ fn encode_blend(desc: BlendTargetsDesc) -> Vec<u8> {
 
 const ANISOTROPIC_FILTER: u32 = 0x55;
 
-fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, Option<u32>, f32)> {
+fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, SamplerOptions)> {
     let raw = memory::read::<52>(host, address)?;
     let word = |offset| memory::at_u32(&raw, offset);
     let bits = word(0);
@@ -409,8 +409,11 @@ fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, Option<u
             lod_min: f32::from_bits(word(44)),
             lod_max: f32::from_bits(word(48)),
         },
-        anisotropic.then(|| word(20)),
-        f32::from_bits(word(16)),
+        SamplerOptions {
+            max_anisotropy: anisotropic.then(|| word(20)),
+            lod_bias: f32::from_bits(word(16)),
+            mirror_once: [word(4), word(8), word(12)].map(|mode| mode == 5),
+        },
     ))
 }
 
@@ -424,11 +427,18 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
             1,
         ),
     };
+    let [u, v, w] = std::array::from_fn(|axis| {
+        if state.mirror_once()[axis] {
+            5
+        } else {
+            [desc.u, desc.v, desc.w][axis] as u32 + 1
+        }
+    });
     [
         filter,
-        desc.u as u32 + 1,
-        desc.v as u32 + 1,
-        desc.w as u32 + 1,
+        u,
+        v,
+        w,
         state.lod_bias().to_bits(),
         max_anisotropy,
         1,
@@ -521,9 +531,8 @@ fn address_mode(value: u32) -> Result<AddressMode> {
     match value {
         1 => Ok(AddressMode::Wrap),
         2 => Ok(AddressMode::Mirror),
-        3 => Ok(AddressMode::Clamp),
+        3 | 5 => Ok(AddressMode::Clamp),
         4 => Ok(AddressMode::Border),
-        5 => Err(Error::UNSUPPORTED),
         _ => Err(Error::INVALID_ARGUMENT),
     }
 }

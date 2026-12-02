@@ -19,7 +19,7 @@ use crate::{
         Renderer, Result,
         compute::typed,
         geometry::{Page, PrimitiveAssembly},
-        modern::{textures::SamplerBiases, uniforms},
+        modern::{textures::SamplerSettings, uniforms},
     },
 };
 use std::{
@@ -38,7 +38,7 @@ struct ProgramKey {
     buffer_arena: bool,
     separate_constants: u32,
     packed_constants: u32,
-    sampler_biases: SamplerBiases,
+    sampler_biases: SamplerSettings,
 }
 
 #[derive(Default)]
@@ -659,7 +659,7 @@ impl Renderer {
             buffer_arena: arena.is_some(),
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
-            sampler_biases: SamplerBiases::draw(draw, ResourceStage::Pixel),
+            sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel),
         };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {

@@ -38,7 +38,7 @@ pub(super) struct State {
     meshes: HashMap<TessellationDomain, wgpu::ComputePipeline>,
     finish: Option<Finish>,
     scratch: Option<(ScratchLayout, Rc<Scratch>)>,
-    programs: HashMap<(*const TessellationPipeline, [textures::SamplerBiases; 2]), Compiled>,
+    programs: HashMap<(*const TessellationPipeline, [textures::SamplerSettings; 2]), Compiled>,
 }
 
 struct Finish {
@@ -233,7 +233,7 @@ impl Renderer {
             (reflections[1], pass.domain_resources),
         ]
         .map(|(reflection, bindings)| {
-            textures::SamplerBiases::new(reflection.samplers.iter().copied(), bindings.samplers)
+            textures::SamplerSettings::new(reflection.samplers.iter().copied(), bindings.samplers)
         });
         let key = (Rc::as_ptr(owner), biases.clone());
         if !self.tessellation.programs.contains_key(&key) && self.tessellation.programs.len() >= 64
@@ -619,7 +619,7 @@ impl Compiled {
     fn new(
         device: &wgpu::Device,
         plan: &Rc<TessellationPipeline>,
-        biases: &[textures::SamplerBiases; 2],
+        biases: &[textures::SamplerSettings; 2],
     ) -> Self {
         Self {
             owner: Rc::downgrade(plan),

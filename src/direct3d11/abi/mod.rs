@@ -22,6 +22,7 @@ mod output_merger;
 mod private_data;
 mod queries;
 mod shaders;
+mod sharing;
 mod signatures;
 mod states;
 mod textures;
@@ -75,6 +76,10 @@ pub trait Host {
 
     fn window_extent(&self, _handle: u64) -> Result<[u32; 2]> {
         Err(Error::INVALID_CALL)
+    }
+
+    fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
+        None
     }
 }
 

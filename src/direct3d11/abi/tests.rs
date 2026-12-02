@@ -48,6 +48,7 @@ struct Guest {
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
+    shared_resources: Option<crate::direct3d::programmed::SharedResources>,
 }
 
 impl Guest {
@@ -62,6 +63,7 @@ impl Guest {
             memory: vec![0; 1024],
             interfaces: HashMap::new(),
             mapped: false,
+            shared_resources: None,
         }
     }
 
@@ -150,6 +152,9 @@ impl Host for Guest {
     fn window_extent(&self, _: u64) -> Result<[u32; 2]> {
         Ok([640, 480])
     }
+    fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
+        self.shared_resources.as_ref()
+    }
 }
 
 fn ready<F: Future>(future: F) -> F::Output {
@@ -161,6 +166,84 @@ fn ready<F: Future>(future: F) -> F::Output {
 
 fn factory() -> dxgi::Factory {
     dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap()
+}
+
+#[test]
+fn guest_opens_legacy_shared_textures_with_distinct_interfaces_and_one_backing() {
+    use crate::{direct3d::programmed as d3d9, graphics::PixelFormat};
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut backend = Backend;
+        let legacy =
+            d3d9::Factory::for_renderer(d3d9::SdkProfile::D3d9Ex, Default::default(), &backend);
+        let adapter = dxgi::AdapterDesc::new(legacy.adapter_luid(0).unwrap())
+            .with_legacy_id(legacy.adapter_guid(0).unwrap());
+        let factory = dxgi::Factory::new(vec![adapter]).unwrap();
+        let mut producer = legacy
+            .create_device(
+                1,
+                1,
+                d3d9::PresentationParameters::windowed(2, 2, PixelFormat::Xrgb8888),
+            )
+            .unwrap();
+        let mut registry = d3d9::SharedResources::new();
+        let (source, token) = registry
+            .export_texture(
+                &mut producer,
+                d3d9::SharedTextureDesc {
+                    width: 2,
+                    height: 2,
+                    format: PixelFormat::Abgr8888,
+                    usage: d3d9::Usage(d3d9::Usage::RENDER_TARGET),
+                },
+            )
+            .unwrap();
+        host.shared_resources = Some(registry);
+        let mut process = Process::new(factory.clone());
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 192;
+        let iid = host.store(32, &Interface::Texture2D.iid());
+        let bad_iid = host.store(48, &Interface::Buffer.iid());
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let slot = DeviceMethod::OpenSharedResource as u32;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                slot,
+                &[token.0, bad_iid, out]
+            )),
+            Err(NO_INTERFACE)
+        );
+        assert_eq!(memory::pointer(&host, out).unwrap(), device);
+        ready(process.invoke(&mut host, &mut backend, device, slot, &[token.0, iid, out])).unwrap();
+        let first = memory::pointer(&host, out).unwrap();
+        drop(source);
+        ready(process.invoke(&mut host, &mut backend, device, slot, &[token.0, iid, out])).unwrap();
+        let second = memory::pointer(&host, out).unwrap();
+        assert_ne!(first, second);
+        let image_id = |address| match process.get(&host, address, Interface::Texture2D).unwrap() {
+            Object::Texture2D(texture) => texture.image().id(),
+            _ => unreachable!(),
+        };
+        assert_eq!(image_id(first), image_id(second));
+        for texture in [first, second] {
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, texture, 2, &[])),
+                Ok(0)
+            );
+        }
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, slot, &[token.0, iid, out])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::pointer(&host, out).unwrap(), second);
+    }
 }
 
 #[test]

@@ -378,6 +378,7 @@ impl Process {
             DeviceMethod::CreateQuery | DeviceMethod::CreatePredicate => {
                 self.create_query(host, &device, method, args)
             }
+            DeviceMethod::OpenSharedResource => self.open_shared_resource(host, &device, args),
             DeviceMethod::CheckCounterInfo => {
                 args.count(1)?;
                 memory::bytes(host, args[0], &[0; 12])

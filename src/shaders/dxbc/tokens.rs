@@ -532,8 +532,11 @@ pub(super) enum Step {
     EndIf,
     Loop,
     EndLoop,
-    LoopJump {
-        exit_loop: bool,
+    Switch(Source),
+    SwitchCases(Vec<Option<u32>>),
+    EndSwitch,
+    Jump {
+        exits: bool,
         condition: Option<(Source, bool)>,
     },
     Discard {
@@ -1526,7 +1529,7 @@ impl Program {
             position += length;
             let controls = token & 0x00ff_f800;
             let code = token & 2047;
-            if !flow.reachable && !matches!(code, 18 | 21 | 22 | 58) {
+            if !flow.reachable && !matches!(code, 6 | 10 | 18 | 21..=23 | 58) {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
@@ -2455,6 +2458,38 @@ impl Program {
                     flow.end_loop(&mut defined, at)?;
                     program.instructions.push(Step::EndLoop);
                 }
+                76 if controls == 0 => {
+                    declarations = false;
+                    let source = operands.condition(at)?;
+                    program.read(&source, 1, &defined, &mut read_constants, at)?;
+                    flow.begin_switch(&defined, at)?;
+                    program.instructions.push(Step::Switch(source));
+                }
+                6 | 10 if controls == 0 => {
+                    let value = if code == 6 {
+                        let source = operands.condition(at)?;
+                        let Register::Immediate(value) = source.register else {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC case requires an immediate",
+                            ));
+                        };
+                        Some(value[usize::from(source.swizzle[0])])
+                    } else {
+                        None
+                    };
+                    let shared = matches!(program.instructions.last(), Some(Step::SwitchCases(_)));
+                    flow.switch_label(&mut defined, value, shared, at)?;
+                    if let Some(Step::SwitchCases(values)) = program.instructions.last_mut() {
+                        values.push(value);
+                    } else {
+                        program.instructions.push(Step::SwitchCases(vec![value]));
+                    }
+                }
+                23 if controls == 0 => {
+                    flow.end_switch(&mut defined, at)?;
+                    program.instructions.push(Step::EndSwitch);
+                }
                 2 | 3 | 7 | 8
                     if if matches!(code, 3 | 8) {
                         controls & !0x0004_0000 == 0
@@ -2469,12 +2504,9 @@ impl Program {
                     } else {
                         None
                     };
-                    let exit_loop = matches!(code, 2 | 3);
-                    flow.jump_loop(&defined, exit_loop, condition.is_some(), at)?;
-                    program.instructions.push(Step::LoopJump {
-                        exit_loop,
-                        condition,
-                    });
+                    let exits = matches!(code, 2 | 3);
+                    flow.jump(&defined, exits, condition.is_some(), at)?;
+                    program.instructions.push(Step::Jump { exits, condition });
                 }
                 58 | 62 if controls == 0 => {
                     declarations = false;

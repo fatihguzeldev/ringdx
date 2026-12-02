@@ -512,6 +512,25 @@ fn emit_program(result: &mut String, shader: &Shader) {
     emit_program_with_discard(result, shader, "discard;");
 }
 
+fn case_label(result: &mut String, values: &[Option<u32>]) {
+    if values == [None] {
+        result.push_str("default: {\n");
+        return;
+    }
+    result.push_str("case ");
+    for (index, value) in values.iter().enumerate() {
+        if index != 0 {
+            result.push_str(", ");
+        }
+        if let Some(value) = value {
+            write!(result, "{value}u").unwrap();
+        } else {
+            result.push_str("default");
+        }
+    }
+    result.push_str(": {\n");
+}
+
 fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str) {
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
@@ -535,6 +554,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
         let sign = if nonzero { "!=" } else { "==" };
         format!("{bits}.x {sign} 0u")
     };
+    let mut switches = Vec::new();
     for (i, step) in shader.program.instructions.iter().enumerate() {
         match step {
             Step::If { condition, nonzero } => {
@@ -553,11 +573,32 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 result.push_str("loop {\n");
                 continue;
             }
-            Step::LoopJump {
-                exit_loop,
-                condition,
-            } => {
-                let jump = if *exit_loop { "break" } else { "continue" };
+            Step::Switch(source) => {
+                let bits = source_bits(*source, shader.stage);
+                writeln!(result, "switch {bits}.x {{").unwrap();
+                switches.push((false, false));
+            }
+            Step::SwitchCases(values) => {
+                let (open, default) = switches.last_mut().unwrap();
+                if *open {
+                    result.push_str("}\n");
+                }
+                case_label(result, values);
+                *open = true;
+                *default |= values.contains(&None);
+            }
+            Step::EndSwitch => {
+                let (open, default) = switches.pop().unwrap();
+                if open {
+                    result.push_str("}\n");
+                }
+                if !default {
+                    result.push_str("default: {}\n");
+                }
+                result.push_str("}\n");
+            }
+            Step::Jump { exits, condition } => {
+                let jump = if *exits { "break" } else { "continue" };
                 if let Some((condition, nonzero)) = condition {
                     writeln!(result, "if {} {{ {jump}; }}", test(*condition, *nonzero)).unwrap();
                 } else {
@@ -763,7 +804,10 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         | Step::EndIf
         | Step::Loop
         | Step::EndLoop
-        | Step::LoopJump { .. }
+        | Step::Switch(_)
+        | Step::SwitchCases(_)
+        | Step::EndSwitch
+        | Step::Jump { .. }
         | Step::Discard { .. } => unreachable!(),
     };
     let expr = evaluate(instruction, shader, i, registers);

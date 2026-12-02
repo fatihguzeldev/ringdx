@@ -1,4 +1,5 @@
 use super::{Defined, ShaderError};
+use std::collections::HashSet;
 
 const MAX_FLOW_DEPTH: usize = 64;
 
@@ -10,6 +11,11 @@ enum Block {
     },
     Loop {
         exit: Option<Defined>,
+    },
+    Switch {
+        incoming: Defined,
+        exit: Option<Defined>,
+        labels: HashSet<Option<u32>>,
     },
 }
 
@@ -113,20 +119,86 @@ impl Flow {
         Ok(())
     }
 
-    pub fn jump_loop(
+    pub fn begin_switch(&mut self, defined: &Defined, at: usize) -> Result<(), ShaderError> {
+        self.push(
+            Block::Switch {
+                incoming: defined.clone(),
+                exit: None,
+                labels: HashSet::new(),
+            },
+            at,
+        )?;
+        self.reachable = false;
+        Ok(())
+    }
+
+    pub fn switch_label(
+        &mut self,
+        defined: &mut Defined,
+        value: Option<u32>,
+        shared: bool,
+        at: usize,
+    ) -> Result<(), ShaderError> {
+        let Some(Block::Switch {
+            incoming, labels, ..
+        }) = self.stack.last_mut()
+        else {
+            return Err(ShaderError::invalid(at, "DXBC case outside a switch"));
+        };
+        if self.reachable && !shared {
+            return Err(ShaderError::invalid(
+                at,
+                "DXBC switch fallthrough from a nonempty case",
+            ));
+        }
+        if !labels.insert(value) {
+            return Err(ShaderError::invalid(at, "duplicate DXBC switch case"));
+        }
+        *defined = incoming.clone();
+        self.reachable = true;
+        Ok(())
+    }
+
+    pub fn end_switch(&mut self, defined: &mut Defined, at: usize) -> Result<(), ShaderError> {
+        let Some(Block::Switch {
+            incoming,
+            mut exit,
+            labels,
+        }) = self.stack.pop()
+        else {
+            return Err(ShaderError::invalid(at, "unexpected DXBC endswitch"));
+        };
+        if !labels.contains(&None) {
+            merge(&mut exit, incoming);
+        }
+        if self.reachable {
+            merge(&mut exit, std::mem::take(defined));
+        }
+        self.reachable = exit.is_some();
+        if let Some(state) = exit {
+            *defined = state;
+        }
+        Ok(())
+    }
+
+    pub fn jump(
         &mut self,
         defined: &Defined,
-        exit_loop: bool,
+        exits: bool,
         conditional: bool,
         at: usize,
     ) -> Result<(), ShaderError> {
         let Some(exit) = self.stack.iter_mut().rev().find_map(|block| match block {
             Block::Loop { exit } => Some(exit),
+            Block::Switch { exit, .. } if exits => Some(exit),
             _ => None,
         }) else {
-            return Err(ShaderError::invalid(at, "DXBC loop jump outside a loop"));
+            return Err(ShaderError::invalid(
+                at,
+                "DXBC jump outside a loop or switch",
+            ));
         };
-        if exit_loop {
+        if exits {
             merge(exit, defined.clone());
         }
         self.reachable = conditional;

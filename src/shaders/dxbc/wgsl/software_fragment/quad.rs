@@ -1,11 +1,29 @@
-use super::super::{BITS, FLOAT, Registers, emit_action, source_bits};
+use super::super::{BITS, FLOAT, Registers, case_label, emit_action, source_bits};
 use crate::shaders::dxbc::{
     Shader,
     tokens::{Op, Source, Step},
 };
 use std::fmt::Write;
 
+struct Block {
+    index: usize,
+    iteration: bool,
+}
+
 pub(super) fn emit(result: &mut String, shader: &Shader) {
+    if shader
+        .program
+        .instructions
+        .iter()
+        .any(|step| matches!(step, Step::Switch(_)))
+    {
+        result.push_str(
+            "fn dx_case_mask(cases: vec4<u32>, target_case: u32) -> u32 {
+    let lanes = select(vec4<u32>(0u), vec4<u32>(1u, 2u, 4u, 8u), cases == vec4<u32>(target_case));
+    return lanes.x | lanes.y | lanes.z | lanes.w;
+}\n",
+        );
+    }
     writeln!(result, "fn dx_software_fragment(inputs: array<array<{BITS}, 32>, 4>, interpolated_depth: f32, input_coverage: vec4<u32>, dx_active: u32) -> DxSoftwareFragment {{").unwrap();
     for (slot, &read) in shader.program.input_read.iter().enumerate() {
         if read != 0 {
@@ -35,21 +53,16 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
     result.push_str("var dx_mask = 15u;\nvar dx_survives = 15u;\n");
     let registers = Registers::pixel_lane("dx_lane");
     let mut branches = Vec::new();
-    let mut loops = Vec::new();
+    let mut blocks = Vec::new();
     // Keep all four register files through reconvergence. A discarded or
     // uncovered lane can contribute derivatives, while only the owner can
     // modify a UAV.
     for (i, step) in shader.program.instructions.iter().enumerate() {
-        let live = || {
-            loops
-                .last()
-                .map_or("15u".to_owned(), |index| format!("dx_current{index}"))
-        };
-        match *step {
+        match step {
             Step::If { condition, nonzero } => {
                 result.push_str("{\n");
                 writeln!(result, "let dx_parent{i} = dx_mask;").unwrap();
-                condition_mask(result, i, condition, nonzero, registers);
+                condition_mask(result, i, *condition, *nonzero, registers);
                 writeln!(result, "dx_mask = dx_condition{i};").unwrap();
                 branches.push(i);
             }
@@ -58,43 +71,72 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
                 writeln!(
                     result,
                     "dx_mask = dx_parent{branch} & ~dx_condition{branch} & {};",
-                    live()
+                    live(&blocks)
                 )
                 .unwrap();
             }
             Step::EndIf => {
                 let branch = branches.pop().unwrap();
-                writeln!(result, "dx_mask = dx_parent{branch} & {};\n}}", live()).unwrap();
-            }
-            Step::Loop => {
-                writeln!(result, "{{\nlet dx_before{i} = dx_mask;\nvar dx_pending{i} = dx_mask;\nwhile dx_pending{i} != 0u {{\nvar dx_current{i} = dx_pending{i};\ndx_mask = dx_current{i};").unwrap();
-                loops.push(i);
-            }
-            Step::EndLoop => {
-                let index = loops.pop().unwrap();
-                writeln!(result, "}}\ndx_mask = dx_before{index};\n}}").unwrap();
-            }
-            Step::LoopJump {
-                exit_loop,
-                condition,
-            } => {
-                if let Some((condition, nonzero)) = condition {
-                    condition_mask(result, i, condition, nonzero, registers);
-                } else {
-                    writeln!(result, "let dx_condition{i} = dx_mask;").unwrap();
-                }
-                let index = loops.last().unwrap();
-                if exit_loop {
-                    writeln!(result, "dx_pending{index} &= ~dx_condition{i};").unwrap();
-                }
                 writeln!(
                     result,
-                    "dx_current{index} &= ~dx_condition{i};\ndx_mask &= ~dx_condition{i};"
+                    "dx_mask = dx_parent{branch} & {};\n}}",
+                    live(&blocks)
                 )
                 .unwrap();
             }
+            Step::Loop => {
+                writeln!(result, "{{\nlet dx_before{i} = dx_mask;\nvar dx_pending{i} = dx_mask;\nwhile dx_pending{i} != 0u {{\nvar dx_current{i} = dx_pending{i};\ndx_mask = dx_current{i};").unwrap();
+                blocks.push(Block {
+                    index: i,
+                    iteration: true,
+                });
+            }
+            Step::EndLoop => {
+                let index = blocks.pop().unwrap().index;
+                writeln!(result, "}}\ndx_mask = dx_before{index};\n}}").unwrap();
+            }
+            Step::Switch(source) => {
+                emit_case_selection(result, shader, i, *source, registers);
+                blocks.push(Block {
+                    index: i,
+                    iteration: false,
+                });
+            }
+            Step::SwitchCases(_) => {
+                let index = blocks.last().unwrap().index;
+                let outer = live(&blocks[..blocks.len() - 1]);
+                writeln!(result, "dx_current{index} = dx_before{index} & {outer} & dx_case_mask(dx_cases{index}, {i}u);\ndx_mask = dx_current{index};").unwrap();
+            }
+            Step::EndSwitch => {
+                let index = blocks.pop().unwrap().index;
+                writeln!(
+                    result,
+                    "dx_mask = dx_before{index} & {};\n}}",
+                    live(&blocks)
+                )
+                .unwrap();
+            }
+            Step::Jump { exits, condition } => {
+                if let Some((condition, nonzero)) = condition {
+                    condition_mask(result, i, *condition, *nonzero, registers);
+                } else {
+                    writeln!(result, "let dx_condition{i} = dx_mask;").unwrap();
+                }
+                let target = blocks
+                    .iter()
+                    .rposition(|block| *exits || block.iteration)
+                    .unwrap();
+                let Block { index, iteration } = blocks[target];
+                if *exits && iteration {
+                    writeln!(result, "dx_pending{index} &= ~dx_condition{i};").unwrap();
+                }
+                for Block { index, .. } in &blocks[target..] {
+                    writeln!(result, "dx_current{index} &= ~dx_condition{i};").unwrap();
+                }
+                writeln!(result, "dx_mask &= ~dx_condition{i};").unwrap();
+            }
             Step::Discard { condition, nonzero } => {
-                condition_mask(result, i, condition, nonzero, registers);
+                condition_mask(result, i, *condition, *nonzero, registers);
                 writeln!(result, "dx_survives &= ~dx_condition{i};").unwrap();
             }
             Step::Atomic(_)
@@ -124,6 +166,50 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
             }
         }
     }
+}
+
+fn live(blocks: &[Block]) -> String {
+    let mut expression = "15u".to_owned();
+    for block in blocks {
+        write!(expression, " & dx_current{}", block.index).unwrap();
+    }
+    expression
+}
+
+fn emit_case_selection(
+    result: &mut String,
+    shader: &Shader,
+    index: usize,
+    selector: Source,
+    registers: Registers,
+) {
+    let bits = source_bits(selector, registers);
+    writeln!(result, "{{\nlet dx_before{index} = dx_mask;\nvar dx_current{index} = dx_mask;\nvar dx_cases{index} = vec4<u32>(0xffffffffu);\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\nswitch {bits}.x {{").unwrap();
+    let mut depth = 0;
+    let mut default = false;
+    for (case, step) in shader
+        .program
+        .instructions
+        .iter()
+        .enumerate()
+        .skip(index + 1)
+    {
+        match step {
+            Step::Switch(_) => depth += 1,
+            Step::EndSwitch if depth == 0 => break,
+            Step::EndSwitch => depth -= 1,
+            Step::SwitchCases(values) if depth == 0 => {
+                case_label(result, values);
+                writeln!(result, "dx_cases{index}[dx_lane] = {case}u;\n}}").unwrap();
+                default |= values.contains(&None);
+            }
+            _ => {}
+        }
+    }
+    if !default {
+        result.push_str("default: {}\n");
+    }
+    result.push_str("}\n}\n");
 }
 
 fn condition_mask(

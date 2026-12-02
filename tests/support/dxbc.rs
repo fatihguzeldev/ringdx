@@ -775,6 +775,39 @@ pub fn derivative_pixel_shader(version: u32, x: u32, y: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn switch_derivative_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0200_0068, 2,
+        0x0400_2064, 0x0010_1012, 0, 1, // dcl_input_ps_siv v0.x, position
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_1006, 0, // ftou r0.x, v0.x
+        0x0300_004c, 0x0010_0006, 0, // switch r0.x
+        0x0300_0006, 0x4001, 0,
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 0x3e00_0000, // mov r1.x, 0.125
+        0x0100_0002,
+        0x0300_0006, 0x4001, 1,
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 0x3e80_0000,
+        0x0100_0002,
+        0x0300_0006, 0x4001, 2,
+        0x0100_000a, // default shares case 2
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 0x3f40_0000,
+        0x0100_0002,
+        0x0100_0017,
+        0x0500_0036, 0x0010_2012, 0, 0x0010_0006, 1,
+        0x0500_007b, 0x0010_2042, 0, 0x0010_0006, 1, // deriv_rtx_fine o0.z, r1.x
+        0x0800_0036, 0x0010_20a2, 0, 0x4002, 0, 0, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn centroid_derivative_pixel_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let code = [

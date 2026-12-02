@@ -1651,6 +1651,35 @@ fn lowers_pixel_derivative_opcodes_at_the_correct_shader_model() {
 }
 
 #[test]
+fn grouped_dxbc_switch_cases_reconverge_before_derivatives() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let bytecode = fixtures::switch_derivative_pixel_shader();
+    let pixel = Shader::parse(&bytecode, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    for source in [
+        pipeline.source(),
+        &pixel.software_fragment_source().unwrap(),
+    ] {
+        assert!(source.contains("case 2u, default:"));
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    let mut duplicate = bytecode;
+    let labels = duplicate
+        .windows(4)
+        .position(|bytes| bytes == 0x0300_0006u32.to_le_bytes())
+        .unwrap();
+    duplicate[labels + 8..labels + 12].copy_from_slice(&1u32.to_le_bytes());
+    let error = Shader::parse(&duplicate, ShaderStage::Pixel).unwrap_err();
+    assert_eq!(error.fault, ShaderFault::Invalid);
+}
+
+#[test]
 fn flushes_arithmetic_denormals_at_both_register_edges() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::denorm_pixel_shader(), ShaderStage::Pixel).unwrap();

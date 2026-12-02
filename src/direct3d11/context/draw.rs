@@ -707,6 +707,7 @@ impl PreparedDraw {
             depth_bias_slope: self.output.depth_bias_slope,
             depth_bias_clamp: self.output.depth_bias_clamp,
             depth_clip_enable: self.output.depth_clip_enable,
+            front_counter_clockwise: self.output.front_counter_clockwise,
             stencil_reference: self.output.stencil_reference,
             blend_constant: self.output.blend_constant,
             scissor: self.output.scissor,

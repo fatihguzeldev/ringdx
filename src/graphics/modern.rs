@@ -607,6 +607,7 @@ pub struct Draw<'a> {
     pub depth_bias_slope: f32,
     pub depth_bias_clamp: f32,
     pub depth_clip_enable: bool,
+    pub front_counter_clockwise: bool,
     pub stencil_reference: u32,
     pub blend_constant: [f32; 4],
     pub scissor: Option<Rect>,

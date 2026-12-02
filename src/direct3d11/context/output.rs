@@ -162,6 +162,7 @@ pub(super) struct DrawOutput {
     pub(super) depth_bias_slope: f32,
     pub(super) depth_bias_clamp: f32,
     pub(super) depth_clip_enable: bool,
+    pub(super) front_counter_clockwise: bool,
     pub(super) scissor: Option<Rect>,
     pub(super) stencil_reference: u32,
     pub(super) blend_constant: [f32; 4],
@@ -227,6 +228,7 @@ impl OutputBindings {
                 0.0
             },
             depth_clip_enable: options.depth_clip_enable,
+            front_counter_clockwise: rasterizer.front_counter_clockwise,
             scissor: rasterizer.scissor_enable.then(|| {
                 let rect = self.scissor.unwrap_or(SignedRect::new(0, 0, 0, 0));
                 Rect {

@@ -23,7 +23,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-const PAGE_TRIANGLES: u32 = 128;
+const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
 
 #[derive(Default)]
@@ -56,7 +56,7 @@ struct Program {
 }
 
 impl Program {
-    fn new(device: &wgpu::Device, stages: &SoftwareStages) -> Result<Self> {
+    fn new(device: &wgpu::Device, stages: &SoftwareStages, corners: u32) -> Result<Self> {
         let (outputs, capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
                 let translated = vertex
@@ -141,7 +141,8 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
         fragment.push_str("return dx_software_fragment(values, at_sample.position.z);\n}\n");
         writeln!(
             fragment,
-            "const SOFTWARE_SAMPLE_FREQUENCY = {sample_frequency};"
+            "const SOFTWARE_SAMPLE_FREQUENCY = {sample_frequency};
+             const SOFTWARE_CORNERS = {corners}u;"
         )
         .unwrap();
         let source = [RASTER, OUTPUT, COLOR, &fragment, include_str!("draw.wgsl")].join("\n");
@@ -164,8 +165,12 @@ impl Renderer {
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) -> Result<()> {
+        let corners = match draw.pipeline.topology {
+            Assembly::Points => 1,
+            Assembly::Triangles => 3,
+            _ => return Err(RenderError::Unsupported),
+        };
         if draw.geometry.is_some()
-            || draw.pipeline.topology != Assembly::Triangles
             || draw.raster.fill != FillMode::Solid
             || draw.targets[1..].iter().any(Option::is_some)
             || draw.targets[0].is_some_and(|image| color_kind(image.format()).is_none())
@@ -200,8 +205,8 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let triangle_count = (draw.range.end - draw.range.start) / 3;
-        let total = triangle_count
+        let primitive_count = (draw.range.end - draw.range.start) / corners;
+        let total = primitive_count
             .checked_mul(draw.instances.end - draw.instances.start)
             .ok_or(RenderError::Unsupported)?;
         if total == 0 {
@@ -225,7 +230,7 @@ impl Renderer {
             state
                 .programs
                 .retain(|_, (owner, _)| owner.strong_count() > 0);
-            let program = Rc::new(Program::new(&self.device, stages)?);
+            let program = Rc::new(Program::new(&self.device, stages, corners)?);
             state
                 .programs
                 .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
@@ -282,7 +287,7 @@ impl Renderer {
         let length = total.min(if captured.is_some() {
             8192
         } else {
-            PAGE_TRIANGLES
+            PAGE_PRIMITIVES
         });
         let output_bytes = program.output_registers * 16;
         let primitives = self.geometry_buffer(length, PRIMITIVE_BYTES)?;
@@ -290,8 +295,8 @@ impl Renderer {
             .capture
             .as_ref()
             .map(|capture| {
-                let input = self.geometry_buffer(length * 3, (capture.registers + 1) * 16)?;
-                let output = self.geometry_buffer(length * 3, output_bytes)?;
+                let input = self.geometry_buffer(length * corners, (capture.registers + 1) * 16)?;
+                let output = self.geometry_buffer(length * corners, output_bytes)?;
                 let input_memory = self.adopt_buffer_memory(input.clone(), input.size() as u32)?;
                 let output_memory =
                     self.adopt_buffer_memory(output.clone(), output.size() as u32)?;
@@ -366,7 +371,7 @@ impl Renderer {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
         }
         for first in (0..total).step_by(length as usize) {
-            let triangles = (total - first).min(length);
+            let primitives_on_page = (total - first).min(length);
             let (output, vertex_count, first_captured) = if let Some((output, vertex_count)) =
                 captured
             {
@@ -378,16 +383,17 @@ impl Renderer {
                     &mut encoder,
                     draw,
                     capture.registers,
-                    triangles,
-                    first,
+                    corners,
+                    [primitives_on_page, first],
                     &buffers.input,
                 )?;
+                let vertices = primitives_on_page * corners;
                 let view = |buffer: &BufferMemory, bytes| {
                     Some(StorageView {
                         counter: None,
                         buffer: buffer.clone(),
                         offset: 0,
-                        size: triangles * 3 * bytes,
+                        size: vertices * bytes,
                     })
                 };
                 self.prepare_compute(&Dispatch {
@@ -395,7 +401,7 @@ impl Renderer {
                     samplers: &[],
                     predicate: None,
                     shader: &capture.shader,
-                    groups: DispatchGroups::Direct([(triangles * 3).div_ceil(64), 1, 1]),
+                    groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
                     constants: &constants,
                     shader_resources: &[view(&buffers.input_memory, (capture.registers + 1) * 16)],
                     unordered_access: &[view(&buffers.output_memory, output_bytes)],
@@ -408,7 +414,7 @@ impl Renderer {
                 draw,
                 scissor,
                 first_attachment,
-                triangles,
+                primitives_on_page,
                 &program,
                 !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
                 [first_captured, u32::from(captured.is_some())],
@@ -427,7 +433,7 @@ impl Renderer {
                 ],
                 &[],
             );
-            pass.dispatch_workgroups(triangles.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(primitives_on_page.div_ceil(64), 1, 1);
             drop(pass);
             let mut pass = encoder.begin_compute_pass(&Default::default());
             bind(
@@ -555,7 +561,7 @@ fn params(
     draw: &Draw<'_>,
     scissor: Rect,
     attachment: &Image,
-    triangles: u32,
+    primitives: u32,
     program: &Program,
     count: bool,
     [first, bounded]: [u32; 2],
@@ -608,7 +614,7 @@ fn params(
     );
     words.extend([scissor.left, scissor.top, scissor.right, scissor.bottom]);
     words.extend([
-        triangles,
+        primitives,
         program.output_registers,
         program.position,
         attachment.sample_count(),
@@ -651,7 +657,7 @@ fn params(
         color_layout.map_or(1, ColorLayout::words),
         u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
         u32::from(draw.depth_clip_enable),
-        0,
+        u32::from(draw.front_counter_clockwise),
     ]);
     words
 }

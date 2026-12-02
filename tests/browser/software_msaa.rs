@@ -720,6 +720,79 @@ impl Probe {
                 read.unmap().map_err(js)?;
             }
         }
+        let points: [[f32; 8]; 2] = [
+            [0., 0., 0.5, 1., 0., 1., 0., 1.],
+            [0., 0., 0.5, -1., 0., 0., 1., 1.],
+        ];
+        let points = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&points) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&points)),
+            )
+            .map_err(js)?;
+        let front = StencilState {
+            test: Compare::Always,
+            fail: StencilOp::Keep,
+            depth_fail: StencilOp::Keep,
+            pass: StencilOp::Keep,
+            read_mask: 255,
+            write_mask: 255,
+        };
+        let state = device
+            .create_depth_stencil_state(DepthStencilDesc {
+                depth_enable: false,
+                stencil: Some([
+                    front,
+                    StencilState {
+                        test: Compare::Never,
+                        ..front
+                    },
+                ]),
+                ..Default::default()
+            })
+            .map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
+        ctx.set_depth_stencil_state(Some(&state), 0).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Points)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&points), 32, 0).map_err(js)?;
+        for front_counter_clockwise in [false, true] {
+            let state = device
+                .create_rasterizer_state(RasterizerDesc {
+                    cull: Cull::Clockwise,
+                    front_counter_clockwise,
+                    ..Default::default()
+                })
+                .map_err(js)?;
+            ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw(renderer, 2, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if read
+                .bytes()
+                .unwrap()
+                .chunks_exact(4)
+                .any(|pixel| pixel != [191, 64, 0, 255])
+                || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(8)
+            {
+                return Err(js("8x point sample coverage or front stencil differed"));
+            }
+            read.unmap().map_err(js)?;
+        }
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_rasterizer_state(None).map_err(js)?;
         use ringdx::graphics::TypedFormat;

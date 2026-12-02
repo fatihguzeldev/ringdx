@@ -466,17 +466,17 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
         input_registers: u32,
-        count: u32,
-        first: u32,
+        corners: u32,
+        [count, first]: [u32; 2],
         dest: &wgpu::Buffer,
     ) -> Result<()> {
-        let per_instance = (draw.range.end - draw.range.start) / 3;
+        let per_instance = (draw.range.end - draw.range.start) / corners;
         self.assemble_capture(
             encoder,
             draw,
             AssemblyInput {
                 streams: &draw.pipeline.inputs,
-                corners: 3,
+                corners,
                 registers: input_registers,
             },
             &Page {

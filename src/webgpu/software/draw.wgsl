@@ -40,27 +40,61 @@ fn software_depth_range(depth: f32) -> f32 {
     return depth;
 }
 
-fn triangle_count() -> u32 {
+fn primitive_count() -> u32 {
     if draw_params.assembly.y == 0u { return draw_params.geometry.x; }
     let first = draw_params.assembly.x;
-    let total = captured_vertex_count / 3u;
+    let total = captured_vertex_count / SOFTWARE_CORNERS;
     return min(draw_params.geometry.x, max(total, first) - first);
 }
 
 fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
-    return captured[((primitive + draw_params.assembly.x) * 3u + corner) * draw_params.geometry.y + slot];
+    let vertex = (primitive + draw_params.assembly.x) * SOFTWARE_CORNERS
+        + min(corner, SOFTWARE_CORNERS - 1u);
+    return captured[vertex * draw_params.geometry.y + slot];
+}
+
+fn software_point(position: vec4<f32>, depth_clip: bool) -> SoftwarePrimitive {
+    var result: SoftwarePrimitive;
+    if !all(abs(position) <= vec4<f32>(3.402823466e+38))
+        || position.w <= 0.0
+        || any(abs(position.xy) > vec2<f32>(position.w))
+        || (depth_clip && (position.z < 0.0 || position.z > position.w)) {
+        return result;
+    }
+    let center = raster_project(
+        RasterClipVertex(position, vec3<f32>(1.0, 0.0, 0.0)),
+        draw_params.viewport, draw_params.depth_range.xy
+    );
+    let offsets = array<vec2<i32>, 4>(
+        vec2<i32>(-128, -128), vec2<i32>(128, -128),
+        vec2<i32>(128, 128), vec2<i32>(-128, 128)
+    );
+    for (var i = 0u; i < 4u; i++) {
+        result.polygon[i] = center;
+        result.polygon[i].xy += offsets[i];
+    }
+    result.lengths.x = 4u;
+    result.bounds = vec4<i32>(center.xy - 128, center.xy + 128);
+    return result;
 }
 
 @compute @workgroup_size(64)
 fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let row = id.x + id.y * grid.x * 64u;
-    if row >= triangle_count() { return; }
+    if row >= primitive_count() { return; }
     let position_slot = draw_params.geometry.z;
+    let depth_clip = draw_params.color_words.z != 0u;
+    if SOFTWARE_CORNERS == 1u {
+        primitives[row] = software_point(
+            bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip
+        );
+        return;
+    }
     let clipped = raster_clip(array<vec4<f32>, 3>(
         bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
-    ), draw_params.color_words.z != 0u);
+    ), depth_clip);
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
     var minimum = vec2<i32>(2147483647);
@@ -150,8 +184,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         }
     }
     var passed = 0u;
-    let triangles = triangle_count();
-    for (var row = 0u; row < triangles; row++) {
+    let count = primitive_count();
+    for (var row = 0u; row < count; row++) {
         let primitive = primitives[row];
         if primitive.lengths.x < 3u
             || any(center + 128 < primitive.bounds.xy)
@@ -170,7 +204,10 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         for (var i = 2u; i < primitive.lengths.x; i++) {
             let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
             let cull = draw_params.draw_state.y;
-            if (cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise) { continue; }
+            if SOFTWARE_CORNERS == 3u
+                && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
+                continue;
+            }
             let covered = raster_coverage(triangle, vec2<i32>(pixel), samples);
             if covered == 0u { continue; }
             if whole_coverage == 0u { representative = triangle; }
@@ -188,7 +225,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             raster_sample(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
             center, covered == full_mask
         );
-        let stencil = software_stencil(representative.clockwise);
+        let facing = select(draw_params.color_words.w == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
+        let stencil = software_stencil(facing);
         let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
         var incoming_depth: array<f32, 8>;
         var shader_colors: array<vec4<u32>, 8>;

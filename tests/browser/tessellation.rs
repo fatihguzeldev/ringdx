@@ -591,6 +591,48 @@ enum StageResources {
     PagedBuffers,
 }
 
+// The limited renderer withholds counted queries because it cannot guarantee eight full atomic
+// windows. Exercise the same physical draw/count queues by injecting only the fixture's profile.
+struct CountedPagingProbe<'a>(&'a Renderer);
+
+impl ringdx::graphics::Renderer for CountedPagingProbe<'_> {
+    fn device_loss(&self) -> Option<ringdx::graphics::DeviceLoss> {
+        ringdx::graphics::Renderer::device_loss(self.0)
+    }
+
+    fn device_limits(&self) -> ringdx::graphics::DeviceLimits {
+        ringdx::graphics::Renderer::device_limits(self.0)
+    }
+
+    fn modern_vertex_streams(&self) -> u32 {
+        ringdx::graphics::Renderer::modern_vertex_streams(self.0)
+    }
+
+    fn modern_texture_support(&self, format: PixelFormat) -> ringdx::graphics::modern::TextureSupport {
+        ringdx::graphics::Renderer::modern_texture_support(self.0, format)
+    }
+
+    fn supports_modern_draw(&self) -> bool {
+        ringdx::graphics::Renderer::supports_modern_draw(self.0)
+    }
+
+    fn supports_shader_buffer_views(&self) -> bool {
+        ringdx::graphics::Renderer::supports_shader_buffer_views(self.0)
+    }
+
+    fn supports_counted_occlusion(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, _: ringdx::graphics::Draw<'_>) -> Result<(), ringdx::graphics::RenderError> {
+        unreachable!("only used to construct the fixture's device profile")
+    }
+
+    fn clear(&mut self, _: ringdx::graphics::Clear<'_>) -> Result<(), ringdx::graphics::RenderError> {
+        unreachable!("only used to construct the fixture's device profile")
+    }
+}
+
 impl Probe {
     async fn verify_extended_stage_resources(&mut self, resource: StageResources) -> Result<(), JsValue> {
         use ringdx::{
@@ -602,7 +644,12 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(114)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let adapter = factory.enum_adapter(0).map_err(js)?;
+        let device = if resource == StageResources::PagedBuffers {
+            Device::new(adapter, &CountedPagingProbe(renderer))
+        } else {
+            Device::new(adapter, renderer)
+        };
         let context = device.immediate_context();
         let (hull, domain) = match resource {
             StageResources::Constants => modern_shader_bytes::constant_tessellation_shaders(),
@@ -825,6 +872,71 @@ impl Probe {
                 return Err(js(format!("Individual 144 MiB graphics SRVs returned {:?}", &map.bytes().unwrap()[offset..offset + 4])));
             }
             map.unmap().map_err(js)?;
+            context.set_hull_shader(None).map_err(js)?;
+            context.set_domain_shader(None).map_err(js)?;
+            context.set_geometry_shader(None).map_err(js)?;
+            context.set_topology(Some(ringdx::graphics::programmable::Assembly::Triangles)).map_err(js)?;
+            let output_guard = [777u32; 8];
+            let words_out = device.create_storage_buffer(
+                BufferDesc { byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                BufferLayout::Raw, Some(bytemuck::bytes_of(&output_guard)),
+            ).map_err(js)?;
+            let staging_words = device.create_buffer(
+                BufferDesc { byte_width: 32, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read) }, None,
+            ).map_err(js)?;
+            let writable = device.create_buffer_unordered_access_view(&words_out, 4..6).map_err(js)?;
+            use ringdx::direct3d11::{OutputUav, OutputUavSlot};
+            context.set_output_merger(
+                Some((&[Some(&target)], None)),
+                Some((1, &[OutputUavSlot { view: Some(OutputUav::Buffer(&writable)), initial_count: u32::MAX }])),
+            ).map_err(js)?;
+            let range = words / 9;
+            for (count, store, offset, red, sum) in [
+                (128, true, 0, 143, 9f32 / 16.),
+                (1, true, 4, 8, 1. / 32.),
+                (1, false, 8, 4, 1. / 32.),
+            ] {
+                let pixel = device.create_pixel_shader(&modern_shader_bytes::pixel_buffer_srv_file(count, store)).map_err(js)?;
+                context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+                for slot in 0..9 {
+                    let view = if count > 1 {
+                        Some(device.create_buffer_shader_resource_view(&buffer, slot * range..(slot + 1) * range).map_err(js)?)
+                    } else if slot == 0 {
+                        Some(device.create_buffer_shader_resource_view(&buffer, offset..words).map_err(js)?)
+                    } else {
+                        None
+                    };
+                    context.set_stage_buffer_resource(ResourceStage::Pixel, slot, view.as_ref()).map_err(js)?;
+                }
+                for counted in [false, true] {
+                    let query = counted.then(|| device.create_occlusion_query()).transpose().map_err(js)?;
+                    if let Some(query) = &query {
+                        context.begin_occlusion_query(query).map_err(js)?;
+                    }
+                    context.draw(renderer, 3, 0).map_err(|error| js(format!("Paged {count}-register pixel SRVs with counted={counted}: {error:?}")))?;
+                    if let Some(query) = &query {
+                        context.end_occlusion_query(renderer, query).map_err(js)?;
+                    }
+                    context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                    let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                    let at = map.row_pitch() as usize + 4;
+                    if map.bytes().unwrap()[at..at + 4] != [red, 0, 0, 255] {
+                        return Err(js(format!("Paged {count}-register pixel output with counted={counted}: {:?}", &map.bytes().unwrap()[at..at + 4])));
+                    }
+                    map.unmap().map_err(js)?;
+                    context.copy_buffer_with_renderer(renderer, &staging_words, &words_out).map_err(js)?;
+                    let map = context.map_buffer_with_renderer(renderer, &staging_words, MapMode::Read).await.map_err(js)?;
+                    if map.bytes().unwrap() != bytemuck::bytes_of(&[777, 777, 777, 777, f32::to_bits(sum), 777, 777, 777]) {
+                        return Err(js(format!("Paged {count}-register pixel UAV with counted={counted}: {:?}", map.bytes())));
+                    }
+                    map.unmap().map_err(js)?;
+                    if let Some(query) = &query
+                        && context.get_occlusion_query_data(query).map_err(js)? != Some(16)
+                    {
+                        return Err(js("Paged pixel buffer draw missed its 16 passing samples"));
+                    }
+                }
+            }
         }
         if resource == StageResources::Constants {
             context.set_hull_constant_buffer(13, None).map_err(js)?;

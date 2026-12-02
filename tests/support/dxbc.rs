@@ -462,6 +462,39 @@ pub fn compute_buffer_srv_file(count: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn pixel_buffer_srv_file(count: u32, writable: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..count {
+        code.extend([0x0300_00a1, 0x0010_7000, slot]);
+    }
+    if writable {
+        code.extend([0x0300_009d, 0x0011_e000, 1]); // RWByteAddressBuffer u1
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0x3f80_0000,
+    ]);
+    for slot in 0..count {
+        #[rustfmt::skip]
+        code.extend([
+            0x0700_00a5, 0x0010_0012, 1, 0x4001, 0, 0x0010_7006, slot,
+            0x0700_0000, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_000a, 1,
+        ]);
+    }
+    if writable {
+        code.extend([0x0700_00a6, 0x0011_e012, 1, 0x4001, 0, 0x0010_000a, 0]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ]);
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+}
+
+#[allow(dead_code)]
 pub fn compute_full_resource_registers_shader() -> Vec<u8> {
     let mut code = Vec::new();
     for slot in 0..8 {

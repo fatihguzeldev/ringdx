@@ -120,3 +120,75 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_compute_multisample_planes(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::modern::TextureAspect,
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(131)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let output = device.create_storage_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, BufferLayout::Structured { stride: 16 }, None).map_err(js)?;
+        let uav = device.create_buffer_unordered_access_view(&output, 0..1).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&uav)).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for (declared, samples, depth, sample, expected) in [
+            (4, 4, false, 2, [1f32, 0., 0., 1.]),
+            (0, 8, false, 7, [1., 0., 0., 1.]),
+            (4, 4, true, 2, [0.5, 0., 0., 1.]),
+            (0, 4, true, 7, [0., 0., 0., 1.]),
+        ] {
+            let (format, bind) = if depth {
+                (PixelFormat::Z32Float, TextureBind::DEPTH_STENCIL)
+            } else {
+                (PixelFormat::Abgr8888, TextureBind::RENDER_TARGET)
+            };
+            let desc = Texture2DDesc {
+                width: 4, height: 4, mip_levels: 1, format,
+                bind: bind | TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+            };
+            let texture = if depth {
+                device.create_typeless_depth_texture_2d(desc, samples)
+            } else {
+                device.create_multisampled_texture_2d(desc, samples)
+            }.map_err(js)?;
+            let srv = if depth {
+                let view = device.create_depth_stencil_view(&texture, 0).map_err(js)?;
+                ctx.clear_depth_stencil_view(renderer, &view, Some(0.5), None).map_err(js)?;
+                device.create_depth_shader_resource_view(&texture, TextureAspect::Depth, 0, 1)
+            } else {
+                let view = device.create_render_target_view(&texture).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &view, [1., 0., 0., 1.]).map_err(js)?;
+                device.create_shader_resource_view(&texture, 0, 1)
+            }.map_err(js)?;
+            let shader = device.create_compute_shader(&modern_shader_bytes::compute_ms_load_shader(declared, sample)).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(|err| js(format!(
+                "Compute LoadMS declared={declared}, samples={samples}, depth={depth}, sample={sample}: {err:?}"
+            )))?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!(
+                    "Compute LoadMS declared={declared}, samples={samples}, depth={depth}, sample={sample}: {:?}, expected {expected:?}", map.bytes()
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

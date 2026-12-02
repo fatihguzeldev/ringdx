@@ -2,8 +2,8 @@ use super::{Device, Error, ImmediateContext, Result, replace};
 use crate::{
     direct3d11::{FeatureLevel, state_cache::StateCache},
     graphics::{
-        BlendFactor, Compare, Cull, Rect, SignedRect, StencilState,
-        programmable::{Blend, Raster},
+        BlendFactor, Compare, Cull, Rect, SignedRect, StencilState, modern::COLOR_TARGET_SLOTS,
+        programmable::Raster,
     },
 };
 use std::rc::Rc;
@@ -27,19 +27,13 @@ impl Default for DepthStencilDesc {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlendDesc {
-    pub blend: Option<[Blend; 2]>,
-    pub write_mask: u8,
-}
+pub use crate::graphics::modern::ColorOutput as BlendDesc;
 
-impl Default for BlendDesc {
-    fn default() -> Self {
-        Self {
-            blend: None,
-            write_mask: 0xf,
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BlendTargetsDesc {
+    pub alpha_to_coverage: bool,
+    pub independent: bool,
+    pub targets: [BlendDesc; COLOR_TARGET_SLOTS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,10 +75,14 @@ impl DepthStencilState {
 }
 
 #[derive(Clone)]
-pub struct BlendState(Device, Rc<BlendDesc>);
+pub struct BlendState(Device, Rc<BlendTargetsDesc>);
 
 impl BlendState {
     pub fn desc(&self) -> BlendDesc {
+        self.1.targets[0]
+    }
+
+    pub fn targets_desc(&self) -> BlendTargetsDesc {
         *self.1
     }
 
@@ -117,7 +115,7 @@ impl RasterizerState {
 #[derive(Default)]
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
-    blend: StateCache<BlendDesc, BlendDesc>,
+    blend: StateCache<BlendTargetsDesc, BlendTargetsDesc>,
     rasterizer: StateCache<[u32; 5], RasterizerDesc>,
 }
 
@@ -125,7 +123,7 @@ pub(super) struct StateObjects {
 pub(super) struct OutputBindings {
     depth: Option<Rc<DepthStencilDesc>>,
     stencil_ref: u8,
-    blend: Option<Rc<BlendDesc>>,
+    blend: Option<Rc<BlendTargetsDesc>>,
     blend_factor: Option<[f32; 4]>,
     sample_mask: Option<u32>,
     pub(super) rasterizer: Option<Rc<RasterizerDesc>>,
@@ -134,6 +132,8 @@ pub(super) struct OutputBindings {
 
 pub(super) struct DrawOutput {
     pub(super) raster: Raster,
+    pub(super) color_outputs: [BlendDesc; COLOR_TARGET_SLOTS],
+    pub(super) alpha_to_coverage: bool,
     pub(super) depth_bias_slope: f32,
     pub(super) scissor: Option<Rect>,
     pub(super) stencil_reference: u32,
@@ -157,8 +157,6 @@ impl OutputBindings {
             } else {
                 0
             },
-            blend: blend.blend,
-            write_mask: [blend.write_mask, 0, 0, 0],
             sample_mask: self.sample_mask.unwrap_or(u32::MAX)
                 & u32::MAX
                     .checked_shr(32u32.saturating_sub(samples))
@@ -182,6 +180,12 @@ impl OutputBindings {
         }
         DrawOutput {
             raster,
+            color_outputs: if blend.independent {
+                blend.targets
+            } else {
+                [blend.targets[0]; COLOR_TARGET_SLOTS]
+            },
+            alpha_to_coverage: blend.alpha_to_coverage,
             depth_bias_slope: if depth.is_some() {
                 rasterizer.slope_scaled_depth_bias
             } else {
@@ -222,29 +226,53 @@ impl Device {
     }
 
     pub fn create_blend_state(&self, desc: BlendDesc) -> Result<BlendState> {
+        let mut targets = BlendTargetsDesc::default();
+        targets.targets[0] = desc;
+        self.create_blend_state_targets(targets)
+    }
+
+    pub fn create_blend_state_targets(&self, desc: BlendTargetsDesc) -> Result<BlendState> {
         self.dxgi_device().check_live()?;
-        if desc.write_mask & !0xf != 0 {
-            return Err(Error::INVALID_ARGUMENT);
+        let level = self.feature_level();
+        if desc.alpha_to_coverage && self.is_downlevel() {
+            return Err(Error::UNSUPPORTED);
         }
-        if let Some([rgb, alpha]) = desc.blend {
-            let is_color = |factor| {
-                matches!(
-                    factor,
-                    BlendFactor::SrcColor
-                        | BlendFactor::InvSrcColor
-                        | BlendFactor::DstColor
-                        | BlendFactor::InvDstColor
-                )
-            };
-            if is_color(alpha.source)
-                || is_color(alpha.destination)
-                || [alpha.source, alpha.destination, rgb.destination]
-                    .contains(&BlendFactor::SrcAlphaSat)
-            {
+        let count = if desc.independent {
+            COLOR_TARGET_SLOTS
+        } else {
+            1
+        };
+        for target in &desc.targets[..count] {
+            if target.write_mask & !0xf != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if self.is_downlevel() && rgb.source == BlendFactor::SrcAlphaSat {
+            if level.is_some_and(|level| {
+                (level < FeatureLevel::Level10_1 && target.blend != desc.targets[0].blend)
+                    || (level < FeatureLevel::Level9_3
+                        && target.write_mask != desc.targets[0].write_mask)
+            }) {
                 return Err(Error::UNSUPPORTED);
+            }
+            if let Some([rgb, alpha]) = target.blend {
+                let is_color = |factor| {
+                    matches!(
+                        factor,
+                        BlendFactor::SrcColor
+                            | BlendFactor::InvSrcColor
+                            | BlendFactor::DstColor
+                            | BlendFactor::InvDstColor
+                    )
+                };
+                if is_color(alpha.source)
+                    || is_color(alpha.destination)
+                    || [alpha.source, alpha.destination, rgb.destination]
+                        .contains(&BlendFactor::SrcAlphaSat)
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                if self.is_downlevel() && rgb.source == BlendFactor::SrcAlphaSat {
+                    return Err(Error::UNSUPPORTED);
+                }
             }
         }
         let desc = self

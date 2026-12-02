@@ -332,6 +332,8 @@ impl ImmediateContext {
                 instances,
                 viewport: prepared.viewport,
                 raster: prepared.output.raster.clone(),
+                color_outputs: prepared.output.color_outputs,
+                alpha_to_coverage: prepared.output.alpha_to_coverage,
                 depth_bias_slope: prepared.output.depth_bias_slope,
                 stencil_reference: prepared.output.stencil_reference,
                 blend_constant: prepared.output.blend_constant,

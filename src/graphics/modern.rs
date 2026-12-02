@@ -1,6 +1,6 @@
 use super::{
     AddressMode, Image, Rect,
-    programmable::{Assembly, IndexWidth, Raster},
+    programmable::{Assembly, Blend, IndexWidth, Raster},
 };
 use crate::shaders::ShaderStage;
 pub use crate::shaders::dxbc::{
@@ -274,6 +274,21 @@ pub struct SamplerDesc {
     pub lod_max: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColorOutput {
+    pub blend: Option<[Blend; 2]>,
+    pub write_mask: u8,
+}
+
+impl Default for ColorOutput {
+    fn default() -> Self {
+        Self {
+            blend: None,
+            write_mask: 0xf,
+        }
+    }
+}
+
 pub const COLOR_TARGET_SLOTS: usize = 8;
 
 pub struct Draw<'a> {
@@ -291,6 +306,8 @@ pub struct Draw<'a> {
     pub instances: Range<u32>,
     pub viewport: Viewport,
     pub raster: Raster,
+    pub color_outputs: [ColorOutput; COLOR_TARGET_SLOTS],
+    pub alpha_to_coverage: bool,
     pub depth_bias_slope: f32,
     pub stencil_reference: u32,
     pub blend_constant: [f32; 4],

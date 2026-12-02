@@ -258,6 +258,12 @@ impl Renderer {
         }) {
             return Err(RenderError::InvalidCall);
         }
+        if draw.alpha_to_coverage
+            && samples > 1
+            && (draw.targets[0].is_none() || draw.pipeline.pixel_target_write_masks()[0] & 8 == 0)
+        {
+            return Err(RenderError::Unsupported);
+        }
         let scissor = draw.scissor.map_or(bounds, |rect| Rect {
             right: rect.right.min(bounds.right),
             bottom: rect.bottom.min(bounds.bottom),
@@ -357,10 +363,14 @@ impl Renderer {
             } else {
                 0
             },
-            blend: draw.raster.blend.map(|_| {
-                let [r, g, b, a] = draw.blend_constant.map(f64::from);
-                wgpu::Color { r, g, b, a }
-            }),
+            blend: draw
+                .color_outputs
+                .iter()
+                .any(|output| output.blend.is_some())
+                .then(|| {
+                    let [r, g, b, a] = draw.blend_constant.map(f64::from);
+                    wgpu::Color { r, g, b, a }
+                }),
         });
         for ((mask, image), color) in writable.into_iter().zip(draw.targets).zip(&pass.colors) {
             if mask != 0

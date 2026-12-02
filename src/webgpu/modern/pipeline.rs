@@ -6,7 +6,7 @@ use super::{
 use crate::graphics::{
     Cull, RenderError,
     modern::{COLOR_TARGET_SLOTS, Draw, Pipeline, VertexFormat},
-    programmable::{Assembly, IndexWidth, Raster},
+    programmable::{Assembly, Blend, IndexWidth, Raster},
 };
 use std::rc::{Rc, Weak};
 
@@ -19,6 +19,8 @@ pub(super) struct Key {
     depth: Option<wgpu::TextureFormat>,
     colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
     pub(super) write_masks: [u8; COLOR_TARGET_SLOTS],
+    blends: [Option<[Blend; 2]>; COLOR_TARGET_SLOTS],
+    alpha_to_coverage: bool,
     samples: u32,
     strip_index: Option<IndexWidth>,
 }
@@ -41,7 +43,7 @@ impl Key {
         let output_masks = draw.pipeline.pixel_target_write_masks();
         let write_masks = std::array::from_fn(|slot| {
             draw.targets[slot].map_or(0, |target| {
-                raster.write_mask[0]
+                draw.color_outputs[slot].write_mask
                     & output_masks[slot]
                     & super::super::color_mask(target).bits() as u8
             })
@@ -68,6 +70,12 @@ impl Key {
             depth,
             colors,
             write_masks,
+            blends: std::array::from_fn(|slot| {
+                (write_masks[slot] != 0)
+                    .then_some(draw.color_outputs[slot].blend)
+                    .flatten()
+            }),
+            alpha_to_coverage: draw.alpha_to_coverage && samples > 1,
             samples,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
@@ -155,7 +163,7 @@ impl State {
         let targets: [_; COLOR_TARGET_SLOTS] = std::array::from_fn(|slot| {
             key.colors[slot].map(|format| wgpu::ColorTargetState {
                 format,
-                blend: key.raster.blend.map(super::super::pipeline::blend_state),
+                blend: key.blends[slot].map(super::super::pipeline::blend_state),
                 write_mask: wgpu::ColorWrites::from_bits_truncate(key.write_masks[slot].into()),
             })
         });
@@ -219,7 +227,7 @@ impl State {
             multisample: wgpu::MultisampleState {
                 count: key.samples,
                 mask: u64::from(key.raster.sample_mask),
-                ..Default::default()
+                alpha_to_coverage_enabled: key.alpha_to_coverage,
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,

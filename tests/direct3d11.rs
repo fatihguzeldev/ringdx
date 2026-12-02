@@ -39,6 +39,7 @@ struct TestRenderer {
 
 struct CapturedDraw {
     target: u64,
+    color_outputs: [modern::ColorOutput; modern::COLOR_TARGET_SLOTS],
     depth: Option<u64>,
     raster: ringdx::graphics::programmable::Raster,
     depth_bias_slope: f32,
@@ -63,6 +64,7 @@ impl Renderer for TestRenderer {
     fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> Result<(), RenderError> {
         self.modern_draws.push(CapturedDraw {
             target: draw.attachments().next().unwrap().id(),
+            color_outputs: draw.color_outputs,
             depth: draw.depth.map(Image::id),
             raster: draw.raster.clone(),
             depth_bias_slope: draw.depth_bias_slope,
@@ -694,7 +696,7 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
     assert!(first.raster.depth_write);
     assert_eq!(first.depth_bias_slope, 1.5);
     assert_eq!(first.raster.depth_test, ringdx::graphics::Compare::Less);
-    assert_eq!(first.raster.write_mask[0], 3);
+    assert_eq!(first.color_outputs[0].write_mask, 3);
     assert_eq!(first.raster.sample_mask, 1);
     assert_eq!(first.raster.cull, ringdx::graphics::Cull::None);
     assert_eq!(first.blend_factor, [0.25; 4]);

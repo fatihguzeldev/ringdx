@@ -19,7 +19,8 @@ mod texture;
 pub use command_list::{CommandList, DeferredContext};
 pub use compute::{BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader};
 pub use context::{
-    BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
+    BlendDesc, BlendState, BlendTargetsDesc, DepthStencilDesc, DepthStencilState, RasterizerDesc,
+    RasterizerState,
 };
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use queries::{EventQuery, TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};

@@ -17,7 +17,8 @@ mod draw;
 pub(super) use draw::range as draw_range;
 mod output;
 pub use output::{
-    BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
+    BlendDesc, BlendState, BlendTargetsDesc, DepthStencilDesc, DepthStencilState, RasterizerDesc,
+    RasterizerState,
 };
 mod sampling;
 

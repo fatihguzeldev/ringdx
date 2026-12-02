@@ -500,6 +500,15 @@ impl Device {
             raster.depth_bias = 0;
         }
         let rs = |k| self.state.scalar(Member::Render(k));
+        if colors[0]
+            .as_ref()
+            .is_some_and(|image| image.sample_count() != 1)
+        {
+            if rs(161) == 0 {
+                return Err(Error::NOT_AVAILABLE);
+            }
+            raster.sample_mask = rs(162) & 0xf;
+        }
         if n == 0 {
             return Ok(());
         }

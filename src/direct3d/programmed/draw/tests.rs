@@ -7,6 +7,7 @@ struct Recording {
     index_data: Option<Rc<[u8]>>,
     base: i32,
     shader: Option<Rc<PipelineShader>>,
+    sample_mask: u32,
 }
 impl gpu::Backend for Recording {
     fn draw(&mut self, d: &gpu::Draw) -> std::result::Result<(), g::RenderError> {
@@ -22,9 +23,79 @@ impl gpu::Backend for Recording {
         });
         self.base = d.base_vertex;
         self.shader = Some(d.shader.clone());
+        self.sample_mask = d.raster.sample_mask;
         Ok(())
     }
 }
+#[test]
+fn target_changes_reapply_the_sample_mask_and_antialias_state() {
+    use crate::direct3d::programmed::{
+        DeviceLimits, SdkProfile, SharedResources, SurfaceCreate, SurfaceKind,
+    };
+    let format = g::PixelFormat::Argb8888;
+    let parameters = PresentationParameters::windowed(8, 8, format);
+    let factory = Factory::with_limits(
+        SdkProfile::D3d9Ex,
+        Default::default(),
+        DeviceLimits {
+            multisample_four: true,
+            ..Default::default()
+        },
+    );
+    let mut d = factory.create_device(1, 1, parameters).unwrap();
+    let first = d.back_buffer(0).unwrap();
+    let four = d
+        .create_surface_with_handle(
+            &mut SharedResources::new(),
+            SurfaceCreate {
+                width: 8,
+                height: 8,
+                format,
+                kind: SurfaceKind::RenderTarget,
+                pool: Pool::Default,
+                samples: 4,
+                quality: 0,
+                lockable: false,
+                discard: false,
+                usage: Usage(0),
+            },
+            true,
+            None,
+        )
+        .unwrap();
+    d.set_fvf(0x44).unwrap();
+    d.set_render_state(162, 0).unwrap();
+    d.begin_scene().unwrap();
+    let mut rec = Recording::default();
+    let draw = |d: &mut Device, r: &mut Recording| {
+        d.draw_primitive_up(r, Primitive::Triangles, 1, &[0; 60], 20)
+    };
+    draw(&mut d, &mut rec).unwrap();
+    assert_eq!(rec.sample_mask, u32::MAX);
+    d.set_render_target(0, Some(&four)).unwrap();
+    draw(&mut d, &mut rec).unwrap();
+    assert_eq!(rec.sample_mask, 0);
+    d.set_render_target(0, Some(&first)).unwrap();
+    draw(&mut d, &mut rec).unwrap();
+    assert_eq!(rec.sample_mask, u32::MAX);
+    d.set_render_state(161, 0).unwrap();
+    draw(&mut d, &mut rec).unwrap();
+    d.end_scene().unwrap();
+
+    // ResetEx preserves render state across changing the implicit target's sample count.
+    d.reset(
+        1,
+        PresentationParameters {
+            multisample: 4,
+            ..parameters
+        },
+    )
+    .unwrap();
+    d.begin_scene().unwrap();
+    assert_eq!(draw(&mut d, &mut rec), Err(Error::NOT_AVAILABLE));
+    assert_eq!(rec.calls, 4);
+}
+
 #[test]
 fn repeated_bound_draws_validate_changed_ranges_and_declarations() {
     let mut d = Factory::new(Version::D3d9)

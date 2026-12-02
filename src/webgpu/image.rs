@@ -123,7 +123,10 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
         PixelFormat::Z32FloatS8 => wgpu::TextureFormat::Depth32FloatStencil8,
         f if matches!(
             f,
-            PixelFormat::Index8 | PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+            PixelFormat::Index8
+                | PixelFormat::Compressed(_)
+                | PixelFormat::PackedRgb(_)
+                | PixelFormat::Typed(_)
         ) || f.lockable_plane() =>
         {
             return Err(RenderError::Unsupported);

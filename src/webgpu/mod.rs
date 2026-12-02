@@ -869,8 +869,12 @@ impl Render for Renderer {
                 ..Default::default()
             };
         }
-        if matches!(format, PixelFormat::Compressed(_)) {
+        if matches!(
+            format,
+            PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_)
+        ) {
             return TextureSupport {
+                texture_1d: matches!(format, PixelFormat::PackedRgb(_)),
                 texture_2d: true,
                 texture_3d: self.limits.max_texture_dimension_3d != 0,
                 texture_cube: self.limits.max_texture_array_layers >= 6,

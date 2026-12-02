@@ -181,6 +181,13 @@ impl Device {
         let typed_format = matches!(desc.format, PixelFormat::Typed(format)
             if super::typed_available(self.feature_level(), format)
                 && roles & FORMAT_TEXTURE3D != 0);
+        let packed_rgb = matches!(desc.format, PixelFormat::PackedRgb(_))
+            && self
+                .feature_level()
+                .is_none_or(|level| level >= FeatureLevel::Level10_0)
+            && desc.width.is_multiple_of(2)
+            && TextureBind::SHADER_RESOURCE.contains(desc.bind)
+            && roles & FORMAT_TEXTURE3D != 0;
         let uav_supported = typed_format
             && desc.usage == TextureUsage::Default
             && self
@@ -200,7 +207,7 @@ impl Device {
             && (!render_target || rtv_supported);
         if extent > limit
             || !bind_supported
-            || !desc.format.rgba8_target() && !block_format && !typed_format
+            || !desc.format.rgba8_target() && !block_format && !typed_format && !packed_rgb
             || matches!(desc.format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
         {
             return Err(Error::UNSUPPORTED);

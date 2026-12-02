@@ -175,6 +175,7 @@ pub(super) fn native_format(format: PixelFormat) -> u32 {
         | PixelFormat::R8Unorm
         | PixelFormat::A8Unorm
         | PixelFormat::Compressed(_)
+        | PixelFormat::PackedRgb(_)
         | PixelFormat::Typed(_)
         | PixelFormat::Z32Float
         | PixelFormat::Z32FloatS8 => 0,

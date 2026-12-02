@@ -537,7 +537,7 @@ fn validate_view(
                 && super::super::software::color_kind(level.format()).is_none()
             || !matches!(
                 level.format(),
-                PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+                PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_) | PixelFormat::Typed(_)
             ) && image::format(level)? != image::COLOR
         {
             return Err(RenderError::Unsupported);
@@ -1221,6 +1221,7 @@ impl Renderer {
                                 | PixelFormat::Rg8Unorm
                                 | PixelFormat::Xrgb8888
                                 | PixelFormat::Xrgb8888Srgb
+                                | PixelFormat::PackedRgb(_)
                         )
                         || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
                         || matches!(format, PixelFormat::Typed(format) if format.lacks_alpha()))
@@ -1263,7 +1264,9 @@ impl Renderer {
                     && !view.srgb
                     && !matches!(
                         view.levels[0].format(),
-                        PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+                        PixelFormat::Compressed(_)
+                            | PixelFormat::PackedRgb(_)
+                            | PixelFormat::Typed(_)
                     )
                 {
                     let (head, rest) = view.levels.split_first().unwrap();

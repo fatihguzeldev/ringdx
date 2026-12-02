@@ -477,6 +477,15 @@ impl Device {
                     && desc.height.is_multiple_of(4)
                     && TextureBind::SHADER_RESOURCE.contains(desc.bind)
                     && desc.usage != TextureUsage::Dynamic => {}
+            PixelFormat::PackedRgb(_)
+                if self
+                    .feature_level()
+                    .is_none_or(|level| level >= FeatureLevel::Level10_0)
+                    && self.2.formats.texture_roles(desc.format)
+                        & crate::direct3d11::queries::FORMAT_TEXTURE2D
+                        != 0
+                    && desc.width.is_multiple_of(2)
+                    && TextureBind::SHADER_RESOURCE.contains(desc.bind) => {}
             format
                 if format.attachment_depth()
                     && samples == 1

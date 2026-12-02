@@ -235,10 +235,12 @@ impl ImmediateContext {
                 )
                 .map_err(|error| self.0.render_error(error));
         }
-        if matches!(source.format(), PixelFormat::Compressed(_))
-            || matches!(source.format(), PixelFormat::Typed(_))
-                && source.cpu_is_current()
-                && dest.cpu_is_current()
+        if matches!(
+            source.format(),
+            PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_)
+        ) || matches!(source.format(), PixelFormat::Typed(_))
+            && source.cpu_is_current()
+            && dest.cpu_is_current()
         {
             // CPU-current planes can copy native bytes without staging through the GPU.
             let to = copy_region(region, [x, y]);
@@ -313,7 +315,7 @@ pub(super) fn validate_copy(
     }
     if matches!(
         source.format(),
-        PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+        PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_) | PixelFormat::Typed(_)
     ) {
         source.region_layout(region).map_err(image_error)?;
         dest.region_layout(copy_region(region, [x, y]))

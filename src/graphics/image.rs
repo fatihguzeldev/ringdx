@@ -15,6 +15,24 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum PackedRgbFormat {
+    R8G8B8G8Unorm = 68,
+    G8R8G8B8Unorm = 69,
+}
+
+impl PackedRgbFormat {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn rgba_pair(self, [a, b, c, d]: [u8; 4]) -> [[u8; 4]; 2] {
+        let [r, g0, g1, b] = match self {
+            Self::R8G8B8G8Unorm => [a, b, d, c],
+            Self::G8R8G8B8Unorm => [b, a, c, d],
+        };
+        [[r, g0, b, 255], [r, g1, b, 255]]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PixelFormat {
     Index8,
     Rgb555,
@@ -30,6 +48,7 @@ pub enum PixelFormat {
     Rg8Unorm,
     A8Unorm,
     Compressed(CompressedFormat),
+    PackedRgb(PackedRgbFormat),
     Typed(TypedFormat),
     V8U8,
     L6V5U5,
@@ -47,7 +66,7 @@ impl PixelFormat {
     /// Returns zero when storage is defined in compressed texel blocks.
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Compressed(_) => 0,
+            Self::Compressed(_) | Self::PackedRgb(_) => 0,
             Self::Z32FloatS8 => 8,
             Self::Typed(format) => format.bytes_per_pixel(),
             Self::Index8 | Self::Stencil8Lockable | Self::R8Unorm | Self::A8Unorm => 1,
@@ -73,6 +92,14 @@ impl PixelFormat {
     }
 
     pub const fn block_extent(self) -> u32 {
+        match self {
+            Self::Compressed(_) => 4,
+            Self::PackedRgb(_) => 2,
+            _ => 1,
+        }
+    }
+
+    const fn block_height(self) -> u32 {
         if matches!(self, Self::Compressed(_)) {
             4
         } else {
@@ -83,6 +110,7 @@ impl PixelFormat {
     pub const fn block_bytes(self) -> u32 {
         match self {
             Self::Compressed(format) => format.block_bytes(),
+            Self::PackedRgb(_) => 4,
             _ => self.bytes_per_pixel(),
         }
     }
@@ -94,7 +122,7 @@ impl PixelFormat {
     }
 
     pub(crate) const fn rows(self, height: u32) -> u32 {
-        height.div_ceil(self.block_extent())
+        height.div_ceil(self.block_height())
     }
 
     pub(crate) fn bgra(self, pixel: &[u8], palette: &[u8]) -> Option<[u8; 4]> {
@@ -552,6 +580,7 @@ impl Image {
     pub(crate) fn reinterpret(&self, format: PixelFormat) -> Result<Self, ImageError> {
         let original = self.0.format;
         if original.block_extent() != format.block_extent()
+            || original.block_height() != format.block_height()
             || original.block_bytes() != format.block_bytes()
             || original.is_depth() != format.is_depth()
         {
@@ -660,21 +689,22 @@ impl Image {
 
     pub(crate) fn region_layout(&self, rect: Rect) -> Result<ImageRegion, ImageError> {
         let format = self.format();
-        let block = format.block_extent();
+        let width = format.block_extent();
+        let height = format.block_height();
         if rect.left >= rect.right
             || rect.top >= rect.bottom
             || rect.right > self.width()
             || rect.bottom > self.height()
-            || !rect.left.is_multiple_of(block)
-            || !rect.top.is_multiple_of(block)
-            || rect.right != self.width() && !rect.right.is_multiple_of(block)
-            || rect.bottom != self.height() && !rect.bottom.is_multiple_of(block)
+            || !rect.left.is_multiple_of(width)
+            || !rect.top.is_multiple_of(height)
+            || rect.right != self.width() && !rect.right.is_multiple_of(width)
+            || rect.bottom != self.height() && !rect.bottom.is_multiple_of(height)
         {
             return Err(ImageError::InvalidLayout);
         }
         Ok(ImageRegion {
-            offset: (rect.top / block) as usize * self.pitch() as usize
-                + (rect.left / block) as usize * format.block_bytes() as usize,
+            offset: (rect.top / height) as usize * self.pitch() as usize
+                + (rect.left / width) as usize * format.block_bytes() as usize,
             row_bytes: format
                 .row_bytes(rect.right - rect.left)
                 .ok_or(ImageError::InvalidLayout)? as usize,

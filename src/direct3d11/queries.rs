@@ -2,7 +2,8 @@ use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use crate::graphics::TypedFormat as Typed;
 use crate::graphics::{
     BlitCompletion, CompressedFormat as Bc, GpuOcclusionCount, GpuPredicate,
-    GpuStreamOutputStatistics, GpuTimestamp, PixelFormat, Renderer, modern::TextureSupport,
+    GpuStreamOutputStatistics, GpuTimestamp, PackedRgbFormat, PixelFormat, Renderer,
+    modern::TextureSupport,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -178,7 +179,7 @@ const fn typed(format: Typed) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Typed(format))
 }
 
-pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 70] = [
+pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 72] = [
     (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
     (40, PixelFormat::Z32Float),
@@ -188,6 +189,8 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 70] = [
     (55, PixelFormat::Z16),
     (61, PixelFormat::R8Unorm),
     (65, PixelFormat::A8Unorm),
+    (68, PixelFormat::PackedRgb(PackedRgbFormat::R8G8B8G8Unorm)),
+    (69, PixelFormat::PackedRgb(PackedRgbFormat::G8R8G8B8Unorm)),
     (87, PixelFormat::Argb8888),
     (88, PixelFormat::Xrgb8888),
     (91, PixelFormat::Argb8888Srgb),

@@ -1,6 +1,9 @@
 use super::{Draw, Renderer, Result};
 use crate::{
-    graphics::{AddressMode, Image, PixelFormat, RenderError, SamplerState, programmable::Samples},
+    graphics::{
+        AddressMode, Image, PackedRgbFormat, PixelFormat, RenderError, SamplerState,
+        programmable::Samples,
+    },
     shaders::SamplerDimension,
     webgpu::image::{self, COLOR},
 };
@@ -12,6 +15,7 @@ const CACHE_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Clone, Copy)]
 enum DirectUpload {
     Block(crate::webgpu::compressed::Layout),
+    PackedRgb(PackedRgbFormat),
     Typed(crate::webgpu::typed::Layout),
 }
 
@@ -19,6 +23,7 @@ impl DirectUpload {
     fn format(self) -> wgpu::TextureFormat {
         match self {
             Self::Block(layout) => layout.format(),
+            Self::PackedRgb(_) => wgpu::TextureFormat::Rgba8Unorm,
             Self::Typed(layout) => layout.format(),
         }
     }
@@ -26,6 +31,7 @@ impl DirectUpload {
     fn memory_bytes(self, image: &Image) -> u64 {
         match self {
             Self::Block(layout) => layout.memory_bytes(image),
+            Self::PackedRgb(_) => u64::from(image.width()) * u64::from(image.height()) * 4,
             Self::Typed(layout) => layout.memory_bytes(image),
         }
     }
@@ -38,9 +44,56 @@ impl DirectUpload {
     ) -> Result<u64> {
         match self {
             Self::Block(layout) => layout.upload(queue, source, target),
+            Self::PackedRgb(format) => upload_packed_rgb(queue, source, target, format),
             Self::Typed(layout) => layout.upload(queue, source, target),
         }
     }
+}
+
+fn upload_packed_rgb(
+    queue: &wgpu::Queue,
+    source: &Image,
+    mut target: wgpu::TexelCopyTextureInfo<'_>,
+    format: PackedRgbFormat,
+) -> Result<u64> {
+    let pitch = source.width() * 4;
+    let rows = (4 * 1024 * 1024 / pitch).max(1).min(source.height());
+    let mut expanded = Vec::new();
+    expanded
+        .try_reserve_exact((pitch * rows) as usize)
+        .map_err(|_| RenderError::OutOfMemory)?;
+    let strides = source.pitch() as usize;
+    let block_bytes = source.width().div_ceil(2) as usize * 4;
+    source
+        .try_read(|bytes| {
+            for first in (0..source.height()).step_by(rows as usize) {
+                let count = rows.min(source.height() - first);
+                expanded.clear();
+                for y in first..first + count {
+                    let start = y as usize * strides;
+                    let pairs = bytes[start..start + block_bytes].chunks_exact(4);
+                    let row = pairs
+                        .flat_map(|pair| format.rgba_pair(pair.try_into().unwrap()))
+                        .take(source.width() as usize);
+                    for pixel in row {
+                        expanded.extend(pixel);
+                    }
+                }
+                target.origin.y = first;
+                queue.write_texture(
+                    target,
+                    &expanded,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: None,
+                    },
+                    image::extent(source.width(), count),
+                );
+            }
+        })
+        .map_err(|_| RenderError::WouldBlock)?;
+    Ok(u64::from(pitch) * u64::from(source.height()))
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -250,6 +303,7 @@ impl Renderer {
                     head.height(),
                 ),
             )),
+            PixelFormat::PackedRgb(format) => Some(DirectUpload::PackedRgb(format)),
             PixelFormat::Typed(format) => Some(DirectUpload::Typed(
                 crate::webgpu::typed::Layout::select(format, features)
                     .ok_or(RenderError::Unsupported)?,

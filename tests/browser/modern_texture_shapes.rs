@@ -520,10 +520,101 @@ async fn verify_modern_texture_shapes(
     verify_border_sampler(renderer, device, target, &addressed_view).await?;
     verify_comparison_sampler(renderer, device, target).await?;
     verify_gather_sampler(renderer, device, target).await?;
+    verify_packed_rgb_sampling(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
     verify_typeless_color_staging(renderer, device).await?;
     verify_depth_staging(renderer, device).await
+}
+
+async fn verify_packed_rgb_sampling(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode, Texture1DDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureUsage, VolumeData, queries::*},
+        graphics::{AddressMode, PackedRgbFormat, modern::{Filter, SamplerDesc}},
+        shaders::ShaderStage,
+    };
+    let ctx = device.immediate_context();
+    let desc = BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default };
+    let values = device.create_storage_buffer(desc, BufferLayout::Structured { stride: 16 }, None).map_err(js)?;
+    let uav = device.create_buffer_unordered_access_view(&values, 0..1).map_err(js)?;
+    let stage = device.create_buffer(BufferDesc { bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+    let out = device.create_texture_2d(target, None).map_err(js)?;
+    let rtv = device.create_render_target_view(&out).map_err(js)?;
+    let out_stage = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..target }, None).map_err(js)?;
+    let sampler = device.create_sampler_state(SamplerDesc {
+        min: Filter::Point, mag: Filter::Point, mip: Filter::Point,
+        u: AddressMode::Clamp, v: AddressMode::Clamp, w: AddressMode::Clamp,
+        lod_min: 0., lod_max: f32::MAX,
+    }).map_err(js)?;
+    for packed in [PackedRgbFormat::R8G8B8G8Unorm, PackedRgbFormat::G8R8G8B8Unorm] {
+        let needed = FORMAT_TEXTURE1D | FORMAT_TEXTURE2D | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE
+            | FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE | FORMAT_SHADER_GATHER | FORMAT_CPU_LOCKABLE;
+        if device.check_format_support(packed as u32).map_err(js)? & needed != needed {
+            return Err(js(format!("Incomplete packed RGB capabilities for {packed:?}")));
+        }
+        let pair = |g0, g1| match packed {
+            PackedRgbFormat::R8G8B8G8Unorm => [32, g0, 128, g1],
+            PackedRgbFormat::G8R8G8B8Unorm => [g0, 32, g1, 128],
+        };
+        let base = [pair(64, 192); 2];
+        let volume_bytes = [base[0], base[1], [0xff; 4], pair(112, 240), pair(16, 240)];
+        let format = PixelFormat::PackedRgb(packed);
+        let desc = Texture2DDesc { width: 2, height: 2, format, bind: TextureBind::SHADER_RESOURCE, ..target };
+        let rows = TextureData { bytes: base.as_flattened(), row_pitch: 4 };
+        let line = device.create_texture_1d(Texture1DDesc {
+            width: 2, mip_levels: 1, array_size: 1, format, bind: desc.bind, usage: desc.usage,
+        }, Some(&[rows])).map_err(js)?;
+        let rectangle = device.create_texture_2d(desc, Some(&[rows])).map_err(js)?;
+        let volume = device.create_texture_3d(Texture3DDesc {
+            width: 2, height: 2, depth: 2, mip_levels: 1, format, bind: desc.bind, usage: desc.usage,
+        }, Some(&[VolumeData { bytes: volume_bytes.as_flattened(), row_pitch: 4, slice_pitch: 12 }])).map_err(js)?;
+        let texture_stage = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &texture_stage, &rectangle).map_err(js)?;
+        let mapped = ctx.map_texture_2d(renderer, &texture_stage, 0, 0, MapMode::Read).await.map_err(js)?;
+        if mapped.row_pitch() != 4 || mapped.bytes().unwrap() != base.as_flattened() {
+            return Err(js(format!("Packed RGB staging bytes differ for {packed:?}")));
+        }
+        mapped.unmap().map_err(js)?;
+        for (view, dimension, coordinate, green) in [
+            (device.create_shader_resource_view(&line, 0, 1).map_err(js)?, 2, [1, 0, 0], 192),
+            (device.create_shader_resource_view(&rectangle, 0, 1).map_err(js)?, 3, [0, 1, 0], 64),
+            (device.create_volume_shader_resource_view(&volume, 0, 1).map_err(js)?, 5, [1, 1, 1], 240),
+        ] {
+            let shader = device.create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(dimension, coordinate, 0x5555)).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            ctx.set_compute_texture_resource(4, Some(&view)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&uav)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &stage, &values).map_err(js)?;
+            let mapped = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+            let channels = bytemuck::cast_slice::<u8, f32>(mapped.bytes().unwrap());
+            let actual: [u8; 4] = std::array::from_fn(|lane| (channels[lane] * 255.).round() as u8);
+            if actual != [32, green, 128, 255] {
+                return Err(js(format!("{packed:?} dimension {dimension} Load returned {actual:?}")));
+            }
+            mapped.unmap().map_err(js)?;
+        }
+
+        let cube = device.create_texture_cube(desc, Some(&[rows; 6])).map_err(js)?;
+        let view = device.create_shader_resource_view(&cube, 0, 1).map_err(js)?;
+        let shader = device.create_pixel_shader(&modern_shader_bytes::gather_pixel_shader(6, [1., 0., 0., 0.], 1, None, None, false)).map_err(js)?;
+        ctx.set_render_target(Some(&rtv)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler)).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&view)).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &out_stage, &out).map_err(js)?;
+        let mapped = ctx.map_texture_2d(renderer, &out_stage, 0, 0, MapMode::Read).await.map_err(js)?;
+        if mapped.bytes().unwrap()[..4] != [64, 192, 192, 64] {
+            return Err(js(format!("{packed:?} packed cube Gather returned {:?}", &mapped.bytes().unwrap()[..4])));
+        }
+        mapped.unmap().map_err(js)?;
+    }
+    Ok(())
 }
 
 async fn verify_typeless_color_staging(

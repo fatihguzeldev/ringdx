@@ -76,9 +76,14 @@ impl Device {
 
     fn create_shader(&self, bytecode: &[u8], stage: ShaderStage) -> Result<Rc<dxbc::Shader>> {
         self.dxgi_device().check_live()?;
-        dxbc::Shader::parse(bytecode, stage)
-            .map(Rc::new)
-            .map_err(shader_error)
+        let shader = dxbc::Shader::parse(bytecode, stage).map_err(shader_error)?;
+        if self
+            .feature_level()
+            .is_some_and(|level| !level.accepts_standard_shader_model(shader.version()))
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(Rc::new(shader))
     }
 
     pub fn create_input_layout(

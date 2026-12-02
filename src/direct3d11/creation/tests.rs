@@ -65,6 +65,51 @@ fn prepare_supported(factory: &dxgi::Factory, renderer: &impl Renderer) -> Prepa
     .unwrap()
 }
 
+#[path = "../../../tests/support/dxbc.rs"]
+mod dxbc_fixtures;
+
+#[test]
+fn shader_objects_enforce_the_device_feature_level() {
+    let factory = factory();
+    let renderer = Backend::default();
+    let vertex_4 = dxbc_fixtures::vertex_shader();
+    let pixel_5 = dxbc_fixtures::pixel_shader();
+    let mut pixel_4_1 = pixel_5.clone();
+    let program = u32::from_le_bytes(pixel_5[40..44].try_into().unwrap()) as usize;
+    pixel_4_1[program..program + 4].copy_from_slice(b"SHDR");
+    pixel_4_1[program + 8..program + 12].copy_from_slice(&0x41u32.to_le_bytes());
+
+    for (level, accepted) in [
+        (FeatureLevel::Level9_3, [false, false, false]),
+        (FeatureLevel::Level10_0, [true, false, false]),
+        (FeatureLevel::Level10_1, [true, true, false]),
+        (FeatureLevel::Level11_0, [true, true, true]),
+    ] {
+        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_| Ok(level))
+            .unwrap()
+            .finish(
+                &renderer,
+                DeviceOutputs {
+                    device: true,
+                    immediate_context: false,
+                },
+            )
+            .device
+            .unwrap();
+        assert_eq!(device.feature_level(), Some(level));
+        let actual = [
+            device.create_vertex_shader(&vertex_4).err(),
+            device.create_pixel_shader(&pixel_4_1).err(),
+            device.create_pixel_shader(&pixel_5).err(),
+        ];
+        assert_eq!(
+            actual,
+            accepted.map(|accepted| (!accepted).then_some(Error::UNSUPPORTED)),
+            "{level:?}"
+        );
+    }
+}
+
 fn ready<F: Future>(future: F) -> F::Output {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(v) => v,

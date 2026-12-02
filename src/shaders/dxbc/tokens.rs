@@ -73,6 +73,7 @@ pub(super) enum Op {
     InverseSqrt,
     Sample,
     SampleBias,
+    SampleWithHoistedGradient,
     Sqrt,
     UToF,
     Xor,
@@ -137,6 +138,7 @@ impl Op {
                 | Self::Or
                 | Self::Sample
                 | Self::SampleBias
+                | Self::SampleWithHoistedGradient
                 | Self::UToF
                 | Self::Xor
         )
@@ -144,6 +146,13 @@ impl Op {
 
     pub(super) fn floating_alu(self) -> bool {
         self.floating_modifiers() && !matches!(self, Self::Mov | Self::Select)
+    }
+
+    pub(super) fn samples(self) -> bool {
+        matches!(
+            self,
+            Self::Sample | Self::SampleBias | Self::SampleWithHoistedGradient
+        )
     }
 
     fn read_mask(self, write_mask: u8) -> u8 {
@@ -852,23 +861,18 @@ impl Program {
                 }
                 _ => {
                     declarations = false;
-                    let (operation, source_count) = Op::new(code, at)?;
+                    let (mut operation, source_count) = Op::new(code, at)?;
                     if matches!(operation, Op::Reciprocal) && version.0 < 5 {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if matches!(operation, Op::Sample | Op::SampleBias)
-                        && stage != ShaderStage::Pixel
-                    {
+                    if operation.samples() && stage != ShaderStage::Pixel {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC sample requires the pixel stage",
                         ));
-                    }
-                    if matches!(operation, Op::Sample | Op::SampleBias) && !branches.is_empty() {
-                        return Err(ShaderError::unsupported(at, "DXBC sample inside a branch"));
                     }
                     let saturate = controls & 0x2000 != 0;
                     if controls & !0x2000 != 0
@@ -896,69 +900,70 @@ impl Program {
                             ));
                         }
                     }
+                    if operation.samples() && !branches.is_empty() {
+                        if !matches!(operation, Op::Sample)
+                            || !matches!(
+                                sources[0].register,
+                                Register::Immediate(_)
+                                    | Register::Input(_)
+                                    | Register::ConstantBuffer { .. }
+                            )
+                        {
+                            return Err(ShaderError::unsupported(
+                                at,
+                                "DXBC sample inside a branch",
+                            ));
+                        }
+                        operation = Op::SampleWithHoistedGradient;
+                    }
                     if matches!(operation, Op::Select)
                         && !matches!(sources[0].modifier, Modifier::Identity)
                     {
                         return Err(ShaderError::invalid(at, "DXBC movc condition modifier"));
                     }
-                    let (read, values) =
-                        if matches!(operation, Op::Load | Op::Sample | Op::SampleBias) {
-                            let Register::Resource(texture) = sources[1].register else {
+                    let (read, values) = if matches!(operation, Op::Load) || operation.samples() {
+                        let Register::Resource(texture) = sources[1].register else {
+                            return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
+                        };
+                        let dimension = declared_textures
+                            .get(texture as usize)
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| ShaderError::invalid(at, "undeclared DXBC texture"))?;
+                        read_textures[texture as usize] = true;
+                        let mut mask = dimension.coordinate_mask();
+                        if matches!(operation, Op::Load) {
+                            if dimension == TextureDimension::Cube {
                                 return Err(ShaderError::invalid(
                                     at,
-                                    "invalid DXBC texture operand",
+                                    "DXBC ld does not accept a texture cube",
+                                ));
+                            }
+                            mask |= 8; // Mip level is the fourth address component.
+                        } else {
+                            let Register::Sampler(sampler) = sources[2].register else {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "invalid DXBC sampler operand",
                                 ));
                             };
-                            let dimension = declared_textures
-                                .get(texture as usize)
+                            if !declared_samplers
+                                .get(sampler as usize)
                                 .copied()
-                                .flatten()
-                                .ok_or_else(|| {
-                                    ShaderError::invalid(at, "undeclared DXBC texture")
-                                })?;
-                            read_textures[texture as usize] = true;
-                            let mut mask = dimension.coordinate_mask();
-                            if matches!(operation, Op::Load) {
-                                if dimension == TextureDimension::Cube {
-                                    return Err(ShaderError::invalid(
-                                        at,
-                                        "DXBC ld does not accept a texture cube",
-                                    ));
-                                }
-                                mask |= 8; // Mip level is the fourth address component.
-                            } else {
-                                let Register::Sampler(sampler) = sources[2].register else {
-                                    return Err(ShaderError::invalid(
-                                        at,
-                                        "invalid DXBC sampler operand",
-                                    ));
-                                };
-                                if !declared_samplers
-                                    .get(sampler as usize)
-                                    .copied()
-                                    .unwrap_or_default()
-                                {
-                                    return Err(ShaderError::invalid(
-                                        at,
-                                        "undeclared DXBC sampler",
-                                    ));
-                                }
-                                read_samplers[sampler as usize] = true;
-                                sample_pairs[texture as usize] |= 1 << sampler;
-                                if matches!(operation, Op::SampleBias) {
-                                    program.read(
-                                        &sources[3],
-                                        1,
-                                        &defined,
-                                        &mut read_constants,
-                                        at,
-                                    )?;
-                                }
+                                .unwrap_or_default()
+                            {
+                                return Err(ShaderError::invalid(at, "undeclared DXBC sampler"));
                             }
-                            (mask, &sources[..1])
-                        } else {
-                            (operation.read_mask(mask), &sources[..source_count])
-                        };
+                            read_samplers[sampler as usize] = true;
+                            sample_pairs[texture as usize] |= 1 << sampler;
+                            if matches!(operation, Op::SampleBias) {
+                                program.read(&sources[3], 1, &defined, &mut read_constants, at)?;
+                            }
+                        }
+                        (mask, &sources[..1])
+                    } else {
+                        (operation.read_mask(mask), &sources[..source_count])
+                    };
                     for source in values {
                         program.read(source, read, &defined, &mut read_constants, at)?;
                     }

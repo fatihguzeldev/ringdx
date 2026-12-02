@@ -151,6 +151,32 @@ fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
 }
 
 #[test]
+fn branches_sample_direct_inputs_with_derivatives_taken_outside_control_flow() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let bytes = fixtures::conditional_sample_pixel_shader(false);
+    let shader = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &shader).unwrap();
+    let source = pipeline.source();
+    let gradient = source.find("dpdx(").unwrap();
+    let branch = source.find("if v1.xxxx.x != 0u").unwrap();
+    let sample = source.find("textureSampleGrad(").unwrap();
+    assert!(gradient < branch && branch < sample);
+    assert!(!source.contains("textureSample("));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let bytes = fixtures::conditional_sample_pixel_shader(true);
+    assert_eq!(
+        Shader::parse(&bytes, ShaderStage::Pixel).unwrap_err().fault,
+        ShaderFault::Unsupported,
+    );
+}
+
+#[test]
 fn compares_float_lanes_and_selects_raw_register_bits() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::conditional_pixel_shader(), ShaderStage::Pixel).unwrap();

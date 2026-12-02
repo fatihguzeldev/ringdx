@@ -84,6 +84,38 @@ pub fn sample_bias_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn conditional_sample_pixel_shader(temporary_coordinates: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0300_005a, 0x0010_6000, 2, // dcl_sampler s2
+        0x0400_1858, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2d t4
+        0x0300_1062, 0x0010_10f2, 1, // dcl_input_ps linear v1
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+    ];
+    let (coordinate, slot) = if temporary_coordinates {
+        instructions.extend([0x0200_0068, 1, 0x0500_0036, 0x0010_00f2, 0, 0x0010_1e46, 1]);
+        (0x0010_0e46, 0)
+    } else {
+        (0x0010_1e46, 1)
+    };
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0304_001f, 0x0010_100a, 1, // if_nz v1.x
+        0x0900_0045, 0x0010_20f2, 0, coordinate, slot, 0x0010_7e46, 4, 0x0010_6000, 2,
+        0x0100_0012, // else
+        0x0500_0036, 0x0010_20f2, 0, 0x0000_4001, 0, // mov o0,l(0)
+        0x0100_0015, // endif
+        0x0100_003e,
+    ]);
+    shader(
+        0x40,
+        &[("COLOR", 0, 1)],
+        &[("SV_Target", 0, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn load_pixel_shader(dimension: u32, address: [u32; 4]) -> Vec<u8> {
     let [x, y, z, mip] = address;
     #[rustfmt::skip]

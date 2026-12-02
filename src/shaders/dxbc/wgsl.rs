@@ -1,6 +1,6 @@
 use super::{
     ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, ShaderStage,
-    SystemValue, TextureDimension,
+    SystemValue, TextureDimension, TextureUse,
     tokens::{Compare, Modifier, Op, Register, Source, Step},
 };
 use std::fmt::Write;
@@ -71,30 +71,42 @@ fn source_bits(src: Source, stage: ShaderStage) -> String {
     }
 }
 
-fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
+fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
+    let Register::Resource(slot) = source[1].register else {
+        unreachable!()
+    };
+    let index = shader
+        .program
+        .textures
+        .binary_search_by_key(&slot, |texture| texture.slot)
+        .unwrap();
+    shader.program.textures[index]
+}
+
+fn coordinates(src: Source, stage: ShaderStage, texture: TextureUse) -> String {
+    let bits = source_bits(src, stage);
+    let lanes = if texture.dimension == TextureDimension::D2 {
+        "xy"
+    } else {
+        "xyz"
+    };
+    format!("bitcast<{FLOAT}>({bits}).{lanes}")
+}
+
+fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize) -> String {
     let stage = shader.stage;
-    if matches!(op, Op::Load | Op::Sample | Op::SampleBias) {
-        let Register::Resource(texture) = source[1].register else {
-            unreachable!()
-        };
-        let index = shader
-            .program
-            .textures
-            .binary_search_by_key(&texture, |texture| texture.slot)
-            .unwrap();
-        let texture = shader.program.textures[index];
-        let coordinates = source_bits(source[0], stage);
-        let coordinate_lanes = if texture.dimension == TextureDimension::D2 {
-            "xy"
-        } else {
-            "xyz"
-        };
+    if matches!(op, Op::Load) || op.samples() {
+        let texture = sampled_texture(source, shader);
+        let binding = texture.binding();
         let swizzle: String = source[1].swizzle.into_iter().map(lane).collect();
-        let texture = texture.binding();
         if matches!(op, Op::Load) {
-            return format!(
-                "bitcast<{BITS}>(dx_load_{coordinate_lanes}(dx_tex{texture}, {coordinates}).{swizzle})"
-            );
+            let bits = source_bits(source[0], stage);
+            let lanes = if texture.dimension == TextureDimension::D2 {
+                "xy"
+            } else {
+                "xyz"
+            };
+            return format!("bitcast<{BITS}>(dx_load_{lanes}(dx_tex{binding}, {bits}).{swizzle})");
         }
         let Register::Sampler(sampler) = source[2].register else {
             unreachable!()
@@ -104,16 +116,24 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
             slot: sampler,
         }
         .binding();
-        let coordinates = format!("bitcast<{FLOAT}>({coordinates}).{coordinate_lanes}");
-        if matches!(op, Op::SampleBias) {
-            let bias = source_bits(source[3], stage);
-            return format!(
-                "bitcast<{BITS}>(textureSampleBias(dx_tex{texture}, dx_samp{sampler}, {coordinates}, bitcast<{FLOAT}>({bias}).x).{swizzle})"
-            );
-        }
-        return format!(
-            "bitcast<{BITS}>(textureSample(dx_tex{texture}, dx_samp{sampler}, {coordinates}).{swizzle})"
-        );
+        let access = match op {
+            Op::Sample => {
+                let uv = coordinates(source[0], stage, texture);
+                format!("textureSample(dx_tex{binding}, dx_samp{sampler}, {uv})")
+            }
+            Op::SampleBias => {
+                let uv = coordinates(source[0], stage, texture);
+                let bias = source_bits(source[3], stage);
+                format!(
+                    "textureSampleBias(dx_tex{binding}, dx_samp{sampler}, {uv}, bitcast<{FLOAT}>({bias}).x)"
+                )
+            }
+            Op::SampleWithHoistedGradient => {
+                format!("textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, uv{i}, dx{i}, dy{i})")
+            }
+            _ => unreachable!(),
+        };
+        return format!("bitcast<{BITS}>({access}.{swizzle})");
     }
     let [a, b, c] = std::array::from_fn(|i| {
         source
@@ -215,6 +235,18 @@ fn emit_program(result: &mut String, shader: &Shader) {
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
     }
+    // Inputs and statically addressed constants can be differentiated before a varying branch.
+    for (i, step) in shader.program.instructions.iter().enumerate() {
+        if let Some(inst) = step.write()
+            && matches!(inst.operation, Op::SampleWithHoistedGradient)
+        {
+            let texture = sampled_texture(&inst.sources, shader);
+            let uv = coordinates(inst.sources[0], shader.stage, texture);
+            writeln!(result, "let uv{i} = {uv};").unwrap();
+            writeln!(result, "let dx{i} = dpdx(uv{i});").unwrap();
+            writeln!(result, "let dy{i} = dpdy(uv{i});").unwrap();
+        }
+    }
     let test = |condition, nonzero| {
         let bits = source_bits(condition, shader.stage);
         let sign = if nonzero { "!=" } else { "==" };
@@ -268,6 +300,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
             instruction.operation,
             &instruction.sources[..instruction.source_count],
             shader,
+            i,
         );
         emit_write(
             result,

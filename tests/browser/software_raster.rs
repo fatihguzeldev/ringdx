@@ -203,3 +203,41 @@ pub fn software_fragment_source() -> Result<String, JsValue> {
     .and_then(|shader| shader.software_fragment_source())
     .map_err(js)
 }
+
+#[path = "../support/software_color.rs"]
+mod software_color_fixture;
+
+#[wasm_bindgen]
+pub fn software_color_cases() -> js_sys::Uint32Array {
+    use software_color_fixture::{cases, merge};
+    let mut words = Vec::new();
+    for case in cases() {
+        words.extend(case.initial.into_iter().flatten());
+        words.extend(case.widths);
+        words.extend([case.format as u32, 0, 0, 0]);
+        for operation in case.operations {
+            words.extend(operation.colors.into_iter().flatten());
+            words.extend([
+                operation.mask,
+                u32::from(operation.per_sample),
+                operation.channels,
+                u32::from(operation.blend.is_some()) | u32::from(operation.depth_test) << 1,
+            ]);
+            if let Some(equations) = operation.blend {
+                for equation in equations {
+                    words.extend([
+                        equation.source as u32,
+                        equation.destination as u32,
+                        equation.op as u32,
+                        0,
+                    ]);
+                }
+            } else {
+                words.extend([0; 8]);
+            }
+            words.extend(operation.constant.map(f32::to_bits));
+        }
+        words.extend(merge(case).into_iter().flatten());
+    }
+    js_sys::Uint32Array::from(words.as_slice())
+}

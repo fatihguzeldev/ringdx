@@ -74,3 +74,34 @@ fn gpu_output_source_validates_with_core_wgsl() {
     .validate(&module)
     .unwrap();
 }
+
+#[path = "support/software_color.rs"]
+mod color;
+
+#[test]
+fn color_merge_preserves_sample_order_bit_masks_and_unwritten_channels() {
+    let cases = color::cases();
+    let forward = color::merge(cases[0]);
+    let reverse = color::merge(cases[1]);
+    assert_eq!(forward[0], [32, 64, 96, 128]);
+    assert_eq!(forward[1], [48, 64, 191, 255]);
+    assert_eq!(reverse[1], [64, 64, 191, 255]);
+    assert_ne!(forward[1], forward[7]);
+}
+
+#[test]
+fn software_color_merge_source_validates_with_core_wgsl() {
+    let source = concat!(
+        include_str!("../src/webgpu/software_raster.wgsl"),
+        include_str!("../src/webgpu/software_output.wgsl"),
+        include_str!("../src/webgpu/software_color.wgsl"),
+        include_str!("support/software_color.wgsl"),
+    );
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

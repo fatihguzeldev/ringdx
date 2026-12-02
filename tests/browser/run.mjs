@@ -74,6 +74,8 @@ const files = [
   ["/software-raster-oracle.wgsl", [join(root, "tests/support/software_raster.wgsl"), "text/plain"]],
   ["/software-output.wgsl", [join(root, "src/webgpu/software_output.wgsl"), "text/plain"]],
   ["/software-output-oracle.wgsl", [join(root, "tests/support/software_output.wgsl"), "text/plain"]],
+  ["/software-color.wgsl", [join(root, "src/webgpu/software_color.wgsl"), "text/plain"]],
+  ["/software-color-oracle.wgsl", [join(root, "tests/support/software_color.wgsl"), "text/plain"]],
   ["/software-fragment-oracle.wgsl", [join(root, "tests/support/software_fragment.wgsl"), "text/plain"]],
   ["/software-raster.mjs", [join(here, "software_raster.mjs"), "text/javascript"]],
   ...["browser_fixture.js", "browser_fixture_bg.wasm"].map((n) => [

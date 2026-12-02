@@ -1,4 +1,4 @@
-export async function verifySoftwareRaster(coverage, output, fragment) {
+export async function verifySoftwareRaster(coverage, output, color, fragment) {
   const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter.requestDevice();
   try {
@@ -6,14 +6,16 @@ export async function verifySoftwareRaster(coverage, output, fragment) {
     const paths = [
       ["software-raster-oracle.wgsl"],
       ["software-output.wgsl", "software-output-oracle.wgsl"],
+      ["software-output.wgsl", "software-color.wgsl", "software-color-oracle.wgsl"],
       ["software-output.wgsl", "software-fragment-oracle.wgsl"],
     ];
-    const [rasterSource, outputSource, fragmentOracle] = await Promise.all(paths.map(async (paths) => {
+    const [rasterSource, outputSource, colorSource, fragmentOracle] = await Promise.all(paths.map(async (paths) => {
       const sources = await Promise.all(paths.map(async (path) => (await fetch(path)).text()));
       return [base, ...sources].join("\n");
     }));
     await verifyCases(device, rasterSource, "raster_oracle", coverage, 24, 20, 1);
     await verifyCases(device, outputSource, "output_oracle", output, 48, 28, 20);
+    await verifyCases(device, colorSource, "color_oracle", color, 168, 136, 32);
     const floatBits = (value) => new Uint32Array(new Float32Array([value]).buffer)[0];
     const words = new Uint32Array([
       1, 8388608, 0, 0, 1, 4194304, 0x3e800000, 0x3f000000,

@@ -41,7 +41,7 @@ impl Renderer for Backend {
 struct Guest {
     width: PointerWidth,
     base: u64,
-    memory: [u8; 1024],
+    memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
 }
@@ -55,7 +55,7 @@ impl Guest {
             } else {
                 0x100000000
             },
-            memory: [0; 1024],
+            memory: vec![0; 1024],
             interfaces: HashMap::new(),
             mapped: false,
         }
@@ -1793,5 +1793,83 @@ fn guest_stream_output_query_slots_preserve_descriptors_sizes_and_results() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn guest_geometry_stream_declarations_select_the_native_output_and_raster_streams() {
+    let bytecode = crate::direct3d11::test_dxbc::geometry_multi_stream_shader();
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        host.memory.resize(4096, 0);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let code = host.store(512, &bytecode);
+        let slot = DeviceMethod::CreateGeometryShaderWithStreamOutput as u32;
+        let bytes = memory::pointer_bytes(&host);
+        let record_size = if bytes == 4 { 16 } else { 24 };
+        let mut elements = vec![0; record_size * 2];
+        for (idx, (stream, semantic, out_slot)) in
+            [(3u32, b"VALUE3\0".as_slice(), 0u8), (1, b"COLOR\0", 1)]
+                .into_iter()
+                .enumerate()
+        {
+            let name = host.store(352 + idx * 16, semantic);
+            let record = &mut elements[idx * record_size..(idx + 1) * record_size];
+            record[..4].copy_from_slice(&stream.to_le_bytes());
+            record[bytes..bytes * 2].copy_from_slice(&name.to_le_bytes()[..bytes]);
+            record[bytes * 2 + 4..bytes * 2 + 7].copy_from_slice(&[3, 1, out_slot]);
+        }
+        let declarations = host.store(128, &elements);
+        let mut args = [
+            code,
+            bytecode.len() as u64,
+            declarations,
+            2,
+            0,
+            0,
+            1,
+            0,
+            out,
+        ];
+        ready(process.invoke(&mut host, &mut backend, device, slot, &args)).unwrap();
+        let reference = host
+            .interface(memory::pointer(&host, out).unwrap())
+            .unwrap();
+        let Object::Shader(super::shaders::Shader::Geometry(shader)) =
+            process.object(reference).unwrap()
+        else {
+            panic!("guest did not create a geometry shader");
+        };
+        let output = shader.1.stream_output.as_ref().unwrap();
+        assert_eq!(output.rasterized_stream, Some(1));
+        assert_eq!(output.slots[0].as_ref().unwrap().stream, 3);
+        assert_eq!(output.slots[1].as_ref().unwrap().stream, 1);
+        assert_eq!(output.slots[1].as_ref().unwrap().stride, 4);
+        assert_eq!(output.slots[1].as_ref().unwrap().components, [[7, 0]]);
+
+        args[8] = 0;
+        args[6] = 4;
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, slot, &args)),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        args[6] = u32::MAX.into();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, slot, &args)),
+            Ok(1)
+        );
+        elements[record_size + bytes * 2 + 6] = 0;
+        host.store(128, &elements);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, slot, &args)),
+            Err(Error::INVALID_ARGUMENT)
+        );
     }
 }

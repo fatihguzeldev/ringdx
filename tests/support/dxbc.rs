@@ -3771,6 +3771,23 @@ pub fn pixel_store_narrow_texture(value: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_store_narrow_window() -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..8 {
+        code.extend([0x0400_189c, 0x0011_e000, slot, 0x5555]);
+    }
+    code.extend([0x0400_009b, 1, 1, 1]);
+    for slot in 0..8 {
+        let red = ((slot + 1) as f32 / 8.).to_bits();
+        #[rustfmt::skip]
+        code.extend([0x0d00_00a4, 0x0011_e0f2, slot, 0x4002, 1, 0, 0, 0,
+                     0x4002, red, 0, 0, 0]);
+    }
+    code.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn compute_typed_uav_at(
     component: u32,
     mask: u32,

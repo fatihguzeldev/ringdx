@@ -271,15 +271,18 @@ async function verifyCountedUavBindings(candidate) {
   const bytes = 20 << 20;
   try {
     await verify(candidate, "verify_d3d11_constant_spill", trace);
-    if (configured) await verify(candidate, "verify_d3d11_counted_atomic_capacity", bytes, trace);
+    if (configured) {
+      await verify(candidate, "verify_d3d11_counted_atomic_capacity", bytes, trace);
+      await verify(candidate, "verify_d3d11_narrow_uav_capacity", bytes, trace);
+    }
   } finally {
     GPUDevice.prototype.createBuffer = createBuffer;
     GPUQueue.prototype.submit = submit;
   }
   const expected = [[1, 1, 2], [1, 1, 2]];
-  if (configured) expected.push([1, 1, 1]);
+  if (configured) expected.push([1, 1, 1], [1, 1, 1]);
   if (JSON.stringify(windows.map(window => window.slice(0, 3))) !== JSON.stringify(expected) ||
-      (configured && windows.at(-1)[3] !== 8 * bytes)) {
+      (configured && windows.slice(-2).some(window => window[3] !== 8 * bytes))) {
     throw Error("D3D11 counted UAV scratch or submission reuse: " + JSON.stringify(windows));
   }
 }

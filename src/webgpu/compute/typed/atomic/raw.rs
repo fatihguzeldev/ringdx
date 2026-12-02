@@ -1,7 +1,28 @@
+use crate::graphics::PixelFormat;
 use std::cell::OnceCell;
 use wgpu::util::DeviceExt;
 
 pub(in crate::webgpu::compute) type Cache = OnceCell<wgpu::ComputePipeline>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Packing {
+    Native,
+    Red,
+    RedGreen,
+    Alpha,
+}
+
+impl Packing {
+    pub(super) fn for_image(format: PixelFormat) -> Self {
+        match format {
+            PixelFormat::R8Unorm => Self::Red,
+            PixelFormat::Rg8Unorm => Self::RedGreen,
+            PixelFormat::A8Unorm => Self::Alpha,
+            _ => Self::Native,
+        }
+    }
+}
 
 pub(super) struct Request {
     pub group: usize,
@@ -11,6 +32,7 @@ pub(super) struct Request {
     pub y: u32,
     pub pitch: u32,
     pub padded_pitch: u32,
+    pub packing: Packing,
 }
 
 pub(super) struct Copies {
@@ -69,8 +91,8 @@ impl Copies {
                         contents: bytemuck::bytes_of(&[
                             request.padded_pitch / 4,
                             request.pitch / 4,
-                            0,
-                            0,
+                            request.extent.width,
+                            request.packing as u32,
                             (request.offset / 4) as u32,
                             request.extent.height,
                             u32::from(copy_in),

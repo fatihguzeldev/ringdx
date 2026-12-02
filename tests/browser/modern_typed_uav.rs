@@ -497,7 +497,8 @@ impl Probe {
         let signed_normal = [-1.0f32, 0.5, -0.25, 0.75].map(f32::to_bits);
         let unsigned = [0x1234_5678, 5, 171, u32::MAX];
         let signed = [-65540i32, 20, -2, i32::MAX].map(|word| word as u32);
-        let half = [0x3c00, 0x3800, 0x3400, 0x3a00];
+        let half_source = [1.0008f32, -1.0008, 100_000., f32::INFINITY].map(f32::to_bits);
+        let half = [0x3c00, 0xbc00, 0x7bff, 0x7c00];
         let unorm16 = [65535, 32768, 16384, 49151];
         let snorm16 = [-32767i32, 16384, -8192, 24575].map(|word| word as u32);
         let sint16 = [i16::MIN as u32, 20, -2i32 as u32, i16::MAX as u32];
@@ -523,7 +524,7 @@ impl Probe {
             (2, [F::Rg16Float, F::Rg16Unorm, F::Rg16Uint, F::Rg16Snorm, F::Rg16Sint]),
             (1, [F::R16Float, F::R16Unorm, F::R16Uint, F::R16Snorm, F::R16Sint]),
         ] {
-            typed(f, 0x5555, float, half, widths(16, count));
+            typed(f, 0x5555, half_source, half, widths(16, count));
             typed(un, 0x5555, float, unorm16, widths(16, count));
             typed(u, 0x4444, unsigned, [65535, 5, 171, 65535], widths(16, count));
             typed(sn, 0x5555, signed_normal, snorm16, widths(16, count));
@@ -640,6 +641,47 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        Ok(())
+    }
+
+    pub async fn verify_d3d11_narrow_uav_capacity(
+        &mut self,
+        bytes: u32,
+        trace: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            graphics::{
+                Rect, Renderer as _,
+                modern::{Dispatch, DispatchGroups, StorageTexture, TextureDimension},
+            },
+            shaders::dxbc::ComputeShader,
+        };
+        let images = (0..8).map(|_| Image::new(8192, bytes / 8192, PixelFormat::R8Unorm))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let views = images.iter().map(|image| Some(StorageTexture {
+            images: std::slice::from_ref(image), dimension: TextureDimension::D2,
+        })).collect::<Vec<_>>();
+        let shader = std::rc::Rc::new(ComputeShader::parse(&modern_shader_bytes::compute_store_narrow_window()).map_err(js)?);
+        trace.call1(&JsValue::NULL, &JsValue::TRUE)?;
+        self.renderer.dispatch_modern(&Dispatch {
+            shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]), constants: &[],
+            shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
+            storage_textures: &views,
+        }).map_err(js)?;
+        self.renderer.wait().await.map_err(js)?;
+        trace.call1(&JsValue::NULL, &JsValue::FALSE)?;
+        let output = Image::new(8, 1, PixelFormat::R8Unorm).map_err(js)?;
+        let region = Rect { left: 1, top: 0, right: 2, bottom: 1 };
+        for (slot, image) in images.iter().enumerate() {
+            self.renderer.copy_rect(image, region, &output, slot as u32, 0).map_err(js)?;
+        }
+        self.renderer.readback(&output).await.map_err(js)?;
+        output.try_read(|bytes| {
+            if bytes[..8] != [32, 64, 96, 128, 159, 191, 223, 255] {
+                return Err(js(format!("D3D11 compact narrow UAV window: {bytes:?}")));
+            }
+            Ok(())
+        }).map_err(js)??;
         Ok(())
     }
 }

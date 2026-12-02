@@ -66,14 +66,13 @@ impl Format {
             return Some(Self(format, StorageTextureFormat::Native(native)));
         }
         let layout = software::ColorLayout::select(value)?;
-        let (widths, channels) = match value {
-            PixelFormat::Abgr8888 => ([8; 4], [2, 1, 0, 3]),
-            PixelFormat::R8Unorm => ([8; 4], [4, 4, 0, 5]),
-            PixelFormat::Rg8Unorm => ([8; 4], [4, 1, 0, 5]),
-            PixelFormat::A8Unorm => ([8; 4], [4, 4, 4, 3]),
-            _ => (layout.widths, [0, 1, 2, 3]),
+        let widths = layout.widths;
+        let channels = if value == PixelFormat::Abgr8888 {
+            [2, 1, 0, 3]
+        } else {
+            [0, 1, 2, 3]
         };
-        let bytes = format.block_copy_size(None)?;
+        let bytes = value.bytes_per_pixel();
         (widths.iter().sum::<u32>() == bytes * 8).then_some(Self(
             format,
             StorageTextureFormat::Packed(PackedTextureStore {
@@ -119,8 +118,14 @@ impl Format {
     }
 
     fn buffer_texel_bytes(self, binding: StorageTextureUse) -> Option<u32> {
-        (!binding.dimensions_only() && (binding.atomic() || self.packed()))
-            .then(|| self.0.block_copy_size(None).unwrap())
+        if binding.dimensions_only() {
+            return None;
+        }
+        match self.1 {
+            StorageTextureFormat::Packed(store) => Some(store.bytes),
+            StorageTextureFormat::Native(_) if binding.atomic() => Some(4),
+            _ => None,
+        }
     }
 
     pub(in crate::webgpu) fn wgsl(self) -> StorageTextureFormat {

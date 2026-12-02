@@ -20,8 +20,6 @@ pub(super) fn emit(
         1 => "value.y",
         2 => "value.z",
         3 => "value.w",
-        4 => "0u",
-        5 => "0x3f800000u",
         _ => unreachable!("packed texture store channel"),
     });
     let address = if pages == 1 {

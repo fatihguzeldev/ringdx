@@ -34,7 +34,7 @@ impl Plan {
         texel_bytes: u32,
         limit: u64,
     ) -> Result<()> {
-        let (extent, tight, aligned) =
+        let (extent, tight, aligned, packing) =
             footprint(view, texel_bytes).ok_or(RenderError::InvalidCall)?;
         let limit = limit.min(u64::from(u32::MAX) * 4);
         let layers = u32::try_from(view.images.len()).map_err(|_| RenderError::Unsupported)?;
@@ -42,12 +42,13 @@ impl Plan {
             .height
             .checked_mul(layers)
             .ok_or(RenderError::Unsupported)?;
-        let pitch =
-            if u64::from(rows) <= limit.min(D3D11_MIN_ATOMIC_RESOURCE_BYTES) / u64::from(aligned) {
-                aligned
-            } else {
-                tight
-            };
+        let pitch = if packing == raw::Packing::Native
+            && u64::from(rows) <= limit.min(D3D11_MIN_ATOMIC_RESOURCE_BYTES) / u64::from(aligned)
+        {
+            aligned
+        } else {
+            tight
+        };
         let bytes = u64::from(rows) * u64::from(pitch);
         self.pitches[slot] = pitch;
         self.texel_bytes[slot] = texel_bytes;
@@ -86,15 +87,24 @@ impl Plan {
     }
 }
 
-fn footprint(view: StorageTexture<'_>, texel_bytes: u32) -> Option<(wgpu::Extent3d, u32, u32)> {
+fn footprint(
+    view: StorageTexture<'_>,
+    texel_bytes: u32,
+) -> Option<(wgpu::Extent3d, u32, u32, raw::Packing)> {
     let head = view.images.first()?;
     let extent = image::extent(head.width(), head.height());
     let tight = extent
         .width
         .checked_mul(texel_bytes)?
         .checked_next_multiple_of(4)?;
-    let aligned = tight.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
-    Some((extent, tight, aligned))
+    let packing = raw::Packing::for_image(head.format());
+    let physical = if packing == raw::Packing::Native {
+        tight
+    } else {
+        extent.width.checked_mul(4)?
+    };
+    let aligned = physical.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
+    Some((extent, tight, aligned, packing))
 }
 
 pub(super) struct Arena {
@@ -141,7 +151,7 @@ impl Arena {
         for (slot, group) in plan.groups.into_iter().enumerate() {
             let Some([first, _]) = group else { continue };
             let view = views[slot].unwrap();
-            let (extent, _, aligned) = footprint(view, plan.texel_bytes[slot]).unwrap();
+            let (extent, _, aligned, packing) = footprint(view, plan.texel_bytes[slot]).unwrap();
             let pitch = plan.pitches[slot];
             let offset = plan.offsets[slot];
             let page_rows = plan.page_rows[slot];
@@ -164,7 +174,7 @@ impl Arena {
                     let page_row = row % page_rows;
                     let mut rows = (extent.height - y).min(page_rows - page_row);
                     let offset = offset + u64::from(page_row) * u64::from(pitch);
-                    if pitch == aligned {
+                    if pitch == aligned && packing == raw::Packing::Native {
                         planes.push(CopyRegion {
                             group,
                             offset,
@@ -198,6 +208,7 @@ impl Arena {
                             y,
                             pitch,
                             padded_pitch: aligned,
+                            packing,
                             extent: wgpu::Extent3d {
                                 height: rows,
                                 ..extent

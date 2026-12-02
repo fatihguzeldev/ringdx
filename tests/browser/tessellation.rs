@@ -483,7 +483,7 @@ impl Probe {
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
                 MapMode, SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage},
             dxgi::{AdapterDesc, Factory},
-            graphics::{AddressMode, Cull, modern::{Filter, VertexFormat, Viewport}},
+            graphics::{AddressMode, Cull, modern::{Filter, TextureAspect, VertexFormat, Viewport}},
             shaders::dxbc::ResourceStage,
         };
         let renderer = &mut self.renderer;
@@ -597,6 +597,29 @@ impl Probe {
             let offset = map.row_pitch() as usize + 4;
             if map.bytes().unwrap()[offset..offset+4] != expected {
                 return Err(js(format!("Extended-stage resource commands (buffer {buffer_srvs}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        if !buffer_srvs {
+            let depth = device.create_typeless_depth_texture_2d(Texture2DDesc {
+                format: PixelFormat::Z32Float,
+                bind: TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE,
+                ..desc
+            }, 4).map_err(js)?;
+            let dsv = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+            context.clear_depth_stencil_view(renderer, &dsv, Some(0.5), None).map_err(js)?;
+            let srv = device.create_depth_shader_resource_view(&depth, TextureAspect::Depth, 0, 1).map_err(js)?;
+            context.set_stage_shader_resource(ResourceStage::Geometry, 4, Some(&srv)).map_err(js)?;
+            let geometry = device.create_geometry_shader(&modern_shader_bytes::multisampled_geometry_shader(0)).map_err(js)?;
+            context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let offset = map.row_pitch() as usize + 4;
+            let actual = &map.bytes().unwrap()[offset..offset + 4];
+            if actual != [255, 255, 128, 0] {
+                return Err(js(format!("Geometry wildcard LoadMS after tessellation: {actual:?}")));
             }
             map.unmap().map_err(js)?;
         }

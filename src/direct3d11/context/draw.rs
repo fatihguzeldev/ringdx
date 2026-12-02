@@ -6,8 +6,11 @@ use super::{
     stage_index,
 };
 use crate::{
-    direct3d11::shader::{arbitrary_input_count, shader_error},
-    graphics::{Renderer, modern, programmable::Assembly},
+    direct3d11::shader::{arbitrary_input_count, component_type, shader_error},
+    graphics::{
+        Renderer, modern,
+        programmable::{Assembly, IndexWidth},
+    },
     shaders::dxbc,
 };
 use std::{ops::Range, rc::Rc};
@@ -18,7 +21,7 @@ pub(super) struct PreparedDraw {
     pipeline: Rc<modern::Pipeline>,
     geometry: Option<PreparedGeometry>,
     streams: Vec<Option<modern::VertexStream>>,
-    indices: Option<modern::IndexBuffer>,
+    indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; 2],
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
@@ -44,6 +47,7 @@ pub(super) struct ProgramVariant {
     layout: Option<Rc<LayoutState>>,
     program: Program,
     topology: Assembly,
+    null_inputs: u32,
     geometry: Option<Rc<dxbc::GeometryShader>>,
 }
 
@@ -56,9 +60,15 @@ impl ContextState {
         let pixel = bindings.pixel_shader.as_ref();
         let layout = bindings.layout.as_ref();
         let geometry = bindings.geometry.shader.as_ref();
+        let null_inputs = layout.map_or(0, |layout| {
+            layout.inputs.iter().fold(0, |mask, input| {
+                mask | (u32::from(bindings.vertex[input.slot as usize].is_none()) << input.slot)
+            })
+        });
         let mut programs = self.programs.borrow_mut();
         if let Some(variant) = programs.iter().find(|variant| {
             variant.topology == topology
+                && variant.null_inputs == null_inputs
                 && match (&variant.geometry, geometry) {
                     (None, None) => true,
                     (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -85,7 +95,20 @@ impl ContextState {
         ) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let inputs = layout.map_or_else(Vec::new, |layout| layout.inputs.clone());
+        let mut inputs = layout.map_or_else(Vec::new, |layout| layout.inputs.clone());
+        for input in &mut inputs {
+            if null_inputs & (1 << input.slot) != 0 {
+                // Null D3D inputs return zero in all lanes, including the missing W of a narrow format.
+                for attribute in &mut input.attributes {
+                    attribute.offset = 0;
+                    attribute.format = match component_type(attribute.format) {
+                        dxbc::ComponentType::Float => modern::VertexFormat::Float4,
+                        dxbc::ComponentType::Uint => modern::VertexFormat::Uint4,
+                        dxbc::ComponentType::Sint => modern::VertexFormat::Sint4,
+                    };
+                }
+            }
+        }
         let (raster, linked_geometry) = if let Some(geometry) = geometry {
             let (raster, plan) = crate::direct3d11::geometry::link(
                 vertex,
@@ -120,6 +143,7 @@ impl ContextState {
             layout: layout.cloned(),
             program: program.clone(),
             topology,
+            null_inputs,
             geometry: geometry.cloned(),
         });
         Ok(program)
@@ -149,14 +173,27 @@ impl ContextState {
         let len = inputs.last().map_or(0, |input| input.slot as usize + 1);
         let mut streams = vec![None; len];
         for input in inputs {
-            let binding = bindings.vertex[input.slot as usize]
-                .as_ref()
-                .ok_or(Error::INVALID_ARGUMENT)?;
+            let (data, byte_offset, stride) = match &bindings.vertex[input.slot as usize] {
+                Some(binding) => (
+                    binding.resource.draw_data()?,
+                    binding.offset,
+                    binding.stride,
+                ),
+                None => (
+                    modern::BufferData::Host(
+                        self.null_vertex_data
+                            .get_or_init(|| Rc::from([0; 16]))
+                            .clone(),
+                    ),
+                    0,
+                    0,
+                ),
+            };
             streams[input.slot as usize] = Some(modern::VertexStream {
                 slot: input.slot,
-                data: binding.resource.draw_data()?,
-                byte_offset: binding.offset,
-                stride: binding.stride,
+                data,
+                byte_offset,
+                stride,
                 per_instance: input.per_instance,
             });
         }
@@ -241,17 +278,17 @@ impl ContextState {
             pipeline,
             geometry,
             streams,
-            indices: bindings.index.as_ref().and_then(|bound| {
-                bound
-                    .resource
-                    .draw_data()
-                    .ok()
-                    .map(|data| modern::IndexBuffer {
+            indices: bindings
+                .index
+                .as_ref()
+                .map(|bound| {
+                    bound.resource.draw_data().map(|data| modern::IndexBuffer {
                         data,
                         byte_offset: bound.offset,
                         format: bound.format,
                     })
-            }),
+                })
+                .transpose(),
             constants,
             textures,
             samplers,
@@ -270,6 +307,28 @@ impl ContextState {
         });
         bindings.prepared = Some(prepared.clone());
         Ok(Some(prepared))
+    }
+
+    fn null_index(&self, count: u32) -> Result<modern::IndexBuffer> {
+        // Every element is zero, so StartIndexLocation has no effect on the addressed values.
+        let needed = (u64::from(count) * 2).next_multiple_of(4);
+        let max = self.limits.buffer_bytes.min(u64::from(u32::MAX)) & !3;
+        if needed > max {
+            return Err(Error::UNSUPPORTED);
+        }
+        let mut cached = self.null_index_data.borrow_mut();
+        if cached
+            .as_ref()
+            .is_none_or(|data| u64::from(data.size()) < needed)
+        {
+            let size = needed.next_power_of_two().min(max) as u32;
+            *cached = Some(modern::BufferMemory::zeroed(size));
+        }
+        Ok(modern::IndexBuffer {
+            data: modern::BufferData::Device(cached.as_ref().unwrap().clone()),
+            byte_offset: 0,
+            format: IndexWidth::U16,
+        })
     }
 }
 
@@ -365,10 +424,18 @@ impl ImmediateContext {
         let Some(prepared) = self.context_state().prepared(downlevel)? else {
             return Ok(());
         };
-        let indices = if base_vertex.is_some() {
-            Some(prepared.indices.as_ref().ok_or(Error::INVALID_ARGUMENT)?)
+        let null_index;
+        let (indices, range) = if base_vertex.is_some() {
+            match prepared.indices.as_ref().map_err(|&error| error)? {
+                Some(indices) => (Some(indices), range),
+                None => {
+                    let count = range.end - range.start;
+                    null_index = self.context_state().null_index(count)?;
+                    (Some(&null_index), 0..count)
+                }
+            }
         } else {
-            None
+            (None, range)
         };
         let draw = modern::Draw {
             targets: std::array::from_fn(|slot| {

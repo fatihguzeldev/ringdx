@@ -246,7 +246,7 @@ pub(super) fn vertex_format_supported(level: Option<FeatureLevel>, format: Verte
         )
 }
 
-fn component_type(format: VertexFormat) -> dxbc::ComponentType {
+pub(super) fn component_type(format: VertexFormat) -> dxbc::ComponentType {
     match format {
         VertexFormat::Float1
         | VertexFormat::Float2

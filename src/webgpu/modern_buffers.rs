@@ -45,13 +45,14 @@ impl Renderer {
         {
             return Ok(previous.buffer.clone());
         }
-        let bytes = memory.cpu_contents().ok_or(RenderError::WouldBlock)?;
+        let bytes = memory.cpu_contents();
         let size = u64::from(memory.size()).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
         if size > self.limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
 
         let buffer = if let Some(previous) = previous {
+            let bytes = bytes.ok_or(RenderError::WouldBlock)?;
             let buffer = previous.buffer.clone();
             // Older render commands can still refer to this backing.
             self.flush()?;
@@ -59,18 +60,30 @@ impl Renderer {
             buffer
         } else {
             self.reserve_buffer_slot()?;
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D resource buffer"),
-                    contents: &bytes,
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | wgpu::BufferUsages::COPY_DST
-                        | wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::INDEX
-                        | wgpu::BufferUsages::UNIFORM
-                        | wgpu::BufferUsages::INDIRECT,
+            let usage = wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::INDEX
+                | wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::INDIRECT;
+            if let Some(bytes) = bytes {
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Direct3D resource buffer"),
+                        contents: &bytes,
+                        usage,
+                    })
+            } else if memory.is_initial_zero() {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D zero-initialized buffer"),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
                 })
+            } else {
+                return Err(RenderError::WouldBlock);
+            }
         };
         self.modern_buffers.entries.insert(
             memory.id(),

@@ -1,6 +1,6 @@
 use crate::graphics::{
     RenderError,
-    modern::{Draw, IndexBuffer},
+    modern::{BufferData, Draw, IndexBuffer},
     programmable::{Assembly, IndexWidth},
 };
 use std::{
@@ -63,7 +63,16 @@ impl IndexBounds {
             .filter(|r| offset.is_multiple_of(width) && r.end <= index.data.size() as usize)
             .ok_or(RenderError::InvalidCall)?;
         let Some(data) = index.data.host() else {
-            return Ok(None);
+            return Ok(
+                if let BufferData::Device(memory) = &index.data
+                    && memory.is_initial_zero()
+                    && !bytes.is_empty()
+                {
+                    Some((0, 0))
+                } else {
+                    None
+                },
+            );
         };
         if let Some(cached) = &self.0
             && std::ptr::addr_eq(cached.source.as_ptr(), Rc::as_ptr(data))
@@ -133,9 +142,9 @@ pub(super) fn validate(
     let topology = draw.geometry.map_or(draw.pipeline.topology, |geometry| {
         geometry.pipeline.topology()
     });
-    let gpu_indices = draw
-        .indices
-        .is_some_and(|index| index.data.host().is_none());
+    let gpu_indices = draw.indices.is_some_and(
+        |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
+    );
     let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);

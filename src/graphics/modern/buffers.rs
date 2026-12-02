@@ -13,6 +13,7 @@ pub struct BufferMemory(Rc<Contents>);
 struct Contents {
     id: u64,
     size: u32,
+    zero_on_create: bool,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
 }
@@ -28,18 +29,27 @@ impl WeakBufferMemory {
 
 impl BufferMemory {
     pub(crate) fn new(bytes: Rc<[u8]>) -> Self {
-        Self::allocate(bytes.len() as u32, Some(bytes))
+        Self::allocate(bytes.len() as u32, Some(bytes), false)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn device_allocation(size: u32) -> Self {
-        Self::allocate(size, None)
+        Self::allocate(size, None, false)
     }
 
-    fn allocate(size: u32, cpu: Option<Rc<[u8]>>) -> Self {
+    pub(crate) fn zeroed(size: u32) -> Self {
+        Self::allocate(size, None, true)
+    }
+
+    pub fn is_initial_zero(&self) -> bool {
+        self.0.zero_on_create && self.revision() == 0
+    }
+
+    fn allocate(size: u32, cpu: Option<Rc<[u8]>>, zero_on_create: bool) -> Self {
         Self(Rc::new(Contents {
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
             size,
+            zero_on_create,
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
         }))

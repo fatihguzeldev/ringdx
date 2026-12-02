@@ -11,7 +11,10 @@ use crate::{
     },
     shaders::{ShaderStage, dxbc},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 mod draw;
 pub(super) use draw::range as draw_range;
@@ -31,6 +34,8 @@ pub(super) struct ContextState {
     output_states: output::StateObjects,
     pub(super) limits: DeviceLimits,
     programs: RefCell<Vec<draw::ProgramVariant>>,
+    null_vertex_data: OnceCell<Rc<[u8]>>,
+    null_index_data: RefCell<Option<crate::graphics::modern::BufferMemory>>,
     pub(super) occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
 }
 
@@ -42,6 +47,8 @@ impl ContextState {
             output_states: Default::default(),
             limits,
             programs: RefCell::default(),
+            null_vertex_data: OnceCell::default(),
+            null_index_data: RefCell::default(),
             occlusion: RefCell::default(),
         }
     }

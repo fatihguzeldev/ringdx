@@ -30,7 +30,7 @@ use std::{
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
 
-type ProgramKey = (*const Pipeline, Option<typed::Formats>);
+type ProgramKey = (*const Pipeline, Option<typed::Formats>, bool);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -72,6 +72,7 @@ impl Program {
         stages: &SoftwareStages,
         corners: u32,
         storage_formats: Option<typed::Formats>,
+        buffer_arena: bool,
     ) -> Result<Self> {
         let (outputs, capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
@@ -96,7 +97,7 @@ impl Program {
             .location;
         let mut fragment = if let Some(pixel) = &stages.pixel {
             pixel
-                .software_fragment_source()
+                .software_fragment_source_with_arena(buffer_arena)
                 .map_err(|_| RenderError::Unsupported)?
         } else {
             "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
@@ -564,43 +565,48 @@ impl Renderer {
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
         let storage_textures = self.prepare_pixel_textures(draw, 1)?;
-        if !draw.pipeline.pixel_uavs.is_empty()
-            || storage_textures.is_some()
-            || !draw.pipeline.buffer_srvs[1].is_empty()
-        {
-            let pixel_constants = draw
+        let pixel_uniforms = 1
+            + draw
                 .pipeline
                 .constants
                 .iter()
-                .filter(|constant| constant.stage == crate::shaders::ShaderStage::Pixel)
-                .count() as u32;
-            let required_uniforms = 1
-                + u32::from(!draw.pipeline.pixel_uavs.is_empty())
-                + u32::from(!draw.pipeline.buffer_srvs[1].is_empty())
-                + pixel_constants
-                + u32::from(
-                    stages
-                        .pixel
-                        .as_ref()
-                        .is_some_and(|shader| shader.uses_texture_load()),
-                );
-            let storage = 6
-                + draw.pipeline.pixel_uavs.len() as u32
-                + draw.pipeline.buffer_srvs[1].len() as u32
-                + u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-            if storage > self.limits.max_storage_buffers_per_shader_stage
-                || required_uniforms > self.limits.max_uniform_buffers_per_shader_stage
-            {
-                return Err(RenderError::Unsupported);
-            }
-            if let Some(textures) = &storage_textures {
-                textures.validate_budget(self, storage, required_uniforms)?;
-            }
+                .filter(|constant| constant.stage == ShaderStage::Pixel)
+                .count() as u32
+            + u32::from(
+                stages
+                    .pixel
+                    .as_ref()
+                    .is_some_and(|shader| shader.uses_texture_load()),
+            );
+        let uavs = draw.pipeline.pixel_uavs.len() as u32;
+        let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
+        let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+        let fits = |extra_storage, extra_uniforms| {
+            let storage = 6 + extra_storage;
+            let uniforms = pixel_uniforms + extra_uniforms;
+            storage <= self.limits.max_storage_buffers_per_shader_stage
+                && uniforms <= self.limits.max_uniform_buffers_per_shader_stage
+                && storage_textures.as_ref().is_none_or(|textures| {
+                    textures.validate_budget(self, storage, uniforms).is_ok()
+                })
+        };
+        let arena = if fits(
+            uavs + srvs + counters,
+            u32::from(uavs != 0) + u32::from(srvs != 0),
+        ) {
+            None
+        } else if uavs + srvs != 0 && fits(1, 1) {
+            Some(self.software_buffer_arena(draw)?)
+        } else {
+            return Err(RenderError::Unsupported);
+        };
+        let counters =
+            self.prepare_pixel_uavs_in(draw, arena.as_ref().map(|arena| &arena.words))?;
+        if arena.is_none() {
+            self.prepare_raster_buffer_srvs(draw, 1..2)?;
         }
-        let counters = self.prepare_pixel_uavs(draw)?;
-        self.prepare_raster_buffer_srvs(draw, 1..2)?;
         let storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
-        let key = (Rc::as_ptr(draw.pipeline), storage_formats);
+        let key = (Rc::as_ptr(draw.pipeline), storage_formats, arena.is_some());
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
             program.clone()
@@ -614,6 +620,7 @@ impl Renderer {
                 stages,
                 corners,
                 storage_formats,
+                arena.is_some(),
             )?);
             state
                 .programs
@@ -634,6 +641,7 @@ impl Renderer {
                     layout,
                     *uses_load,
                     storage_textures.as_ref(),
+                    arena.as_ref(),
                 )
             })
             .transpose()?;
@@ -799,6 +807,9 @@ impl Renderer {
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(arena) = &arena {
+            arena.transfer(&mut encoder, true);
+        }
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, true);
         }
@@ -1025,6 +1036,9 @@ impl Renderer {
         }
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, false);
+        }
+        if let Some(arena) = &arena {
+            arena.transfer(&mut encoder, false);
         }
         if let Some(typed) = typed {
             typed.copy_out(&mut encoder);

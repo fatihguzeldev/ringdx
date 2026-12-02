@@ -783,13 +783,20 @@ impl Shader {
     }
 
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
+        self.software_fragment_source_with_arena(false)
+    }
+
+    pub(crate) fn software_fragment_source_with_arena(
+        &self,
+        buffer_arena: bool,
+    ) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {
             return Err(ShaderError::invalid(
                 0,
                 "software fragment lowering requires a pixel shader",
             ));
         }
-        Ok(wgsl::emit_software_fragment(self))
+        Ok(wgsl::emit_software_fragment(self, buffer_arena))
     }
 
     pub(crate) fn software_fragment_needs_quad(&self) -> bool {

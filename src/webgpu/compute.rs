@@ -330,13 +330,21 @@ impl Renderer {
         &mut self,
         counters: impl Iterator<Item = (usize, Option<&'a BufferMemory>)>,
     ) -> Result<CounterCopies> {
+        let scratch = self.counter_scratch();
+        self.prepare_counter_copies_in(counters, scratch)
+    }
+
+    pub(super) fn prepare_counter_copies_in<'a>(
+        &mut self,
+        counters: impl Iterator<Item = (usize, Option<&'a BufferMemory>)>,
+        scratch: wgpu::Buffer,
+    ) -> Result<CounterCopies> {
         let mut views = std::array::from_fn(|_| None);
         for (slot, counters) in counters {
             if let Some(counter) = counters {
                 views[slot] = Some(self.realize_buffer_memory(counter)?);
             }
         }
-        let scratch = self.counter_scratch();
         Ok(CounterCopies { scratch, views })
     }
 

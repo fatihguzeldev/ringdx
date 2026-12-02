@@ -2706,6 +2706,22 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn pixel_multi_uav_shader(count: u32) -> Vec<u8> {
+    let mut code = vec![0x0300_0065, 0x0010_20f2, 0];
+    for slot in 1..=count {
+        code.extend([0x0300_009d, 0x0011_e000, slot]);
+    }
+    for slot in 1..=count {
+        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
+    }
+    code.extend([
+        0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x0100_003e,
+    ]);
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+}
+
+#[allow(dead_code)]
 pub fn pixel_raw_uav_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

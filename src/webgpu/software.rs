@@ -4,6 +4,7 @@ use color_layout::{ColorLayout, Kind};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::util::DeviceExt;
 
+pub(super) mod buffers;
 mod color_layout;
 mod depth_view;
 mod draw;
@@ -27,6 +28,7 @@ pub(super) struct State {
     resolve: Option<wgpu::ComputePipeline>,
     sampled: sample_planes::State,
     draw: draw::State,
+    buffer_arena: Option<wgpu::Buffer>,
     native: native::State,
     native_depth: native_depth::State,
     depth_view: depth_view::State,

@@ -132,6 +132,14 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
     ) -> Result<Option<CounterCopies>> {
+        self.prepare_pixel_uavs_in(draw, None)
+    }
+
+    pub(in crate::webgpu) fn prepare_pixel_uavs_in(
+        &mut self,
+        draw: &Draw<'_>,
+        arena_counters: Option<&wgpu::Buffer>,
+    ) -> Result<Option<CounterCopies>> {
         if draw.pipeline.pixel_uavs.is_empty() {
             return Ok(None);
         }
@@ -169,6 +177,12 @@ impl Renderer {
                     .iter()
                     .flat_map(|slots| slots.iter().flatten())
                     .any(aliased)
+                || draw
+                    .buffer_srvs
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|view| view.buffer.id() == id)
             {
                 return Err(RenderError::InvalidCall);
             }
@@ -192,6 +206,9 @@ impl Renderer {
         }
         if draw.pipeline.pixel_uav_counter_mask() == 0 {
             Ok(None)
+        } else if let Some(arena) = arena_counters {
+            self.prepare_counter_copies_in(counters, arena.clone())
+                .map(Some)
         } else {
             self.prepare_counter_copies(counters).map(Some)
         }

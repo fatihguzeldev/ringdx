@@ -2,6 +2,7 @@ use super::super::{
     Renderer, Result,
     compute::{stage_buffers, typed},
     image,
+    software::buffers::Arena,
 };
 use super::{srv, uav};
 use crate::shaders::dxbc::texture_load_vectors;
@@ -79,6 +80,7 @@ struct StorageInputs<'a, 'b> {
     pixel_uavs: &'a [Option<StorageView>],
     typed: Option<&'b typed::Inputs<'a>>,
     buffer_srvs: [&'a [Option<StorageView>]; 2],
+    arena: Option<&'b Arena>,
 }
 
 impl<'a, 'b> StorageInputs<'a, 'b> {
@@ -87,6 +89,7 @@ impl<'a, 'b> StorageInputs<'a, 'b> {
             pixel_uavs: draw.pixel_uavs,
             typed,
             buffer_srvs: draw.buffer_srvs,
+            arena: None,
         }
     }
 }
@@ -796,6 +799,7 @@ impl Renderer {
                 pixel_uavs: &[],
                 typed: None,
                 buffer_srvs: [&[], &[]],
+                arena: None,
             },
         )
     }
@@ -807,6 +811,7 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         uses_texture_load: bool,
         typed: Option<&typed::Inputs<'_>>,
+        arena: Option<&Arena>,
     ) -> Result<Rc<Bindings>> {
         let (textures, samplers, pairs) = shader.texture_resources();
         let resources = Resources {
@@ -814,9 +819,20 @@ impl Renderer {
             samplers,
             pairs,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
-            pixel_uavs: &draw.pipeline.pixel_uavs,
-            buffer_srvs: [&[], &draw.pipeline.buffer_srvs[1]],
-            pixel_counters: draw.pipeline.pixel_uav_counter_mask() != 0,
+            pixel_uavs: if arena.is_none() {
+                &draw.pipeline.pixel_uavs
+            } else {
+                &[]
+            },
+            buffer_srvs: [
+                &[],
+                if arena.is_none() {
+                    &draw.pipeline.buffer_srvs[1]
+                } else {
+                    &[]
+                },
+            ],
+            pixel_counters: arena.is_none() && draw.pipeline.pixel_uav_counter_mask() != 0,
             pixel_storage: &draw.pipeline.pixel_storage_textures,
         };
         for binding in textures {
@@ -834,7 +850,10 @@ impl Renderer {
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
-            StorageInputs::draw(draw, typed),
+            StorageInputs {
+                arena,
+                ..StorageInputs::draw(draw, typed)
+            },
         )
     }
 
@@ -883,20 +902,22 @@ impl Renderer {
             pixel_uavs,
             typed,
             buffer_srvs,
+            arena,
         } = storage;
         let storage = uav::keys(program.pixel_uavs, pixel_uavs);
-        if let Some((_, bound)) =
-            self.modern
-                .texture_cache
-                .groups
-                .iter()
-                .flatten()
-                .find(|(previous, bound)| {
-                    previous == layout
-                        && bound.matches_typed(typed)
-                        && bound.matches_srvs(program.buffer_srvs, buffer_srvs)
-                        && bound.matches_resources(program, &view, &sampler, &storage)
-                })
+        if arena.is_none()
+            && let Some((_, bound)) =
+                self.modern
+                    .texture_cache
+                    .groups
+                    .iter()
+                    .flatten()
+                    .find(|(previous, bound)| {
+                        previous == layout
+                            && bound.matches_typed(typed)
+                            && bound.matches_srvs(program.buffer_srvs, buffer_srvs)
+                            && bound.matches_resources(program, &view, &sampler, &storage)
+                    })
         {
             return Ok(bound.clone());
         }
@@ -1105,6 +1126,9 @@ impl Renderer {
         if let Some(typed) = &typed {
             entries.extend(typed.entries(PIXEL_STORAGE_TEXTURE_BASE));
         }
+        if let Some(arena) = arena {
+            entries.extend(arena.entries());
+        }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D shader resources"),
             layout,
@@ -1120,8 +1144,10 @@ impl Renderer {
             }),
             samplers,
         });
-        self.modern.texture_cache.groups.rotate_right(1);
-        self.modern.texture_cache.groups[0] = Some((layout.clone(), bindings.clone()));
+        if arena.is_none() {
+            self.modern.texture_cache.groups.rotate_right(1);
+            self.modern.texture_cache.groups[0] = Some((layout.clone(), bindings.clone()));
+        }
         Ok(bindings)
     }
 }

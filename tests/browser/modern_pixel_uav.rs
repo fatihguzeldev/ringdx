@@ -17,7 +17,7 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &CountedOcclusionProbe(renderer));
         let context = device.immediate_context();
         let geometry: [[f32; 4]; 3] = [[-1., 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
         let vertex = device
@@ -57,6 +57,34 @@ impl Probe {
         let stage_tex = device.create_texture_2d(Texture2DDesc {
             usage: TextureUsage::Staging(CpuAccess::Read), bind: TextureBind(0), ..desc
         }, None).map_err(js)?;
+        let many = device
+            .create_pixel_shader(&modern_shader_bytes::pixel_multi_uav_shader(5)).map_err(js)?;
+        let make_buffer = || device.create_storage_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Raw,
+            None,
+        );
+        let slots = (0..5)
+            .map(|_| device.create_buffer_unordered_access_view(&make_buffer()?, 0..4))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let views: Vec<_> = slots.iter().map(|view| OutputUavSlot {
+            view: Some(OutputUav::Buffer(view)), initial_count: u32::MAX,
+        }).collect();
+        context.set_pixel_shader(Some(&many)).map_err(js)?;
+        context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &views))).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(|err| js(format!("native 5 UAV: {err:?}")))?;
+        renderer.wait().await.map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        context.begin_occlusion_query(&query).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(|err| js(format!("counted 5 UAV: {err:?}")))?;
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        let count = context.get_occlusion_query_data(&query).map_err(js)?;
+        if count != Some(1) {
+            return Err(js(format!("counted 5 UAV actual {count:?}")));
+        }
+        context.set_pixel_shader(Some(&ps)).map_err(js)?;
+
         let depth = device.create_texture_2d(Texture2DDesc {
             format: PixelFormat::Z16, bind: TextureBind::DEPTH_STENCIL, ..desc
         }, None).map_err(js)?;

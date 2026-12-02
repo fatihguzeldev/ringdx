@@ -183,6 +183,39 @@ pub(super) fn emit_capture_buffer_srvs(result: &mut String, vertex: &Shader) {
     }
 }
 
+pub(super) fn emit_pixel_buffer_arena(result: &mut String, shader: &Shader, group: u32) {
+    use crate::shaders::dxbc::{PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING};
+
+    writeln!(
+        result,
+        "@group({group}) @binding({PIXEL_UAV_BINDING_BASE}) var<storage, read_write> cs_arena: array<atomic<u32>>;
+@group({group}) @binding({PIXEL_UAV_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, {}>;",
+        BUFFER_SRV_SLOTS + 8
+    )
+    .unwrap();
+    let atomics = atomic::uses(shader);
+    for &storage in &shader.program.storage {
+        let binding = storage.binding();
+        let index = storage.bounds_index();
+        let label = binding.to_string();
+        emit_access(
+            result,
+            &label,
+            "cs_arena",
+            &format!("cs_bounds[{index}]"),
+            storage.kind,
+            storage.access == StorageAccess::ReadWrite,
+            true,
+        );
+        if let Some(operations) = atomics.get(&Some(binding)) {
+            atomic::emit(result, &label, "cs_arena", operations.iter().copied());
+        }
+    }
+    if uses_counters(shader) {
+        emit_counter_access(result, "cs_arena", BUFFER_SRV_SLOTS as u32);
+    }
+}
+
 fn emit_buffer_at(
     result: &mut String,
     storage: StorageUse,
@@ -377,16 +410,25 @@ fn uses_counters(shader: &Shader) -> bool {
 fn emit_counter_bindings(result: &mut String, group: u32, binding: u32, bounds_index: u32) {
     writeln!(
         result,
-        "@group({group}) @binding({binding}) var<storage, read_write> cs_counters: array<atomic<u32>, 8>;
-fn cs_increment(slot: u32) -> u32 {{
+        "@group({group}) @binding({binding}) var<storage, read_write> cs_counters: array<atomic<u32>, 8>;"
+    )
+    .unwrap();
+    emit_counter_access(result, "cs_counters", bounds_index);
+}
+
+fn emit_counter_access(result: &mut String, data: &str, bounds_index: u32) {
+    writeln!(
+        result,
+        "fn cs_increment(slot: u32) -> u32 {{
     if cs_bounds[{bounds_index}u + slot].y == 0u {{ return 0u; }}
-    return atomicAdd(&cs_counters[slot], 1u);
+    return atomicAdd(&{data}[slot], 1u);
 }}
 fn cs_decrement(slot: u32) -> u32 {{
     if cs_bounds[{bounds_index}u + slot].y == 0u {{ return 0u; }}
-    return atomicSub(&cs_counters[slot], 1u) - 1u;
+    return atomicSub(&{data}[slot], 1u) - 1u;
 }}"
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {

@@ -6,12 +6,19 @@ use std::fmt::Write;
 
 mod quad;
 
-pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> String {
+pub(in crate::shaders::dxbc) fn emit_software_fragment(
+    shader: &Shader,
+    buffer_arena: bool,
+) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
     emit_numeric_helpers(&mut source, &[shader]);
-    super::compute::emit_storage_bindings(&mut source, shader, 1);
-    super::compute::emit_raster_buffer_srvs(&mut source, shader, 1);
+    if buffer_arena {
+        super::compute::emit_pixel_buffer_arena(&mut source, shader, 1);
+    } else {
+        super::compute::emit_storage_bindings(&mut source, shader, 1);
+        super::compute::emit_raster_buffer_srvs(&mut source, shader, 1);
+    }
     super::textures::emit_group(&mut source, &[shader], shader.uses_texture_load(), 1);
     writeln!(
         source,

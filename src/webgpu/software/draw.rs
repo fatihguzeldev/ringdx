@@ -308,7 +308,7 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
                 || key
                     .storage_layout
                     .is_some_and(|layout| layout.formats.iter().any(Option::is_some)))
-            .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
+            .then(|| (draw.get_bind_group_layout(1), pixel.has_sampled_textures()))
         });
         Ok(Self {
             capture,
@@ -645,7 +645,7 @@ impl Renderer {
                 stages
                     .pixel
                     .as_ref()
-                    .is_some_and(|shader| shader.uses_texture_load()),
+                    .is_some_and(|shader| shader.has_sampled_textures()),
             );
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;

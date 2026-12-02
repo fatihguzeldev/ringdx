@@ -356,6 +356,8 @@ pub(super) enum Op {
     LoadTypedBuffer,
     LoadRaw,
     LoadStructured,
+    Lod,
+    LodWithHoistedGradient,
     Log2,
     Mad,
     Min,
@@ -458,6 +460,7 @@ impl Op {
             85 => (Self::ShiftRight(false), 2),
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
+            108 => (Self::Lod, 3),
             109 => (
                 Self::Gather {
                     comparison: false,
@@ -532,6 +535,8 @@ impl Op {
                 | Self::LoadTypedBuffer
                 | Self::LoadRaw
                 | Self::LoadStructured
+                | Self::Lod
+                | Self::LodWithHoistedGradient
                 | Self::Not
                 | Self::Or
                 | Self::ResourceInfo(_)
@@ -568,12 +573,21 @@ impl Op {
                 | Self::SampleCompare
                 | Self::SampleCompareLevelZero
                 | Self::SampleCompareWithHoistedGradient
+                | Self::Lod
+                | Self::LodWithHoistedGradient
                 | Self::Gather { .. }
         )
     }
 
     fn implicit_sample(self) -> bool {
-        matches!(self, Self::Sample | Self::SampleBias | Self::SampleCompare)
+        matches!(
+            self,
+            Self::Sample | Self::SampleBias | Self::SampleCompare | Self::Lod
+        )
+    }
+
+    pub(super) fn lod_query(self) -> bool {
+        matches!(self, Self::Lod | Self::LodWithHoistedGradient)
     }
 
     pub(super) fn comparison_sample(self) -> bool {
@@ -604,7 +618,9 @@ impl Op {
     pub(super) fn hoisted_sample_gradient(self) -> bool {
         matches!(
             self,
-            Self::SampleWithHoistedGradient | Self::SampleCompareWithHoistedGradient
+            Self::SampleWithHoistedGradient
+                | Self::SampleCompareWithHoistedGradient
+                | Self::LodWithHoistedGradient
         )
     }
 
@@ -1696,6 +1712,7 @@ impl Program {
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
         let mut gather_pairs = [0u16; TextureUse::SLOTS];
         let mut filtered_pairs = [0u16; TextureUse::SLOTS];
+        let mut lod_samplers = 0u16;
         let mut addressed_cubes = [false; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut used_shared = HashSet::new();
@@ -1741,7 +1758,7 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 61 | 69..=74 | 109 | 121 | 126..=128 | 163..=165 | 167)
+                if !matches!(code, 45 | 46 | 61 | 69..=74 | 108 | 109 | 121 | 126..=128 | 163..=165 | 167)
                 {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
@@ -3239,6 +3256,12 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
+                    if operation.lod_query() && version < (4, 1) {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC lod requires shader model 4.1",
+                        ));
+                    }
                     if stage == Stage::Compute
                         && operation.samples()
                         && !matches!(
@@ -3292,7 +3315,7 @@ impl Program {
                             ));
                         }
                     }
-                    if matches!(operation, Op::Sample | Op::SampleCompare)
+                    if matches!(operation, Op::Sample | Op::SampleCompare | Op::Lod)
                         && flow.active()
                         && matches!(
                             sources[0].register,
@@ -3301,10 +3324,10 @@ impl Program {
                                 | Register::ConstantBuffer { .. }
                         )
                     {
-                        operation = if operation.comparison_sample() {
-                            Op::SampleCompareWithHoistedGradient
-                        } else {
-                            Op::SampleWithHoistedGradient
+                        operation = match operation {
+                            Op::SampleCompare => Op::SampleCompareWithHoistedGradient,
+                            Op::Lod => Op::LodWithHoistedGradient,
+                            _ => Op::SampleWithHoistedGradient,
                         };
                     }
                     if matches!(operation, Op::Select)
@@ -3470,7 +3493,8 @@ impl Program {
                                 mask |= 8;
                             }
                         } else {
-                            if (component != TextureComponent::Float
+                            if (!operation.lod_query()
+                                && component != TextureComponent::Float
                                 && (!operation.gathers() || operation.comparison_sample()))
                                 || dimension.is_multisampled()
                             {
@@ -3480,10 +3504,11 @@ impl Program {
                                 ));
                             }
                             if resource_extensions.offset.is_some()
-                                && matches!(
-                                    dimension,
-                                    TextureDimension::Cube | TextureDimension::CubeArray
-                                )
+                                && (operation.lod_query()
+                                    || matches!(
+                                        dimension,
+                                        TextureDimension::Cube | TextureDimension::CubeArray
+                                    ))
                             {
                                 return Err(ShaderError::invalid(at, "DXBC cube sample offset"));
                             }
@@ -3582,7 +3607,10 @@ impl Program {
                                         "DXBC sample sampler selection",
                                     ));
                                 }
-                                if !comparison {
+                                if operation.lod_query() {
+                                    lod_samplers |= 1 << sampler;
+                                    mask = dimension.gradient_mask();
+                                } else if !comparison {
                                     filtered_pairs[texture as usize] |= 1 << sampler;
                                 }
                             }
@@ -3804,7 +3832,7 @@ impl Program {
             .iter()
             .zip(addressed_cubes)
             .zip(gather_pairs)
-            .fold(0u16, |mask, ((samplers, cube), gather)| {
+            .fold(lod_samplers, |mask, ((samplers, cube), gather)| {
                 mask | if cube { *samplers } else { gather }
             });
         program.samplers = read_samplers

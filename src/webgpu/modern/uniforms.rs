@@ -78,7 +78,7 @@ pub(super) fn storage_bindings(
     {
         return Err(RenderError::Unsupported);
     }
-    let load_defaults = u32::from(pipeline.uses_texture_load());
+    let load_defaults = u32::from(!pipeline.textures().is_empty());
     let uniforms = [
         load_defaults
             + u32::from(ids)

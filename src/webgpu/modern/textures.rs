@@ -5,7 +5,6 @@ use super::super::{
     software::buffers::Arena,
 };
 use super::{srv, uav};
-use crate::shaders::dxbc::texture_load_vectors;
 use crate::{
     graphics::{
         AddressMode, Image, PixelFormat, RenderError,
@@ -17,7 +16,8 @@ use crate::{
     },
     shaders::dxbc::{
         ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
-        SamplerUse, Shader, StorageTextureUse, StorageUse, TextureUse,
+        SamplerUse, Shader, StorageTextureUse, StorageUse, TEXTURE_CLAMP_OFFSET,
+        TEXTURE_METADATA_VECTORS, TextureUse,
     },
 };
 use std::{
@@ -95,21 +95,34 @@ struct SamplerTexture {
 impl SamplerSettings {
     fn new(
         samplers: impl Iterator<Item = SamplerUse>,
-        pairs: impl Iterator<Item = SamplePair>,
+        pairs: impl Iterator<Item = SamplePair> + Clone,
         bindings: TextureBindings<'_>,
     ) -> Self {
         let mut slots: Option<[SamplerProgram; SamplerUse::SLOTS]> = None;
         let mut texture_slots = 0u16;
         let mut border_slots = 0u16;
         let mut extended = false;
+        let clamped = pairs.clone().fold(0u16, |mask, pair| {
+            if bindings
+                .textures
+                .get(pair.texture_slot as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|view| view.resource_min_lod > 0.0)
+            {
+                mask | 1 << pair.sampler_slot
+            } else {
+                mask
+            }
+        });
         for sampler in samplers {
+            let manual = sampler.manual || (clamped & (1 << sampler.slot)) != 0;
             let state = bindings
                 .samplers
                 .get(sampler.slot as usize)
                 .copied()
                 .flatten()
-                .or_else(|| (sampler.manual && !sampler.comparison).then(default_sampler));
-            if sampler.comparison || sampler.manual {
+                .or_else(|| (manual && !sampler.comparison).then(default_sampler));
+            if sampler.comparison || manual {
                 slots.get_or_insert_default();
                 texture_slots |= 1 << sampler.slot;
                 extended = true;
@@ -120,7 +133,7 @@ impl SamplerSettings {
                 let border = addresses.contains(&AddressMode::Border);
                 let mirror = state.mirror_once();
                 let custom_addressing = border || mirror.contains(&true);
-                let emulated = sampler.comparison || sampler.manual || custom_addressing;
+                let emulated = sampler.comparison || manual || custom_addressing;
                 let bias = state.lod_bias().to_bits();
                 if !emulated && bias == 0 {
                     continue;
@@ -325,8 +338,7 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
             pixel_counters: program.pixel_uav_counter_mask() != 0,
             pixel_storage: &program.pixel_storage_textures,
             buffer_srvs: [&program.buffer_srvs[0], &program.buffer_srvs[1]],
-            defaults: program
-                .uses_texture_load()
+            defaults: (!program.textures().is_empty())
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
         }
     }
@@ -342,9 +354,7 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             pixel_counters: false,
             pixel_storage: &[],
             buffer_srvs: [&[], &[]],
-            defaults: program
-                .uses_texture_load()
-                .then_some(wgpu::ShaderStages::COMPUTE),
+            defaults: (!program.textures().is_empty()).then_some(wgpu::ShaderStages::COMPUTE),
         }
     }
 }
@@ -359,9 +369,7 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
             pixel_counters: false,
             pixel_storage: &[],
             buffer_srvs: [&[], &[]],
-            defaults: resources
-                .uses_texture_load
-                .then_some(wgpu::ShaderStages::COMPUTE),
+            defaults: (!resources.textures.is_empty()).then_some(wgpu::ShaderStages::COMPUTE),
         }
     }
 }
@@ -401,7 +409,7 @@ pub(super) fn validate(
     if limits.max_bind_groups <= GROUP {
         return Err(RenderError::Unsupported);
     }
-    if draw.pipeline.uses_texture_load()
+    if !draw.pipeline.textures().is_empty()
         && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
     {
         return Err(RenderError::Unsupported);
@@ -486,7 +494,11 @@ fn validate_view(
     features: wgpu::Features,
 ) -> Result<()> {
     let multisampled = binding.dimension.is_multisampled();
-    if view.dimension != binding.dimension || view.levels.is_empty() {
+    if view.dimension != binding.dimension
+        || view.levels.is_empty()
+        || !view.resource_min_lod.is_finite()
+        || view.resource_min_lod < 0.0
+    {
         return Err(RenderError::InvalidCall);
     }
     if view.aspect != TextureAspect::Color {
@@ -637,7 +649,7 @@ pub(in crate::webgpu) fn validate_stage_layout(
     resources: SampledResources<'_>,
     uniforms: u32,
 ) -> Result<()> {
-    if uniforms + u32::from(resources.uses_texture_load)
+    if uniforms + u32::from(!resources.textures.is_empty())
         > limits.max_uniform_buffers_per_shader_stage
         || !resources.textures.is_empty() && limits.max_bind_groups <= SAMPLED_RESOURCE_GROUP
         || resources.textures.len() as u32 > limits.max_sampled_textures_per_shader_stage
@@ -650,7 +662,7 @@ pub(in crate::webgpu) fn validate_stage_layout(
             .samplers
             .iter()
             .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
-        || resources.uses_texture_load
+        || !resources.textures.is_empty()
             && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
     {
         return Err(RenderError::Unsupported);
@@ -721,9 +733,7 @@ fn resource_entries(
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(
-                    (texture_load_vectors(textures.iter().copied()) * 16) as u64,
-                ),
+                min_binding_size: NonZeroU64::new((TEXTURE_METADATA_VECTORS * 16) as u64),
             },
             count: None,
         });
@@ -759,6 +769,7 @@ struct View {
     dimension: TextureDimension,
     srgb: bool,
     aspect: TextureAspect,
+    min_lod: f32,
 }
 
 pub(in crate::webgpu) struct Bindings {
@@ -821,6 +832,7 @@ impl Bindings {
                             && old.dimension == new.dimension
                             && old.srgb == new.srgb
                             && old.aspect == new.aspect
+                            && old.min_lod == new.resource_min_lod
                             && old
                                 .revisions
                                 .iter()
@@ -1189,7 +1201,7 @@ impl Renderer {
         }
         let mut views = Vec::with_capacity(program.textures.len());
         let mut textures = Vec::with_capacity(views.capacity());
-        let mut load_defaults = [[0u32; 4]; 6];
+        let mut load_defaults = [[0u32; 4]; TEXTURE_METADATA_VECTORS];
         let loads = program.defaults.is_some();
         for &binding in program.textures {
             let view = view(binding);
@@ -1200,6 +1212,7 @@ impl Renderer {
                     dimension: view.dimension,
                     srgb: view.srgb,
                     aspect: view.aspect,
+                    min_lod: view.resource_min_lod,
                     revisions: view
                         .levels
                         .iter()
@@ -1209,6 +1222,9 @@ impl Renderer {
             }));
             let texture = if let Some(view) = view {
                 let format = view.levels[0].format();
+                let slot = binding.slot as usize + stage_index(binding.stage) * TextureUse::SLOTS;
+                load_defaults[TEXTURE_CLAMP_OFFSET + slot / 4][slot % 4] =
+                    view.resource_min_lod.to_bits();
                 if binding.dimensions {
                     let slot = binding.slot as usize;
                     load_defaults[stage_index(binding.stage) + 4][slot / 32] |= 1 << (slot % 32);
@@ -1363,10 +1379,8 @@ impl Renderer {
             load_buffer = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D texture load channel defaults"),
-                    contents: bytemuck::cast_slice(
-                        &load_defaults[..texture_load_vectors(program.textures.iter().copied())],
-                    ),
+                    label: Some("Direct3D sampled texture metadata"),
+                    contents: bytemuck::cast_slice(&load_defaults),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             entries.push(wgpu::BindGroupEntry {

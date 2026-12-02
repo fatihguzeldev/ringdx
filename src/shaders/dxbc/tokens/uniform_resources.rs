@@ -108,7 +108,7 @@ impl Declarations {
         at: usize,
     ) -> Result<Option<Dispatch<'a>>, ShaderError> {
         let opcode = packet[0] & 2047;
-        if !matches!(opcode, 45 | 46 | 61 | 69..=74 | 109 | 121 | 126..=128 | 165 | 167)
+        if !matches!(opcode, 45 | 46 | 61 | 69..=74 | 108 | 109 | 121 | 126..=128 | 165 | 167)
             || !packet.iter().any(|&token| relative_binding(token))
         {
             return Ok(None);
@@ -215,7 +215,7 @@ impl Declarations {
                         && component.is_none_or(|value| value == data)
                 }
                 (
-                    45 | 46 | 61 | 69..=74 | 109 | 126..=128,
+                    45 | 46 | 61 | 69..=74 | 108 | 109 | 126..=128,
                     Resource::Typed {
                         dimension,
                         component: data,

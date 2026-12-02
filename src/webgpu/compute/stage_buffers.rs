@@ -43,7 +43,7 @@ pub(in crate::webgpu) fn constant_spill(
                 u64::from(constant.registers) * 16,
             )
         }),
-        uniforms + u32::from(sampled.uses_texture_load),
+        uniforms + u32::from(!sampled.textures.is_empty()),
         fixed_storage + srvs.len() as u32,
     )?;
     textures::validate_stage_layout(

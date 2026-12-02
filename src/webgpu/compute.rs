@@ -169,8 +169,9 @@ impl Renderer {
             .constant_buffers()
             .iter()
             .map(|cb| (cb.slot, u64::from(cb.registers) * 16));
-        let uniforms =
-            u32::from(storage != 0) + u32::from(shader.uses_texture_load()) + typed.uniform_count();
+        let uniforms = u32::from(storage != 0)
+            + u32::from(!shader.textures().is_empty())
+            + typed.uniform_count();
         let fixed_storage = u32::from(uses_counters(shader)) + atomics;
         let capture_srvs = shader.capture_srvs();
         let (spilled, packed_capture) = match uniforms::spill(
@@ -934,7 +935,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
                 .samplers()
                 .iter()
                 .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
-            || shader.uses_texture_load()
+            || !shader.textures().is_empty()
                 && crate::graphics::modern::TEXTURE_LOAD_DEFAULTS_BINDING
                     >= limits.max_bindings_per_bind_group)
     {

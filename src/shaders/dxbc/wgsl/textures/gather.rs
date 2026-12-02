@@ -1,6 +1,6 @@
 use super::{
-    BITS, FLOAT, Registers, binding_type, coordinates, lane, layer, sampler_texture_settings,
-    source_bits, texture_type,
+    BITS, FLOAT, Registers, binding_type, coordinates, fallback_alpha, lane, layer,
+    resource_min_lod, sampler_texture_settings, source_bits, texture_type,
 };
 use crate::shaders::dxbc::{
     ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, SamplerUse, Shader,
@@ -134,10 +134,17 @@ pub(super) fn emit(
         (2, "uv", "layer", format!("{settings}.y"), "")
     };
     let channel = gather.component;
+    let minimum = resource_min_lod(texture);
+    let fallback_alpha = fallback_alpha(texture);
     writeln!(result, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
-        {projection}
         if {condition} {{
+            let minimum = {minimum};
+            if minimum >= 1.0 || minimum > f32(textureNumLevels(dx_tex{binding}) - 1u) {{
+                let fallback = vec4<{scalar}>(0, 0, 0, {scalar}({fallback_alpha}));
+                return vec4<{scalar}>(dx_gather_component_{helper}(fallback, {channel}u, {comparison_control}));
+            }}
+            {projection}
             return dx_gather_{helper}(dx_tex{binding}, {location}, {slice}, {channel}u, offset, {mode}, {border}, {comparison_control});
         }}
         {EXTENDED_SAMPLER_SOURCE_CLOSE}

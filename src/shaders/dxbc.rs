@@ -506,19 +506,10 @@ impl TextureUse {
     }
 }
 
-pub(crate) fn texture_load_vectors(textures: impl IntoIterator<Item = TextureUse>) -> usize {
-    // Each stage has one 128-slot absent-alpha bitset. MS arrays need one
-    // additional bitset per stage to distinguish the bound sample counts.
-    textures.into_iter().fold(2, |vectors, texture| {
-        vectors.max(if texture.dimensions {
-            6
-        } else if texture.dimension == TextureDimension::D2MsArray {
-            4
-        } else {
-            2
-        })
-    })
-}
+// Two stage lanes each for default alpha, MS array sample count, and presence.
+// Resource MinLOD follows as 128 f32 slots per lane, packed into vec4 rows.
+pub(crate) const TEXTURE_CLAMP_OFFSET: usize = 6;
+pub(crate) const TEXTURE_METADATA_VECTORS: usize = TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS / 2;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerUse {
@@ -706,6 +697,11 @@ impl Shader {
 
     pub(crate) fn uses_texture_load(&self) -> bool {
         self.program.uses_texture_load
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_sampled_textures(&self) -> bool {
+        !self.program.textures.is_empty()
     }
 
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {

@@ -24,8 +24,8 @@ fn dx_mip_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: i32, offset: vec3<i32>
     return result;
 }
 
-fn dx_addressed_level_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: f32, offset: vec3<i32>, state: vec4<u32>, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
-    let clamped = dx_sampler_lod(lod, state);
+fn dx_addressed_level_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: f32, minimum: f32, offset: vec3<i32>, state: vec4<u32>, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
+    let clamped = max(dx_sampler_lod(lod, state), minimum);
     let state_bits = state.y;
     let linear = (state_bits & select(512u, 1024u, clamped <= 0.0)) != 0u;
     let last = i32(textureNumLevels(tex)) - 1;
@@ -40,20 +40,20 @@ fn dx_addressed_level_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: f32, offse
     return mix(color, dx_mip_NAME(tex, uv, layer, hi, offset, state_bits, linear, border, comparison), fract(mip));
 }
 
-fn dx_addressed_grad_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, dx: vec3<f32>, dy: vec3<f32>, bias: f32, offset: vec3<i32>, state: vec4<u32>, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
+fn dx_addressed_grad_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, dx: vec3<f32>, dy: vec3<f32>, bias: f32, minimum: f32, offset: vec3<i32>, state: vec4<u32>, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
     let lod = 0;
     let dimensions = DIMENSIONS_F32;
     let footprint = dx_sample_footprint(dx * dimensions, dy * dimensions, ANISOTROPY);
     let sample_lod = footprint.lod + bias;
     if footprint.taps <= 1u {
-        return dx_addressed_level_NAME(tex, uv, layer, sample_lod, offset, state, border, comparison);
+        return dx_addressed_level_NAME(tex, uv, layer, sample_lod, minimum, offset, state, border, comparison);
     }
 
     let axis = footprint.axis / dimensions;
     var color = vec4<f32>(0.0);
     for (var i = 0u; i < footprint.taps; i += 1u) {
         let relative = (f32(i) + 0.5) / f32(footprint.taps) - 0.5;
-        color += dx_addressed_level_NAME(tex, uv + relative * axis, layer, sample_lod, offset, state, border, comparison);
+        color += dx_addressed_level_NAME(tex, uv + relative * axis, layer, sample_lod, minimum, offset, state, border, comparison);
     }
     return color / f32(footprint.taps);
 }

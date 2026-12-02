@@ -1,13 +1,14 @@
 use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
-    ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN,
-    SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage, TEXTURE_LOAD_DEFAULTS_BINDING,
-    TextureDimension, TextureUse, texture_load_vectors,
+    ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, ResourceStage,
+    SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage, TEXTURE_CLAMP_OFFSET,
+    TEXTURE_LOAD_DEFAULTS_BINDING, TEXTURE_METADATA_VECTORS, TextureDimension, TextureUse,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
 
 mod gather;
+mod lod;
 
 use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};
 
@@ -42,6 +43,21 @@ fn texture_type(component: ComponentType) -> (&'static str, &'static str) {
         ComponentType::Uint => ("u32", "_uint"),
         ComponentType::Sint => ("i32", "_sint"),
     }
+}
+
+fn resource_min_lod(texture: TextureUse) -> String {
+    let slot = usize::from(texture.stage == ResourceStage::Pixel) * TextureUse::SLOTS
+        + texture.slot as usize;
+    let row = TEXTURE_CLAMP_OFFSET + slot / 4;
+    let channel = lane((slot % 4) as u8);
+    format!("bitcast<f32>(dx_load_alpha[{row}].{channel})")
+}
+
+fn fallback_alpha(texture: TextureUse) -> String {
+    let stage = usize::from(texture.stage == ResourceStage::Pixel);
+    let word = lane((texture.slot / u32::BITS) as u8);
+    let bit = texture.slot % u32::BITS;
+    format!("((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)")
 }
 
 fn coordinates(bits: &str, dimension: TextureDimension, row: &str) -> String {
@@ -332,7 +348,12 @@ fn emit_sample(
         } else {
             "DX_ORDINARY_SAMPLE".to_owned()
         };
-        let options = format!("vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
+        let options = format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
+        let minimum = resource_min_lod(texture);
+        let fallback_alpha = fallback_alpha(texture);
+        let empty = format!(
+            "if minimum > f32(textureNumLevels(dx_tex{binding}) - 1u) {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
+        );
         let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
             let detail = if comparison { "0.0" } else { "lod" };
             format!("dx_addressed_level_{dimension}({coords}, {detail} + {sample_bias}, {options})")
@@ -376,8 +397,12 @@ fn emit_sample(
             writeln!(
                 result,
                 "{EXTENDED_SAMPLER_SOURCE_OPEN}
-                {projection}
-                if {condition} {{ return {sample}; }}
+                let minimum = {minimum};
+                if {condition} {{
+                    {empty}
+                    {projection}
+                    return {sample};
+                }}
             {EXTENDED_SAMPLER_SOURCE_CLOSE}
                 return vec4<f32>(0.0);
             }}"
@@ -388,8 +413,10 @@ fn emit_sample(
         writeln!(
             result,
             "{EXTENDED_SAMPLER_SOURCE_OPEN}
-            if ({settings}.y & 0x80000000u) != 0u {{
+            let minimum = {minimum};
+            if minimum > 0.0 || ({settings}.y & 0x80000000u) != 0u {{
                 if !{border}_bound {{ return vec4<f32>(0.0); }}
+                {empty}
                 return {sample};
             }}
             {EXTENDED_SAMPLER_SOURCE_CLOSE}"
@@ -451,6 +478,9 @@ pub(super) fn evaluate(
     if inst.operation.gathers() {
         return gather::evaluate(inst, shader, registers);
     }
+    if inst.operation.lod_query() {
+        return lod::evaluate(inst, shader, i, registers);
+    }
     let op = inst.operation;
     let source = &inst.sources;
     let texture = sampled_texture(source, shader);
@@ -466,7 +496,9 @@ pub(super) fn evaluate(
         let word = lane((texture.slot / u32::BITS) as u8);
         let bit = texture.slot % u32::BITS;
         let (scalar, suffix) = texture_type(texture.component);
-        let fallback = format!("{scalar}((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
+        let alpha = fallback_alpha(texture);
+        let fallback = format!("{scalar}({alpha})");
+        let minimum = resource_min_lod(texture);
         let name = load_helper_name(texture);
         let mut sample = String::new();
         if texture.dimension.is_multisampled() {
@@ -481,7 +513,7 @@ pub(super) fn evaluate(
             .unwrap();
         }
         return format!(
-            "bitcast<{BITS}>(dx_load_{name}{suffix}(dx_tex{binding}, {bits}, {fallback}{sample}).{swizzle})"
+            "bitcast<{BITS}>(dx_load_{name}{suffix}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample}).{swizzle})"
         );
     }
     let Register::Sampler(slot) = source[2].register else {
@@ -581,6 +613,18 @@ pub(super) fn emit_group(
                 .textures
                 .iter()
                 .any(|texture| texture.addressed_cube)
+                || shader
+                    .program
+                    .instructions
+                    .iter()
+                    .filter_map(Step::write)
+                    .any(|inst| {
+                        inst.operation.lod_query()
+                            && matches!(
+                                sampled_texture(&inst.sources, shader).dimension,
+                                Cube | CubeArray
+                            )
+                    })
         }) {
             result.push_str(include_str!("sampler_cube.wgsl"));
         }
@@ -634,6 +678,10 @@ pub(super) fn emit_group(
             }
         }
         for inst in shader.program.instructions.iter().filter_map(Step::write) {
+            if inst.operation.lod_query() {
+                lod::emit(result, shader, inst, &mut sample_helpers);
+                continue;
+            }
             if inst.operation.gathers() {
                 gather::emit(result, shader, inst, &mut sample_helpers);
                 continue;
@@ -673,15 +721,10 @@ pub(super) fn emit_group(
             }
         }
     }
-    if !uses_texture_load {
+    if !uses_texture_load && textures.is_empty() {
         return;
     }
-    let vectors = texture_load_vectors(
-        shaders
-            .iter()
-            .flat_map(|shader| shader.program.textures.iter().copied()),
-    );
-    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {vectors}>;").unwrap();
+    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {TEXTURE_METADATA_VECTORS}>;").unwrap();
     super::resource_info::emit(
         result,
         shaders
@@ -772,7 +815,10 @@ fn emit_load(result: &mut String, texture: TextureUse) {
         (
             "",
             "i32(address.w)",
-            "if address.w >= textureNumLevels(tex) { return fallback; }",
+            "let levels = textureNumLevels(tex);
+    if address.w >= levels || minimum > f32(levels - 1u) || f32(address.w) < floor(minimum) {
+        return fallback;
+    }",
         )
     };
     let dimensions = if matches!(dimension, D1 | D1Array | D2Array) {
@@ -781,7 +827,7 @@ fn emit_load(result: &mut String, texture: TextureUse) {
         ""
     };
     let vector = format!("vec4<{scalar}>");
-    writeln!(result, "fn dx_load_{name}{suffix}(tex: {binding}<{scalar}>, address: {BITS}, fallback_alpha: {scalar}{sample}) -> {vector} {{
+    writeln!(result, "fn dx_load_{name}{suffix}(tex: {binding}<{scalar}>, address: {BITS}, fallback_alpha: {scalar}, minimum: f32{sample}) -> {vector} {{
     let fallback = {vector}(0, 0, 0, fallback_alpha);
     {level_check}
     {dimensions}

@@ -129,6 +129,7 @@ impl Shader {
 pub struct Pipeline {
     source: String,
     constants: Vec<ConstantBuffer>,
+    varying_count: u32,
 }
 
 impl Pipeline {
@@ -136,7 +137,7 @@ impl Pipeline {
         if vertex.stage != ShaderStage::Vertex || pixel.stage != ShaderStage::Pixel {
             return Err(ShaderError::invalid(0, "incorrect DXBC pipeline stages"));
         }
-        let source = wgsl::link(vertex, pixel)?;
+        let (source, varying_count) = wgsl::link(vertex, pixel)?;
         let constants = vertex
             .program
             .constants
@@ -144,7 +145,11 @@ impl Pipeline {
             .chain(&pixel.program.constants)
             .copied()
             .collect();
-        Ok(Self { source, constants })
+        Ok(Self {
+            source,
+            constants,
+            varying_count,
+        })
     }
 
     pub fn source(&self) -> &str {
@@ -153,5 +158,9 @@ impl Pipeline {
 
     pub fn constant_buffers(&self) -> &[ConstantBuffer] {
         &self.constants
+    }
+
+    pub fn varying_count(&self) -> u32 {
+        self.varying_count
     }
 }

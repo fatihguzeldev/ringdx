@@ -314,7 +314,7 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
     Ok(varyings)
 }
 
-pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<String, ShaderError> {
+pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<(String, u32), ShaderError> {
     let mut positions = vertex
         .output
         .iter()
@@ -384,5 +384,5 @@ pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<String, ShaderErro
     result.push_str("}\n");
     emit_vertex(&mut result, vertex, position, &varyings);
     emit_pixel(&mut result, pixel, target, &varyings);
-    Ok(result)
+    Ok((result, varyings.len() as u32))
 }

@@ -7,6 +7,18 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn reflects_live_interstage_locations_without_counting_builtins() {
+    let (vertex, pixel) = fixtures::varying_shaders(17);
+    let vertex = Shader::parse(&vertex, ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&pixel, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.varying_count(), 17);
+    assert!(pipeline.source().contains("@builtin(position)"));
+    assert!(pipeline.source().contains("@location(16) a16"));
+    assert!(!pipeline.source().contains("@location(17)"));
+}
+
+#[test]
 fn links_same_slot_constant_buffers_as_distinct_uniforms() {
     let vertex = Shader::parse(&fixtures::constant_vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::constant_pixel_shader(), ShaderStage::Pixel).unwrap();

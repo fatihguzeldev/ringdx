@@ -93,6 +93,55 @@ fn pixel(use_constant: bool) -> Vec<u8> {
     )
 }
 
+#[allow(dead_code)]
+pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
+    assert!((1..32).contains(&count));
+    let names: Vec<_> = (1..=count).map(|index| format!("VARY{index}")).collect();
+    let mut varyings = vec![("SV_Position", 1, 0)];
+    varyings.extend(
+        names
+            .iter()
+            .zip(1..)
+            .map(|(name, index)| (name.as_str(), 0, index)),
+    );
+
+    let mut vertex = vec![0x0300_005f, 0x0010_10f2, 0, 0x0400_0067, 0x0010_20f2, 0, 1];
+    for index in 1..=count {
+        vertex.extend([0x0300_0065, 0x0010_20f2, index]); // dcl_output oN
+    }
+    for index in 0..=count {
+        vertex.extend([0x0500_0036, 0x0010_20f2, index, 0x0010_1e46, 0]); // mov oN, v0
+    }
+    vertex.push(0x0100_003e);
+
+    let mut pixel = Vec::new();
+    for index in 1..=count {
+        pixel.extend([0x0300_1062, 0x0010_10f2, index]); // dcl_input_ps linear vN
+    }
+    #[rustfmt::skip]
+    pixel.extend([
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0200_0068, 1, // dcl_temps 1
+        0x0500_0036, 0x0010_00f2, 0, 0x0010_1e46, 1, // mov r0, v1
+    ]);
+    for index in 2..=count {
+        pixel.extend([
+            0x0700_0000,
+            0x0010_00f2,
+            0,
+            0x0010_0e46,
+            0,
+            0x0010_1e46,
+            index,
+        ]); // add r0, r0, vN
+    }
+    pixel.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0100_003e]);
+    (
+        shader(0x0001_0040, &[("POSITION", 0, 0)], &varyings, &vertex),
+        shader(0x50, &varyings, &[("SV_Target", 0, 0)], &pixel),
+    )
+}
+
 fn shader(
     version: u32,
     inputs: &[(&str, u32, u32)],

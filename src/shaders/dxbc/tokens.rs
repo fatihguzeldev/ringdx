@@ -35,9 +35,19 @@ pub(super) struct Source {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum Compare {
+    Equal,
+    NotEqual,
+    Less,
+    GreaterEqual,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
     Add,
     And,
+    CompareFloat(Compare),
+    CompareInt(Compare, bool),
     Div,
     Dot(u8),
     Exp2,
@@ -52,6 +62,8 @@ pub(super) enum Op {
     Mul,
     Not,
     Or,
+    Select,
+    Round,
     Floor,
     Ceil,
     Trunc,
@@ -70,24 +82,36 @@ impl Op {
             1 => (Self::And, 2),
             14 => (Self::Div, 2),
             15..=17 => (Self::Dot((code - 13) as u8), 2),
+            24 => (Self::CompareFloat(Compare::Equal), 2),
             25 => (Self::Exp2, 1),
             26 => (Self::Fract, 1),
+            29 => (Self::CompareFloat(Compare::GreaterEqual), 2),
             30 => (Self::IAdd, 2),
+            32 => (Self::CompareInt(Compare::Equal, false), 2),
+            33 => (Self::CompareInt(Compare::GreaterEqual, true), 2),
+            34 => (Self::CompareInt(Compare::Less, true), 2),
+            39 => (Self::CompareInt(Compare::NotEqual, false), 2),
             43 => (Self::IToF, 1),
             47 => (Self::Log2, 1),
+            49 => (Self::CompareFloat(Compare::Less), 2),
             50 => (Self::Mad, 3),
             51 => (Self::Min, 2),
             52 => (Self::Max, 2),
             54 => (Self::Mov, 1),
+            55 => (Self::Select, 3),
             56 => (Self::Mul, 2),
+            57 => (Self::CompareFloat(Compare::NotEqual), 2),
             59 => (Self::Not, 1),
             60 => (Self::Or, 2),
+            64 => (Self::Round, 1),
             65 => (Self::Floor, 1),
             66 => (Self::Ceil, 1),
             67 => (Self::Trunc, 1),
             68 => (Self::InverseSqrt, 1),
             69 => (Self::Sample, 3),
             75 => (Self::Sqrt, 1),
+            79 => (Self::CompareInt(Compare::Less, false), 2),
+            80 => (Self::CompareInt(Compare::GreaterEqual, false), 2),
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
             129 => (Self::Reciprocal, 1),
@@ -99,6 +123,7 @@ impl Op {
         !matches!(
             self,
             Self::And
+                | Self::CompareInt(..)
                 | Self::IAdd
                 | Self::IToF
                 | Self::Not
@@ -110,7 +135,7 @@ impl Op {
     }
 
     pub(super) fn floating_alu(self) -> bool {
-        self.floating_modifiers() && !matches!(self, Self::Mov)
+        self.floating_modifiers() && !matches!(self, Self::Mov | Self::Select)
     }
 
     fn read_mask(self, write_mask: u8) -> u8 {
@@ -594,7 +619,11 @@ impl Program {
                         ));
                     }
                     let saturate = controls & 0x2000 != 0;
-                    if controls & !0x2000 != 0 || saturate && !operation.floating_modifiers() {
+                    if controls & !0x2000 != 0
+                        || saturate
+                            && (!operation.floating_modifiers()
+                                || matches!(operation, Op::CompareFloat(_)))
+                    {
                         return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));
                     }
                     let destination = operands.operand()?;
@@ -614,6 +643,11 @@ impl Program {
                                 "unsupported DXBC source modifier",
                             ));
                         }
+                    }
+                    if matches!(operation, Op::Select)
+                        && !matches!(sources[0].modifier, Modifier::Identity)
+                    {
+                        return Err(ShaderError::invalid(at, "DXBC movc condition modifier"));
                     }
                     let (read, values) = if matches!(operation, Op::Sample) {
                         let (Register::Resource(texture), Register::Sampler(sampler)) =

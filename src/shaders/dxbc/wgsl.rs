@@ -1,7 +1,7 @@
 use super::{
     ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, ShaderStage,
     SystemValue, TextureDimension,
-    tokens::{Modifier, Op, Register, Source},
+    tokens::{Compare, Modifier, Op, Register, Source},
 };
 use std::fmt::Write;
 
@@ -110,6 +110,33 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
     });
     match op {
         Op::Mov => return a,
+        Op::Select => return format!("select({c}, {b}, {a} != {BITS}(0u))"),
+        Op::CompareFloat(compare) => {
+            let test = match compare {
+                Compare::Equal => format!("dx_equal({a}, {b})"),
+                Compare::NotEqual => format!("!dx_equal({a}, {b})"),
+                Compare::Less => format!("dx_less({a}, {b})"),
+                Compare::GreaterEqual => format!("dx_less({b}, {a}) | dx_equal({a}, {b})"),
+            };
+            return format!("select({BITS}(0u), {BITS}(0xffffffffu), {test})");
+        }
+        Op::CompareInt(compare, signed) => {
+            let operator = match compare {
+                Compare::Equal => "==",
+                Compare::NotEqual => "!=",
+                Compare::Less => "<",
+                Compare::GreaterEqual => ">=",
+            };
+            let (a, b) = if signed {
+                (
+                    format!("bitcast<vec4<i32>>({a})"),
+                    format!("bitcast<vec4<i32>>({b})"),
+                )
+            } else {
+                (a, b)
+            };
+            return format!("select({BITS}(0u), {BITS}(0xffffffffu), {a} {operator} {b})");
+        }
         Op::And => return format!("{a} & {b}"),
         Op::IAdd => return format!("{a} + {b}"),
         Op::Not => return format!("~{a}"),
@@ -135,6 +162,7 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
         Op::Log2 => format!("log2({a})"),
         Op::Mad => format!("fma({a}, {b}, {c})"),
         Op::Mul => format!("{a} * {b}"),
+        Op::Round => format!("round({a})"),
         Op::Floor => format!("floor({a})"),
         Op::Ceil => format!("ceil({a})"),
         Op::Trunc => format!("trunc({a})"),
@@ -446,13 +474,21 @@ pub(super) fn link(
             return dx_flush_denorm(bitcast<vec4<u32>>(select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), nan)));
         }\n");
     }
-    if [vertex, pixel].iter().any(|shader| {
+    let uses_extrema = [vertex, pixel].iter().any(|shader| {
         shader
             .program
             .instructions
             .iter()
             .any(|inst| matches!(inst.operation, Op::Min | Op::Max))
-    }) {
+    });
+    let uses_float_comparison = [vertex, pixel].iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .any(|inst| matches!(inst.operation, Op::CompareFloat(_)))
+    });
+    if uses_extrema || uses_float_comparison {
         // Compare bits to avoid WGSL's finite-math assumptions. D3D compares denormals as signed zeros.
         result.push_str(
             "fn dx_float_key(bits: vec4<u32>) -> vec4<u32> {
@@ -460,13 +496,33 @@ pub(super) fn link(
             let flushed = dx_flush_denorm(bits);
             return select(~flushed, flushed ^ sign, (flushed & sign) == vec4<u32>(0u));
         }
-        fn dx_extremum(a: vec4<u32>, b: vec4<u32>, maximum: bool) -> vec4<u32> {
-            let a_nan = (a & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
-            let b_nan = (b & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+        fn dx_is_nan(bits: vec4<u32>) -> vec4<bool> {
+            return (bits & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+        }\n",
+        );
+    }
+    if uses_extrema {
+        result.push_str(
+            "fn dx_extremum(a: vec4<u32>, b: vec4<u32>, maximum: bool) -> vec4<u32> {
+            let a_nan = dx_is_nan(a);
+            let b_nan = dx_is_nan(b);
             let ak = dx_float_key(a);
             let bk = dx_float_key(b);
             let compare = select((bk < ak), (bk > ak), maximum);
             return select(select(select(a, b, compare), b, a_nan), a, b_nan);
+        }\n",
+        );
+    }
+    if uses_float_comparison {
+        result.push_str(
+            "fn dx_both_zero(a: vec4<u32>, b: vec4<u32>) -> vec4<bool> {
+            return ((dx_flush_denorm(a) | dx_flush_denorm(b)) & vec4<u32>(0x7fffffffu)) == vec4<u32>(0u);
+        }
+        fn dx_equal(a: vec4<u32>, b: vec4<u32>) -> vec4<bool> {
+            return !dx_is_nan(a) & !dx_is_nan(b) & ((a == b) | dx_both_zero(a, b));
+        }
+        fn dx_less(a: vec4<u32>, b: vec4<u32>) -> vec4<bool> {
+            return !dx_is_nan(a) & !dx_is_nan(b) & !dx_both_zero(a, b) & (dx_float_key(a) < dx_float_key(b));
         }\n",
         );
     }

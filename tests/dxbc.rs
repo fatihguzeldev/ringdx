@@ -87,6 +87,23 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
 }
 
 #[test]
+fn compares_float_lanes_and_selects_raw_register_bits() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::conditional_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let wgsl = pipeline.source();
+    assert!(wgsl.contains("dx_less(vec4<u32>(0x7fc00000u, 0x80000000u, 0x80000001u, 0xbf000000u)"));
+    assert!(wgsl.contains("r0 != vec4<u32>(0u)"));
+}
+
+#[test]
 fn links_original_fxc_level_nine_shaders() {
     use ringdx::shaders::dxbc::DownlevelProfile;
 

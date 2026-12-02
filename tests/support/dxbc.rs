@@ -69,6 +69,23 @@ pub fn sample_pixel_shader(dimension: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn conditional_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0200_0068, 1, // dcl_temps 1
+        // lt r0, l(NaN,-0,-denorm,-0.5), l(1,0,0,0)
+        0x0d00_0031, 0x0010_00f2, 0, 0x0000_4002, 0x7fc0_0000, 0x8000_0000, 0x8000_0001, 0xbf00_0000,
+        0x0000_4002, 0x3f80_0000, 0, 0, 0,
+        // movc o0, r0, l(0.75), l(0.125,0.25,0.5,1)
+        0x0c00_0037, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0000_4001, 0x3f40_0000,
+        0x0000_4002, 0x3e00_0000, 0x3e80_0000, 0x3f00_0000, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(0x40, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn constant_pixel_shader() -> Vec<u8> {
     pixel(true)
 }

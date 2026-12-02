@@ -1491,8 +1491,8 @@ pub fn constant_shader_typed_dimensions(count: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn constant_shader_typed_atomics(count: u32) -> Vec<u8> {
-    constant_shader_resources(true, 0, &[], Some(TypedUavs::Atomics(count)))
+pub fn constant_shader_typed_atomics(first: u32, count: u32) -> Vec<u8> {
+    constant_shader_resources(true, 0, &[], Some(TypedUavs::Atomics { first, count }))
 }
 
 #[allow(dead_code)]
@@ -1505,7 +1505,7 @@ pub fn vertex_capture_resource_shader(slots: &[u32]) -> Vec<u8> {
 
 enum TypedUavs {
     Dimensions(u32),
-    Atomics(u32),
+    Atomics { first: u32, count: u32 },
 }
 
 fn constant_shader_resources(
@@ -1515,9 +1515,9 @@ fn constant_shader_resources(
     typed: Option<TypedUavs>,
 ) -> Vec<u8> {
     let (dimensions, atomics) = match typed {
-        None => (0, 0),
-        Some(TypedUavs::Dimensions(count)) => (count, 0),
-        Some(TypedUavs::Atomics(count)) => (0, count),
+        None => (0, 0..0),
+        Some(TypedUavs::Dimensions(count)) => (count, 0..0),
+        Some(TypedUavs::Atomics { first, count }) => (0, first..first + count),
     };
     let mut code = Vec::new();
     for slot in 0..14 {
@@ -1531,7 +1531,7 @@ fn constant_shader_resources(
     for slot in 1..=uavs {
         code.extend([0x0300_009d, 0x0011_e000, slot]);
     }
-    for slot in uavs + 1..=uavs + dimensions + atomics {
+    for slot in (uavs + 1..=uavs + dimensions).chain(atomics.clone()) {
         code.extend([0x0400_189c, 0x0011_e000, slot, 0x4444]); // RWTexture2D<uint>
     }
     if dimensions != 0 {
@@ -1640,10 +1640,10 @@ fn constant_shader_resources(
             0,
         ]);
     }
-    for slot in uavs + 1..=uavs + atomics {
-        // imm_atomic_iadd r1.x, u_slot, l(0,0,0,0), l(1)
+    for slot in atomics {
+        // imm_atomic_iadd r1.x, u_slot, l(0,0,0,0), l(slot + 1)
         #[rustfmt::skip]
-        code.extend([0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, slot, 0x4002, 0, 0, 0, 0, 0x4001, 1]);
+        code.extend([0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, slot, 0x4002, 0, 0, 0, 0, 0x4001, slot + 1]);
     }
     if dimensions != 0 {
         // ld r1.z, l(0,0,0,0), t127.xxxx; add r0.z, r0, r1

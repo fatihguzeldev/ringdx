@@ -1823,20 +1823,19 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_constant_spill(&mut self, storage_limit: u32) -> Result<(), JsValue> {
-        let texture_atomics = storage_limit.saturating_sub(5).clamp(3, 7);
-        self.verify_d3d11_constant_spill_internal(&[], texture_atomics)
+    pub async fn verify_d3d11_constant_spill(&mut self, trace_atomics: &js_sys::Function) -> Result<(), JsValue> {
+        self.verify_d3d11_constant_spill_internal(&[], Some(trace_atomics))
             .await
     }
 
     pub async fn verify_d3d11_vertex_capture_bindings(&mut self) -> Result<(), JsValue> {
-        self.verify_d3d11_constant_spill_internal(&modern_shader_bytes::VERTEX_CAPTURE_SRVS, 0)
+        self.verify_d3d11_constant_spill_internal(&modern_shader_bytes::VERTEX_CAPTURE_SRVS, None)
             .await
     }
 
     pub async fn verify_d3d11_all_capture_srvs(&mut self) -> Result<(), JsValue> {
         let slots = std::array::from_fn::<_, 128, _>(|slot| slot as u32);
-        self.verify_d3d11_constant_spill_internal(&slots, 0).await
+        self.verify_d3d11_constant_spill_internal(&slots, None).await
     }
 }
 
@@ -1844,7 +1843,7 @@ impl Probe {
     async fn verify_d3d11_constant_spill_internal(
         &mut self,
         vertex_slots: &[u32],
-        texture_atomics: u32,
+        trace_atomics: Option<&js_sys::Function>,
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
@@ -2065,8 +2064,10 @@ impl Probe {
             bind: TextureBind::UNORDERED_ACCESS,
             ..desc
         };
-        let typed_textures = (0..texture_atomics)
-            .map(|_| device.create_texture_2d(typed_desc, None))
+        let typed_textures = (0..8u32)
+            .map(|slot| device.create_texture_2d(typed_desc, Some(&[TextureData {
+                bytes: bytemuck::bytes_of(&[0, 0x100 + slot, 0, 0]), row_pitch: 8,
+            }])))
             .collect::<Result<Vec<_>, _>>()
             .map_err(js)?;
         let dimension_views = typed_textures
@@ -2083,7 +2084,7 @@ impl Probe {
             .collect();
         let rtv = device.create_render_target_view(&image).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        ctx.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots)))
+        ctx.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots[1..4])))
             .map_err(|err| js(format!("D3D11 typed UAV dimension output bindings: {err:?}")))?;
         let source = device
             .create_texture_2d(
@@ -2133,18 +2134,6 @@ impl Probe {
             }
         }
 
-        let pixel = device
-            .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_atomics(texture_atomics))
-            .map_err(js)?;
-        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        let query = device.create_occlusion_query().map_err(js)?;
-        ctx.begin_occlusion_query(&query).map_err(js)?;
-        ctx.draw(renderer, 3, 0).map_err(|err| {
-            js(format!(
-                "14 PS constants + {texture_atomics} texture atomics and counted occlusion: {err:?}"
-            ))
-        })?;
-        ctx.end_occlusion_query(renderer, &query).map_err(js)?;
         let readback = device
             .create_texture_2d(
                 Texture2DDesc {
@@ -2155,22 +2144,56 @@ impl Probe {
                 None,
             )
             .map_err(js)?;
-        for texture in typed_textures {
-            ctx.copy_texture_2d(renderer, &readback, &texture).map_err(js)?;
-            let map = ctx
-                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
-                .await
-                .map_err(js)?;
-            let actual = &map.bytes().unwrap()[..4];
-            if actual != 4u32.to_le_bytes() {
-                return Err(js(format!("Counted raster texture atomic returned {actual:?}")));
-            }
-            map.unmap().map_err(js)?;
+        let full_constant = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind::CONSTANT,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(&[0; 32]),
+            )
+            .map_err(js)?;
+        for stage in [ShaderStage::Vertex, ShaderStage::Pixel] {
+            ctx.set_constant_buffer(stage, 13, Some(&full_constant)).map_err(js)?;
         }
-        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
-            return Err(js(
-                "Typed texture atomics skipped numeric occlusion query samples",
-            ));
+        let trace_atomics = trace_atomics.unwrap();
+        let targets = [Some(&rtv)];
+        for (first, targets) in [(1u32, targets.as_slice()), (0, &[][..])] {
+            let count = 8 - first;
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_atomics(first, count))
+                .map_err(js)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            ctx.set_output_merger(Some((targets, None)), Some((first, &slots[first as usize..])))
+                .map_err(js)?;
+            let query = device.create_occlusion_query().map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            trace_atomics.call1(&JsValue::NULL, &JsValue::TRUE)?;
+            for _ in 0..2 {
+                ctx.draw(renderer, 3, 0).map_err(|err| {
+                    js(format!("14 PS constants + {count} texture atomics and counted occlusion: {err:?}"))
+                })?;
+            }
+            trace_atomics.call1(&JsValue::NULL, &JsValue::FALSE)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            for (slot, texture) in typed_textures.iter().enumerate() {
+                let slot = slot as u32;
+                ctx.copy_texture_2d(renderer, &readback, texture).map_err(js)?;
+                let map = ctx
+                    .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let expected = ((u32::from(slot >= first) + u32::from(first == 0 && slot != 0)) * 8) * (slot + 1);
+                let actual = &map.bytes().unwrap()[..8];
+                if actual != bytemuck::bytes_of(&[expected, 0x100 + slot]) {
+                    return Err(js(format!("Raster texture UAV u{slot}: {actual:?}, expected {expected}")));
+                }
+                map.unmap().map_err(js)?;
+            }
+            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(8) {
+                return Err(js("Typed texture atomics skipped numeric occlusion query samples"));
+            }
         }
         Ok(())
     }

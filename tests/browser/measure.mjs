@@ -242,6 +242,37 @@ async function verify(candidate, check, ...args) {
   }
 }
 
+async function verifyCountedUavBindings(candidate) {
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  const submit = GPUQueue.prototype.submit;
+  const windows = [];
+  let active;
+  GPUDevice.prototype.createBuffer = function (desc) {
+    if (active && desc.label === "Direct3D typed atomic UAV contents") active[0]++;
+    if (active && desc.label === "Direct3D typed atomic UAV bounds and offsets") active[1]++;
+    return createBuffer.call(this, desc);
+  };
+  GPUQueue.prototype.submit = function (buffers) {
+    if (active) active[2]++;
+    return submit.call(this, buffers);
+  };
+  try {
+    await verify(candidate, "verify_d3d11_constant_spill", start => {
+      if (start) active = [0, 0, 0];
+      else {
+        windows.push(active);
+        active = undefined;
+      }
+    });
+  } finally {
+    GPUDevice.prototype.createBuffer = createBuffer;
+    GPUQueue.prototype.submit = submit;
+  }
+  if (JSON.stringify(windows) !== "[[1,1,2],[1,1,2]]") {
+    throw Error("D3D11 counted UAV scratch or submission reuse: " + JSON.stringify(windows));
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
@@ -299,8 +330,7 @@ async function run() {
   await verify(candidate, "verify_modern_constant_slots");
   await verify(candidate, "verify_modern_instance_steps");
   await verify(candidate, "verify_software_msaa");
-  const { limits } = await navigator.gpu.requestAdapter();
-  await verify(candidate, "verify_d3d11_constant_spill", limits.maxStorageBuffersPerShaderStage);
+  await verifyCountedUavBindings(candidate);
   await verify(candidate, "verify_d3d11_linked_shader_tables");
   await verify(candidate, "verify_d3d11_uniform_shader_indices");
   await verify(candidate, "verify_d3d11_vertex_capture_bindings");

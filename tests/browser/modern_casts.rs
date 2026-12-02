@@ -354,6 +354,41 @@ impl Probe {
                 )));
             }
             map.unmap().map_err(js)?;
+
+            let resolved = device
+                .create_typeless_color_texture_2d(desc, 27, 1, 1, None)
+                .map_err(js)?;
+            let resolved_view = device
+                .create_color_shader_resource_view(&resolved, 30, 0, 1)
+                .map_err(js)?;
+            let mut deferred = device.create_deferred_context().map_err(js)?;
+            deferred
+                .resolve_texture_2d_format(
+                    (&resolved, 0, 0),
+                    (&ms, 0, 0),
+                    PixelFormat::Abgr8888Srgb,
+                )
+                .map_err(js)?;
+            let commands = deferred.finish_command_list().map_err(js)?;
+            context
+                .execute_command_list_with_state(renderer, &commands, true)
+                .map_err(js)?;
+            read(renderer, &resolved_view, &uint_shader, 0)?;
+            context
+                .copy_buffer_with_renderer(renderer, &staging, &results)
+                .map_err(js)?;
+            let map = context
+                .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let words = bytemuck::cast_slice::<u8, u32>(map.bytes().unwrap());
+            if words[..4] != codes {
+                return Err(js(format!(
+                    "{count}× sRGB explicit typeless resolve returned {:?}",
+                    &words[..4]
+                )));
+            }
+            map.unmap().map_err(js)?;
         }
         Ok(())
     }

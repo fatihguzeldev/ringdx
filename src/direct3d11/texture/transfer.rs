@@ -147,15 +147,31 @@ impl ImmediateContext {
     pub fn resolve_texture_2d(
         &self,
         renderer: &mut impl Renderer,
+        dest: (&Texture2D, u32, u32),
+        source: (&Texture2D, u32, u32),
+    ) -> Result<()> {
+        self.resolve_texture_2d_format(renderer, dest, source, dest.0.format())
+    }
+
+    pub fn resolve_texture_2d_format(
+        &self,
+        renderer: &mut impl Renderer,
         (dest, dest_mip, dest_layer): (&Texture2D, u32, u32),
         (source, source_mip, source_layer): (&Texture2D, u32, u32),
+        format: PixelFormat,
     ) -> Result<()> {
         self.check_copy(renderer, dest, source)?;
         if dest.desc().usage != TextureUsage::Default
             || dest.sample_count() != 1
             || source.sample_count() == 1
             || source.format().is_depth()
-            || dest.format() != source.format()
+            || [source, dest].into_iter().any(|texture| {
+                if texture.storage.color_family().is_some() {
+                    !ColorFamily::copy_compatible(texture.format(), format)
+                } else {
+                    texture.format() != format
+                }
+            })
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -170,12 +186,20 @@ impl ImmediateContext {
         if source.bounds() != dest.bounds() || source.leased() || dest.leased() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if self.0.2.formats.texture_roles(source.format())
+        if self.0.2.formats.texture_roles(format)
             & crate::direct3d11::queries::FORMAT_MULTISAMPLE_RESOLVE
             == 0
         {
             return Err(Error::UNSUPPORTED);
         }
+        let from = (source.format() != format)
+            .then(|| source.reinterpret(format).map_err(image_error))
+            .transpose()?;
+        let to = (dest.format() != format)
+            .then(|| dest.reinterpret(format).map_err(image_error))
+            .transpose()?;
+        let source = from.as_ref().unwrap_or(source);
+        let dest = to.as_ref().unwrap_or(dest);
         if let Some(predicate) = self.active_predication()? {
             return renderer
                 .mutate_texture_predicated(TextureMutation::Resolve { source, dest }, &predicate)

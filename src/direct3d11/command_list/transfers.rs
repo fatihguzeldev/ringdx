@@ -4,7 +4,7 @@ use crate::{
         Buffer, DepthStencilView, Error, ImmediateContext, Result, ShaderResourceView, Texture2D,
         Texture3D, TextureBox, VolumeData, texture::DeferredVolumeMapping,
     },
-    graphics::{Rect, Renderer},
+    graphics::{PixelFormat, Rect, Renderer},
 };
 use std::{ops::Range, rc::Rc};
 
@@ -20,7 +20,7 @@ pub(super) enum Transfer {
         destination: (Texture2D, u32, u32, [u32; 2]),
         source: (Texture2D, u32, u32, Option<Rect>),
     },
-    Resolve((Texture2D, u32, u32), (Texture2D, u32, u32)),
+    Resolve((Texture2D, u32, u32), (Texture2D, u32, u32), PixelFormat),
     GenerateMips(ShaderResourceView),
     ClearDepth(DepthStencilView, Option<f32>, Option<u8>),
     UpdateBufferRegion(Buffer, u32, Rc<[u8]>),
@@ -118,12 +118,22 @@ impl DeferredContext {
         destination: (&Texture2D, u32, u32),
         source: (&Texture2D, u32, u32),
     ) -> Result<()> {
+        self.resolve_texture_2d_format(destination, source, destination.0.format())
+    }
+
+    pub fn resolve_texture_2d_format(
+        &mut self,
+        destination: (&Texture2D, u32, u32),
+        source: (&Texture2D, u32, u32),
+        format: PixelFormat,
+    ) -> Result<()> {
         let (to, dest_mip, dest_layer) = destination;
         let (from, src_mip, src_layer) = source;
         self.texture_pair(to, from)?;
         self.record_work(Work::Transfer(Transfer::Resolve(
             (to.clone(), dest_mip, dest_layer),
             (from.clone(), src_mip, src_layer),
+            format,
         )))
     }
 
@@ -242,10 +252,11 @@ impl Transfer {
                 (&destination.0, destination.1, destination.2, destination.3),
                 (&source.0, source.1, source.2, source.3),
             ),
-            Self::Resolve(destination, source) => context.resolve_texture_2d(
+            Self::Resolve(destination, source, format) => context.resolve_texture_2d_format(
                 renderer,
                 (&destination.0, destination.1, destination.2),
                 (&source.0, source.1, source.2),
+                *format,
             ),
             Self::GenerateMips(view) => context.generate_mips(renderer, view),
             Self::ClearDepth(view, depth, stencil) => {

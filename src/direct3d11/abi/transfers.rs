@@ -96,16 +96,14 @@ impl Process {
                     return Err(Error::INVALID_ARGUMENT);
                 };
                 let format = super::textures::format(args.u32(4))?;
-                if dst.format() != format || src.format() != format {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
                 let [dst_mip, dst_layer] = subresource(&dst, args.u32(1))?;
                 let [src_mip, src_layer] = subresource(&src, args.u32(3))?;
                 submit!(
-                    resolve_texture_2d,
-                    resolve_texture_2d,
+                    resolve_texture_2d_format,
+                    resolve_texture_2d_format,
                     (&dst, dst_mip, dst_layer),
-                    (&src, src_mip, src_layer)
+                    (&src, src_mip, src_layer),
+                    format
                 )?;
             }
             ContextMethod::GenerateMips => {

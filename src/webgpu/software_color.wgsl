@@ -6,6 +6,7 @@ const RASTER_COLOR_SRGB = 4u;
 const RASTER_COLOR_UINT = 5u;
 const RASTER_COLOR_SINT = 6u;
 const RASTER_COLOR_UFLOAT = 7u;
+const RASTER_COLOR_OPAQUE_UNORM = 8u;
 
 struct RasterColorFormat {
     kind: u32,
@@ -92,7 +93,7 @@ fn raster_encode_channel(source: u32, width: u32, lane: u32, kind: u32) -> u32 {
 
 fn raster_color_input(color: vec4<f32>, kind: u32) -> vec4<f32> {
     var result = color;
-    if kind == RASTER_COLOR_UNORM || kind == RASTER_COLOR_SRGB || kind == RASTER_COLOR_SNORM || kind == RASTER_COLOR_UFLOAT {
+    if kind == RASTER_COLOR_UNORM || kind == RASTER_COLOR_SRGB || kind == RASTER_COLOR_SNORM || kind == RASTER_COLOR_UFLOAT || kind == RASTER_COLOR_OPAQUE_UNORM {
         let minimum = select(0.0, -1.0, kind == RASTER_COLOR_SNORM);
         result = select(result, vec4<f32>(minimum), result < vec4<f32>(minimum));
         if kind != RASTER_COLOR_UFLOAT {
@@ -155,12 +156,13 @@ fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorS
     if state.blend && kind != RASTER_COLOR_UINT && kind != RASTER_COLOR_SINT {
         let input = raster_color_input(bitcast<vec4<f32>>(shader), kind);
         let factor = raster_color_input(state.constant, kind);
-        let dest = vec4<f32>(
+        var dest = vec4<f32>(
             raster_decode_channel(before.x, widths.x, 0u, kind),
             raster_decode_channel(before.y, widths.y, 1u, kind),
             raster_decode_channel(before.z, widths.z, 2u, kind),
             raster_decode_channel(before.w, widths.w, 3u, kind)
         );
+        if kind == RASTER_COLOR_OPAQUE_UNORM { dest.a = 1.0; }
         let src_rgb = raster_blend_factor(state.rgb.source, input, dest, factor);
         let dst_rgb = raster_blend_factor(state.rgb.destination, input, dest, factor);
         let src_alpha = raster_blend_factor(state.alpha.source, input, dest, factor).a;
@@ -173,8 +175,11 @@ fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorS
         );
     }
     var result = before;
+    // A Buffer BGRX view exposes opaque alpha to the blend unit while the raw
+    // buffer still retains its physical fourth byte even outside the draw.
+    let write_mask = select(state.write_mask, state.write_mask & 7u, kind == RASTER_COLOR_OPAQUE_UNORM);
     for (var lane = 0u; lane < 4u; lane++) {
-        if (state.write_mask & (1u << lane)) != 0u && widths[lane] != 0u {
+        if (write_mask & (1u << lane)) != 0u && widths[lane] != 0u {
             result[lane] = raster_encode_channel(source[lane], widths[lane], lane, kind);
         }
     }

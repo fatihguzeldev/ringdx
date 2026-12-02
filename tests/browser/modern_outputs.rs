@@ -972,7 +972,7 @@ impl Probe {
     pub async fn verify_modern_buffer_targets(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode, RasterizerDesc,
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode, RasterizerDesc, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, SignedRect, TypedFormat as F, modern::{VertexFormat, Viewport}, programmable::Assembly},
@@ -1013,7 +1013,7 @@ impl Probe {
             (F::R16Snorm, &snorm, &[0, 192][..]),
             (F::Rgba8Unorm, &color, &[128, 64, 255, 191][..]),
             (F::Bgra8Unorm, &color, &[255, 64, 128, 191][..]),
-            (F::Bgrx8Unorm, &color, &[255, 64, 128, 255][..]),
+            (F::Bgrx8Unorm, &color, &[255, 64, 128, 165][..]),
         ];
         let zero = [0u8; 16];
         let float = modern_shader_bytes::color_target_pixel_shader([0.; 4]);
@@ -1042,13 +1042,14 @@ impl Probe {
             let bytes = format.bytes_per_pixel() as usize;
             let desc = BufferDesc {
                 byte_width: (7 * bytes) as u32,
-                bind: BufferBind::RENDER_TARGET | BufferBind::SHADER_RESOURCE | BufferBind::VERTEX,
+                bind: BufferBind::RENDER_TARGET | BufferBind::SHADER_RESOURCE | BufferBind::VERTEX
+                    | if format == F::Rgba8Unorm { BufferBind::UNORDERED_ACCESS } else { BufferBind(0) },
                 usage: BufferUsage::Default,
             };
             let mut initial = vec![0x75; desc.byte_width as usize];
             if format == F::Bgrx8Unorm {
                 for texel in initial.chunks_exact_mut(4) {
-                    texel[3] = 255;
+                    texel[3] = 165;
                 }
             }
             let buffer = device.create_buffer(desc, Some(&initial)).map_err(js)?;
@@ -1069,6 +1070,27 @@ impl Probe {
                 return Err(js("Buffer RTV did not clear the SRV alias"));
             }
             if format == F::Rgba8Unorm {
+                let depth = device.create_texture_2d(Texture2DDesc {
+                    width: 3, height: 1, mip_levels: 1, format: PixelFormat::Z16,
+                    bind: TextureBind::DEPTH_STENCIL, usage: TextureUsage::Default,
+                }, None).map_err(js)?;
+                let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+                if ctx.set_render_target_slots(&[Some(&target)], Some(&depth)).is_ok() {
+                    return Err(js("Buffer RTV bound alongside a depth attachment"));
+                }
+                ctx.set_vertex_buffer(1, Some(&buffer), 4, 0).map_err(js)?;
+                if ctx.vertex_buffer(1).is_some() {
+                    return Err(js("Buffer RTV remained bound as a vertex input"));
+                }
+                let uav = device.create_typed_buffer_unordered_access_view(&buffer, format, 4..7).map_err(js)?;
+                ctx.set_compute_unordered_access_view(0, Some(&uav)).map_err(js)?;
+                if ctx.render_target().is_some() {
+                    return Err(js("Buffer RTV was retained against a new UAV alias"));
+                }
+                ctx.set_render_target_slots(&[Some(&target), Some(&second)], None).map_err(js)?;
+                if ctx.compute_unordered_access_view(0).is_some() {
+                    return Err(js("Buffer UAV was retained against a new RTV alias"));
+                }
                 ctx.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
                 let multi = device.create_pixel_shader(&modern_shader_bytes::wide_render_targets_pixel_shader()).map_err(js)?;
                 ctx.set_pixel_shader(Some(&multi)).map_err(js)?;
@@ -1109,6 +1131,25 @@ impl Probe {
                 {
                     return Err(js("Buffer RTV draw did not count its passing sample"));
                 }
+            }
+            if format == F::Bgrx8Unorm {
+                let predicate = device.create_occlusion_predicate().map_err(js)?;
+                ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+                if ctx.get_occlusion_predicate_data(&predicate).map_err(js)?.is_some() {
+                    return Err(js("Buffer RTV predicate must remain pending until queued work executes"));
+                }
+                ctx.update_buffer(&buffer, &initial).map_err(js)?;
+                ctx.set_predication(Some(&predicate), true).map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.set_predication(None, true).map_err(js)?;
+                ctx.copy_buffer_with_renderer(renderer, &stage, &buffer).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap() != initial {
+                    return Err(js(format!("GPU-predicated Buffer RTV changed original bytes: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
             }
         }
         Ok(())

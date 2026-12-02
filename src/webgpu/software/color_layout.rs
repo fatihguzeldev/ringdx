@@ -11,6 +11,7 @@ pub(in crate::webgpu) enum Kind {
     Uint = 5,
     Sint = 6,
     MiniFloat = 7,
+    OpaqueUnorm = 8,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl ColorLayout {
                 F::Rgb10A2Uint => (Uint, [10, 10, 10, 2]),
                 F::Rg11B10Float => (MiniFloat, [11, 11, 10, 0]),
                 F::Rgba8Unorm | F::Bgra8Unorm => (Unorm, [8; 4]),
-                F::Bgrx8Unorm => (Unorm, [8, 8, 8, 0]),
+                F::Bgrx8Unorm => (OpaqueUnorm, [8; 4]),
                 F::Rgba8Snorm => (Snorm, [8; 4]),
                 F::Rgba8Uint => (Uint, [8; 4]),
                 F::Rgba8Sint => (Sint, [8; 4]),

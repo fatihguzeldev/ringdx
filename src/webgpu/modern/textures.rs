@@ -439,7 +439,7 @@ impl Resources<'_> {
         self.samplers
             .iter()
             .copied()
-            .filter(|binding| binding.native)
+            .filter(move |binding| self.atlas.is_none() && binding.native)
     }
 }
 

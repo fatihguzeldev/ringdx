@@ -142,6 +142,44 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        for (clip, clamp) in [(0, -0.125_f32), (1, 0.25)] {
+            let words = [
+                3u32,
+                3,
+                0,
+                20,
+                clamp.to_bits(),
+                1.0_f32.to_bits(),
+                clip,
+                0,
+                0,
+                0,
+            ];
+            let bytes = words.map(u32::to_le_bytes).concat();
+            let input = host.store(0, &bytes);
+            ready(process.invoke(&mut host, &mut backend, device, 22, &[input, out])).unwrap();
+            let rasterizer = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, device, 22, &[input, out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), rasterizer);
+            let descriptor = host.base + 128;
+            ready(process.invoke(&mut host, &mut backend, rasterizer, 7, &[descriptor])).unwrap();
+            assert_eq!(&host.memory[128..168], bytes);
+        }
+    }
+}
+
+#[test]
 fn x86_and_x64_walk_dxgi_vtables_and_keep_canonical_com_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

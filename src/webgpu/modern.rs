@@ -513,6 +513,7 @@ impl Renderer {
         if draw.range.start > draw.range.end
             || draw.instances.start > draw.instances.end
             || !draw.depth_bias_slope.is_finite()
+            || !draw.depth_bias_clamp.is_finite()
         {
             return Err(RenderError::InvalidCall);
         }
@@ -583,7 +584,13 @@ impl Renderer {
         });
         let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
         let captured = indirect.is_some_and(|args| args.captured.is_some());
+        let software_depth_clip = !draw.depth_clip_enable
+            && !self
+                .device
+                .features()
+                .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
         if (wide_varyings && !capture_stage && !captured)
+            || software_depth_clip
             || draw
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))

@@ -38,7 +38,7 @@ pub use compute::{
 };
 pub use context::{
     BlendDesc, BlendState, BlendTargetsDesc, DepthStencilDesc, DepthStencilState, RasterizerDesc,
-    RasterizerState,
+    RasterizerOptions, RasterizerState,
 };
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use geometry::GeometryShader;

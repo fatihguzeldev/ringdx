@@ -57,6 +57,27 @@ impl Default for RasterizerDesc {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RasterizerOptions {
+    pub depth_clip_enable: bool,
+    pub depth_bias_clamp: f32,
+}
+
+impl Default for RasterizerOptions {
+    fn default() -> Self {
+        Self {
+            depth_clip_enable: true,
+            depth_bias_clamp: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::direct3d11) struct RasterizerConfig {
+    pub(super) desc: RasterizerDesc,
+    options: RasterizerOptions,
+}
+
 #[derive(Clone)]
 pub struct DepthStencilState(Device, pub(in crate::direct3d11) Rc<DepthStencilDesc>);
 
@@ -96,11 +117,15 @@ impl BlendState {
 }
 
 #[derive(Clone)]
-pub struct RasterizerState(Device, pub(in crate::direct3d11) Rc<RasterizerDesc>);
+pub struct RasterizerState(Device, pub(in crate::direct3d11) Rc<RasterizerConfig>);
 
 impl RasterizerState {
     pub fn desc(&self) -> RasterizerDesc {
-        *self.1
+        self.1.desc
+    }
+
+    pub fn options(&self) -> RasterizerOptions {
+        self.1.options
     }
 
     pub fn device(&self) -> Device {
@@ -116,7 +141,7 @@ impl RasterizerState {
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
     blend: StateCache<BlendTargetsDesc, BlendTargetsDesc>,
-    rasterizer: StateCache<[u32; 5], RasterizerDesc>,
+    rasterizer: StateCache<[u32; 7], RasterizerConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -126,7 +151,7 @@ pub(super) struct OutputBindings {
     blend: Option<Rc<BlendTargetsDesc>>,
     blend_factor: Option<[f32; 4]>,
     sample_mask: Option<u32>,
-    pub(super) rasterizer: Option<Rc<RasterizerDesc>>,
+    pub(super) rasterizer: Option<Rc<RasterizerConfig>>,
     scissor: Option<SignedRect>,
 }
 
@@ -135,6 +160,8 @@ pub(super) struct DrawOutput {
     pub(super) color_outputs: [BlendDesc; COLOR_TARGET_SLOTS],
     pub(super) alpha_to_coverage: bool,
     pub(super) depth_bias_slope: f32,
+    pub(super) depth_bias_clamp: f32,
+    pub(super) depth_clip_enable: bool,
     pub(super) scissor: Option<Rect>,
     pub(super) stencil_reference: u32,
     pub(super) blend_constant: [f32; 4],
@@ -147,7 +174,10 @@ impl OutputBindings {
         depth: Option<crate::graphics::PixelFormat>,
         samples: u32,
     ) -> DrawOutput {
-        let rasterizer = self.rasterizer.as_deref().copied().unwrap_or_default();
+        let RasterizerConfig {
+            desc: rasterizer,
+            options,
+        } = self.rasterizer.as_deref().copied().unwrap_or_default();
         let depth_state = self.depth.as_deref().copied().unwrap_or_default();
         let blend = self.blend.as_deref().copied().unwrap_or_default();
         let mut raster = Raster {
@@ -191,6 +221,12 @@ impl OutputBindings {
             } else {
                 0.0
             },
+            depth_bias_clamp: if depth.is_some() {
+                options.depth_bias_clamp
+            } else {
+                0.0
+            },
+            depth_clip_enable: options.depth_clip_enable,
             scissor: rasterizer.scissor_enable.then(|| {
                 let rect = self.scissor.unwrap_or(SignedRect::new(0, 0, 0, 0));
                 Rect {
@@ -284,26 +320,36 @@ impl Device {
     }
 
     pub fn create_rasterizer_state(&self, desc: RasterizerDesc) -> Result<RasterizerState> {
+        self.create_rasterizer_state_with_options(desc, RasterizerOptions::default())
+    }
+
+    pub fn create_rasterizer_state_with_options(
+        &self,
+        desc: RasterizerDesc,
+        options: RasterizerOptions,
+    ) -> Result<RasterizerState> {
         self.dxgi_device().check_live()?;
-        if !desc.slope_scaled_depth_bias.is_finite() {
+        if !desc.slope_scaled_depth_bias.is_finite() || !options.depth_bias_clamp.is_finite() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if self.is_downlevel() && options.depth_bias_clamp != 0.0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let depth_key = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
         let key = [
             desc.cull as u32,
             u32::from(desc.front_counter_clockwise),
             desc.depth_bias as u32,
-            if desc.slope_scaled_depth_bias == 0.0 {
-                0
-            } else {
-                desc.slope_scaled_depth_bias.to_bits()
-            },
+            depth_key(desc.slope_scaled_depth_bias),
             u32::from(desc.scissor_enable),
+            u32::from(options.depth_clip_enable),
+            depth_key(options.depth_bias_clamp),
         ];
         let desc = self
             .context_state()
             .output_states
             .rasterizer
-            .intern(key, desc)?;
+            .intern(key, RasterizerConfig { desc, options })?;
         Ok(RasterizerState(self.clone(), desc))
     }
 

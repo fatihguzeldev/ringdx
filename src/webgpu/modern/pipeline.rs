@@ -16,6 +16,8 @@ pub(super) struct Key {
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
     depth_bias_slope: u32,
+    depth_bias_clamp: u32,
+    depth_clip_enable: bool,
     depth: Option<wgpu::TextureFormat>,
     colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
     pub(super) write_masks: [u8; COLOR_TARGET_SLOTS],
@@ -64,6 +66,12 @@ impl Key {
             } else {
                 draw.depth_bias_slope.to_bits()
             },
+            depth_bias_clamp: if !triangle || depth.is_none() || draw.depth_bias_clamp == 0.0 {
+                0
+            } else {
+                draw.depth_bias_clamp.to_bits()
+            },
+            depth_clip_enable: draw.depth_clip_enable,
             depth,
             colors,
             write_masks,
@@ -278,6 +286,10 @@ impl State {
                 "dx_slope_bias",
                 f64::from(f32::from_bits(key.depth_bias_slope)),
             ),
+            (
+                "dx_depth_bias_clamp",
+                f64::from(f32::from_bits(key.depth_bias_clamp)),
+            ),
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Direct3D modern draw"),
@@ -297,6 +309,7 @@ impl State {
             primitive: wgpu::PrimitiveState {
                 topology: primitive_topology(program.topology),
                 strip_index_format: key.strip_index.map(index_format),
+                unclipped_depth: !key.depth_clip_enable,
                 cull_mode: match key.raster.cull {
                     Cull::None => None,
                     Cull::Clockwise => Some(wgpu::Face::Back),
@@ -321,7 +334,7 @@ impl State {
                         wgpu::DepthBiasState {
                             constant: key.raster.depth_bias,
                             slope_scale: f32::from_bits(key.depth_bias_slope),
-                            ..Default::default()
+                            clamp: f32::from_bits(key.depth_bias_clamp),
                         }
                     },
                 }

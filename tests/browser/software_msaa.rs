@@ -43,7 +43,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device,
-                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+                InputElement, MapMode, RasterizerDesc, RasterizerOptions, Texture2DDesc,
+                TextureBind, TextureUsage,
             },
             dxgi,
             graphics::{
@@ -616,6 +617,96 @@ impl Probe {
                 return Err(js(format!(
                     "software slope bias {slope_scaled_depth_bias} did not count {expected} samples"
                 )));
+            }
+        }
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+        let mut outside_depth = vertices;
+        for vertex in &mut outside_depth {
+            vertex[2] = -0.5;
+        }
+        let outside_depth = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&outside_depth) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&outside_depth)),
+            )
+            .map_err(js)?;
+        for samples in [1, 8] {
+            let color = if samples == 1 {
+                device.create_render_target_view(&resolved).map_err(js)?
+            } else {
+                rtv.clone()
+            };
+            let depth_desc = Texture2DDesc {
+                format: PixelFormat::Z24S8,
+                bind: TextureBind::DEPTH_STENCIL,
+                ..desc
+            };
+            let depth = if samples == 1 {
+                device.create_texture_2d(depth_desc, None)
+            } else {
+                device.create_multisampled_texture_2d(depth_desc, samples)
+            }
+            .map_err(js)?;
+            let depth_view = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+            ctx.set_render_targets(Some(&color), Some(&depth_view))
+                .map_err(js)?;
+            for (input, bias, clamp, clip, clear_depth, passes) in [
+                (&outside_depth, 0, 0., true, 0.75, false),
+                (&outside_depth, 0, 0., false, 0.75, true),
+                (&buffer, 8_388_608, 0., true, 0.75, false),
+                (&buffer, 8_388_608, 0.125, true, 0.75, true),
+                (&buffer, -8_388_608, 0., true, 0.25, true),
+                (&buffer, -8_388_608, -0.125, true, 0.25, false),
+            ] {
+                let state = device
+                    .create_rasterizer_state_with_options(
+                        RasterizerDesc {
+                            depth_bias: bias,
+                            ..Default::default()
+                        },
+                        RasterizerOptions {
+                            depth_clip_enable: clip,
+                            depth_bias_clamp: clamp,
+                        },
+                    )
+                    .map_err(js)?;
+                ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+                ctx.set_vertex_buffer(0, Some(input), 32, 0).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &color, [1., 0., 0., 1.])
+                    .map_err(js)?;
+                ctx.clear_depth_stencil_view(renderer, &depth_view, Some(clear_depth), Some(0))
+                    .map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                if samples == 8 {
+                    ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                        .map_err(js)?;
+                }
+                ctx.copy_texture_2d(renderer, &staging, &resolved)
+                    .map_err(js)?;
+                let read = ctx
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let expected = if passes {
+                    [0, 255, 0, 255]
+                } else {
+                    [255, 0, 0, 255]
+                };
+                if read
+                    .bytes()
+                    .ok_or_else(|| js("raster options readback missing"))?
+                    .chunks_exact(4)
+                    .any(|pixel| pixel != expected)
+                {
+                    return Err(js(format!(
+                        "{samples}x clip={clip}, bias={bias}, clamp={clamp}: expected {expected:?}"
+                    )));
+                }
+                read.unmap().map_err(js)?;
             }
         }
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;

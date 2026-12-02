@@ -1,10 +1,13 @@
 override dx_depth_bias: f32 = 0.0;
 override dx_slope_bias: f32 = 0.0;
+override dx_depth_bias_clamp: f32 = 0.0;
 
 fn dx_bias_position(position: vec4<f32>) -> vec4<f32> {
     let z = position.z;
     let slope = max(abs(dpdx(z)), abs(dpdy(z)));
-    let bias = dx_depth_bias + dx_slope_bias * slope;
+    var bias = dx_depth_bias + dx_slope_bias * slope;
+    if dx_depth_bias_clamp > 0.0 { bias = min(dx_depth_bias_clamp, bias); }
+    if dx_depth_bias_clamp < 0.0 { bias = max(dx_depth_bias_clamp, bias); }
     return vec4<f32>(position.xy, z + bias, position.w);
 }
 

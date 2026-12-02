@@ -605,6 +605,8 @@ pub struct Draw<'a> {
     pub color_outputs: [ColorOutput; COLOR_TARGET_SLOTS],
     pub alpha_to_coverage: bool,
     pub depth_bias_slope: f32,
+    pub depth_bias_clamp: f32,
+    pub depth_clip_enable: bool,
     pub stencil_reference: u32,
     pub blend_constant: [f32; 4],
     pub scissor: Option<Rect>,

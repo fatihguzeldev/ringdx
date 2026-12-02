@@ -639,12 +639,17 @@ fn params(
     words.extend(blend(color.blend.map(|values| values[0])));
     words.extend(blend(color.blend.map(|values| values[1])));
     words.extend(draw.blend_constant.map(f32::to_bits));
-    words.extend([first, bounded, draw.raster.depth_bias as u32, 0]);
+    words.extend([
+        first,
+        bounded,
+        draw.raster.depth_bias as u32,
+        draw.depth_bias_clamp.to_bits(),
+    ]);
     words.extend(color_layout.map_or([8; 4], |layout| layout.widths));
     words.extend([
         color_layout.map_or(1, ColorLayout::words),
         u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
-        0,
+        u32::from(draw.depth_clip_enable),
         0,
     ]);
     words

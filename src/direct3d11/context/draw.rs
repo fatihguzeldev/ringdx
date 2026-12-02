@@ -705,6 +705,8 @@ impl PreparedDraw {
             color_outputs: self.output.color_outputs,
             alpha_to_coverage: self.output.alpha_to_coverage,
             depth_bias_slope: self.output.depth_bias_slope,
+            depth_bias_clamp: self.output.depth_bias_clamp,
+            depth_clip_enable: self.output.depth_clip_enable,
             stencil_reference: self.output.stencil_reference,
             blend_constant: self.output.blend_constant,
             scissor: self.output.scissor,

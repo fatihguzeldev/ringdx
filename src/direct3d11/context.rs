@@ -22,7 +22,7 @@ pub(super) use draw::range as draw_range;
 mod output;
 pub use output::{
     BlendDesc, BlendState, BlendTargetsDesc, DepthStencilDesc, DepthStencilState, RasterizerDesc,
-    RasterizerState,
+    RasterizerOptions, RasterizerState,
 };
 mod sampling;
 
@@ -559,7 +559,7 @@ impl ImmediateContext {
                 .output
                 .rasterizer
                 .as_ref()
-                .map_or(Cull::CounterClockwise, |state| state.cull)
+                .map_or(Cull::CounterClockwise, |state| state.desc.cull)
         })
     }
 

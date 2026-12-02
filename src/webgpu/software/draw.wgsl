@@ -53,7 +53,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
-    ), true);
+    ), draw_params.color_words.z != 0u);
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
     var minimum = vec2<i32>(2147483647);
@@ -81,8 +81,11 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
                 }
             }
         }
-        let bias = f32(unit_bias) * raster_depth_unit(maximum_depth, draw_params.depth_state.x)
+        var bias = f32(unit_bias) * raster_depth_unit(maximum_depth, draw_params.depth_state.x)
             + slope_bias * slope;
+        let bias_clamp = bitcast<f32>(draw_params.assembly.w);
+        if bias_clamp > 0.0 { bias = min(bias_clamp, bias); }
+        if bias_clamp < 0.0 { bias = max(bias_clamp, bias); }
         for (var i = 0u; i < clipped.len; i++) { result.polygon[i].z += bias; }
     }
     result.bounds = vec4<i32>(minimum, maximum);

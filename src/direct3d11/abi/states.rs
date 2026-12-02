@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{
     direct3d11::{
-        BlendDesc, BlendTargetsDesc, DepthStencilDesc, Device, RasterizerDesc, SamplerDesc,
+        BlendDesc, BlendTargetsDesc, DepthStencilDesc, Device, RasterizerDesc, RasterizerOptions,
+        SamplerDesc,
     },
     graphics::{
         AddressMode, BlendFactor, Compare, Cull, StencilOp, StencilState,
@@ -31,7 +32,8 @@ impl Process {
                 Object::DepthState(device.create_depth_stencil_state(depth_desc(host, args[0])?)?)
             }
             DeviceMethod::CreateRasterizerState => {
-                Object::Rasterizer(device.create_rasterizer_state(raster_desc(host, args[0])?)?)
+                let (desc, options) = raster_desc(host, args[0])?;
+                Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?)
             }
             DeviceMethod::CreateSamplerState => {
                 Object::Sampler(device.create_sampler_state(sampler_desc(host, args[0])?)?)
@@ -72,7 +74,9 @@ impl Process {
                 memory::bytes(host, args[0], &encode_blend(value.targets_desc()))
             }
             Object::DepthState(value) => memory::bytes(host, args[0], &encode_depth(value.desc())),
-            Object::Rasterizer(value) => memory::bytes(host, args[0], &encode_raster(value.desc())),
+            Object::Rasterizer(value) => {
+                memory::bytes(host, args[0], &encode_raster(value.desc(), value.options()))
+            }
             Object::Sampler(value) => memory::bytes(host, args[0], &encode_sampler(value.desc())),
             _ => unreachable!(),
         }
@@ -258,10 +262,10 @@ fn encode_depth(desc: DepthStencilDesc) -> Vec<u8> {
     words.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
-fn raster_desc(host: &impl Host, address: u64) -> Result<RasterizerDesc> {
+fn raster_desc(host: &impl Host, address: u64) -> Result<(RasterizerDesc, RasterizerOptions)> {
     let desc = memory::read::<40>(host, address)?;
     let word = |offset| memory::at_u32(&desc, offset);
-    if word(0) != 3 || f32::from_bits(word(16)) != 0. || word(24) == 0 || word(36) != 0 {
+    if word(0) != 3 || word(36) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let ccw = word(8) != 0;
@@ -271,16 +275,22 @@ fn raster_desc(host: &impl Host, address: u64) -> Result<RasterizerDesc> {
         (3, false) | (2, true) => Cull::CounterClockwise,
         _ => return Err(Error::INVALID_ARGUMENT),
     };
-    Ok(RasterizerDesc {
-        cull,
-        front_counter_clockwise: ccw,
-        depth_bias: word(12) as i32,
-        slope_scaled_depth_bias: f32::from_bits(word(20)),
-        scissor_enable: word(28) != 0,
-    })
+    Ok((
+        RasterizerDesc {
+            cull,
+            front_counter_clockwise: ccw,
+            depth_bias: word(12) as i32,
+            slope_scaled_depth_bias: f32::from_bits(word(20)),
+            scissor_enable: word(28) != 0,
+        },
+        RasterizerOptions {
+            depth_clip_enable: word(24) != 0,
+            depth_bias_clamp: f32::from_bits(word(16)),
+        },
+    ))
 }
 
-fn encode_raster(desc: RasterizerDesc) -> Vec<u8> {
+fn encode_raster(desc: RasterizerDesc, options: RasterizerOptions) -> Vec<u8> {
     let cull = match (desc.cull, desc.front_counter_clockwise) {
         (Cull::None, _) => 1,
         (Cull::Clockwise, false) | (Cull::CounterClockwise, true) => 2,
@@ -291,9 +301,9 @@ fn encode_raster(desc: RasterizerDesc) -> Vec<u8> {
         cull,
         u32::from(desc.front_counter_clockwise),
         desc.depth_bias as u32,
-        0,
+        options.depth_bias_clamp.to_bits(),
         desc.slope_scaled_depth_bias.to_bits(),
-        1,
+        u32::from(options.depth_clip_enable),
         u32::from(desc.scissor_enable),
         0,
         0,

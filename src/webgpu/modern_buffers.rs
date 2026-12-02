@@ -1,0 +1,262 @@
+use super::{Renderer, Result};
+use crate::graphics::{
+    RenderError,
+    modern::{BufferMemory, WeakBufferMemory},
+};
+use std::collections::HashMap;
+use wgpu::util::DeviceExt;
+
+#[derive(Default)]
+pub(super) struct Buffers {
+    entries: HashMap<u64, Resident>,
+    copy: Option<wgpu::ComputePipeline>,
+}
+
+struct Resident {
+    owner: WeakBufferMemory,
+    revision: u64,
+    buffer: wgpu::Buffer,
+}
+
+impl Renderer {
+    pub(super) fn realize_buffer_memory(&mut self, memory: &BufferMemory) -> Result<wgpu::Buffer> {
+        self.live()?;
+        let previous = self.modern_buffers.entries.get(&memory.id());
+        if let Some(previous) = previous
+            && previous.revision == memory.revision()
+        {
+            return Ok(previous.buffer.clone());
+        }
+        let bytes = memory.cpu_contents().ok_or(RenderError::WouldBlock)?;
+        let size = u64::from(memory.size()).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        if size > self.limits.max_buffer_size {
+            return Err(RenderError::Unsupported);
+        }
+
+        let buffer = if let Some(previous) = previous {
+            let buffer = previous.buffer.clone();
+            // Older render commands can still refer to this backing.
+            self.flush()?;
+            write_buffer(&self.queue, &buffer, &bytes);
+            buffer
+        } else {
+            if self.modern_buffers.entries.len() == self.modern_buffers.entries.capacity() {
+                self.modern_buffers
+                    .entries
+                    .retain(|_, item| item.owner.is_live());
+                self.modern_buffers
+                    .entries
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::OutOfMemory)?;
+            }
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D resource buffer"),
+                    contents: &bytes,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::INDEX
+                        | wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::INDIRECT,
+                })
+        };
+        self.modern_buffers.entries.insert(
+            memory.id(),
+            Resident {
+                owner: memory.downgrade(),
+                revision: memory.revision(),
+                buffer: buffer.clone(),
+            },
+        );
+        Ok(buffer)
+    }
+
+    pub(super) fn mark_buffer_memory_written(&mut self, memory: &BufferMemory) {
+        self.modern_buffers
+            .entries
+            .get_mut(&memory.id())
+            .unwrap()
+            .revision = memory.mark_gpu_write();
+    }
+
+    pub(super) fn copy_buffer_memory(
+        &mut self,
+        source: &BufferMemory,
+        source_offset: u32,
+        dest: &BufferMemory,
+        dest_offset: u32,
+        size: u32,
+    ) -> Result<()> {
+        if source.id() == dest.id()
+            || source_offset
+                .checked_add(size)
+                .is_none_or(|end| end > source.size())
+            || dest_offset
+                .checked_add(size)
+                .is_none_or(|end| end > dest.size())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if size == 0 {
+            return Ok(());
+        }
+        let source_buffer = self.realize_buffer_memory(source)?;
+        let dest_buffer = self.realize_buffer_memory(dest)?;
+        self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if (source_offset | dest_offset | size).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as u32) {
+            encoder.copy_buffer_to_buffer(
+                &source_buffer,
+                source_offset.into(),
+                &dest_buffer,
+                dest_offset.into(),
+                u64::from(size),
+            );
+        } else {
+            self.encode_unaligned_buffer_copy(
+                &mut encoder,
+                (&source_buffer, source_offset),
+                (&dest_buffer, dest_offset),
+                size,
+            )?;
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(dest);
+        Ok(())
+    }
+
+    fn encode_unaligned_buffer_copy(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        (source, source_offset): (&wgpu::Buffer, u32),
+        (dest, dest_offset): (&wgpu::Buffer, u32),
+        size: u32,
+    ) -> Result<()> {
+        const THREADS: u32 = 64;
+        if source.size().max(dest.size()) > self.limits.max_storage_buffer_binding_size
+            || self.limits.max_storage_buffers_per_shader_stage < 2
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let words = (u64::from(size) + u64::from(dest_offset % 4)).div_ceil(4) as u32;
+        let groups = words.div_ceil(THREADS);
+        let limit = self.limits.max_compute_workgroups_per_dimension;
+        let x = groups.min(limit);
+        let y = groups.div_ceil(x);
+        if y > limit {
+            return Err(RenderError::Unsupported);
+        }
+        let pipeline = self.modern_buffers.copy.get_or_insert_with(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::include_wgsl!("modern_buffers.wgsl"));
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Direct3D byte-range buffer copy"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("copy_bytes"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D byte-range copy parameters"),
+                contents: bytemuck::bytes_of(&[
+                    source_offset,
+                    dest_offset,
+                    size,
+                    words,
+                    x * THREADS,
+                    0,
+                    0,
+                    0,
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D byte-range buffer copy"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: source.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: dest.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(x, y, 1);
+        Ok(())
+    }
+
+    pub(super) async fn read_buffer_memory(&mut self, memory: &BufferMemory) -> Result<()> {
+        self.live()?;
+        if memory.cpu_contents().is_some() {
+            return Ok(());
+        }
+        let source = self.realize_buffer_memory(memory)?;
+        self.flush()?;
+        let revision = memory.revision();
+        let size = source.size();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D buffer staging readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&source, 0, &staging, 0, size);
+        self.queue.submit([encoder.finish()]);
+
+        let (done, wait) = futures_channel::oneshot::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = done.send(result);
+            });
+        self.device_loss
+            .while_live(wait)
+            .await?
+            .map_err(|_| RenderError::DeviceLost)?
+            .map_err(|_| RenderError::DeviceLost)?;
+        self.live()?;
+        let bytes = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|_| RenderError::DeviceLost)?;
+        let data = std::rc::Rc::from(&bytes[..memory.size() as usize]);
+        drop(bytes);
+        staging.unmap();
+        if !memory.accept_readback(revision, data) {
+            return Err(RenderError::WouldBlock);
+        }
+        self.stats.readbacks += 1;
+        Ok(())
+    }
+}
+
+fn write_buffer(queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes: &[u8]) {
+    let whole = bytes.len() & !3;
+    if whole != 0 {
+        queue.write_buffer(buffer, 0, &bytes[..whole]);
+    }
+    if whole != bytes.len() {
+        let mut tail = [0; 4];
+        tail[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
+        queue.write_buffer(buffer, whole as u64, &tail);
+    }
+}

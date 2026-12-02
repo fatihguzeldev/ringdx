@@ -22,7 +22,7 @@ pub use context::{
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use queries::EventQuery;
 pub use resources::{
-    Buffer, BufferBind, BufferDesc, BufferMapping, BufferUsage, CpuAccess, MapMode,
+    Buffer, BufferBind, BufferDesc, BufferLayout, BufferMapping, BufferUsage, CpuAccess, MapMode,
 };
 pub use sampler::{SamplerDesc, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};

@@ -546,6 +546,29 @@ pub trait Renderer {
     fn draw_modern(&mut self, _draw: &super::modern::Draw<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn copy_modern_buffer(
+        &mut self,
+        _source: &super::modern::BufferMemory,
+        _source_offset: u32,
+        _dest: &super::modern::BufferMemory,
+        _dest_offset: u32,
+        _size: u32,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+    fn synchronize_modern_buffer(
+        &mut self,
+        buffer: &super::modern::BufferMemory,
+    ) -> impl std::future::Future<Output = Result<(), RenderError>>
+    where
+        Self: Sized,
+    {
+        std::future::ready(if buffer.cpu_contents().is_some() {
+            Ok(())
+        } else {
+            Err(RenderError::Unsupported)
+        })
+    }
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
 
     fn clear_depth_stencil(

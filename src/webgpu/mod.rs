@@ -5,6 +5,7 @@ mod canvas_copy;
 mod composite;
 mod mip;
 mod modern;
+mod modern_buffers;
 mod prepare;
 mod programmable;
 mod readback;
@@ -123,6 +124,7 @@ pub struct Renderer {
     batch: Option<Batch>,
     program: programmable::State,
     modern: modern::State,
+    modern_buffers: modern_buffers::Buffers,
     commands: Vec<Command>,
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
@@ -219,6 +221,7 @@ impl Renderer {
             batch: None,
             program: Default::default(),
             modern: Default::default(),
+            modern_buffers: Default::default(),
             commands: Vec::new(),
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
@@ -688,6 +691,24 @@ impl Render for Renderer {
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> Result<()> {
         self.render_modern(draw)
+    }
+
+    fn copy_modern_buffer(
+        &mut self,
+        source: &crate::graphics::modern::BufferMemory,
+        source_offset: u32,
+        dest: &crate::graphics::modern::BufferMemory,
+        dest_offset: u32,
+        size: u32,
+    ) -> Result<()> {
+        self.copy_buffer_memory(source, source_offset, dest, dest_offset, size)
+    }
+
+    async fn synchronize_modern_buffer(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+    ) -> Result<()> {
+        self.read_buffer_memory(memory).await
     }
 
     fn preload_buffer(&mut self, data: &Rc<[u8]>) -> Result<()> {

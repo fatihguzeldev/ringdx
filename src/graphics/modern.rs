@@ -9,6 +9,9 @@ pub use crate::shaders::dxbc::{
 };
 use std::{ops::Range, rc::Rc};
 
+mod buffers;
+pub use buffers::{BufferMemory, WeakBufferMemory};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VertexFormat {
     Float1,

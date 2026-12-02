@@ -1,6 +1,7 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
+use crate::graphics::{Renderer, modern::BufferMemory};
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     ops::{BitOr, Range},
     rc::Rc,
 };
@@ -12,6 +13,8 @@ impl BufferBind {
     pub const VERTEX: Self = Self(1);
     pub const INDEX: Self = Self(2);
     pub const CONSTANT: Self = Self(4);
+    pub const SHADER_RESOURCE: Self = Self(8);
+    pub const UNORDERED_ACCESS: Self = Self(0x80);
 
     pub fn contains(self, flags: Self) -> bool {
         self.0 & flags.0 == flags.0
@@ -68,9 +71,25 @@ pub struct BufferDesc {
     pub usage: BufferUsage,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferLayout {
+    Raw,
+    Structured { stride: u32 },
+}
+
+impl BufferLayout {
+    pub(super) fn stride(self) -> u32 {
+        match self {
+            Self::Raw => 4,
+            Self::Structured { stride } => stride,
+        }
+    }
+}
+
 pub(super) struct BufferStorage {
     pub(super) desc: BufferDesc,
-    bytes: RefCell<Rc<[u8]>>,
+    pub(super) layout: Option<BufferLayout>,
+    pub(super) memory: BufferMemory,
     mapped: Cell<bool>,
 }
 
@@ -80,11 +99,14 @@ impl BufferStorage {
     }
 
     pub(super) fn snapshot(&self) -> Result<Rc<[u8]>> {
-        self.try_snapshot().ok_or(Error::INVALID_CALL)
+        if self.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.memory.cpu_contents().ok_or(Error::WAS_STILL_DRAWING)
     }
 
     pub(super) fn try_snapshot(&self) -> Option<Rc<[u8]>> {
-        (!self.is_mapped()).then(|| self.bytes.borrow().clone())
+        self.snapshot().ok()
     }
 }
 
@@ -94,6 +116,10 @@ pub struct Buffer(pub(super) Device, pub(super) Rc<BufferStorage>);
 impl Buffer {
     pub fn desc(&self) -> BufferDesc {
         self.1.desc
+    }
+
+    pub fn layout(&self) -> Option<BufferLayout> {
+        self.1.layout
     }
 
     pub fn device(&self) -> Device {
@@ -107,9 +133,44 @@ impl Buffer {
 
 impl Device {
     pub fn create_buffer(&self, desc: BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
+        self.create_buffer_allocation(desc, None, initial)
+    }
+
+    pub fn create_storage_buffer(
+        &self,
+        desc: BufferDesc,
+        layout: BufferLayout,
+        initial: Option<&[u8]>,
+    ) -> Result<Buffer> {
+        self.create_buffer_allocation(desc, Some(layout), initial)
+    }
+
+    fn create_buffer_allocation(
+        &self,
+        desc: BufferDesc,
+        layout: Option<BufferLayout>,
+        initial: Option<&[u8]>,
+    ) -> Result<Buffer> {
         self.dxgi_device().check_live()?;
         let staging = matches!(desc.usage, BufferUsage::Staging(_));
         if desc.byte_width == 0 || (desc.bind.0 == 0) != staging {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let shader = BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS;
+        if let Some(layout) = layout {
+            let stride = layout.stride();
+            if !stride.is_multiple_of(4)
+                || !(4..=2048).contains(&stride)
+                || !desc.byte_width.is_multiple_of(stride)
+                || desc.bind.0 & shader.0 == 0
+                || desc.bind.contains(BufferBind::UNORDERED_ACCESS)
+                    && desc.usage != BufferUsage::Default
+                || matches!(layout, BufferLayout::Structured { .. })
+                    && desc.bind.0 & (BufferBind::VERTEX | BufferBind::INDEX).0 != 0
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        } else if desc.bind.0 & shader.0 != 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
         if !staging
@@ -127,7 +188,7 @@ impl Device {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-        } else if !(BufferBind::VERTEX | BufferBind::INDEX).contains(desc.bind) {
+        } else if !(BufferBind::VERTEX | BufferBind::INDEX | shader).contains(desc.bind) {
             return Err(Error::UNSUPPORTED);
         }
         if u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes {
@@ -141,7 +202,8 @@ impl Device {
             self.clone(),
             Rc::new(BufferStorage {
                 desc,
-                bytes: RefCell::new(bytes),
+                layout,
+                memory: BufferMemory::new(bytes),
                 mapped: Cell::new(false),
             }),
         ))
@@ -163,22 +225,7 @@ impl ImmediateContext {
     }
 
     pub fn map_buffer(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferMapping> {
-        self.0.dxgi_device().check_live()?;
-        if !self.0.same_object(&buffer.0) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let desc = buffer.desc();
-        let allowed = match desc.usage {
-            BufferUsage::Dynamic => {
-                mode == MapMode::WriteDiscard
-                    || (mode == MapMode::WriteNoOverwrite && desc.bind != BufferBind::CONSTANT)
-            }
-            BufferUsage::Staging(access) => access.permits(mode),
-            _ => false,
-        };
-        if !allowed {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        let desc = self.check_buffer_map(buffer, mode)?;
         let previous = buffer.1.snapshot()?;
         let bytes = if mode == MapMode::Read {
             MappingBytes::Read(previous)
@@ -195,12 +242,105 @@ impl ImmediateContext {
         })
     }
 
+    pub async fn map_buffer_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        mode: MapMode,
+    ) -> Result<BufferMapping> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_buffer_map(buffer, mode)?;
+        if buffer.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        if buffer.1.memory.cpu_contents().is_none() {
+            renderer
+                .synchronize_modern_buffer(&buffer.1.memory)
+                .await
+                .map_err(|error| self.0.render_error(error))?;
+        }
+        self.map_buffer(buffer, mode)
+    }
+
+    fn check_buffer_map(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferDesc> {
+        self.0.dxgi_device().check_live()?;
+        if !self.0.same_object(&buffer.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let desc = buffer.desc();
+        let allowed = match desc.usage {
+            BufferUsage::Dynamic => {
+                mode == MapMode::WriteDiscard
+                    || (mode == MapMode::WriteNoOverwrite && desc.bind != BufferBind::CONSTANT)
+            }
+            BufferUsage::Staging(access) => access.permits(mode),
+            _ => false,
+        };
+        if !allowed {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(desc)
+    }
+
     pub fn copy_buffer(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
         self.check_buffer_copy(dst, src)?;
         if dst.desc().byte_width != src.desc().byte_width {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.replace_buffer_bytes(dst, src.1.snapshot()?);
+        Ok(())
+    }
+
+    pub fn copy_buffer_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        dst: &Buffer,
+        src: &Buffer,
+    ) -> Result<()> {
+        let size = src.desc().byte_width;
+        if dst.desc().byte_width != size {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.copy_buffer_region_with_renderer(renderer, dst, 0, src, 0..size)
+    }
+
+    pub fn copy_buffer_region_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        dst: &Buffer,
+        dst_offset: u32,
+        src: &Buffer,
+        region: Range<u32>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_buffer_copy(dst, src)?;
+        let size = region
+            .end
+            .checked_sub(region.start)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if region.end > src.desc().byte_width
+            || dst_offset
+                .checked_add(size)
+                .is_none_or(|end| end > dst.desc().byte_width)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if size == 0 {
+            return Ok(());
+        }
+        if let Some(source) = src.1.memory.cpu_contents() {
+            if dst_offset == 0 && size == dst.desc().byte_width && size == src.desc().byte_width {
+                self.replace_buffer_bytes(dst, source);
+                return Ok(());
+            }
+            if dst.1.memory.cpu_contents().is_some() {
+                return self.copy_buffer_region(dst, dst_offset, src, region);
+            }
+        }
+        renderer
+            .copy_modern_buffer(&src.1.memory, region.start, &dst.1.memory, dst_offset, size)
+            .map_err(|error| self.0.render_error(error))?;
+        self.context_state().buffer_updated(&dst.1);
         Ok(())
     }
 
@@ -248,7 +388,7 @@ impl ImmediateContext {
     }
 
     fn replace_buffer_bytes(&self, buffer: &Buffer, replacement: Rc<[u8]>) {
-        *buffer.1.bytes.borrow_mut() = replacement;
+        buffer.1.memory.replace_cpu_contents(replacement);
         self.context_state().buffer_updated(&buffer.1);
     }
 }
@@ -284,7 +424,10 @@ impl BufferMapping {
         let device = &self.buffer.0;
         device.dxgi_device().check_live()?;
         if let MappingBytes::Write(data) = &mut self.bytes {
-            *self.buffer.1.bytes.borrow_mut() = std::mem::take(data).into();
+            self.buffer
+                .1
+                .memory
+                .replace_cpu_contents(std::mem::take(data).into());
         }
         Ok(())
     }

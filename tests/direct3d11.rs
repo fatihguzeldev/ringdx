@@ -69,7 +69,13 @@ impl Renderer for TestRenderer {
             scissor: draw.scissor,
             blend_factor: draw.blend_constant,
             pipeline: draw.pipeline.clone(),
-            vertex: draw.streams[3].as_ref().unwrap().data.clone(),
+            vertex: draw.streams[3]
+                .as_ref()
+                .unwrap()
+                .data
+                .host()
+                .unwrap()
+                .clone(),
             constants: std::array::from_fn(|stage| draw.constants[stage][1].clone()),
             range: draw.range.clone(),
             instances: draw.instances.clone(),

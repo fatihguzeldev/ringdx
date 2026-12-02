@@ -47,11 +47,12 @@ impl TypedView {
     }
 
     pub(in crate::direct3d11) fn overlaps_attachment(&self, attachment: &AttachmentState) -> bool {
-        attachment.overlaps_allocation(
-            &self.allocation,
-            self.mip,
-            &(self.first_layer..self.first_layer + self.images.len() as u32),
-        )
+        let layers = if self.dimension == TextureDimension::D3 {
+            0..u32::MAX
+        } else {
+            self.first_layer..self.first_layer + self.images.len() as u32
+        };
+        attachment.overlaps_allocation(&self.allocation, self.mip, &layers)
     }
 }
 
@@ -147,19 +148,11 @@ impl Device {
         first_slice: u32,
         slices: u32,
     ) -> Result<TextureUnorderedAccessView> {
-        if !self.same_object(&texture.0) || mip >= texture.desc().mip_levels {
+        if !self.same_object(&texture.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let depth = (texture.desc().depth >> mip).max(1);
-        let end = if slices == u32::MAX {
-            depth
-        } else {
-            first_slice
-                .checked_add(slices)
-                .filter(|&end| end <= depth)
-                .ok_or(Error::INVALID_ARGUMENT)?
-        };
-        self.create_texture_uav(&texture.1, TextureDimension::D3, mip, first_slice..end)
+        let layers = texture.slice_range(mip, first_slice, slices)?;
+        self.create_texture_uav(&texture.1, TextureDimension::D3, mip, layers)
     }
 
     fn create_texture_uav(

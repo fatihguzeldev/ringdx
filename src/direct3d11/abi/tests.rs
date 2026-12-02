@@ -23,6 +23,7 @@ impl Renderer for Backend {
         let color = format == crate::graphics::PixelFormat::Abgr8888;
         crate::graphics::modern::TextureSupport {
             texture_2d: depth || color,
+            texture_3d: color,
             mip: depth,
             depth_stencil: depth,
             render_target: color,
@@ -609,6 +610,90 @@ fn guest_msaa_color_array_views_round_trip_explicit_slices() {
         let view = memory::pointer(&host, out).unwrap();
         ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
         assert_eq!(&host.memory[128..152], srv);
+    }
+}
+
+#[test]
+fn guest_volume_render_targets_keep_the_resource_and_normalize_w_slices() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let desc_out = host.base + 128;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let texture_desc = [4, 4, 6, 3, 28, 0, 0x28, 0, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let desc = host.store(0, &texture_desc);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateTexture3D as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let resource = memory::pointer(&host, out).unwrap();
+        let explicit = [0, 8, 1, 1, u32::MAX].map(u32::to_le_bytes).concat();
+        let desc = host.store(0, &explicit);
+
+        for (desc, expected) in [(desc, [28, 8, 1, 1, 2]), (0, [28, 8, 0, 0, 6])] {
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    DeviceMethod::CreateRenderTargetView as u32,
+                    &[resource, desc, 0]
+                )),
+                Ok(1)
+            );
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                DeviceMethod::CreateRenderTargetView as u32,
+                &[resource, desc, out],
+            ))
+            .unwrap();
+            let rtv = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, rtv, 8, &[desc_out])).unwrap();
+            assert_eq!(
+                &host.memory[128..148],
+                expected.map(u32::to_le_bytes).concat()
+            );
+            ready(process.invoke(&mut host, &mut backend, rtv, 7, &[out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+            ready(process.invoke(&mut host, &mut backend, resource, 7, &[desc_out])).unwrap();
+            assert_eq!(&host.memory[128..132], &4u32.to_le_bytes());
+        }
+        for (kind, mip, first, count) in [
+            (4, 1, 0, 1),
+            (8, 3, 0, 1),
+            (8, 1, 3, u32::MAX),
+            (8, 1, 1, 0),
+            (8, 1, 1, 3),
+            (8, 1, u32::MAX, 2),
+        ] {
+            let invalid = [28, kind, mip, first, count].map(u32::to_le_bytes).concat();
+            let invalid = host.store(0, &invalid);
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    DeviceMethod::CreateRenderTargetView as u32,
+                    &[resource, invalid, out]
+                )),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+        }
     }
 }
 

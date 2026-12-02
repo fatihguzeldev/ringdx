@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     direct3d11::{
         BufferBind, BufferDesc, BufferLayout, BufferUnorderedAccessView, BufferUsage, CpuAccess,
-        OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+        OutputUav, OutputUavSlot, Texture2DDesc, Texture3DDesc, TextureBind, TextureUsage,
     },
     graphics::{
         PixelFormat, TypedFormat,
@@ -24,6 +24,7 @@ impl Renderer for OmBackend {
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
         TextureSupport {
             texture_2d: true,
+            texture_3d: true,
             render_target: true,
             depth_stencil: true,
             typed_uav_store: format == PixelFormat::Typed(TypedFormat::R32Uint),
@@ -47,6 +48,66 @@ impl Renderer for OmBackend {
         destination.replace_cpu_contents(output.into());
         Ok(())
     }
+}
+
+#[test]
+fn volume_rtvs_track_slices_while_unordered_writes_use_the_mip_subresource() {
+    let device = Device::new(factory().enum_adapter(0).unwrap(), &OmBackend);
+    let texture = device
+        .create_texture_3d(
+            Texture3DDesc {
+                width: 4,
+                height: 4,
+                depth: 8,
+                mip_levels: 2,
+                format: PixelFormat::Typed(TypedFormat::R32Uint),
+                bind: TextureBind::RENDER_TARGET | TextureBind::UNORDERED_ACCESS,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let a = device
+        .create_volume_render_target_view(&texture, 0, 0, 1)
+        .unwrap();
+    let b = device
+        .create_volume_render_target_view(&texture, 0, 1, 1)
+        .unwrap();
+    let overlapping = device
+        .create_volume_unordered_access_view(&texture, 0, 2, 1)
+        .unwrap();
+    let other = device
+        .create_volume_unordered_access_view(&texture, 1, 0, 1)
+        .unwrap();
+    let context = device.immediate_context();
+    assert_eq!(
+        context.set_render_target_slots(&[Some(&a), Some(&a)], None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    context
+        .set_render_target_slots(&[Some(&a), Some(&b)], None)
+        .unwrap();
+    context
+        .set_compute_texture_unordered_access_view(1, Some(&other))
+        .unwrap();
+    assert!(
+        context
+            .render_target()
+            .is_some_and(|view| view.same_object(&a))
+    );
+    context
+        .set_compute_texture_unordered_access_view(0, Some(&overlapping))
+        .unwrap();
+    assert!(context.render_target_slots().0.iter().all(Option::is_none));
+    context
+        .set_render_target_slots(&[Some(&a), Some(&b)], None)
+        .unwrap();
+    assert!(context.compute_texture_unordered_access_view(0).is_none());
+    assert!(
+        context
+            .compute_texture_unordered_access_view(1)
+            .is_some_and(|view| view.same_object(&other))
+    );
 }
 
 fn counter(device: &Device) -> BufferUnorderedAccessView {

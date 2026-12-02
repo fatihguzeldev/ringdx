@@ -1,5 +1,5 @@
 use ringdx::{
-    direct3d11::{Device, Error},
+    direct3d11::{Device, Error, TextureResource},
     dxgi::{AdapterDesc, Factory},
     graphics::{Clear, DeviceLoss, Draw, Image, RenderError, Renderer, modern},
 };
@@ -263,10 +263,7 @@ fn immediate_bindings_survive_context_reacquisition_and_release_with_the_device(
     );
 
     let context = device.immediate_context();
-    assert_eq!(
-        context.render_target().unwrap().resource().dimensions(),
-        (2, 2)
-    );
+    assert_eq!(context.render_target().unwrap().dimensions(), (2, 2));
     context.clear_state().unwrap();
     assert!(context.render_target().is_none());
     ready(chain.resize_buffers(&mut queue, resize)).unwrap();
@@ -852,7 +849,9 @@ fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
     assert!(!first.same_object(&second));
     assert!(second.device().same_object(&device));
     let view = device.create_render_target_view(&second).unwrap();
-    assert!(view.resource().same_object(&second));
+    assert!(
+        matches!(view.resource(), TextureResource::Texture2D(resource) if resource.same_object(&second))
+    );
     assert!(view.device().same_object(&device));
     drop((first, second));
     assert!(device.open_shared_resource(&shared, token).is_ok());
@@ -1068,7 +1067,9 @@ fn owned_texture_mip_levels_use_native_row_pitch_and_update_order() {
     let image = queue.clears[0].0.clone();
     assert_eq!((image.width(), image.height()), (1, 1));
     assert_eq!(image.try_read(|v| v.to_vec()).unwrap(), [19, 23, 29, 31]);
-    assert!(mip_one.resource().same_object(&texture));
+    assert!(
+        matches!(mip_one.resource(), TextureResource::Texture2D(resource) if resource.same_object(&texture))
+    );
     assert!(
         device
             .create_render_target_view_at_mip(&texture, 2)

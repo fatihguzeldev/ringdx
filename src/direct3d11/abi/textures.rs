@@ -174,6 +174,24 @@ impl Process {
                         .create_render_target_view_dimension(&resource, mip, layers, dimension)?,
                 )
             }
+            (DeviceMethod::CreateRenderTargetView, Object::Texture3D(resource)) => {
+                let (mip, first, count) = if desc == 0 {
+                    (0, 0, u32::MAX)
+                } else {
+                    let bytes = memory::read::<20>(host, desc)?;
+                    let word = |offset| memory::at_u32(&bytes, offset);
+                    if word(4) != 8 {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    if word(0) != 0 && word(0) != raw_format(resource.desc().format)? {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    (word(8), word(12), word(16))
+                };
+                Object::RenderTarget(
+                    device.create_volume_render_target_view(&resource, mip, first, count)?,
+                )
+            }
             (DeviceMethod::CreateDepthStencilView, Object::Texture2D(resource)) => {
                 let (mip, layers, dimension, read_only) = attachment(host, desc, &resource, true)?;
                 Object::DepthStencil(device.create_depth_stencil_view_dimension(
@@ -374,7 +392,13 @@ impl Process {
             (Object::DepthStencil(view), 3) => self.child_device(host, args, view.device()),
             (Object::TextureSrv(view), 3) => self.child_device(host, args, view.device()),
             (Object::RenderTarget(view), 7) => {
-                self.texture_resource(host, args, Object::Texture2D(view.resource()))
+                let object = match view.resource() {
+                    TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture) => {
+                        Object::Texture2D(texture)
+                    }
+                    TextureResource::Texture3D(texture) => Object::Texture3D(texture),
+                };
+                self.texture_resource(host, args, object)
             }
             (Object::RenderTarget(view), 8) => {
                 args.count(1)?;
@@ -702,6 +726,7 @@ fn attachment_words(view: &AttachmentState, depth: bool) -> (u32, [u32; 3]) {
         D::D2Array => (4, [mip, first, count]),
         D::D2Ms => (5, [0; 3]),
         D::D2MsArray => (6, [first, count, 0]),
+        D::D3 if !depth => (7, [mip, first, count]),
         _ => unreachable!("attachment dimension was normalized"),
     };
     (kind + u32::from(!depth), data)

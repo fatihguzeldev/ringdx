@@ -143,10 +143,10 @@ async fn verify_dxgi_back_buffer(
     chain.present(renderer, 0, 0).await.map_err(js)?;
     capture.call1(&JsValue::NULL, &JsValue::from_f64(1.0))?;
     let rotated = chain.get_buffer(0).map_err(js)?;
-    if rotated.storage_id() == resized_id
-        || !view
-            .resource()
-            .same_object(&device.texture_from_back_buffer(rotated).map_err(js)?)
+    let rotated_id = rotated.storage_id();
+    let rotated = device.texture_from_back_buffer(rotated).map_err(js)?;
+    if rotated_id == resized_id
+        || !matches!(view.resource(), direct3d11::TextureResource::Texture2D(resource) if resource.same_object(&rotated))
     {
         return Err(js(
             "present changed the view identity or did not rotate its backing",

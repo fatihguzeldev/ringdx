@@ -3,7 +3,7 @@ use super::{
     TextureBind, TextureData, TextureUsage, allocate_image, image_error, write_rows,
 };
 use crate::graphics::{PixelFormat, Rect, Renderer, modern::TextureDimension};
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Texture3DDesc {
@@ -62,6 +62,27 @@ impl Texture3D {
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }
+
+    pub(in crate::direct3d11) fn slice_range(
+        &self,
+        mip: u32,
+        first: u32,
+        size: u32,
+    ) -> Result<Range<u32>> {
+        if mip >= self.1.desc.mip_levels {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let depth = self.1.layers_at(mip);
+        let end = if size == u32::MAX {
+            depth
+        } else {
+            first.checked_add(size).ok_or(Error::INVALID_ARGUMENT)?
+        };
+        if first >= end || end > depth {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(first..end)
+    }
 }
 
 impl Device {
@@ -97,25 +118,36 @@ impl Device {
                 && self.feature_level().is_none_or(|level| level >= FeatureLevel::Level10_0)
                 && desc.width.is_multiple_of(4)
                 && desc.height.is_multiple_of(4));
+        use crate::direct3d11::queries::{
+            FORMAT_RENDER_TARGET, FORMAT_TEXTURE3D, FORMAT_TYPED_UAV,
+        };
+        let roles = self.2.formats.texture_roles(desc.format);
+        let render_target = desc.bind.contains(TextureBind::RENDER_TARGET);
+        let uav = desc.bind.contains(TextureBind::UNORDERED_ACCESS);
+        if render_target && desc.usage != TextureUsage::Default {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let typed_format = matches!(desc.format, PixelFormat::Typed(format)
             if super::typed_available(self.feature_level(), format)
-                && self.2.formats.texture_roles(desc.format) & crate::direct3d11::queries::FORMAT_TEXTURE3D != 0);
-        let uav = desc.bind.contains(TextureBind::UNORDERED_ACCESS);
+                && roles & FORMAT_TEXTURE3D != 0);
         let uav_supported = typed_format
             && desc.usage == TextureUsage::Default
             && self
                 .feature_level()
                 .is_none_or(|level| level >= FeatureLevel::Level11_0)
-            && self.2.formats.texture_roles(desc.format)
-                & crate::direct3d11::queries::FORMAT_TYPED_UAV
-                != 0;
-        let bind_supported = if uav {
-            uav_supported
-                && (TextureBind::SHADER_RESOURCE | TextureBind::UNORDERED_ACCESS)
-                    .contains(desc.bind)
-        } else {
-            desc.bind == TextureBind::SHADER_RESOURCE
-        };
+            && roles & FORMAT_TYPED_UAV != 0;
+        let rtv_supported = roles & (FORMAT_TEXTURE3D | FORMAT_RENDER_TARGET)
+            == (FORMAT_TEXTURE3D | FORMAT_RENDER_TARGET)
+            && self
+                .feature_level()
+                .is_none_or(|level| level >= FeatureLevel::Level10_0);
+        let bind_supported = desc.bind.0 != 0
+            && (TextureBind::SHADER_RESOURCE
+                | TextureBind::RENDER_TARGET
+                | TextureBind::UNORDERED_ACCESS)
+                .contains(desc.bind)
+            && (!uav || uav_supported)
+            && (!render_target || rtv_supported);
         if extent > limit
             || !bind_supported
             || !desc.format.rgba8_target() && !block_format && !typed_format

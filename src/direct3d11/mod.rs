@@ -224,10 +224,42 @@ impl Device {
         if !self.same_object(&resource.device) || !resource.is_writable() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        self.render_target_attachment(&resource.storage, mip, layers, dimension)
+    }
+
+    pub fn create_volume_render_target_view(
+        &self,
+        resource: &Texture3D,
+        mip: u32,
+        first_slice: u32,
+        slices: u32,
+    ) -> Result<RenderTargetView> {
+        self.0.check_live()?;
+        if !self.same_object(&resource.0)
+            || !resource.desc().bind.contains(TextureBind::RENDER_TARGET)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let layers = resource.slice_range(mip, first_slice, slices)?;
+        self.render_target_attachment(
+            &TextureStorage::Owned(resource.1.clone()),
+            mip,
+            layers,
+            TextureDimension::D3,
+        )
+    }
+
+    fn render_target_attachment(
+        &self,
+        resource: &TextureStorage,
+        mip: u32,
+        layers: Range<u32>,
+        dimension: TextureDimension,
+    ) -> Result<RenderTargetView> {
         Ok(RenderTargetView(
             self.clone(),
             Rc::new(AttachmentState::new(
-                &resource.storage,
+                resource,
                 mip,
                 layers,
                 dimension,
@@ -414,11 +446,26 @@ impl AttachmentState {
 pub struct RenderTargetView(Device, Rc<AttachmentState>);
 
 impl RenderTargetView {
-    pub fn resource(&self) -> Texture2D {
-        Texture2D {
+    pub fn resource(&self) -> TextureResource {
+        if let TextureStorage::Owned(allocation) = &self.1.resource
+            && self.1.dimension == TextureDimension::D3
+        {
+            return TextureResource::Texture3D(Texture3D(self.0.clone(), allocation.clone()));
+        }
+        let resource = Texture2D {
             device: self.0.clone(),
             storage: self.1.resource.clone(),
+        };
+        if resource.is_one_dimensional() {
+            TextureResource::Texture1D(resource)
+        } else {
+            TextureResource::Texture2D(resource)
         }
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        let image = self.1.image();
+        (image.width(), image.height())
     }
 
     pub fn device(&self) -> Device {

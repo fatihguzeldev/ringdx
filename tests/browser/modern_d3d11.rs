@@ -589,7 +589,7 @@ async fn verify_dxbc_texture(
 
     verify_float_dsv(renderer, device, target).await?;
 
-    let (width, height) = target.resource().dimensions();
+    let (width, height) = target.dimensions();
     let depth_texture = device
         .create_texture_2d(
             Texture2DDesc {
@@ -888,7 +888,7 @@ async fn verify_bc_mip_sampling(
     let tail = device
         .create_shader_resource_view(&texture, 2, 1)
         .map_err(js)?;
-    let (width, height) = restore_target.resource().dimensions();
+    let (width, height) = restore_target.dimensions();
     let color_desc = Texture2DDesc {
         width,
         height,
@@ -1154,7 +1154,7 @@ async fn verify_float_dsv(
         graphics::{Compare, StencilOp, StencilState},
     };
     let context = device.immediate_context();
-    let (width, height) = restore_target.resource().dimensions();
+    let (width, height) = restore_target.dimensions();
     let desc = Texture2DDesc {
         width,
         height,

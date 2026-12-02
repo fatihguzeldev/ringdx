@@ -139,6 +139,7 @@ pub const FORMAT_TEXTURE3D: u32 = 0x40;
 pub const FORMAT_TEXTURECUBE: u32 = 0x80;
 pub const FORMAT_SHADER_LOAD: u32 = 0x100;
 pub const FORMAT_SHADER_SAMPLE: u32 = 0x200;
+pub const FORMAT_SHADER_SAMPLE_COMPARISON: u32 = 0x400;
 pub const FORMAT_MIP: u32 = 0x1000;
 pub const FORMAT_MIP_AUTOGEN: u32 = 0x2000;
 pub const FORMAT_RENDER_TARGET: u32 = 0x4000;
@@ -149,7 +150,9 @@ pub const FORMAT_MULTISAMPLE_RESOLVE: u32 = 0x40000;
 pub const FORMAT_DISPLAY: u32 = 0x80000;
 pub const FORMAT_MULTISAMPLE_RENDERTARGET: u32 = 0x200000;
 pub const FORMAT_MULTISAMPLE_LOAD: u32 = 0x400000;
+pub const FORMAT_SHADER_GATHER: u32 = 0x800000;
 pub const FORMAT_TYPED_UAV: u32 = 0x2000000;
+pub const FORMAT_SHADER_GATHER_COMPARISON: u32 = 0x4000000;
 pub const FORMAT2_UAV_TYPED_LOAD: u32 = 0x40;
 pub const FORMAT2_UAV_TYPED_STORE: u32 = 0x80;
 
@@ -265,6 +268,8 @@ pub(super) struct FormatSupport {
     shader_buffer_views: bool,
     depth_shader_views: bool,
     stream_output: bool,
+    comparison: bool,
+    gather: bool,
     textures: [TextureCapabilities; TEXTURE_FORMATS.len()],
 }
 
@@ -282,6 +287,8 @@ impl Default for FormatSupport {
             shader_buffer_views: false,
             depth_shader_views: false,
             stream_output: false,
+            comparison: false,
+            gather: false,
             textures: [TextureCapabilities::default(); TEXTURE_FORMATS.len()],
         }
     }
@@ -294,6 +301,8 @@ impl FormatSupport {
             shader_buffer_views: renderer.supports_shader_buffer_views(),
             depth_shader_views: renderer.supports_depth_shader_views(),
             stream_output: renderer.supports_stream_output(),
+            comparison: renderer.supports_texture_comparison(),
+            gather: renderer.supports_texture_gather(),
             textures: TEXTURE_FORMATS.map(|(_, format)| {
                 let support = renderer.modern_texture_support(format);
                 TextureCapabilities {
@@ -371,7 +380,7 @@ impl FormatSupport {
                     support |= FORMAT_MULTISAMPLE_LOAD;
                 }
             }
-            return support;
+            return support | self.sampler_roles(level, format, support);
         }
         let texture = TEXTURE_FORMATS
             .iter()
@@ -437,6 +446,7 @@ impl FormatSupport {
         };
         texture
             | buffer
+            | self.sampler_roles(level, format, texture)
             | vertex
             | stream_output
             | match format {
@@ -444,6 +454,40 @@ impl FormatSupport {
                 57 => FORMAT_IA_INDEX_BUFFER,
                 _ => 0,
             }
+    }
+
+    fn sampler_roles(&self, level: Option<FeatureLevel>, format: u32, available: u32) -> u32 {
+        use FeatureLevel::*;
+        let required = FORMAT_TEXTURE2D | FORMAT_SHADER_LOAD;
+        if !self.modern_draw || available & required != required {
+            return 0;
+        }
+        let level = level.unwrap_or(Level11_0);
+        let comparison =
+            self.comparison && level >= Level10_0 && matches!(format, 21 | 41 | 46 | 56);
+        let gather = self.gather
+            && match level {
+                Level10_1 => {
+                    matches!(format, 21 | 41 | 46 | 54 | 56 | 58 | 61 | 63 | 100..=105 | 107..=110)
+                }
+                Level11_0 | Level11_1 | Level12_0 | Level12_1 => matches!(
+                    format,
+                    2 | 10 | 11 | 13 | 16 | 21 | 24 | 26 | 28 | 29 | 31 | 34 | 35 | 37
+                    | 41 | 46 | 49 | 51 | 54 | 56 | 58 | 61 | 63 | 65 | 67..=69
+                    | 85..=88 | 91 | 93 | 100..=105 | 107..=110 | 115
+                ),
+                _ => false,
+            };
+        (if comparison {
+            FORMAT_SHADER_SAMPLE_COMPARISON
+        } else {
+            0
+        }) | (if gather { FORMAT_SHADER_GATHER } else { 0 })
+            | (if comparison && gather && level >= Level11_0 {
+                FORMAT_SHADER_GATHER_COMPARISON
+            } else {
+                0
+            })
     }
 }
 

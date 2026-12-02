@@ -13,6 +13,7 @@ struct Cpu {
     loss: DeviceLoss,
     stream_output: bool,
     texture_roles: bool,
+    sampler_instructions: bool,
 }
 
 impl Renderer for Cpu {
@@ -32,16 +33,43 @@ impl Renderer for Cpu {
         self.stream_output
     }
 
+    fn supports_texture_comparison(&self) -> bool {
+        self.sampler_instructions
+    }
+
+    fn supports_texture_gather(&self) -> bool {
+        self.sampler_instructions
+    }
+
+    fn supports_depth_shader_views(&self) -> bool {
+        self.sampler_instructions
+    }
+
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
         if self.texture_roles {
             return match format {
                 PixelFormat::Abgr8888 => TextureSupport {
                     texture_2d: true,
+                    shader_load: self.sampler_instructions,
                     shader_sample: true,
                     cpu_lockable: true,
                     ..Default::default()
                 },
                 PixelFormat::Z16 => TextureSupport {
+                    texture_2d: true,
+                    depth_stencil: true,
+                    ..Default::default()
+                },
+                PixelFormat::Typed(Typed::R16Unorm | Typed::R32Float)
+                    if self.sampler_instructions =>
+                {
+                    TextureSupport {
+                        texture_2d: true,
+                        shader_load: true,
+                        ..Default::default()
+                    }
+                }
+                PixelFormat::Z24S8 if self.sampler_instructions => TextureSupport {
                     texture_2d: true,
                     depth_stencil: true,
                     ..Default::default()
@@ -328,6 +356,35 @@ fn format_queries_preserve_independent_texture_roles_from_the_backend() {
     assert_eq!(dev.check_multisample_quality_levels(55, 4), Ok(0));
     assert_eq!(dev.check_format_support(45), Ok(0));
     assert_eq!(dev.check_format_support(71), Ok(0));
+}
+
+#[test]
+fn sampler_query_roles_require_usable_formats_and_the_relevant_shader_model() {
+    use FeatureLevel::*;
+    let support = FormatSupport::for_renderer(&Cpu {
+        modern: true,
+        texture_roles: true,
+        sampler_instructions: true,
+        ..Default::default()
+    });
+    let compare = FORMAT_SHADER_SAMPLE_COMPARISON;
+    let gather = FORMAT_SHADER_GATHER;
+    let gather_compare = FORMAT_SHADER_GATHER_COMPARISON;
+    let flags = compare | gather | gather_compare;
+    for format in [41, 46, 56] {
+        assert_eq!(support.supports(Some(Level9_3), format) & flags, 0);
+        assert_eq!(support.supports(Some(Level10_0), format) & flags, compare);
+        assert_eq!(
+            support.supports(Some(Level10_1), format) & flags,
+            compare | gather
+        );
+        assert_eq!(support.supports(Some(Level11_0), format) & flags, flags);
+    }
+    assert_eq!(support.supports(Some(Level10_1), 28) & flags, 0);
+    assert_eq!(support.supports(Some(Level11_0), 28) & flags, gather);
+    for format in [21, 44, 45, 47, 87, 103] {
+        assert_eq!(support.supports(Some(Level11_0), format) & flags, 0);
+    }
 }
 
 #[test]

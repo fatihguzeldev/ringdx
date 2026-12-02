@@ -922,6 +922,14 @@ impl Render for Renderer {
                 > raster_srv_binding(1, BUFFER_SRV_SLOTS as u32)
     }
 
+    fn supports_texture_comparison(&self) -> bool {
+        true
+    }
+
+    fn supports_texture_gather(&self) -> bool {
+        true
+    }
+
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> Result<()> {
         self.render_modern(draw, &[])
     }

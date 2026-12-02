@@ -491,7 +491,9 @@ impl Renderer {
                     Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Direct3D unbound compute uniform"),
                         size,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+                        usage: wgpu::BufferUsages::UNIFORM
+                            | wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_SRC,
                         mapped_at_creation: false,
                     }));
             }
@@ -512,7 +514,8 @@ impl Renderer {
             size,
             usage: wgpu::BufferUsages::UNIFORM
                 | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());

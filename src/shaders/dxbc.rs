@@ -108,6 +108,7 @@ pub struct ConstantBuffer {
     pub registers: u32,
 }
 
+pub(crate) const SOFTWARE_CONSTANT_ARENA_BINDING: u32 = 7;
 pub(crate) const PIXEL_UAV_BINDING_BASE: u32 = TEXTURE_LOAD_DEFAULTS_BINDING + 1;
 pub(crate) const PIXEL_UAV_BOUNDS_BINDING: u32 = PIXEL_UAV_BINDING_BASE + 8;
 pub(crate) const PIXEL_UAV_COUNTERS_BINDING: u32 = PIXEL_UAV_BOUNDS_BINDING + 1;
@@ -783,12 +784,13 @@ impl Shader {
     }
 
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
-        self.software_fragment_source_with_arena(false)
+        self.software_fragment_source_with_arena(false, 0)
     }
 
     pub(crate) fn software_fragment_source_with_arena(
         &self,
         buffer_arena: bool,
+        coalesced_constants: u32,
     ) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {
             return Err(ShaderError::invalid(
@@ -796,7 +798,11 @@ impl Shader {
                 "software fragment lowering requires a pixel shader",
             ));
         }
-        Ok(wgsl::emit_software_fragment(self, buffer_arena))
+        Ok(wgsl::emit_software_fragment(
+            self,
+            buffer_arena,
+            coalesced_constants,
+        ))
     }
 
     pub(crate) fn software_fragment_needs_quad(&self) -> bool {

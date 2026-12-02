@@ -99,15 +99,35 @@ pub(super) fn storage_bindings(
 pub(in crate::webgpu) fn spill(
     limits: &wgpu::Limits,
     constants: impl IntoIterator<Item = (u32, u64)>,
-    mut uniforms: u32,
-    mut storage: u32,
+    uniforms: u32,
+    storage: u32,
 ) -> Result<u32> {
-    let max_uniform = limits.max_uniform_buffers_per_shader_stage;
-    let max_storage = limits.max_storage_buffers_per_shader_stage;
-    if uniforms > max_uniform || storage > max_storage {
+    let spill = spill_bindings(limits, constants, uniforms)?;
+    if storage + spill.bindings.count_ones() > limits.max_storage_buffers_per_shader_stage {
         return Err(RenderError::Unsupported);
     }
-    let mut bindings = 0u32;
+    Ok(spill.bindings)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::webgpu) struct Spill {
+    pub bindings: u32,
+    pub bytes: u64,
+}
+
+pub(in crate::webgpu) fn spill_bindings(
+    limits: &wgpu::Limits,
+    constants: impl IntoIterator<Item = (u32, u64)>,
+    mut uniforms: u32,
+) -> Result<Spill> {
+    let max_uniform = limits.max_uniform_buffers_per_shader_stage;
+    if uniforms > max_uniform {
+        return Err(RenderError::Unsupported);
+    }
+    let mut spill = Spill {
+        bindings: 0,
+        bytes: 0,
+    };
     let mut slots = 0u32;
     for (binding, bytes) in constants {
         let bit = 1u32.checked_shl(binding).ok_or(RenderError::InvalidCall)?;
@@ -118,14 +138,14 @@ pub(in crate::webgpu) fn spill(
         if uniforms < max_uniform && bytes <= limits.max_uniform_buffer_binding_size {
             uniforms += 1;
         } else {
-            if storage == max_storage || bytes > limits.max_storage_buffer_binding_size {
+            if bytes > limits.max_storage_buffer_binding_size {
                 return Err(RenderError::Unsupported);
             }
-            storage += 1;
-            bindings |= bit;
+            spill.bindings |= bit;
+            spill.bytes += bytes;
         }
     }
-    Ok(bindings)
+    Ok(spill)
 }
 
 pub(in crate::webgpu) fn storage_source(source: &str, mut mask: u32) -> String {

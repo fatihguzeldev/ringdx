@@ -13,7 +13,7 @@ use crate::{
     },
     shaders::{
         ShaderStage,
-        dxbc::{ComputeShader, ResourceStage, SystemValue},
+        dxbc::{ComputeShader, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING, SystemValue},
     },
     webgpu::{
         Renderer, Result,
@@ -36,7 +36,8 @@ struct ProgramKey {
     pipeline: *const Pipeline,
     storage_formats: Option<typed::Formats>,
     buffer_arena: bool,
-    spilled: u32,
+    separate_constants: u32,
+    packed_constants: u32,
     sampler_biases: SamplerBiases,
 }
 
@@ -47,6 +48,7 @@ pub(super) struct State {
     empty_depth: Option<wgpu::Buffer>,
     empty_count: Option<wgpu::Buffer>,
     combined_color: Option<wgpu::Buffer>,
+    constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
 }
@@ -71,6 +73,12 @@ struct Program {
     setup: wgpu::ComputePipeline,
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<(wgpu::BindGroupLayout, bool)>,
+}
+
+#[derive(Clone, Copy)]
+struct ConstantStorage {
+    separate: u32,
+    packed: Option<uniforms::Spill>,
 }
 
 impl Program {
@@ -104,7 +112,7 @@ impl Program {
             .location;
         let mut fragment = if let Some(pixel) = &stages.pixel {
             pixel
-                .software_fragment_source_with_arena(key.buffer_arena)
+                .software_fragment_source_with_arena(key.buffer_arena, key.packed_constants)
                 .map_err(|_| RenderError::Unsupported)?
         } else {
             "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
@@ -112,8 +120,8 @@ impl Program {
                 var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
             }".to_owned()
         };
-        if key.spilled != 0 {
-            fragment = uniforms::storage_source(&fragment, key.spilled);
+        if key.separate_constants != 0 {
+            fragment = uniforms::storage_source(&fragment, key.separate_constants);
         }
         if let Some(formats) = key.storage_formats {
             fragment = crate::shaders::dxbc::specialize_pixel_storage(
@@ -595,8 +603,8 @@ impl Renderer {
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-        let spill = |extra_storage, extra_uniforms| {
-            uniforms::spill(
+        let choose_constants = |extra_storage, extra_uniforms| {
+            let spill = uniforms::spill_bindings(
                 &self.limits,
                 draw.pipeline
                     .constant_buffers()
@@ -604,16 +612,39 @@ impl Renderer {
                     .filter(|constant| constant.stage == ShaderStage::Pixel)
                     .map(|constant| (constant.binding(), u64::from(constant.registers) * 16)),
                 pixel_uniforms + extra_uniforms,
-                6 + atomics + extra_storage,
-            )
+            )?;
+            let storage = 6 + atomics + extra_storage;
+            let max_storage = self.limits.max_storage_buffers_per_shader_stage;
+            if storage + spill.bindings.count_ones() <= max_storage {
+                Ok(ConstantStorage {
+                    separate: spill.bindings,
+                    packed: None,
+                })
+            } else if storage < max_storage
+                && spill.bytes
+                    <= self
+                        .limits
+                        .max_storage_buffer_binding_size
+                        .min(self.limits.max_buffer_size)
+            {
+                Ok(ConstantStorage {
+                    separate: 0,
+                    packed: Some(spill),
+                })
+            } else {
+                Err(RenderError::Unsupported)
+            }
         };
-        let direct = spill(
+        let direct = choose_constants(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let (spilled, arena) = match direct {
-            Ok(spilled) => (spilled, None),
-            Err(_) if uavs + srvs != 0 => (spill(1, 1)?, Some(self.software_buffer_arena(draw)?)),
+        let (constant_storage, arena) = match direct {
+            Ok(constants) => (constants, None),
+            Err(_) if uavs + srvs != 0 => (
+                choose_constants(1, 1)?,
+                Some(self.software_buffer_arena(draw)?),
+            ),
             Err(error) => return Err(error),
         };
         let counters =
@@ -626,7 +657,8 @@ impl Renderer {
             pipeline: Rc::as_ptr(draw.pipeline),
             storage_formats,
             buffer_arena: arena.is_some(),
-            spilled,
+            separate_constants: constant_storage.separate,
+            packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
             sampler_biases: SamplerBiases::draw(draw, ResourceStage::Pixel),
         };
         let state = &mut self.software.draw;
@@ -772,7 +804,7 @@ impl Renderer {
                 })
             })
             .collect();
-        let pixel_constants: Vec<_> = draw
+        let mut pixel_constants: Vec<_> = draw
             .pipeline
             .constant_buffers()
             .iter()
@@ -825,6 +857,31 @@ impl Renderer {
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(spill) = constant_storage.packed {
+            let arena = &mut self.software.draw.constant_arena;
+            if arena
+                .as_ref()
+                .is_none_or(|buffer| buffer.size() < spill.bytes)
+            {
+                *arena = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D software pixel constant storage"),
+                    size: spill.bytes,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            let buffer = arena.as_ref().unwrap();
+            let mut offset = 0;
+            pixel_constants.sort_unstable_by_key(|&(slot, _, _)| slot);
+            for (_, size, source) in
+                pixel_constants.extract_if(.., |(slot, _, _)| spill.bindings & (1 << *slot) != 0)
+            {
+                encoder.copy_buffer_to_buffer(&source, 0, buffer, offset, size);
+                offset += size;
+            }
+            debug_assert_eq!(offset, spill.bytes);
+            pixel_constants.push((SOFTWARE_CONSTANT_ARENA_BINDING, spill.bytes, buffer.clone()));
+        }
         if let Some(arena) = &arena {
             arena.transfer(&mut encoder, true);
         }

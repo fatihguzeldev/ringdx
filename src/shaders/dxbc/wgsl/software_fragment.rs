@@ -1,7 +1,8 @@
 use super::{
     BITS, emit_constants, emit_numeric_helpers, emit_program_with_discard, emit_registers,
+    scoped_constant,
 };
-use crate::shaders::dxbc::Shader;
+use crate::shaders::dxbc::{SOFTWARE_CONSTANT_ARENA_BINDING, Shader};
 use std::fmt::Write;
 
 mod quad;
@@ -9,6 +10,7 @@ mod quad;
 pub(in crate::shaders::dxbc) fn emit_software_fragment(
     shader: &Shader,
     buffer_arena: bool,
+    coalesced_constants: u32,
 ) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
@@ -70,5 +72,39 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
     }
     source.push_str("return out;\n}\n");
     crate::shaders::dxbc::emit_pixel_storage_fallback(&mut source, shader);
+    if coalesced_constants != 0 {
+        return pack_constants(source, shader, coalesced_constants);
+    }
     source
+}
+
+fn pack_constants(mut source: String, shader: &Shader, mask: u32) -> String {
+    let mut result = String::from("struct DxSoftwareConstants {\n");
+    // Slot order matches the renderer's byte copies. Every field uses 16-byte-aligned registers.
+    for slot in 0..14 {
+        let binding = slot + 14;
+        if mask & (1 << binding) == 0 {
+            continue;
+        }
+        let constant = shader
+            .program
+            .constants
+            .iter()
+            .find(|constant| constant.slot == slot)
+            .unwrap();
+        let field = scoped_constant(shader.stage, slot);
+        let table = format!("array<{BITS}, {}>", constant.registers);
+        writeln!(result, "    {field}: {table},").unwrap();
+        source = source.replace(
+            &format!("@group(0) @binding({binding}) var<uniform> {field}: {table};\n"),
+            "",
+        );
+        source = source.replace(
+            &format!("{field}["),
+            &format!("dx_software_constants.{field}["),
+        );
+    }
+    writeln!(result, "}}\n@group(0) @binding({SOFTWARE_CONSTANT_ARENA_BINDING}) var<storage, read> dx_software_constants: DxSoftwareConstants;").unwrap();
+    result.push_str(&source);
+    result
 }

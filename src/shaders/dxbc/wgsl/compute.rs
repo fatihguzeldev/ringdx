@@ -1,4 +1,4 @@
-use super::{BITS, emit_numeric_helpers, emit_program, lane, scoped_constant, source_bits};
+use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
 use crate::shaders::dxbc::{
     STORAGE_BOUNDS_BINDING, Shader, Stage, StorageAccess, StorageKind, StorageUse,
     tokens::{ComputeInput, Source},
@@ -120,15 +120,7 @@ fn emit_storage(result: &mut String, storage: StorageUse) {
 pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     let program = &shader.program;
     let mut result = String::new();
-    for cb in &program.constants {
-        let name = scoped_constant(Stage::Compute, cb.slot);
-        writeln!(
-            result,
-            "@group(0) @binding({}) var<uniform> {name}: array<{BITS}, {}>;",
-            cb.slot, cb.registers
-        )
-        .unwrap();
-    }
+    emit_constants(&mut result, shader);
     if !program.storage.is_empty() {
         writeln!(result, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, 136>;").unwrap();
         for &storage in &program.storage {

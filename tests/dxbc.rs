@@ -78,6 +78,29 @@ fn translates_original_fxc_raw_uav_compute_shader() {
 }
 
 #[test]
+fn links_original_fxc_register_indexed_constant_buffers() {
+    let vertex = Shader::parse(
+        &fixtures::constant_index_vertex_shader(1),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let pixel = Shader::parse(fxc::RELATIVE_CONSTANTS, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let source = pipeline.source();
+    assert!(source.contains("if index >= 16u { return vec4<u32>(0u); }"));
+    assert!(source.contains("dx_read_cb_ps_1(r0.x).zzzz"));
+    assert!(source.contains("dx_read_cb_ps_0(r0.x).wyyy"));
+    assert_eq!(pipeline.constant_buffers().len(), 2);
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

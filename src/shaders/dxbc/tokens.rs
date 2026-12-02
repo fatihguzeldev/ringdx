@@ -17,12 +17,20 @@ pub(super) enum Register {
     Output(u32),
     OutputDepth,
     ConstantBuffer { slot: u32, register: u32 },
+    RelativeConstantBuffer { slot: u32, index: RelativeIndex },
     Resource(u32),
     Sampler(u32),
     Uav(u32),
     ComputeInput(ComputeInput),
     Null,
     Immediate([u32; 4]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct RelativeIndex {
+    pub base: u32,
+    pub temporary: u32,
+    pub lane: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,6 +287,7 @@ pub(super) struct Program {
     pub declared_depth: bool,
     pub temporaries: usize,
     pub constants: Vec<ComputeConstantBuffer>,
+    pub dynamic_constants: [bool; MAX_CONSTANT_SLOTS],
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
@@ -417,11 +426,17 @@ impl Cursor<'_> {
     }
 
     fn operand(&mut self) -> Result<Operand, ShaderError> {
+        self.decode_operand(false)
+    }
+
+    fn decode_operand(&mut self, relative: bool) -> Result<Operand, ShaderError> {
         let at = self.at();
         let word = self.take()?;
         let file = (word >> 12) & 255;
         let dimensions = (word >> 20) & 3;
-        if word & 0x7fc0_0000 != 0 {
+        let indices = (word >> 22) & 511;
+        let dynamic_cb = !relative && file == 8 && dimensions == 2 && matches!(indices, 16 | 24);
+        if indices != 0 && !dynamic_cb {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -457,6 +472,33 @@ impl Cursor<'_> {
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
             (6, 1) => Register::Sampler(self.take()?),
             (7, 1) => Register::Resource(self.take()?),
+            (8, 2) if dynamic_cb => {
+                let slot = self.take()?;
+                let base = if indices == 24 { self.take()? } else { 0 };
+                let relative = self.decode_operand(true)?.source(at)?;
+                let Register::Temp(temporary) = relative.register else {
+                    return Err(ShaderError::unsupported(
+                        at,
+                        "unsupported DXBC relative index register",
+                    ));
+                };
+                let lane = relative.swizzle[0];
+                if !matches!(relative.modifier, Modifier::Identity) || relative.swizzle != [lane; 4]
+                {
+                    return Err(ShaderError::invalid(
+                        at,
+                        "invalid DXBC relative index selection",
+                    ));
+                }
+                Register::RelativeConstantBuffer {
+                    slot,
+                    index: RelativeIndex {
+                        base,
+                        temporary,
+                        lane,
+                    },
+                }
+            }
             (8, 2) => Register::ConstantBuffer {
                 slot: self.take()?,
                 register: self.take()?,
@@ -581,6 +623,23 @@ impl Program {
                 constants[slot as usize] = true;
                 15
             }
+            Register::RelativeConstantBuffer { slot, index }
+                if self
+                    .dynamic_constants
+                    .get(slot as usize)
+                    .is_some_and(|&dynamic| dynamic) =>
+            {
+                let available = defined
+                    .temps
+                    .get(index.temporary as usize)
+                    .copied()
+                    .unwrap_or_default();
+                if available & (1 << index.lane) == 0 {
+                    return Err(ShaderError::invalid(at, "unwritten DXBC relative index"));
+                }
+                constants[slot as usize] = true;
+                15
+            }
             _ => 0,
         };
         if required & !available != 0 {
@@ -655,6 +714,7 @@ impl Program {
             declared_depth: false,
             temporaries: 0,
             constants: Vec::new(),
+            dynamic_constants: [false; MAX_CONSTANT_SLOTS],
             textures: Vec::new(),
             samplers: Vec::new(),
             sample_pairs: Vec::new(),
@@ -867,7 +927,7 @@ impl Program {
                     }
                 }
                 89 => {
-                    if controls != 0 {
+                    if !matches!(controls, 0 | 0x800) {
                         return Err(ShaderError::unsupported(
                             at,
                             "dynamic DXBC constant buffer indexing",
@@ -884,6 +944,7 @@ impl Program {
                             "DXBC constant buffer declaration operand",
                         ));
                     };
+                    let registers = if registers == 0 { 4096 } else { registers };
                     if !matches!(operand.modifier, Modifier::Identity)
                         || slot as usize >= MAX_CONSTANT_SLOTS
                         || !(1..=4096).contains(&registers)
@@ -897,6 +958,7 @@ impl Program {
                     program
                         .constants
                         .push(ComputeConstantBuffer { slot, registers });
+                    program.dynamic_constants[slot as usize] = controls == 0x800;
                 }
                 95..=103 => {
                     let file = if code <= 100 {

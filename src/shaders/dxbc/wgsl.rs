@@ -53,6 +53,16 @@ fn register(reg: Register, stage: Stage) -> String {
         Register::ConstantBuffer { slot, register } => {
             format!("{}[{register}]", scoped_constant(stage, slot))
         }
+        Register::RelativeConstantBuffer { slot, index } => {
+            let name = scoped_constant(stage, slot);
+            let lane = lane(index.lane);
+            let temporary = index.temporary;
+            if index.base == 0 {
+                format!("dx_read_{name}(r{temporary}.{lane})")
+            } else {
+                format!("dx_read_{name}(r{temporary}.{lane} + {}u)", index.base)
+            }
+        }
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
         }
@@ -718,6 +728,30 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
     }
 }
 
+fn emit_constants(result: &mut String, shader: &Shader) {
+    let start = if shader.stage == Stage::Pixel { 14 } else { 0 };
+    for cb in &shader.program.constants {
+        let binding = start + cb.slot;
+        let name = scoped_constant(shader.stage, cb.slot);
+        let registers = cb.registers;
+        writeln!(
+            result,
+            "@group(0) @binding({binding}) var<uniform> {name}: array<{BITS}, {registers}>;"
+        )
+        .unwrap();
+        if shader.program.dynamic_constants[cb.slot as usize] {
+            writeln!(
+                result,
+                "fn dx_read_{name}(index: u32) -> {BITS} {{
+                if index >= {registers}u {{ return {BITS}(0u); }}
+                return {name}[index];
+            }}"
+            )
+            .unwrap();
+        }
+    }
+}
+
 pub(super) fn link(
     vertex: &Shader,
     pixel: &Shader,
@@ -745,16 +779,7 @@ pub(super) fn link(
         result.push_str("@group(1) @binding(0) var<uniform> dx_draw_offsets: vec4<u32>;\n");
     }
     for shader in [vertex, pixel] {
-        for cb in &shader.program.constants {
-            let binding = cb.slot + if shader.stage == Stage::Vertex { 0 } else { 14 };
-            let name = scoped_constant(shader.stage, cb.slot);
-            writeln!(
-                result,
-                "@group(0) @binding({binding}) var<uniform> {name}: array<{BITS}, {}>;",
-                cb.registers
-            )
-            .unwrap();
-        }
+        emit_constants(&mut result, shader);
         for texture in &shader.program.textures {
             let binding = texture.binding();
             let texture_type = match texture.dimension {

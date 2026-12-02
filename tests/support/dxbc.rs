@@ -42,6 +42,30 @@ pub fn mrt_depth_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn constant_index_vertex_shader(index: i32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0
+        0x0300_0065, 0x0010_2012, 0, // dcl_output o0.x
+        0x0400_0067, 0x0010_20f2, 1, 1, // dcl_output_siv o1, position
+        0x0500_0036, 0x0010_2012, 0, 0x0000_4001, index as u32, // mov o0.x, l(index)
+        0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 0, // mov o1, v0
+        0x0100_003e,
+    ];
+    let mut bytes = shader(
+        0x0001_0040,
+        &[("POSITION", 0, 0)],
+        &[("A", 0, 0), ("SV_Position", 1, 1)],
+        &instructions,
+    );
+    let signatures = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    let entry = signatures + 16;
+    bytes[entry + 12] = 2; // Signed integer varying A.
+    bytes[entry + 20] = 1; // .x only.
+    bytes
+}
+
+#[allow(dead_code)]
 pub fn constant_vertex_shader() -> Vec<u8> {
     vertex(true, "POSITION")
 }

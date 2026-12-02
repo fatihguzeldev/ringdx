@@ -2,9 +2,11 @@ use super::super::{Renderer, Result, image, typed};
 use crate::{
     graphics::{
         Image, PixelFormat, RenderError, TypedFormat,
-        modern::{Dispatch, StorageTexture},
+        modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
-    shaders::dxbc::{StorageTextureUse, TextureComponent, TextureDimension},
+    shaders::dxbc::{
+        PIXEL_STORAGE_TEXTURE_BASE, StorageTextureUse, TextureComponent, TextureDimension,
+    },
 };
 use wgpu::{
     StorageTextureAccess as Access, TextureFormat as W, TextureFormatFeatureFlags as Flags,
@@ -184,6 +186,38 @@ impl<'a> Inputs<'a> {
             + u32::from(dispatch.shader.uses_texture_load());
         inputs.validate_budget(renderer, storage + counters, uniforms)?;
         Ok(inputs)
+    }
+
+    pub(in crate::webgpu) fn for_pixel(
+        renderer: &Renderer,
+        draw: &Draw<'a>,
+        group: u32,
+    ) -> Result<Self> {
+        Self::prepare(
+            renderer,
+            &draw.pipeline.pixel_storage_textures,
+            |slot| {
+                draw.pixel_storage_textures
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .map(StorageTextureView::as_storage_texture)
+            },
+            draw.attachments()
+                .chain(draw.textures.iter().flat_map(|slots| {
+                    slots
+                        .iter()
+                        .flatten()
+                        .flat_map(|texture| texture.levels.iter())
+                })),
+            Slots {
+                group,
+                binding_base: PIXEL_STORAGE_TEXTURE_BASE,
+            },
+        )
+    }
+
+    pub(in crate::webgpu) fn atomic_count(&self) -> u32 {
+        self.atomics
     }
 
     fn prepare(

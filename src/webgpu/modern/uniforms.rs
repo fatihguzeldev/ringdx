@@ -38,6 +38,7 @@ pub(super) fn storage_bindings(
     pulled: bool,
     remapped: bool,
     pull_varyings: bool,
+    pixel_atomics: u32,
 ) -> Result<u32> {
     let ids = pipeline.uses_vertex_id() || pipeline.uses_instance_id();
     if ids
@@ -50,13 +51,14 @@ pub(super) fn storage_bindings(
     let max_uniform = limits.max_uniform_buffers_per_shader_stage;
     let mut uniforms = [
         load_defaults + u32::from(ids) + u32::from(pulled || remapped),
-        load_defaults + u32::from(!pipeline.pixel_uavs.is_empty()),
+        load_defaults + u32::from(!pipeline.pixel_uavs.is_empty()) + pixel_atomics,
     ];
     let mut storage = [
         if pulled { 3 } else { u32::from(remapped) },
         u32::from(pull_varyings)
             + pipeline.pixel_uavs.len() as u32
-            + u32::from(pipeline.pixel_uav_counter_mask() != 0),
+            + u32::from(pipeline.pixel_uav_counter_mask() != 0)
+            + pixel_atomics,
     ];
     let mut bindings = 0u32;
     let mut slots = 0u32;

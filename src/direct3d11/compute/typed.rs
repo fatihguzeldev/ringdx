@@ -4,19 +4,29 @@ use crate::{
         Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage, queries,
         texture::Allocation,
     },
-    graphics::{Image, modern::TextureDimension},
+    graphics::{
+        Image,
+        modern::{StorageTextureView, TextureDimension},
+    },
 };
 use std::{ops::Range, rc::Rc};
 
 pub(in crate::direct3d11) struct TypedView {
     allocation: Rc<Allocation>,
-    pub(in crate::direct3d11) images: Vec<Image>,
+    pub(in crate::direct3d11) images: Rc<[Image]>,
     pub(super) dimension: TextureDimension,
     mip: u32,
     first_layer: u32,
 }
 
 impl TypedView {
+    pub(in crate::direct3d11) fn packet(&self) -> StorageTextureView {
+        StorageTextureView {
+            images: self.images.clone(),
+            dimension: self.dimension,
+        }
+    }
+
     pub(super) fn overlaps_resource(&self, view: &crate::direct3d11::texture::ViewState) -> bool {
         view.overlaps_subresources(
             &self.allocation,
@@ -173,7 +183,7 @@ impl Device {
             self.clone(),
             Rc::new(TypedView {
                 allocation: allocation.clone(),
-                images,
+                images: images.into(),
                 dimension,
                 mip,
                 first_layer,

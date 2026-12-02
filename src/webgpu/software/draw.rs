@@ -17,6 +17,7 @@ use crate::{
     },
     webgpu::{
         Renderer, Result,
+        compute::typed,
         geometry::{Page, PrimitiveAssembly},
     },
 };
@@ -29,9 +30,11 @@ use std::{
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
 
+type ProgramKey = (*const Pipeline, Option<typed::Formats>);
+
 #[derive(Default)]
 pub(super) struct State {
-    programs: HashMap<*const Pipeline, (Weak<Pipeline>, Rc<Program>)>,
+    programs: HashMap<ProgramKey, (Weak<Pipeline>, Rc<Program>)>,
     empty: Option<wgpu::Buffer>,
     empty_depth: Option<wgpu::Buffer>,
     empty_count: Option<wgpu::Buffer>,
@@ -68,6 +71,7 @@ impl Program {
         draw: &Draw<'_>,
         stages: &SoftwareStages,
         corners: u32,
+        storage_formats: Option<typed::Formats>,
     ) -> Result<Self> {
         let (outputs, capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
@@ -100,6 +104,14 @@ impl Program {
                 var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
             }".to_owned()
         };
+        if let Some(formats) = storage_formats {
+            fragment = crate::shaders::dxbc::specialize_pixel_storage(
+                &fragment,
+                &draw.pipeline.pixel_storage_textures,
+                &formats.map(|format| format.map(typed::Format::wgsl)),
+                1,
+            );
+        }
         fragment.push_str("
 fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     let center = raster_interpolate(triangle, pixel, reciprocal);
@@ -195,7 +207,8 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
             let (textures, samplers, _) = pixel.texture_resources();
             (!textures.is_empty()
                 || !samplers.is_empty()
-                || !pixel.software_unordered_access().is_empty())
+                || !pixel.software_unordered_access().is_empty()
+                || storage_formats.is_some_and(|formats| formats.iter().any(Option::is_some)))
             .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
         });
         Ok(Self {
@@ -525,16 +538,16 @@ impl Renderer {
             .software
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
-        let counters = if draw.pipeline.pixel_uavs.is_empty() {
-            None
-        } else {
+        let storage_textures = self.prepare_pixel_textures(draw, 1)?;
+        if !draw.pipeline.pixel_uavs.is_empty() || storage_textures.is_some() {
             let pixel_constants = draw
                 .pipeline
                 .constants
                 .iter()
                 .filter(|constant| constant.stage == crate::shaders::ShaderStage::Pixel)
                 .count() as u32;
-            let required_uniforms = 2
+            let required_uniforms = 1
+                + u32::from(!draw.pipeline.pixel_uavs.is_empty())
                 + pixel_constants
                 + u32::from(
                     stages
@@ -550,9 +563,13 @@ impl Renderer {
             {
                 return Err(RenderError::Unsupported);
             }
-            self.prepare_pixel_uavs(draw)?
-        };
-        let key = Rc::as_ptr(draw.pipeline);
+            if let Some(textures) = &storage_textures {
+                textures.validate_budget(self, storage, required_uniforms)?;
+            }
+        }
+        let counters = self.prepare_pixel_uavs(draw)?;
+        let storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
+        let key = (Rc::as_ptr(draw.pipeline), storage_formats);
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
             program.clone()
@@ -560,7 +577,13 @@ impl Renderer {
             state
                 .programs
                 .retain(|_, (owner, _)| owner.strong_count() > 0);
-            let program = Rc::new(Program::new(&self.device, draw, stages, corners)?);
+            let program = Rc::new(Program::new(
+                &self.device,
+                draw,
+                stages,
+                corners,
+                storage_formats,
+            )?);
             state
                 .programs
                 .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
@@ -579,6 +602,7 @@ impl Renderer {
                     stages.pixel.as_deref().unwrap(),
                     layout,
                     *uses_load,
+                    storage_textures.as_ref(),
                 )
             })
             .transpose()?;
@@ -746,6 +770,12 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, true);
+        }
+        let typed = fragment_resources
+            .as_ref()
+            .and_then(|resources| resources.typed.as_ref());
+        if let Some(typed) = typed {
+            typed.copy_in(&mut encoder);
         }
         colors.read(&mut self.software.native, &self.device, &mut encoder);
         if !paged {
@@ -954,8 +984,12 @@ impl Renderer {
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, false);
         }
+        if let Some(typed) = typed {
+            typed.copy_out(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
         self.mark_pixel_uavs(draw);
+        self.mark_pixel_textures(draw);
         for scope in scopes.iter().chain(draw.occlusion_counts) {
             self.mark_buffer_memory_written(scope);
         }

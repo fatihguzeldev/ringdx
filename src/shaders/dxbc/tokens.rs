@@ -1685,7 +1685,7 @@ impl Program {
                     );
                     program.shared_words += words;
                 }
-                156 if stage == Stage::Compute => {
+                156 if stage == Stage::Compute || stage == Stage::Pixel && version == (5, 0) => {
                     let operand = operands.operand()?;
                     let Register::Uav(slot) = operand.register else {
                         return Err(ShaderError::invalid(at, "invalid DXBC typed UAV register"));
@@ -2424,7 +2424,9 @@ impl Program {
                         signed: code == 38,
                     });
                 }
-                164 if stage == Stage::Compute && controls == 0 => {
+                164 if controls == 0
+                    && (stage == Stage::Compute || stage == Stage::Pixel && version == (5, 0)) =>
+                {
                     declarations = false;
                     let destination = operands.operand()?;
                     let Register::Uav(slot) = destination.register else {
@@ -2786,7 +2788,9 @@ impl Program {
                         binding.mark_use(&mut used_storage, &mut used_shared);
                         (1, &sources[..source_count - 1])
                     } else if matches!(operation, Op::LoadTyped) {
-                        if stage != Stage::Compute || controls != 0 {
+                        if !(stage == Stage::Compute || stage == Stage::Pixel && version == (5, 0))
+                            || controls != 0
+                        {
                             return Err(ShaderError::unsupported(
                                 at,
                                 "DXBC typed UAV load controls or stage",

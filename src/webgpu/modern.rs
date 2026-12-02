@@ -8,7 +8,7 @@ mod uniforms;
 
 pub(super) use input::guest_streams;
 
-use super::{Renderer, Resident, Result, image};
+use super::{Renderer, Resident, Result, compute::typed, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
     modern::{
@@ -130,6 +130,7 @@ impl Bindings {
         key: &pipeline::Key,
         draw: &Draw<'_>,
         original_ids: Option<&input::pack::OriginalIds>,
+        storage_textures: Option<&typed::Inputs<'_>>,
     ) -> bool {
         &self.key == key
             && (!key.pulled || self.pulled_indices.as_ref() == original_ids.map(|ids| &ids.group))
@@ -155,7 +156,7 @@ impl Bindings {
             && self
                 .textures
                 .as_ref()
-                .is_none_or(|textures| textures.matches(draw))
+                .is_none_or(|textures| textures.matches(draw, storage_textures))
     }
 }
 
@@ -535,7 +536,9 @@ impl Renderer {
             .map(|args| &args.buffer);
         let first_attachment = draw.attachments().next();
         let bounds = first_attachment.map(Image::bounds).or_else(|| {
-            (!draw.pipeline.pixel_uavs.is_empty()).then(|| {
+            (!draw.pipeline.pixel_uavs.is_empty()
+                || !draw.pipeline.pixel_storage_textures.is_empty())
+            .then(|| {
                 // D3D11 §16.11 clips targetless rasterization to a 2D texture's
                 // maximum extent, even when the viewport extends beyond it.
                 let bound = |edge: f32| edge.clamp(0., 16_384.) as u32;
@@ -821,6 +824,7 @@ impl Renderer {
             );
         }
         textures::validate(draw, &self.limits, self.device.features())?;
+        let storage_textures = self.prepare_pixel_textures(draw, textures::GROUP)?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
         let storage_constants = uniforms::storage_bindings(
             draw.pipeline,
@@ -828,9 +832,12 @@ impl Renderer {
             pulled,
             remap_ids.is_some(),
             pull_varyings,
+            storage_textures
+                .as_ref()
+                .map_or(0, typed::Inputs::atomic_count),
         )?;
         let counters = self.prepare_pixel_uavs(draw)?;
-        let key = pipeline::Key::new(
+        let mut key = pipeline::Key::new(
             draw,
             validated.strides,
             depth_format,
@@ -839,17 +846,19 @@ impl Renderer {
             [remap_ids.is_some(), pulled, pull_varyings],
             storage_constants,
         );
+        key.storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
             .modern
             .recent
             .iter()
             .flatten()
-            .find(|entry| entry.matches(&key, draw, remap_ids))
+            .find(|entry| entry.matches(&key, draw, remap_ids, storage_textures.as_ref()))
         {
             recent.clone()
         } else {
-            let new = Rc::new(self.modern_bindings(key, draw, remap_ids)?);
+            let new =
+                Rc::new(self.modern_bindings(key, draw, remap_ids, storage_textures.as_ref())?);
             self.modern.recent.rotate_right(1);
             self.modern.recent[0] = Some(new.clone());
             new
@@ -899,6 +908,10 @@ impl Renderer {
             .pulled
             .clone()
             .or_else(|| remap_ids.map(|ids| ids.group.clone()));
+        let storage_bindings = storage_textures
+            .is_some()
+            .then(|| bindings.textures.clone())
+            .flatten();
         self.modern.commands.push(Command {
             bindings,
             occlusion_run,
@@ -944,9 +957,13 @@ impl Renderer {
         {
             resident.revision.set(z.mark_gpu_write());
         }
-        if !draw.pipeline.pixel_uavs.is_empty() {
-            self.flush_modern_with_counters(counters.as_ref());
+        if !draw.pipeline.pixel_uavs.is_empty() || storage_textures.is_some() {
+            let typed = storage_bindings
+                .as_ref()
+                .and_then(|bindings| bindings.typed.as_ref());
+            self.flush_modern_with_uavs(counters.as_ref(), typed);
             self.mark_pixel_uavs(draw);
+            self.mark_pixel_textures(draw);
         }
         Ok(())
     }
@@ -1075,13 +1092,14 @@ impl Renderer {
         key: pipeline::Key,
         draw: &Draw<'_>,
         remap: Option<&input::pack::OriginalIds>,
+        storage_textures: Option<&typed::Inputs<'_>>,
     ) -> Result<Bindings> {
         let (pipeline, [constants, textures]) =
             self.modern.pipeline(&key, draw.pipeline, &self.device)?;
         // Sampling a pending write may submit the earlier pass before this draw is recorded.
         let textures = textures
             .as_ref()
-            .map(|layout| self.modern_textures(draw, layout))
+            .map(|layout| self.modern_textures(draw, layout, storage_textures))
             .transpose()?;
         let mut buffer = |data: &BufferData, offset| -> Result<Binding> {
             let (source, buffer) = match data {
@@ -1136,10 +1154,14 @@ impl Renderer {
     }
 
     pub(super) fn flush_modern(&mut self) {
-        self.flush_modern_with_counters(None);
+        self.flush_modern_with_uavs(None, None);
     }
 
-    fn flush_modern_with_counters(&mut self, counters: Option<&super::compute::CounterCopies>) {
+    fn flush_modern_with_uavs(
+        &mut self,
+        counters: Option<&super::compute::CounterCopies>,
+        typed: Option<&typed::Resources>,
+    ) {
         let Some(batch) = self.modern.pass.take() else {
             return;
         };
@@ -1156,6 +1178,9 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(counters) = counters {
             counters.transfer(&mut encoder, true);
+        }
+        if let Some(typed) = typed {
+            typed.copy_in(&mut encoder);
         }
         {
             let colors = batch.colors.each_ref().map(|color| {
@@ -1314,6 +1339,9 @@ impl Renderer {
         self.modern.occlusion.resolve(&self.device, &mut encoder);
         if let Some(counters) = counters {
             counters.transfer(&mut encoder, false);
+        }
+        if let Some(typed) = typed {
+            typed.copy_out(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;

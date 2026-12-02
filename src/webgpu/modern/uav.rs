@@ -1,6 +1,6 @@
 use super::super::{
     Renderer, Result,
-    compute::{COUNTER_BYTES, CounterCopies},
+    compute::{COUNTER_BYTES, CounterCopies, typed},
 };
 use crate::{
     graphics::{
@@ -114,6 +114,38 @@ fn range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u32, u32)> {
 }
 
 impl Renderer {
+    pub(in crate::webgpu) fn prepare_pixel_textures<'a>(
+        &mut self,
+        draw: &Draw<'a>,
+        group: u32,
+    ) -> Result<Option<typed::Inputs<'a>>> {
+        if draw.pipeline.pixel_storage_textures.is_empty() {
+            return Ok(None);
+        }
+        let inputs = typed::Inputs::for_pixel(self, draw, group)?;
+        inputs.validate_budget(self, 0, 0)?;
+        self.flush()?;
+        for plane in inputs.images() {
+            self.realize(plane, true)?;
+        }
+        Ok(Some(inputs))
+    }
+
+    pub(in crate::webgpu) fn mark_pixel_textures(&mut self, draw: &Draw<'_>) {
+        for binding in &draw.pipeline.pixel_storage_textures {
+            if binding.write
+                && let Some(view) = draw
+                    .pixel_storage_textures
+                    .get(binding.slot as usize)
+                    .and_then(Option::as_ref)
+            {
+                for image in view.images.iter() {
+                    self.mark(image);
+                }
+            }
+        }
+    }
+
     pub(in crate::webgpu) fn prepare_pixel_uavs(
         &mut self,
         draw: &Draw<'_>,

@@ -111,6 +111,8 @@ pub struct ConstantBuffer {
 pub(crate) const PIXEL_UAV_BINDING_BASE: u32 = TEXTURE_LOAD_DEFAULTS_BINDING + 1;
 pub(crate) const PIXEL_UAV_BOUNDS_BINDING: u32 = PIXEL_UAV_BINDING_BASE + 8;
 pub(crate) const PIXEL_UAV_COUNTERS_BINDING: u32 = PIXEL_UAV_BOUNDS_BINDING + 1;
+pub(crate) const PIXEL_STORAGE_TEXTURE_BASE: u32 = PIXEL_UAV_COUNTERS_BINDING + 1;
+const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
@@ -227,7 +229,12 @@ impl ComputeShader {
         let mut source = wgsl::emit_compute(&shader);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
-        wgsl::emit_storage_textures(&mut source, &shader.program.storage_textures, &[None; 8]);
+        wgsl::emit_storage_textures(
+            &mut source,
+            &shader.program.storage_textures,
+            &[None; 8],
+            [STORAGE_TEXTURE_GROUP, 0],
+        );
         Ok(Self {
             source,
             #[cfg(target_arch = "wasm32")]
@@ -256,7 +263,12 @@ impl ComputeShader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn source_with_storage_textures(&self, formats: &[Option<&str>; 8]) -> String {
         let mut source = self.source[..self.storage_suffix].to_owned();
-        wgsl::emit_storage_textures(&mut source, &self.storage_textures, formats);
+        wgsl::emit_storage_textures(
+            &mut source,
+            &self.storage_textures,
+            formats,
+            [STORAGE_TEXTURE_GROUP, 0],
+        );
         source
     }
 
@@ -703,7 +715,7 @@ impl Shader {
     }
 
     pub(crate) fn has_unordered_access(&self) -> bool {
-        !self.program.storage.is_empty()
+        !self.program.storage.is_empty() || !self.program.storage_textures.is_empty()
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -826,6 +838,38 @@ impl Shader {
     }
 }
 
+fn emit_pixel_storage_fallback(source: &mut String, pixel: &Shader) {
+    if !pixel.program.storage_textures.is_empty() {
+        source.push_str(PIXEL_STORAGE_FALLBACK);
+        wgsl::emit_storage_textures(
+            source,
+            &pixel.program.storage_textures,
+            &[None; 8],
+            [SAMPLED_RESOURCE_GROUP, PIXEL_STORAGE_TEXTURE_BASE],
+        );
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn specialize_pixel_storage(
+    source: &str,
+    bindings: &[StorageTextureUse],
+    formats: &[Option<&str>; 8],
+    group: u32,
+) -> String {
+    let (source, _) = source
+        .rsplit_once(PIXEL_STORAGE_FALLBACK)
+        .expect("typed pixel shader contains storage bindings");
+    let mut source = source.to_owned();
+    wgsl::emit_storage_textures(
+        &mut source,
+        bindings,
+        formats,
+        [group, PIXEL_STORAGE_TEXTURE_BASE],
+    );
+    source
+}
+
 #[derive(Debug)]
 pub struct Pipeline {
     source: String,
@@ -840,6 +884,7 @@ pub struct Pipeline {
     pixel_target_write_masks: [u8; 8],
     pixel_target_components: [Option<ComponentType>; 8],
     pixel_uavs: Vec<StorageUse>,
+    pixel_storage_textures: Vec<StorageTextureUse>,
     pixel_counter_mask: u8,
     writes_depth: bool,
     writes_coverage: bool,
@@ -940,6 +985,7 @@ impl Pipeline {
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
             pixel_uavs: pixel.program.storage.clone(),
+            pixel_storage_textures: pixel.program.storage_textures.clone(),
             pixel_counter_mask: pixel
                 .program
                 .counters
@@ -1008,6 +1054,10 @@ impl Pipeline {
 
     pub fn pixel_uav_counter_mask(&self) -> u8 {
         self.pixel_counter_mask
+    }
+
+    pub fn pixel_storage_textures(&self) -> &[StorageTextureUse] {
+        &self.pixel_storage_textures
     }
 
     pub fn pixel_unordered_access(&self) -> &[StorageUse] {

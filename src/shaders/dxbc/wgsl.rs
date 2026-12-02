@@ -1237,5 +1237,6 @@ pub(super) fn link(
     result.push_str("}\n");
     emit_vertex(&mut result, vertex, position, &varyings);
     emit_pixel(&mut result, pixel, &varyings, false);
+    crate::shaders::dxbc::emit_pixel_storage_fallback(&mut result, pixel);
     Ok((result, varyings.len() as u32))
 }

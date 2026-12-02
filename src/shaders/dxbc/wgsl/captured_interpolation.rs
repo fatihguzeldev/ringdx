@@ -121,5 +121,6 @@ struct LinkedVaryings {{
         .unwrap();
     }
     emit_pixel(&mut result, pixel, &varyings, true);
+    crate::shaders::dxbc::emit_pixel_storage_fallback(&mut result, pixel);
     Ok(result)
 }

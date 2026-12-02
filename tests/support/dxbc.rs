@@ -1993,6 +1993,32 @@ pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn pixel_typed_texture_uav_shader(array: bool) -> Vec<u8> {
+    let dimension = if array { 8 } else { 3 };
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_009c | (dimension << 11), 0x0011_e000, 3, 0x4444, // uint texture UAV u3
+        0x0400_009e, 0x0011_e000, 1, 16, // structured output UAV u1
+        0x0200_0068, 1,
+    ];
+    if array {
+        // Add to (1,0,1) in the view, exposing the ordered result through a typed load.
+        #[rustfmt::skip]
+        instructions.extend([0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 3, 0x0000_4002, 1, 0, 1, 0, 0x0000_4001, 7]);
+    } else {
+        #[rustfmt::skip]
+        instructions.extend([0x0d00_00a4, 0x0011_e0f2, 3, 0x0000_4002, 1, 0, 0, 0, 0x0000_4002, 99, 0, 0, 0]);
+    }
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0a00_00a3, 0x0010_00f2, 0, 0x0000_4002, 1, 0, u32::from(array), 0, 0x0011_ee46, 3,
+        0x0900_00a8, 0x0011_e0f2, 1, 0x0000_4001, 0, 0x0000_4001, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ]);
+    shader(0x50, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_typed_uav_shader(component: u32, mask: u32, load: bool) -> Vec<u8> {
     compute_typed_uav_at(component, mask, load, 3, [1, 0, 0])
 }

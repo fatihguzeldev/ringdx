@@ -1820,3 +1820,27 @@ fn links_pixel_append_and_consume_with_one_counter_binding() {
         .unwrap();
     }
 }
+
+#[test]
+fn reflects_pixel_typed_texture_access_and_atomic_mode() {
+    let vertex = Shader::parse(
+        &fixtures::position_only_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    for array in [false, true] {
+        let pixel = Shader::parse(
+            &fixtures::pixel_typed_texture_uav_shader(array),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        let linked = Pipeline::link(&vertex, &pixel).unwrap();
+        let [storage] = linked.pixel_storage_textures() else {
+            panic!("one typed texture UAV");
+        };
+        assert_eq!(storage.slot, 3);
+        assert!(storage.read && storage.write);
+        assert_eq!(storage.atomic(), array);
+        naga::front::wgsl::parse_str(linked.source()).unwrap();
+    }
+}

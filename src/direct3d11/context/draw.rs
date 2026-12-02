@@ -27,6 +27,7 @@ pub(super) struct PreparedDraw {
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; DRAW_RESOURCE_STAGES],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
+    pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
     viewport: modern::Viewport,
     output: DrawOutput,
@@ -373,6 +374,16 @@ impl ContextState {
                 .and_then(|shader| shader.unordered_access_counter(usage.slot));
             slots[usage.slot as usize] = bindings.om.buffer_packet(*usage, counter)?;
         }
+        let mut pixel_storage_textures = Vec::new();
+        for usage in &pipeline.pixel_storage_textures {
+            let slot = usage.slot as usize;
+            if let Some(view) = bindings.om.texture_packet(usage.slot)? {
+                if pixel_storage_textures.len() <= slot {
+                    pixel_storage_textures.resize(slot + 1, None);
+                }
+                pixel_storage_textures[slot] = Some(view);
+            }
+        }
         let mut samplers = [[None; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES];
         for sampler in pipeline
             .samplers()
@@ -471,6 +482,7 @@ impl ContextState {
             constants,
             textures,
             pixel_uavs,
+            pixel_storage_textures,
             samplers,
             viewport,
             output: bindings.output.prepare(
@@ -797,6 +809,7 @@ impl PreparedDraw {
             constants: [&self.constants[0], &self.constants[1]],
             textures: [&self.textures[0], &self.textures[1]],
             pixel_uavs: &self.pixel_uavs,
+            pixel_storage_textures: &self.pixel_storage_textures,
             samplers: [&self.samplers[0], &self.samplers[1]],
             range,
             base_vertex,

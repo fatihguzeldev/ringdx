@@ -49,5 +49,6 @@ fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, inpu
         "out.coverage = 0xffffffffu;\n"
     });
     source.push_str("return out;\n}\n");
+    crate::shaders::dxbc::emit_pixel_storage_fallback(&mut source, shader);
     source
 }

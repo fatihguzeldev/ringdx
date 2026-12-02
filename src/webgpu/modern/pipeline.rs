@@ -1,3 +1,4 @@
+use super::super::compute::typed;
 use super::{
     State,
     input::{self, INPUT_SLOTS},
@@ -31,6 +32,7 @@ pub(super) struct Key {
     pub(super) pulled: bool,
     pub(super) pull_varyings: bool,
     storage_constants: u32,
+    pub(super) storage_formats: Option<typed::Formats>,
 }
 
 impl Key {
@@ -99,6 +101,7 @@ impl Key {
             pulled,
             pull_varyings,
             storage_constants,
+            storage_formats: None,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -190,7 +193,18 @@ impl State {
                 )
                 .map_err(|_| RenderError::InvalidCall)?,
             )
-        } else if key.pulled {
+        } else {
+            std::borrow::Cow::Borrowed(program.source.as_ref())
+        };
+        if let Some(formats) = key.storage_formats {
+            source = std::borrow::Cow::Owned(crate::shaders::dxbc::specialize_pixel_storage(
+                &source,
+                &program.pixel_storage_textures,
+                &formats.map(|format| format.map(typed::Format::wgsl)),
+                textures::GROUP,
+            ));
+        }
+        if key.pulled && !key.pull_varyings {
             let captured;
             let vertex = match program.software.as_ref().map(|stages| &stages.vertex) {
                 Some(SoftwareVertex::Guest(vertex)) => vertex.as_ref(),
@@ -201,16 +215,12 @@ impl State {
                 }
                 None => return Err(RenderError::Unsupported),
             };
-            let mut source = String::from(program.source.as_ref());
-            source.push_str(&vertex.vertex_pull_source(
+            source.to_mut().push_str(&vertex.vertex_pull_source(
                 &program.inputs,
                 &key.strides,
                 key.remap_vertex_id,
             ));
-            std::borrow::Cow::Owned(source)
-        } else {
-            std::borrow::Cow::Borrowed(program.source.as_ref())
-        };
+        }
         if key.storage_constants != 0 {
             source =
                 std::borrow::Cow::Owned(uniforms::storage_source(&source, key.storage_constants));
@@ -256,7 +266,7 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants, key.storage_constants);
-        let textures = textures::layout(device, program);
+        let textures = textures::layout(device, program, key.storage_formats.as_ref());
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
         let auxiliary = if key.pulled {

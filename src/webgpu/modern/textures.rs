@@ -1,4 +1,4 @@
-use super::super::{Renderer, Result, image};
+use super::super::{Renderer, Result, compute::typed, image};
 use super::uav;
 use crate::shaders::dxbc::texture_load_vectors;
 use crate::{
@@ -11,8 +11,8 @@ use crate::{
         },
     },
     shaders::dxbc::{
-        ComputeShader, ResourceStage, SamplePair, SampledResources, SamplerUse, Shader, StorageUse,
-        TextureUse,
+        ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
+        SamplerUse, Shader, StorageTextureUse, StorageUse, TextureUse,
     },
 };
 use std::{
@@ -67,6 +67,7 @@ struct Resources<'a> {
     defaults: Option<wgpu::ShaderStages>,
     pixel_uavs: &'a [StorageUse],
     pixel_counters: bool,
+    pixel_storage: &'a [StorageTextureUse],
 }
 
 impl<'a> From<&'a Pipeline> for Resources<'a> {
@@ -77,6 +78,7 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
             pairs: program.sample_pairs(),
             pixel_uavs: &program.pixel_uavs,
             pixel_counters: program.pixel_uav_counter_mask() != 0,
+            pixel_storage: &program.pixel_storage_textures,
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
@@ -92,6 +94,7 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             pairs: program.sample_pairs(),
             pixel_uavs: &[],
             pixel_counters: false,
+            pixel_storage: &[],
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::COMPUTE),
@@ -107,6 +110,7 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
             pairs: resources.pairs,
             pixel_uavs: &[],
             pixel_counters: false,
+            pixel_storage: &[],
             defaults: resources
                 .uses_texture_load
                 .then_some(wgpu::ShaderStages::COMPUTE),
@@ -332,22 +336,36 @@ fn validate_depth_view(
     Ok(())
 }
 
-pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::BindGroupLayout> {
-    resource_layout(device, program.into(), visibility)
+pub(super) fn layout(
+    device: &wgpu::Device,
+    program: &Pipeline,
+    formats: Option<&typed::Formats>,
+) -> Option<wgpu::BindGroupLayout> {
+    resource_layout(device, program.into(), visibility, formats)
 }
 
 pub(in crate::webgpu) fn compute_layout(
     device: &wgpu::Device,
     program: &ComputeShader,
 ) -> Option<wgpu::BindGroupLayout> {
-    resource_layout(device, program.into(), |_| wgpu::ShaderStages::COMPUTE)
+    resource_layout(
+        device,
+        program.into(),
+        |_| wgpu::ShaderStages::COMPUTE,
+        None,
+    )
 }
 
 pub(in crate::webgpu) fn stage_layout(
     device: &wgpu::Device,
     resources: SampledResources<'_>,
 ) -> Option<wgpu::BindGroupLayout> {
-    resource_layout(device, resources.into(), |_| wgpu::ShaderStages::COMPUTE)
+    resource_layout(
+        device,
+        resources.into(),
+        |_| wgpu::ShaderStages::COMPUTE,
+        None,
+    )
 }
 
 pub(in crate::webgpu) fn validate_stage_layout(
@@ -380,10 +398,15 @@ fn resource_layout(
     device: &wgpu::Device,
     program: Resources<'_>,
     visibility: fn(ResourceStage) -> wgpu::ShaderStages,
+    formats: Option<&typed::Formats>,
 ) -> Option<wgpu::BindGroupLayout> {
     let textures = program.textures;
     let samplers = program.samplers;
-    if textures.is_empty() && samplers.is_empty() && program.pixel_uavs.is_empty() {
+    if textures.is_empty()
+        && samplers.is_empty()
+        && program.pixel_uavs.is_empty()
+        && formats.is_none_or(|slots| slots.iter().all(Option::is_none))
+    {
         return None;
     }
     let mut entries = Vec::with_capacity(textures.len() + samplers.len());
@@ -429,6 +452,15 @@ fn resource_layout(
         });
     }
     uav::layout(&mut entries, program.pixel_uavs, program.pixel_counters);
+    if let Some(formats) = formats {
+        typed::extend_layout(
+            &mut entries,
+            formats,
+            program.pixel_storage,
+            PIXEL_STORAGE_TEXTURE_BASE,
+            wgpu::ShaderStages::FRAGMENT,
+        );
+    }
     Some(
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D shader resources"),
@@ -447,19 +479,29 @@ struct View {
 
 pub(in crate::webgpu) struct Bindings {
     pub group: wgpu::BindGroup,
+    pub(in crate::webgpu) typed: Option<typed::Resources>,
     views: Vec<Option<View>>,
     storage: [Option<uav::Key>; 8],
     samplers: Vec<Option<SamplerDesc>>,
 }
 
 impl Bindings {
-    pub(super) fn matches(&self, draw: &Draw<'_>) -> bool {
-        self.matches_resources(
-            draw.pipeline.as_ref().into(),
-            |binding| view(draw, binding.stage, binding.slot),
-            |binding| sampler(draw, binding.stage, binding.slot),
-            &uav::keys(&draw.pipeline.pixel_uavs, draw.pixel_uavs),
-        )
+    pub(super) fn matches(&self, draw: &Draw<'_>, typed: Option<&typed::Inputs<'_>>) -> bool {
+        self.matches_typed(typed)
+            && self.matches_resources(
+                draw.pipeline.as_ref().into(),
+                |binding| view(draw, binding.stage, binding.slot),
+                |binding| sampler(draw, binding.stage, binding.slot),
+                &uav::keys(&draw.pipeline.pixel_uavs, draw.pixel_uavs),
+            )
+    }
+
+    fn matches_typed(&self, typed: Option<&typed::Inputs<'_>>) -> bool {
+        match (&self.typed, typed) {
+            (Some(bound), Some(inputs)) => inputs.matches_resources(bound),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     fn matches_resources<'a>(
@@ -646,13 +688,14 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         layout: &wgpu::BindGroupLayout,
+        typed: Option<&typed::Inputs<'_>>,
     ) -> Result<Rc<Bindings>> {
         self.resource_bindings(
             draw.pipeline.as_ref().into(),
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
-            draw.pixel_uavs,
+            (draw.pixel_uavs, typed),
         )
     }
 
@@ -699,7 +742,7 @@ impl Renderer {
                 .copied()
                 .flatten()
         };
-        self.dispatch_resource_bindings(program, layout, view, sampler, &[])
+        self.dispatch_resource_bindings(program, layout, view, sampler, (&[], None))
     }
 
     pub(in crate::webgpu) fn software_fragment_resources(
@@ -708,6 +751,7 @@ impl Renderer {
         shader: &Shader,
         layout: &wgpu::BindGroupLayout,
         uses_texture_load: bool,
+        typed: Option<&typed::Inputs<'_>>,
     ) -> Result<Rc<Bindings>> {
         let (textures, samplers, pairs) = shader.texture_resources();
         let resources = Resources {
@@ -717,6 +761,7 @@ impl Renderer {
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
             pixel_uavs: shader.software_unordered_access(),
             pixel_counters: draw.pipeline.pixel_uav_counter_mask() != 0,
+            pixel_storage: &draw.pipeline.pixel_storage_textures,
         };
         for binding in textures {
             if let Some(view) = view(draw, binding.stage, binding.slot)
@@ -733,7 +778,7 @@ impl Renderer {
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
-            draw.pixel_uavs,
+            (draw.pixel_uavs, typed),
         )
     }
 
@@ -743,7 +788,7 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
-        pixel_uavs: &[Option<StorageView>],
+        storage: (&[Option<StorageView>], Option<&typed::Inputs<'_>>),
     ) -> Result<Rc<Bindings>> {
         let feature = self.device.features();
         for &binding in program.textures {
@@ -767,7 +812,7 @@ impl Renderer {
                 }
             }
         }
-        self.resource_bindings(program, layout, view, sampler, pixel_uavs)
+        self.resource_bindings(program, layout, view, sampler, storage)
     }
 
     fn resource_bindings<'a>(
@@ -776,8 +821,9 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
-        pixel_uavs: &[Option<StorageView>],
+        storage: (&[Option<StorageView>], Option<&typed::Inputs<'_>>),
     ) -> Result<Rc<Bindings>> {
+        let (pixel_uavs, typed) = storage;
         let storage = uav::keys(program.pixel_uavs, pixel_uavs);
         if let Some((_, bound)) =
             self.modern
@@ -787,6 +833,7 @@ impl Renderer {
                 .flatten()
                 .find(|(previous, bound)| {
                     previous == layout
+                        && bound.matches_typed(typed)
                         && bound.matches_resources(program, &view, &sampler, &storage)
                 })
         {
@@ -970,6 +1017,12 @@ impl Renderer {
         if let Some(storage) = &storage_resources {
             entries.extend(storage.entries());
         }
+        let typed = typed
+            .map(|inputs| inputs.resources(self, program.pixel_storage))
+            .transpose()?;
+        if let Some(typed) = &typed {
+            entries.extend(typed.entries(PIXEL_STORAGE_TEXTURE_BASE));
+        }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D shader resources"),
             layout,
@@ -977,6 +1030,7 @@ impl Renderer {
         });
         let bindings = Rc::new(Bindings {
             group,
+            typed,
             views,
             storage,
             samplers,

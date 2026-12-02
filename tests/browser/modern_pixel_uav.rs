@@ -9,7 +9,7 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull, SignedRect,
+                Cull, SignedRect, TypedFormat,
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
@@ -225,6 +225,71 @@ impl Probe {
             return Err(js(format!("Pixel append/consume structured data differed: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+        let typed_readback = device.create_storage_buffer(
+            BufferDesc {byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default},
+            BufferLayout::Structured {stride: 16}, None,
+        ).map_err(js)?;
+        let typed_result = device.create_buffer_unordered_access_view(&typed_readback, 0..4).map_err(js)?;
+        for (array, target, written, changed_layer) in [
+            (false, Some(&rtv), 99u32, 0u32),
+            (true, None, 7u32, 2u32),
+        ] {
+            let typed_desc = Texture2DDesc {
+                width: 2, height: 1, mip_levels: 1,
+                format: PixelFormat::Typed(TypedFormat::R32Uint),
+                bind: TextureBind::UNORDERED_ACCESS,
+                usage: TextureUsage::Default,
+            };
+            let create = |desc| {
+                if array {device.create_texture_2d_array(desc, 3, None)}
+                else {device.create_texture_2d(desc, None)}
+            };
+            let texture = create(typed_desc).map_err(js)?;
+            let staging = create(Texture2DDesc {
+                bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..typed_desc
+            }).map_err(js)?;
+            let view = device.create_texture_unordered_access_view_at_layers(
+                &texture, 0, if array {1..3} else {0..1}
+            ).map_err(js)?;
+            let shader = device.create_pixel_shader(&modern_shader_bytes::pixel_typed_texture_uav_shader(array)).map_err(js)?;
+            context.set_pixel_shader(Some(&shader)).map_err(js)?;
+            let targets = [target];
+            context.set_output_merger(
+                Some((&targets[..usize::from(target.is_some())], None)),
+                Some((1, &[
+                    OutputUavSlot {view: Some(OutputUav::Buffer(&typed_result)), initial_count: u32::MAX},
+                    OutputUavSlot {view: None, initial_count: u32::MAX},
+                    OutputUavSlot {view: Some(OutputUav::Texture(&view)), initial_count: u32::MAX},
+                ])),
+            ).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &typed_readback).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&[written, 0, 0, 1u32]) {
+                return Err(js(format!("Pixel typed UAV load disagreed with store/atomic: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &texture).map_err(js)?;
+            for layer in 0..texture.array_size() {
+                let map = context.map_texture_2d(renderer, &staging, 0, layer, MapMode::Read).await.map_err(js)?;
+                let expected = if layer == changed_layer {written} else {0};
+                if &map.bytes().unwrap()[..8] != bytemuck::bytes_of(&[0u32, expected]) {
+                    return Err(js(format!("Pixel typed UAV mutated wrong texel or slice {layer}: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+            }
+            context.set_output_merger(
+                Some((&targets[..usize::from(target.is_some())], None)),
+                Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&typed_result)), initial_count: u32::MAX}])),
+            ).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &typed_readback).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..16] != [0; 16] {
+                return Err(js(format!("Unbinding a pixel texture UAV left its cached view active: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

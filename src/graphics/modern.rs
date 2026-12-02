@@ -75,6 +75,21 @@ pub struct StorageTexture<'a> {
     pub dimension: TextureDimension,
 }
 
+#[derive(Clone, Debug)]
+pub struct StorageTextureView {
+    pub images: Rc<[Image]>,
+    pub dimension: TextureDimension,
+}
+
+impl StorageTextureView {
+    pub fn as_storage_texture(&self) -> StorageTexture<'_> {
+        StorageTexture {
+            images: &self.images,
+            dimension: self.dimension,
+        }
+    }
+}
+
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
     pub predicate: Option<&'a Predicate>,
@@ -417,6 +432,7 @@ pub struct Pipeline {
     pub(crate) pixel_target_write_masks: [u8; 8],
     pub(crate) pixel_target_components: [Option<ComponentType>; 8],
     pub(crate) pixel_uavs: Vec<crate::shaders::dxbc::StorageUse>,
+    pub(crate) pixel_storage_textures: Vec<crate::shaders::dxbc::StorageTextureUse>,
     pub(crate) pixel_counter_mask: u8,
     pub(crate) writes_depth: bool,
     pub(crate) writes_coverage: bool,
@@ -452,6 +468,7 @@ impl Pipeline {
             pixel_target_write_masks: program.pixel_target_write_masks(),
             pixel_target_components: program.pixel_target_components(),
             pixel_uavs: program.pixel_unordered_access().to_vec(),
+            pixel_storage_textures: program.pixel_storage_textures().to_vec(),
             pixel_counter_mask: program.pixel_uav_counter_mask(),
             writes_depth: program.writes_depth(),
             writes_coverage: program.writes_coverage(),
@@ -487,6 +504,7 @@ impl Pipeline {
             pixel_target_write_masks: [0; 8],
             pixel_target_components: [None; 8],
             pixel_uavs: Vec::new(),
+            pixel_storage_textures: Vec::new(),
             pixel_counter_mask: 0,
             writes_depth: false,
             writes_coverage: false,
@@ -770,6 +788,7 @@ pub struct Draw<'a> {
     pub constants: [&'a [Option<BufferData>]; 2],
     pub textures: [&'a [Option<TextureView>]; 2],
     pub pixel_uavs: &'a [Option<StorageView>],
+    pub pixel_storage_textures: &'a [Option<StorageTextureView>],
     pub samplers: [&'a [Option<SamplerDesc>]; 2],
     pub indices: Option<&'a IndexBuffer>,
     pub range: Range<u32>,

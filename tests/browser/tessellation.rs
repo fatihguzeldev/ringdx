@@ -262,6 +262,82 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
 
+
+        let indirect_args = |words: &[u32]| {
+            device.create_indirect_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(words) as u32,
+                    usage: BufferUsage::Default,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::cast_slice(words)),
+            ).map_err(js)
+        };
+        let nonindexed_args = indirect_args(&[0xdeadbeef, 0, 2, 1, 4])?;
+        let nonindexed_count = device.create_buffer_unordered_access_view(&nonindexed_args, 1..2).map_err(js)?;
+        let full_patch_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(6)).map_err(js)?;
+        context.set_compute_shader(Some(&full_patch_count)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&nonindexed_count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect_with_readback(renderer, &nonindexed_args, 4).await.map_err(js)?;
+        if renderer.statistics().readbacks != reads + 1 {
+            return Err(js("GPU-written nonindexed tessellation did not read one indirect packet"));
+        }
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        check_pixels(&map, true)?;
+        map.unmap().map_err(js)?;
+
+        let indexed_args = indirect_args(&[0xdeadbeef, 0, 2, 1, 1, 4])?;
+        let indexed_count = device.create_buffer_unordered_access_view(&indexed_args, 1..2).map_err(js)?;
+        let first_patch_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(3)).map_err(js)?;
+        let first_output = device.create_texture_2d(desc, None).map_err(js)?;
+        let first_target = device.create_render_target_view(&first_output).map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_vertex_buffer(0, Some(&buffer), 28, 0).map_err(js)?;
+        deferred.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
+        deferred.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        deferred.set_hull_shader(Some(&hull)).map_err(js)?;
+        deferred.set_domain_shader(Some(&domain)).map_err(js)?;
+        deferred.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        deferred.set_input_layout(Some(&input)).map_err(js)?;
+        deferred.set_patch_topology(Some(3)).map_err(js)?;
+        deferred.set_viewport(Some(viewport)).map_err(js)?;
+        deferred.set_cull_mode(Cull::None).map_err(js)?;
+        for (view, producer, geometry) in [
+            (&first_target, &first_patch_count, None),
+            (&target, &full_patch_count, Some(&geometry)),
+        ] {
+            deferred.set_geometry_shader(geometry).map_err(js)?;
+            deferred.set_compute_shader(Some(producer)).map_err(js)?;
+            deferred.set_compute_unordered_access_view(0, Some(&indexed_count)).map_err(js)?;
+            deferred.dispatch([1, 1, 1]).map_err(js)?;
+            deferred.set_compute_unordered_access_view(0, None).map_err(js)?;
+            deferred.set_render_target(Some(view)).map_err(js)?;
+            deferred.clear_render_target_view(view, blue).map_err(js)?;
+            deferred.draw_indexed_instanced_indirect(&indexed_args, 4).map_err(js)?;
+        }
+        let commands = deferred.finish_command_list().map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
+        if renderer.statistics().readbacks != reads + 2 {
+            return Err(js("Deferred GPU-produced tessellation arguments did not resolve in command order"));
+        }
+        for (image, green) in [(&first_output, false), (&output, true)] {
+            context.copy_texture_2d(renderer, &readback, image).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+            let right = map.row_pitch() as usize + 6 * 4;
+            let expected = if green { [0, 255, 0, 255] } else { [0, 0, 255, 255] };
+            if map.bytes().unwrap()[right..right + 4] != expected {
+                return Err(js(format!("Deferred tessellation consumed the wrong count: {:?}, expected {expected:?}", &map.bytes().unwrap()[right..right + 4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+
         let wide = device.create_domain_shader(&modern_shader_bytes::wide_tessellation_domain())
             .map_err(|error| js(format!("wide domain shader: {error:?}")))?;
         context.set_domain_shader(Some(&wide)).map_err(js)?;

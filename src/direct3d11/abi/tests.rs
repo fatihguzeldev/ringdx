@@ -2185,3 +2185,185 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
         }
     }
 }
+
+#[test]
+fn guest_indirect_calls_use_the_ordered_renderer_entry_for_immediate_and_deferred_draws() {
+    use crate::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, InputElement, Texture2DDesc, TextureBind,
+            TextureUsage, test_dxbc,
+        },
+        graphics::{
+            PixelFormat,
+            modern::{self, VertexFormat, Viewport},
+            programmable::{Assembly, IndexWidth},
+        },
+    };
+
+    #[derive(Default)]
+    struct Receiver(Vec<(u32, bool)>);
+
+    impl Renderer for Receiver {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn draw_modern_indirect_with_readback(
+            &mut self,
+            draw: &modern::Draw<'_>,
+            _: &modern::BufferMemory,
+            offset: u32,
+            _: &[modern::BufferMemory],
+        ) -> impl Future<Output = std::result::Result<(), RenderError>> {
+            self.0.push((offset, draw.indices.is_some()));
+            std::future::ready(Ok(()))
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Receiver::default();
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let immediate = device.immediate_context();
+        let deferred = device.create_deferred_context().unwrap();
+        let target = device
+            .create_render_target_view(
+                &device
+                    .create_texture_2d(
+                        Texture2DDesc {
+                            width: 2,
+                            height: 2,
+                            mip_levels: 1,
+                            format: PixelFormat::Abgr8888,
+                            bind: TextureBind::RENDER_TARGET,
+                            usage: TextureUsage::Default,
+                        },
+                        None,
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+        let vertex = device
+            .create_vertex_shader(&test_dxbc::vertex_shader())
+            .unwrap();
+        let pixel = device
+            .create_pixel_shader(&test_dxbc::pixel_shader())
+            .unwrap();
+        let element = InputElement {
+            semantic: "POSITION",
+            semantic_index: 0,
+            slot: 0,
+            offset: 0,
+            format: VertexFormat::Float4,
+            per_instance: false,
+        };
+        let layout = device
+            .create_input_layout(
+                &[
+                    element,
+                    InputElement {
+                        semantic: "COLOR",
+                        offset: 16,
+                        ..element
+                    },
+                ],
+                &vertex,
+            )
+            .unwrap();
+        let indices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 4,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Default,
+                },
+                None,
+            )
+            .unwrap();
+        for context in [&immediate, deferred.state_context()] {
+            context.set_render_target(Some(&target)).unwrap();
+            context
+                .set_viewport(Some(Viewport {
+                    x: 0.,
+                    y: 0.,
+                    width: 2.,
+                    height: 2.,
+                    near: 0.,
+                    far: 1.,
+                }))
+                .unwrap();
+            context.set_topology(Some(Assembly::Triangles)).unwrap();
+            context.set_vertex_shader(Some(&vertex)).unwrap();
+            context.set_pixel_shader(Some(&pixel)).unwrap();
+            context.set_input_layout(Some(&layout)).unwrap();
+            context
+                .set_index_buffer(Some(&indices), IndexWidth::U16, 0)
+                .unwrap();
+        }
+
+        let arguments = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 40,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Default,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let out = host.base + 32;
+        let mut publish = |object, interface| {
+            process.output(&mut host, out, object, interface).unwrap();
+            memory::pointer(&host, out).unwrap()
+        };
+        let immediate = publish(Object::Immediate(immediate), Interface::DeviceContext);
+        let deferred = publish(
+            Object::Deferred(Rc::new(RefCell::new(deferred))),
+            Interface::DeviceContext,
+        );
+        let arguments = publish(Object::Buffer(arguments), Interface::Buffer);
+
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            immediate,
+            ContextMethod::DrawInstancedIndirect as u32,
+            &[arguments, 4],
+        ))
+        .unwrap();
+        assert_eq!(backend.0, [(4, false)]);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            deferred,
+            ContextMethod::DrawIndexedInstancedIndirect as u32,
+            &[arguments, 20],
+        ))
+        .unwrap();
+        assert_eq!(backend.0, [(4, false)]);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            deferred,
+            ContextMethod::FinishCommandList as u32,
+            &[0, out],
+        ))
+        .unwrap();
+        let list = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            immediate,
+            ContextMethod::ExecuteCommandList as u32,
+            &[list, 1],
+        ))
+        .unwrap();
+        assert_eq!(backend.0, [(4, false), (20, true)]);
+    }
+}

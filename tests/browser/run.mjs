@@ -70,6 +70,7 @@ const files = [
     [join(here, n === "measure.mjs" ? entry : n), "text/javascript"],
   ]),
   ["/fixed.wgsl", [join(root, "src/webgpu/fixed.wgsl"), "text/plain"]],
+  ["/texel-encoding.wgsl", [join(root, "src/graphics/texel_encoding.wgsl"), "text/plain"]],
   ["/software-raster.wgsl", [join(root, "src/webgpu/software_raster.wgsl"), "text/plain"]],
   ["/software-raster-oracle.wgsl", [join(root, "tests/support/software_raster.wgsl"), "text/plain"]],
   ["/software-output.wgsl", [join(root, "src/webgpu/software_output.wgsl"), "text/plain"]],

@@ -167,6 +167,7 @@ impl Device {
             levels: Vec::new(),
             typeless_depth: None,
             sample_pattern: super::SamplePattern::Default,
+            guest_generate_mips: None,
             dimension: TextureDimension::D3,
             layers: desc.depth,
         };

@@ -14,24 +14,21 @@ impl ImmediateContext {
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if !view
-            .1
-            .resource
-            .desc
-            .bind
-            .contains(TextureBind::RENDER_TARGET)
+        let resource = &view.1.resource;
+        if !resource.desc.bind.contains(TextureBind::RENDER_TARGET)
+            || resource.guest_generate_mips == Some(false)
         {
             return Ok(());
         }
         if view.mip_levels() == 1 {
             return Ok(());
         }
-        if matches!(view.1.resource.desc.format, PixelFormat::Typed(_))
-            && self.0.2.formats.texture_roles(view.1.resource.desc.format)
+        if matches!(resource.desc.format, PixelFormat::Typed(_))
+            && self.0.2.formats.texture_roles(resource.desc.format)
                 & crate::direct3d11::queries::FORMAT_MIP_AUTOGEN
                 == 0
         {
-            return Err(Error::UNSUPPORTED);
+            return Ok(());
         }
         let predicate = self.active_predication()?;
         let mut generate = |source, adjacent, dest| {

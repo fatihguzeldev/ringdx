@@ -6,15 +6,17 @@ use super::{
 use crate::{
     direct3d11::{
         AttachmentState, BufferUsage, DepthTextureFormat, Device, Texture1DDesc, Texture2D,
-        Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource, TextureUsage,
-        VolumeData, queries,
+        Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource, TextureStorage,
+        TextureUsage, VolumeData, queries,
     },
     graphics::{
         PixelFormat,
         modern::{DepthReadOnly, SamplePattern, TextureAspect, TextureDimension},
     },
 };
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
+
+const GENERATE_MIPS: u32 = 1;
 
 impl Process {
     pub(super) fn create_texture(
@@ -28,13 +30,13 @@ impl Process {
         let descriptor = match method {
             DeviceMethod::CreateTexture1D => read_1d(host, args[0])?,
             DeviceMethod::CreateTexture2D => Descriptor::Two(read_2d(host, args[0])?),
-            DeviceMethod::CreateTexture3D => Descriptor::Three(read_3d(host, args[0])?),
+            DeviceMethod::CreateTexture3D => read_3d(host, args[0])?,
             _ => unreachable!(),
         };
         if args[1] != 0
             && matches!(
                 &descriptor,
-                Descriptor::One(_, true)
+                Descriptor::One(_, true, _)
                     | Descriptor::Two(Two {
                         typeless_depth: true,
                         ..
@@ -43,12 +45,13 @@ impl Process {
         {
             return Err(Error::UNSUPPORTED);
         }
+        let generate_mips = descriptor.generate_mips()?;
         let initial = descriptor.initial_data(host, args[1])?;
-        let texture = match descriptor {
-            Descriptor::One(desc, true) => {
+        let mut texture = match descriptor {
+            Descriptor::One(desc, true, _) => {
                 Object::Texture2D(device.create_typeless_depth_texture_1d(desc)?)
             }
-            Descriptor::One(desc, false) => Object::Texture2D(
+            Descriptor::One(desc, false, _) => Object::Texture2D(
                 device.create_texture_1d(desc, initial.as_ref().map(rows).as_deref())?,
             ),
             Descriptor::Two(Two {
@@ -93,7 +96,7 @@ impl Process {
                 };
                 Object::Texture2D(texture)
             }
-            Descriptor::Three(desc) => {
+            Descriptor::Three(desc, _) => {
                 let volumes = initial.as_ref().map(|data| {
                     data.iter()
                         .map(|data| VolumeData {
@@ -106,6 +109,15 @@ impl Process {
                 Object::Texture3D(device.create_texture_3d(desc, volumes.as_deref())?)
             }
         };
+        let allocation = match &mut texture {
+            Object::Texture2D(Texture2D {
+                storage: TextureStorage::Owned(allocation),
+                ..
+            }) => allocation,
+            Object::Texture3D(texture) => &mut texture.1,
+            _ => unreachable!(),
+        };
+        Rc::get_mut(allocation).unwrap().guest_generate_mips = Some(generate_mips);
         self.publish_texture(host, args[2], texture)
     }
 
@@ -324,10 +336,14 @@ impl Process {
                     None => raw_format(desc.format)?,
                 };
                 let array = texture.array_size();
-                let misc = u32::from(matches!(
+                let cube = u32::from(matches!(
                     texture.dimension(),
                     TextureDimension::Cube | TextureDimension::CubeArray
                 )) * 4;
+                let misc = cube
+                    | (u32::from(matches!(&texture.storage,
+                        TextureStorage::Owned(allocation) if allocation.guest_generate_mips == Some(true)
+                    )) * GENERATE_MIPS);
                 let fields = if matches!(
                     texture.dimension(),
                     TextureDimension::D1 | TextureDimension::D1Array
@@ -384,7 +400,7 @@ impl Process {
                     usage,
                     desc.bind.0,
                     access,
-                    0,
+                    u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS,
                 ];
                 memory::bytes(host, args[0], &fields.map(u32::to_le_bytes).concat())
             }
@@ -488,9 +504,9 @@ struct Two {
 }
 
 enum Descriptor {
-    One(Texture1DDesc, bool),
+    One(Texture1DDesc, bool, u32),
     Two(Two),
-    Three(Texture3DDesc),
+    Three(Texture3DDesc, u32),
 }
 
 struct InitialData {
@@ -502,12 +518,30 @@ struct InitialData {
 type Initial = Vec<InitialData>;
 
 impl Descriptor {
+    fn generate_mips(&self) -> Result<bool> {
+        let (flags, bind, usage, samples) = match self {
+            Self::One(desc, _, flags) => (*flags, desc.bind, desc.usage, 1),
+            Self::Two(two) => (two.misc, two.desc.bind, two.desc.usage, two.samples),
+            Self::Three(desc, flags) => (*flags, desc.bind, desc.usage, 1),
+        };
+        if flags & GENERATE_MIPS == 0 {
+            return Ok(false);
+        }
+        if samples != 1
+            || usage != TextureUsage::Default
+            || !bind.contains(TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(true)
+    }
+
     fn initial_data(&self, host: &impl Host, address: u64) -> Result<Option<Initial>> {
         if address == 0 {
             return Ok(None);
         }
         let (size, layers, mips, format, volume, samples) = match self {
-            Self::One(desc, _) => (
+            Self::One(desc, _, _) => (
                 [desc.width, 1, 1],
                 desc.array_size,
                 desc.mip_levels,
@@ -528,7 +562,7 @@ impl Descriptor {
                 false,
                 *samples,
             ),
-            Self::Three(desc) => (
+            Self::Three(desc, _) => (
                 [desc.width, desc.height, desc.depth],
                 1,
                 desc.mip_levels,
@@ -599,7 +633,7 @@ fn rows(data: &Initial) -> Vec<TextureData<'_>> {
 fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
     let bytes = memory::read::<32>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(28) != 0 {
+    if word(28) & !GENERATE_MIPS != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let typeless = DepthTextureFormat::from_dxgi(word(12));
@@ -616,13 +650,14 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
             bind: TextureBind(word(20)),
         },
         typeless.is_some(),
+        word(28),
     ))
 }
 
 fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(40) & !(4 | 1) != 0 {
+    if word(40) & !(4 | GENERATE_MIPS) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let samples = word(20);
@@ -648,21 +683,24 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     })
 }
 
-fn read_3d(host: &impl Host, address: u64) -> Result<Texture3DDesc> {
+fn read_3d(host: &impl Host, address: u64) -> Result<Descriptor> {
     let bytes = memory::read::<36>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(32) != 0 {
+    if word(32) & !GENERATE_MIPS != 0 {
         return Err(Error::UNSUPPORTED);
     }
-    Ok(Texture3DDesc {
-        width: word(0),
-        height: word(4),
-        depth: word(8),
-        mip_levels: word(12),
-        format: format(word(16))?,
-        usage: texture_usage(decode_usage(word(20), word(28))?),
-        bind: TextureBind(word(24)),
-    })
+    Ok(Descriptor::Three(
+        Texture3DDesc {
+            width: word(0),
+            height: word(4),
+            depth: word(8),
+            mip_levels: word(12),
+            format: format(word(16))?,
+            usage: texture_usage(decode_usage(word(20), word(28))?),
+            bind: TextureBind(word(24)),
+        },
+        word(32),
+    ))
 }
 
 fn attachment(

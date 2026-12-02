@@ -88,6 +88,7 @@ pub(super) struct Allocation {
     pub(super) levels: Vec<Image>,
     typeless_depth: Option<DepthTextureFormat>,
     pub(super) sample_pattern: SamplePattern,
+    pub(super) guest_generate_mips: Option<bool>,
     dimension: TextureDimension,
     layers: u32,
 }
@@ -454,6 +455,7 @@ impl Device {
             levels: Vec::new(),
             typeless_depth,
             sample_pattern: pattern,
+            guest_generate_mips: None,
             dimension,
             layers,
         };

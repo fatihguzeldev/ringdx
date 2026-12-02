@@ -164,6 +164,107 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn mip_generation_obeys_guest_creation_flags_and_volume_extents() {
+    use crate::graphics::{Image, PixelFormat, modern::TextureSupport};
+
+    #[derive(Default)]
+    struct Mips(Vec<Option<f32>>);
+    impl Renderer for Mips {
+        fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+            let supported = format == PixelFormat::Abgr8888;
+            TextureSupport {
+                texture_1d: supported,
+                texture_2d: supported,
+                texture_3d: supported,
+                shader_load: supported,
+                render_target: supported,
+                mip: supported,
+                mip_autogen: supported,
+                ..Default::default()
+            }
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn generate_mip(
+            &mut self,
+            _: &Image,
+            adjacent: Option<(&Image, f32)>,
+            _: &Image,
+        ) -> std::result::Result<(), RenderError> {
+            self.0.push(adjacent.map(|(_, weight)| weight));
+            Ok(())
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Mips::default();
+        let out = host.base + 128;
+        let desc = host.base + 256;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        for (slot, words) in [
+            (4, vec![4, 3, 1, 28, 0, 0x28, 0]),
+            (5, vec![4, 4, 3, 1, 28, 1, 0, 0, 0x28, 0]),
+            (6, vec![4, 4, 4, 3, 28, 0, 0x28, 0]),
+        ] {
+            for flags in [0u32, 1] {
+                let mut descriptor = words.clone();
+                descriptor.push(flags);
+                let bytes = descriptor
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>();
+                let args = host.store(0, &bytes);
+                ready(process.invoke(&mut host, &mut backend, device, slot, &[args, 0, out]))
+                    .unwrap();
+                let texture = memory::pointer(&host, out).unwrap();
+                ready(process.invoke(&mut host, &mut backend, texture, 10, &[desc])).unwrap();
+                assert_eq!(&host.memory[256..256 + bytes.len()], bytes);
+                ready(process.invoke(&mut host, &mut backend, device, 7, &[texture, 0, out]))
+                    .unwrap();
+                let view = memory::pointer(&host, out).unwrap();
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    context,
+                    ContextMethod::GenerateMips as u32,
+                    &[view],
+                ))
+                .unwrap();
+                let expected = match (flags, slot) {
+                    (0, _) => &[][..],
+                    (_, 6) => &[Some(0.5); 3][..],
+                    _ => &[None; 2][..],
+                };
+                assert_eq!(backend.0, expected);
+                backend.0.clear();
+            }
+        }
+    }
+}
+
+#[test]
 fn created_class_instances_keep_their_class_library_and_offsets() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

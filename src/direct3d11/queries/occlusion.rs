@@ -12,7 +12,19 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct OcclusionPredicate(Device, Rc<RefCell<State>>, bool);
+pub struct OcclusionPredicate(Device, Rc<RefCell<State>>, PredicateSource);
+
+#[derive(Clone, Copy)]
+enum PredicateSource {
+    Occlusion { hint: bool },
+    StreamOutput { stream: Option<u8> },
+}
+
+impl Default for PredicateSource {
+    fn default() -> Self {
+        Self::Occlusion { hint: false }
+    }
+}
 
 enum State {
     Fresh,
@@ -31,8 +43,20 @@ impl OcclusionPredicate {
         crate::direct3d11::weak_native(&self.1)
     }
 
-    pub(in crate::direct3d11) fn predicate_hint(&self) -> bool {
-        self.2
+    pub(in crate::direct3d11) fn descriptor(&self) -> (u32, u32) {
+        match self.2 {
+            PredicateSource::Occlusion { hint } => (5, u32::from(hint)),
+            PredicateSource::StreamOutput { stream } => {
+                (stream.map_or(7, |stream| u32::from(stream) * 2 + 9), 0)
+            }
+        }
+    }
+
+    fn remove_scope(&self, context: &ContextState, scope: &BufferMemory) {
+        match self.2 {
+            PredicateSource::Occlusion { .. } => context.remove_occlusion(scope),
+            PredicateSource::StreamOutput { .. } => context.remove_stream_output_scope(scope),
+        }
     }
 
     pub fn device(&self) -> Device {
@@ -48,7 +72,7 @@ impl OcclusionPredicate {
 pub(in crate::direct3d11) struct Predication {
     query: Option<Rc<RefCell<State>>>,
     value: bool,
-    hint: bool,
+    source: PredicateSource,
 }
 
 impl Predication {
@@ -56,7 +80,7 @@ impl Predication {
         Self {
             query: query.map(|query| query.1.clone()),
             value,
-            hint: query.is_some_and(OcclusionPredicate::predicate_hint),
+            source: query.map_or_else(PredicateSource::default, |query| query.2),
         }
     }
 
@@ -97,7 +121,7 @@ impl Drop for OcclusionPredicate {
             && let State::Active { context, scope } = &*self.1.borrow()
             && let Some(context) = context.upgrade()
         {
-            context.remove_occlusion(scope);
+            self.remove_scope(&context, scope);
         }
     }
 }
@@ -124,7 +148,22 @@ impl Device {
         Ok(OcclusionPredicate(
             self.clone(),
             Rc::new(RefCell::new(State::Fresh)),
-            hint,
+            PredicateSource::Occlusion { hint },
+        ))
+    }
+
+    pub fn create_stream_output_overflow_predicate(
+        &self,
+        stream: Option<u8>,
+    ) -> Result<OcclusionPredicate> {
+        self.check_stream_output_query_stream(stream)?;
+        if !self.2.occlusion_predicates {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(OcclusionPredicate(
+            self.clone(),
+            Rc::new(RefCell::new(State::Fresh)),
+            PredicateSource::StreamOutput { stream },
         ))
     }
 }
@@ -148,7 +187,7 @@ impl ImmediateContext {
         let query = binding
             .query
             .as_ref()
-            .map(|query| OcclusionPredicate(self.0.clone(), query.clone(), binding.hint));
+            .map(|query| OcclusionPredicate(self.0.clone(), query.clone(), binding.source));
         (query, binding.value)
     }
 
@@ -178,11 +217,19 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_CALL);
         }
-        let scope = BufferMemory::new(Rc::from([0; 4]));
-        let mut active = self.context_state().occlusion.borrow_mut();
-        let scopes = Rc::make_mut(&mut active);
-        scopes.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        scopes.push(scope.clone());
+        let scope = match predicate.2 {
+            PredicateSource::Occlusion { .. } => {
+                let scope = BufferMemory::new(Rc::from([0; 4]));
+                let mut active = self.context_state().occlusion.borrow_mut();
+                let scopes = Rc::make_mut(&mut active);
+                scopes.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                scopes.push(scope.clone());
+                scope
+            }
+            PredicateSource::StreamOutput { stream } => self
+                .context_state()
+                .begin_stream_output_scope(stream, true)?,
+        };
 
         *predicate.1.borrow_mut() = State::Active {
             context: Rc::downgrade(&self.1),
@@ -224,7 +271,7 @@ impl ImmediateContext {
         let marker = renderer
             .finish_occlusion(&scope)
             .map_err(|error| self.0.render_error(error))?;
-        self.context_state().remove_occlusion(&scope);
+        predicate.remove_scope(self.context_state(), &scope);
         let marker = self
             .context_state()
             .query_order
@@ -263,7 +310,7 @@ impl ImmediateContext {
         if let State::Active { context, scope } = &*state
             && context.ptr_eq(&Rc::downgrade(&self.1))
         {
-            self.context_state().remove_occlusion(scope);
+            predicate.remove_scope(self.context_state(), scope);
             *state = State::Fresh;
         }
     }

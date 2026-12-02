@@ -1,5 +1,8 @@
 use super::{Renderer, Result};
-use crate::graphics::{GpuOcclusionCount, GpuPredicate, RenderError, modern::BufferMemory};
+use crate::graphics::{
+    GpuOcclusionCount, GpuPredicate, GpuStreamOutputStatistics, RenderError,
+    StreamOutputStatistics, modern::BufferMemory,
+};
 
 const RUNS: u32 = 4096;
 const QUERY_SIZE: u64 = 8;
@@ -178,10 +181,8 @@ impl Renderer {
     ) -> Result<GpuPredicate> {
         let marker = GpuPredicate::default();
         let ready = marker.clone();
-        self.map_occlusion(scope, 4, move |result| {
-            ready.finish(
-                result.map(|bytes| u32::from_le_bytes(bytes[..4].try_into().unwrap()) != 0),
-            );
+        self.map_query(scope, move |result| {
+            ready.finish(result.map(|bytes| u32::from_le_bytes(bytes) != 0));
         })?;
         Ok(marker)
     }
@@ -192,18 +193,33 @@ impl Renderer {
     ) -> Result<GpuOcclusionCount> {
         let marker = GpuOcclusionCount::default();
         let ready = marker.clone();
-        self.map_occlusion(scope, 8, move |result| {
+        self.map_query(scope, move |result| {
             ready.finish(result.map(u64::from_le_bytes));
         })?;
         Ok(marker)
     }
 
-    fn map_occlusion(
+    pub(in crate::webgpu) fn read_stream_output_statistics(
         &mut self,
         scope: &BufferMemory,
-        size: u64,
-        complete: impl FnOnce(Result<[u8; 8]>) + 'static,
+    ) -> Result<GpuStreamOutputStatistics> {
+        let marker = GpuStreamOutputStatistics::default();
+        let ready = marker.clone();
+        self.map_query::<16>(scope, move |result| {
+            ready.finish(result.map(|bytes| StreamOutputStatistics {
+                primitives_written: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                primitives_storage_needed: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+            }));
+        })?;
+        Ok(marker)
+    }
+
+    fn map_query<const N: usize>(
+        &mut self,
+        scope: &BufferMemory,
+        complete: impl FnOnce(Result<[u8; N]>) + 'static,
     ) -> Result<()> {
+        let size = N as u64;
         if u64::from(scope.size()) != size {
             return Err(RenderError::InvalidCall);
         }
@@ -227,8 +243,8 @@ impl Renderer {
                         .slice(..)
                         .get_mapped_range()
                         .map_err(|_| RenderError::DeviceLost)?;
-                    let mut value = [0; 8];
-                    value[..size as usize].copy_from_slice(&bytes);
+                    let mut value = [0; N];
+                    value.copy_from_slice(&bytes);
                     Ok(value)
                 });
                 if value.is_ok() {

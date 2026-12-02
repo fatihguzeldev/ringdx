@@ -570,11 +570,12 @@ impl ImmediateContext {
             return Ok(());
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let stream_queries = self.context_state().stream_output_queries.borrow().clone();
         let predicate = self.active_predication()?;
         let draw = modern::Draw {
             occlusion_counts: &active_counts,
             predicate: predicate.as_ref(),
-            ..prepared.packet(None, 0..0, 0, 0..0)
+            ..prepared.packet(None, 0..0, 0, 0..0, &stream_queries)
         };
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
@@ -625,11 +626,12 @@ impl ImmediateContext {
             None
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let stream_queries = self.context_state().stream_output_queries.borrow().clone();
         let predicate = self.active_predication()?;
         let draw = modern::Draw {
             occlusion_counts: &active_counts,
             predicate: predicate.as_ref(),
-            ..prepared.packet(indices, 0..0, 0, 0..0)
+            ..prepared.packet(indices, 0..0, 0, 0..0, &stream_queries)
         };
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
@@ -669,11 +671,18 @@ impl ImmediateContext {
             (None, range)
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let stream_queries = self.context_state().stream_output_queries.borrow().clone();
         let predicate = self.active_predication()?;
         let draw = modern::Draw {
             occlusion_counts: &active_counts,
             predicate: predicate.as_ref(),
-            ..prepared.packet(indices, range, base_vertex.unwrap_or(0), instances)
+            ..prepared.packet(
+                indices,
+                range,
+                base_vertex.unwrap_or(0),
+                instances,
+                &stream_queries,
+            )
         };
         let scopes = {
             let active = self.context_state().occlusion.borrow();
@@ -694,6 +703,7 @@ impl PreparedDraw {
         range: Range<u32>,
         base_vertex: i32,
         instances: Range<u32>,
+        stream_queries: &'a [modern::StreamOutputQueryScope],
     ) -> modern::Draw<'a> {
         modern::Draw {
             predicate: None,
@@ -708,6 +718,7 @@ impl PreparedDraw {
                 vertex_constants: &pass.vertex_constants,
                 geometry_constants: &pass.geometry_constants,
                 stream_outputs: &pass.stream_outputs,
+                queries: stream_queries,
             }),
             tessellation: self
                 .tessellation

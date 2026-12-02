@@ -588,6 +588,12 @@ pub trait Renderer {
     ) -> Result<GpuOcclusionCount, RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn finish_stream_output_statistics(
+        &mut self,
+        _scope: &super::modern::BufferMemory,
+    ) -> Result<GpuStreamOutputStatistics, RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn finish_occlusion(
         &mut self,
         _scope: &super::modern::BufferMemory,
@@ -781,6 +787,27 @@ impl GpuOcclusionCount {
     }
 
     pub fn read(&self) -> Option<Result<u64, RenderError>> {
+        self.0.get().copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamOutputStatistics {
+    pub primitives_written: u64,
+    pub primitives_storage_needed: u64,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct GpuStreamOutputStatistics(
+    std::sync::Arc<std::sync::OnceLock<Result<StreamOutputStatistics, RenderError>>>,
+);
+
+impl GpuStreamOutputStatistics {
+    pub fn finish(&self, value: Result<StreamOutputStatistics, RenderError>) {
+        let _ = self.0.set(value);
+    }
+
+    pub fn read(&self) -> Option<Result<StreamOutputStatistics, RenderError>> {
         self.0.get().copied()
     }
 }

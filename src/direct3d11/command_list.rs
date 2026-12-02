@@ -3,7 +3,8 @@ use super::{
     ComputeShader, DepthStencilState, DepthStencilView, Device, DomainShader, Error, EventQuery,
     FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout, OcclusionPredicate,
     OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
-    ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
+    ShaderResourceView, StreamOutputStatisticsQuery, Texture2D, TextureData, TimestampQuery,
+    VertexShader,
     context::{Bindings, ContextState, OutputTargets, OutputUavRange, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -31,6 +32,8 @@ enum Command {
     EndOcclusion(OcclusionPredicate),
     BeginCountedOcclusion(OcclusionQuery),
     EndCountedOcclusion(OcclusionQuery),
+    BeginStreamOutputStatistics(StreamOutputStatisticsQuery),
+    EndStreamOutputStatistics(StreamOutputStatisticsQuery),
     StreamOutputs(stream_output::Targets),
     Predication(Predication),
     UavCounter(BufferMemory, u32),
@@ -64,8 +67,10 @@ pub struct DeferredContext {
     commands: Vec<Command>,
     open_predicates: Vec<OcclusionPredicate>,
     open_counted: Vec<OcclusionQuery>,
+    open_stream_statistics: Vec<StreamOutputStatisticsQuery>,
     predicate_starts: Vec<usize>,
     counted_starts: Vec<usize>,
+    stream_statistics_starts: Vec<usize>,
 }
 
 struct Recording {
@@ -73,6 +78,7 @@ struct Recording {
     commands: Vec<Command>,
     predicate_starts: Vec<usize>,
     counted_starts: Vec<usize>,
+    stream_statistics_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -90,8 +96,10 @@ impl Device {
             commands: Vec::new(),
             open_predicates: Vec::new(),
             open_counted: Vec::new(),
+            open_stream_statistics: Vec::new(),
             predicate_starts: Vec::new(),
             counted_starts: Vec::new(),
+            stream_statistics_starts: Vec::new(),
         })
     }
 }
@@ -298,6 +306,46 @@ impl DeferredContext {
             .ok_or(Error::INVALID_CALL)?;
         self.record(Command::EndCountedOcclusion(query.clone()))?;
         self.open_counted.remove(slot);
+        Ok(())
+    }
+
+    pub fn begin_stream_output_statistics(
+        &mut self,
+        query: &StreamOutputStatisticsQuery,
+    ) -> Result<()> {
+        self.context.check_stream_output_statistics(query)?;
+        if self
+            .open_stream_statistics
+            .iter()
+            .any(|open| open.same_object(query))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.open_stream_statistics
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.stream_statistics_starts
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let start = self.commands.len();
+        self.record(Command::BeginStreamOutputStatistics(query.clone()))?;
+        self.stream_statistics_starts.push(start);
+        self.open_stream_statistics.push(query.clone());
+        Ok(())
+    }
+
+    pub fn end_stream_output_statistics(
+        &mut self,
+        query: &StreamOutputStatisticsQuery,
+    ) -> Result<()> {
+        self.context.check_stream_output_statistics(query)?;
+        let slot = self
+            .open_stream_statistics
+            .iter()
+            .position(|open| open.same_object(query))
+            .ok_or(Error::INVALID_CALL)?;
+        self.record(Command::EndStreamOutputStatistics(query.clone()))?;
+        self.open_stream_statistics.remove(slot);
         Ok(())
     }
 
@@ -524,7 +572,11 @@ impl DeferredContext {
     pub fn finish_command_list_with_state(&mut self, restore_state: bool) -> Result<CommandList> {
         self.context.0.dxgi_device().check_live()?;
         self.commands
-            .try_reserve(self.open_predicates.len() + self.open_counted.len())
+            .try_reserve(
+                self.open_predicates.len()
+                    + self.open_counted.len()
+                    + self.open_stream_statistics.len(),
+            )
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         if !restore_state {
             self.clear_state()?;
@@ -536,11 +588,17 @@ impl DeferredContext {
                 .drain(..)
                 .map(Command::EndCountedOcclusion),
         );
+        self.commands.extend(
+            self.open_stream_statistics
+                .drain(..)
+                .map(Command::EndStreamOutputStatistics),
+        );
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             commands: std::mem::take(&mut self.commands),
             predicate_starts: std::mem::take(&mut self.predicate_starts),
             counted_starts: std::mem::take(&mut self.counted_starts),
+            stream_statistics_starts: std::mem::take(&mut self.stream_statistics_starts),
         })))
     }
 
@@ -626,6 +684,15 @@ impl Recording {
         })
     }
 
+    fn stream_statistics(&self) -> impl Iterator<Item = &StreamOutputStatisticsQuery> {
+        self.stream_statistics_starts.iter().map(|&start| {
+            let Command::BeginStreamOutputStatistics(query) = &self.commands[start] else {
+                unreachable!()
+            };
+            query
+        })
+    }
+
     fn predicates(&self) -> impl Iterator<Item = &OcclusionPredicate> {
         self.predicate_starts.iter().map(|&start| {
             let Command::BeginOcclusion(predicate) = &self.commands[start] else {
@@ -672,6 +739,9 @@ impl ImmediateContext {
         let recording = &commands.0;
         if recording.predicates().any(OcclusionPredicate::is_active)
             || recording.counted_queries().any(OcclusionQuery::is_active)
+            || recording
+                .stream_statistics()
+                .any(StreamOutputStatisticsQuery::is_active)
         {
             return Err(Error::INVALID_CALL);
         }
@@ -683,6 +753,9 @@ impl ImmediateContext {
             }
             for query in recording.counted_queries() {
                 self.abandon_occlusion_query(query);
+            }
+            for query in recording.stream_statistics() {
+                self.abandon_stream_output_statistics(query);
             }
         }
         *self.context_state().bindings.borrow_mut() = if restore_state {
@@ -716,6 +789,12 @@ impl ImmediateContext {
                 }
                 Command::BeginCountedOcclusion(query) => self.begin_occlusion_query(query)?,
                 Command::EndCountedOcclusion(query) => self.end_occlusion_query(renderer, query)?,
+                Command::BeginStreamOutputStatistics(query) => {
+                    self.begin_stream_output_statistics(query)?
+                }
+                Command::EndStreamOutputStatistics(query) => {
+                    self.end_stream_output_statistics(renderer, query)?
+                }
                 Command::Execute(state, work) => {
                     if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
                         *self.context_state().bindings.borrow_mut() = state.as_ref().clone();

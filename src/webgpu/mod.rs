@@ -951,6 +951,13 @@ impl Render for Renderer {
         self.read_counted_occlusion(scope)
     }
 
+    fn finish_stream_output_statistics(
+        &mut self,
+        scope: &crate::graphics::modern::BufferMemory,
+    ) -> Result<crate::graphics::GpuStreamOutputStatistics> {
+        self.read_stream_output_statistics(scope)
+    }
+
     fn finish_occlusion(
         &mut self,
         scope: &crate::graphics::modern::BufferMemory,

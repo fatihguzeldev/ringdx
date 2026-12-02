@@ -233,12 +233,20 @@ impl GeometryPipeline {
         self.topology
     }
 }
+#[derive(Clone, Debug)]
+pub struct StreamOutputQueryScope {
+    pub memory: BufferMemory,
+    pub stream: Option<u8>,
+    pub overflow: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct GeometryDraw<'a> {
     pub pipeline: &'a GeometryPipeline,
     pub vertex_constants: &'a [Option<BufferMemory>],
     pub geometry_constants: &'a [Option<BufferMemory>],
     pub stream_outputs: &'a [Option<StreamOutputBuffer>; 4],
+    pub queries: &'a [StreamOutputQueryScope],
 }
 
 #[derive(Debug)]

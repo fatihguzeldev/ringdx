@@ -31,7 +31,10 @@ mod state_cache;
 mod stream_output;
 mod tessellation;
 mod texture;
-pub use crate::{graphics::modern::Adjacency, shaders::dxbc::CounterMode as UavCounter};
+pub use crate::{
+    graphics::{StreamOutputStatistics, modern::Adjacency},
+    shaders::dxbc::CounterMode as UavCounter,
+};
 pub use command_list::{CommandList, DeferredContext};
 pub use compute::{
     BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader, TextureUnorderedAccessView,
@@ -43,8 +46,8 @@ pub use context::{
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use geometry::GeometryShader;
 pub use queries::{
-    EventQuery, OcclusionPredicate, OcclusionQuery, TimestampDisjointData, TimestampDisjointQuery,
-    TimestampQuery,
+    EventQuery, OcclusionPredicate, OcclusionQuery, StreamOutputStatisticsQuery,
+    TimestampDisjointData, TimestampDisjointQuery, TimestampQuery,
 };
 pub use resources::{
     Buffer, BufferBind, BufferDesc, BufferLayout, BufferMapping, BufferUsage, CpuAccess, MapMode,

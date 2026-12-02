@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 pub(super) struct State {
     prepare: wgpu::ComputePipeline,
     store: wgpu::ComputePipeline,
+    query: Option<wgpu::ComputePipeline>,
     empty: wgpu::Buffer,
     plan: wgpu::Buffer,
 }
@@ -15,6 +16,7 @@ impl State {
         Self {
             prepare: compile(include_str!("stream_output/prepare.wgsl"), "prepare"),
             store: compile(include_str!("stream_output/write.wgsl"), "store"),
+            query: None,
             empty: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D unused stream output cursor"),
                 size: 4,
@@ -64,6 +66,15 @@ impl Renderer {
         if resources.is_empty() {
             return Ok(());
         }
+        let query_resources = geometry
+            .queries
+            .iter()
+            .filter(|scope| scope.stream.is_none_or(|stream| stream == 0))
+            .map(|scope| {
+                self.realize_buffer_memory(&scope.memory)
+                    .map(|buffer| (scope, buffer))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let state = self
             .geometry
             .stream_output
@@ -128,6 +139,44 @@ impl Renderer {
             pass.set_pipeline(&state.store);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups_indirect(&state.plan, 20);
+        }
+        if !query_resources.is_empty() {
+            let pipeline = state.query.get_or_insert_with(|| {
+                kernel(
+                    &self.device,
+                    "Direct3D stream output queries",
+                    include_str!("stream_output/query.wgsl"),
+                    "count_primitives",
+                    None,
+                )
+            });
+            let layout = pipeline.get_bind_group_layout(0);
+            let mut predicate_params = [None, None];
+            for (scope, buffer) in &query_resources {
+                let params =
+                    predicate_params[usize::from(scope.overflow)].get_or_insert_with(|| {
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("Direct3D stream output query kind"),
+                                contents: bytemuck::bytes_of(&[
+                                    primitive_size,
+                                    u32::from(scope.overflow),
+                                    0,
+                                    0,
+                                ]),
+                                usage: wgpu::BufferUsages::UNIFORM,
+                            })
+                    });
+                let group = bind(
+                    &self.device,
+                    &layout,
+                    [arguments, &state.plan, buffer, params],
+                );
+                encode(encoder, pipeline, &group, [1, 1]);
+            }
+        }
+        for (scope, _) in query_resources {
+            self.mark_buffer_memory_written(&scope.memory);
         }
         for (_, _, bound, _, _) in resources {
             self.mark_buffer_memory_written(&bound.memory);

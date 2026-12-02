@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{
     direct3d11::{
-        Device, EventQuery, OcclusionPredicate, OcclusionQuery, TimestampDisjointQuery,
-        TimestampQuery,
+        Device, EventQuery, OcclusionPredicate, OcclusionQuery, StreamOutputStatisticsQuery,
+        TimestampDisjointQuery, TimestampQuery,
     },
     graphics::Renderer,
 };
@@ -18,6 +18,7 @@ pub(super) enum Query {
     Timestamp(TimestampQuery),
     TimestampDisjoint(TimestampDisjointQuery),
     Predicate(OcclusionPredicate),
+    StreamOutputStatistics(StreamOutputStatisticsQuery),
 }
 
 impl Query {
@@ -28,6 +29,7 @@ impl Query {
             Self::Timestamp(query) => query.device(),
             Self::TimestampDisjoint(query) => query.device(),
             Self::Predicate(query) => query.device(),
+            Self::StreamOutputStatistics(query) => query.device(),
         }
     }
 
@@ -46,6 +48,7 @@ impl Query {
             Self::Timestamp(query) => query.weak_native(),
             Self::TimestampDisjoint(query) => query.weak_native(),
             Self::Predicate(query) => query.weak_native(),
+            Self::StreamOutputStatistics(query) => query.weak_native(),
         }
     }
 
@@ -53,7 +56,7 @@ impl Query {
         match self {
             Self::Event(_) | Self::Predicate(..) => 4,
             Self::Occlusion(_) | Self::Timestamp(_) => 8,
-            Self::TimestampDisjoint(_) => 16,
+            Self::TimestampDisjoint(_) | Self::StreamOutputStatistics(_) => 16,
         }
     }
 
@@ -63,13 +66,21 @@ impl Query {
             Self::Occlusion(_) => (1, 0),
             Self::Timestamp(_) => (2, 0),
             Self::TimestampDisjoint(_) => (3, 0),
-            Self::Predicate(query) => (5, u32::from(query.predicate_hint())),
+            Self::Predicate(query) => query.descriptor(),
+            Self::StreamOutputStatistics(query) => (
+                query.stream().map_or(6, |stream| 8 + u32::from(stream) * 2),
+                0,
+            ),
         };
         let mut desc = [0; 8];
         desc[..4].copy_from_slice(&kind.to_le_bytes());
         desc[4..].copy_from_slice(&flags.to_le_bytes());
         desc
     }
+}
+
+fn stream(kind: u32) -> Option<u8> {
+    (kind >= 8).then(|| ((kind - 8) / 2) as u8)
 }
 
 impl Process {
@@ -94,12 +105,24 @@ impl Process {
             (DeviceMethod::CreatePredicate, 5, 0 | 1) => {
                 Query::Predicate(device.create_occlusion_predicate_with_hint(flags != 0)?)
             }
+            (DeviceMethod::CreateQuery, 6 | 8 | 10 | 12 | 14, 0) => {
+                Query::StreamOutputStatistics(device.create_stream_output_statistics(stream(kind))?)
+            }
+            (
+                DeviceMethod::CreatePredicate | DeviceMethod::CreateQuery,
+                7 | 9 | 11 | 13 | 15,
+                0,
+            ) => Query::Predicate(device.create_stream_output_overflow_predicate(stream(kind))?),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         if args[1] == 0 {
             return Ok(1);
         }
-        let interface = query.interface();
+        let interface = if method == DeviceMethod::CreateQuery {
+            Interface::Query
+        } else {
+            query.interface()
+        };
         self.output(host, args[1], Object::Query(query), interface)?;
         Ok(0)
     }
@@ -175,6 +198,11 @@ impl Process {
             (Object::Immediate(ctx), ContextMethod::Begin, Query::Occlusion(query)) => {
                 ctx.begin_occlusion_query(query)?
             }
+            (
+                Object::Immediate(ctx),
+                ContextMethod::Begin,
+                Query::StreamOutputStatistics(query),
+            ) => ctx.begin_stream_output_statistics(query)?,
             (Object::Immediate(ctx), ContextMethod::Begin, Query::Predicate(query)) => {
                 ctx.begin_occlusion_predicate(query)?
             }
@@ -186,6 +214,9 @@ impl Process {
             }
             (Object::Immediate(ctx), ContextMethod::End, Query::Occlusion(query)) => {
                 ctx.end_occlusion_query(renderer, query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::End, Query::StreamOutputStatistics(query)) => {
+                ctx.end_stream_output_statistics(renderer, query)?
             }
             (Object::Immediate(ctx), ContextMethod::End, Query::Predicate(query)) => {
                 ctx.end_occlusion_predicate(renderer, query)?
@@ -199,11 +230,17 @@ impl Process {
             (Object::Deferred(ctx), ContextMethod::Begin, Query::Occlusion(query)) => {
                 ctx.borrow_mut().begin_occlusion_query(query)?
             }
+            (Object::Deferred(ctx), ContextMethod::Begin, Query::StreamOutputStatistics(query)) => {
+                ctx.borrow_mut().begin_stream_output_statistics(query)?
+            }
             (Object::Deferred(ctx), ContextMethod::Begin, Query::Predicate(query)) => {
                 ctx.borrow_mut().begin_occlusion_predicate(query)?
             }
             (Object::Deferred(ctx), ContextMethod::End, Query::Occlusion(query)) => {
                 ctx.borrow_mut().end_occlusion_query(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::End, Query::StreamOutputStatistics(query)) => {
+                ctx.borrow_mut().end_stream_output_statistics(query)?
             }
             (Object::Deferred(ctx), ContextMethod::End, Query::Predicate(query)) => {
                 ctx.borrow_mut().end_occlusion_predicate(query)?
@@ -227,6 +264,13 @@ impl Process {
                     Query::Occlusion(query) => ctx
                         .get_occlusion_query_data(query)?
                         .map(|count| data[..8].copy_from_slice(&count.to_le_bytes())),
+                    Query::StreamOutputStatistics(query) => {
+                        ctx.get_stream_output_statistics_data(query)?.map(|result| {
+                            data[..8].copy_from_slice(&result.primitives_written.to_le_bytes());
+                            data[8..]
+                                .copy_from_slice(&result.primitives_storage_needed.to_le_bytes());
+                        })
+                    }
                     Query::Predicate(query) => ctx
                         .get_occlusion_predicate_data(query)?
                         .map(|value| data[..4].copy_from_slice(&u32::from(value).to_le_bytes())),

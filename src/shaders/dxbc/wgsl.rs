@@ -620,7 +620,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
     let return_type = if outputs { " -> PixelOutputs" } else { "" };
     writeln!(
         result,
-        "@fragment fn pixel_main(input: LinkedVaryings){return_type} {{"
+        "fn dx_pixel_body(input: LinkedVaryings){return_type} {{"
     )
     .unwrap();
     emit_registers(result, shader);
@@ -653,6 +653,54 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
         result.push_str("return out;\n");
     }
     result.push_str("}\n");
+    let return_value = if outputs { "return " } else { "" };
+    writeln!(result, "@fragment fn pixel_main(input: LinkedVaryings){return_type} {{ {return_value}dx_pixel_body(input); }}").unwrap();
+
+    result.push_str(include_str!("../../graphics/depth24.wgsl"));
+    result.push_str(include_str!("wgsl/depth24.wgsl"));
+    let depth_result = if depth {
+        "PixelOutputs"
+    } else {
+        result.push_str("struct Depth24Outputs {\n");
+        for (slot, _) in shader
+            .program
+            .declared_outputs
+            .iter()
+            .enumerate()
+            .filter(|&(_, &mask)| mask != 0)
+        {
+            writeln!(result, "@location({slot}) color{slot}: {FLOAT},").unwrap();
+        }
+        result.push_str("@builtin(frag_depth) depth: f32,\n}\n");
+        "Depth24Outputs"
+    };
+    writeln!(
+        result,
+        "@fragment fn pixel_depth24_main(input: LinkedVaryings) -> {depth_result} {{"
+    )
+    .unwrap();
+    result.push_str("var biased = input;\nbiased.position = dx_bias_position(input.position);\n");
+    if depth {
+        result.push_str("var out = dx_pixel_body(biased);\nout.depth = dx_depth24(out.depth);\n");
+    } else {
+        writeln!(result, "var out: {depth_result};").unwrap();
+        if outputs {
+            result.push_str("let colors = dx_pixel_body(biased);\n");
+            for (slot, _) in shader
+                .program
+                .declared_outputs
+                .iter()
+                .enumerate()
+                .filter(|&(_, &mask)| mask != 0)
+            {
+                writeln!(result, "out.color{slot} = colors.color{slot};").unwrap();
+            }
+        } else {
+            result.push_str("dx_pixel_body(biased);\n");
+        }
+        result.push_str("out.depth = dx_depth24(biased.position.z);\n");
+    }
+    result.push_str("return out;\n}\n");
 }
 
 struct Varying<'a> {

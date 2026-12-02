@@ -10,7 +10,16 @@ pub(super) struct Transfer {
 }
 impl Transfer {
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::include_wgsl!("depth.wgsl"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Direct3D packed depth transfer"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../graphics/depth24.wgsl"),
+                    include_str!("depth.wgsl"),
+                )
+                .into(),
+            ),
+        });
         let pipeline = |unpack: bool| {
             let colors = [Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::R32Uint,

@@ -60,7 +60,7 @@ impl Key {
             program: Rc::as_ptr(draw.pipeline),
             strides,
             raster,
-            depth_bias_slope: if depth.is_none() || draw.depth_bias_slope == 0.0 {
+            depth_bias_slope: if !triangle || depth.is_none() || draw.depth_bias_slope == 0.0 {
                 0
             } else {
                 draw.depth_bias_slope.to_bits()
@@ -163,6 +163,18 @@ impl State {
             .iter()
             .rposition(Option::is_some)
             .map_or(0, |slot| slot + 1);
+        let quantize_depth =
+            key.depth == Some(wgpu::TextureFormat::Depth24PlusStencil8) && key.samples == 1;
+        let depth_constants = [
+            (
+                "dx_depth_bias",
+                f64::from(key.raster.depth_bias as f32 / 16_777_215.0),
+            ),
+            (
+                "dx_slope_bias",
+                f64::from(f32::from_bits(key.depth_bias_slope)),
+            ),
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Direct3D modern draw"),
             layout: layout.as_ref(),
@@ -193,10 +205,14 @@ impl State {
                         .stencil
                         .map(|back| stencil_state(key.raster.ccw_stencil.unwrap_or(back), back))
                         .unwrap_or_default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: key.raster.depth_bias,
-                        slope_scale: f32::from_bits(key.depth_bias_slope),
-                        ..Default::default()
+                    bias: if quantize_depth {
+                        Default::default()
+                    } else {
+                        wgpu::DepthBiasState {
+                            constant: key.raster.depth_bias,
+                            slope_scale: f32::from_bits(key.depth_bias_slope),
+                            ..Default::default()
+                        }
                     },
                 }
             }),
@@ -207,8 +223,19 @@ impl State {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("pixel_main"),
-                compilation_options: Default::default(),
+                entry_point: Some(if quantize_depth {
+                    "pixel_depth24_main"
+                } else {
+                    "pixel_main"
+                }),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if quantize_depth {
+                        &depth_constants
+                    } else {
+                        &[]
+                    },
+                    ..Default::default()
+                },
                 targets: &targets[..target_count],
             }),
             multiview_mask: None,

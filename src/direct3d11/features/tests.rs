@@ -148,3 +148,40 @@ fn standard_dx11_bytecode_follows_the_selected_feature_level() {
     assert!(v11.accepts_standard_shader_model((5, 0)));
     assert!(!v11.accepts_standard_shader_model((5, 1)));
 }
+
+#[test]
+fn level_nine_one_requires_the_full_format_floor_independently_of_optional_msaa() {
+    use crate::direct3d11::queries::{FORMAT_IA_VERTEX_BUFFER, FORMAT_MIP_AUTOGEN, format_support};
+
+    let level = FeatureLevel::Level9_1;
+    let provided = |format| format_support(Some(level), format);
+    assert!(!level9_1::formats_qualify(provided));
+
+    let color = level9_1::REQUIRED_FORMATS
+        .iter()
+        .find(|&&(format, _)| format == 28)
+        .unwrap()
+        .1;
+    assert!(color & FORMAT_IA_VERTEX_BUFFER != 0);
+    assert!(color & FORMAT_MIP_AUTOGEN != 0);
+    let full = |format| {
+        level9_1::REQUIRED_FORMATS
+            .iter()
+            .find(|&&(required, _)| required == format)
+            .map_or(0, |&(_, bits)| bits)
+    };
+    assert!(level9_1::formats_qualify(full));
+    for missing in [13, 29, 45, 55, 61, 65, 71, 78, 93] {
+        assert!(!level9_1::formats_qualify(|format| {
+            if format == missing { 0 } else { full(format) }
+        }));
+    }
+
+    let limits = DeviceLimits {
+        multisample_four: false,
+        ..LIMITS
+    };
+    let exact = Coverage(level.required_paths());
+    assert!(exact.qualifies(level, limits));
+    assert_eq!(level.minimum_limits().texture_cube, 512);
+}

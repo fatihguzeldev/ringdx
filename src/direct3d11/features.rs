@@ -4,6 +4,8 @@ use crate::{
     shaders::dxbc::DownlevelProfile,
 };
 
+mod level9_1;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(u32)]
 pub enum FeatureLevel {
@@ -42,6 +44,11 @@ impl TryFrom<u32> for FeatureLevel {
 pub struct FeatureLimits {
     pub texture_2d: u32,
     pub texture_3d: u32,
+    pub texture_cube: u32,
+    pub texture_repeat: u32,
+    pub anisotropy: u32,
+    pub primitives: u32,
+    pub vertex_index: u32,
     pub streams: u32,
     pub render_targets: u32,
 }
@@ -56,9 +63,20 @@ impl FeatureLevel {
             Level10_1 => (8192, 2048, 32, 8),
             Level11_0 | Level11_1 | Level12_0 | Level12_1 => (16_384, 2048, 32, 8),
         };
+        let (texture_cube, texture_repeat, anisotropy, primitives, vertex_index) = match self {
+            Level9_1 => (512, 128, 2, 65_535, 65_534),
+            Level9_2 => (512, 2048, 16, 1_048_575, 1_048_575),
+            Level9_3 => (4096, 8192, 16, 1_048_575, 1_048_575),
+            _ => (texture_2d, texture_2d, 16, u32::MAX, u32::MAX),
+        };
         FeatureLimits {
             texture_2d,
             texture_3d,
+            texture_cube,
+            texture_repeat,
+            anisotropy,
+            primitives,
+            vertex_index,
             streams,
             render_targets,
         }
@@ -85,7 +103,12 @@ impl FeatureLevel {
         use Path::*;
         let mut required = CoreResourcesAndFormats.bit() | CorePipeline.bit();
         if self <= Level9_3 {
-            required |= DownlevelShader.bit();
+            required |= DownlevelShader.bit()
+                | ConditionalNpot.bit()
+                | TextureTransfers.bit()
+                | BufferMapping.bit()
+                | RasterAndOutputMerger.bit()
+                | TextureAddressing.bit();
         }
         if self >= Level9_2 {
             required |= CountedOcclusion.bit();
@@ -130,6 +153,11 @@ enum Path {
     CoreResourcesAndFormats,
     CorePipeline,
     DownlevelShader,
+    ConditionalNpot,
+    TextureTransfers,
+    BufferMapping,
+    RasterAndOutputMerger,
+    TextureAddressing,
     CountedOcclusion,
     IndexedInstancing,
     ShaderModel4,
@@ -206,7 +234,12 @@ fn qualify_with(
         && renderer.supports_modern_draw()
         && renderer.supports_queue_completion();
     select(requested, |level| {
-        executable && coverage.qualifies(level, limits)
+        executable
+            && coverage.qualifies(level, limits)
+            && (level != FeatureLevel::Level9_1
+                || level9_1::formats_qualify(|format| {
+                    super::queries::format_support(Some(level), format)
+                }))
     })
 }
 

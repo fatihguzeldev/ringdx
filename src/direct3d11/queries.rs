@@ -53,7 +53,17 @@ impl ImmediateContext {
 
 pub const FORMAT_IA_VERTEX_BUFFER: u32 = 0x2;
 pub const FORMAT_IA_INDEX_BUFFER: u32 = 0x4;
+pub const FORMAT_TEXTURE2D: u32 = 0x20;
+pub const FORMAT_TEXTURE3D: u32 = 0x40;
+pub const FORMAT_TEXTURECUBE: u32 = 0x80;
+pub const FORMAT_SHADER_SAMPLE: u32 = 0x200;
+pub const FORMAT_MIP: u32 = 0x1000;
+pub const FORMAT_MIP_AUTOGEN: u32 = 0x2000;
 pub const FORMAT_RENDER_TARGET: u32 = 0x4000;
+pub const FORMAT_BLENDABLE: u32 = 0x8000;
+pub const FORMAT_DEPTH_STENCIL: u32 = 0x10000;
+pub const FORMAT_CPU_LOCKABLE: u32 = 0x20000;
+pub const FORMAT_MULTISAMPLE_RESOLVE: u32 = 0x40000;
 pub const FORMAT_DISPLAY: u32 = 0x80000;
 
 pub const FEATURE_THREADING: u32 = 0;
@@ -73,7 +83,7 @@ fn check_format_enum(format: u32) -> Result<()> {
     }
 }
 
-fn format_support(level: Option<FeatureLevel>, format: u32) -> u32 {
+pub(super) fn format_support(level: Option<FeatureLevel>, format: u32) -> u32 {
     let vertex = super::shader::vertex_format_for_dxgi(format)
         .filter(|&vertex| super::shader::vertex_format_supported(level, vertex))
         .map_or(0, |_| FORMAT_IA_VERTEX_BUFFER);

@@ -184,14 +184,14 @@ async function verifyModernD3d11(probe) {
 }
 
 async function run() {
-  const { default: init, setup, setup_loss_probe, software_raster_cases } = await import(
+  const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases } = await import(
     "./generated/browser_fixture.js"
   );
   await init();
   const code = await (await fetch("fixed.wgsl")).text();
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw Error("no WebGPU adapter");
-  await verifySoftwareRaster(software_raster_cases());
+  await verifySoftwareRaster(software_raster_cases(), software_output_cases());
   await verifyRendererLoss(setup_loss_probe);
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));

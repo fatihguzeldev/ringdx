@@ -67,3 +67,128 @@ pub fn software_raster_cases() -> js_sys::Uint32Array {
     }
     js_sys::Uint32Array::from(words.as_slice())
 }
+
+#[path = "../support/software_output.rs"]
+mod software_output_fixture;
+
+#[wasm_bindgen]
+pub fn software_output_cases() -> js_sys::Uint32Array {
+    use ringdx::graphics::{Compare, StencilOp};
+    use software_output_fixture::{Case, Operation, merge};
+    let mut words = Vec::new();
+    let mut append = |case: Case| {
+        words.extend([
+            case.depth.to_bits(),
+            u32::from(case.stencil),
+            case.format,
+            case.count,
+        ]);
+        for operation in case.operations {
+            words.extend([
+                operation.depth.to_bits(),
+                operation.mask,
+                operation.comparison as u32,
+                u32::from(operation.write),
+            ]);
+            if let Some((state, reference)) = operation.stencil {
+                words.extend([
+                    1,
+                    state.test as u32,
+                    u32::from(reference),
+                    u32::from(state.read_mask),
+                ]);
+                words.extend([
+                    u32::from(state.write_mask),
+                    state.fail as u32,
+                    state.depth_fail as u32,
+                    state.pass as u32,
+                ]);
+            } else {
+                words.extend([0; 8]);
+            }
+        }
+        words.extend(merge(case));
+    };
+    let base = Case::overlapping();
+    for format in 0..4 {
+        let [first, second] = base.operations;
+        append(Case { format, ..base });
+        append(Case {
+            format,
+            operations: [second, first],
+            ..base
+        });
+        append(Case {
+            format,
+            operations: [
+                Operation {
+                    depth: -1.,
+                    mask: 255,
+                    ..first
+                },
+                Operation {
+                    depth: 0.125,
+                    mask: 255,
+                    ..second
+                },
+            ],
+            ..base
+        });
+        let depth = 0.5f32;
+        for bits in depth.to_bits() - 4..=depth.to_bits() + 4 {
+            let operation = Operation {
+                depth: f32::from_bits(bits),
+                comparison: Compare::Equal,
+                stencil: None,
+                ..first
+            };
+            append(Case {
+                format,
+                depth,
+                operations: [
+                    operation,
+                    Operation {
+                        mask: 0,
+                        ..operation
+                    },
+                ],
+                ..base
+            });
+        }
+        let (mut stencil, reference) = first.stencil.unwrap();
+        for operation in [
+            StencilOp::Keep,
+            StencilOp::Zero,
+            StencilOp::Replace,
+            StencilOp::IncrementClamp,
+            StencilOp::DecrementClamp,
+            StencilOp::Invert,
+            StencilOp::IncrementWrap,
+            StencilOp::DecrementWrap,
+        ] {
+            stencil.pass = operation;
+            stencil.depth_fail = operation;
+            stencil.fail = operation;
+            stencil.read_mask = 0x0f;
+            stencil.write_mask = 0xf9;
+            stencil.test = Compare::NotEqual;
+            append(Case {
+                format,
+                stencil: if operation == StencilOp::IncrementWrap {
+                    255
+                } else {
+                    reference
+                },
+                operations: [
+                    Operation {
+                        stencil: Some((stencil, reference)),
+                        ..first
+                    },
+                    second,
+                ],
+                ..base
+            });
+        }
+    }
+    js_sys::Uint32Array::from(words.as_slice())
+}

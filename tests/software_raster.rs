@@ -43,3 +43,34 @@ fn gpu_raster_source_validates_with_core_wgsl() {
     .validate(&module)
     .unwrap();
 }
+
+#[path = "support/software_output.rs"]
+mod output;
+
+#[test]
+fn ordered_samples_count_only_coverage_that_passes_depth_and_stencil() {
+    let mut case = output::Case::overlapping();
+    let forward = output::merge(case);
+    assert_eq!(forward[..2], [2, 1]);
+    assert_eq!(forward[12..], [5, 5, 4, 4, 9, 9, 0, 0]);
+    case.operations.reverse();
+    let reverse = output::merge(case);
+    assert_eq!(reverse[..2], [4, 1]);
+    assert_eq!(reverse[12..], [4, 4, 4, 4, 9, 9, 0, 0]);
+}
+
+#[test]
+fn gpu_output_source_validates_with_core_wgsl() {
+    let source = concat!(
+        include_str!("../src/webgpu/software_raster.wgsl"),
+        include_str!("../src/webgpu/software_output.wgsl"),
+        include_str!("support/software_output.wgsl"),
+    );
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

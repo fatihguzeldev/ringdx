@@ -790,7 +790,7 @@ impl Renderer {
             buffer_arena: arena.is_some(),
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
-            sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel),
+            sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel, false),
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
         };
         let state = &mut self.software.draw;

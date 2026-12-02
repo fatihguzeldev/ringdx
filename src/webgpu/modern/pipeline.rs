@@ -66,7 +66,7 @@ impl Key {
         Self {
             program: Rc::as_ptr(draw.pipeline),
             sampler_biases: [ResourceStage::Vertex, ResourceStage::Pixel]
-                .map(|stage| textures::SamplerSettings::draw(draw, stage)),
+                .map(|stage| textures::SamplerSettings::draw(draw, stage, false)),
             strides,
             raster,
             depth_bias_slope: if !triangle || depth.is_none() || draw.depth_bias_slope == 0.0 {
@@ -281,9 +281,9 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants, key.storage_constants);
-        let textures = self
-            .texture_cache
-            .layout(device, program, key.storage_layout.as_ref());
+        let textures =
+            self.texture_cache
+                .layout(device, program, key.storage_layout.as_ref(), false);
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
         let auxiliary = if key.pulled {

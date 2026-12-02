@@ -555,6 +555,36 @@ fn emits_original_fxc_hull_control_fork_and_join_phases() {
 }
 
 #[test]
+fn coverage_special_registers_link_for_pixel_and_sample_frequency() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (bytecode, reads, writes) in [
+        (
+            fixtures::coverage_input_pixel_shader(0x05, false),
+            true,
+            false,
+        ),
+        (
+            fixtures::coverage_input_pixel_shader(0x05, true),
+            true,
+            false,
+        ),
+        (fixtures::coverage_output_pixel_shader(0x82), false, true),
+    ] {
+        let pixel = Shader::parse(&bytecode, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.reads_coverage(), reads);
+        assert_eq!(pipeline.writes_coverage(), writes);
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::MULTISAMPLED_SHADING,
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn executes_pixel_shader_with_raw_inputs_and_outputs_in_compute() {
     let raw_pixel = Shader::parse(&fixtures::mrt_depth_pixel_shader(), ShaderStage::Pixel).unwrap();
     let mut source = raw_pixel.software_fragment_source().unwrap();
@@ -566,7 +596,7 @@ fn executes_pixel_shader_with_raw_inputs_and_outputs_in_compute() {
         @group(1) @binding(0) var<storage, read_write> results: array<vec4<u32>>;
         @compute @workgroup_size(1) fn probe() {
             var values: array<vec4<u32>, 32>;
-            let result = dx_software_fragment(values, 0.75);
+            let result = dx_software_fragment(values, 0.75, 0xffffffffu);
             if result.survives {
                 results[0] = result.colors[2];
                 results[1].x = bitcast<u32>(result.depth);

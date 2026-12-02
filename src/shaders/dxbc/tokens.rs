@@ -45,6 +45,8 @@ pub(super) enum Register {
     Stream(u32),
     Output(u32),
     OutputDepth,
+    InputCoverage,
+    OutputCoverage,
     ConstantBuffer {
         slot: u32,
         register: u32,
@@ -530,6 +532,8 @@ pub(super) struct Program {
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub declared_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub declared_depth: bool,
+    pub input_coverage: bool,
+    pub output_coverage: bool,
     pub temporaries: usize,
     pub temp_arrays: Vec<TempArray>,
     pub constants: Vec<ComputeConstantBuffer>,
@@ -796,7 +800,7 @@ impl Cursor<'_> {
             {
                 Selection::Empty
             }
-            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 36 | 37) || hull_instance => {
+            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 15 | 35..=37) || hull_instance => {
                 Selection::Swizzle([0; 4])
             }
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
@@ -846,6 +850,8 @@ impl Cursor<'_> {
             }
             (13, 0) if components == 0 => Register::Null,
             (12, 0) if components == 1 => Register::OutputDepth,
+            (15, 0) if components == 1 => Register::OutputCoverage,
+            (35, 0) if components == 1 => Register::InputCoverage,
             (30, 1) => Register::Uav(self.take()?),
             (31, 1) => Register::GroupShared(self.take()?),
             (32..=34 | 36, 0) => Register::ComputeInput(match file {
@@ -854,7 +860,7 @@ impl Cursor<'_> {
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=4 | 6..=8 | 11..=13 | 16 | 30..=34 | 36..=37, _) => {
+            (0..=4 | 6..=8 | 11..=13 | 15..=16 | 30..=37, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -946,7 +952,11 @@ fn geometry_stream(operands: &mut Cursor<'_>, at: usize) -> Result<u32, ShaderEr
 
 impl Operand {
     fn write_mask(&self, at: usize) -> Result<u8, ShaderError> {
-        if self.register == Register::OutputDepth && matches!(self.modifier, Modifier::Identity) {
+        if matches!(
+            self.register,
+            Register::OutputDepth | Register::OutputCoverage
+        ) && matches!(self.modifier, Modifier::Identity)
+        {
             return Ok(1);
         }
         if let Selection::Mask(mask @ 1..=15) = self.selection
@@ -1090,6 +1100,9 @@ impl Program {
             }
             return Ok(());
         }
+        if target == (Register::OutputCoverage, 1) && self.output_coverage {
+            return Ok(());
+        }
         defined.write(target, output_masks, self.declared_depth, at)
     }
 
@@ -1108,6 +1121,7 @@ impl Program {
             .filter(|&(i, _)| mask & (1 << i) != 0)
             .fold(0, |lanes, (_, lane)| lanes | (1 << lane));
         let available = match source.register {
+            Register::InputCoverage if self.input_coverage => 1,
             Register::Input(index) => {
                 if let Some(read) = self.input_read.get_mut(index as usize) {
                     *read |= required;
@@ -1841,6 +1855,37 @@ impl Program {
                         File::Output
                     };
                     let operand = operands.operand()?;
+                    if matches!(
+                        operand.register,
+                        Register::InputCoverage | Register::OutputCoverage
+                    ) {
+                        let input = operand.register == Register::InputCoverage;
+                        let declared = if input {
+                            &mut program.input_coverage
+                        } else {
+                            &mut program.output_coverage
+                        };
+                        let valid = if input {
+                            matches!(code, 95 | 98)
+                                && matches!(controls, 0 | 0x800)
+                                && version >= (5, 0)
+                        } else {
+                            code == 101 && controls == 0 && version >= (4, 1)
+                        };
+                        if stage != Stage::Pixel
+                            || !valid
+                            || *declared
+                            || !matches!(operand.modifier, Modifier::Identity)
+                            || operands.position != operands.words.len()
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC coverage declaration",
+                            ));
+                        }
+                        *declared = true;
+                        continue;
+                    }
                     if operand.register == Register::DomainLocation {
                         let mask = operand.write_mask(at)?;
                         let allowed = program

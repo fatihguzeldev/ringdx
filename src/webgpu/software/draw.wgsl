@@ -271,6 +271,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         }
         var covered = whole_coverage & draw_params.draw_state.z;
         if covered == 0u { continue; }
+        let input_coverage = covered;
         let centroid = select(
             raster_sample(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
             center, center_sampled_line || covered == full_mask
@@ -284,8 +285,10 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         let sample_frequency = SOFTWARE_SAMPLE_FREQUENCY;
         var pixel_result: DxSoftwareFragment;
         if !sample_frequency {
-            pixel_result = software_fragment(row, representative, original_w, center, centroid, center, front_facing, 0u);
+            pixel_result = software_fragment(row, representative, original_w, center, centroid, center, front_facing, 0u, input_coverage);
             if !pixel_result.survives { continue; }
+            covered &= pixel_result.coverage;
+            if covered == 0u { continue; }
             for (var slot = 0u; slot < SOFTWARE_COLOR_SLOTS; slot++) {
                 shader_colors[slot][0] = pixel_result.colors[slot];
             }
@@ -307,10 +310,11 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             }
             let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             if sample_frequency {
-                let result = software_fragment(row, triangle, original_w, center, centroid, location, front_facing, index);
+                let result = software_fragment(row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
                 var color = result.colors[0];
                 if alpha_line { color = line_color(color, coverage_alpha); }
-                if !result.survives || (alpha_to_coverage && (alpha_coverage(color.a, samples) & bit) == 0u) {
+                if !result.survives || (result.coverage & bit) == 0u
+                    || (alpha_to_coverage && (alpha_coverage(color.a, samples) & bit) == 0u) {
                     covered &= ~bit;
                     continue;
                 }

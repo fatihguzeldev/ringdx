@@ -725,6 +725,7 @@ impl Renderer {
         }
         if draw.alpha_to_coverage
             && samples > 1
+            && !draw.pipeline.writes_coverage()
             && (draw.targets[0].is_none() || draw.pipeline.pixel_target_write_masks()[0] & 8 == 0)
         {
             return Err(RenderError::Unsupported);

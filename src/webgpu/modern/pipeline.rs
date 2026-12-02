@@ -91,7 +91,9 @@ impl Key {
                     .then_some(draw.color_outputs[slot].blend)
                     .flatten()
             }),
-            alpha_to_coverage: draw.alpha_to_coverage && samples > 1,
+            alpha_to_coverage: draw.alpha_to_coverage
+                && samples > 1
+                && !draw.pipeline.writes_coverage(),
             samples,
             remap_vertex_id,
             pulled,
@@ -310,6 +312,15 @@ impl State {
                 f64::from(f32::from_bits(key.depth_bias_clamp)),
             ),
         ];
+        let mut fragment_constants = Vec::new();
+        if quantize_depth {
+            fragment_constants.extend(depth_constants);
+        } else if key.depth.is_some() && program.writes_depth() {
+            fragment_constants.extend(&depth_constants[..2]);
+        }
+        if program.reads_coverage() {
+            fragment_constants.push(("dx_input_sample_mask", f64::from(key.raster.sample_mask)));
+        }
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Direct3D modern draw"),
             layout: layout.as_ref(),
@@ -387,13 +398,7 @@ impl State {
                     "pixel_main"
                 }),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: if quantize_depth {
-                        &depth_constants
-                    } else if key.depth.is_some() && program.writes_depth() {
-                        &depth_constants[..2]
-                    } else {
-                        &[]
-                    },
+                    constants: &fragment_constants,
                     ..Default::default()
                 },
                 targets: &targets[..target_count],

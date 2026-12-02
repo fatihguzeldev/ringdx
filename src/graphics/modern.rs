@@ -392,6 +392,8 @@ pub struct Pipeline {
     pub(crate) pixel_target_components: [Option<ComponentType>; 8],
     pub(crate) pixel_uavs: Vec<crate::shaders::dxbc::StorageUse>,
     pub(crate) writes_depth: bool,
+    pub(crate) writes_coverage: bool,
+    pub(crate) reads_coverage: bool,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
@@ -423,6 +425,8 @@ impl Pipeline {
             pixel_target_components: program.pixel_target_components(),
             pixel_uavs: program.pixel_unordered_access().to_vec(),
             writes_depth: program.writes_depth(),
+            writes_coverage: program.writes_coverage(),
+            reads_coverage: program.reads_coverage(),
             constants: program
                 .constant_buffers()
                 .iter()
@@ -454,6 +458,8 @@ impl Pipeline {
             pixel_target_components: [None; 8],
             pixel_uavs: Vec::new(),
             writes_depth: false,
+            writes_coverage: false,
+            reads_coverage: false,
             constants: Vec::new(),
         }
     }
@@ -511,6 +517,14 @@ impl Pipeline {
 
     pub fn writes_depth(&self) -> bool {
         self.writes_depth
+    }
+
+    pub fn writes_coverage(&self) -> bool {
+        self.writes_coverage
+    }
+
+    pub fn reads_coverage(&self) -> bool {
+        self.reads_coverage
     }
 
     pub fn topology(&self) -> Assembly {

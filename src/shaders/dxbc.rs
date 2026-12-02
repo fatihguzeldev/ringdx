@@ -82,6 +82,7 @@ pub enum SystemValue {
     GeometryInstanceId,
     FrontFace,
     SampleIndex,
+    Coverage,
     TessFactor,
     InsideTessFactor,
 }
@@ -541,6 +542,11 @@ impl Shader {
                         && param.semantic_index == 0
                         && param.component_type == ComponentType::Uint
                 }
+                (ShaderStage::Pixel, SystemValue::Coverage) => {
+                    program.input_coverage
+                        && param.mask == 1
+                        && param.component_type == ComponentType::Uint
+                }
                 _ => false,
             };
             if !allowed {
@@ -582,6 +588,11 @@ impl Shader {
                         && param.mask == 1
                         && param.semantic_index == 0
                 }
+                (ShaderStage::Pixel, SystemValue::Coverage) => {
+                    program.output_coverage
+                        && param.mask == 1
+                        && param.component_type == ComponentType::Uint
+                }
                 _ => false,
             };
             if !allowed {
@@ -612,12 +623,25 @@ impl Shader {
         &self.input
     }
 
+    pub(crate) fn sample_frequency(&self) -> bool {
+        self.input.iter().any(|input| {
+            let slot = input.location as usize;
+            self.program.input_masks.get(slot).is_some_and(|&declared| {
+                declared & input.mask != 0
+                    && (input.system_value == SystemValue::SampleIndex
+                        || self.program.interpolation[slot].iter().enumerate().any(
+                            |(lane, &mode)| mode >= 6 && declared & input.mask & (1 << lane) != 0,
+                        ))
+            })
+        })
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn software_inputs(&self) -> impl Iterator<Item = (&Input, u8, [u8; 4])> {
         self.input.iter().filter_map(|input| {
             let slot = input.location as usize;
-            let mask = input.mask & self.program.input_read[slot];
-            (mask != 0).then_some((input, mask, self.program.interpolation[slot]))
+            let mask = input.mask & self.program.input_read.get(slot).copied().unwrap_or(0);
+            (mask != 0).then(|| (input, mask, self.program.interpolation[slot]))
         })
     }
 
@@ -750,6 +774,8 @@ pub struct Pipeline {
     pixel_target_components: [Option<ComponentType>; 8],
     pixel_uavs: Vec<StorageUse>,
     writes_depth: bool,
+    writes_coverage: bool,
+    reads_coverage: bool,
 }
 
 impl Pipeline {
@@ -846,6 +872,8 @@ impl Pipeline {
             pixel_target_components: pixel.target_components(),
             pixel_uavs: pixel.program.storage.clone(),
             writes_depth: pixel.program.declared_depth,
+            writes_coverage: pixel.program.output_coverage,
+            reads_coverage: pixel.program.input_coverage,
         })
     }
 
@@ -908,5 +936,13 @@ impl Pipeline {
 
     pub fn writes_depth(&self) -> bool {
         self.writes_depth
+    }
+
+    pub fn writes_coverage(&self) -> bool {
+        self.writes_coverage
+    }
+
+    pub fn reads_coverage(&self) -> bool {
+        self.reads_coverage
     }
 }

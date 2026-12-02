@@ -1083,6 +1083,19 @@ impl Probe {
             .map_err(js)?;
         let native = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
         let native_view = device.create_render_target_view(&native).map_err(js)?;
+        let input_coverage = device
+            .create_pixel_shader(&modern_shader_bytes::coverage_input_pixel_shader(
+                0x05, false,
+            ))
+            .map_err(js)?;
+        let sample_coverage = device
+            .create_pixel_shader(&modern_shader_bytes::coverage_input_pixel_shader(
+                0x05, true,
+            ))
+            .map_err(js)?;
+        let output_coverage = device
+            .create_pixel_shader(&modern_shader_bytes::coverage_output_pixel_shader(0x82))
+            .map_err(js)?;
         for (samples, texture, view) in [(4, &native, &native_view), (8, &multisample, &rtv)] {
             ctx.set_render_targets(Some(view), None).map_err(js)?;
             for (shader, front_counter_clockwise, expected) in [
@@ -1131,6 +1144,66 @@ impl Probe {
                 }
                 read.unmap().map_err(js)?;
             }
+            for (shader, blend, mask, expected) in [
+                (
+                    &input_coverage,
+                    None,
+                    0x05,
+                    if samples == 4 {
+                        [128, 128, 0, 255]
+                    } else {
+                        [191, 64, 0, 255]
+                    },
+                ),
+                (
+                    &sample_coverage,
+                    None,
+                    0x05,
+                    if samples == 4 {
+                        [128, 128, 0, 255]
+                    } else {
+                        [191, 64, 0, 255]
+                    },
+                ),
+                (
+                    &output_coverage,
+                    Some(&a2c),
+                    0x57,
+                    if samples == 4 {
+                        [191, 64, 0, 191]
+                    } else {
+                        [223, 32, 0, 223]
+                    },
+                ),
+            ] {
+                ctx.set_rasterizer_state(None).map_err(js)?;
+                ctx.set_blend_state(blend, None, mask).map_err(js)?;
+                ctx.set_pixel_shader(Some(shader)).map_err(js)?;
+                ctx.clear_render_target_view(renderer, view, [1., 0., 0., 1.])
+                    .map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (texture, 0, 0))
+                    .map_err(js)?;
+                ctx.copy_texture_2d(renderer, &staging, &resolved)
+                    .map_err(js)?;
+                let read = ctx
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                if read
+                    .bytes()
+                    .unwrap()
+                    .chunks_exact(4)
+                    .any(|pixel| pixel != expected)
+                {
+                    return Err(js(format!(
+                        "{samples}x shader coverage expected {expected:?}, got {:?}",
+                        read.bytes()
+                    )));
+                }
+                read.unmap().map_err(js)?;
+            }
+            ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
         }
         ctx.set_rasterizer_state(None).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;

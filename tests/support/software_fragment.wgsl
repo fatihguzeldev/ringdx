@@ -42,7 +42,7 @@ fn fragment_oracle(@builtin(global_invocation_id) id: vec3<u32>) {
         coverage |= raster_coverage(raster_triangle(a, b, c), vec2<i32>(1), config.x);
     }
     var inputs: array<vec4<u32>, 32>;
-    let shaded = dx_software_fragment(inputs, 0.75);
+    let shaded = dx_software_fragment(inputs, 0.75, coverage);
     let stencil = RasterStencil(false, 7u, 0u, 0u, 0u, 0u, 0u, 0u);
     let state = RasterDepthStencil(RASTER_DEPTH_D24, 1u, true, stencil);
     var samples: array<RasterDepthStencilSample, 8>;

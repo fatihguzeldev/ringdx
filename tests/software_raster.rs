@@ -115,14 +115,15 @@ fn integrated_software_draw_accepts_core_wgsl() {
         include_str!("../src/webgpu/normalized_color.wgsl"),
         include_str!("../src/webgpu/software_color.wgsl"),
         "
-struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32 }
+struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32, coverage:u32 }
 const SOFTWARE_SAMPLE_FREQUENCY = false;
 const SOFTWARE_CORNERS = 3u;
 const SOFTWARE_COLOR_SLOTS = 2u;
-fn software_fragment(row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32) -> DxSoftwareFragment {
+fn software_fragment(row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     var result:DxSoftwareFragment;
     result.survives=true;
     result.depth=raster_interpolate(tri, sample, w).position.z;
+    result.coverage=0xffffffffu;
     return result;
 }
 ",

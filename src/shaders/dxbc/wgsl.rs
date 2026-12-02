@@ -204,6 +204,8 @@ fn register(reg: Register, stage: Stage) -> String {
         Register::RelativeOutput(_) => unreachable!(),
         Register::Output(n) => format!("o{n}"),
         Register::OutputDepth => "o_depth".into(),
+        Register::InputCoverage => "vec4<u32>(input_coverage)".into(),
+        Register::OutputCoverage => "o_coverage".into(),
         Register::ConstantBuffer { slot, register } => {
             format!("{}[{register}]", scoped_constant(stage, slot))
         }
@@ -696,6 +698,9 @@ fn emit_registers(result: &mut String, shader: &Shader) {
     if shader.program.declared_depth {
         writeln!(result, "var o_depth: {BITS};").unwrap();
     }
+    if shader.program.output_coverage {
+        writeln!(result, "var o_coverage = {BITS}(0xffffffffu);").unwrap();
+    }
 }
 
 fn vertex_binding(input: &Input) -> String {
@@ -799,7 +804,8 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
             Some((slot, ty))
         });
     let depth = shader.program.declared_depth;
-    let outputs = depth || targets.clone().next().is_some();
+    let coverage = shader.program.output_coverage;
+    let outputs = depth || coverage || targets.clone().next().is_some();
     if outputs {
         result.push_str("struct PixelOutputs {\n");
         for (slot, ty) in targets.clone() {
@@ -807,6 +813,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         }
         if depth {
             result.push_str("@builtin(frag_depth) depth: f32,\n");
+        }
+        if coverage {
+            result.push_str("@builtin(sample_mask) coverage: u32,\n");
         }
         result.push_str("}\n");
     }
@@ -818,14 +827,22 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         (SystemValue::FrontFace, "front_facing", "bool"),
         (SystemValue::SampleIndex, "sample_index", "u32"),
     ] {
-        if shader.input.iter().any(|param| {
-            param.system_value == system
-                && shader.program.input_read[param.location as usize] & param.mask != 0
-        }) {
+        if (system == SystemValue::SampleIndex && shader.sample_frequency())
+            || shader.input.iter().any(|param| {
+                param.system_value == system
+                    && shader.program.input_read[param.location as usize] & param.mask != 0
+            })
+        {
             write!(builtin_params, ", {builtin}: {ty}").unwrap();
             write!(builtin_inputs, ", @builtin({builtin}) {builtin}: {ty}").unwrap();
             write!(builtin_args, ", {builtin}").unwrap();
         }
+    }
+    if shader.program.input_coverage {
+        result.push_str("override dx_input_sample_mask:u32 = 0xffffffffu;\n");
+        builtin_params.push_str(", input_coverage: u32");
+        builtin_inputs.push_str(", @builtin(sample_mask) raster_coverage: u32");
+        builtin_args.push_str(", raster_coverage & dx_input_sample_mask");
     }
     writeln!(
         result,
@@ -834,7 +851,13 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
     .unwrap();
     emit_registers(result, shader);
     for param in &shader.input {
-        let read = shader.program.input_read[param.location as usize] & param.mask;
+        let read = shader
+            .program
+            .input_read
+            .get(param.location as usize)
+            .copied()
+            .unwrap_or(0)
+            & param.mask;
         match param.system_value {
             SystemValue::Position => emit_unpack(result, param, "input.position", read, 15),
             SystemValue::FrontFace => {
@@ -869,6 +892,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         if depth {
             result.push_str("out.depth = dx_depth_range(bitcast<f32>(o_depth.x));\n");
         }
+        if coverage {
+            result.push_str("out.coverage = o_coverage.x;\n");
+        }
         result.push_str("return out;\n");
     }
     result.push_str("}\n");
@@ -883,6 +909,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         result.push_str("struct Depth24Outputs {\n");
         for (slot, ty) in targets.clone() {
             writeln!(result, "@location({slot}) color{slot}: {ty},").unwrap();
+        }
+        if coverage {
+            result.push_str("@builtin(sample_mask) coverage: u32,\n");
         }
         result.push_str("@builtin(frag_depth) depth: f32,\n}\n");
         "Depth24Outputs"
@@ -906,6 +935,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
             for (slot, _) in targets {
                 writeln!(result, "out.color{slot} = colors.color{slot};").unwrap();
             }
+            if coverage {
+                result.push_str("out.coverage = colors.coverage;\n");
+            }
         } else {
             writeln!(result, "dx_pixel_body(biased{builtin_args});").unwrap();
         }
@@ -923,9 +955,12 @@ struct Varying<'a> {
 fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'a>>, ShaderError> {
     let mut varyings = Vec::new();
     for input in &pixel.input {
+        if input.system_value != SystemValue::Arbitrary {
+            continue;
+        }
         let index = input.location as usize;
         let mask = pixel.program.input_read[index] & input.mask;
-        if mask == 0 || input.system_value != SystemValue::Arbitrary {
+        if mask == 0 {
             continue;
         }
         let output = vertex.output.iter().find(|output| {

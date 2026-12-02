@@ -264,6 +264,7 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         let system_value = match part.word(entry + 8)? {
             0 if semantic.eq_ignore_ascii_case("SV_Target") => SystemValue::Target,
             0 if semantic.eq_ignore_ascii_case("SV_Depth") => SystemValue::Depth,
+            0 if semantic.eq_ignore_ascii_case("SV_Coverage") => SystemValue::Coverage,
             0 if semantic.eq_ignore_ascii_case("SV_PrimitiveID") => SystemValue::PrimitiveId,
             0 if semantic.eq_ignore_ascii_case("SV_GSInstanceID") => {
                 SystemValue::GeometryInstanceId
@@ -279,6 +280,7 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
             12 | 14 if tag == b"PCSG" => SystemValue::InsideTessFactor,
             64 => SystemValue::Target,
             65 => SystemValue::Depth,
+            66 => SystemValue::Coverage,
             _ => return Err(ShaderError::unsupported(at + 8, "DXBC system semantic")),
         };
         let component_type = match part.word(entry + 12)? {
@@ -296,6 +298,7 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         let mask = part.word(entry + 20)? as u8;
         let valid_location = match system_value {
             SystemValue::Depth => tag.starts_with(b"OS") && location == u32::MAX,
+            SystemValue::Coverage => location == u32::MAX,
             SystemValue::PrimitiveId | SystemValue::GeometryInstanceId => {
                 location < 32 || tag.starts_with(b"IS") && location == u32::MAX
             }

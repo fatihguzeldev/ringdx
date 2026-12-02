@@ -93,19 +93,22 @@ impl Program {
                 .software_fragment_source()
                 .map_err(|_| RenderError::Unsupported)?
         } else {
-            "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32 }
-            fn dx_software_fragment(values:array<vec4<u32>,32>, depth:f32)->DxSoftwareFragment {
-                var result: DxSoftwareFragment; result.survives=true; result.depth=depth; return result;
+            "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
+            fn dx_software_fragment(values:array<vec4<u32>,32>, depth:f32, input_coverage:u32)->DxSoftwareFragment {
+                var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
             }".to_owned()
         };
         fragment.push_str("
-fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32) -> DxSoftwareFragment {
+fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     let center = raster_interpolate(triangle, pixel, reciprocal);
     let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
     let at_sample = raster_interpolate(triangle, sample, reciprocal);
     var values:array<vec4<u32>,32>;
 ");
-        let mut sample_frequency = false;
+        let sample_frequency = stages
+            .pixel
+            .as_ref()
+            .is_some_and(|pixel| pixel.sample_frequency());
         if let Some(pixel) = &stages.pixel {
             for (input, read, interpolation) in pixel.software_inputs() {
                 let slot = input.location;
@@ -123,7 +126,6 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
                 ) {
                     let lane = read.trailing_zeros();
                     let value = if input.system_value == SystemValue::SampleIndex {
-                        sample_frequency = true;
                         "sample_index"
                     } else {
                         "select(0u, 0xffffffffu, front_facing)"
@@ -156,12 +158,13 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
                         7 => "at_sample.linear",
                         _ => return Err(RenderError::Unsupported),
                     };
-                    sample_frequency |= mode >= 6;
                     writeln!(fragment, "values[{slot}][{lane}] = bitcast<u32>(dot({weights}, vec3<f32>(bitcast<f32>(software_vertex(row, 0u, {register}u)[{lane}]), bitcast<f32>(software_vertex(row, 1u, {register}u)[{lane}]), bitcast<f32>(software_vertex(row, 2u, {register}u)[{lane}]))));").unwrap();
                 }
             }
         }
-        fragment.push_str("return dx_software_fragment(values, at_sample.position.z);\n}\n");
+        fragment.push_str(
+            "return dx_software_fragment(values, at_sample.position.z, input_coverage);\n}\n",
+        );
         let color_slots = draw
             .pipeline
             .pixel_target_write_masks()
@@ -426,6 +429,7 @@ impl Renderer {
         let samples = first_attachment.sample_count();
         if draw.alpha_to_coverage
             && samples > 1
+            && !draw.pipeline.writes_coverage()
             && (draw.pipeline.pixel_target_write_masks()[0] & 8 == 0
                 || draw.pipeline.pixel_target_components()[0]
                     != Some(crate::shaders::dxbc::ComponentType::Float))
@@ -926,7 +930,11 @@ fn params(
         u32::from(draw.depth_clip_enable),
         u32::from(draw.front_counter_clockwise),
         draw.line_rasterization as u32,
-        u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
+        u32::from(
+            draw.alpha_to_coverage
+                && attachment.sample_count() > 1
+                && !draw.pipeline.writes_coverage(),
+        ),
     ]);
     colors.append_params(&mut words, draw, program.color_slots);
     words

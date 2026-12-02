@@ -15,8 +15,9 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> Strin
     survives: bool,
     colors: array<{BITS}, 8>,
     depth: f32,
+    coverage: u32,
 }}
-fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32) -> DxSoftwareFragment {{"
+fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, input_coverage: u32) -> DxSoftwareFragment {{"
     )
     .unwrap();
     emit_registers(&mut source, shader);
@@ -40,6 +41,11 @@ fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32) -> D
         "out.depth = bitcast<f32>(o_depth.x);\n"
     } else {
         "out.depth = interpolated_depth;\n"
+    });
+    source.push_str(if shader.program.output_coverage {
+        "out.coverage = o_coverage.x;\n"
+    } else {
+        "out.coverage = 0xffffffffu;\n"
     });
     source.push_str("return out;\n}\n");
     source

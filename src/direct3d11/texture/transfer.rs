@@ -14,8 +14,9 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         if !view
-            .resource()
-            .desc()
+            .1
+            .resource
+            .desc
             .bind
             .contains(TextureBind::RENDER_TARGET)
         {

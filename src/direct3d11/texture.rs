@@ -11,9 +11,11 @@ use std::{
 mod depth;
 mod transfer;
 mod view;
+mod volume;
 pub use depth::DepthStencilView;
-pub use view::ShaderResourceView;
 pub(super) use view::ViewState;
+pub use view::{ShaderResourceView, TextureResource};
+pub use volume::{Texture3D, Texture3DDesc, TextureBox, VolumeData};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureBind(pub u32);
@@ -297,13 +299,30 @@ impl ImmediateContext {
                 .copy_rect(&source, source.bounds(), image, region.left, region.top)
                 .map_err(|error| self.0.render_error(error));
         }
-        let pitch = image.pitch() as usize;
-        let offset = region.top as usize * pitch
-            + region.left as usize * image.format().bytes_per_pixel() as usize;
-        image
-            .write_region(region, |bytes| rows.copy_into(&mut bytes[offset..], pitch))
-            .map_err(image_error)
+        write_rows(image, region, &rows)
     }
+}
+
+fn write_rows(image: &Image, region: Rect, rows: &Rows<'_>) -> Result<()> {
+    let pitch = image.pitch() as usize;
+    let offset = region.top as usize * pitch
+        + region.left as usize * image.format().bytes_per_pixel() as usize;
+    image
+        .write_region(region, |bytes| rows.copy_into(&mut bytes[offset..], pitch))
+        .map_err(image_error)
+}
+
+fn row_data_len(width: u32, height: u32, format: PixelFormat, row_pitch: u32) -> Result<usize> {
+    let row_bytes = width
+        .checked_mul(format.bytes_per_pixel())
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    if row_pitch < row_bytes {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    (height as usize - 1)
+        .checked_mul(row_pitch as usize)
+        .and_then(|last_row| last_row.checked_add(row_bytes as usize))
+        .ok_or(Error::INVALID_ARGUMENT)
 }
 
 struct Rows<'a> {
@@ -314,14 +333,9 @@ struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     fn new(width: u32, height: u32, format: PixelFormat, data: TextureData<'a>) -> Result<Self> {
-        let row_bytes = width
-            .checked_mul(format.bytes_per_pixel())
-            .ok_or(Error::INVALID_ARGUMENT)? as usize;
-        let required = (height as usize - 1)
-            .checked_mul(data.row_pitch as usize)
-            .and_then(|last_row| last_row.checked_add(row_bytes))
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        if (data.row_pitch as usize) < row_bytes || data.bytes.len() < required {
+        let required = row_data_len(width, height, format, data.row_pitch)?;
+        let row_bytes = (width * format.bytes_per_pixel()) as usize;
+        if data.bytes.len() < required {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Self {

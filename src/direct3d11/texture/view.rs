@@ -1,5 +1,6 @@
 use super::{
-    Allocation, Device, Error, FeatureLevel, Result, Texture2D, TextureBind, TextureStorage,
+    Allocation, Device, Error, FeatureLevel, Result, Texture2D, Texture3D, TextureBind,
+    TextureStorage,
 };
 use crate::graphics::{
     Image,
@@ -29,6 +30,12 @@ impl ViewState {
 }
 
 #[derive(Clone)]
+pub enum TextureResource {
+    Texture2D(Texture2D),
+    Texture3D(Texture3D),
+}
+
+#[derive(Clone)]
 pub struct ShaderResourceView(
     pub(in crate::direct3d11) Device,
     pub(in crate::direct3d11) Rc<ViewState>,
@@ -39,10 +46,15 @@ impl ShaderResourceView {
         self.0.clone()
     }
 
-    pub fn resource(&self) -> Texture2D {
-        Texture2D {
-            device: self.0.clone(),
-            storage: TextureStorage::Owned(self.1.resource.clone()),
+    pub fn resource(&self) -> TextureResource {
+        let allocation = self.1.resource.clone();
+        if allocation.dimension == TextureDimension::D3 {
+            TextureResource::Texture3D(Texture3D(self.0.clone(), allocation))
+        } else {
+            TextureResource::Texture2D(Texture2D {
+                device: self.0.clone(),
+                storage: TextureStorage::Owned(allocation),
+            })
         }
     }
 
@@ -77,6 +89,28 @@ impl Device {
         let TextureStorage::Owned(owned) = &resource.storage else {
             return Err(Error::INVALID_ARGUMENT);
         };
+        self.create_resource_view(owned, most_detailed_mip, mip_levels)
+    }
+
+    pub fn create_volume_shader_resource_view(
+        &self,
+        texture: &Texture3D,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+    ) -> Result<ShaderResourceView> {
+        self.dxgi_device().check_live()?;
+        if !self.same_object(&texture.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.create_resource_view(&texture.1, most_detailed_mip, mip_levels)
+    }
+
+    fn create_resource_view(
+        &self,
+        owned: &Rc<Allocation>,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+    ) -> Result<ShaderResourceView> {
         let end = if mip_levels == u32::MAX {
             owned.desc.mip_levels
         } else {

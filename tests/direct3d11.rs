@@ -1092,7 +1092,10 @@ fn shader_resource_binding_resolves_output_hazards_per_mip() {
         .unwrap();
     assert_eq!(last.most_detailed_mip(), 1);
     assert_eq!(last.mip_levels(), 3);
-    assert!(last.resource().same_object(&texture));
+    assert!(matches!(
+        last.resource(),
+        ringdx::direct3d11::TextureResource::Texture2D(resource) if resource.same_object(&texture)
+    ));
     assert!(sibling.create_shader_resource_view(&texture, 0, 1).is_err());
     assert!(device.create_shader_resource_view(&texture, 1, 0).is_err());
     assert!(device.create_shader_resource_view(&texture, 1, 4).is_err());
@@ -1546,4 +1549,66 @@ fn cube_texture_faces_and_mips_are_distinct_subresources() {
         .unwrap();
     context.generate_mips(&mut queue, &full).unwrap();
     assert_eq!(queue.texture_scales, [((2, 2), (1, 1)); 6]);
+}
+
+#[test]
+fn volume_view_retains_the_typed_resource_and_accepts_box_updates() {
+    use ringdx::{
+        direct3d11::{
+            Texture3DDesc, TextureBind, TextureBox, TextureResource, TextureUsage, VolumeData,
+        },
+        graphics::{PixelFormat, Rect, modern::TextureDimension},
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let volume = device
+        .create_texture_3d(
+            Texture3DDesc {
+                width: 1,
+                height: 2,
+                depth: 4,
+                mip_levels: 0,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(volume.desc().mip_levels, 3);
+    let view = device
+        .create_volume_shader_resource_view(&volume, 1, u32::MAX)
+        .unwrap();
+    assert_eq!(view.dimension(), TextureDimension::D3);
+    assert_eq!((view.most_detailed_mip(), view.mip_levels()), (1, 2));
+    let TextureResource::Texture3D(resource) = view.resource() else {
+        panic!("volume view must preserve the 3D texture identity");
+    };
+    assert!(resource.same_object(&volume));
+    let region = TextureBox {
+        rect: Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 2,
+        },
+        front: 1,
+        back: 3,
+    };
+    let data = VolumeData {
+        bytes: &[1; 20],
+        row_pitch: 4,
+        slice_pitch: 12,
+    };
+    context
+        .update_texture_3d(&mut queue, &volume, 0, Some(region), data)
+        .unwrap();
+    assert_eq!(queue.submissions, 1);
+    assert_eq!(
+        context.update_texture_3d(&mut queue, &volume, 1, Some(region), data),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(queue.submissions, 1);
 }

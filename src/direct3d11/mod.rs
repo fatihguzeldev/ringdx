@@ -22,7 +22,7 @@ pub use context::{
     BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
 };
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
-pub use queries::EventQuery;
+pub use queries::{EventQuery, TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
 pub use resources::{
     Buffer, BufferBind, BufferDesc, BufferLayout, BufferMapping, BufferUsage, CpuAccess, MapMode,
 };

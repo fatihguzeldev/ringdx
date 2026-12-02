@@ -5,6 +5,9 @@ use crate::graphics::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+mod timing;
+pub use timing::{TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
+
 #[derive(Clone)]
 pub struct EventQuery(Device, Rc<RefCell<Option<BlitCompletion>>>);
 
@@ -46,8 +49,12 @@ impl ImmediateContext {
     }
 
     pub(super) fn check_event_query(&self, query: &EventQuery) -> Result<()> {
+        self.check_query_owner(&query.0)
+    }
+
+    fn check_query_owner(&self, owner: &Device) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        if !self.0.same_object(&query.0) {
+        if !self.0.same_object(owner) {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(())

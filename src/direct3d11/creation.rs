@@ -90,6 +90,7 @@ pub(super) struct Profile {
     flags: u32,
     pub(super) formats: super::queries::FormatSupport,
     pub(super) queue_completion: bool,
+    pub(super) timestamp_frequency: Option<u64>,
 }
 
 impl Profile {
@@ -97,6 +98,7 @@ impl Profile {
         Self {
             formats: super::queries::FormatSupport::for_renderer(renderer),
             queue_completion: renderer.supports_queue_completion(),
+            timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
             ..Self::default()
         }
     }

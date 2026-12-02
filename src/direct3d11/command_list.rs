@@ -2,7 +2,7 @@ use super::{
     BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
     DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, ImmediateContext,
     InputLayout, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
-    ShaderResourceView, Texture2D, TextureData, VertexShader,
+    ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     texture::TextureUpdate,
 };
@@ -22,6 +22,7 @@ enum Command {
     UpdateTexture(TextureUpdate),
     Execute(Rc<Bindings>, Work),
     Event(EventQuery),
+    Timestamp(TimestampQuery),
 }
 
 enum Work {
@@ -120,6 +121,11 @@ impl DeferredContext {
     pub fn end_event(&mut self, event: &EventQuery) -> Result<()> {
         self.context.check_event_query(event)?;
         self.record(Command::Event(event.clone()))
+    }
+
+    pub fn end_timestamp(&mut self, query: &TimestampQuery) -> Result<()> {
+        self.context.check_timestamp_query(query)?;
+        self.record(Command::Timestamp(query.clone()))
     }
 
     pub fn draw(&mut self, vertex_count: u32, start_vertex: u32) -> Result<()> {
@@ -328,6 +334,7 @@ impl ImmediateContext {
                 Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
                 Command::Event(event) => self.end_event(renderer, event)?,
+                Command::Timestamp(query) => self.end_timestamp(renderer, query)?,
                 Command::Execute(state, work) => {
                     if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
                         *self.context_state().bindings.borrow_mut() = state.as_ref().clone();

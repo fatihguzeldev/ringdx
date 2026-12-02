@@ -260,3 +260,77 @@ fn format_queries_preserve_independent_texture_roles_from_the_backend() {
     assert_eq!(dev.check_format_support(45), Ok(0));
     assert_eq!(dev.check_format_support(71), Ok(0));
 }
+
+#[test]
+fn timestamp_queries_follow_markers_and_flag_clock_discontinuities() {
+    use crate::graphics::GpuTimestamp;
+
+    #[derive(Default)]
+    struct Clock {
+        frequency: u64,
+        pending: Vec<GpuTimestamp>,
+    }
+
+    impl Renderer for Clock {
+        fn timestamp_frequency(&self) -> Option<u64> {
+            Some(self.frequency)
+        }
+
+        fn timestamp(&mut self) -> std::result::Result<GpuTimestamp, RenderError> {
+            let marker = GpuTimestamp::default();
+            self.pending.push(marker.clone());
+            Ok(marker)
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    let mut clock = Clock::default();
+    assert!(matches!(
+        device(&clock).create_timestamp_query(),
+        Err(Error::UNSUPPORTED)
+    ));
+    clock.frequency = 500;
+    let dev = device(&clock);
+    let context = dev.immediate_context();
+    let point = dev.create_timestamp_query().unwrap();
+    let interval = dev.create_timestamp_disjoint_query().unwrap();
+
+    assert_eq!(context.get_timestamp_data(&point), Err(Error::INVALID_CALL));
+    assert_eq!(
+        context.end_timestamp_disjoint(&mut clock, &interval),
+        Err(Error::INVALID_CALL)
+    );
+    context
+        .begin_timestamp_disjoint(&mut clock, &interval)
+        .unwrap();
+    context.end_timestamp(&mut clock, &point).unwrap();
+    assert_eq!(context.get_timestamp_data(&point), Ok(None));
+    assert_eq!(context.get_timestamp_disjoint_data(&interval), Ok(None));
+    clock.frequency = 600;
+    context
+        .end_timestamp_disjoint(&mut clock, &interval)
+        .unwrap();
+    clock.pending[2].finish(Ok(300));
+    clock.pending[1].finish(Ok(250));
+    assert_eq!(context.get_timestamp_data(&point), Ok(Some(250)));
+    assert_eq!(context.get_timestamp_disjoint_data(&interval), Ok(None));
+    clock.pending[0].finish(Ok(200));
+    assert_eq!(
+        context.get_timestamp_disjoint_data(&interval),
+        Ok(Some(TimestampDisjointData {
+            frequency: 500,
+            disjoint: true,
+        }))
+    );
+
+    context.end_timestamp(&mut clock, &point).unwrap();
+    assert_eq!(context.get_timestamp_data(&point), Ok(None));
+    clock.pending.last().unwrap().finish(Ok(350));
+    assert_eq!(context.get_timestamp_data(&point), Ok(Some(350)));
+}

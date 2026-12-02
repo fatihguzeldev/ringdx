@@ -196,6 +196,7 @@ async function run() {
   for (const check of [
     "verify_programmable",
     "verify_timestamp_queries",
+    "verify_d3d11_timestamps",
     "verify_depth",
     "verify_background_depth",
     "verify_texture_keys",

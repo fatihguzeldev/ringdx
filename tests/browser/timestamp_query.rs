@@ -104,3 +104,47 @@ impl LossProbe {
         self.device.check_device_state() == Err(d3d::programmed::Error::DEVICE_REMOVED)
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_timestamps(&mut self) -> Result<(), JsValue> {
+        use ringdx::{direct3d11, dxgi, graphics::Renderer as _};
+
+        let backend = &mut self.renderer;
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).map_err(js)?;
+        let device = direct3d11::Device::new(factory.enum_adapter(0).map_err(js)?, backend);
+        let Some(frequency) = backend.timestamp_frequency() else {
+            return if matches!(device.create_timestamp_query(), Err(direct3d11::Error::UNSUPPORTED)) {
+                Ok(())
+            } else {
+                Err(js("Timestamp query admitted without a GPU clock"))
+            };
+        };
+        let context = device.immediate_context();
+        let first = device.create_timestamp_query().map_err(js)?;
+        let second = device.create_timestamp_query().map_err(js)?;
+        let interval = device.create_timestamp_disjoint_query().map_err(js)?;
+        context.begin_timestamp_disjoint(backend, &interval).map_err(js)?;
+        context.end_timestamp(backend, &first).map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.end_timestamp(&second).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        context.execute_command_list(backend, &commands).map_err(js)?;
+        context.end_timestamp_disjoint(backend, &interval).map_err(js)?;
+        for _ in 0..32 {
+            backend.wait().await.map_err(js)?;
+            if let (Some(first), Some(last), Some(interval)) = (
+                context.get_timestamp_data(&first).map_err(js)?,
+                context.get_timestamp_data(&second).map_err(js)?,
+                context.get_timestamp_disjoint_data(&interval).map_err(js)?,
+            ) {
+                return if first <= last && interval.frequency == frequency && !interval.disjoint {
+                    Ok(())
+                } else {
+                    Err(js(("D3D11 GPU clock differs", first, last, interval)))
+                };
+            }
+        }
+        Err(js("D3D11 timestamps did not retire"))
+    }
+}

@@ -1373,13 +1373,7 @@ impl Renderer {
             self.mark_buffer_memory_written(scope);
         }
         if let Some(capture) = &program.capture {
-            self.release_compute_bindings(
-                &capture.shader,
-                crate::graphics::modern::TextureBindings {
-                    textures: draw.textures[0],
-                    samplers: draw.samplers[0],
-                },
-            );
+            self.release_compute_bindings(&capture.shader);
         }
         for image in draw.attachments() {
             if self.uses_packed_samples(image) {

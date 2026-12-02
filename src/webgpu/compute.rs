@@ -49,6 +49,7 @@ pub(super) struct State {
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
     buffer_srvs: [Option<wgpu::Buffer>; 4],
+    paged_buffer_srvs: [Option<capture_buffers::Paged>; 4],
     commands: Vec<Command>,
     statistics: Option<wgpu::ComputePipeline>,
 }
@@ -132,6 +133,7 @@ struct BoundBuffer {
 
 struct Bindings {
     buffers: Vec<BoundBuffer>,
+    arena: Option<wgpu::TextureView>,
     bounds: [[u32; 4]; BOUNDS_COUNT],
     group: wgpu::BindGroup,
 }
@@ -407,7 +409,7 @@ impl Renderer {
             packed_constants,
         )?;
         let group = if let Some(last) = &compiled.last
-            && !paged
+            && last.arena.as_ref() == arena_texture
             && last.buffers == buffers
             && last.bounds == bounds
         {
@@ -449,8 +451,9 @@ impl Renderer {
                 layout: &compiled.layout,
                 entries: &entries,
             });
-            compiled.last = (!paged).then(|| Bindings {
+            compiled.last = Some(Bindings {
                 buffers,
+                arena: arena_texture.cloned(),
                 bounds,
                 group: group.clone(),
             });
@@ -577,27 +580,12 @@ impl Renderer {
         })
     }
 
-    pub(super) fn release_compute_bindings(
-        &mut self,
-        shader: &Rc<ComputeShader>,
-        bindings: TextureBindings<'_>,
-    ) {
-        let atlas = sampled::atlas::stage_mode(
-            shader.textures(),
-            shader.sample_pairs(),
-            bindings,
-            &self.limits,
-            self.features,
-        );
-        let biases = sampled::SamplerSettings::compute_atlas(shader, bindings, atlas.enabled());
-        if let Some(compiled) = self.compute.pipelines.get_mut(&(
-            Rc::as_ptr(shader),
-            typed::Layout::default(),
-            biases,
-            atlas,
-            false,
-        )) {
-            compiled.last = None;
+    pub(super) fn release_compute_bindings(&mut self, shader: &Rc<ComputeShader>) {
+        let owner = Rc::as_ptr(shader);
+        for (key, compiled) in &mut self.compute.pipelines {
+            if key.0 == owner {
+                compiled.last = None;
+            }
         }
     }
 

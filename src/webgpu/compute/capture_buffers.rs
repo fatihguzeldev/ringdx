@@ -19,7 +19,13 @@ pub(super) struct Arena {
 
 enum Backing {
     Buffer(wgpu::Buffer),
-    Texture(wgpu::Texture, wgpu::TextureView),
+    Texture(Paged),
+}
+
+#[derive(Clone)]
+pub(super) struct Paged {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 const PAGE_WORDS: u64 = PAGE_EDGE as u64 * PAGE_EDGE as u64;
@@ -118,7 +124,7 @@ impl Arena {
     pub(super) fn texture(&self) -> Option<&wgpu::TextureView> {
         match &self.backing {
             Backing::Buffer(_) => None,
-            Backing::Texture(_, view) => Some(view),
+            Backing::Texture(paged) => Some(&paged.view),
         }
     }
 
@@ -132,7 +138,7 @@ impl Arena {
                     copy.destination,
                     copy.size,
                 ),
-                Backing::Texture(texture, _) => copy.pack_texture(encoder, texture),
+                Backing::Texture(paged) => copy.pack_texture(encoder, &paged.texture),
             }
         }
     }
@@ -242,6 +248,13 @@ impl Renderer {
         if CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
+        let lane = match stage {
+            ResourceStage::Compute => 0,
+            ResourceStage::Geometry => 1,
+            ResourceStage::Hull => 2,
+            ResourceStage::Domain => 3,
+            _ => unreachable!("buffer arena for a compute pipeline"),
+        };
         if bytes > limit || paging == Paging::Required {
             let layers = (bytes / 4).div_ceil(PAGE_WORDS) as u32;
             if paging == Paging::Disabled
@@ -250,37 +263,37 @@ impl Renderer {
             {
                 return Err(RenderError::Unsupported);
             }
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Direct3D paged buffer SRVs"),
-                size: wgpu::Extent3d {
-                    width: PAGE_EDGE,
-                    height: PAGE_EDGE,
-                    depth_or_array_layers: layers,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R32Uint,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
+            let scratch = &mut self.compute.paged_buffer_srvs[lane];
+            if scratch
+                .as_ref()
+                .is_none_or(|paged| paged.texture.depth_or_array_layers() < layers)
+            {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Direct3D paged buffer SRVs"),
+                    size: wgpu::Extent3d {
+                        width: PAGE_EDGE,
+                        height: PAGE_EDGE,
+                        depth_or_array_layers: layers,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R32Uint,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                });
+                *scratch = Some(Paged { texture, view });
+            }
             return Ok(Arena {
-                backing: Backing::Texture(texture, view),
+                backing: Backing::Texture(scratch.as_ref().unwrap().clone()),
                 size: bytes,
                 copies,
             });
         }
-        let lane = match stage {
-            ResourceStage::Compute => 0,
-            ResourceStage::Geometry => 1,
-            ResourceStage::Hull => 2,
-            ResourceStage::Domain => 3,
-            _ => unreachable!("buffer arena for a compute pipeline"),
-        };
         let scratch = &mut self.compute.buffer_srvs[lane];
         if scratch.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
             *scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {

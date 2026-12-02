@@ -354,13 +354,7 @@ impl Renderer {
             first += count;
         };
         if captured.is_none() {
-            self.release_compute_bindings(
-                &plan.capture,
-                crate::graphics::modern::TextureBindings {
-                    textures: draw.textures[0],
-                    samplers: draw.samplers[0],
-                },
-            );
+            self.release_compute_bindings(&plan.capture);
         }
         result
     }

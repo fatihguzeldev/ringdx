@@ -381,7 +381,10 @@ impl TextureUpdate {
             self.region.right - self.region.left,
             self.region.bottom - self.region.top,
             self.image.format(),
-            TextureData { bytes: &self.bytes, row_pitch: self.row_pitch },
+            TextureData {
+                bytes: &self.bytes,
+                row_pitch: self.row_pitch,
+            },
         )?;
         context.update_image(renderer, &self.image, self.region, &rows)
     }

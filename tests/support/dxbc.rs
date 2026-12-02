@@ -2298,7 +2298,7 @@ pub fn class_linked_interior_pointer_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn class_runtime_offset_shader() -> Vec<u8> {
+pub fn class_runtime_offset_shader(literal_count: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let mut code = vec![
         0x0400_0059, 0x0020_8e46, 0, 1,
@@ -2308,7 +2308,13 @@ pub fn class_runtime_offset_shader() -> Vec<u8> {
         0x0300_0065, 0x0010_20f2, 0,
         0x0200_0068, 2,
     ];
-    code.extend([0x0000_1835, 6, 0x3f00_0000, 0, 0, 0x3f80_0000]);
+    code.extend([0x0000_1835, literal_count * 4 + 2]);
+    code.extend([0x3f00_0000, 0, 0, 0x3f80_0000]);
+    if literal_count > 1 {
+        code.resize(code.len() + (literal_count as usize - 1) * 4, 0);
+        let end = code.len();
+        code[end - 2] = 0x3f40_0000;
+    }
     #[rustfmt::skip]
     code.extend([
         0x0600_0036, 0x0010_0012, 1, 0x0020_800a, 0, 0,

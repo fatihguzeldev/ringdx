@@ -2436,7 +2436,7 @@ fn fxc_dynamic_immediate_constant_buffer_is_a_bounded_shader_literal() {
 fn runtime_this_and_guest_immediate_buffer_keep_separate_bounds() {
     use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
 
-    let bytes = fixtures::class_runtime_offset_shader();
+    let bytes = fixtures::class_runtime_offset_shader(4096);
     let linkage = read_class_linkage(&bytes).unwrap().unwrap();
     let mut bindings = linkage.default_bindings().unwrap();
     bindings[1].offsets.constant_vector = 1;

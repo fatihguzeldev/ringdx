@@ -343,7 +343,7 @@ impl Probe {
         let linkage = device.create_class_linkage().map_err(js)?;
         let pixel = device
             .create_pixel_shader_with_linkage(
-                &modern_shader_bytes::class_runtime_offset_shader(),
+                &modern_shader_bytes::class_runtime_offset_shader(4096),
                 Some(&linkage),
             )
             .map_err(js)?;
@@ -357,7 +357,8 @@ impl Probe {
         for (selector, expected) in [
             (0u32, [128, 0, 0, 255]),
             (1, [0, 255, 0, 255]),
-            (2, [0, 0, 0, 255]),
+            (4095, [0, 0, 191, 255]),
+            (4096, [0, 0, 0, 255]),
         ] {
             let selection = constant(&[[f32::from_bits(selector), 0., 0., 0.]])?;
             context

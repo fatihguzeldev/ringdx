@@ -219,7 +219,13 @@ fn checked_desc(renderer: &impl Renderer, mut desc: SwapChainDesc) -> Result<Swa
     let limit = renderer.device_limits().texture_2d;
     if desc.width > limit
         || desc.height > limit
-        || !matches!(desc.format, PixelFormat::Argb8888 | PixelFormat::Abgr8888)
+        || !matches!(
+            desc.format,
+            PixelFormat::Argb8888
+                | PixelFormat::Abgr8888
+                | PixelFormat::Argb8888Srgb
+                | PixelFormat::Abgr8888Srgb
+        )
     {
         return Err(Error::UNSUPPORTED);
     }

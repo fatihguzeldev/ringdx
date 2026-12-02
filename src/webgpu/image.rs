@@ -11,6 +11,13 @@ pub(super) struct GpuImage {
 }
 
 impl GpuImage {
+    pub fn srgb_view(&self) -> wgpu::TextureView {
+        self.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(COLOR.add_srgb_suffix()),
+            ..Default::default()
+        })
+    }
+
     pub fn new(
         device: &wgpu::Device,
         shaders: &Shaders,
@@ -158,7 +165,7 @@ pub(super) fn upload(
                     queue.submit([encoder.finish()]);
                     0
                 }
-                PixelFormat::Z16 | PixelFormat::Argb8888 => {
+                PixelFormat::Z16 | PixelFormat::Argb8888 | PixelFormat::Argb8888Srgb => {
                     let mut dest = target;
                     if image.format() == PixelFormat::Z16 {
                         dest.aspect = wgpu::TextureAspect::DepthOnly;

@@ -222,14 +222,7 @@ impl Renderer {
         };
         let view = if standalone {
             let gpu = self.gpu(head)?;
-            if srgb {
-                gpu.texture.create_view(&wgpu::TextureViewDescriptor {
-                    format: Some(format),
-                    ..Default::default()
-                })
-            } else {
-                gpu.view
-            }
+            if srgb { gpu.srgb_view() } else { gpu.view }
         } else {
             let max_dim =
                 head.width()

@@ -45,16 +45,15 @@ struct Resident {
     reservation: Option<crate::graphics::VideoReservation>,
     owner: WeakImage,
     gpu: GpuImage,
+    srgb_view: Option<wgpu::TextureView>,
     multisampled_color: Option<wgpu::TextureView>,
     revision: Cell<u64>,
 }
 impl Resident {
     fn color_attachment(&self, clear: Option<wgpu::Color>) -> wgpu::RenderPassColorAttachment<'_> {
-        let mut color = attachment(
-            self.multisampled_color.as_ref().unwrap_or(&self.gpu.view),
-            clear,
-        );
-        color.resolve_target = self.multisampled_color.as_ref().map(|_| &self.gpu.view);
+        let resolved = self.srgb_view.as_ref().unwrap_or(&self.gpu.view);
+        let mut color = attachment(self.multisampled_color.as_ref().unwrap_or(resolved), clear);
+        color.resolve_target = self.multisampled_color.as_ref().map(|_| resolved);
         color
     }
 }
@@ -131,6 +130,7 @@ pub struct Renderer {
     compositor: Option<composite::Compositor>,
     key_pipeline: Option<wgpu::RenderPipeline>,
     stretch_pipeline: Option<wgpu::RenderPipeline>,
+    srgb_stretch_pipeline: Option<wgpu::RenderPipeline>,
     packed_snapshot: Option<GpuImage>,
     static_vertices: static_vertices::Cache,
     vertex_stream: Stream,
@@ -226,6 +226,7 @@ impl Renderer {
             compositor: None,
             key_pipeline: None,
             stretch_pipeline: None,
+            srgb_stretch_pipeline: None,
             packed_snapshot: None,
             static_vertices: Default::default(),
             vertex_stream: Stream::default(),
@@ -390,6 +391,12 @@ impl Renderer {
         let record = Rc::new(Resident {
             reservation,
             owner: img.downgrade(),
+            srgb_view: img.format().is_srgb().then(|| {
+                self.images
+                    .get(&img.id())
+                    .and_then(|resident| resident.srgb_view.clone())
+                    .unwrap_or_else(|| gpu.srgb_view())
+            }),
             gpu,
             multisampled_color,
             revision: Cell::new(img.revision()),
@@ -582,20 +589,24 @@ fn attachment(
     }
 }
 fn renderable(format: PixelFormat) -> bool {
-    matches!(
-        format,
-        PixelFormat::Rgb555
-            | PixelFormat::Rgb565
-            | PixelFormat::Bgr24
-            | PixelFormat::Xrgb8888
-            | PixelFormat::Argb8888
-            | PixelFormat::Abgr8888
-    )
+    format.is_srgb()
+        || matches!(
+            format,
+            PixelFormat::Rgb555
+                | PixelFormat::Rgb565
+                | PixelFormat::Bgr24
+                | PixelFormat::Xrgb8888
+                | PixelFormat::Argb8888
+                | PixelFormat::Abgr8888
+        )
 }
 fn color_mask(target: &Image) -> wgpu::ColorWrites {
     if matches!(
         target.format(),
-        PixelFormat::Argb8888 | PixelFormat::Abgr8888
+        PixelFormat::Argb8888
+            | PixelFormat::Abgr8888
+            | PixelFormat::Argb8888Srgb
+            | PixelFormat::Abgr8888Srgb
     ) {
         wgpu::ColorWrites::ALL
     } else {
@@ -818,6 +829,7 @@ impl Render for Renderer {
                 self.flush()?;
             }
             self.program.prune_views(|id| *id != image.id());
+            self.modern.prune_textures(|id| id != image.id());
         }
         Ok(())
     }
@@ -1017,7 +1029,10 @@ impl Render for Renderer {
             }
             if !matches!(
                 clear.target.format(),
-                PixelFormat::Argb8888 | PixelFormat::Abgr8888
+                PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Abgr8888Srgb
             ) {
                 c[3] = 1.0
             }

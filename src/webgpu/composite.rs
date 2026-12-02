@@ -19,7 +19,11 @@ pub(super) struct Compositor {
     unused_indices: wgpu::TextureView,
     output: Option<GpuImage>,
 }
-pub(super) fn layer_pipeline(d: &wgpu::Device, entry: &str) -> wgpu::RenderPipeline {
+pub(super) fn layer_pipeline(
+    d: &wgpu::Device,
+    entry: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
     let module = d.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("DirectDraw display layers"),
@@ -38,7 +42,7 @@ pub(super) fn layer_pipeline(d: &wgpu::Device, entry: &str) -> wgpu::RenderPipel
             entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: image::COLOR,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -50,7 +54,7 @@ pub(super) fn layer_pipeline(d: &wgpu::Device, entry: &str) -> wgpu::RenderPipel
 
 impl Compositor {
     fn new(d: &wgpu::Device) -> Self {
-        let pipeline = layer_pipeline(d, "compose");
+        let pipeline = layer_pipeline(d, "compose", image::COLOR);
         let lookup = |width, format| {
             d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("display lookup"),

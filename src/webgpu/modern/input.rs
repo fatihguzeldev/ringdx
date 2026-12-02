@@ -94,10 +94,11 @@ pub(super) fn validate(
     let view = draw.viewport;
     let extent = limits.max_texture_dimension_2d as f32;
     if draw.target.sample_count() != 1
-        || !matches!(
-            draw.target.format(),
-            PixelFormat::Argb8888 | PixelFormat::Abgr8888
-        )
+        || !draw.target.format().is_srgb()
+            && !matches!(
+                draw.target.format(),
+                PixelFormat::Argb8888 | PixelFormat::Abgr8888 | PixelFormat::Xrgb8888
+            )
     {
         return Err(RenderError::Unsupported);
     }

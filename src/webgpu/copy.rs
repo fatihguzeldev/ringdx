@@ -22,6 +22,7 @@ impl Renderer {
             && y == 0;
         if source.format() != dest.format()
             || !full_depth
+                && !source.format().is_srgb()
                 && !matches!(
                     source.format(),
                     PixelFormat::Rgb555
@@ -236,7 +237,10 @@ impl Renderer {
             u32::from(linear),
             u32::from(matches!(
                 dst.format(),
-                PixelFormat::Argb8888 | PixelFormat::Abgr8888
+                PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Abgr8888Srgb
             )),
             u32::from(image::green_bits(dst.format())),
         ]);
@@ -252,16 +256,24 @@ impl Renderer {
         stretch: bool,
     ) -> Result<()> {
         use wgpu::util::DeviceExt;
-        let source = self.gpu(src)?;
-        let dest = self.gpu(dst)?;
+        let source = self.realize(src, false)?;
+        let dest = self.realize(dst, false)?;
         self.flush()?;
-        let (slot, entry) = if stretch {
-            (&mut self.stretch_pipeline, "stretch_rect")
+        let (slot, entry, format) = if stretch {
+            if dst.format().is_srgb() {
+                (
+                    &mut self.srgb_stretch_pipeline,
+                    "stretch_rect",
+                    image::COLOR.add_srgb_suffix(),
+                )
+            } else {
+                (&mut self.stretch_pipeline, "stretch_rect", image::COLOR)
+            }
         } else {
-            (&mut self.key_pipeline, "keyed_blit")
+            (&mut self.key_pipeline, "keyed_blit", image::COLOR)
         };
-        let pipeline =
-            slot.get_or_insert_with(|| super::composite::layer_pipeline(&self.device, entry));
+        let pipeline = slot
+            .get_or_insert_with(|| super::composite::layer_pipeline(&self.device, entry, format));
         let constants = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -275,7 +287,11 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&source.view),
+                    resource: wgpu::BindingResource::TextureView(if stretch {
+                        source.srgb_view.as_ref().unwrap_or(&source.gpu.view)
+                    } else {
+                        &source.gpu.view
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -287,7 +303,14 @@ impl Renderer {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(entry),
-                color_attachments: &[Some(super::attachment(&dest.view, None))],
+                color_attachments: &[Some(super::attachment(
+                    if stretch {
+                        dest.srgb_view.as_ref().unwrap_or(&dest.gpu.view)
+                    } else {
+                        &dest.gpu.view
+                    },
+                    None,
+                ))],
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);

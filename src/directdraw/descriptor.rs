@@ -86,6 +86,7 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         PixelFormat::Z32FloatLockable | PixelFormat::Stencil8Lockable => [0; 6], // No DirectDraw surface profile exposes these D3D9 formats.
         PixelFormat::Z16 | PixelFormat::Z16Lockable => [0x400, 16, 0, 0xffff, 0, 0],
         PixelFormat::Z24S8 => [0x4400, 32, 8, 0xffffff00, 0xff, 0],
+        PixelFormat::Xrgb8888Srgb | PixelFormat::Argb8888Srgb | PixelFormat::Abgr8888Srgb => [0; 6],
     }
 }
 pub(super) fn write_format(data: &mut [u8], at: usize, format: PixelFormat) {

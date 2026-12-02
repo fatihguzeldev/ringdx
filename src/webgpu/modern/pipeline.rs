@@ -4,7 +4,7 @@ use super::{
     textures, uniforms,
 };
 use crate::graphics::{
-    Cull, RenderError,
+    Cull, PixelFormat, RenderError,
     modern::{Draw, Pipeline, VertexFormat},
     programmable::{Assembly, IndexWidth, Raster},
 };
@@ -16,6 +16,7 @@ pub(super) struct Key {
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
     depth: Option<wgpu::TextureFormat>,
+    color: wgpu::TextureFormat,
     strip_index: Option<IndexWidth>,
 }
 
@@ -25,11 +26,24 @@ impl Key {
         strides: [u32; INPUT_SLOTS],
         depth: Option<wgpu::TextureFormat>,
     ) -> Self {
+        let mut raster = draw.raster.clone();
+        if matches!(
+            draw.target.format(),
+            PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb
+        ) {
+            raster.write_mask[0] &= 7;
+        }
+        let color = super::super::image::COLOR;
         Self {
             program: Rc::as_ptr(draw.pipeline),
             strides,
-            raster: draw.raster.clone(),
+            raster,
             depth,
+            color: if draw.target.format().is_srgb() {
+                color.add_srgb_suffix()
+            } else {
+                color
+            },
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -158,7 +172,7 @@ impl State {
                 entry_point: Some("pixel_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: super::super::image::COLOR,
+                    format: key.color,
                     blend: key.raster.blend.map(super::super::pipeline::blend_state),
                     write_mask: wgpu::ColorWrites::from_bits_truncate(
                         key.raster.write_mask[0].into(),

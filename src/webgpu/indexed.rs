@@ -304,6 +304,7 @@ impl Renderer {
         let image = &output.image;
         let record = self.images.entry(image.id()).or_insert_with(|| {
             std::rc::Rc::new(Resident {
+                srgb_view: None,
                 reservation: None,
                 owner: image.downgrade(),
                 multisampled_color: None,

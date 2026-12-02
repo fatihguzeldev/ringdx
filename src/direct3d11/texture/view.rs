@@ -19,7 +19,7 @@ impl ViewState {
             levels: self.levels.clone(),
             dimension: self.resource.dimension,
             depth_or_array_layers: self.resource.layers_at(self.mips.start),
-            srgb: false,
+            srgb: self.levels[0].format().is_srgb(),
         }
     }
 

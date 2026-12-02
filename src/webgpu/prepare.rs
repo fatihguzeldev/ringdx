@@ -47,6 +47,7 @@ impl Renderer {
             prepared.push((
                 image.id(),
                 Rc::new(Resident {
+                    srgb_view: None,
                     reservation,
                     owner: image.downgrade(),
                     gpu,

@@ -168,6 +168,7 @@ pub(super) fn native_format(format: PixelFormat) -> u32 {
         PixelFormat::Stencil8Lockable => 85,
         PixelFormat::Z24S8 => 75,
         PixelFormat::Z16 => 80,
+        PixelFormat::Xrgb8888Srgb | PixelFormat::Argb8888Srgb | PixelFormat::Abgr8888Srgb => 0,
     }
 }
 

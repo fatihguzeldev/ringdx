@@ -21,6 +21,9 @@ pub enum PixelFormat {
     Xrgb8888,
     Argb8888,
     Abgr8888,
+    Xrgb8888Srgb,
+    Argb8888Srgb,
+    Abgr8888Srgb,
     V8U8,
     L6V5U5,
     Z16Lockable,
@@ -45,6 +48,9 @@ impl PixelFormat {
             Self::Xrgb8888
             | Self::Argb8888
             | Self::Abgr8888
+            | Self::Xrgb8888Srgb
+            | Self::Argb8888Srgb
+            | Self::Abgr8888Srgb
             | Self::Z24S8
             | Self::Z32FloatLockable
             | Self::Z32Lockable => 4,
@@ -66,11 +72,20 @@ impl PixelFormat {
                 };
                 [component(0, 5), component(5, g), component(5 + g, 5), 255]
             }
-            Self::Bgr24 | Self::Xrgb8888 => [pixel[0], pixel[1], pixel[2], 255],
-            Self::Argb8888 => pixel.try_into().ok()?,
-            Self::Abgr8888 => [pixel[2], pixel[1], pixel[0], pixel[3]],
+            Self::Bgr24 | Self::Xrgb8888 | Self::Xrgb8888Srgb => {
+                [pixel[0], pixel[1], pixel[2], 255]
+            }
+            Self::Argb8888 | Self::Argb8888Srgb => pixel.try_into().ok()?,
+            Self::Abgr8888 | Self::Abgr8888Srgb => [pixel[2], pixel[1], pixel[0], pixel[3]],
             _ => return None,
         })
+    }
+
+    pub const fn is_srgb(self) -> bool {
+        matches!(
+            self,
+            Self::Xrgb8888Srgb | Self::Argb8888Srgb | Self::Abgr8888Srgb
+        )
     }
 
     pub const fn is_bump(self) -> bool {
@@ -355,6 +370,8 @@ impl Image {
                 self.format(),
                 PixelFormat::Argb8888
                     | PixelFormat::Abgr8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Abgr8888Srgb
                     | PixelFormat::Z16
                     | PixelFormat::Z24S8
             )
@@ -548,7 +565,10 @@ impl Image {
             },
         }));
         #[cfg(any(target_arch = "wasm32", test))]
-        if self.format() == PixelFormat::Xrgb8888 {
+        if matches!(
+            self.format(),
+            PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb
+        ) {
             let mut bands = self.0.rows.borrow_mut();
             if rect == self.bounds() {
                 bands.collapsed = true;
@@ -638,7 +658,7 @@ impl Image {
     #[cfg(any(target_arch = "wasm32", test))]
     fn unused_bits(&self) -> Option<(usize, u8)> {
         match self.format() {
-            PixelFormat::Xrgb8888 => Some((3, 255)),
+            PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb => Some((3, 255)),
             PixelFormat::Rgb555 => Some((1, 128)),
             _ => None,
         }

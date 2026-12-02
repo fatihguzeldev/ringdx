@@ -125,6 +125,7 @@ pub struct ComputeConstantBuffer {
 pub struct ComputeShader {
     source: String,
     workgroup_size: [u32; 3],
+    workgroup_storage_bytes: u32,
     constants: Vec<ComputeConstantBuffer>,
     storage: Vec<StorageUse>,
 }
@@ -153,6 +154,11 @@ impl ComputeShader {
         Ok(Self {
             source: wgsl::emit_compute(&shader),
             workgroup_size: shader.program.workgroup_size.unwrap(),
+            workgroup_storage_bytes: if shader.program.shared_memory.is_empty() {
+                0
+            } else {
+                shader.program.shared_words * 4
+            },
             constants: shader.program.constants,
             storage: shader.program.storage,
         })
@@ -164,6 +170,10 @@ impl ComputeShader {
 
     pub fn workgroup_size(&self) -> [u32; 3] {
         self.workgroup_size
+    }
+
+    pub fn workgroup_storage_bytes(&self) -> u32 {
+        self.workgroup_storage_bytes
     }
 
     pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
@@ -302,6 +312,7 @@ impl Shader {
             program: ComputeShader {
                 source,
                 workgroup_size: [64, 1, 1],
+                workgroup_storage_bytes: 0,
                 constants: self.program.constants.clone(),
                 storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
             },

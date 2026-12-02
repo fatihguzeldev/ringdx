@@ -125,6 +125,7 @@ fn register(reg: Register, stage: Stage) -> String {
         Register::Sampler(_)
         | Register::Resource(_)
         | Register::Uav(_)
+        | Register::GroupShared(_)
         | Register::Stream(_)
         | Register::Null => {
             unreachable!()
@@ -473,7 +474,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 writeln!(
                     result,
                     "cs_store{}({address}, {offset}, {value}, {}u);",
-                    storage.binding(),
+                    compute::storage_label(*storage),
                     mask.count_ones()
                 )
                 .unwrap();

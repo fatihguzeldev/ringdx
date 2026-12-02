@@ -87,6 +87,41 @@ fn compute_uses_dispatch_thread_and_structured_uav_bounds() {
 }
 
 #[test]
+fn compute_workgroup_memory_keeps_raw_and_structured_ranges_separate() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    let bytes = fixtures::compute_workgroup_exchange_shader();
+    let shader = ComputeShader::parse(&bytes).unwrap();
+    assert_eq!(shader.workgroup_storage_bytes(), 32);
+    assert_eq!(shader.storage_buffers().len(), 1);
+    let source = shader.source();
+    assert!(source.contains("var<workgroup> cs_shared: array<u32, 8>;"));
+    assert!(source.contains("let bounds = vec2<u32>(0u, 4u);"));
+    assert!(source.contains("let bounds = vec2<u32>(4u, 4u);"));
+    assert_eq!(source.matches("workgroupBarrier();").count(), 2);
+    assert!(source.contains("cs_store_g1("));
+    assert!(source.contains("cs_load_g0("));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+
+    let mut oversize = bytes;
+    let declaration = oversize
+        .windows(4)
+        .position(|word| word == 0x0400_009fu32.to_le_bytes())
+        .unwrap();
+    oversize[declaration + 12..declaration + 16].copy_from_slice(&32768u32.to_le_bytes());
+    assert_eq!(
+        ComputeShader::parse(&oversize).unwrap_err().fault,
+        ShaderFault::Invalid
+    );
+}
+
+#[test]
 fn translates_original_fxc_raw_uav_compute_shader() {
     use ringdx::shaders::dxbc::{ComputeShader, StorageKind};
     let shader = ComputeShader::parse(fxc::COMPUTE_RAW).unwrap();

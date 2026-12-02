@@ -196,6 +196,34 @@ pub fn compute_fill_shader_from(origin: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_workgroup_exchange_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_009e, 0x0011_e000, 0, 4, // dcl_uav_structured u0, stride 4
+        0x0400_009f, 0x0011_f000, 0, 16, // dcl_tgsm_raw g0, 16 bytes
+        0x0500_00a0, 0x0011_f000, 1, 4, 4, // dcl_tgsm_structured g1, four records
+        0x0200_005f, 0x0002_0012, // dcl_input vThreadID.x
+        0x0200_005f, 0x0002_4000, // dcl_input vThreadIDInGroupFlattened
+        0x0200_0068, 3, // dcl_temps 3
+        0x0400_009b, 4, 1, 1, // dcl_thread_group 4, 1, 1
+        0x0600_0029, 0x0010_0012, 0, 0x0002_400a, 0x0000_4001, 2, // ishl r0.x, group index, 2
+        0x0600_001e, 0x0010_0022, 0, 0x0002_400a, 0x0000_4001, 11, // iadd r0.y, group index, 11
+        0x0700_00a6, 0x0011_f012, 0, 0x0010_000a, 0, 0x0010_001a, 0, // store_raw g0.x, r0.x, r0.y
+        0x0600_001e, 0x0010_0042, 0, 0x0002_400a, 0x0000_4001, 1, // iadd r0.z, group index, 1
+        0x0700_0001, 0x0010_0042, 0, 0x0010_002a, 0, 0x0000_4001, 3, // and r0.z, r0.z, 3
+        0x0700_0029, 0x0010_0082, 0, 0x0010_002a, 0, 0x0000_4001, 2, // ishl r0.w, r0.z, 2
+        0x0100_18be, // sync_g_t
+        0x0700_00a5, 0x0010_0012, 1, 0x0010_003a, 0, 0x0011_f006, 0, // ld_raw r1.x, r0.w, g0
+        0x0800_00a8, 0x0011_f012, 1, 0x0002_400a, 0x0000_4001, 0, 0x0010_000a, 1,
+        0x0100_18be, // sync_g_t
+        0x0900_00a7, 0x0010_0012, 2, 0x0010_002a, 0, 0x0000_4001, 0, 0x0011_f006, 1,
+        0x0800_00a8, 0x0011_e012, 0, 0x0002_000a, 0x0000_4001, 0, 0x0010_000a, 2,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_float_to_integer_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

@@ -1,7 +1,7 @@
 use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
 use crate::shaders::dxbc::{
     STORAGE_BOUNDS_BINDING, Shader, Stage, StorageAccess, StorageKind, StorageUse,
-    tokens::{ComputeInput, Source},
+    tokens::{ComputeInput, Source, Storage},
 };
 use std::fmt::Write;
 
@@ -35,11 +35,7 @@ pub(super) fn storage_address(address: Source, offset: Option<Source>) -> (Strin
 
 pub(super) fn storage_load(shader: &Shader, sources: &[Source], mask: u8) -> String {
     let resource = sources.last().unwrap();
-    let binding = shader
-        .program
-        .storage_at(resource.register)
-        .unwrap()
-        .binding();
+    let binding = storage_label(shader.program.storage_at(resource.register).unwrap());
     let (address, offset) = storage_address(sources[0], (sources.len() == 3).then(|| sources[1]));
     let read = resource
         .swizzle
@@ -56,6 +52,13 @@ pub(super) fn storage_load(shader: &Shader, sources: &[Source], mask: u8) -> Str
     format!("cs_load{binding}({address}, {offset}, {read}u).{swizzle}")
 }
 
+pub(super) fn storage_label(storage: Storage) -> String {
+    match storage {
+        Storage::External(storage) => storage.binding().to_string(),
+        Storage::Shared(storage) => format!("_g{}", storage.slot),
+    }
+}
+
 pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
     let binding = storage.binding();
     let index = storage.bounds_index();
@@ -69,8 +72,26 @@ pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
         "@group(0) @binding({binding}) var<storage, {access}> cs_buffer{binding}: array<u32>;"
     )
     .unwrap();
-    writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = cs_bounds[{index}];").unwrap();
-    match storage.kind {
+    emit_access(
+        result,
+        &binding.to_string(),
+        &format!("cs_buffer{binding}"),
+        &format!("cs_bounds[{index}]"),
+        storage.kind,
+        storage.access == StorageAccess::ReadWrite,
+    );
+}
+
+fn emit_access(
+    result: &mut String,
+    binding: &str,
+    buffer: &str,
+    bounds: &str,
+    kind: StorageKind,
+    writable: bool,
+) {
+    writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
+    match kind {
         StorageKind::Raw => write!(
             result,
             "    let word = address >> 2u;
@@ -97,19 +118,19 @@ pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
     let span = cs_range{binding}(address, offset);
     var value = {BITS}(0u);
     for (var lane = 0u; lane < min(4u, span.y); lane++) {{
-        if ((1u << lane) & mask) != 0u {{ value[lane] = cs_buffer{binding}[span.x + lane]; }}
+        if ((1u << lane) & mask) != 0u {{ value[lane] = {buffer}[span.x + lane]; }}
     }}
     return value;
 }}"
     )
     .unwrap();
-    if storage.access == StorageAccess::ReadWrite {
+    if writable {
         writeln!(
             result,
             "fn cs_store{binding}(address: u32, offset: u32, value: {BITS}, count: u32) {{
     let span = cs_range{binding}(address, offset);
     for (var lane = 0u; lane < min(count, span.y); lane++) {{
-        cs_buffer{binding}[span.x + lane] = value[lane];
+        {buffer}[span.x + lane] = value[lane];
     }}
 }}"
         )
@@ -125,6 +146,26 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
         writeln!(result, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, 136>;").unwrap();
         for &storage in &program.storage {
             emit_storage(&mut result, storage);
+        }
+    }
+    if !program.shared_memory.is_empty() {
+        writeln!(
+            result,
+            "var<workgroup> cs_shared: array<u32, {}>;",
+            program.shared_words
+        )
+        .unwrap();
+        for &shared in program.shared_memory.values() {
+            let binding = storage_label(Storage::Shared(shared));
+            let bounds = format!("vec2<u32>({}u, {}u)", shared.base, shared.words);
+            emit_access(
+                &mut result,
+                &binding,
+                "cs_shared",
+                &bounds,
+                shared.kind,
+                true,
+            );
         }
     }
     emit_numeric_helpers(&mut result, &[shader]);

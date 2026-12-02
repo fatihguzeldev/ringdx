@@ -4,6 +4,7 @@ use super::{
     container::Chunk,
     geometry::{AttributeRange, GeometryDeclarations, GeometryInput, GeometryOutput},
 };
+use std::collections::{BTreeMap, HashSet};
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
 const MAX_TEMPS: usize = 4096;
@@ -12,6 +13,7 @@ const MAX_INSTRUCTIONS: usize = 65_536;
 mod flow;
 use flow::Flow;
 const MAX_STORAGE_BINDINGS: usize = 136;
+const MAX_SHARED_WORDS: u32 = 8192;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Register {
@@ -40,6 +42,7 @@ pub(super) enum Register {
     Resource(u32),
     Sampler(u32),
     Uav(u32),
+    GroupShared(u32),
     ComputeInput(ComputeInput),
     Null,
     Immediate([u32; 4]),
@@ -69,6 +72,45 @@ pub(super) struct TempArray {
     pub bank: u32,
     pub registers: u32,
     mask: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SharedMemory {
+    pub slot: u32,
+    pub base: u32,
+    pub words: u32,
+    pub kind: StorageKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Storage {
+    External(StorageUse),
+    Shared(SharedMemory),
+}
+
+impl Storage {
+    fn kind(self) -> StorageKind {
+        match self {
+            Self::External(storage) => storage.kind,
+            Self::Shared(storage) => storage.kind,
+        }
+    }
+
+    fn writable(self) -> bool {
+        match self {
+            Self::External(storage) => storage.access == StorageAccess::ReadWrite,
+            Self::Shared(_) => true,
+        }
+    }
+
+    fn mark_use(self, external: &mut [bool; MAX_STORAGE_BINDINGS], shared: &mut HashSet<u32>) {
+        match self {
+            Self::External(storage) => external[storage.bounds_index() as usize] = true,
+            Self::Shared(storage) => {
+                shared.insert(storage.slot);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -314,7 +356,7 @@ pub(super) enum Step {
         nonzero: bool,
     },
     Store {
-        storage: StorageUse,
+        storage: Storage,
         address: Source,
         offset: Option<Source>,
         value: Source,
@@ -376,6 +418,8 @@ pub(super) struct Program {
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
+    pub shared_memory: BTreeMap<u32, SharedMemory>,
+    pub shared_words: u32,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
 }
 
@@ -561,7 +605,10 @@ impl Cursor<'_> {
         };
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
-            (0, 0) if matches!(file, 6 | 7 | 11 | 13 | 16 | 30 | 36 | 37) && word & 0xff0 == 0 => {
+            (0, 0)
+                if matches!(file, 6 | 7 | 11 | 13 | 16 | 30 | 31 | 36 | 37)
+                    && word & 0xff0 == 0 =>
+            {
                 Selection::Empty
             }
             (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 36 | 37) => Selection::Swizzle([0; 4]),
@@ -606,13 +653,14 @@ impl Cursor<'_> {
             (13, 0) if components == 0 => Register::Null,
             (12, 0) if components == 1 => Register::OutputDepth,
             (30, 1) => Register::Uav(self.take()?),
+            (31, 1) => Register::GroupShared(self.take()?),
             (32..=34 | 36, 0) => Register::ComputeInput(match file {
                 32 => ComputeInput::Dispatch,
                 33 => ComputeInput::Group,
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=4 | 6..=8 | 11..=13 | 16 | 30 | 32..=34 | 36..=37, _) => {
+            (0..=4 | 6..=8 | 11..=13 | 16 | 30..=34 | 36..=37, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -735,16 +783,20 @@ impl Operand {
 }
 
 impl Program {
-    pub(super) fn storage_at(&self, register: Register) -> Option<StorageUse> {
+    pub(super) fn storage_at(&self, register: Register) -> Option<Storage> {
         let (access, slot) = match register {
             Register::Resource(slot) => (StorageAccess::ReadOnly, slot),
             Register::Uav(slot) => (StorageAccess::ReadWrite, slot),
+            Register::GroupShared(slot) => {
+                return self.shared_memory.get(&slot).copied().map(Storage::Shared);
+            }
             _ => return None,
         };
         self.storage
             .iter()
             .copied()
             .find(|use_| use_.slot == slot && use_.access == access)
+            .map(Storage::External)
     }
 
     fn relative_available(&self, index: RelativeIndex, defined: &Defined) -> bool {
@@ -992,6 +1044,8 @@ impl Program {
             compute_inputs: [0; 4],
             workgroup_size: None,
             storage: Vec::new(),
+            shared_memory: BTreeMap::new(),
+            shared_words: 0,
             input_read: [0; MAX_SIGNATURE_REGISTERS],
         };
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
@@ -1002,6 +1056,7 @@ impl Program {
         let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
+        let mut used_shared = HashSet::new();
         let mut geometry_streams = 0u8;
         let mut defined = Defined::default();
         let mut flow = Flow::default();
@@ -1050,7 +1105,7 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
-                88..=106 | 143 | 155 | 157..=158 | 161..=162 | 206 if !declarations => {
+                88..=106 | 143 | 155 | 157..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
@@ -1170,6 +1225,47 @@ impl Program {
                             "invalid DXBC thread group declaration",
                         ));
                     }
+                }
+                159 | 160 if stage == Stage::Compute => {
+                    let operand = operands.operand()?;
+                    let Register::GroupShared(slot) = operand.register else {
+                        return Err(ShaderError::invalid(at, "DXBC workgroup memory register"));
+                    };
+                    let stride = operands.take()?;
+                    let (count, kind) = if code == 160 {
+                        (operands.take()?, StorageKind::Structured { stride })
+                    } else {
+                        (1, StorageKind::Raw)
+                    };
+                    let words = (stride / 4)
+                        .checked_mul(count)
+                        .and_then(|words| {
+                            (words <= MAX_SHARED_WORDS - program.shared_words).then_some(words)
+                        })
+                        .filter(|&words| words != 0)
+                        .ok_or_else(|| ShaderError::invalid(at, "DXBC workgroup memory size"))?;
+                    if controls != 0
+                        || !matches!(operand.selection, Selection::Empty)
+                        || !matches!(operand.modifier, Modifier::Identity)
+                        || !stride.is_multiple_of(4)
+                        || slot >= MAX_SHARED_WORDS
+                        || program.shared_memory.contains_key(&slot)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC workgroup memory declaration",
+                        ));
+                    }
+                    program.shared_memory.insert(
+                        slot,
+                        SharedMemory {
+                            slot,
+                            base: program.shared_words,
+                            words,
+                            kind,
+                        },
+                    );
+                    program.shared_words += words;
                 }
                 157..=158 | 161..=162 if stage == Stage::Compute => {
                     let operand = operands.operand()?;
@@ -1673,11 +1769,11 @@ impl Program {
                     let mask = destination.write_mask(at)?;
                     let storage = program
                         .storage_at(destination.register)
-                        .filter(|binding| binding.access == StorageAccess::ReadWrite)
+                        .filter(|binding| binding.writable())
                         .ok_or_else(|| {
                             ShaderError::invalid(at, "undeclared DXBC unordered access view")
                         })?;
-                    if (code == 166) != matches!(storage.kind, StorageKind::Raw)
+                    if (code == 166) != matches!(storage.kind(), StorageKind::Raw)
                         || !matches!(mask, 1 | 3 | 7 | 15)
                     {
                         return Err(ShaderError::invalid(at, "invalid DXBC storage store"));
@@ -1704,7 +1800,7 @@ impl Program {
                             program.read(source, mask, &defined, &mut read_constants, at)?;
                         }
                     }
-                    used_storage[storage.bounds_index() as usize] = true;
+                    storage.mark_use(&mut used_storage, &mut used_shared);
                     program.instructions.push(Step::Store {
                         storage,
                         address,
@@ -1798,14 +1894,14 @@ impl Program {
                                 ShaderError::invalid(at, "undeclared DXBC storage buffer")
                             })?;
                         if matches!(operation, Op::LoadRaw)
-                            != matches!(binding.kind, StorageKind::Raw)
+                            != matches!(binding.kind(), StorageKind::Raw)
                         {
                             return Err(ShaderError::invalid(
                                 at,
                                 "DXBC storage load kind mismatch",
                             ));
                         }
-                        let expected_shape = match binding.kind {
+                        let expected_shape = match binding.kind() {
                             StorageKind::Raw => (11, 0),
                             StorageKind::Structured { stride } => (12, stride),
                         };
@@ -1819,7 +1915,7 @@ impl Program {
                                 "DXBC storage extension disagrees with declaration",
                             ));
                         }
-                        used_storage[binding.bounds_index() as usize] = true;
+                        binding.mark_use(&mut used_storage, &mut used_shared);
                         (1, &sources[..source_count - 1])
                     } else if operation.loads_texture() || operation.samples() {
                         let Register::Resource(texture) = sources[1].register else {
@@ -2010,6 +2106,9 @@ impl Program {
         program
             .storage
             .retain(|binding| used_storage[binding.bounds_index() as usize]);
+        program
+            .shared_memory
+            .retain(|slot, _| used_shared.contains(slot));
         program.written_outputs = defined.outputs;
         program.declared_outputs = output_masks;
         program

@@ -1097,15 +1097,20 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(factor, false)
+    triangle_tessellation_pair(factor, false, false)
 }
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_patch_id_shader(factor: f32) -> Vec<u8> {
-    triangle_tessellation_pair(factor, true).1
+    triangle_tessellation_pair(factor, true, false).1
 }
 
-fn triangle_tessellation_pair(factor: f32, primitive_id: bool) -> (Vec<u8>, Vec<u8>) {
+#[allow(dead_code)]
+pub fn wide_tessellation_domain() -> Vec<u8> {
+    triangle_tessellation_pair(2., false, true).1
+}
+
+fn triangle_tessellation_pair(factor: f32, primitive_id: bool, wide: bool) -> (Vec<u8>, Vec<u8>) {
     let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
     let patch = [
         ("SV_TessFactor", 13, 0),
@@ -1166,9 +1171,43 @@ fn triangle_tessellation_pair(factor: f32, primitive_id: bool) -> (Vec<u8>, Vec<
         let ret = domain.len() - 1;
         domain.splice(ret..ret, [0x0400_0056, 0x0010_2082, 1, 0x0000_b001]); // utof o1.w, vPrim
     }
+    let names: Vec<_> = if wide {
+        (1..32).map(|slot| format!("VARY{slot}")).collect()
+    } else {
+        Vec::new()
+    };
+    let mut outputs = signature.to_vec();
+    if wide {
+        outputs.truncate(1);
+        outputs.extend(
+            names
+                .iter()
+                .zip(1..)
+                .map(|(name, slot)| (name.as_str(), 0, slot)),
+        );
+        let mut declarations = Vec::new();
+        let mut writes = Vec::new();
+        for slot in 2..32 {
+            declarations.extend([0x0300_0065, 0x0010_20f2, slot]);
+            writes.extend([
+                0x0800_0036,
+                0x0010_20f2,
+                slot,
+                0x0000_4002,
+                (1f32 / 64.).to_bits(),
+                (1f32 / 128.).to_bits(),
+                (1f32 / 256.).to_bits(),
+                0,
+            ]);
+        }
+        let first_instruction = domain.iter().position(|&word| word == 0x0700_0038).unwrap();
+        domain.splice(first_instruction..first_instruction, declarations);
+        let ret = domain.len() - 1;
+        domain.splice(ret..ret, writes);
+    }
     (
         shader_with_patch(0x0003_0050, &signature, &signature, &patch, &hull),
-        shader_with_patch(0x0004_0050, &signature, &signature, &patch, &domain),
+        shader_with_patch(0x0004_0050, &signature, &outputs, &patch, &domain),
     )
 }
 

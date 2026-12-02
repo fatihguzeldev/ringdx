@@ -506,6 +506,58 @@ impl Shader {
         Ok(wgsl::emit_software_fragment(self))
     }
 
+    pub(crate) fn from_captured_outputs(outputs: &[Input]) -> Result<Self, ShaderError> {
+        use tokens::{Instruction, Modifier, Op, Program, Register, Source, Step};
+
+        let mut program = Program::default();
+        for output in outputs {
+            let register = program
+                .declared_outputs
+                .get_mut(output.location as usize)
+                .ok_or_else(|| ShaderError::invalid(0, "captured output register"))?;
+            *register |= output.mask;
+        }
+        let mut inputs = Vec::new();
+        for (slot, &mask) in program.declared_outputs.iter().enumerate() {
+            if mask == 0 {
+                continue;
+            }
+            let slot = slot as u32;
+            inputs.push(Input {
+                semantic: "REGISTER".into(),
+                semantic_index: slot,
+                location: slot,
+                component_type: ComponentType::Uint,
+                mask: 15,
+                system_value: SystemValue::Arbitrary,
+            });
+            let source = Source {
+                register: Register::Input(slot),
+                swizzle: [0, 1, 2, 3],
+                modifier: Modifier::Identity,
+            };
+            program.input_masks[slot as usize] = 15;
+            program.input_read[slot as usize] = mask;
+            program.written_outputs[slot as usize] = mask;
+            program.instructions.push(Step::Write(Instruction {
+                operation: Op::Mov,
+                destination: Register::Output(slot),
+                mask,
+                sources: [source; 5],
+                source_count: 1,
+                saturate: false,
+                texture_offset: None,
+            }));
+        }
+        Ok(Self {
+            stage: Stage::Vertex,
+            downlevel: None,
+            input: inputs,
+            output: outputs.to_vec(),
+            program,
+        })
+    }
+
     pub fn outputs(&self) -> &[Input] {
         &self.output
     }
@@ -551,55 +603,7 @@ impl Pipeline {
         outputs: &[Input],
         pixel: Option<&Shader>,
     ) -> Result<Self, ShaderError> {
-        use tokens::{Instruction, Modifier, Op, Program, Register, Source, Step};
-
-        let mut program = Program::default();
-        for output in outputs {
-            let register = program
-                .declared_outputs
-                .get_mut(output.location as usize)
-                .ok_or_else(|| ShaderError::invalid(0, "geometry output register"))?;
-            *register |= output.mask;
-        }
-        let mut inputs = Vec::new();
-        for (slot, &mask) in program.declared_outputs.iter().enumerate() {
-            if mask == 0 {
-                continue;
-            }
-            let slot = slot as u32;
-            inputs.push(Input {
-                semantic: "REGISTER".into(),
-                semantic_index: slot,
-                location: slot,
-                component_type: ComponentType::Uint,
-                mask: 15,
-                system_value: SystemValue::Arbitrary,
-            });
-            let source = Source {
-                register: Register::Input(slot),
-                swizzle: [0, 1, 2, 3],
-                modifier: Modifier::Identity,
-            };
-            program.input_masks[slot as usize] = 15;
-            program.input_read[slot as usize] = mask;
-            program.written_outputs[slot as usize] = mask;
-            program.instructions.push(Step::Write(Instruction {
-                operation: Op::Mov,
-                destination: Register::Output(slot),
-                mask,
-                sources: [source; 5],
-                source_count: 1,
-                saturate: false,
-                texture_offset: None,
-            }));
-        }
-        let vertex = Shader {
-            stage: Stage::Vertex,
-            downlevel: None,
-            input: inputs,
-            output: outputs.to_vec(),
-            program,
-        };
+        let vertex = Shader::from_captured_outputs(outputs)?;
         match pixel {
             Some(pixel) => Self::link(&vertex, pixel),
             None => Self::link_without_pixel(&vertex),

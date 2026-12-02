@@ -146,16 +146,6 @@ impl Renderer {
         if instances == 0 {
             return Ok(());
         }
-        if draw
-            .pipeline
-            .inputs()
-            .iter()
-            .map(|input| input.attributes.len())
-            .sum::<usize>()
-            > self.limits.max_vertex_attributes as usize
-        {
-            return Err(RenderError::Unsupported);
-        }
         let constants = [
             (
                 pass.hull_constants,

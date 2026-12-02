@@ -142,10 +142,16 @@ impl State {
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
         let mut source = if key.pulled {
-            let Some(crate::graphics::modern::SoftwareVertex::Guest(vertex)) =
-                program.software.as_ref().map(|stages| &stages.vertex)
-            else {
-                return Err(RenderError::Unsupported);
+            use crate::graphics::modern::SoftwareVertex;
+            let captured;
+            let vertex = match program.software.as_ref().map(|stages| &stages.vertex) {
+                Some(SoftwareVertex::Guest(vertex)) => vertex.as_ref(),
+                Some(SoftwareVertex::Captured { outputs, .. }) => {
+                    captured = crate::shaders::dxbc::Shader::from_captured_outputs(outputs)
+                        .map_err(|_| RenderError::InvalidCall)?;
+                    &captured
+                }
+                None => return Err(RenderError::Unsupported),
             };
             let mut source = String::from(program.source.as_ref());
             source.push_str(&vertex.vertex_pull_source(

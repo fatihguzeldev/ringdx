@@ -258,6 +258,32 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
 
+        let wide = device.create_domain_shader(&modern_shader_bytes::wide_tessellation_domain())
+            .map_err(|error| js(format!("wide domain shader: {error:?}")))?;
+        context.set_domain_shader(Some(&wide)).map_err(js)?;
+        {
+            let (varyings, red, green) = (1, [255, 0, 0, 255], [0, 255, 0, 255]);
+            let (_, bytes) = modern_shader_bytes::varying_shaders(varyings);
+            let shader = device.create_pixel_shader(&bytes).map_err(js)?;
+            context.set_pixel_shader(Some(&shader)).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+            context.draw_indexed(renderer, 6, 1, 1)
+                .map_err(|error| js(format!("32-register tessellation with {varyings} pixel varyings: {error:?}")))?;
+            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await.map_err(js)?;
+            for (x, expected) in [(1, red), (6, green)] {
+                let start = map.row_pitch() as usize + x * 4;
+                let actual = &map.bytes().unwrap()[start..start + 4];
+                if actual != expected {
+                    return Err(js(format!("32-register tessellation at {x}, varying count {varyings}: {actual:?}, expected {expected:?}")));
+                }
+            }
+            map.unmap().map_err(js)?;
+        }
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+
         let mut deferred = device.create_deferred_context().map_err(js)?;
         deferred.set_render_target(Some(&target)).map_err(js)?;
         deferred.set_vertex_buffer(0, Some(&buffer), 28, 0).map_err(js)?;

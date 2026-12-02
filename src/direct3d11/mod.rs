@@ -6,7 +6,7 @@ use crate::{
         modern::{DepthReadOnly, SamplePattern, TextureDimension},
     },
 };
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc};
 
 #[cfg(test)]
 #[allow(dead_code)]
@@ -96,7 +96,6 @@ pub struct Device(
     dxgi::Device,
     Rc<context::ContextState>,
     Rc<creation::Profile>,
-    Rc<Cell<u32>>,
 );
 
 impl Device {
@@ -117,7 +116,6 @@ impl Device {
             dxgi::Device::new(adapter, renderer),
             Rc::new(context::ContextState::new(limits)),
             Rc::new(profile),
-            Rc::default(),
         )
     }
 

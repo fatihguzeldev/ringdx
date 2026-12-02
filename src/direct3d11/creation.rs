@@ -84,10 +84,11 @@ impl CreatedSwapChain {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Profile {
     level: Option<FeatureLevel>,
     flags: u32,
+    exception_mode: std::cell::Cell<u32>,
     pub(super) formats: super::queries::FormatSupport,
     pub(super) queue_completion: bool,
     pub(super) timestamp_frequency: Option<u64>,
@@ -124,12 +125,12 @@ impl Device {
         if flags & !RAISE_DRIVER_INTERNAL_ERROR != 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.3.set(flags);
+        self.2.exception_mode.set(flags);
         Ok(())
     }
 
     pub fn exception_mode(&self) -> u32 {
-        self.3.get()
+        self.2.exception_mode.get()
     }
 }
 

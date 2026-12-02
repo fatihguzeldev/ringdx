@@ -1352,7 +1352,7 @@ pub fn full_graphics_constants() -> (Vec<u8>, Vec<u8>) {
         ),
         shader(
             0x0000_0050,
-            &[("COLOR", 0, 0)],
+            &[("COLOR", 0, 1)],
             &[("SV_Target", 0, 0)],
             &program(false),
         ),

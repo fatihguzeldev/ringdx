@@ -1461,3 +1461,12 @@ fn structured_uav_counters_reflect_order_and_lower_scalar_wrap() {
         .unwrap();
     }
 }
+
+#[test]
+fn links_all_fourteen_graphics_constant_slots_per_stage() {
+    let (vertex, pixel) = fixtures::full_graphics_constants();
+    let vertex = Shader::parse(&vertex, ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&pixel, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.constant_buffers().len(), 28);
+}

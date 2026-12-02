@@ -660,6 +660,14 @@ pub trait Renderer {
         };
         self.clear_modern_buffer(buffer, range, *word, predicate)
     }
+    fn clear_modern_texture_pattern(
+        &mut self,
+        _images: &[Image],
+        _pattern: &[u32],
+        _predicate: Option<&super::modern::Predicate>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn copy_modern_buffer(
         &mut self,
         _source: &super::modern::BufferMemory,

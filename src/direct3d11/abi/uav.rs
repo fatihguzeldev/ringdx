@@ -6,7 +6,7 @@ use super::{
 use crate::{
     direct3d11::{
         Buffer, BufferLayout, Device, UavCounter,
-        compute::{BufferUavClear, decode_typed_buffer_format},
+        compute::{UavClear, decode_typed_buffer_format},
     },
     graphics::Renderer,
 };
@@ -321,7 +321,7 @@ impl Process {
         Ok(0)
     }
 
-    pub(super) fn clear_guest_buffer_uav(
+    pub(super) fn clear_guest_uav(
         &self,
         host: &impl Host,
         renderer: &mut impl Renderer,
@@ -330,21 +330,28 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(2)?;
-        let Object::BufferUav(view) = self.get(host, args[0], Interface::UnorderedAccessView)?
-        else {
-            return Err(Error::INVALID_ARGUMENT);
-        };
+        let view = self.get(host, args[0], Interface::UnorderedAccessView)?;
         let bytes = memory::read::<16>(host, args[1])?;
         let values = std::array::from_fn(|i| memory::at_u32(&bytes, i * 4));
         let clear = if method == ContextMethod::ClearUnorderedAccessViewFloat {
-            BufferUavClear::Float(values.map(f32::from_bits))
+            UavClear::Float(values.map(f32::from_bits))
         } else {
-            BufferUavClear::Uint(values)
+            UavClear::Uint(values)
         };
-        match context {
-            Object::Immediate(ctx) => ctx.clear_buffer_uav(renderer, &view, clear),
-            Object::Deferred(ctx) => ctx.borrow_mut().clear_buffer_uav(&view, clear),
-            _ => unreachable!(),
+        match (context, view) {
+            (Object::Immediate(ctx), Object::BufferUav(view)) => {
+                ctx.clear_buffer_uav(renderer, &view, clear)
+            }
+            (Object::Deferred(ctx), Object::BufferUav(view)) => {
+                ctx.borrow_mut().clear_buffer_uav(&view, clear)
+            }
+            (Object::Immediate(ctx), Object::TextureUav(view)) => {
+                ctx.clear_texture_uav(renderer, &view, clear)
+            }
+            (Object::Deferred(ctx), Object::TextureUav(view)) => {
+                ctx.borrow_mut().clear_texture_uav(&view, clear)
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
         }?;
         Ok(0)
     }

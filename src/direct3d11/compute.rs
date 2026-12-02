@@ -516,12 +516,12 @@ impl Device {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum BufferUavClear {
+pub(super) enum UavClear {
     Uint([u32; 4]),
     Float([f32; 4]),
 }
 
-impl BufferUavClear {
+impl UavClear {
     fn words(self) -> [u32; 4] {
         match self {
             Self::Uint(values) => values,
@@ -734,13 +734,13 @@ impl ImmediateContext {
     pub(super) fn check_clear_uav(
         &self,
         view: &BufferUnorderedAccessView,
-        clear: BufferUavClear,
+        clear: UavClear,
     ) -> Result<()> {
         self.0.check_compute()?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if matches!(clear, BufferUavClear::Float(_))
+        if matches!(clear, UavClear::Float(_))
             && view.typed_format().is_none_or(TypedFormat::is_integer)
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -757,7 +757,7 @@ impl ImmediateContext {
         view: &BufferUnorderedAccessView,
         values: [u32; 4],
     ) -> Result<()> {
-        self.clear_buffer_uav(renderer, view, BufferUavClear::Uint(values))
+        self.clear_buffer_uav(renderer, view, UavClear::Uint(values))
     }
 
     pub fn clear_unordered_access_view_float(
@@ -766,14 +766,14 @@ impl ImmediateContext {
         view: &BufferUnorderedAccessView,
         values: [f32; 4],
     ) -> Result<()> {
-        self.clear_buffer_uav(renderer, view, BufferUavClear::Float(values))
+        self.clear_buffer_uav(renderer, view, UavClear::Float(values))
     }
 
     pub(super) fn clear_buffer_uav(
         &self,
         renderer: &mut impl Renderer,
         view: &BufferUnorderedAccessView,
-        clear: BufferUavClear,
+        clear: UavClear,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         self.check_clear_uav(view, clear)?;
@@ -785,7 +785,7 @@ impl ImmediateContext {
             .typed_format()
             .and_then(TypedFormat::buffer_view)
             .map_or((values, 1), |layout| {
-                layout.clear_pattern(values, matches!(clear, BufferUavClear::Float(_)))
+                layout.clear_pattern(values, matches!(clear, UavClear::Float(_)))
             });
         renderer
             .clear_modern_buffer_pattern(

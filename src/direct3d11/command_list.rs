@@ -4,7 +4,7 @@ use super::{
     EventQuery, FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout,
     OcclusionPredicate, OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result,
     SamplerState, ShaderResourceView, StreamOutputStatisticsQuery, Texture2D, TextureData,
-    TextureResource, TimestampQuery, VertexShader,
+    TextureResource, TextureUnorderedAccessView, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, OutputTargets, OutputUavRange, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -24,7 +24,7 @@ use std::{ops::Range, rc::Rc};
 mod transfers;
 use transfers::Transfer;
 
-use super::compute::BufferUavClear;
+use super::compute::UavClear;
 
 enum Command {
     Execute(Rc<Bindings>, Work),
@@ -46,7 +46,8 @@ enum Command {
 
 enum Work {
     Transfer(Transfer),
-    ClearBufferUav(BufferUnorderedAccessView, BufferUavClear),
+    ClearBufferUav(BufferUnorderedAccessView, UavClear),
+    ClearTextureUav(TextureUnorderedAccessView, UavClear),
     CopyStructureCount(Buffer, u32, BufferUnorderedAccessView),
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
@@ -584,7 +585,7 @@ impl DeferredContext {
         view: &BufferUnorderedAccessView,
         values: [u32; 4],
     ) -> Result<()> {
-        self.clear_buffer_uav(view, BufferUavClear::Uint(values))
+        self.clear_buffer_uav(view, UavClear::Uint(values))
     }
 
     pub fn clear_unordered_access_view_float(
@@ -592,16 +593,41 @@ impl DeferredContext {
         view: &BufferUnorderedAccessView,
         values: [f32; 4],
     ) -> Result<()> {
-        self.clear_buffer_uav(view, BufferUavClear::Float(values))
+        self.clear_buffer_uav(view, UavClear::Float(values))
     }
 
     pub(super) fn clear_buffer_uav(
         &mut self,
         view: &BufferUnorderedAccessView,
-        clear: BufferUavClear,
+        clear: UavClear,
     ) -> Result<()> {
         self.context.check_clear_uav(view, clear)?;
         self.record_work(Work::ClearBufferUav(view.clone(), clear))
+    }
+
+    pub fn clear_texture_unordered_access_view_uint(
+        &mut self,
+        view: &TextureUnorderedAccessView,
+        values: [u32; 4],
+    ) -> Result<()> {
+        self.clear_texture_uav(view, UavClear::Uint(values))
+    }
+
+    pub fn clear_texture_unordered_access_view_float(
+        &mut self,
+        view: &TextureUnorderedAccessView,
+        values: [f32; 4],
+    ) -> Result<()> {
+        self.clear_texture_uav(view, UavClear::Float(values))
+    }
+
+    pub(super) fn clear_texture_uav(
+        &mut self,
+        view: &TextureUnorderedAccessView,
+        clear: UavClear,
+    ) -> Result<()> {
+        self.context.check_clear_texture_uav(view, clear)?;
+        self.record_work(Work::ClearTextureUav(view.clone(), clear))
     }
 
     pub fn copy_structure_count(
@@ -985,6 +1011,9 @@ impl<'a> Replay<'a> {
                         Work::Transfer(transfer) => transfer.execute(context, renderer)?,
                         Work::ClearBufferUav(view, values) => {
                             context.clear_buffer_uav(renderer, view, *values)?
+                        }
+                        Work::ClearTextureUav(view, values) => {
+                            context.clear_texture_uav(renderer, view, *values)?
                         }
                         Work::CopyStructureCount(destination, offset, view) => {
                             context.copy_structure_count(renderer, destination, *offset, view)?

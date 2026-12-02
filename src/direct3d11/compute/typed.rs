@@ -1,4 +1,4 @@
-use super::{Device, Error, ImmediateContext, OUTPUTS, Result};
+use super::{Device, Error, ImmediateContext, OUTPUTS, Result, UavClear};
 use crate::{
     direct3d11::{
         AttachmentState, Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage,
@@ -6,7 +6,7 @@ use crate::{
         texture::{Allocation, ColorFamily},
     },
     graphics::{
-        Image, PixelFormat,
+        Image, PixelFormat, Renderer, TypedFormat,
         modern::{StorageTextureView, TextureDimension},
     },
 };
@@ -241,6 +241,69 @@ impl Device {
 }
 
 impl ImmediateContext {
+    pub(in crate::direct3d11) fn check_clear_texture_uav(
+        &self,
+        view: &TextureUnorderedAccessView,
+        clear: UavClear,
+    ) -> Result<()> {
+        self.0.check_compute()?;
+        if !self.0.same_object(&view.0)
+            || matches!((clear, view.format()), (UavClear::Float(_), PixelFormat::Typed(format)) if format.is_integer())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.1.images.iter().any(Image::leased) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    pub fn clear_texture_unordered_access_view_uint(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &TextureUnorderedAccessView,
+        values: [u32; 4],
+    ) -> Result<()> {
+        self.clear_texture_uav(renderer, view, UavClear::Uint(values))
+    }
+
+    pub fn clear_texture_unordered_access_view_float(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &TextureUnorderedAccessView,
+        values: [f32; 4],
+    ) -> Result<()> {
+        self.clear_texture_uav(renderer, view, UavClear::Float(values))
+    }
+
+    pub(in crate::direct3d11) fn clear_texture_uav(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &TextureUnorderedAccessView,
+        clear: UavClear,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_clear_texture_uav(view, clear)?;
+        let mut values = clear.words();
+        let format = match view.format() {
+            PixelFormat::Typed(format) => format,
+            PixelFormat::Abgr8888 => TypedFormat::Rgba8Unorm,
+            PixelFormat::Rg8Unorm => TypedFormat::Rg8Unorm,
+            PixelFormat::R8Unorm => TypedFormat::R8Unorm,
+            PixelFormat::A8Unorm => {
+                values[0] = values[3];
+                TypedFormat::R8Unorm
+            }
+            _ => return Err(Error::UNSUPPORTED),
+        };
+        let layout = format.buffer_view().ok_or(Error::UNSUPPORTED)?;
+        let (pattern, words) = layout.clear_pattern(values, matches!(clear, UavClear::Float(_)));
+        let predicate = self.active_predication()?;
+        renderer
+            .clear_modern_texture_pattern(&view.1.images, &pattern[..words], predicate.as_ref())
+            .map_err(|error| self.0.render_error(error))
+    }
+
     pub fn set_compute_texture_unordered_access_view(
         &self,
         slot: u32,

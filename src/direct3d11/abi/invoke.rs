@@ -539,7 +539,7 @@ impl Process {
             }
             ContextMethod::ClearUnorderedAccessViewUint
             | ContextMethod::ClearUnorderedAccessViewFloat => {
-                return self.clear_guest_buffer_uav(host, renderer, &context, method, args);
+                return self.clear_guest_uav(host, renderer, &context, method, args);
             }
             ContextMethod::CopyStructureCount => {
                 return self.copy_guest_structure_count(host, renderer, &context, args);

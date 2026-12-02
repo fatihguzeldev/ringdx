@@ -141,6 +141,20 @@ impl Renderer {
         let target = self.realize_buffer_memory(memory)?;
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_buffer_clear(&mut encoder, &target, range, pattern, predicate)?;
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(memory);
+        Ok(())
+    }
+
+    pub(super) fn encode_buffer_clear(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Buffer,
+        range: std::ops::Range<u32>,
+        pattern: &[u32],
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
         let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
         let storage = self.limits.max_storage_buffer_binding_size;
         let grid = self.limits.max_compute_workgroups_per_dimension;
@@ -218,7 +232,7 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 0,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &target,
+                            buffer: target,
                             offset: base,
                             size: std::num::NonZeroU64::new(first + size),
                         }),
@@ -241,8 +255,6 @@ impl Renderer {
             }
             start += size;
         }
-        self.queue.submit([encoder.finish()]);
-        self.mark_buffer_memory_written(memory);
         Ok(())
     }
 

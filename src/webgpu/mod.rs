@@ -28,6 +28,7 @@ mod static_vertices;
 mod stream;
 mod tessellation;
 mod typed;
+mod unordered_clear;
 use stream::Stream;
 
 use crate::graphics::{
@@ -1102,6 +1103,15 @@ impl Render for Renderer {
         predicate: Option<&crate::graphics::modern::Predicate>,
     ) -> Result<()> {
         self.clear_buffer_memory(buffer, range, pattern, predicate)
+    }
+
+    fn clear_modern_texture_pattern(
+        &mut self,
+        images: &[Image],
+        pattern: &[u32],
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        self.clear_texture_words(images, pattern, predicate)
     }
 
     fn copy_modern_buffer(

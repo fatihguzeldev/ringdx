@@ -67,6 +67,8 @@ impl ContextState {
             topology,
             varying_count: program.varying_count(),
             draw_ids: [program.uses_vertex_id(), program.uses_instance_id()],
+            textures: program.textures().to_vec(),
+            samplers: program.samplers().to_vec(),
             constants: program
                 .constant_buffers()
                 .iter()

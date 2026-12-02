@@ -163,6 +163,67 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn created_class_instances_keep_their_class_library_and_offsets() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let desc = host.base + 128;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateClassLinkage as u32,
+            &[out],
+        ))
+        .unwrap();
+        let linkage = memory::pointer(&host, out).unwrap();
+        let name = host.store(0, b"Material\0");
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, linkage, 8, &[name, 3, 41, 8, 7, 0])),
+            Err(POINTER)
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            linkage,
+            8,
+            &[name, 3, 41, 8, 7, out],
+        ))
+        .unwrap();
+        let instance = memory::pointer(&host, out).unwrap();
+        assert_eq!(
+            host.interface(instance).unwrap().interface(),
+            Interface::ClassInstance
+        );
+        ready(process.invoke(&mut host, &mut backend, instance, 8, &[desc])).unwrap();
+        assert_eq!(
+            memory::read::<32>(&host, desc).unwrap().as_slice(),
+            [0u32, 0, 0, 3, 41, 8, 7, 1]
+                .map(u32::to_le_bytes)
+                .as_flattened()
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, linkage, 2, &[])),
+            Ok(0)
+        );
+        ready(process.invoke(&mut host, &mut backend, instance, 7, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), linkage);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, linkage, 7, &[name, 0, out])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::pointer(&host, out).unwrap(), linkage);
+    }
+}
+
+#[test]
 fn guest_typeless_depth_and_stencil_views_preserve_descriptors_and_resource_identity() {
     use crate::shaders::ShaderStage;
 

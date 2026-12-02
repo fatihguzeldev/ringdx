@@ -181,6 +181,8 @@ impl Process {
             Object::CommandList(list) if slot == 3 => self.child_device(host, args, list.device()),
             Object::CommandList(_) if slot == 7 => Ok(0),
             Object::Shader(shader) if slot == 3 => self.child_device(host, args, shader.device()),
+            Object::ClassLinkage(linkage) => self.class_linkage_call(host, linkage, slot, args),
+            Object::ClassInstance(instance) => self.class_instance_call(host, instance, slot, args),
             Object::InputLayout(layout) if slot == 3 => {
                 self.child_device(host, args, layout.device())
             }
@@ -281,6 +283,17 @@ impl Process {
             DeviceMethod::GetCreationFlags => {
                 args.count(0)?;
                 Ok(device.creation_flags().into())
+            }
+            DeviceMethod::CreateClassLinkage => {
+                args.count(1)?;
+                memory::validate_output(host, args[0], memory::pointer_bytes(host))?;
+                self.output(
+                    host,
+                    args[0],
+                    Object::ClassLinkage(device.create_class_linkage()?),
+                    Interface::ClassLinkage,
+                )?;
+                Ok(0)
             }
             DeviceMethod::GetDeviceRemovedReason => {
                 args.count(0)?;

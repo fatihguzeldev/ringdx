@@ -20,6 +20,7 @@ fn weak_native<T: 'static>(owner: &Rc<T>) -> WeakNative {
 }
 
 pub mod abi;
+mod class_linkage;
 mod command_list;
 mod compute;
 mod context;
@@ -38,6 +39,7 @@ pub use crate::{
     graphics::{StreamOutputStatistics, modern::Adjacency},
     shaders::dxbc::CounterMode as UavCounter,
 };
+pub use class_linkage::{ClassInstance, ClassInstanceDesc, ClassLinkage};
 pub use command_list::{CommandList, DeferredContext};
 pub use compute::{
     BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader, TextureUnorderedAccessView,

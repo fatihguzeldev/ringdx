@@ -1,6 +1,6 @@
 use super::{
-    Buffer, CommandList, DeferredContext, Device, Error, ImmediateContext, Result, Texture2D,
-    TextureStorage, WeakNative, weak_native,
+    Buffer, ClassInstance, ClassLinkage, CommandList, DeferredContext, Device, Error,
+    ImmediateContext, Result, Texture2D, TextureStorage, WeakNative, weak_native,
 };
 use crate::{
     dxgi,
@@ -11,6 +11,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use super::creation::CreatedSwapChain;
 
 mod bindings;
+mod class_linkage;
 mod creation;
 mod frame;
 mod interfaces;
@@ -97,6 +98,8 @@ enum Object {
     CommandList(CommandList),
     Query(queries::Query),
     Shader(shaders::Shader),
+    ClassLinkage(ClassLinkage),
+    ClassInstance(ClassInstance),
     InputLayout(super::InputLayout),
     Blend(super::BlendState),
     DepthState(super::DepthStencilState),
@@ -153,6 +156,8 @@ impl Object {
             Self::CommandList(_) => Interface::CommandList,
             Self::Query(query) => query.interface(),
             Self::Shader(shader) => shader.interface(),
+            Self::ClassLinkage(_) => Interface::ClassLinkage,
+            Self::ClassInstance(_) => Interface::ClassInstance,
             Self::InputLayout(_) => Interface::InputLayout,
             Self::Blend(_) => Interface::BlendState,
             Self::DepthState(_) => Interface::DepthStencilState,
@@ -207,6 +212,8 @@ impl Object {
             Self::CommandList(value) => (0, value.weak_native()),
             Self::Query(value) => (0, value.weak_native()),
             Self::Shader(value) => (0, value.weak_native()),
+            Self::ClassLinkage(value) => (0, weak_native(&value.1)),
+            Self::ClassInstance(value) => (0, weak_native(&value.1)),
             Self::InputLayout(value) => (0, weak_native(&value.1)),
             Self::Blend(value) => (0, weak_native(&value.1)),
             Self::DepthState(value) => (0, weak_native(&value.1)),

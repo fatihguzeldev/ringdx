@@ -288,7 +288,7 @@ impl Process {
     }
 }
 
-fn string(host: &impl Host, address: u64) -> Result<String> {
+pub(super) fn string(host: &impl Host, address: u64) -> Result<String> {
     let mut result = Vec::new();
     for offset in 0..=255 {
         let [byte] = memory::read::<1>(host, address.checked_add(offset).ok_or(super::POINTER)?)?;

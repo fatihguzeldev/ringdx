@@ -946,6 +946,7 @@ impl Probe {
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         for (format, components, samples) in [
             (TypedFormat::R16Float, 1, 8),
+            (TypedFormat::R32Float, 1, 4),
             (TypedFormat::Rg32Float, 2, 4),
             (TypedFormat::Rg32Float, 2, 8),
             (TypedFormat::Rgba16Float, 4, 4),
@@ -996,9 +997,14 @@ impl Probe {
             ctx.clear_render_target_view(renderer, &rtv, [0.5, 0.25, 0.75, 1.0])
                 .map_err(fail)?;
 
-            ctx.begin_occlusion_query(&query).map_err(fail)?;
+            let count = format != TypedFormat::R32Float;
+            if count {
+                ctx.begin_occlusion_query(&query).map_err(fail)?;
+            }
             ctx.draw(renderer, 3, 0).map_err(fail)?;
-            ctx.end_occlusion_query(renderer, &query).map_err(fail)?;
+            if count {
+                ctx.end_occlusion_query(renderer, &query).map_err(fail)?;
+            }
 
             ctx.resolve_texture_2d(renderer, (&render, 0, 0), (&multisample, 0, 0))
                 .map_err(fail)?;
@@ -1036,7 +1042,9 @@ impl Probe {
                         for lane in 0..components {
                             let value = if matches!(
                                 format,
-                                TypedFormat::Rg32Float | TypedFormat::Rgba32Float
+                                TypedFormat::R32Float
+                                    | TypedFormat::Rg32Float
+                                    | TypedFormat::Rgba32Float
                             ) {
                                 f32::from_le_bytes(pixel[lane * 4..][..4].try_into().unwrap())
                             } else {
@@ -1054,7 +1062,7 @@ impl Probe {
                 }
                 map.unmap().map_err(fail)?;
             }
-            if ctx.get_occlusion_query_data(&query).map_err(fail)? != Some(6) {
+            if count && ctx.get_occlusion_query_data(&query).map_err(fail)? != Some(6) {
                 return Err(js(format!(
                     "{samples}x {format:?} did not count six masked samples"
                 )));

@@ -79,9 +79,7 @@ pub(super) fn packed_four(
     flags: wgpu::TextureFormatFeatureFlags,
 ) -> bool {
     use wgpu::TextureFormatFeatureFlags as Flags;
-    format_supported(PixelFormat::Typed(format))
-        && !(flags.contains(Flags::MULTISAMPLE_X4)
-            && (format.is_integer() || flags.contains(Flags::MULTISAMPLE_RESOLVE)))
+    format_supported(PixelFormat::Typed(format)) && !flags.contains(Flags::MULTISAMPLE_X4)
 }
 
 pub(super) fn color_kind(format: PixelFormat) -> Option<u32> {
@@ -160,6 +158,22 @@ impl Renderer {
             }
             _ => false,
         }
+    }
+
+    pub(super) fn uses_software_resolve(&self, image: &Image) -> bool {
+        if self.uses_packed_samples(image) {
+            return true;
+        }
+        use wgpu::TextureFormatFeatureFlags as Flags;
+        image.sample_count() == 4
+            && matches!(
+                image.format(),
+                PixelFormat::Typed(format)
+                    if !format.is_integer()
+                        && super::typed::Layout::color_attachment(format, self.device.features())
+                            .is_some_and(|(_, flags)| flags.contains(Flags::MULTISAMPLE_X4)
+                                && !flags.contains(Flags::MULTISAMPLE_RESOLVE))
+            )
     }
 
     fn guard_software_dispatch(
@@ -584,7 +598,7 @@ impl Renderer {
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         let layout = ColorLayout::select(source.format()).ok_or(RenderError::InvalidCall)?;
-        if !self.uses_packed_samples(source)
+        if !self.uses_software_resolve(source)
             || dest.sample_count() != 1
             || source.format() != dest.format()
             || source.bounds() != dest.bounds()
@@ -593,7 +607,15 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
-        let from = self.software_surface(source)?;
+        let imported = if self.uses_packed_samples(source) {
+            None
+        } else {
+            Some(self.software_native_color(source)?)
+        };
+        let from = match &imported {
+            Some(native) => native.words.clone(),
+            None => self.software_surface(source)?,
+        };
         let to = self.realize(dest, predicate.is_none())?;
         let format = to.gpu.texture.format();
         let bytes = format
@@ -654,6 +676,9 @@ impl Renderer {
             )
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(native) = imported {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
         let linear = wgpu::TexelCopyBufferInfo {
             buffer: &staging,
             layout: wgpu::TexelCopyBufferLayout {

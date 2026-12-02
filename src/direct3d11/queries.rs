@@ -148,6 +148,7 @@ pub const FORMAT_DEPTH_STENCIL: u32 = 0x10000;
 pub const FORMAT_CPU_LOCKABLE: u32 = 0x20000;
 pub const FORMAT_MULTISAMPLE_RESOLVE: u32 = 0x40000;
 pub const FORMAT_DISPLAY: u32 = 0x80000;
+pub const FORMAT_CAST_WITHIN_BIT_LAYOUT: u32 = 0x100000;
 pub const FORMAT_MULTISAMPLE_RENDERTARGET: u32 = 0x200000;
 pub const FORMAT_MULTISAMPLE_LOAD: u32 = 0x400000;
 pub const FORMAT_SHADER_GATHER: u32 = 0x800000;
@@ -370,7 +371,11 @@ impl FormatSupport {
             {
                 return 0;
             }
-            let mut support = FORMAT_TEXTURE1D | FORMAT_TEXTURE2D | FORMAT_TEXTURECUBE | FORMAT_MIP;
+            let mut support = FORMAT_TEXTURE1D
+                | FORMAT_TEXTURE2D
+                | FORMAT_TEXTURECUBE
+                | FORMAT_MIP
+                | FORMAT_CAST_WITHIN_BIT_LAYOUT;
             if format != family as u32 {
                 support |= FORMAT_SHADER_LOAD;
                 if (roles & FORMAT_MULTISAMPLE_RENDERTARGET != 0 || self.supports_eight(physical))
@@ -382,7 +387,32 @@ impl FormatSupport {
             }
             return support | self.sampler_roles(level, format, support);
         }
-        let texture = TEXTURE_FORMATS
+        use super::texture::ColorFamily;
+        let supports_cast = |family: ColorFamily| {
+            family
+                .views()
+                .all(|view| self.texture_roles(view) & FORMAT_TEXTURE2D != 0)
+        };
+        if let Some(family) = ColorFamily::from_dxgi(format) {
+            let roles = self.texture_roles(family.storage_format());
+            if roles & FORMAT_TEXTURE2D == 0
+                || level.is_some_and(|level| level < FeatureLevel::Level10_0)
+            {
+                return 0;
+            }
+            return (roles
+                & (FORMAT_TEXTURE1D
+                    | FORMAT_TEXTURE2D
+                    | FORMAT_TEXTURE3D
+                    | FORMAT_TEXTURECUBE
+                    | FORMAT_MIP))
+                | if supports_cast(family) {
+                    FORMAT_CAST_WITHIN_BIT_LAYOUT
+                } else {
+                    0
+                };
+        }
+        let mut texture = TEXTURE_FORMATS
             .iter()
             .enumerate()
             .find(|(_, (id, _))| *id == format)
@@ -414,6 +444,13 @@ impl FormatSupport {
                 }
                 roles
             });
+        if texture & FORMAT_TEXTURE2D != 0
+            && level.is_none_or(|level| level >= FeatureLevel::Level10_0)
+            && (ColorFamily::for_typed_view(format).is_some_and(supports_cast)
+                || self.depth_shader_views && matches!(format, 20 | 40 | 45 | 55))
+        {
+            texture |= FORMAT_CAST_WITHIN_BIT_LAYOUT;
+        }
         let buffer = if self.shader_buffer_views {
             match format {
                 0 if level.is_none_or(|level| level >= FeatureLevel::Level11_0) => {
@@ -474,7 +511,8 @@ impl FormatSupport {
                     format,
                     2 | 10 | 11 | 13 | 16 | 21 | 24 | 26 | 28 | 29 | 31 | 34 | 35 | 37
                     | 41 | 46 | 49 | 51 | 54 | 56 | 58 | 61 | 63 | 65 | 67..=69
-                    | 85..=88 | 91 | 93 | 100..=105 | 107..=110 | 115
+                    | 71 | 72 | 74 | 75 | 77 | 78 | 80 | 81 | 83..=88 | 91 | 93
+                    | 95 | 96 | 98..=105 | 107..=110 | 115
                 ),
                 _ => false,
             };

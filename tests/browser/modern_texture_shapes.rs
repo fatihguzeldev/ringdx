@@ -1177,6 +1177,87 @@ async fn verify_gather_sampler(
         map.unmap().map_err(js)?;
     }
 
+    use ringdx::direct3d11::queries::FORMAT_SHADER_GATHER;
+    use ringdx::graphics::CompressedFormat as Bc;
+
+    let bc1 = [0, 248, 0, 248, 0, 0, 0, 0];
+    let bc4 = [127, 127, 0, 0, 0, 0, 0, 0];
+    let bc2 = [[255; 8], bc1];
+    let bc3 = [[255, 255, 0, 0, 0, 0, 0, 0], bc1];
+    let bc5 = [bc4, bc4];
+    let bc6 = [0; 16];
+    let bc7 = [0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let gather = device
+        .create_pixel_shader(&shader::gather_pixel_shader(
+            3,
+            [0.5, 0.5, 0., 0.],
+            0,
+            None,
+            None,
+            false,
+        ))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&gather)).map_err(js)?;
+    context
+        .set_sampler(ShaderStage::Pixel, 2, Some(&regular))
+        .map_err(js)?;
+    for (format, bytes, expected) in [
+        (Bc::Bc1Unorm, bc1.as_slice(), 255),
+        (Bc::Bc1UnormSrgb, bc1.as_slice(), 255),
+        (Bc::Bc2Unorm, bc2.as_flattened(), 255),
+        (Bc::Bc2UnormSrgb, bc2.as_flattened(), 255),
+        (Bc::Bc3Unorm, bc3.as_flattened(), 255),
+        (Bc::Bc3UnormSrgb, bc3.as_flattened(), 255),
+        (Bc::Bc4Unorm, bc4.as_slice(), 127),
+        (Bc::Bc4Snorm, bc4.as_slice(), 255),
+        (Bc::Bc5Unorm, bc5.as_flattened(), 127),
+        (Bc::Bc5Snorm, bc5.as_flattened(), 255),
+        (Bc::Bc6hUf16, bc6.as_slice(), 0),
+        (Bc::Bc6hSf16, bc6.as_slice(), 0),
+        (Bc::Bc7Unorm, bc7.as_slice(), 0),
+        (Bc::Bc7UnormSrgb, bc7.as_slice(), 0),
+    ] {
+        if device.check_format_support(format as u32).map_err(js)? & FORMAT_SHADER_GATHER == 0 {
+            return Err(js(format!("Missing Gather4 role for {format:?}")));
+        }
+        let texture = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    mip_levels: 1,
+                    format: PixelFormat::Compressed(format),
+                    ..source
+                },
+                Some(&[TextureData {
+                    bytes,
+                    row_pitch: format.block_bytes(),
+                }]),
+            )
+            .map_err(js)?;
+        let texture_view = device
+            .create_shader_resource_view(&texture, 0, 1)
+            .map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&texture_view))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let actual = &map.bytes().unwrap()[..4];
+        if actual.iter().any(|&value| value.abs_diff(expected) > 1) {
+            return Err(js(format!(
+                "{format:?} Gather4 returned {actual:?}, expected {expected}"
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+
     let red = device
         .create_texture_2d(
             Texture2DDesc {

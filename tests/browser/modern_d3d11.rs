@@ -75,13 +75,20 @@ async fn verify_dxbc_draw(
         | FORMAT_TEXTURE3D
         | FORMAT_TEXTURECUBE
         | FORMAT_MIP
+        | FORMAT_CAST_WITHIN_BIT_LAYOUT
         | FORMAT_MIP_AUTOGEN;
     let rgba8_roles = rgba_roles | FORMAT_BUFFER | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
     let depth_roles = FORMAT_TEXTURE1D
         | FORMAT_TEXTURE2D
         | FORMAT_DEPTH_STENCIL
+        | FORMAT_CAST_WITHIN_BIT_LAYOUT
         | FORMAT_MULTISAMPLE_RENDERTARGET;
-    let bc_roles = sampled_2d | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP;
+    let bc_roles = sampled_2d
+        | FORMAT_TEXTURE3D
+        | FORMAT_TEXTURECUBE
+        | FORMAT_MIP
+        | FORMAT_CAST_WITHIN_BIT_LAYOUT
+        | FORMAT_SHADER_GATHER;
     if device.feature_level().is_some()
         || device.check_format_support(rgba8).map_err(js)? != rgba8_roles
         || device
@@ -94,7 +101,10 @@ async fn verify_dxbc_draw(
             != 1
         || device.check_format_support(93).map_err(js)? != rgba_roles
         || device.check_format_support(45).map_err(js)?
-            != FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL | FORMAT_MULTISAMPLE_RENDERTARGET
+            != FORMAT_TEXTURE2D
+                | FORMAT_DEPTH_STENCIL
+                | FORMAT_MULTISAMPLE_RENDERTARGET
+                | FORMAT_CAST_WITHIN_BIT_LAYOUT
         || device.check_multisample_quality_levels(45, 1).map_err(js)? != 1
         || device.check_multisample_quality_levels(45, 4).map_err(js)? != 1
         || device.check_format_support(55).map_err(js)? != depth_roles
@@ -106,10 +116,16 @@ async fn verify_dxbc_draw(
                 | color_target
                 | FORMAT_TEXTURE1D
                 | FORMAT_MIP
+                | FORMAT_CAST_WITHIN_BIT_LAYOUT
                 | FORMAT_MIP_AUTOGEN
                 | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(65).map_err(js)?
-            != sampled_2d | FORMAT_SHADER_GATHER | color_target | FORMAT_TEXTURE1D | FORMAT_MIP | FORMAT_MIP_AUTOGEN
+            != sampled_2d
+                | FORMAT_SHADER_GATHER
+                | color_target
+                | FORMAT_TEXTURE1D
+                | FORMAT_MIP
+                | FORMAT_MIP_AUTOGEN
         || device.check_format_support(61).map_err(js)?
             != sampled_2d
                 | FORMAT_BUFFER
@@ -119,13 +135,13 @@ async fn verify_dxbc_draw(
                 | FORMAT_TEXTURE3D
                 | FORMAT_TEXTURECUBE
                 | FORMAT_MIP
+                | FORMAT_CAST_WITHIN_BIT_LAYOUT
                 | FORMAT_MIP_AUTOGEN
                 | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(71).map_err(js)? != bc_roles
         || device.check_format_support(31).map_err(js)?
             != bc_roles
                 | FORMAT_BUFFER
-                | FORMAT_SHADER_GATHER
                 | FORMAT_TEXTURE1D
                 | FORMAT_IA_VERTEX_BUFFER
                 | FORMAT_MIP_AUTOGEN
@@ -133,7 +149,9 @@ async fn verify_dxbc_draw(
     {
         let roles = [28, 93, 45, 55, 49, 65, 61, 71, 31]
             .map(|format| (format, device.check_format_support(format)));
-        return Err(js(format!("D3D11 format queries differ from actual resource paths: {roles:x?}")));
+        return Err(js(format!(
+            "D3D11 format queries differ from actual resource paths: {roles:x?}"
+        )));
     }
     let comparison_roles =
         FORMAT_SHADER_SAMPLE_COMPARISON | FORMAT_SHADER_GATHER | FORMAT_SHADER_GATHER_COMPARISON;

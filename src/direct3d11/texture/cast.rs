@@ -77,11 +77,33 @@ impl ColorFamily {
             .find_map(|&(id, members)| (id == format).then_some(Self { id, members }))
     }
 
+    pub(in crate::direct3d11) fn for_typed_view(format: u32) -> Option<Self> {
+        let id = NON_TYPED_MEMBERS
+            .iter()
+            .find_map(|&(family, member, _)| (member == format).then_some(family))
+            .or_else(|| {
+                FAMILIES.iter().find_map(|&(id, members)| {
+                    members
+                        .iter()
+                        .any(|&member| member as u32 == format)
+                        .then_some(id)
+                })
+            })?;
+        Self::from_dxgi(id)
+    }
+
     pub(in crate::direct3d11) fn storage_format(self) -> PixelFormat {
         NON_TYPED_MEMBERS
             .iter()
             .find_map(|&(family, _, format)| (family == self.id).then_some(format))
             .unwrap_or_else(|| PixelFormat::Typed(self.members[0]))
+    }
+
+    pub(in crate::direct3d11) fn views(self) -> impl Iterator<Item = PixelFormat> {
+        NON_TYPED_MEMBERS
+            .iter()
+            .filter_map(move |&(id, _, format)| (self.id == id).then_some(format))
+            .chain(self.members.iter().copied().map(PixelFormat::Typed))
     }
 
     pub(in crate::direct3d11) fn view_format(self, id: u32) -> Result<PixelFormat> {

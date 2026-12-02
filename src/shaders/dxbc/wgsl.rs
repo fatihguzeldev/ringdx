@@ -80,7 +80,7 @@ fn register(reg: Register, stage: Stage) -> String {
         } => unreachable!(),
         Register::Input(n) => format!("v{n}"),
         Register::GeometryInput { vertex, register } => {
-            format!("geom_input[geom_input_base + {vertex}u * geom_input_registers + {register}u]")
+            format!("geom_input[geom_input_base + {vertex}u * geom_input_stride + {register}u]")
         }
         Register::GeometryId(id) => {
             let value = match id {

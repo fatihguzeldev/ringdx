@@ -198,6 +198,9 @@ fn expands_geometry_stream_records_with_restart_and_register_masks() {
     assert_eq!(source.matches("geom_count = geom_emit(").count(), 3);
     assert!(source.contains("geom_restart[0] = true;"));
     assert!(source.contains("vec4<u32>(select(0u, 1u, restart), stream, 0u, 0u)"));
+    assert!(source.contains("select(geom_input_registers, geom_config.w, geom_config.w != 0u)"));
+    assert!(source.contains("geom_primitive_row * 1u * geom_input_stride"));
+    assert!(source.contains("geom_input_base + 0u * geom_input_stride + 1u"));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),

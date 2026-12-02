@@ -47,7 +47,8 @@ fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let geom_invocation = geom_config.y + id.x;
     let geom_primitive_row = geom_invocation / {instances}u;{primitive_id}
     let geom_instance = geom_invocation % {instances}u;
-    let geom_input_base = geom_primitive_row * {vertices_in}u * geom_input_registers;
+    let geom_input_stride = select(geom_input_registers, geom_config.w, geom_config.w != 0u);
+    let geom_input_base = geom_primitive_row * {vertices_in}u * geom_input_stride;
     var geom_registers: {output_array};
     var geom_restart = array<bool, 4>(true, true, true, true);
     var geom_count = 0u;"

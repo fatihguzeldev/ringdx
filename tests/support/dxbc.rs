@@ -746,6 +746,27 @@ pub fn sample_level_pixel_shader(level: f32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn addressed_sample_pixel_shader(u: f32, level: f32, offset: i8, gradient: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0300_005a, 0x0010_6000, 2, // dcl_sampler s2
+        0x0400_1858, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2d t4
+        0x0300_0065, 0x0010_20f2, 0,
+        if gradient { 0x9400_0049 } else { 0x8f00_0048 },
+        0x1 | ((i32::from(offset) as u32 & 0xf) << 9),
+        0x0010_20f2, 0, 0x0000_4002, u.to_bits(), 0x3f00_0000, 0, 0,
+        0x0010_7e46, 4, 0x0010_6000, 2,
+    ];
+    if gradient {
+        instructions.extend([0x0000_4002, level.to_bits(), 0, 0, 0, 0x0000_4001, 0]);
+    } else {
+        instructions.extend([0x0000_4001, level.to_bits()]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

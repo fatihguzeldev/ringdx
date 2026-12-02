@@ -200,7 +200,7 @@ async function verifyModernD3d11(probe) {
   if (checks !== colors.length) throw Error("D3D11 draw fixtures missed a frame");
   const expectedAnisotropic = [4, 16].map(max => [max, "linear", "linear", "linear"]);
   if (JSON.stringify(anisotropic) !== JSON.stringify(expectedAnisotropic) ||
-      JSON.stringify(anisotropicBinds) !== JSON.stringify([4, 16, 4]))
+      JSON.stringify(anisotropicBinds) !== JSON.stringify([4, 16, 4, 4]))
     throw Error("D3D11 anisotropic sampler states or reuse: " +
                 JSON.stringify([anisotropic, anisotropicBinds]));
   const cachedBindings = [

@@ -6,7 +6,8 @@ async fn verify_modern_texture_shapes(
     use ringdx::{
         direct3d11::{
             BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, InputElement,
-            MapMode, Texture1DDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
+            MapMode, SamplerOptions, Texture1DDesc, Texture2DDesc, TextureBind, TextureData,
+            TextureUsage,
         },
         graphics::{
             AddressMode, Compare, Cull, StencilOp, StencilState,
@@ -426,6 +427,95 @@ async fn verify_modern_texture_shapes(
             )));
         }
         map.unmap().map_err(js)?;
+    }
+    let addressed = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                mip_levels: 2,
+                ..sample
+            },
+            Some(&[
+                TextureData {
+                    bytes: &[
+                        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+                    ],
+                    row_pitch: 16,
+                },
+                TextureData {
+                    bytes: &[255, 0, 255, 255, 0, 255, 255, 255],
+                    row_pitch: 8,
+                },
+            ]),
+        )
+        .map_err(js)?;
+    let addressed_view = device
+        .create_shader_resource_view(&addressed, 0, 2)
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&addressed_view))
+        .map_err(js)?;
+    let options = SamplerOptions {
+        mirror_once: [true, false, false],
+        ..Default::default()
+    };
+    let mirror_point = device
+        .create_sampler_state_with_options(sampler.desc(), options)
+        .map_err(js)?;
+    let mirror_linear = device
+        .create_sampler_state_with_options(anisotropic, options)
+        .map_err(js)?;
+    let mirror_aniso = device
+        .create_sampler_state_with_options(
+            anisotropic,
+            SamplerOptions {
+                max_anisotropy: Some(4),
+                ..options
+            },
+        )
+        .map_err(js)?;
+    for (u, level, offset, gradient, sampler, expected) in [
+        (-0.5, 0., 0, false, &mirror_point, [0, 255, 0, 255]),
+        (-0.375, 0., 1, false, &mirror_point, [255, 0, 0, 255]),
+        (-1.625, 0., 0, false, &mirror_point, [255, 255, 0, 255]),
+        (-0.5, 0., 0, false, &mirror_linear, [0, 128, 128, 255]),
+        (-0.375, 0.5, 1, false, &mirror_linear, [255, 0, 128, 255]),
+        (-0.25, 1., 0, true, &mirror_aniso, [128, 64, 64, 255]),
+    ] {
+        let pixel = device
+            .create_pixel_shader(&shader::addressed_sample_pixel_shader(
+                u, level, offset, gradient,
+            ))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(sampler))
+            .map_err(js)?;
+        for software in [false, true] {
+            context
+                .set_render_target(Some(if software { &packed_target } else { &rtv }))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            if software {
+                context
+                    .resolve_texture_2d(renderer, (&output, 0, 0), (&packed, 0, 0))
+                    .map_err(js)?;
+            }
+            context
+                .copy_texture_2d(renderer, &readback, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if map.bytes().unwrap()[..4] != expected {
+                return Err(js(format!(
+                    "D3D11 MirrorOnce {u}, {level}, {offset}, {gradient}, software {software}: {:?} expected {expected:?}",
+                    &map.bytes().unwrap()[..4]
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
     }
     verify_integer_render_targets(renderer, device, target).await
 }

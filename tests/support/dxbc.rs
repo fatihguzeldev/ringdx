@@ -776,6 +776,52 @@ pub fn integer_target_pixel_shader(signed: bool, value: [u32; 4]) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn primitive_id_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let program = [
+        0x0400_0863, 0x0010_1012, 0, 7,
+        0x0300_0065, 0x0010_2012, 0,
+        0x0700_001e, 0x0010_2012, 0, 0x0010_100a, 0, 0x4001, 55,
+        0x0100_003e,
+    ];
+    integer_target_signature(
+        shader(
+            0x50,
+            &[("SV_PrimitiveID", 7, 0)],
+            &[("SV_Target", 64, 0)],
+            &program,
+        ),
+        false,
+    )
+}
+
+#[allow(dead_code)]
+pub fn primitive_id_geometry_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x0100_185d,
+        0x0100_285c,
+        0x0200_005e, 3,
+        0x0500_0061, 0x0020_10f2, 3, 0, 1,
+        0x0200_005f, 0x0000_b001,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0400_0067, 0x0010_2012, 1, 7,
+    ];
+    for corner in 0..3 {
+        program.extend([0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, corner, 0]);
+        program.extend([0x0600_001e, 0x0010_2012, 1, 0x0000_b001, 0x4001, 42]);
+        program.push(0x0100_0013);
+    }
+    program.extend([0x0100_0009, 0x0100_003e]);
+    shader(
+        0x0002_0050,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Position", 1, 0), ("SV_PrimitiveID", 7, 1)],
+        &program,
+    )
+}
+
+#[allow(dead_code)]
 pub fn color_target_pixel_shader(value: [f32; 4]) -> Vec<u8> {
     solid_target(value.map(f32::to_bits))
 }
@@ -2633,7 +2679,7 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
-            (4..=6 | 8..=10 | 66, _) => (0, 1, 1),
+            (4..=10 | 66, _) => (0, 1, 1),
             (14 | 65 | 67 | 68, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),

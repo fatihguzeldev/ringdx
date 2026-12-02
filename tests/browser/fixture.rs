@@ -61,6 +61,7 @@ mod browser {
     include!("modern_streams.rs");
     include!("modern_compute.rs");
     include!("modern_pipeline_statistics.rs");
+    include!("modern_primitive_id.rs");
     include!("modern_compute_textures.rs");
     include!("modern_typed_uav.rs");
     include!("modern_pixel_uav.rs");

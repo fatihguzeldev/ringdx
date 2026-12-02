@@ -765,8 +765,14 @@ impl<'a, 'b> Expansion<'a, 'b> {
                     output.extend_from_slice(operand);
                 }
             } else {
-                self.resources
-                    .rewrite(packet, operand, temps, &mut output)?;
+                self.resources.rewrite(
+                    packet,
+                    operand,
+                    temps,
+                    self.needs_class_offsets
+                        .then_some((self.linkage, self.bindings)),
+                    &mut output,
+                )?;
             }
             offset = end;
         }

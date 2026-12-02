@@ -1,4 +1,4 @@
-use super::program::Packet;
+use super::{ClassBinding, ClassLinkage, program::Packet};
 use crate::shaders::{
     ShaderError,
     dxbc::tokens::{
@@ -233,6 +233,7 @@ pub(super) fn immediate_index(
 #[derive(Default)]
 pub(super) struct ResourceDecls {
     constants: BTreeMap<u32, (u32, bool)>,
+    class_constant_slots: bool,
     old_constants: BTreeMap<u32, usize>,
     old_temps: Vec<usize>,
     resources: BTreeMap<u32, Option<(u32, u32)>>,
@@ -240,6 +241,28 @@ pub(super) struct ResourceDecls {
 }
 
 impl ResourceDecls {
+    fn runtime_class_constants(
+        &mut self,
+        linkage: &ClassLinkage,
+        bindings: &[ClassBinding],
+    ) -> bool {
+        if self.class_constant_slots {
+            return true;
+        }
+        for binding in bindings {
+            let count = linkage.types[binding.type_id as usize].constants;
+            if count == 0 {
+                continue;
+            }
+            let offsets = binding.offsets;
+            let entry = self.constants.entry(offsets.constant_buffer).or_default();
+            entry.0 = entry.0.max(offsets.constant_vector + count);
+            entry.1 = true;
+            self.class_constant_slots = true;
+        }
+        self.class_constant_slots
+    }
+
     pub(super) fn declaration(&mut self, packet: Packet<'_>, offset: usize) {
         match *packet.words {
             [0x0200_0068, _] => self.old_temps.push(offset),
@@ -261,6 +284,7 @@ impl ResourceDecls {
         packet: Packet<'_>,
         operand: &[u32],
         temps: &KnownTemps,
+        class_offsets: Option<(&ClassLinkage, &[ClassBinding])>,
         output: &mut Vec<u32>,
     ) -> Result<(), ShaderError> {
         let token = operand[0];
@@ -279,8 +303,13 @@ impl ResourceDecls {
         }
         .ok_or_else(|| packet.invalid("invalid DXBC class resource index"))?;
         let Some(slot) = immediate_index(&operand[start..end], representation, temps) else {
-            // Explicit global ranges keep their runtime selection for the shared shader parser.
-            if representation == 3 && self.declared(file, operand[start]) {
+            // Both class and global ranges keep their runtime selection for the shared parser.
+            if (file == 8
+                && class_offsets.is_some_and(|(linkage, bindings)| {
+                    self.runtime_class_constants(linkage, bindings)
+                }))
+                || (representation == 3 && self.declared(file, operand[start]))
+            {
                 output.extend_from_slice(operand);
                 return Ok(());
             }

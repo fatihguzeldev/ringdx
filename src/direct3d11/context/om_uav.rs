@@ -6,7 +6,8 @@ use crate::{
         resources::BufferStorage,
         texture::ViewState,
     },
-    graphics::modern::BufferMemory,
+    graphics::modern::{BufferMemory, StorageView},
+    shaders::dxbc::StorageUse,
 };
 use std::rc::Rc;
 
@@ -59,6 +60,14 @@ impl OutputUavs {
             }
         }
         changed
+    }
+
+    pub(super) fn buffer_packet(&self, usage: StorageUse) -> Result<Option<StorageView>> {
+        match &self.0[usage.slot as usize] {
+            Some(UavBinding::Buffer(view)) => view.packet(usage.kind, None).map(Some),
+            Some(UavBinding::Texture(_)) => Err(Error::INVALID_CALL),
+            None => Ok(None),
+        }
     }
 
     pub(in crate::direct3d11) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {

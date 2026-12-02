@@ -3,6 +3,7 @@ mod input;
 mod occlusion;
 mod pipeline;
 pub(super) mod textures;
+mod uav;
 mod uniforms;
 
 pub(super) use input::guest_streams;
@@ -575,7 +576,11 @@ impl Renderer {
         let wide_varyings =
             draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables;
         let Some(first) = first_attachment else {
-            return Ok(());
+            return if draw.pipeline.pixel_uavs.is_empty() {
+                Ok(())
+            } else {
+                Err(RenderError::Unsupported)
+            };
         };
         let bounds = first.bounds();
         let samples = first.sample_count();
@@ -604,6 +609,9 @@ impl Renderer {
             || !draw.occlusion_counts.is_empty()
             || software_target
         {
+            if !draw.pipeline.pixel_uavs.is_empty() {
+                return Err(RenderError::Unsupported);
+            }
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
                 || remap.is_some()
             {
@@ -746,6 +754,9 @@ impl Renderer {
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
         let pull_varyings = wide_varyings && captured;
+        if pull_varyings && !draw.pipeline.pixel_uavs.is_empty() {
+            return Err(RenderError::Unsupported);
+        }
         let pulled = pull_varyings || input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
         let available_streams = if overflow {
             guest_streams(&self.limits)
@@ -786,6 +797,7 @@ impl Renderer {
             remap_ids.is_some(),
             pull_varyings,
         )?;
+        self.prepare_pixel_uavs(draw)?;
         let key = pipeline::Key::new(
             draw,
             validated.strides,
@@ -899,6 +911,10 @@ impl Renderer {
                     .is_some_and(crate::graphics::StencilState::writes))
         {
             resident.revision.set(z.mark_gpu_write());
+        }
+        if !draw.pipeline.pixel_uavs.is_empty() {
+            self.mark_pixel_uavs(draw);
+            self.flush()?;
         }
         Ok(())
     }

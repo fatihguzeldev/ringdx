@@ -50,11 +50,11 @@ pub(super) fn storage_bindings(
     let max_uniform = limits.max_uniform_buffers_per_shader_stage;
     let mut uniforms = [
         load_defaults + u32::from(ids) + u32::from(pulled || remapped),
-        load_defaults,
+        load_defaults + u32::from(!pipeline.pixel_uavs.is_empty()),
     ];
     let mut storage = [
         if pulled { 3 } else { u32::from(remapped) },
-        u32::from(pull_varyings),
+        u32::from(pull_varyings) + pipeline.pixel_uavs.len() as u32,
     ];
     let mut bindings = 0u32;
     let mut slots = 0u32;

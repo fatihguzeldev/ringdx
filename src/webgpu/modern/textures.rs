@@ -1,14 +1,17 @@
 use super::super::{Renderer, Result, image};
+use super::uav;
 use crate::{
     graphics::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
-            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc,
+            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc, StorageView,
             TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureComponent, TextureDimension,
             TextureView,
         },
     },
-    shaders::dxbc::{ComputeShader, ResourceStage, SamplePair, SamplerUse, Shader, TextureUse},
+    shaders::dxbc::{
+        ComputeShader, ResourceStage, SamplePair, SamplerUse, Shader, StorageUse, TextureUse,
+    },
 };
 use std::{
     collections::HashMap,
@@ -53,6 +56,7 @@ struct Resources<'a> {
     samplers: &'a [SamplerUse],
     pairs: &'a [SamplePair],
     defaults: Option<wgpu::ShaderStages>,
+    pixel_uavs: &'a [StorageUse],
 }
 
 impl<'a> From<&'a Pipeline> for Resources<'a> {
@@ -61,6 +65,7 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
             textures: program.textures(),
             samplers: program.samplers(),
             pairs: program.sample_pairs(),
+            pixel_uavs: &program.pixel_uavs,
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
@@ -74,6 +79,7 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             textures: program.textures(),
             samplers: program.samplers(),
             pairs: program.sample_pairs(),
+            pixel_uavs: &[],
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::COMPUTE),
@@ -293,7 +299,7 @@ fn resource_layout(
 ) -> Option<wgpu::BindGroupLayout> {
     let textures = program.textures;
     let samplers = program.samplers;
-    if textures.is_empty() && samplers.is_empty() {
+    if textures.is_empty() && samplers.is_empty() && program.pixel_uavs.is_empty() {
         return None;
     }
     let mut entries = Vec::with_capacity(textures.len() + samplers.len());
@@ -336,6 +342,7 @@ fn resource_layout(
             count: None,
         });
     }
+    uav::layout(&mut entries, program.pixel_uavs);
     Some(
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D shader resources"),
@@ -355,6 +362,7 @@ struct View {
 pub(in crate::webgpu) struct Bindings {
     pub group: wgpu::BindGroup,
     views: Vec<Option<View>>,
+    storage: [Option<uav::Key>; 8],
     samplers: Vec<Option<SamplerDesc>>,
 }
 
@@ -364,6 +372,7 @@ impl Bindings {
             draw.pipeline.as_ref().into(),
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
+            &uav::keys(&draw.pipeline.pixel_uavs, draw.pixel_uavs),
         )
     }
 
@@ -372,25 +381,28 @@ impl Bindings {
         program: Resources<'_>,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+        storage: &[Option<uav::Key>; 8],
     ) -> bool {
-        self.views
-            .iter()
-            .zip(program.textures)
-            .all(|(old, binding)| match (old, view(*binding)) {
-                (None, None) => true,
-                (Some(old), Some(new)) => {
-                    std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
-                        && old.depth == new.depth_or_array_layers
-                        && old.srgb == new.srgb
-                        && old.aspect == new.aspect
-                        && old
-                            .revisions
-                            .iter()
-                            .map(|&(_, revision)| revision)
-                            .eq(new.levels.iter().map(Image::revision))
-                }
-                _ => false,
-            })
+        &self.storage == storage
+            && self
+                .views
+                .iter()
+                .zip(program.textures)
+                .all(|(old, binding)| match (old, view(*binding)) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => {
+                        std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
+                            && old.depth == new.depth_or_array_layers
+                            && old.srgb == new.srgb
+                            && old.aspect == new.aspect
+                            && old
+                                .revisions
+                                .iter()
+                                .map(|&(_, revision)| revision)
+                                .eq(new.levels.iter().map(Image::revision))
+                    }
+                    _ => false,
+                })
             && self
                 .samplers
                 .iter()
@@ -554,6 +566,7 @@ impl Renderer {
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
+            draw.pixel_uavs,
         )
     }
 
@@ -592,6 +605,7 @@ impl Renderer {
             samplers,
             pairs,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
+            pixel_uavs: &[],
         };
         for binding in textures {
             if let Some(view) = view(draw, binding.stage, binding.slot)
@@ -641,7 +655,7 @@ impl Renderer {
                 }
             }
         }
-        self.resource_bindings(program, layout, view, sampler)
+        self.resource_bindings(program, layout, view, sampler, &[])
     }
 
     fn resource_bindings<'a>(
@@ -650,7 +664,9 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+        pixel_uavs: &[Option<StorageView>],
     ) -> Result<Rc<Bindings>> {
+        let storage = uav::keys(program.pixel_uavs, pixel_uavs);
         if let Some((_, bound)) =
             self.modern
                 .texture_cache
@@ -658,7 +674,8 @@ impl Renderer {
                 .iter()
                 .flatten()
                 .find(|(previous, bound)| {
-                    previous == layout && bound.matches_resources(program, &view, &sampler)
+                    previous == layout
+                        && bound.matches_resources(program, &view, &sampler, &storage)
                 })
         {
             return Ok(bound.clone());
@@ -825,6 +842,10 @@ impl Renderer {
                 resource: load_buffer.as_entire_binding(),
             });
         }
+        let storage_resources = self.pixel_uav_resources(program.pixel_uavs, pixel_uavs)?;
+        if let Some(storage) = &storage_resources {
+            entries.extend(storage.entries());
+        }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D shader resources"),
             layout,
@@ -833,6 +854,7 @@ impl Renderer {
         let bindings = Rc::new(Bindings {
             group,
             views,
+            storage,
             samplers,
         });
         self.modern.texture_cache.groups.rotate_right(1);

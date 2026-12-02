@@ -178,7 +178,7 @@ impl UavBinding {
 }
 
 impl View {
-    fn packet(
+    pub(super) fn packet(
         &self,
         kind: dxbc::StorageKind,
         counter: Option<dxbc::CounterUse>,

@@ -26,6 +26,7 @@ pub(super) struct PreparedDraw {
     indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; 2],
+    pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
     viewport: modern::Viewport,
     output: DrawOutput,
@@ -339,6 +340,11 @@ impl ContextState {
                 textures[stage][slot] = Some(view.texture_view());
             }
         }
+        let mut pixel_uavs = Default::default();
+        let slots: &mut [Option<modern::StorageView>; super::om_uav::UAV_SLOTS] = &mut pixel_uavs;
+        for usage in &pipeline.pixel_uavs {
+            slots[usage.slot as usize] = bindings.om.buffer_packet(*usage)?;
+        }
         let mut samplers = [[None; SAMPLER_SLOTS]; 2];
         for sampler in pipeline.samplers().iter().chain(
             vertex_capture
@@ -429,6 +435,7 @@ impl ContextState {
                 .transpose(),
             constants,
             textures,
+            pixel_uavs,
             samplers,
             viewport,
             output: bindings.output.prepare(
@@ -733,6 +740,7 @@ impl PreparedDraw {
             indices,
             constants: [&self.constants[0], &self.constants[1]],
             textures: [&self.textures[0], &self.textures[1]],
+            pixel_uavs: &self.pixel_uavs,
             samplers: [&self.samplers[0], &self.samplers[1]],
             range,
             base_vertex,

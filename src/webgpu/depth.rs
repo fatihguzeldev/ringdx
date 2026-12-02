@@ -1,4 +1,22 @@
 use super::{GpuImage, image};
+use crate::graphics::PixelFormat;
+
+pub(super) fn native_clear_value(format: PixelFormat, depth: f32) -> f32 {
+    let scale = match format {
+        PixelFormat::Z16 => 65_535.0f64,
+        PixelFormat::Z24S8 => 16_777_215.0f64,
+        _ => return depth,
+    };
+    let quantized = (f64::from(depth) * scale + 0.5).floor() / scale;
+    let encoded = quantized as f32;
+    // Native clears can truncate at the D16 boundary. The next f32 remains
+    // well below the following D16 midpoint and avoids truncating to the lower code.
+    if format == PixelFormat::Z16 && f64::from(encoded) < quantized {
+        encoded.next_up()
+    } else {
+        encoded
+    }
+}
 
 /// Depth24PlusStencil8 has no portable linear depth representation. Convert between
 /// native D24S8 words and the browser's depth representation on the GPU.

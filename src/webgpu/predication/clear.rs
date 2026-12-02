@@ -89,12 +89,7 @@ impl Renderer {
             words[..4].copy_from_slice(&color);
         }
         if let Some(depth) = depth {
-            let depth = if target.format() == PixelFormat::Z24S8 && target.sample_count() == 1 {
-                let scale = 16_777_215.0f64;
-                (((f64::from(depth) * scale) + 0.5).floor() / scale) as f32
-            } else {
-                depth
-            };
+            let depth = crate::webgpu::depth::native_clear_value(target.format(), depth);
             words[4] = depth.to_bits();
         }
         let argument = self.guard_arguments(predicate, Arguments::Direct(&[3, 1, 0, 0]))?;

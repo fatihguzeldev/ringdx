@@ -1315,14 +1315,7 @@ impl Render for Renderer {
         self.flush()?;
         let overwrite = z.is_some() && (stencil.is_some() || !depth.format().has_stencil());
         let resource = self.realize(depth, overwrite)?;
-        let z = if depth.format() == PixelFormat::Z24S8 && depth.sample_count() == 1 {
-            z.map(|z| {
-                let scale = 16_777_215.0f64;
-                (((f64::from(z) * scale) + 0.5).floor() / scale) as f32
-            })
-        } else {
-            z
-        };
+        let z = z.map(|z| depth::native_clear_value(depth.format(), z));
         let clear = |depth: f32| wgpu::Operations {
             load: wgpu::LoadOp::Clear(depth),
             store: wgpu::StoreOp::Store,

@@ -156,3 +156,67 @@ impl ImmediateContext {
         ))
     }
 }
+
+pub(super) fn link(
+    vertex: &dxbc::Shader,
+    hull: &Rc<dxbc::HullShader>,
+    domain: &Rc<dxbc::DomainShader>,
+    pixel: Option<&dxbc::Shader>,
+    inputs: Vec<crate::graphics::modern::VertexInput>,
+    points: u8,
+) -> Result<(
+    crate::graphics::modern::Pipeline,
+    crate::graphics::modern::TessellationPipeline,
+)> {
+    use crate::graphics::{modern, programmable::Assembly};
+    use dxbc::TessellationOutput;
+
+    let layout = hull.layout();
+    if layout.input_control_points != u32::from(points) {
+        return Err(Error::INVALID_CALL);
+    }
+    hull.link_vertex(vertex).map_err(shader_error)?;
+    hull.link_domain(domain).map_err(shader_error)?;
+    let capture = vertex.vertex_capture().map_err(shader_error)?;
+    let linked =
+        dxbc::Pipeline::link_captured_outputs(domain.outputs(), pixel).map_err(shader_error)?;
+
+    let mut registers = 0u32;
+    for output in domain.outputs() {
+        registers |= 1 << output.location;
+    }
+    let attributes = (0..32)
+        .filter(|location| registers & (1 << location) != 0)
+        .map(|location| modern::VertexAttribute {
+            location,
+            offset: location * 16,
+            format: modern::VertexFormat::Uint4,
+        })
+        .collect();
+    let topology = match layout.output {
+        TessellationOutput::Points => Assembly::Points,
+        TessellationOutput::Lines => Assembly::Lines,
+        TessellationOutput::TrianglesClockwise | TessellationOutput::TrianglesCounterClockwise => {
+            Assembly::Triangles
+        }
+    };
+    Ok((
+        modern::Pipeline::from_dxbc(
+            &linked,
+            vec![modern::VertexInput {
+                slot: 0,
+                attributes,
+                per_instance: false,
+            }],
+            topology,
+        ),
+        modern::TessellationPipeline {
+            hull: hull.clone(),
+            domain: domain.clone(),
+            capture: Rc::new(capture.program),
+            input_registers: capture.input_registers,
+            capture_registers: capture.output_registers,
+            inputs,
+        },
+    ))
+}

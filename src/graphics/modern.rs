@@ -129,6 +129,34 @@ pub struct GeometryDraw<'a> {
     pub stream_outputs: &'a [Option<StreamOutputBuffer>; 4],
 }
 
+#[derive(Debug)]
+pub struct TessellationPipeline {
+    pub(crate) hull: Rc<crate::shaders::dxbc::HullShader>,
+    pub(crate) domain: Rc<crate::shaders::dxbc::DomainShader>,
+    pub(crate) capture: Rc<crate::shaders::dxbc::ComputeShader>,
+    pub(crate) input_registers: u32,
+    pub(crate) capture_registers: u32,
+    pub(crate) inputs: Vec<VertexInput>,
+}
+
+impl TessellationPipeline {
+    pub fn input_register_count(&self) -> u32 {
+        self.input_registers
+    }
+
+    pub fn capture_register_count(&self) -> u32 {
+        self.capture_registers
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TessellationDraw<'a> {
+    pub pipeline: &'a Rc<TessellationPipeline>,
+    pub vertex_constants: &'a [Option<BufferMemory>],
+    pub hull_constants: &'a [Option<BufferMemory>],
+    pub domain_constants: &'a [Option<BufferMemory>],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VertexFormat {
     Float1,
@@ -463,6 +491,7 @@ pub struct Draw<'a> {
     pub pipeline: &'a Rc<Pipeline>,
     pub geometry: Option<GeometryDraw<'a>>,
     pub occlusion_counts: &'a [BufferMemory],
+    pub tessellation: Option<TessellationDraw<'a>>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<VertexStream>],
     pub constants: [&'a [Option<BufferData>]; 2],

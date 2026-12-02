@@ -248,6 +248,7 @@ impl Renderer {
     ) -> Result<()> {
         self.live()?;
         if draw.geometry.is_some()
+            || draw.tessellation.is_some()
             || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
             || !self
                 .device
@@ -647,6 +648,9 @@ impl Renderer {
         } else {
             None
         };
+        if draw.tessellation.is_some() {
+            return Err(RenderError::Unsupported);
+        }
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {
             input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;

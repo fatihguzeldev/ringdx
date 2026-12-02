@@ -7,10 +7,7 @@ use super::{
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, component_type, shader_error},
-    graphics::{
-        Renderer, modern,
-        programmable::{Assembly, IndexWidth},
-    },
+    graphics::{Renderer, modern, programmable::IndexWidth},
     shaders::dxbc,
 };
 use std::{ops::Range, rc::Rc};
@@ -20,6 +17,7 @@ pub(super) struct PreparedDraw {
     depth: Option<Rc<AttachmentState>>,
     pipeline: Rc<modern::Pipeline>,
     geometry: Option<PreparedGeometry>,
+    tessellation: Option<PreparedTessellation>,
     streams: Vec<Option<modern::VertexStream>>,
     indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
@@ -36,10 +34,18 @@ struct PreparedGeometry {
     stream_outputs: [Option<modern::StreamOutputBuffer>; 4],
 }
 
+struct PreparedTessellation {
+    plan: Rc<modern::TessellationPipeline>,
+    vertex_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
+    hull_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
+    domain_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
+}
+
 #[derive(Clone)]
 struct Program {
     raster: Rc<modern::Pipeline>,
     geometry: Option<Rc<modern::GeometryPipeline>>,
+    tessellation: Option<Rc<modern::TessellationPipeline>>,
 }
 
 pub(super) struct ProgramVariant {
@@ -47,13 +53,23 @@ pub(super) struct ProgramVariant {
     pixel: Option<Rc<dxbc::Shader>>,
     layout: Option<Rc<LayoutState>>,
     program: Program,
-    topology: Assembly,
+    topology: InputTopology,
     null_inputs: u32,
     geometry: Option<Rc<super::super::geometry::Program>>,
+    hull: Option<Rc<dxbc::HullShader>>,
+    domain: Option<Rc<dxbc::DomainShader>>,
+}
+
+fn same_binding<T>(a: Option<&Rc<T>>, b: Option<&Rc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
 impl ContextState {
-    fn program(&self, bindings: &Bindings, topology: Assembly) -> Result<Program> {
+    fn program(&self, bindings: &Bindings, topology: InputTopology) -> Result<Program> {
         let vertex = bindings
             .vertex_shader
             .as_ref()
@@ -61,6 +77,8 @@ impl ContextState {
         let pixel = bindings.pixel_shader.as_ref();
         let layout = bindings.layout.as_ref();
         let geometry = bindings.geometry.shader.as_ref();
+        let hull = bindings.tessellation.hull.as_ref();
+        let domain = bindings.tessellation.domain.as_ref();
         let null_inputs = layout.map_or(0, |layout| {
             layout.inputs.iter().fold(0, |mask, input| {
                 mask | (u32::from(bindings.vertex[input.slot as usize].is_none()) << input.slot)
@@ -70,22 +88,12 @@ impl ContextState {
         if let Some(variant) = programs.iter().find(|variant| {
             variant.topology == topology
                 && variant.null_inputs == null_inputs
-                && match (&variant.geometry, geometry) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                    _ => false,
-                }
+                && same_binding(variant.geometry.as_ref(), geometry)
+                && same_binding(variant.hull.as_ref(), hull)
+                && same_binding(variant.domain.as_ref(), domain)
                 && Rc::ptr_eq(&variant.vertex, vertex)
-                && match (variant.pixel.as_ref(), pixel) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                    _ => false,
-                }
-                && match (variant.layout.as_ref(), layout) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                    _ => false,
-                }
+                && same_binding(variant.pixel.as_ref(), pixel)
+                && same_binding(variant.layout.as_ref(), layout)
         }) {
             return Ok(variant.program.clone());
         }
@@ -110,35 +118,52 @@ impl ContextState {
                 }
             }
         }
-        let (raster, linked_geometry) = if let Some(geometry) = geometry {
-            let (raster, plan) = crate::direct3d11::geometry::link(
-                vertex,
-                geometry,
-                pixel.map(Rc::as_ref),
-                inputs,
-                topology,
-            )?;
-            (raster, Some(Rc::new(plan)))
-        } else {
-            let program = match pixel {
-                Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
-                None => dxbc::Pipeline::link_without_pixel(vertex),
+        let (raster, geometry_plan, tessellation) = match (topology, hull, domain, geometry) {
+            (InputTopology::Regular(topology), None, None, Some(geometry)) => {
+                let (raster, plan) = crate::direct3d11::geometry::link(
+                    vertex,
+                    geometry,
+                    pixel.map(Rc::as_ref),
+                    inputs,
+                    topology,
+                )?;
+                (raster, Some(Rc::new(plan)), None)
             }
-            .map_err(shader_error)?;
-            let raster = modern::Pipeline::from_dxbc(&program, inputs, topology);
-            #[cfg(target_arch = "wasm32")]
-            let raster = modern::Pipeline {
-                software: Some(modern::SoftwareStages {
-                    vertex: vertex.clone(),
-                    pixel: pixel.cloned(),
-                }),
-                ..raster
-            };
-            (raster, None)
+            (InputTopology::Regular(topology), None, None, None) => {
+                let program = match pixel {
+                    Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
+                    None => dxbc::Pipeline::link_without_pixel(vertex),
+                }
+                .map_err(shader_error)?;
+                let raster = modern::Pipeline::from_dxbc(&program, inputs, topology);
+                #[cfg(target_arch = "wasm32")]
+                let raster = modern::Pipeline {
+                    software: Some(modern::SoftwareStages {
+                        vertex: vertex.clone(),
+                        pixel: pixel.cloned(),
+                    }),
+                    ..raster
+                };
+                (raster, None, None)
+            }
+            (InputTopology::Patch(points), Some(hull), Some(domain), None) => {
+                let (raster, plan) = crate::direct3d11::tessellation::link(
+                    vertex,
+                    hull,
+                    domain,
+                    pixel.map(Rc::as_ref),
+                    inputs,
+                    points,
+                )?;
+                (raster, None, Some(Rc::new(plan)))
+            }
+            (InputTopology::Patch(_), Some(_), Some(_), Some(_)) => return Err(Error::UNSUPPORTED),
+            _ => return Err(Error::INVALID_CALL),
         };
         let program = Program {
             raster: Rc::new(raster),
-            geometry: linked_geometry,
+            geometry: geometry_plan,
+            tessellation,
         };
         if programs.len() == 16 {
             programs.remove(0);
@@ -152,6 +177,8 @@ impl ContextState {
             topology,
             null_inputs,
             geometry: geometry.cloned(),
+            hull: hull.cloned(),
+            domain: domain.cloned(),
         });
         Ok(program)
     }
@@ -176,9 +203,6 @@ impl ContextState {
         let Some(topology) = bindings.topology else {
             return Ok(None);
         };
-        let InputTopology::Regular(topology) = topology else {
-            return Err(Error::UNSUPPORTED);
-        };
         let viewport = match bindings.viewport {
             Some(viewport) => viewport,
             None if stream_output => modern::Viewport {
@@ -201,10 +225,15 @@ impl ContextState {
         let Program {
             raster: pipeline,
             geometry,
+            tessellation,
         } = self.program(&bindings, topology)?;
-        let inputs = geometry
-            .as_ref()
-            .map_or(pipeline.inputs(), |plan| plan.inputs.as_slice());
+        let inputs = if let Some(plan) = &geometry {
+            &plan.inputs
+        } else if let Some(plan) = &tessellation {
+            &plan.inputs
+        } else {
+            pipeline.inputs()
+        };
         let len = inputs.last().map_or(0, |input| input.slot as usize + 1);
         let mut streams = vec![None; len];
         for input in inputs {
@@ -278,22 +307,6 @@ impl ContextState {
         }
         let geometry = geometry
             .map(|plan| -> Result<_> {
-                let capture = |memory: &[Option<Rc<super::super::resources::BufferStorage>>;
-                                    CONSTANT_SLOTS],
-                               constants: &[dxbc::ComputeConstantBuffer]|
-                 -> Result<_> {
-                    let mut result = std::array::from_fn(|_| None);
-                    for constant in constants {
-                        let slot = constant.slot as usize;
-                        if let Some(bound) = &memory[slot] {
-                            if bound.is_mapped() {
-                                return Err(Error::INVALID_CALL);
-                            }
-                            result[slot] = Some(bound.memory.clone());
-                        }
-                    }
-                    Ok(result)
-                };
                 let stream_outputs = std::array::from_fn(|slot| {
                     let resource = bindings.stream_outputs[slot].as_ref()?;
                     let cursor = resource.stream_cursor.as_ref()?.clone();
@@ -303,11 +316,11 @@ impl ContextState {
                     })
                 });
                 Ok(PreparedGeometry {
-                    vertex_constants: capture(
+                    vertex_constants: capture_constants(
                         &bindings.constants[0],
                         plan.capture.constant_buffers(),
                     )?,
-                    geometry_constants: capture(
+                    geometry_constants: capture_constants(
                         &bindings.geometry.constants,
                         plan.shader.constant_buffers(),
                     )?,
@@ -316,11 +329,31 @@ impl ContextState {
                 })
             })
             .transpose()?;
+        let tessellation = tessellation
+            .map(|plan| -> Result<_> {
+                Ok(PreparedTessellation {
+                    vertex_constants: capture_constants(
+                        &bindings.constants[0],
+                        plan.capture.constant_buffers(),
+                    )?,
+                    hull_constants: capture_constants(
+                        &bindings.tessellation.constants[0],
+                        plan.hull.constant_buffers(),
+                    )?,
+                    domain_constants: capture_constants(
+                        &bindings.tessellation.constants[1],
+                        plan.domain.constant_buffers(),
+                    )?,
+                    plan,
+                })
+            })
+            .transpose()?;
         let prepared = Rc::new(PreparedDraw {
             targets: bindings.targets.clone(),
             depth: bindings.depth.clone(),
             pipeline,
             geometry,
+            tessellation,
             streams,
             indices: bindings
                 .index
@@ -615,6 +648,15 @@ impl PreparedDraw {
                 geometry_constants: &pass.geometry_constants,
                 stream_outputs: &pass.stream_outputs,
             }),
+            tessellation: self
+                .tessellation
+                .as_ref()
+                .map(|pass| modern::TessellationDraw {
+                    pipeline: &pass.plan,
+                    vertex_constants: &pass.vertex_constants,
+                    hull_constants: &pass.hull_constants,
+                    domain_constants: &pass.domain_constants,
+                }),
             streams: &self.streams,
             indices,
             constants: [&self.constants[0], &self.constants[1]],
@@ -633,6 +675,23 @@ impl PreparedDraw {
             scissor: self.output.scissor,
         }
     }
+}
+
+fn capture_constants(
+    memory: &[Option<Rc<super::super::resources::BufferStorage>>; CONSTANT_SLOTS],
+    constants: &[dxbc::ComputeConstantBuffer],
+) -> Result<[Option<modern::BufferMemory>; CONSTANT_SLOTS]> {
+    let mut result = std::array::from_fn(|_| None);
+    for constant in constants {
+        let slot = constant.slot as usize;
+        if let Some(bound) = &memory[slot] {
+            if bound.is_mapped() {
+                return Err(Error::INVALID_CALL);
+            }
+            result[slot] = Some(bound.memory.clone());
+        }
+    }
+    Ok(result)
 }
 
 pub(in crate::direct3d11) fn range(first: u32, count: u32) -> Result<Range<u32>> {

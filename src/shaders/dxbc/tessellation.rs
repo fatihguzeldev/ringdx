@@ -514,6 +514,16 @@ impl HullShader {
         &self.constants
     }
 
+    pub(crate) fn link_vertex(&self, vertex: &Shader) -> Result<(), ShaderError> {
+        if !matches_signature(vertex.outputs(), self.inputs(), self.input_read_masks()) {
+            return Err(ShaderError::invalid(
+                0,
+                "DXBC vertex and hull stage signature mismatch",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn link_domain(&self, domain: &DomainShader) -> Result<(), ShaderError> {
         if self.layout.domain != domain.domain()
             || self.layout.output_control_points != domain.control_point_count()

@@ -54,11 +54,13 @@ enum Work {
     Dispatch([u32; 3]),
     DrawAuto,
     DispatchIndirect(Rc<BufferStorage>, u32),
-    DrawIndirect {
-        arguments: Rc<BufferStorage>,
-        offset: u32,
-        indexed: bool,
-    },
+    DrawIndirect(IndirectWork),
+}
+
+struct IndirectWork {
+    arguments: Rc<BufferStorage>,
+    offset: u32,
+    indexed: bool,
 }
 
 pub struct DeferredContext {
@@ -452,11 +454,11 @@ impl DeferredContext {
     ) -> Result<()> {
         self.context.0.dxgi_device().check_live()?;
         arguments.check_indirect(&self.context.0, offset, if indexed { 20 } else { 16 })?;
-        self.record_work(Work::DrawIndirect {
+        self.record_work(Work::DrawIndirect(IndirectWork {
             arguments: arguments.1.clone(),
             offset,
             indexed,
-        })
+        }))
     }
 
     pub fn set_output_merger(
@@ -735,8 +737,51 @@ impl ImmediateContext {
         commands: &CommandList,
         restore_state: bool,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
-        if !self.0.same_object(&commands.0.device) {
+        let mut replay = Replay::new(self, renderer, commands, restore_state)?;
+        replay.advance(renderer, false)?;
+        Ok(())
+    }
+
+    pub async fn execute_command_list_with_readback(
+        &self,
+        renderer: &mut impl Renderer,
+        commands: &CommandList,
+        restore_state: bool,
+    ) -> Result<()> {
+        let mut replay = Replay::new(self, renderer, commands, restore_state)?;
+        while let Some(work) = replay.advance(renderer, true)? {
+            let arguments = Buffer(self.0.clone(), work.arguments.clone());
+            self.submit_indirect_draw_with_readback(
+                renderer,
+                &arguments,
+                work.offset,
+                work.indexed,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+struct Replay<'a> {
+    context: &'a ImmediateContext,
+    recording: &'a Recording,
+    commands: std::slice::Iter<'a, Command>,
+    previous_state: Option<&'a Rc<Bindings>>,
+    previous: Bindings,
+    restore_state: bool,
+    completed: bool,
+}
+
+impl<'a> Replay<'a> {
+    fn new(
+        context: &'a ImmediateContext,
+        renderer: &impl Renderer,
+        commands: &'a CommandList,
+        restore_state: bool,
+    ) -> Result<Self> {
+        context.0.dxgi_device().check_renderer(renderer)?;
+        if !context.0.same_object(&commands.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let recording = &commands.0;
@@ -748,31 +793,25 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_CALL);
         }
-        let mut previous = std::mem::take(&mut *self.context_state().bindings.borrow_mut());
-        let result = self.replay(renderer, &recording.commands);
-        if result.is_err() {
-            for predicate in recording.predicates() {
-                self.abandon_occlusion_predicate(predicate);
-            }
-            for query in recording.counted_queries() {
-                self.abandon_occlusion_query(query);
-            }
-            for query in recording.stream_statistics() {
-                self.abandon_stream_output_statistics(query);
-            }
-        }
-        *self.context_state().bindings.borrow_mut() = if restore_state {
-            previous.discard_prepared();
-            previous
-        } else {
-            Bindings::default()
-        };
-        result
+        let previous = std::mem::take(&mut *context.context_state().bindings.borrow_mut());
+        Ok(Self {
+            context,
+            recording,
+            commands: recording.commands.iter(),
+            previous_state: None,
+            previous,
+            restore_state,
+            completed: false,
+        })
     }
 
-    fn replay(&self, renderer: &mut impl Renderer, commands: &[Command]) -> Result<()> {
-        let mut previous_state: Option<&Rc<Bindings>> = None;
-        for command in commands {
+    fn advance(
+        &mut self,
+        renderer: &mut impl Renderer,
+        suspend_at_indirect: bool,
+    ) -> Result<Option<&'a IndirectWork>> {
+        let context = self.context;
+        for command in self.commands.by_ref() {
             match command {
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
                 Command::UavCounter(memory, value) => {
@@ -782,77 +821,113 @@ impl ImmediateContext {
                     if !binding.valid() {
                         return Err(Error::INVALID_CALL);
                     }
-                    self.context_state().bindings.borrow_mut().predication = binding.clone();
+                    context.context_state().bindings.borrow_mut().predication = binding.clone();
                 }
-                Command::Event(event) => self.end_event(renderer, event)?,
-                Command::Timestamp(query) => self.end_timestamp(renderer, query)?,
-                Command::BeginOcclusion(predicate) => self.begin_occlusion_predicate(predicate)?,
+                Command::Event(event) => context.end_event(renderer, event)?,
+                Command::Timestamp(query) => context.end_timestamp(renderer, query)?,
+                Command::BeginOcclusion(predicate) => {
+                    context.begin_occlusion_predicate(predicate)?
+                }
                 Command::EndOcclusion(predicate) => {
-                    self.end_occlusion_predicate(renderer, predicate)?
+                    context.end_occlusion_predicate(renderer, predicate)?
                 }
-                Command::BeginCountedOcclusion(query) => self.begin_occlusion_query(query)?,
-                Command::EndCountedOcclusion(query) => self.end_occlusion_query(renderer, query)?,
+                Command::BeginCountedOcclusion(query) => context.begin_occlusion_query(query)?,
+                Command::EndCountedOcclusion(query) => {
+                    context.end_occlusion_query(renderer, query)?
+                }
                 Command::BeginStreamOutputStatistics(query) => {
-                    self.begin_stream_output_statistics(query)?
+                    context.begin_stream_output_statistics(query)?
                 }
                 Command::EndStreamOutputStatistics(query) => {
-                    self.end_stream_output_statistics(renderer, query)?
+                    context.end_stream_output_statistics(renderer, query)?
                 }
                 Command::Execute(state, work) => {
-                    if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
-                        *self.context_state().bindings.borrow_mut() = state.as_ref().clone();
-                        previous_state = Some(state);
+                    if self
+                        .previous_state
+                        .is_none_or(|previous| !Rc::ptr_eq(previous, state))
+                    {
+                        *context.context_state().bindings.borrow_mut() = state.as_ref().clone();
+                        self.previous_state = Some(state);
                     }
                     match work {
-                        Work::Transfer(transfer) => transfer.execute(self, renderer)?,
+                        Work::Transfer(transfer) => transfer.execute(context, renderer)?,
                         Work::ClearBufferUav(view, values) => {
-                            self.clear_unordered_access_view_uint(renderer, view, *values)?
+                            context.clear_unordered_access_view_uint(renderer, view, *values)?
                         }
                         Work::CopyStructureCount(destination, offset, view) => {
-                            self.copy_structure_count(renderer, destination, *offset, view)?
+                            context.copy_structure_count(renderer, destination, *offset, view)?
                         }
-                        Work::Clear(view, color) => self.clear_view(renderer, view, *color)?,
+                        Work::Clear(view, color) => context.clear_view(renderer, view, *color)?,
                         Work::UpdateBuffer(buffer, data) => {
-                            self.apply_update_with_renderer(renderer, buffer, data.clone())?
+                            context.apply_update_with_renderer(renderer, buffer, data.clone())?
                         }
-                        Work::UpdateTexture(update) => update.execute(self, renderer)?,
+                        Work::UpdateTexture(update) => update.execute(context, renderer)?,
                         Work::Draw {
                             range,
                             base_vertex,
                             instances,
                         } => {
-                            self.submit_draw(
+                            context.submit_draw(
                                 renderer,
                                 range.clone(),
                                 *base_vertex,
                                 instances.clone(),
                             )?;
                         }
-                        Work::DrawAuto => self.draw_auto(renderer)?,
-                        Work::DrawIndirect {
-                            arguments,
-                            offset,
-                            indexed,
-                        } => {
-                            let arguments = Buffer(self.0.clone(), arguments.clone());
-                            if *indexed {
-                                self.draw_indexed_instanced_indirect(
-                                    renderer, &arguments, *offset,
+                        Work::DrawAuto => context.draw_auto(renderer)?,
+                        Work::DrawIndirect(work) => {
+                            if suspend_at_indirect {
+                                return Ok(Some(work));
+                            }
+                            let arguments = Buffer(context.0.clone(), work.arguments.clone());
+                            if work.indexed {
+                                context.draw_indexed_instanced_indirect(
+                                    renderer,
+                                    &arguments,
+                                    work.offset,
                                 )?;
                             } else {
-                                self.draw_instanced_indirect(renderer, &arguments, *offset)?;
+                                context.draw_instanced_indirect(
+                                    renderer,
+                                    &arguments,
+                                    work.offset,
+                                )?;
                             }
                         }
-                        Work::Dispatch(groups) => self.dispatch(renderer, *groups)?,
+                        Work::Dispatch(groups) => context.dispatch(renderer, *groups)?,
                         Work::DispatchIndirect(buffer, offset) => {
-                            let arguments = Buffer(self.0.clone(), buffer.clone());
-                            self.dispatch_indirect(renderer, &arguments, *offset)?;
+                            let arguments = Buffer(context.0.clone(), buffer.clone());
+                            context.dispatch_indirect(renderer, &arguments, *offset)?;
                         }
                     }
                 }
             }
         }
-        Ok(())
+        self.completed = true;
+        Ok(None)
+    }
+}
+
+impl Drop for Replay<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            for predicate in self.recording.predicates() {
+                self.context.abandon_occlusion_predicate(predicate);
+            }
+            for query in self.recording.counted_queries() {
+                self.context.abandon_occlusion_query(query);
+            }
+            for query in self.recording.stream_statistics() {
+                self.context.abandon_stream_output_statistics(query);
+            }
+        }
+        let mut previous = if self.restore_state {
+            std::mem::take(&mut self.previous)
+        } else {
+            Bindings::default()
+        };
+        previous.discard_prepared();
+        *self.context.context_state().bindings.borrow_mut() = previous;
     }
 }
 

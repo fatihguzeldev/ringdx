@@ -357,4 +357,33 @@ fn predication_uses_the_issued_generation_and_restores_context_binding() {
         .unwrap();
     assert_eq!(backend.colors, [green, blue]);
     assert!(context.predication().0.is_none() && !context.predication().1);
+
+    let arguments = device
+        .create_indirect_buffer(
+            BufferDesc {
+                byte_width: 16,
+                bind: BufferBind(0),
+                usage: BufferUsage::Default,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let mut deferred = device.create_deferred_context().unwrap();
+    let pending = device.create_occlusion_predicate().unwrap();
+    deferred.set_topology(Some(Assembly::Triangles)).unwrap();
+    deferred.begin_occlusion_predicate(&pending).unwrap();
+    deferred.draw_instanced_indirect(&arguments, 0).unwrap();
+    deferred.end_occlusion_predicate(&pending).unwrap();
+    let commands = deferred.finish_command_list().unwrap();
+    context.set_topology(Some(Assembly::Points)).unwrap();
+    {
+        let mut replay = Replay::new(&context, &backend, &commands, true).unwrap();
+        assert!(replay.advance(&mut backend, true).unwrap().is_some());
+        assert_eq!(context.topology(), Some(Assembly::Triangles));
+        assert!(pending.is_active());
+    }
+    assert_eq!(context.topology(), Some(Assembly::Points));
+    assert!(!pending.is_active());
+    assert!(context.context_state().occlusion.borrow().is_empty());
 }

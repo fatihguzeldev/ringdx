@@ -624,6 +624,18 @@ fn emit_program_with_discard(
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
     }
+    let mut fence_branches: Vec<_> = shader
+        .program
+        .split_fences
+        .values()
+        .flatten()
+        .map(|&(instruction, _)| instruction)
+        .collect();
+    fence_branches.sort_unstable();
+    fence_branches.dedup();
+    for branch in &fence_branches {
+        writeln!(result, "var dx_fence_branch_{branch}: bool;").unwrap();
+    }
     for array in &shader.program.temp_arrays {
         let bank = array.bank;
         let registers = array.registers;
@@ -638,10 +650,23 @@ fn emit_program_with_discard(
             textures::hoist_gradient(result, shader, inst, i);
         }
     }
-    let test = |condition, nonzero| {
+    let control = |index, condition| {
         let bits = source_bits(condition, registers);
+        if shader
+            .program
+            .uniform_controls
+            .binary_search(&index)
+            .is_ok()
+        {
+            format!("cs_control({bits}.x, cs_index)")
+        } else {
+            format!("{bits}.x")
+        }
+    };
+    let test = |index, condition, nonzero| {
+        let bits = control(index, condition);
         let sign = if nonzero { "!=" } else { "==" };
-        format!("{bits}.x {sign} 0u")
+        format!("{bits} {sign} 0u")
     };
     let early_return = shader
         .program
@@ -656,7 +681,16 @@ fn emit_program_with_discard(
     for (i, step) in shader.program.instructions.iter().enumerate() {
         match step {
             Step::If { condition, nonzero } => {
-                writeln!(result, "if {} {{", test(*condition, *nonzero)).unwrap();
+                let expression = test(i, *condition, *nonzero);
+                if fence_branches.binary_search(&i).is_ok() {
+                    writeln!(
+                        result,
+                        "dx_fence_branch_{i} = {expression};\nif dx_fence_branch_{i} {{"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(result, "if {expression} {{").unwrap();
+                }
                 continue;
             }
             Step::Else => {
@@ -678,8 +712,8 @@ fn emit_program_with_discard(
                 continue;
             }
             Step::Switch(source) => {
-                let bits = source_bits(*source, shader.stage);
-                writeln!(result, "switch {bits}.x {{").unwrap();
+                let bits = control(i, *source);
+                writeln!(result, "switch {bits} {{").unwrap();
                 switches.push((false, false));
             }
             Step::SwitchCases(values) => {
@@ -707,14 +741,19 @@ fn emit_program_with_discard(
             Step::Jump { exits, condition } => {
                 let jump = if *exits { "break" } else { "continue" };
                 if let Some((condition, nonzero)) = condition {
-                    writeln!(result, "if {} {{ {jump}; }}", test(*condition, *nonzero)).unwrap();
+                    writeln!(result, "if {} {{ {jump}; }}", test(i, *condition, *nonzero)).unwrap();
                 } else {
                     writeln!(result, "{jump};").unwrap();
                 }
                 continue;
             }
             Step::Discard { condition, nonzero } => {
-                writeln!(result, "if {} {{ {discard} }}", test(*condition, *nonzero)).unwrap();
+                writeln!(
+                    result,
+                    "if {} {{ {discard} }}",
+                    test(i, *condition, *nonzero)
+                )
+                .unwrap();
                 continue;
             }
             Step::Return(condition) => {
@@ -722,11 +761,27 @@ fn emit_program_with_discard(
                     writeln!(
                         result,
                         "if {} {{ dx_return = true; break; }}",
-                        test(*condition, *nonzero)
+                        test(i, *condition, *nonzero)
                     )
                     .unwrap();
                 } else {
                     result.push_str("dx_return = true;\nbreak;\n");
+                }
+            }
+            Step::Barrier { .. } => {
+                let branches = shader
+                    .program
+                    .split_fences
+                    .get(&i)
+                    .map_or(&[][..], Vec::as_slice);
+                // Every lane joins the memory fence and resumes its original branch.
+                for _ in branches {
+                    result.push_str("}\n");
+                }
+                emit_action(result, shader, i, step, registers);
+                for &(branch, alternative) in branches.iter().rev() {
+                    let invert = if alternative { "!" } else { "" };
+                    writeln!(result, "if {invert}dx_fence_branch_{branch} {{").unwrap();
                 }
             }
             _ => emit_action(result, shader, i, step, registers),
@@ -838,7 +893,9 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
             }
             return;
         }
-        Step::Barrier { shared, storage } => {
+        Step::Barrier {
+            shared, storage, ..
+        } => {
             if *shared {
                 result.push_str("workgroupBarrier();\n");
             }

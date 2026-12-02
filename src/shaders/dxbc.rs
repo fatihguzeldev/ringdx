@@ -359,7 +359,7 @@ impl ComputeShader {
             uses_texture_load: shader.uses_texture_load(),
             storage_textures: shader.program.storage_textures,
             workgroup_storage_bytes: if shader.program.shared_memory.is_empty() {
-                0
+                u32::from(!shader.program.uniform_controls.is_empty()) * 4
             } else {
                 shader.program.shared_words * 4
             },

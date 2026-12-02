@@ -31,6 +31,7 @@ pub(super) fn instruction_length(words: &[u32], offset: usize) -> Option<usize> 
     (length != 0 && length <= words.len() - offset).then_some(length)
 }
 const MAX_INSTRUCTIONS: usize = 65_536;
+mod barriers;
 mod flow;
 pub(super) mod raw;
 mod uniform_resources;
@@ -739,6 +740,8 @@ pub(super) enum Step {
     Barrier {
         shared: bool,
         storage: bool,
+        rendezvous: bool,
+        offset: usize,
     },
 }
 
@@ -802,6 +805,8 @@ pub(super) struct Program {
     pub storage_textures: Vec<StorageTextureUse>,
     pub globally_coherent_uavs: u8,
     pub global_uav_fence: bool,
+    pub uniform_controls: Vec<usize>,
+    pub split_fences: BTreeMap<usize, Vec<(usize, bool)>>,
     pub counters: Vec<CounterUse>,
     pub shared_memory: BTreeMap<u32, SharedMemory>,
     pub shared_words: u32,
@@ -3334,15 +3339,14 @@ impl Program {
                     }));
                 }
                 190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0 => {
-                    if flow.active() {
-                        return Err(ShaderError::unsupported(at, "DXBC barrier inside a branch"));
-                    }
                     declarations = false;
                     let storage = controls & 0x6000 != 0;
                     program.global_uav_fence |= controls & 0x4000 != 0;
                     program.instructions.push(Step::Barrier {
                         shared: !storage || controls & 0x1000 != 0,
                         storage,
+                        rendezvous: controls & 0x800 != 0,
+                        offset: at,
                     });
                 }
                 _ => {
@@ -4093,6 +4097,9 @@ impl Program {
                 });
                 samplers &= samplers - 1;
             }
+        }
+        if stage == super::ResourceStage::Compute {
+            barriers::lower_control(&mut program)?;
         }
         Ok(program)
     }

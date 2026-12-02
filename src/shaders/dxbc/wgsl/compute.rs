@@ -633,6 +633,13 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
             );
         }
     }
+    if !program.uniform_controls.is_empty() {
+        emit_uniform_control(
+            &mut result,
+            program.shared_words,
+            atomics.contains_key(&None),
+        );
+    }
     emit_numeric_helpers(&mut result, &[shader]);
     let [x, y, z] = program.workgroup_size.unwrap();
     if program.needs_coherent_groups() {
@@ -645,7 +652,9 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
     )
     .unwrap();
     for builtin in ComputeInput::ALL {
-        if program.compute_inputs[builtin as usize] != 0 {
+        if program.compute_inputs[builtin as usize] != 0
+            || builtin == ComputeInput::Index && !program.uniform_controls.is_empty()
+        {
             let (attribute, variable, ty) = input(builtin);
             writeln!(result, "@builtin({attribute}) {variable}: {ty},").unwrap();
         }
@@ -654,6 +663,53 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
     emit_program(&mut result, shader);
     result.push_str("}\n");
     (result, srv_source)
+}
+
+fn emit_uniform_control(result: &mut String, shared_words: u32, atomic: bool) {
+    if shared_words == 0 {
+        result.push_str(
+            "var<workgroup> cs_fence_control: u32;
+fn cs_control(value: u32, index: u32) -> u32 {
+    if index == 0u { cs_fence_control = value; }
+    let selected = workgroupUniformLoad(&cs_fence_control);
+    workgroupBarrier();
+    return selected;
+}\n",
+        );
+        return;
+    }
+    // Borrow an initialized workgroup word for this collective without increasing TGSM usage.
+    let load = if atomic {
+        "atomicLoad(&cs_shared[0])"
+    } else {
+        "cs_shared[0]"
+    };
+    let store = if atomic {
+        "atomicStore(&cs_shared[0], value);"
+    } else {
+        "cs_shared[0] = value;"
+    };
+    let restore = if atomic {
+        "atomicStore(&cs_shared[0], saved);"
+    } else {
+        "cs_shared[0] = saved;"
+    };
+    writeln!(
+        result,
+        "fn cs_control(value: u32, index: u32) -> u32 {{
+    var saved = 0u;
+    workgroupBarrier();
+    if index == 0u {{
+        saved = {load};
+        {store}
+    }}
+    let selected = workgroupUniformLoad(&cs_shared[0]);
+    if index == 0u {{ {restore} }}
+    workgroupBarrier();
+    return selected;
+}}"
+    )
+    .unwrap();
 }
 
 fn emit_coherent_groups(result: &mut String, shader: &Shader) {

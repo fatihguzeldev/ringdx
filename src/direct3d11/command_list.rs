@@ -855,7 +855,9 @@ impl<'a> Replay<'a> {
                     memory.replace_cpu_contents(Rc::from(value.to_le_bytes()))
                 }
                 Command::ResourceMinLod(texture, lod) => {
-                    self.context.set_resource_min_lod(texture, *lod)?
+                    if self.context.apply_resource_min_lod(texture, *lod)? {
+                        self.previous.discard_prepared();
+                    }
                 }
                 Command::Predication(binding) => {
                     if !binding.valid() {

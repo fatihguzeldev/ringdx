@@ -41,22 +41,41 @@ impl TextureResource {
 }
 
 impl ImmediateContext {
+    fn validated_lod_allocation<'a>(
+        &self,
+        texture: &'a TextureResource,
+        lod: f32,
+    ) -> Result<&'a Allocation> {
+        let allocation = texture.lod_allocation(&self.0)?;
+        if !(0. ..=allocation.desc.mip_levels as f32).contains(&lod) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(allocation)
+    }
+
     pub(in crate::direct3d11) fn check_resource_min_lod(
         &self,
         texture: &TextureResource,
         lod: f32,
     ) -> Result<()> {
-        let allocation = texture.lod_allocation(&self.0)?;
-        if !(0. ..=allocation.desc.mip_levels as f32).contains(&lod) {
-            return Err(Error::INVALID_ARGUMENT);
+        self.validated_lod_allocation(texture, lod).map(|_| ())
+    }
+
+    pub(in crate::direct3d11) fn apply_resource_min_lod(
+        &self,
+        texture: &TextureResource,
+        lod: f32,
+    ) -> Result<bool> {
+        let allocation = self.validated_lod_allocation(texture, lod)?;
+        let changed = allocation.min_lod.replace(lod) != lod;
+        if changed {
+            self.context_state().update(|_| true);
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub fn set_resource_min_lod(&self, texture: &TextureResource, lod: f32) -> Result<()> {
-        self.check_resource_min_lod(texture, lod)?;
-        texture.lod_allocation(&self.0)?.min_lod.set(lod);
-        Ok(())
+        self.apply_resource_min_lod(texture, lod).map(|_| ())
     }
 
     pub fn resource_min_lod(&self, texture: &TextureResource) -> Result<f32> {

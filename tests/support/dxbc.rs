@@ -2706,18 +2706,28 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn pixel_multi_uav_shader(count: u32) -> Vec<u8> {
-    let mut code = vec![0x0300_0065, 0x0010_20f2, 0];
-    for slot in 1..=count {
-        code.extend([0x0300_009d, 0x0011_e000, slot]);
-    }
-    for slot in 1..=count {
-        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
-    }
-    code.extend([
+pub fn pixel_buffer_arena_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0300_00a1, 0x0010_7000, 7, // ByteAddressBuffer t7
+        0x0300_009d, 0x0011_e000, 1, // RWByteAddressBuffer u1
+        0x0400_009e, 0x0011_e000, 2, 4, // AppendStructuredBuffer<uint> u2
+        0x0400_089c, 0x0011_e000, 3, 0x4444, // RWBuffer<uint4> u3
+        0x0300_009d, 0x0011_e000, 4,
+        0x0300_009d, 0x0011_e000, 5,
+        0x0200_0068, 2,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 17, 19, 23,
+        0x0700_00a5, 0x0010_0012, 0, 0x4001, 0, 0x0010_7006, 7,
+        0x0900_00b4, 0x0010_0012, 1, 0x0011_e000, 1, 0x4001, 0, 0x0010_000a, 0,
+        0x0500_00b2, 0x0010_0022, 1, 0x0011_e000, 2,
+        0x0900_00a8, 0x0011_e012, 2, 0x0010_001a, 1, 0x4001, 0, 0x0010_000a, 0,
+        0x0a00_00a4, 0x0011_e0f2, 3, 0x4002, 1, 0, 0, 0, 0x0010_0e46, 0,
+        0x0700_00a6, 0x0011_e012, 4, 0x4001, 4, 0x0010_000a, 0,
+        0x0700_00a6, 0x0011_e012, 5, 0x4001, 8, 0x0010_000a, 0,
         0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
         0x0100_003e,
-    ]);
+    ];
     shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
 }
 

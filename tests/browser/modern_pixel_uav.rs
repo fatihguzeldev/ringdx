@@ -57,33 +57,70 @@ impl Probe {
         let stage_tex = device.create_texture_2d(Texture2DDesc {
             usage: TextureUsage::Staging(CpuAccess::Read), bind: TextureBind(0), ..desc
         }, None).map_err(js)?;
-        let many = device
-            .create_pixel_shader(&modern_shader_bytes::pixel_multi_uav_shader(5)).map_err(js)?;
-        let make_buffer = || device.create_storage_buffer(
-            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
-            BufferLayout::Raw,
+        let stage_buf = device.create_buffer(
+            BufferDesc {byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read)},
             None,
-        );
-        let slots = (0..5)
-            .map(|_| device.create_buffer_unordered_access_view(&make_buffer()?, 0..4))
-            .collect::<Result<Vec<_>, _>>().map_err(js)?;
-        let views: Vec<_> = slots.iter().map(|view| OutputUavSlot {
-            view: Some(OutputUav::Buffer(view)), initial_count: u32::MAX,
-        }).collect();
+        ).map_err(js)?;
+        let many = device.create_pixel_shader(&modern_shader_bytes::pixel_buffer_arena_shader()).map_err(js)?;
+        let buffer_desc = BufferDesc {byte_width: 64, bind: BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default};
+        let guarded = [777u32; 16];
+        let make_buffer = |layout| device.create_storage_buffer(buffer_desc, layout, Some(bytemuck::bytes_of(&guarded)));
+        let input = make_buffer(BufferLayout::Raw).map_err(js)?;
+        let input_srv = device.create_buffer_shader_resource_view(&input, 4..8).map_err(js)?;
+        let input_uav = device.create_buffer_unordered_access_view(&input, 4..8).map_err(js)?;
+        let raw_view = || device.create_buffer_unordered_access_view(&make_buffer(BufferLayout::Raw)?, 4..8);
+        let first = raw_view().map_err(js)?;
+        let structured = make_buffer(BufferLayout::Structured {stride: 4}).map_err(js)?;
+        let append = device.create_buffer_unordered_access_view_with_counter(&structured, 1..5, UavCounter::Append).map_err(js)?;
+        let typed = device.create_buffer(buffer_desc, Some(bytemuck::bytes_of(&guarded))).map_err(js)?;
+        let wide = device.create_typed_buffer_unordered_access_view(&typed, TypedFormat::Rgba32Uint, 1..3).map_err(js)?;
+        let fourth = raw_view().map_err(js)?;
+        let fifth = raw_view().map_err(js)?;
+        let slots = [&first, &append, &wide, &fourth, &fifth];
+        let views = std::array::from_fn::<_, 5, _>(|index| OutputUavSlot {
+            view: Some(OutputUav::Buffer(slots[index])),
+            initial_count: if index == 1 {1} else {u32::MAX},
+        });
+        context.clear_unordered_access_view_uint(renderer, &input_uav, [7, 0, 0, 0]).map_err(js)?;
+        context.set_stage_buffer_resource(ResourceStage::Pixel, 7, Some(&input_srv)).map_err(js)?;
         context.set_pixel_shader(Some(&many)).map_err(js)?;
         context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &views))).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(|err| js(format!("native 5 UAV: {err:?}")))?;
-        renderer.wait().await.map_err(js)?;
         let query = device.create_occlusion_query().map_err(js)?;
         context.begin_occlusion_query(&query).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(|err| js(format!("counted 5 UAV: {err:?}")))?;
+        context.clear_unordered_access_view_uint(renderer, &input_uav, [9, 0, 0, 0]).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(|err| js(format!("repeated counted 5 UAV: {err:?}")))?;
         context.end_occlusion_query(renderer, &query).map_err(js)?;
         renderer.wait().await.map_err(js)?;
         let count = context.get_occlusion_query_data(&query).map_err(js)?;
-        if count != Some(1) {
+        if count != Some(2) {
             return Err(js(format!("counted 5 UAV actual {count:?}")));
         }
+        for (view, (start, values)) in slots.into_iter().zip([
+            (4, &[800u32][..]), (2, &[7, 7, 9]), (8, &[9, 17, 19, 23]), (5, &[9]), (6, &[9]),
+        ]) {
+            let mut expected = guarded;
+            expected[start..start + values.len()].copy_from_slice(values);
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &view.resource()).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Pixel buffer arena corrupted view output or guard: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        let count = make_buffer(BufferLayout::Raw).map_err(js)?;
+        context.copy_structure_count(renderer, &count, 12, &append).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &count).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        let mut expected = guarded;
+        expected[3] = 4;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js("Pixel buffer arena did not write back the hidden append counter"));
+        }
+        map.unmap().map_err(js)?;
         context.set_pixel_shader(Some(&ps)).map_err(js)?;
+        context.set_stage_buffer_resource(ResourceStage::Pixel, 7, None).map_err(js)?;
 
         let depth = device.create_texture_2d(Texture2DDesc {
             format: PixelFormat::Z16, bind: TextureBind::DEPTH_STENCIL, ..desc
@@ -97,10 +134,6 @@ impl Probe {
                 Some(bytemuck::bytes_of(&std::array::from_fn::<u32, 16, _>(|i| i as u32))),
             )
             .map_err(js)?;
-        let stage_buf = device.create_buffer(
-            BufferDesc {byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read)},
-            None,
-        ).map_err(js)?;
         let first = device.create_buffer_unordered_access_view(&memory, 4..8).map_err(js)?;
         let shifted = device.create_buffer_unordered_access_view(&memory, 8..12).map_err(js)?;
         let expected1 = [0, 1, 2, 3, 0x1122_3344, 12, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15u32];

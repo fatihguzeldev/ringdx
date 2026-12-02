@@ -880,3 +880,135 @@ fn guest_private_data_owns_interface_references_and_reports_output_sizes() {
         assert_eq!(memory::pointer(&host, out).unwrap(), 0);
     }
 }
+
+#[test]
+fn guest_compute_sampled_bindings_keep_native_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 32;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::GetImmediateContext as u32,
+            &[out],
+        ))
+        .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let texture = [2u32, 2, 1, 1, 28, 1, 0, 0, 8, 0, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let desc = host.store(64, &texture);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateTexture2D as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateShaderResourceView as u32,
+            &[texture, 0, out],
+        ))
+        .unwrap();
+        let view = memory::pointer(&host, out).unwrap();
+
+        let sampler = [0u32, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, f32::MAX.to_bits()]
+            .map(u32::to_le_bytes)
+            .concat();
+        let desc = host.store(64, &sampler);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateSamplerState as u32,
+            &[desc, out],
+        ))
+        .unwrap();
+        let sampler = memory::pointer(&host, out).unwrap();
+
+        for (object, slot, set, get, graphics_get) in [
+            (
+                view,
+                4,
+                ContextMethod::CSSetShaderResources,
+                ContextMethod::CSGetShaderResources,
+                ContextMethod::PSGetShaderResources,
+            ),
+            (
+                sampler,
+                2,
+                ContextMethod::CSSetSamplers,
+                ContextMethod::CSGetSamplers,
+                ContextMethod::PSGetSamplers,
+            ),
+        ] {
+            let pointer_size = memory::pointer_bytes(&host);
+            let binding = host.store(160, &object.to_le_bytes()[..pointer_size]);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                set as u32,
+                &[slot, 1, binding],
+            ))
+            .unwrap();
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, object, 2, &[])),
+                Ok(0)
+            );
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                get as u32,
+                &[slot, 1, out],
+            ))
+            .unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), object);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                graphics_get as u32,
+                &[slot, 1, out],
+            ))
+            .unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        }
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::ClearState as u32,
+            &[],
+        ))
+        .unwrap();
+        for (slot, get) in [
+            (4, ContextMethod::CSGetShaderResources),
+            (2, ContextMethod::CSGetSamplers),
+        ] {
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                get as u32,
+                &[slot, 1, out],
+            ))
+            .unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        }
+    }
+}

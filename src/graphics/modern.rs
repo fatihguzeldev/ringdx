@@ -70,6 +70,7 @@ pub struct GeometryPipeline {
     pub(crate) shader: Rc<crate::shaders::dxbc::GeometryShader>,
     pub(crate) capture: Rc<crate::shaders::dxbc::ComputeShader>,
     pub(crate) input_registers: u32,
+    pub(crate) capture_registers: u32,
     pub(crate) inputs: Vec<VertexInput>,
     pub(crate) topology: Assembly,
 }
@@ -77,6 +78,10 @@ pub struct GeometryPipeline {
 impl GeometryPipeline {
     pub fn input_register_count(&self) -> u32 {
         self.input_registers
+    }
+
+    pub fn capture_register_count(&self) -> u32 {
+        self.capture_registers
     }
 
     pub fn topology(&self) -> Assembly {

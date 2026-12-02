@@ -1,5 +1,5 @@
 pub fn vertex_shader() -> Vec<u8> {
-    vertex(false, "POSITION")
+    vertex(false, "POSITION", false)
 }
 
 #[allow(dead_code)]
@@ -44,6 +44,60 @@ pub fn geometry_point_to_triangle_shader() -> Vec<u8> {
         0x0100_0014, // emitThenCut
         0x0100_003e,
     ];
+    shader(
+        0x0002_0040,
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
+pub fn geometry_point_to_quad_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0100_085d, // dcl_input_primitive point
+        0x0100_285c, // dcl_output_topology trianglestrip
+        0x0200_005e, 4, // dcl_maxOutputVertexCount 4
+        0x0500_0061, 0x0020_10f2, 1, 0, 1, // dcl_input_siv v[1][0], position
+        0x0400_005f, 0x0020_10f2, 1, 1, // dcl_input v[1][1]
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+    ];
+    for (corner, [x, y]) in [[-0.5f32, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]]
+        .into_iter()
+        .enumerate()
+    {
+        if corner < 2 {
+            instructions.extend([0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, 0, 1]); // mov o1, v[0][1]
+        } else {
+            instructions.extend([
+                0x0800_0036,
+                0x0010_20f2,
+                1,
+                0x0000_4002,
+                0,
+                0,
+                0x3f80_0000,
+                0x3f80_0000,
+            ]); // mov o1, l(0,0,1,1)
+        }
+        instructions.extend([
+            0x0b00_0000,
+            0x0010_20f2,
+            0,
+            0x0020_1e46,
+            0,
+            0,
+            0x0000_4002,
+            x.to_bits(),
+            y.to_bits(),
+            0,
+            0,
+        ]);
+        instructions.push(0x0100_0013); // emit
+    }
+    instructions.push(0x0100_003e);
     shader(
         0x0002_0040,
         &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
@@ -209,18 +263,28 @@ pub fn indexable_write_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn constant_vertex_shader() -> Vec<u8> {
-    vertex(true, "POSITION")
+    vertex(true, "POSITION", false)
 }
 
 #[allow(dead_code)]
 pub fn vertex_shader_with_input_name(name: &str) -> Vec<u8> {
-    vertex(false, name)
+    vertex(false, name, false)
 }
 
-fn vertex(use_constant: bool, position_name: &str) -> Vec<u8> {
+#[allow(dead_code)]
+pub fn geometry_vertex_shader() -> Vec<u8> {
+    vertex(false, "POSITION", true)
+}
+
+fn vertex(use_constant: bool, position_name: &str, unused_output: bool) -> Vec<u8> {
     let mut instructions = Vec::new();
     if use_constant {
         instructions.extend([0x0400_0059, 0x0020_8e46, 1, 1]); // dcl_constantbuffer cb1[1]
+    }
+    let mut outputs = vec![("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    if unused_output {
+        instructions.extend([0x0300_0065, 0x0010_20f2, 2]); // dcl_output o2.xyzw
+        outputs.push(("UNUSED", 0, 2));
     }
     #[rustfmt::skip]
     instructions.extend([
@@ -245,11 +309,14 @@ fn vertex(use_constant: bool, position_name: &str) -> Vec<u8> {
     } else {
         instructions.extend([0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 1]); // mov o1, v1
     }
+    if unused_output {
+        instructions.extend([0x0500_0036, 0x0010_20f2, 2, 0x0010_1e46, 1]); // mov o2, v1
+    }
     instructions.push(0x0100_003e); // ret
     shader(
         0x0001_0040,
         &[(position_name, 0, 0), ("COLOR", 0, 1)],
-        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &outputs,
         &instructions,
     )
 }

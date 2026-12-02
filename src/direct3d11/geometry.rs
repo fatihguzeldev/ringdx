@@ -101,9 +101,6 @@ pub(super) fn link(
         return Err(Error::UNSUPPORTED);
     }
     let capture = vertex.vertex_capture().map_err(shader_error)?;
-    if capture.output_registers != geometry.input_register_count() {
-        return Err(Error::UNSUPPORTED);
-    }
     for input in geometry.inputs() {
         if matches!(
             input.system_value,
@@ -165,6 +162,7 @@ pub(super) fn link(
             shader: geometry.clone(),
             capture: Rc::new(capture.program),
             input_registers: capture.input_registers,
+            capture_registers: capture.output_registers,
             inputs,
             topology,
         },

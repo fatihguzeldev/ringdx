@@ -39,28 +39,34 @@ impl Probe {
             .map_err(js)?;
         let target = device.create_render_target_view(&output).map_err(js)?;
         let vertex = device
-            .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+            .create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader())
             .map_err(js)?;
         let geometry = device
-            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_triangle_shader())
+            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_quad_shader())
             .map_err(js)?;
         let pixel = device
             .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
             .map_err(js)?;
-        let element = |semantic, offset| InputElement {
+        let element = |semantic, offset, format| InputElement {
             semantic,
             semantic_index: 0,
-            format: VertexFormat::Float4,
+            format,
             slot: 0,
             offset,
             per_instance: false,
         };
         let layout = device
-            .create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &vertex)
+            .create_input_layout(
+                &[
+                    element("POSITION", 0, VertexFormat::Float3),
+                    element("COLOR", 12, VertexFormat::Float4),
+                ],
+                &vertex,
+            )
             .map_err(js)?;
-        let positions: [[f32; 8]; 2] = [
-            [-0.5, 0., 0.5, 1., 1., 0., 0., 1.],
-            [0.5, 0., 0.5, 1., 0., 1., 0., 1.],
+        let positions: [[f32; 7]; 2] = [
+            [-0.5, 0., 0.5, 1., 0., 0., 1.],
+            [0.5, 0., 0.5, 0., 1., 0., 1.],
         ];
         let buffer = device
             .create_buffer(
@@ -74,7 +80,7 @@ impl Probe {
             .map_err(js)?;
         context.set_render_target(Some(&target)).map_err(js)?;
         context
-            .set_vertex_buffer(0, Some(&buffer), 32, 0)
+            .set_vertex_buffer(0, Some(&buffer), 28, 0)
             .map_err(js)?;
         context.set_vertex_shader(Some(&vertex)).map_err(js)?;
         context.set_geometry_shader(Some(&geometry)).map_err(js)?;
@@ -121,8 +127,10 @@ impl Probe {
             .await
             .map_err(js)?;
         for (x, y, expected) in [
-            (2, 4, [255, 0, 0, 255]),
-            (6, 4, [0, 255, 0, 255]),
+            (1, 5, [255, 0, 0, 255]),
+            (3, 2, [255, 0, 0, 255]),
+            (5, 5, [0, 255, 0, 255]),
+            (7, 2, [0, 255, 0, 255]),
             (0, 0, [0, 0, 255, 255]),
         ] {
             let offset = y * map.row_pitch() as usize + x * 4;

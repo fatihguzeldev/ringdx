@@ -74,7 +74,7 @@ impl Renderer {
             .location;
         let capture_input =
             self.geometry_buffer(records, (plan.input_register_count() + 1) * 16)?;
-        let capture_output = self.geometry_buffer(records, shader.input_register_count() * 16)?;
+        let capture_output = self.geometry_buffer(records, plan.capture_register_count() * 16)?;
         let output = self.geometry_buffer(emitted, (registers + 1) * 16)?;
         let counts = self.geometry_buffer(invocations, 4)?;
         let raster = self.geometry_buffer(vertices, registers * 16)?;
@@ -111,7 +111,7 @@ impl Renderer {
             shader,
             geometry.geometry_constants,
             [&capture_output, &output, &counts],
-            [invocations, primitive_count],
+            [invocations, primitive_count, plan.capture_register_count()],
         )?;
 
         let groups = grid(
@@ -301,6 +301,10 @@ impl Renderer {
                         VertexFormat::Unorm8x4 => 2,
                         VertexFormat::Sint16x2 | VertexFormat::Sint16x4 => 3,
                         VertexFormat::Snorm16x2 | VertexFormat::Snorm16x4 => 4,
+                        VertexFormat::Float1
+                        | VertexFormat::Float2
+                        | VertexFormat::Float3
+                        | VertexFormat::Float4 => 5,
                         _ => 0,
                     };
                     params[5 + i] = [
@@ -322,7 +326,7 @@ impl Renderer {
         shader: &Rc<GeometryShader>,
         constants: &[Option<BufferMemory>],
         storage: [&wgpu::Buffer; 3],
-        [invocations, primitives]: [u32; 2],
+        [invocations, primitives, stride]: [u32; 3],
     ) -> Result<()> {
         let uniforms: Vec<_> = shader
             .constant_buffers()
@@ -345,7 +349,7 @@ impl Renderer {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D geometry dispatch constants"),
-                    contents: bytemuck::bytes_of(&[count, first, primitives, 0]),
+                    contents: bytemuck::bytes_of(&[count, first, primitives, stride]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             let mut entries: Vec<_> = storage

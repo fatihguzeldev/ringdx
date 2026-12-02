@@ -26,8 +26,9 @@ fn index_at(corner: u32) -> vec2<u32> {
 }
 
 fn field_value(start: u32, words: u32, format: u32) -> vec4<u32> {
-    var result = vec4<u32>(0u);
-    if format == 0u {
+    let one = select(1u, 0x3f800000u, format == 4u || format == 5u);
+    var result = vec4<u32>(0u, 0u, 0u, one);
+    if format == 0u || format == 5u {
         for (var i = 0u; i < words; i += 1u) {
             result[i] = source[start + i];
         }

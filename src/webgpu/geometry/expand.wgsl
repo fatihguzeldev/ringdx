@@ -45,11 +45,14 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
         let dst = slot * factor;
         if factor == 3u {
             let odd = (strip_vertices & 1u) == 0u;
-            write_vertex(dst, slot - select(2u, 1u, odd), valid);
-            write_vertex(dst + 1u, slot - select(1u, 2u, odd), valid);
-        } else if factor == 2u {
-            write_vertex(dst, slot - 1u, valid);
+            write_vertex(dst, slot - 2u, valid);
+            write_vertex(dst + 1u, select(slot - 1u, slot, odd), valid);
+            write_vertex(dst + 2u, select(slot, slot - 1u, odd), valid);
+        } else {
+            if factor == 2u {
+                write_vertex(dst, slot - 1u, valid);
+            }
+            write_vertex(dst + factor - 1u, slot, valid);
         }
-        write_vertex(dst + factor - 1u, slot, valid);
     }
 }

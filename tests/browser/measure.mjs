@@ -466,6 +466,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_texture_uav_clears");
   await verifyLimitedAtomicPaging(setup);
   await verify(candidate, "verify_d3d11_pixel_uav");
+  await verify(candidate, "verify_d3d11_fenced_pixel_uav");
 
 
   await verify(candidate, "verify_d3d11_uav_counters");

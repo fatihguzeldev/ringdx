@@ -37,6 +37,8 @@ mod distances;
 mod pull_interpolation;
 
 const PAGE_PRIMITIVES: u32 = 128;
+// Limit sequential pixel work per dispatch when a UAV fence requires device-wide ordering.
+const SERIAL_TILE_PIXELS: u32 = 4096;
 const PRIMITIVE_BYTES: u32 = 320;
 const RASTER_VERTEX_BYTES: u32 = 32;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
@@ -363,6 +365,31 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
+        let raster_entry = if draw.pipeline.requires_serial_pixel_fences() {
+            let native_storage = key.storage_layout.is_some_and(|layout| {
+                draw.pipeline.pixel_storage_textures.iter().any(|view| {
+                    (view.read || view.write)
+                        && !view.atomic()
+                        && matches!(
+                            layout.formats[view.slot as usize].map(typed::Format::wgsl),
+                            Some(crate::shaders::dxbc::StorageTextureFormat::Native(_))
+                        )
+                })
+            });
+            let barrier = if native_storage {
+                "textureBarrier();"
+            } else {
+                ""
+            };
+            writeln!(
+                fragment,
+                "fn software_publish_image_writes() {{ {barrier} }}"
+            )
+            .unwrap();
+            include_str!("draw_serial.wgsl")
+        } else {
+            include_str!("draw_parallel.wgsl")
+        };
         let source = [
             &raster_core,
             OUTPUT,
@@ -370,6 +397,7 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
             &fragment,
             include_str!("line.wgsl"),
             &raster,
+            raster_entry,
             statistics,
             &viewport_source,
             &distances,
@@ -980,13 +1008,23 @@ impl Renderer {
             })
             .collect::<Result<_>>()?;
         let height = scissor.bottom - scissor.top;
-        let paged = colors.tile(scissor, &depth, scissor.top).bottom < scissor.bottom;
+        let serial = draw.pipeline.requires_serial_pixel_fences();
+        let width = scissor.right.saturating_sub(scissor.left);
+        let tile = |top| {
+            let mut tile = colors.tile(scissor, &depth, top);
+            if serial {
+                let rows = (SERIAL_TILE_PIXELS / width.max(1)).max(1);
+                tile.bottom = tile.bottom.min(top + rows);
+            }
+            tile
+        };
+        let paged = tile(scissor.top).bottom < scissor.bottom;
         let workgroups = |rows: u32| {
-            [
-                (scissor.right - scissor.left).div_ceil(8),
-                rows.div_ceil(8),
-                1,
-            ]
+            if serial {
+                [1, 1, 1]
+            } else {
+                [width.div_ceil(8), rows.div_ceil(8), 1]
+            }
         };
         let mut guarded = None;
         let mut guarded_tiles = HashMap::new();
@@ -997,7 +1035,7 @@ impl Renderer {
             if paged {
                 let mut top = scissor.top;
                 while top < scissor.bottom {
-                    let tile = colors.tile(scissor, &depth, top);
+                    let tile = tile(top);
                     let groups = workgroups(tile.bottom - tile.top);
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         guarded_tiles.entry(groups[1])
@@ -1206,7 +1244,7 @@ impl Renderer {
             drop(pass);
             let mut top = scissor.top;
             while top < scissor.bottom {
-                let tile = colors.tile(scissor, &depth, top);
+                let tile = tile(top);
                 let (color_words, _) = colors.binding(top, &empty);
                 let (depth_words, _, _) = depth.at(top);
                 let tile_config = paged.then(|| {

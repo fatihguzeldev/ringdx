@@ -1,5 +1,96 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_fenced_pixel_uav(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, TypedFormat, modern::{VertexFormat, Viewport}, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(289)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let geometry: [[f32; 4]; 3] = [[-1., 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+        let vertex = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&geometry))).map_err(js)?;
+        let vs = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(js)?;
+        let input = device.create_input_layout(&[InputElement {
+            semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
+            slot: 0, offset: 0, per_instance: false,
+        }], &vs).map_err(js)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        let buffer = device.create_storage_buffer(BufferDesc {
+            byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, BufferLayout::Raw, Some(bytemuck::bytes_of(&[777u32, 777, 777, 777, 0, 0, 777, 777]))).map_err(js)?;
+        let raw = device.create_buffer_unordered_access_view(&buffer, 4..6).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 32, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        // This raster spans two serial tiles. The last arrival reads one producer from
+        // each tile through the native typed UAV, then publishes their sum to a raw UAV.
+        let height = 1025;
+        let desc = Texture2DDesc {
+            width: 4, height, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        };
+        let texture = device.create_texture_2d(desc, None).map_err(js)?;
+        let image = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+        let stage_image = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let color_desc = Texture2DDesc {
+            format: PixelFormat::Abgr8888, bind: TextureBind::RENDER_TARGET, ..desc
+        };
+        let color = device.create_texture_2d(color_desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&color).map_err(js)?;
+        let stage_color = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..color_desc
+        }, None).map_err(js)?;
+        let shader = device.create_pixel_shader(&modern_shader_bytes::fenced_pixel_uav_shader(0x4000, height)).map_err(js)?;
+        context.set_pixel_shader(Some(&shader)).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 4., height: height as f32, near: 0., far: 1.})).map_err(js)?;
+        context.set_output_merger(Some((&[Some(&target)], None)), Some((1, &[
+            OutputUavSlot {view: Some(OutputUav::Buffer(&raw)), initial_count: u32::MAX},
+            OutputUavSlot {view: Some(OutputUav::Texture(&image)), initial_count: u32::MAX},
+        ]))).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &buffer).map_err(js)?;
+        let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let expected = [777u32, 777, 777, 777, 4 * height, 4 * height + 33, 777, 777];
+        if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Fenced pixel last arrival: {:?}, wanted {expected:?}", read.bytes())));
+        }
+        read.unmap().map_err(js)?;
+        context.copy_texture_2d(renderer, &stage_image, &texture).map_err(js)?;
+        let data = context.map_texture_2d(renderer, &stage_image, 0, 0, MapMode::Read).await.map_err(js)?;
+        for y in 0..height {
+            let row = (y * data.row_pitch()) as usize;
+            let expected: [u32; 4] = std::array::from_fn(|x| 4 * y + x as u32 + 17);
+            if &data.bytes().unwrap()[row..row + 16] != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Fenced pixel typed output row {y}: {:?}", &data.bytes().unwrap()[row..row + 16])));
+            }
+        }
+        data.unmap().map_err(js)?;
+        context.copy_texture_2d(renderer, &stage_color, &color).map_err(js)?;
+        let result = context.map_texture_2d(renderer, &stage_color, 0, 0, MapMode::Read).await.map_err(js)?;
+        for y in 0..height {
+            let row = (y * result.row_pitch()) as usize;
+            if &result.bytes().unwrap()[row..row + 16] != [[0, 255, 0, 255]; 4].as_flattened() {
+                return Err(js(format!("Fenced pixel color output row {y}: {:?}", &result.bytes().unwrap()[row..row + 16])));
+            }
+        }
+        result.unmap().map_err(js)?;
+        Ok(())
+    }
+
     pub async fn verify_d3d11_pixel_uav(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

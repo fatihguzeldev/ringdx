@@ -1067,6 +1067,11 @@ impl Shader {
             || !self.program.storage_textures.is_empty()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn requires_serial_pixel_fences(&self) -> bool {
+        self.stage == Stage::Pixel && self.program.global_uav_fence && self.has_unordered_access()
+    }
+
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
         self.software_fragment_source_with_arena(false, 0)
     }

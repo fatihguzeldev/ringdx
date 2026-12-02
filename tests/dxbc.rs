@@ -139,6 +139,31 @@ fn schedules_compute_fences_after_divergent_loops_switches_and_returns() {
 }
 
 #[test]
+fn parses_device_memory_fences_in_pixel_shader_control_flow() {
+    let shader = Shader::parse(
+        &fixtures::fenced_pixel_uav_shader(0x4000, 2),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
+    let vertex = Shader::parse(
+        &fixtures::position_only_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let linked = Pipeline::link(&vertex, &shader).unwrap();
+    assert!(!linked.source().contains("storageBarrier"));
+    for flags in [0x1000, 0x2000, 0x4800, 0x5000] {
+        assert!(
+            Shader::parse(
+                &fixtures::fenced_pixel_uav_shader(flags, 2),
+                ShaderStage::Pixel
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();

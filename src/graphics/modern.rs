@@ -481,6 +481,14 @@ impl Pipeline {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn requires_serial_pixel_fences(&self) -> bool {
+        self.software
+            .as_ref()
+            .and_then(|stages| stages.pixel.as_ref())
+            .is_some_and(|pixel| pixel.requires_serial_pixel_fences())
+    }
+
     pub(crate) fn from_dxbc(
         program: &crate::shaders::dxbc::Pipeline,
         inputs: Vec<VertexInput>,

@@ -489,20 +489,9 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     return passed;
 }
 
-@compute @workgroup_size(8, 8)
-fn software_draw(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane_index: u32) {
-    let passed = software_pixel(id.xy);
-    if draw_params.draw_state.w != 0u {
-        if lane_index == 0u { atomicStore(&tile_count, 0u); }
-        workgroupBarrier();
-        if passed != 0u { atomicAdd(&tile_count, passed); }
-        workgroupBarrier();
-        if lane_index == 0u {
-            let sum = atomicLoad(&tile_count);
-            let old = atomicAdd(&primitive_page.passed_samples[0], sum);
-            if old > 0xffffffffu - sum {
-                atomicAdd(&primitive_page.passed_samples[1], 1u);
-            }
-        }
+fn software_count_samples(sum: u32) {
+    let old = atomicAdd(&primitive_page.passed_samples[0], sum);
+    if old > 0xffffffffu - sum {
+        atomicAdd(&primitive_page.passed_samples[1], 1u);
     }
 }

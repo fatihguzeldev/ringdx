@@ -4882,6 +4882,44 @@ pub fn pixel_raw_uav_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn fenced_pixel_uav_shader(fence: u32, height: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0301_009d, 0x0011_e000, 1, // globally coherent raw UAV u1
+        0x0401_189c, 0x0011_e000, 2, 0x4444, // globally coherent Texture2D<uint> UAV u2
+        0x0400_2064, 0x0010_1032, 0, 1, // SV_Position.xy
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 3,
+        0x0500_001c, 0x0010_0032, 0, 0x0010_1e46, 0, // ftou r0.xy, v0.xy
+        0x0700_0029, 0x0010_0042, 0, 0x0010_001a, 0, 0x4001, 2, // y * width
+        0x0700_001e, 0x0010_0042, 0, 0x0010_002a, 0, 0x0010_000a, 0, // y * width + x
+        0x0700_001e, 0x0010_0012, 1, 0x0010_002a, 0, 0x4001, 17,
+        0x0700_00a4, 0x0011_e0f2, 2, 0x0010_0046, 0, 0x0010_0006, 1, // u2[x,y] = index + 17
+        0x0304_001f, 0x0010_000a, 0,
+        0x0100_00be | fence, // Both paths publish before incrementing.
+        0x0100_0012,
+        0x0100_00be | fence,
+        0x0100_0015,
+        0x0900_00b4, 0x0010_0022, 1, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1,
+        0x0700_0020, 0x0010_0042, 1, 0x0010_001a, 1, 0x4001, 4 * height - 1,
+        0x0304_001f, 0x0010_002a, 1,
+        0x0a00_00a3, 0x0010_0012, 2, 0x4002, 0, 0, 0, 0, 0x0011_e006, 2,
+        0x0a00_00a3, 0x0010_0022, 2, 0x4002, 3, height - 1, 0, 0, 0x0011_e006, 2,
+        0x0700_001e, 0x0010_0042, 2, 0x0010_000a, 2, 0x0010_001a, 2,
+        0x0700_00a6, 0x0011_e012, 1, 0x4001, 4, 0x0010_002a, 2,
+        0x0100_0015,
+        0x0800_0036, 0x0010_20f2, 0, 0x4002, 0, 1f32.to_bits(), 0, 1f32.to_bits(),
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn early_depth_pixel_uav_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

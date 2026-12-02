@@ -378,6 +378,7 @@ impl Renderer {
             || draw.pipeline.pulls_interpolation
             || draw.pipeline.reads_primitive_id
             || draw.pipeline.clips_or_culls()
+            || draw.pipeline.requires_serial_pixel_fences()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines

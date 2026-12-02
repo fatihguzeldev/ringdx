@@ -902,6 +902,10 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         Step::Barrier {
             shared, storage, ..
         } => {
+            // Software raster executes all UAV-fenced fragments in one physical lane.
+            if shader.stage == Stage::Pixel {
+                return;
+            }
             if *shared {
                 result.push_str("workgroupBarrier();\n");
             }

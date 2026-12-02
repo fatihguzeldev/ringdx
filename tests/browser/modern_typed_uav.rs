@@ -1,5 +1,59 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_texture_uav_clears(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{CpuAccess, Device, MapMode, Texture3DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(281)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let desc = Texture3DDesc {
+            width: 3, height: 2, depth: 3, mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::Rgba16Float),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        };
+        let texture = device.create_texture_3d(desc, None).map_err(js)?;
+        let staging = device.create_texture_3d(Texture3DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let all = device.create_volume_unordered_access_view(&texture, 0, 0, 3).map_err(js)?;
+        let middle = device.create_volume_unordered_access_view(&texture, 0, 1, 1).map_err(js)?;
+        let before = [0x8000u16, 0x7e55, 0x03ff, 0x3c00];
+        ctx.clear_texture_unordered_access_view_uint(renderer, &all, before.map(u32::from)).map_err(js)?;
+        let check = async |renderer: &mut Renderer, middle: [u16; 4]| {
+            ctx.copy_texture_3d(renderer, &staging, &texture).map_err(js)?;
+            let map = ctx.map_texture_3d(renderer, &staging, 0, MapMode::Read).await.map_err(js)?;
+            let bytes = map.bytes().unwrap();
+            for (z, value) in [before, middle, before].into_iter().enumerate() {
+                for y in 0..2 {
+                    let start = z * map.slice_pitch() as usize + y * map.row_pitch() as usize;
+                    let row = &bytes[start..start + 24];
+                    if !row.chunks_exact(8).all(|texel| texel == bytemuck::bytes_of(&value)) {
+                        return Err(js(format!("Texture UAV clear z={z} y={y}: {row:?}, expected {value:?}")));
+                    }
+                }
+            }
+            map.unmap().map_err(js)
+        };
+        check(renderer, before).await?;
+
+        for (predicate, expected) in [(false, before), (true, [0x3400, 0xb800, 0x4000, 0x3800])] {
+            let empty = device.create_occlusion_predicate().map_err(js)?;
+            ctx.begin_occlusion_predicate(&empty).map_err(js)?;
+            ctx.end_occlusion_predicate(renderer, &empty).map_err(js)?;
+            let mut recorded = device.create_deferred_context().map_err(js)?;
+            recorded.set_predication(Some(&empty), predicate).map_err(js)?;
+            recorded.clear_texture_unordered_access_view_float(&middle, [0.25, -0.5, 2., 0.5]).map_err(js)?;
+            let list = recorded.finish_command_list().map_err(js)?;
+            ctx.execute_command_list_with_state(renderer, &list, true).map_err(js)?;
+            check(renderer, expected).await?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_d3d11_typed_texture_uav(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

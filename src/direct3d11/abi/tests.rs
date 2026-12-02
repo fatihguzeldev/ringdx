@@ -3198,7 +3198,10 @@ fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
 fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
     use crate::graphics::{PixelFormat, TypedFormat, modern::TextureSupport};
 
-    struct TypedBackend;
+    #[derive(Default)]
+    struct TypedBackend {
+        clears: Vec<u32>,
+    }
     impl Renderer for TypedBackend {
         fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
             unreachable!()
@@ -3221,12 +3224,24 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
                 TextureSupport::default()
             }
         }
+
+        fn clear_modern_texture_pattern(
+            &mut self,
+            images: &[crate::graphics::Image],
+            pattern: &[u32],
+            _: Option<&crate::graphics::modern::Predicate>,
+        ) -> std::result::Result<(), RenderError> {
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].format(), PixelFormat::Typed(TypedFormat::R32Uint));
+            self.clears.extend_from_slice(pattern);
+            Ok(())
+        }
     }
 
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);
         let mut process = Process::new(factory());
-        let mut backend = TypedBackend;
+        let mut backend = TypedBackend::default();
         let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
         let out = host.base + 32;
         process
@@ -3276,6 +3291,30 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
             memory::read::<20>(&host, descriptor).unwrap().as_slice(),
             words
         );
+        let clear = host.store(
+            128,
+            &[0xfedc_9876u32, 2, 3, 4].map(u32::to_le_bytes).concat(),
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::ClearUnorderedAccessViewUint as u32,
+            &[uav, clear],
+        ))
+        .unwrap();
+        assert_eq!(backend.clears, [0xfedc_9876]);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::ClearUnorderedAccessViewFloat as u32,
+                &[uav, clear],
+            )),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(backend.clears, [0xfedc_9876]);
         let size = memory::pointer_bytes(&host);
         let pointer = &uav.to_le_bytes()[..size];
         let binding = host.store(160, pointer);

@@ -423,6 +423,7 @@ async function run() {
   if (nativeStores !== 3) throw Error("D3D11 normalized UAV storage roles: " + nativeStores);
   await verify(candidate, "verify_d3d11_typed_uav_store_matrix");
   await verify(candidate, "verify_d3d11_compact_packed_uav");
+  await verify(candidate, "verify_d3d11_texture_uav_clears");
   await verifyLimitedAtomicPaging(setup);
   await verify(candidate, "verify_d3d11_pixel_uav");
 

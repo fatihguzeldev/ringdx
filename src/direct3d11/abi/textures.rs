@@ -35,16 +35,9 @@ impl Process {
             DeviceMethod::CreateTexture3D => read_3d(host, args[0])?,
             _ => unreachable!(),
         };
-        if args[1] != 0
-            && matches!(
-                &descriptor,
-                Descriptor::One(_, true, _, _)
-                    | Descriptor::Two(Two {
-                        typeless_depth: true,
-                        ..
-                    })
-            )
-        {
+        let depth_family = descriptor.depth_family();
+        let staging_depth = depth_family.is_some() && descriptor.is_staging();
+        if args[1] != 0 && depth_family.is_some() && !staging_depth {
             return Err(Error::UNSUPPORTED);
         }
         let generate_mips = descriptor.generate_mips()?;
@@ -53,10 +46,10 @@ impl Process {
         let family = descriptor.color_family();
         let initial = descriptor.initial_data(host, args[1])?;
         let mut texture = match descriptor {
-            Descriptor::One(desc, true, _, _) => {
+            Descriptor::One(desc, Some(_), _, _) if !staging_depth => {
                 Object::Texture2D(device.create_typeless_depth_texture_1d(desc)?)
             }
-            Descriptor::One(desc, false, _, _) => Object::Texture2D(
+            Descriptor::One(desc, _, _, _) => Object::Texture2D(
                 device.create_texture_1d(desc, initial.as_ref().map(rows).as_deref())?,
             ),
             Descriptor::Two(Two {
@@ -68,7 +61,7 @@ impl Process {
                 typeless_depth,
                 ..
             }) => {
-                if typeless_depth {
+                if typeless_depth.is_some() && !staging_depth {
                     if misc & !(4 | SHARED | RESOURCE_CLAMP) != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
@@ -133,6 +126,7 @@ impl Process {
         allocation.guest_generate_mips = Some(generate_mips);
         allocation.guest_resource_clamp = resource_clamp;
         allocation.set_color_family(family);
+        allocation.typeless_depth = depth_family;
         if shared {
             let Object::Texture2D(texture) = &mut texture else {
                 unreachable!()
@@ -567,12 +561,17 @@ struct Two {
     samples: u32,
     pattern: SamplePattern,
     misc: u32,
-    typeless_depth: bool,
+    typeless_depth: Option<DepthTextureFormat>,
     typeless_color: Option<ColorFamily>,
 }
 
 enum Descriptor {
-    One(Texture1DDesc, bool, u32, Option<ColorFamily>),
+    One(
+        Texture1DDesc,
+        Option<DepthTextureFormat>,
+        u32,
+        Option<ColorFamily>,
+    ),
     Two(Two),
     Three(Texture3DDesc, u32, Option<ColorFamily>),
 }
@@ -615,6 +614,23 @@ impl Descriptor {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(true)
+    }
+
+    fn depth_family(&self) -> Option<DepthTextureFormat> {
+        match self {
+            Self::One(_, depth, _, _) => *depth,
+            Self::Two(two) => two.typeless_depth,
+            Self::Three(..) => None,
+        }
+    }
+
+    fn is_staging(&self) -> bool {
+        let usage = match self {
+            Self::One(desc, ..) => desc.usage,
+            Self::Two(two) => two.desc.usage,
+            Self::Three(desc, ..) => desc.usage,
+        };
+        matches!(usage, TextureUsage::Staging(_))
     }
 
     fn color_family(&self) -> Option<ColorFamily> {
@@ -725,10 +741,11 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
         return Err(Error::UNSUPPORTED);
     }
     let bind = TextureBind(word(20));
+    let usage = texture_usage(decode_usage(word(16), word(24))?);
     let color = color_family(word(12), bind);
     let typeless = color
         .is_none()
-        .then(|| DepthTextureFormat::from_dxgi(word(12)))
+        .then(|| depth_family(word(12), usage))
         .flatten();
     Ok(Descriptor::One(
         Texture1DDesc {
@@ -741,10 +758,10 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
                     .map(ColorFamily::storage_format)
                     .map_or_else(|| format(word(12)), Ok)?,
             },
-            usage: texture_usage(decode_usage(word(16), word(24))?),
+            usage,
             bind,
         },
-        typeless.is_some(),
+        typeless,
         word(28),
         color,
     ))
@@ -761,10 +778,11 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let samples = word(20);
     let pattern = SamplePattern::from_quality(word(24)).ok_or(Error::INVALID_ARGUMENT)?;
     let bind = TextureBind(word(32));
+    let usage = texture_usage(decode_usage(word(28), word(36))?);
     let color = color_family(word(16), bind);
     let typeless = color
         .is_none()
-        .then(|| DepthTextureFormat::from_dxgi(word(16)))
+        .then(|| depth_family(word(16), usage))
         .flatten();
     Ok(Two {
         desc: Texture2DDesc {
@@ -777,14 +795,14 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
                     .map(ColorFamily::storage_format)
                     .map_or_else(|| format(word(16)), Ok)?,
             },
-            usage: texture_usage(decode_usage(word(28), word(36))?),
+            usage,
             bind,
         },
         layers: word(12),
         samples,
         pattern,
         misc: word(40),
-        typeless_depth: typeless.is_some(),
+        typeless_depth: typeless,
         typeless_color: color,
     })
 }
@@ -812,6 +830,14 @@ fn read_3d(host: &impl Host, address: u64) -> Result<Descriptor> {
         word(32),
         color,
     ))
+}
+
+fn depth_family(format: u32, usage: TextureUsage) -> Option<DepthTextureFormat> {
+    if matches!(usage, TextureUsage::Staging(_)) {
+        DepthTextureFormat::from_staging_dxgi(format)
+    } else {
+        DepthTextureFormat::from_dxgi(format)
+    }
 }
 
 fn color_family(format: u32, bind: TextureBind) -> Option<ColorFamily> {

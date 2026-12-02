@@ -889,7 +889,9 @@ impl Render for Renderer {
         // multisample attachment has explicit 24-bit depth and 8-bit stencil.
         if format == PixelFormat::Z24S8 {
             return TextureSupport {
+                texture_1d: true,
                 texture_2d: true,
+                cpu_lockable: true,
                 depth_stencil: true,
                 sample_count_four: true,
                 sample_count_eight: true,
@@ -908,6 +910,7 @@ impl Render for Renderer {
             return TextureSupport {
                 texture_1d: true,
                 texture_2d: true,
+                cpu_lockable: true,
                 depth_stencil: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
                 sample_count_eight: matches!(

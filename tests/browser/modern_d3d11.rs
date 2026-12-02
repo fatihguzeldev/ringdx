@@ -86,7 +86,7 @@ async fn verify_dxbc_draw(
     };
     let rgba8_roles = rgba_roles | FORMAT_BUFFER | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY
         | storage_role(PixelFormat::Abgr8888);
-    let depth_roles = FORMAT_TEXTURE1D
+    let depth_roles = FORMAT_CPU_LOCKABLE | FORMAT_TEXTURE1D
         | FORMAT_TEXTURE2D
         | FORMAT_DEPTH_STENCIL
         | FORMAT_CAST_WITHIN_BIT_LAYOUT
@@ -108,11 +108,7 @@ async fn verify_dxbc_draw(
             .map_err(js)?
             != 1
         || device.check_format_support(93).map_err(js)? != rgba_roles
-        || device.check_format_support(45).map_err(js)?
-            != FORMAT_TEXTURE2D
-                | FORMAT_DEPTH_STENCIL
-                | FORMAT_MULTISAMPLE_RENDERTARGET
-                | FORMAT_CAST_WITHIN_BIT_LAYOUT
+        || device.check_format_support(45).map_err(js)? != depth_roles
         || device.check_multisample_quality_levels(45, 1).map_err(js)? != 1
         || device.check_multisample_quality_levels(45, 4).map_err(js)? != 1
         || device.check_format_support(55).map_err(js)? != depth_roles

@@ -24,8 +24,10 @@ impl Renderer for Backend {
         let typed_volume =
             format == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::R32Uint);
         crate::graphics::modern::TextureSupport {
+            texture_1d: depth,
             texture_2d: depth || color,
             texture_3d: color || typed_volume,
+            cpu_lockable: depth,
             mip: depth,
             depth_stencil: depth,
             render_target: color,
@@ -1052,6 +1054,102 @@ fn guest_volume_render_targets_keep_the_resource_and_normalize_w_slices() {
                 Err(Error::INVALID_ARGUMENT)
             );
             assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+        }
+    }
+}
+
+#[test]
+fn guest_depth_staging_maps_preserve_requested_format_and_packing() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let map_out = host.base + 128;
+        let desc_out = host.base + 192;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let format_offset = |one_dimensional| if one_dimensional { 12 } else { 16 };
+        let pointer = memory::pointer_bytes(&host);
+        let make_source = |host: &mut Guest, bytes| {
+            let data = host.store(256, bytes);
+            let mut initial = data.to_le_bytes()[..pointer].to_vec();
+            initial.extend_from_slice(&[8u32, 8].map(u32::to_le_bytes).concat());
+            host.store(320, &initial)
+        };
+        let expected = [0x34, 0x12, 0xff, 0x32, 0x54, 0xcd, 0xab, 0x99];
+        let initial = make_source(&mut host, &expected);
+        for one_dimensional in [true, false] {
+            for format in [44u32, 45, 46, 47] {
+                let desc = if one_dimensional {
+                    vec![2, 1, 1, format, 3, 0, 0x30000, 0]
+                } else {
+                    vec![2, 1, 1, 1, format, 1, 0, 3, 0, 0x30000, 0]
+                };
+                let desc = host.store(
+                    0,
+                    &desc
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>(),
+                );
+                let method = if one_dimensional {
+                    DeviceMethod::CreateTexture1D
+                } else {
+                    DeviceMethod::CreateTexture2D
+                };
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    method as u32,
+                    &[desc, initial, out],
+                ))
+                .unwrap();
+                let resource = memory::pointer(&host, out).unwrap();
+                ready(process.invoke(&mut host, &mut backend, resource, 10, &[desc_out])).unwrap();
+                assert_eq!(
+                    u32::from_le_bytes(
+                        memory::read(&host, desc_out + format_offset(one_dimensional)).unwrap()
+                    ),
+                    format
+                );
+                for (map_mode, bytes) in [(3, expected), (1, [0x53; 8])] {
+                    ready(process.invoke(
+                        &mut host,
+                        &mut backend,
+                        context,
+                        ContextMethod::Map as u32,
+                        &[resource, 0, map_mode, 0, map_out],
+                    ))
+                    .unwrap();
+                    let mapping = memory::pointer(&host, map_out).unwrap();
+                    assert_eq!(memory::read_vec(&host, mapping, 8).unwrap(), bytes);
+                    if map_mode == 3 {
+                        host.store(896, &[0x53; 8]);
+                    }
+                    ready(process.invoke(
+                        &mut host,
+                        &mut backend,
+                        context,
+                        ContextMethod::Unmap as u32,
+                        &[resource, 0],
+                    ))
+                    .unwrap();
+                }
+            }
         }
     }
 }

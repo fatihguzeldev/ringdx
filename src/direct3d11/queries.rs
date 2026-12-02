@@ -379,11 +379,16 @@ impl FormatSupport {
         if let Some(family) = Depth::from_shader_or_resource_dxgi(format) {
             let physical = family.pixel_format();
             let roles = self.texture_roles(physical);
+            let cpu_lockable = if level.is_none_or(|level| level >= FeatureLevel::Level10_0) {
+                roles & FORMAT_CPU_LOCKABLE
+            } else {
+                0
+            } | typeless_cpu_lock;
             if !self.depth_shader_views
                 || roles & FORMAT_DEPTH_STENCIL == 0
                 || level.is_some_and(|level| level < FeatureLevel::Level10_0)
             {
-                return typeless_cpu_lock;
+                return cpu_lockable;
             }
             let mut support = FORMAT_TEXTURE1D
                 | FORMAT_TEXTURE2D
@@ -399,7 +404,7 @@ impl FormatSupport {
                     support |= FORMAT_MULTISAMPLE_LOAD;
                 }
             }
-            return support | typeless_cpu_lock | self.sampler_roles(level, format, support);
+            return support | cpu_lockable | self.sampler_roles(level, format, support);
         }
         let supports_cast = |family: ColorFamily| {
             family

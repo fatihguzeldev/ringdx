@@ -15,8 +15,12 @@ use std::{ops::Range, rc::Rc};
 #[repr(u32)]
 pub enum DepthTextureFormat {
     R32G8X24Typeless = 19,
+    R32FloatX8X24Typeless = 21,
+    X32TypelessG8X24Uint = 22,
     R32Typeless = 39,
     R24G8Typeless = 44,
+    R24UnormX8Typeless = 46,
+    X24TypelessG8Uint = 47,
     R16Typeless = 53,
 }
 
@@ -28,6 +32,16 @@ impl DepthTextureFormat {
             44 => Some(Self::R24G8Typeless),
             53 => Some(Self::R16Typeless),
             _ => None,
+        }
+    }
+
+    pub(in crate::direct3d11) fn from_staging_dxgi(format: u32) -> Option<Self> {
+        match format {
+            21 => Some(Self::R32FloatX8X24Typeless),
+            22 => Some(Self::X32TypelessG8X24Uint),
+            46 => Some(Self::R24UnormX8Typeless),
+            47 => Some(Self::X24TypelessG8Uint),
+            _ => Self::from_dxgi(format),
         }
     }
 
@@ -51,18 +65,22 @@ impl DepthTextureFormat {
 
     pub(crate) fn pixel_format(self) -> PixelFormat {
         match self {
-            Self::R32G8X24Typeless => PixelFormat::Z32FloatS8,
+            Self::R32G8X24Typeless | Self::R32FloatX8X24Typeless | Self::X32TypelessG8X24Uint => {
+                PixelFormat::Z32FloatS8
+            }
             Self::R32Typeless => PixelFormat::Z32Float,
-            Self::R24G8Typeless => PixelFormat::Z24S8,
+            Self::R24G8Typeless | Self::R24UnormX8Typeless | Self::X24TypelessG8Uint => {
+                PixelFormat::Z24S8
+            }
             Self::R16Typeless => PixelFormat::Z16,
         }
     }
 
     pub(crate) fn depth_stencil_format(self) -> u32 {
         match self {
-            Self::R32G8X24Typeless => 20,
+            Self::R32G8X24Typeless | Self::R32FloatX8X24Typeless | Self::X32TypelessG8X24Uint => 20,
             Self::R32Typeless => 40,
-            Self::R24G8Typeless => 45,
+            Self::R24G8Typeless | Self::R24UnormX8Typeless | Self::X24TypelessG8Uint => 45,
             Self::R16Typeless => 55,
         }
     }
@@ -77,6 +95,20 @@ impl DepthTextureFormat {
             (Self::R16Typeless, TextureAspect::Depth) => 56,
             _ => return None,
         })
+    }
+}
+
+// The shared native surface stores D24S8 with stencil in the low byte.
+// The DXGI CPU layout puts stencil after the three depth bytes.
+pub(super) fn reorder_depth_bytes(format: PixelFormat, bytes: &mut [u8], to_native: bool) {
+    if format == PixelFormat::Z24S8 {
+        for texel in bytes.chunks_exact_mut(4) {
+            if to_native {
+                texel.rotate_right(1);
+            } else {
+                texel.rotate_left(1);
+            }
+        }
     }
 }
 
@@ -215,6 +247,16 @@ impl Device {
         let samples = sampling.count;
         self.validate_texture_layers(layers)?;
         let format = DepthTextureFormat::from_pixel(desc.format).ok_or(Error::INVALID_ARGUMENT)?;
+        if matches!(desc.usage, TextureUsage::Staging(_)) && samples == 1 {
+            return self.create_color_or_depth_2d(
+                desc,
+                dimension,
+                layers,
+                sampling,
+                None,
+                Some(format),
+            );
+        }
         let allowed = TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE;
         if !allowed.contains(desc.bind)
             || desc.bind.0 == 0

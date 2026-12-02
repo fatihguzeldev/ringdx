@@ -1,9 +1,10 @@
+use super::depth::reorder_depth_bytes;
 use super::{
     Device, Error, ImmediateContext, Result, Texture2D, Texture3D, TextureUsage, image_error,
 };
 use crate::{
     direct3d11::MapMode,
-    graphics::{Image, ImageMapping, Renderer},
+    graphics::{Image, ImageMapping, PixelFormat, Renderer},
 };
 
 pub struct TextureMapping {
@@ -11,6 +12,7 @@ pub struct TextureMapping {
     native: ImageMapping,
     mode: MapMode,
     row_pitch: u32,
+    format: PixelFormat,
 }
 
 pub struct VolumeMapping {
@@ -154,11 +156,12 @@ impl TextureMapping {
         (self.mode != MapMode::Read).then(|| self.native.bytes_mut())
     }
 
-    pub fn unmap(self) -> Result<()> {
+    pub fn unmap(mut self) -> Result<()> {
         self.device.dxgi_device().check_live()?;
         if self.mode == MapMode::Read {
             return Ok(());
         }
+        reorder_depth_bytes(self.format, self.native.bytes_mut(), true);
         self.native.commit().map_err(image_error)
     }
 }
@@ -281,15 +284,18 @@ impl ImmediateContext {
                 .map_err(|error| self.0.render_error(error))?;
             self.0.dxgi_device().check_live()?;
         }
-        let native = image
+        let mut native = image
             .lock_region(image.bounds(), discard)
             .map_err(image_error)?;
+        let format = image.format();
+        reorder_depth_bytes(format, native.bytes_mut(), false);
         self.context_state().texture_mapped(image);
         Ok(TextureMapping {
             device: self.0.clone(),
             native,
             mode,
             row_pitch: image.pitch(),
+            format,
         })
     }
 }

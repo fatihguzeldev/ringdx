@@ -90,7 +90,7 @@ impl Sampling {
 pub(super) struct Allocation {
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
-    typeless_depth: Option<DepthTextureFormat>,
+    pub(super) typeless_depth: Option<DepthTextureFormat>,
     pub(super) typeless_color: Option<ColorFamily>,
     pub(super) sample_pattern: SamplePattern,
     pub(super) guest_generate_mips: Option<bool>,
@@ -479,6 +479,13 @@ impl Device {
                     && desc.usage != TextureUsage::Dynamic => {}
             format
                 if format.attachment_depth()
+                    && samples == 1
+                    && staging
+                    && self.2.formats.texture_roles(format)
+                        & super::queries::FORMAT_CPU_LOCKABLE
+                        != 0 => {}
+            format
+                if format.attachment_depth()
                     && self.supports_depth_format(format)
                     && (typeless_depth.is_some()
                         || !cube
@@ -842,6 +849,7 @@ impl<'a> Rows<'a> {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         contents.resize(len, 0);
         self.copy_into(&mut contents, pitch);
+        depth::reorder_depth_bytes(format, &mut contents, true);
         Image::from_bytes(width, height, format, pitch as u32, contents).map_err(image_error)
     }
 }

@@ -522,7 +522,8 @@ async fn verify_modern_texture_shapes(
     verify_gather_sampler(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
-    verify_typeless_color_staging(renderer, device).await
+    verify_typeless_color_staging(renderer, device).await?;
+    verify_depth_staging(renderer, device).await
 }
 
 async fn verify_typeless_color_staging(
@@ -610,6 +611,122 @@ async fn verify_typeless_color_staging(
             .all(|pixel| pixel == [255, 0, 255, 0])
     );
     mapping.unmap().map_err(js)
+}
+
+async fn verify_depth_staging(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{
+        CpuAccess, MapMode, Texture1DDesc, Texture2DDesc, TextureBind, TextureUsage,
+        queries::{FORMAT_CPU_LOCKABLE, FORMAT_DEPTH_STENCIL},
+    };
+
+    let context = device.immediate_context();
+    for (format, pixel_format, pixel, alternate) in [
+        (55, PixelFormat::Z16, &[0, 0x40][..], &[0, 0x80][..]),
+        (
+            45,
+            PixelFormat::Z24S8,
+            &[0, 0, 0x40, 0x7b],
+            &[0, 0, 0x80, 0x21],
+        ),
+        (
+            40,
+            PixelFormat::Z32Float,
+            &0.25f32.to_le_bytes(),
+            &0.5f32.to_le_bytes(),
+        ),
+        (
+            20,
+            PixelFormat::Z32FloatS8,
+            &[0, 0, 0x80, 0x3e, 0x7b, 0, 0, 0],
+            &[0, 0, 0, 0x3f, 0x21, 0, 0, 0],
+        ),
+    ] {
+        let roles = device.check_format_support(format).map_err(js)?;
+        if format == 20 && roles & FORMAT_DEPTH_STENCIL == 0 {
+            continue;
+        }
+        assert_ne!(roles & FORMAT_CPU_LOCKABLE, 0, "{format}");
+        let desc = Texture2DDesc {
+            width: 3,
+            height: 2,
+            mip_levels: 1,
+            format: pixel_format,
+            bind: TextureBind::DEPTH_STENCIL,
+            usage: TextureUsage::Default,
+        };
+        let staged = Texture2DDesc {
+            bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::ReadWrite),
+            ..desc
+        };
+        let one_d = |desc: Texture2DDesc| Texture1DDesc {
+            width: desc.width,
+            array_size: 1,
+            mip_levels: desc.mip_levels,
+            format: desc.format,
+            bind: desc.bind,
+            usage: desc.usage,
+        };
+        for dimension in [1, 2] {
+            let (src, dst) = if dimension == 1 {
+                (
+                    device.create_texture_1d(one_d(desc), None).map_err(js)?,
+                    device.create_texture_1d(one_d(staged), None).map_err(js)?,
+                )
+            } else {
+                (
+                    device.create_texture_2d(desc, None).map_err(js)?,
+                    device
+                        .create_typeless_depth_texture_2d(staged, 1)
+                        .map_err(js)?,
+                )
+            };
+            let dsv = device.create_depth_stencil_view(&src, 0).map_err(js)?;
+            context
+                .clear_depth_stencil_view(
+                    renderer,
+                    &dsv,
+                    Some(0.25),
+                    pixel_format.has_stencil().then_some(0x7b),
+                )
+                .map_err(js)?;
+            context.copy_texture_2d(renderer, &dst, &src).map_err(js)?;
+            let pitch = (pixel.len() * 3).next_multiple_of(4);
+            for (mode, expected) in [
+                (MapMode::ReadWrite, pixel.repeat(3)),
+                (MapMode::Read, [pixel, alternate, pixel].concat()),
+            ] {
+                let mut mapping = context
+                    .map_texture_2d(renderer, &dst, 0, 0, mode)
+                    .await
+                    .map_err(|error| {
+                        js(format!("Map DXGI {format} Texture{dimension}D: {error:?}"))
+                    })?;
+                assert_eq!(mapping.row_pitch() as usize, pitch, "{format}");
+                for row in mapping.bytes().unwrap().chunks_exact(pitch) {
+                    assert_eq!(
+                        row[..expected.len()],
+                        expected,
+                        "{format} Texture{dimension}D {mode:?}"
+                    );
+                }
+                if let Some(bytes) = mapping.bytes_mut() {
+                    for row in bytes.chunks_exact_mut(pitch) {
+                        row[pixel.len()..2 * pixel.len()].copy_from_slice(alternate);
+                    }
+                }
+                mapping.unmap().map_err(js)?;
+                if mode == MapMode::ReadWrite {
+                    context.copy_texture_2d(renderer, &src, &dst).map_err(js)?;
+                    context.copy_texture_2d(renderer, &dst, &src).map_err(js)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn verify_volume_transfers(

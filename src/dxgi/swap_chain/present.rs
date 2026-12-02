@@ -25,6 +25,7 @@ pub(super) struct PresentState {
 
 struct Pending {
     owner: Rc<()>,
+    generation: u64,
     receipt: BlitCompletion,
 }
 
@@ -32,7 +33,12 @@ struct Pending {
 pub(in crate::dxgi) struct PendingPresents(VecDeque<Pending>);
 
 impl PendingPresents {
-    fn prepare(&mut self, owner: &Rc<()>, capacity: usize) -> Result<Option<BlitCompletion>> {
+    fn prepare(
+        &mut self,
+        owner: &Rc<()>,
+        generation: u64,
+        capacity: usize,
+    ) -> Result<Option<BlitCompletion>> {
         self.0.retain(|frame| !frame.receipt.is_complete());
         if self.0.len() == DEVICE_FRAME_LIMIT {
             return Ok(self.0.front().map(|frame| frame.receipt.clone()));
@@ -40,7 +46,7 @@ impl PendingPresents {
         let mut matching = self
             .0
             .iter()
-            .filter(|frame| Rc::ptr_eq(&frame.owner, owner));
+            .filter(|frame| frame.generation == generation && Rc::ptr_eq(&frame.owner, owner));
         if matching.clone().count() >= capacity {
             return Ok(matching.next().map(|frame| frame.receipt.clone()));
         }
@@ -103,10 +109,11 @@ impl SwapChain {
 
         let mut refresh_window = window.filter(|_| sync_interval != 0);
         loop {
-            let receipt = self
-                .device
-                .presents()
-                .prepare(&self.presentation.owner, self.desc.buffer_count as usize)?;
+            let receipt = self.device.presents().prepare(
+                &self.presentation.owner,
+                self.generation,
+                self.desc.buffer_count as usize,
+            )?;
             let wait = if receipt.is_some() {
                 receipt
             } else if let Some(handle) = refresh_window.take() {
@@ -153,6 +160,7 @@ impl SwapChain {
         if let Some(receipt) = receipt.filter(|receipt| !receipt.is_complete()) {
             self.device.presents().0.push_back(Pending {
                 owner: self.presentation.owner.clone(),
+                generation: self.generation,
                 receipt,
             });
         }

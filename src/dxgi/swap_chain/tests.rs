@@ -303,3 +303,37 @@ fn full_chain_drops_no_frames_and_wakes_on_visibility_or_device_loss() {
     assert_eq!(chain.present_count(), 2);
     assert_eq!(renderer.shown.len(), 2);
 }
+
+#[test]
+fn a_retiring_frame_does_not_consume_a_replacement_back_buffer_slot() {
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::Sequential,
+        Output::Window {
+            handle: 19,
+            extent: [2, 2],
+        },
+    );
+    let single = ResizeBuffers {
+        buffer_count: 1,
+        ..resize()
+    };
+    ready(chain.resize_buffers(&mut renderer, single)).unwrap();
+    let old_receipt = BlitCompletion::default();
+    renderer.receipt = Some(old_receipt.clone());
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+
+    ready(chain.resize_buffers(&mut renderer, single)).unwrap();
+    let replacement = chain.get_buffer(0).unwrap().storage_id();
+    renderer.receipt = Some(BlitCompletion::default());
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    assert!(!old_receipt.is_complete());
+    assert_eq!(renderer.shown.last(), Some(&replacement));
+}

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     graphics::{
-        Cull, DeviceLimits,
+        Cull, DeviceLimits, Image,
         modern::Viewport,
         programmable::{Assembly, IndexWidth},
     },
@@ -47,6 +47,18 @@ impl ContextState {
         if change(&mut bindings) {
             bindings.prepared = None;
         }
+    }
+
+    pub(super) fn texture_mapped(&self, image: &Image) {
+        self.update(|bindings| {
+            bindings
+                .resources
+                .textures
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|view| view.covers(image))
+        });
     }
 
     pub(super) fn buffer_updated(&self, resource: &Rc<BufferStorage>) {

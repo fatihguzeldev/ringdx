@@ -1612,3 +1612,87 @@ fn volume_view_retains_the_typed_resource_and_accepts_box_updates() {
     );
     assert_eq!(queue.submissions, 1);
 }
+
+#[test]
+fn staging_and_dynamic_texture_maps_enforce_permissions_and_exact_subresource_pitch() {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::PixelFormat,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 3,
+        height: 2,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::ReadWrite),
+    };
+    let staged = device.create_texture_2d(desc, None).unwrap();
+    let mut mapped =
+        ready(context.map_texture_2d(&mut queue, &staged, 0, 0, MapMode::ReadWrite)).unwrap();
+    assert_eq!(mapped.row_pitch(), 12);
+    assert_eq!(mapped.bytes(), Some(&[0; 24][..]));
+    mapped.bytes_mut().unwrap()[15] = 31;
+    assert_eq!(
+        ready(context.map_texture_2d(&mut queue, &staged, 0, 0, MapMode::Read)).err(),
+        Some(Error::INVALID_CALL)
+    );
+    let mirror = device.create_texture_2d(desc, None).unwrap();
+    assert_eq!(
+        context.copy_texture_2d(&mut queue, &mirror, &staged),
+        Err(Error::INVALID_CALL)
+    );
+    mapped.unmap().unwrap();
+    let mut read = ready(context.map_texture_2d(&mut queue, &staged, 0, 0, MapMode::Read)).unwrap();
+    assert_eq!(read.bytes().unwrap()[15], 31);
+    assert!(read.bytes_mut().is_none());
+    read.unmap().unwrap();
+    assert_eq!(queue.submissions, 0);
+
+    let desc = Texture2DDesc {
+        bind: TextureBind::SHADER_RESOURCE,
+        usage: TextureUsage::Dynamic,
+        ..desc
+    };
+    let dynamic = device
+        .create_texture_2d(
+            desc,
+            Some(&[TextureData {
+                bytes: &[5; 24],
+                row_pitch: 12,
+            }]),
+        )
+        .unwrap();
+    assert!(
+        device
+            .create_texture_2d(
+                Texture2DDesc {
+                    mip_levels: 0,
+                    ..desc
+                },
+                None
+            )
+            .is_err()
+    );
+    assert!(ready(context.map_texture_2d(&mut queue, &dynamic, 0, 0, MapMode::Read)).is_err());
+    assert!(
+        ready(context.map_texture_2d(&mut queue, &dynamic, 0, 0, MapMode::WriteNoOverwrite))
+            .is_err()
+    );
+    let mut discard =
+        ready(context.map_texture_2d(&mut queue, &dynamic, 0, 0, MapMode::WriteDiscard)).unwrap();
+    assert!(discard.bytes().is_none());
+    assert_eq!(discard.bytes_mut().unwrap(), &[0; 24]);
+    discard.bytes_mut().unwrap().fill(9);
+    drop(discard);
+    assert_eq!(queue.submissions, 1);
+
+    let discard =
+        ready(context.map_texture_2d(&mut queue, &dynamic, 0, 0, MapMode::WriteDiscard)).unwrap();
+    discard.unmap().unwrap();
+    assert_eq!(queue.submissions, 2);
+}

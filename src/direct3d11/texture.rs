@@ -9,6 +9,8 @@ use std::{
 };
 
 mod depth;
+mod mapping;
+pub use mapping::TextureMapping;
 mod transfer;
 mod view;
 mod volume;
@@ -42,6 +44,8 @@ impl BitOr for TextureBind {
 pub enum TextureUsage {
     Default,
     Immutable,
+    Dynamic,
+    Staging(super::CpuAccess),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +170,15 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let staging = matches!(desc.usage, TextureUsage::Staging(_));
+        if staging && desc.bind.0 != 0
+            || desc.usage == TextureUsage::Dynamic
+                && (desc.bind != TextureBind::SHADER_RESOURCE
+                    || desc.mip_levels != 1
+                    || dimension != TextureDimension::D2)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let mut max_extent = self.context_state().limits.texture_2d;
         if let Some(level) = self.feature_level() {
             max_extent = max_extent.min(level.minimum_limits().texture_2d);
@@ -177,7 +190,7 @@ impl Device {
                         4096
                     });
                 }
-                if desc.bind.0 == 0
+                if desc.bind.0 == 0 && !staging
                     || (desc.mip_levels > 1 || dimension == TextureDimension::Cube)
                         && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two())
                 {

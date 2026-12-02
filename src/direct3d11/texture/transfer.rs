@@ -117,7 +117,7 @@ fn validate_copy(dest: &Image, source: &Image, region: Rect, [x, y]: [u32; 2]) -
         return Err(Error::INVALID_ARGUMENT);
     }
     if source.leased() || dest.leased() {
-        return Err(Error::WAS_STILL_DRAWING);
+        return Err(Error::INVALID_CALL);
     }
     Ok(())
 }

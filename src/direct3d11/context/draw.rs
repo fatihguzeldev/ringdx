@@ -147,6 +147,9 @@ impl ContextState {
                 .get(slot)
                 .and_then(Option::as_ref)
             {
+                if view.levels.iter().any(|level| level.leased()) {
+                    return Err(Error::INVALID_CALL);
+                }
                 if textures[stage].len() <= slot {
                     textures[stage].resize(slot + 1, None);
                 }

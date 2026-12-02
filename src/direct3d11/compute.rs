@@ -39,14 +39,14 @@ impl ComputeShader {
 }
 
 pub(super) struct View {
-    storage: Rc<BufferStorage>,
+    pub(super) storage: Rc<BufferStorage>,
     elements: Range<u32>,
     layout: BufferLayout,
     counter: Option<(dxbc::CounterMode, BufferMemory)>,
 }
 
 #[derive(Clone)]
-pub struct BufferShaderResourceView(Device, Rc<View>);
+pub struct BufferShaderResourceView(pub(super) Device, pub(super) Rc<View>);
 
 #[derive(Clone)]
 pub struct BufferUnorderedAccessView(Device, Rc<View>);
@@ -211,9 +211,19 @@ impl View {
 }
 
 #[derive(Clone)]
-enum ShaderResource {
+pub(super) enum ShaderResource {
     Buffer(Rc<View>),
     Texture(Rc<ViewState>),
+}
+
+impl ShaderResource {
+    pub(super) fn same_view(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Buffer(a), Self::Buffer(b)) => Rc::ptr_eq(a, b),
+            (Self::Texture(a), Self::Texture(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]

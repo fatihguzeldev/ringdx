@@ -1,6 +1,9 @@
 use super::{Error, ImmediateContext, Result, replace};
 use crate::{
-    direct3d11::{FeatureLevel, SamplerDesc, SamplerState, ShaderResourceView, texture::ViewState},
+    direct3d11::{
+        BufferShaderResourceView, FeatureLevel, SamplerDesc, SamplerState, ShaderResourceView,
+        compute::ShaderResource, resources::BufferStorage, texture::ViewState,
+    },
     graphics::{
         AddressMode, Image,
         modern::{TextureDimension, TextureView},
@@ -27,7 +30,7 @@ pub(super) fn resource_index(stage: ResourceStage) -> Result<usize> {
 
 #[derive(Clone, Default)]
 pub(super) struct ResourceBindings {
-    pub(super) textures: [Vec<Option<Rc<ViewState>>>; DRAW_RESOURCE_STAGES],
+    pub(super) views: [Vec<Option<ShaderResource>>; DRAW_RESOURCE_STAGES],
     pub(super) samplers: [[Option<Rc<SamplerDesc>>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
 }
 
@@ -37,9 +40,33 @@ impl ResourceBindings {
     }
 
     pub(super) fn unbind_if(&mut self, overlaps: impl Fn(&ViewState) -> bool) -> bool {
+        self.unbind_matching(
+            |resource| matches!(resource, ShaderResource::Texture(view) if overlaps(view)),
+        )
+    }
+
+    pub(super) fn unbind_buffer(&mut self, storage: &Rc<BufferStorage>) -> bool {
+        self.unbind_matching(|resource| matches!(resource, ShaderResource::Buffer(view) if Rc::ptr_eq(&view.storage, storage)))
+    }
+
+    pub(super) fn uses_texture(&self, image: &Image) -> bool {
+        self.views
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|resource| matches!(resource, ShaderResource::Texture(view) if view.covers(image)))
+    }
+
+    pub(super) fn uses_buffer(&self, storage: &Rc<BufferStorage>) -> bool {
+        self.views.iter().flatten().flatten().any(
+            |resource| matches!(resource, ShaderResource::Buffer(view) if Rc::ptr_eq(&view.storage, storage)),
+        )
+    }
+
+    fn unbind_matching(&mut self, overlaps: impl Fn(&ShaderResource) -> bool) -> bool {
         let mut changed = false;
-        for view in self.textures.iter_mut().flatten() {
-            if view.as_ref().is_some_and(|view| overlaps(view)) {
+        for view in self.views.iter_mut().flatten() {
+            if view.as_ref().is_some_and(&overlaps) {
                 *view = None;
                 changed = true;
             }
@@ -64,18 +91,50 @@ impl ImmediateContext {
         slot: u32,
         view: Option<&ShaderResourceView>,
     ) -> Result<()> {
+        if view.is_some_and(|view| !self.0.same_object(&view.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.set_stage_resource(
+            stage,
+            slot,
+            view.map(|view| ShaderResource::Texture(view.1.clone())),
+        )
+    }
+
+    pub fn set_stage_buffer_resource(
+        &self,
+        stage: ResourceStage,
+        slot: u32,
+        view: Option<&BufferShaderResourceView>,
+    ) -> Result<()> {
+        if view.is_some_and(|view| !self.0.same_object(&view.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.set_stage_resource(
+            stage,
+            slot,
+            view.map(|view| ShaderResource::Buffer(view.1.clone())),
+        )
+    }
+
+    fn set_stage_resource(
+        &self,
+        stage: ResourceStage,
+        slot: u32,
+        view: Option<ShaderResource>,
+    ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
         let downlevel = self.check_sampling_stage(stage)?;
         let slot = slot as usize;
-        if slot >= SHADER_RESOURCE_SLOTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+        if slot >= SHADER_RESOURCE_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let state = self.context_state();
-        let mut bindings = state.bindings.borrow_mut();
-        let view = view
-            .filter(|view| !bindings.texture_output_overlaps(&view.1))
-            .map(|view| view.1.clone());
-        let slots = &mut bindings.resources.textures[resource_index(stage)?];
+        let mut bindings = self.context_state().bindings.borrow_mut();
+        let view = view.filter(|view| match view {
+            ShaderResource::Buffer(view) => !bindings.writes_buffer(&view.storage),
+            ShaderResource::Texture(view) => !bindings.texture_output_overlaps(view),
+        });
+        let slots = &mut bindings.resources.views[resource_index(stage)?];
         if downlevel
             && view.is_some()
             && slots.get(slot).is_none_or(Option::is_none)
@@ -92,7 +151,7 @@ impl ImmediateContext {
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
             slots.resize(slot + 1, None);
         }
-        if replace(&mut slots[slot], view, Rc::ptr_eq) {
+        if replace(&mut slots[slot], view, ShaderResource::same_view) {
             bindings.prepared = None;
         }
         Ok(())
@@ -108,10 +167,28 @@ impl ImmediateContext {
         slot: u32,
     ) -> Option<ShaderResourceView> {
         let bindings = self.context_state().bindings.borrow();
-        let view = bindings.resources.textures[resource_index(stage).ok()?]
+        let ShaderResource::Texture(view) = bindings.resources.views[resource_index(stage).ok()?]
             .get(slot as usize)?
-            .clone()?;
-        Some(ShaderResourceView(self.0.clone(), view))
+            .as_ref()?
+        else {
+            return None;
+        };
+        Some(ShaderResourceView(self.0.clone(), view.clone()))
+    }
+
+    pub fn stage_buffer_resource(
+        &self,
+        stage: ResourceStage,
+        slot: u32,
+    ) -> Option<BufferShaderResourceView> {
+        let bindings = self.context_state().bindings.borrow();
+        let ShaderResource::Buffer(view) = bindings.resources.views[resource_index(stage).ok()?]
+            .get(slot as usize)?
+            .as_ref()?
+        else {
+            return None;
+        };
+        Some(BufferShaderResourceView(self.0.clone(), view.clone()))
     }
 
     pub fn set_sampler(

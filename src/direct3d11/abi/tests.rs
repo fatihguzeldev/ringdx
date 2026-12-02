@@ -1402,6 +1402,70 @@ fn guest_sampled_bindings_keep_native_identity_and_stage_ownership() {
                 .unwrap();
             }
         }
+        let buffer_desc = [32u32, 0, 8 | 128, 0, 32, 0].map(u32::to_le_bytes).concat();
+        let desc = host.store(64, &buffer_desc);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateBuffer as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let buffer = memory::pointer(&host, out).unwrap();
+        let buffer_srv = [39u32, 11, 4, 2, 1, 0].map(u32::to_le_bytes).concat();
+        let desc = host.store(64, &buffer_srv);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateShaderResourceView as u32,
+            &[buffer, desc, out],
+        ))
+        .unwrap();
+        let buffer_srv = memory::pointer(&host, out).unwrap();
+        let uav_desc = [39u32, 1, 0, 8, 1].map(u32::to_le_bytes).concat();
+        let desc = host.store(64, &uav_desc);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateUnorderedAccessView as u32,
+            &[buffer, desc, out],
+        ))
+        .unwrap();
+        let buffer_uav = memory::pointer(&host, out).unwrap();
+        let pointer_width = memory::pointer_bytes(&host);
+        for [set, get, _, _] in stages {
+            for object in [view, buffer_srv] {
+                let at = host.store(160, &object.to_le_bytes()[..pointer_width]);
+                ready(process.invoke(&mut host, &mut backend, context, set as u32, &[4, 1, at]))
+                    .unwrap();
+                ready(process.invoke(&mut host, &mut backend, context, get as u32, &[4, 1, out]))
+                    .unwrap();
+                assert_eq!(memory::pointer(&host, out).unwrap(), object);
+            }
+        }
+        let at = host.store(160, &buffer_uav.to_le_bytes()[..pointer_width]);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            CSSetUnorderedAccessViews as u32,
+            &[0, 1, at, 0],
+        ))
+        .unwrap();
+        for [set, get, _, _] in stages {
+            ready(process.invoke(&mut host, &mut backend, context, get as u32, &[4, 1, out]))
+                .unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+            let at = host.store(160, &buffer_srv.to_le_bytes()[..pointer_width]);
+            ready(process.invoke(&mut host, &mut backend, context, set as u32, &[4, 1, at]))
+                .unwrap();
+            ready(process.invoke(&mut host, &mut backend, context, get as u32, &[4, 1, out]))
+                .unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        }
         ready(process.invoke(
             &mut host,
             &mut backend,

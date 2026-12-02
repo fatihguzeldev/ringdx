@@ -573,7 +573,12 @@ impl Process {
                     (Some(stage), true) => state.stage_sampler(stage, slot).map(Object::Sampler),
                     (Some(stage), false) => state
                         .stage_shader_resource(stage, slot)
-                        .map(Object::TextureSrv),
+                        .map(Object::TextureSrv)
+                        .or_else(|| {
+                            state
+                                .stage_buffer_resource(stage, slot)
+                                .map(Object::BufferSrv)
+                        }),
                     (None, _) => state.compute_sampler(slot).map(Object::Sampler),
                 };
                 (at(slot), object, interface)
@@ -590,6 +595,8 @@ impl Process {
                 match object.as_ref() {
                     Some(Object::Sampler(sampler)) if device.same_object(&sampler.device()) => {}
                     Some(Object::TextureSrv(view)) if device.same_object(&view.device()) => {}
+                    Some(Object::BufferSrv(view))
+                        if !is_sampler && device.same_object(&view.device()) => {}
                     None => {}
                     _ => return Err(Error::INVALID_ARGUMENT),
                 }
@@ -612,6 +619,9 @@ impl Process {
                 }
                 (Some(stage), Some(Object::TextureSrv(value))) => {
                     bind!(set_stage_shader_resource(stage, slot, Some(&value)))?
+                }
+                (Some(stage), Some(Object::BufferSrv(value))) => {
+                    bind!(set_stage_buffer_resource(stage, slot, Some(&value)))?
                 }
                 (Some(stage), None) if is_sampler => bind!(set_stage_sampler(stage, slot, None))?,
                 (Some(stage), None) => bind!(set_stage_shader_resource(stage, slot, None))?,

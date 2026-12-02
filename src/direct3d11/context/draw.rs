@@ -26,6 +26,7 @@ pub(super) struct PreparedDraw {
     indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; DRAW_RESOURCE_STAGES],
+    shader_resources: [Vec<Option<modern::StorageView>>; 3],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
@@ -352,9 +353,10 @@ impl ContextState {
             )
         {
             let (stage, slot) = (resource_index(texture.stage)?, texture.slot as usize);
-            if let Some(view) = bindings.resources.textures[stage]
-                .get(slot)
-                .and_then(Option::as_ref)
+            if let Some(crate::direct3d11::compute::ShaderResource::Texture(view)) =
+                bindings.resources.views[stage]
+                    .get(slot)
+                    .and_then(Option::as_ref)
             {
                 if view.levels.iter().any(|level| level.leased()) {
                     return Err(Error::INVALID_CALL);
@@ -363,6 +365,34 @@ impl ContextState {
                     textures[stage].resize(slot + 1, None);
                 }
                 textures[stage][slot] = Some(view.texture_view());
+            }
+        }
+        let mut shader_resources: [Vec<_>; 3] = Default::default();
+        let storage_stages = [
+            geometry
+                .as_ref()
+                .and_then(|plan| plan.stage.shader())
+                .map(|shader| shader.storage_buffers()),
+            tessellation
+                .as_ref()
+                .map(|plan| plan.hull.storage_buffers()),
+            tessellation
+                .as_ref()
+                .map(|plan| plan.domain.storage_buffers()),
+        ];
+        for (index, declarations) in storage_stages.into_iter().enumerate() {
+            let bindings = &bindings.resources.views[index + 2];
+            let views = &mut shader_resources[index];
+            for declaration in declarations.into_iter().flatten() {
+                let slot = declaration.slot as usize;
+                if let Some(crate::direct3d11::compute::ShaderResource::Buffer(view)) =
+                    bindings.get(slot).and_then(Option::as_ref)
+                {
+                    if views.len() <= slot {
+                        views.resize(slot + 1, None);
+                    }
+                    views[slot] = Some(view.packet(declaration.kind, None)?);
+                }
             }
         }
         let mut pixel_uavs = Default::default();
@@ -481,6 +511,7 @@ impl ContextState {
                 .transpose(),
             constants,
             textures,
+            shader_resources,
             pixel_uavs,
             pixel_storage_textures,
             samplers,
@@ -790,6 +821,7 @@ impl PreparedDraw {
                 vertex_constants: &pass.vertex_constants,
                 geometry_constants: &pass.geometry_constants,
                 resources: self.texture_bindings(dxbc::ResourceStage::Geometry),
+                shader_resources: &self.shader_resources[0],
                 stream_outputs: &pass.stream_outputs,
                 queries: stream_queries,
             }),
@@ -803,6 +835,8 @@ impl PreparedDraw {
                     domain_constants: &pass.domain_constants,
                     hull_resources: self.texture_bindings(dxbc::ResourceStage::Hull),
                     domain_resources: self.texture_bindings(dxbc::ResourceStage::Domain),
+                    hull_buffers: &self.shader_resources[1],
+                    domain_buffers: &self.shader_resources[2],
                 }),
             streams: &self.streams,
             indices,

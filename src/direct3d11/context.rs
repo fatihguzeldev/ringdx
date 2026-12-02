@@ -72,24 +72,17 @@ impl ContextState {
     }
 
     pub(super) fn texture_mapped(&self, image: &Image) {
-        self.update(|bindings| {
-            bindings
-                .resources
-                .textures
-                .iter()
-                .flatten()
-                .flatten()
-                .any(|view| view.covers(image))
-        });
+        self.update(|bindings| bindings.resources.uses_texture(image));
     }
 
     pub(super) fn buffer_updated(&self, resource: &Rc<BufferStorage>) {
         self.update(|bindings| {
-            bindings
-                .vertex
-                .iter()
-                .flatten()
-                .any(|bound| Rc::ptr_eq(&bound.resource, resource))
+            bindings.resources.uses_buffer(resource)
+                || bindings
+                    .vertex
+                    .iter()
+                    .flatten()
+                    .any(|bound| Rc::ptr_eq(&bound.resource, resource))
                 || bindings
                     .index
                     .as_ref()
@@ -209,7 +202,7 @@ impl Bindings {
     }
 
     pub(super) fn unbind_input_buffer(&mut self, resource: &Rc<BufferStorage>) {
-        let mut changed = false;
+        let mut changed = self.resources.unbind_buffer(resource);
         for vertex in &mut self.vertex {
             if vertex
                 .as_ref()

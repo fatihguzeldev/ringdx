@@ -662,6 +662,7 @@ deferred_bindings! {
     fn set_shader_resource(stage: ShaderStage, slot: u32, resource: Option<&ShaderResourceView>);
     fn set_sampler(stage: ShaderStage, slot: u32, sampler: Option<&SamplerState>);
     fn set_stage_shader_resource(stage: ResourceStage, slot: u32, resource: Option<&ShaderResourceView>);
+    fn set_stage_buffer_resource(stage: ResourceStage, slot: u32, resource: Option<&BufferShaderResourceView>);
     fn set_stage_sampler(stage: ResourceStage, slot: u32, sampler: Option<&SamplerState>);
     fn set_depth_stencil_state(state: Option<&DepthStencilState>, stencil_reference: u32);
     fn set_blend_state(state: Option<&BlendState>, blend_factor: Option<[f32; 4]>, sample_mask: u32);

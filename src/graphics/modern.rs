@@ -284,6 +284,7 @@ pub struct GeometryDraw<'a> {
     pub vertex_constants: &'a [Option<BufferMemory>],
     pub geometry_constants: &'a [Option<BufferMemory>],
     pub resources: TextureBindings<'a>,
+    pub shader_resources: &'a [Option<StorageView>],
     pub stream_outputs: &'a [Option<StreamOutputBuffer>; 4],
     pub queries: &'a [StreamOutputQueryScope],
 }
@@ -316,6 +317,8 @@ pub struct TessellationDraw<'a> {
     pub domain_constants: &'a [Option<BufferMemory>],
     pub hull_resources: TextureBindings<'a>,
     pub domain_resources: TextureBindings<'a>,
+    pub hull_buffers: &'a [Option<StorageView>],
+    pub domain_buffers: &'a [Option<StorageView>],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

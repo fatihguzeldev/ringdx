@@ -1,13 +1,12 @@
 use super::{
-    COLOR, ColorLayout, OUTPUT, RASTER, color_kind, depth_kind, depth_words, encode, kernel,
-    uniform,
+    COLOR, ColorLayout, Kind, OUTPUT, RASTER, depth_kind, depth_words, encode, kernel, uniform,
 };
 use crate::{
     graphics::{
         Cull, Image, Rect, RenderError, StencilState,
         modern::{
-            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, Pipeline, SoftwareStages,
-            SoftwareVertex, StorageView,
+            BufferData, BufferMemory, COLOR_TARGET_SLOTS, Dispatch, DispatchGroups, Draw, Pipeline,
+            SoftwareStages, SoftwareVertex, StorageView,
         },
         programmable::{Assembly, Blend, FillMode},
     },
@@ -34,6 +33,7 @@ pub(super) struct State {
     programs: HashMap<*const Pipeline, (Weak<Pipeline>, Rc<Program>)>,
     empty: Option<wgpu::Buffer>,
     empty_count: Option<wgpu::Buffer>,
+    combined_color: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
 }
@@ -54,13 +54,19 @@ struct Program {
     capture: Option<Capture>,
     output_registers: u32,
     position: u32,
+    color_slots: usize,
     setup: wgpu::ComputePipeline,
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<(wgpu::BindGroupLayout, bool)>,
 }
 
 impl Program {
-    fn new(device: &wgpu::Device, stages: &SoftwareStages, corners: u32) -> Result<Self> {
+    fn new(
+        device: &wgpu::Device,
+        draw: &Draw<'_>,
+        stages: &SoftwareStages,
+        corners: u32,
+    ) -> Result<Self> {
         let (outputs, capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
                 let translated = vertex
@@ -143,10 +149,17 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
             }
         }
         fragment.push_str("return dx_software_fragment(values, at_sample.position.z);\n}\n");
+        let color_slots = draw
+            .pipeline
+            .pixel_target_write_masks()
+            .iter()
+            .rposition(|&mask| mask != 0)
+            .map_or(1, |slot| slot + 1);
         writeln!(
             fragment,
             "const SOFTWARE_SAMPLE_FREQUENCY = {sample_frequency};
-             const SOFTWARE_CORNERS = {corners}u;"
+             const SOFTWARE_CORNERS = {corners}u;
+             const SOFTWARE_COLOR_SLOTS = {color_slots}u;"
         )
         .unwrap();
         let source = [
@@ -169,6 +182,7 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
             capture,
             output_registers,
             position,
+            color_slots,
             setup: kernel(device, label, &source, "software_setup"),
             draw,
             fragment_resources,
@@ -176,7 +190,171 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
     }
 }
 
+struct ColorTarget<'a> {
+    native: Option<super::native::Color<'a>>,
+    words: wgpu::Buffer,
+    offset: u64,
+    layout: ColorLayout,
+    mask: u8,
+}
+
+struct ColorBindings<'a> {
+    targets: Vec<(usize, ColorTarget<'a>)>,
+    combined: Option<wgpu::Buffer>,
+}
+
+impl ColorBindings<'_> {
+    fn buffer<'a>(&'a self, empty: &'a wgpu::Buffer) -> &'a wgpu::Buffer {
+        self.combined
+            .as_ref()
+            .or_else(|| self.targets.first().map(|(_, color)| &color.words))
+            .unwrap_or(empty)
+    }
+
+    fn read(
+        &self,
+        state: &mut super::native::State,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        for (_, target) in &self.targets {
+            if let Some(native) = &target.native {
+                native.read(state, device, encoder);
+            }
+            if let Some(combined) = &self.combined {
+                encoder.copy_buffer_to_buffer(
+                    &target.words,
+                    0,
+                    combined,
+                    target.offset,
+                    target.words.size(),
+                );
+            }
+        }
+    }
+
+    fn write(
+        &self,
+        state: &mut super::native::State,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        for (_, target) in &self.targets {
+            if let Some(combined) = &self.combined {
+                encoder.copy_buffer_to_buffer(
+                    combined,
+                    target.offset,
+                    &target.words,
+                    0,
+                    target.words.size(),
+                );
+            }
+            if let Some(native) = &target.native {
+                native.write(state, device, encoder);
+            }
+        }
+    }
+
+    fn append_params(&self, words: &mut Vec<u32>, draw: &Draw<'_>, slots: usize) {
+        let blend = |equation: Option<Blend>| {
+            equation.map_or([0; 4], |value| {
+                [
+                    value.source as u32,
+                    value.destination as u32,
+                    value.op as u32,
+                    0,
+                ]
+            })
+        };
+        let mut targets = self.targets.iter().peekable();
+        for slot in 0..slots {
+            if targets.peek().is_none_or(|(index, _)| *index != slot) {
+                words.extend([0; 16]);
+                continue;
+            }
+            let (_, target) = targets.next().unwrap();
+            let color = draw.color_outputs[slot];
+            words.extend([
+                (target.offset / 4) as u32,
+                target.layout.words(),
+                target.layout.kind as u32 | (u32::from(color.blend.is_some()) << 8),
+                u32::from(target.mask),
+            ]);
+            words.extend(target.layout.widths);
+            words.extend(blend(color.blend.map(|values| values[0])));
+            words.extend(blend(color.blend.map(|values| values[1])));
+        }
+    }
+}
+
 impl Renderer {
+    fn software_color_bindings<'a>(
+        &mut self,
+        draw: &Draw<'a>,
+        layouts: [Option<ColorLayout>; COLOR_TARGET_SLOTS],
+    ) -> Result<ColorBindings<'a>> {
+        let mut targets = Vec::new();
+        let mut bytes = 0;
+        for (slot, (image, layout)) in draw.targets.into_iter().zip(layouts).enumerate() {
+            let mask = draw.color_outputs[slot].write_mask
+                & draw.pipeline.pixel_target_write_masks()[slot];
+            let (Some(image), Some(layout), 1..=u8::MAX) = (image, layout, mask) else {
+                continue;
+            };
+            let native = if self.uses_packed_samples(image) {
+                None
+            } else {
+                Some(self.software_native_color(image)?)
+            };
+            let words = match &native {
+                Some(native) => native.words.clone(),
+                None => self.software_surface(image)?,
+            };
+            let offset = bytes;
+            bytes += words.size();
+            targets.push((
+                slot,
+                ColorTarget {
+                    native,
+                    words,
+                    offset,
+                    layout,
+                    mask,
+                },
+            ));
+        }
+        let combined = if targets.len() > 1 {
+            if bytes
+                > self
+                    .limits
+                    .max_storage_buffer_binding_size
+                    .min(self.limits.max_buffer_size)
+            {
+                return Err(RenderError::OutOfMemory);
+            }
+            let cache = &mut self.software.draw.combined_color;
+            if let Some(scratch) = cache.as_ref().filter(|scratch| scratch.size() >= bytes) {
+                Some(scratch.clone())
+            } else {
+                let scratch = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D software color target staging"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if bytes <= 16 * 1024 * 1024 {
+                    *cache = Some(scratch.clone());
+                }
+                Some(scratch)
+            }
+        } else {
+            None
+        };
+        Ok(ColorBindings { targets, combined })
+    }
+
     pub(in crate::webgpu) fn render_software(
         &mut self,
         draw: &Draw<'_>,
@@ -191,25 +369,30 @@ impl Renderer {
             Assembly::Triangles => (3, false),
             Assembly::TriangleStrip => (3, true),
         };
-        if draw.geometry.is_some()
-            || draw.raster.fill != FillMode::Solid
-            || draw.targets[1..].iter().any(Option::is_some)
-            || draw.targets[0].is_some_and(|image| color_kind(image.format()).is_none())
-        {
+        if draw.geometry.is_some() || draw.raster.fill != FillMode::Solid {
             return Err(RenderError::Unsupported);
         }
-        if let Some(image) = draw.targets[0] {
+        let mut color_layouts = [None; COLOR_TARGET_SLOTS];
+        for (slot, image) in draw.targets.into_iter().enumerate() {
+            let Some(image) = image else {
+                continue;
+            };
             use crate::shaders::dxbc::ComponentType;
-            let (expected, can_blend) = match color_kind(image.format()) {
-                Some(5) => (ComponentType::Uint, false),
-                Some(6) => (ComponentType::Sint, false),
+            let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
+            let (expected, can_blend) = match layout.kind {
+                Kind::Uint => (ComponentType::Uint, false),
+                Kind::Sint => (ComponentType::Sint, false),
                 _ => (ComponentType::Float, true),
             };
-            if draw.pipeline.pixel_target_components()[0].is_some_and(|kind| kind != expected)
-                || !can_blend && draw.color_outputs[0].blend.is_some()
+            if draw.pipeline.pixel_target_components()[slot].is_some_and(|kind| kind != expected)
+                || !can_blend && draw.color_outputs[slot].blend.is_some()
             {
                 return Err(RenderError::InvalidCall);
             }
+            if !self.uses_packed_samples(image) && !self.can_bridge_color(image) {
+                return Err(RenderError::Unsupported);
+            }
+            color_layouts[slot] = Some(layout);
         }
         let first_attachment = draw.attachments().next().ok_or(RenderError::InvalidCall)?;
         let samples = first_attachment.sample_count();
@@ -218,11 +401,6 @@ impl Renderer {
             && (draw.pipeline.pixel_target_write_masks()[0] & 8 == 0
                 || draw.pipeline.pixel_target_components()[0]
                     != Some(crate::shaders::dxbc::ComponentType::Float))
-        {
-            return Err(RenderError::Unsupported);
-        }
-        if draw.targets[0]
-            .is_some_and(|image| !self.uses_packed_samples(image) && !self.can_bridge_color(image))
         {
             return Err(RenderError::Unsupported);
         }
@@ -263,7 +441,7 @@ impl Renderer {
             state
                 .programs
                 .retain(|_, (owner, _)| owner.strong_count() > 0);
-            let program = Rc::new(Program::new(&self.device, stages, corners)?);
+            let program = Rc::new(Program::new(&self.device, draw, stages, corners)?);
             state
                 .programs
                 .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
@@ -298,17 +476,8 @@ impl Renderer {
                 })
             })
             .clone();
-        let native_color = match draw.targets[0] {
-            Some(image) if !self.uses_packed_samples(image) => {
-                Some(self.software_native_color(image)?)
-            }
-            _ => None,
-        };
-        let color = match (&native_color, draw.targets[0]) {
-            (Some(native), _) => native.words.clone(),
-            (None, Some(image)) => self.software_surface(image)?,
-            _ => empty.clone(),
-        };
+        let colors = self.software_color_bindings(draw, color_layouts)?;
+        let color = colors.buffer(&empty);
         let native_depth = match draw.depth {
             Some(image) if !self.uses_packed_samples(image) => {
                 Some(self.software_native_depth(image)?)
@@ -318,7 +487,7 @@ impl Renderer {
         let depth = match (&native_depth, draw.depth) {
             (Some(native), _) => native.words.clone(),
             (None, Some(image)) => self.software_surface(image)?,
-            _ => empty,
+            _ => empty.clone(),
         };
         let count = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software passed samples"),
@@ -420,9 +589,7 @@ impl Renderer {
             })
             .transpose()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if let Some(native) = &native_color {
-            native.read(&mut self.software.native, &self.device, &mut encoder);
-        }
+        colors.read(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
         }
@@ -503,10 +670,14 @@ impl Renderer {
                 draw,
                 scissor,
                 first_attachment,
-                primitives_on_page,
                 &program,
                 !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
-                [first_captured, u32::from(captured.is_some() || assemble)],
+                [
+                    primitives_on_page,
+                    first_captured,
+                    u32::from(captured.is_some() || assemble),
+                ],
+                &colors,
             );
             let config = uniform(&self.device, &words);
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -532,7 +703,7 @@ impl Renderer {
                 &[
                     (0, output),
                     (1, &primitives),
-                    (2, &color),
+                    (2, color),
                     (3, &depth),
                     (4, &config),
                     (5, &count),
@@ -550,9 +721,7 @@ impl Renderer {
             }
             first += page_units;
         }
-        if let Some(native) = &native_color {
-            native.write(&mut self.software.native, &self.device, &mut encoder);
-        }
+        colors.write(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {
             let stencil_write = draw
                 .raster
@@ -654,13 +823,12 @@ fn params(
     draw: &Draw<'_>,
     scissor: Rect,
     attachment: &Image,
-    primitives: u32,
     program: &Program,
     count: bool,
-    [first, bounded]: [u32; 2],
+    [primitives, first, bounded]: [u32; 3],
+    colors: &ColorBindings<'_>,
 ) -> Vec<u32> {
     let viewport = draw.viewport;
-    let color = draw.color_outputs[0];
     let depth_format = draw
         .depth
         .and_then(|image| depth_kind(image.format()))
@@ -679,18 +847,7 @@ fn params(
             ]
         })
     };
-    let blend = |equation: Option<Blend>| {
-        equation.map_or([0; 4], |value| {
-            [
-                value.source as u32,
-                value.destination as u32,
-                value.op as u32,
-                0,
-            ]
-        })
-    };
-    let color_layout = draw.targets[0].and_then(|image| ColorLayout::select(image.format()));
-    let mut words = Vec::with_capacity(72);
+    let mut words = Vec::with_capacity(52 + 16 * program.color_slots);
     words.extend(
         [
             viewport.x,
@@ -730,14 +887,6 @@ fn params(
     ]);
     words.extend(stencil(draw.raster.stencil));
     words.extend(stencil(draw.raster.ccw_stencil.or(draw.raster.stencil)));
-    words.extend([
-        u32::from(draw.targets[0].is_some()),
-        color_layout.map_or(2, |layout| layout.kind as u32),
-        u32::from(color.write_mask & draw.pipeline.pixel_target_write_masks()[0]),
-        u32::from(color.blend.is_some()),
-    ]);
-    words.extend(blend(color.blend.map(|values| values[0])));
-    words.extend(blend(color.blend.map(|values| values[1])));
     words.extend(draw.blend_constant.map(f32::to_bits));
     words.extend([
         first,
@@ -745,18 +894,12 @@ fn params(
         draw.raster.depth_bias as u32,
         draw.depth_bias_clamp.to_bits(),
     ]);
-    words.extend(color_layout.map_or([8; 4], |layout| layout.widths));
-    words.extend([
-        color_layout.map_or(1, ColorLayout::words),
-        u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
-        0,
-        0,
-    ]);
     words.extend([
         u32::from(draw.depth_clip_enable),
         u32::from(draw.front_counter_clockwise),
         draw.line_rasterization as u32,
-        0,
+        u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
     ]);
+    colors.append_params(&mut words, draw, program.color_slots);
     words
 }

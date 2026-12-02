@@ -285,6 +285,58 @@ impl Probe {
         context.draw(renderer, 3, 0).map_err(js)?;
         read(renderer, &textures[0], [32, 255, 64, 255]).await?;
         read(renderer, &textures[1], [0, 255, 64, 255]).await?;
+        context.set_rasterizer_state(None).map_err(js)?;
+        context.set_depth_stencil_state(None, 0).map_err(js)?;
+        context.set_blend_state(None, None, 0x55).map_err(js)?;
+        for samples in [4, 8] {
+            let mut colors = Vec::new();
+            let mut targets = Vec::new();
+            for _ in 0..COLOR_TARGET_SLOTS {
+                let color = device
+                    .create_multisampled_texture_2d(desc, samples)
+                    .map_err(js)?;
+                let view = device.create_render_target_view(&color).map_err(js)?;
+                context
+                    .clear_render_target_view(renderer, &view, [0., 0., 0.25, 1.])
+                    .map_err(js)?;
+                colors.push(color);
+                targets.push(Some(view));
+            }
+            let depth = device
+                .create_multisampled_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind::DEPTH_STENCIL,
+                        format: PixelFormat::Z24S8,
+                        ..desc
+                    },
+                    samples,
+                )
+                .map_err(js)?;
+            let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+            context
+                .clear_depth_stencil_view(renderer, &depth, Some(1.), Some(0))
+                .map_err(js)?;
+            context
+                .set_render_target_slots(
+                    &targets.iter().map(Option::as_ref).collect::<Vec<_>>(),
+                    Some(&depth),
+                )
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            for (slot, color) in colors.iter().enumerate() {
+                context
+                    .resolve_texture_2d(renderer, (&textures[slot], 0, 0), (color, 0, 0))
+                    .map_err(js)?;
+                let red = (((slot + 1) as f32 / 8.) * 255.).round() as u8;
+                read(
+                    renderer,
+                    &textures[slot],
+                    [red.div_ceil(2), 64, if slot == 2 { 64 } else { 32 }, 255],
+                )
+                .await
+                .map_err(|err| js(format!("{samples}x target {slot}: {err:?}")))?;
+            }
+        }
         Ok(())
     }
 }

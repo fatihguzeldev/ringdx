@@ -118,6 +118,7 @@ fn integrated_software_draw_accepts_core_wgsl() {
 struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32 }
 const SOFTWARE_SAMPLE_FREQUENCY = false;
 const SOFTWARE_CORNERS = 3u;
+const SOFTWARE_COLOR_SLOTS = 2u;
 fn software_fragment(row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>) -> DxSoftwareFragment {
     var result:DxSoftwareFragment;
     result.survives=true;

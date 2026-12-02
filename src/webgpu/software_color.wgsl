@@ -284,3 +284,17 @@ fn raster_encode_color(bits: vec4<u32>, widths: vec4<u32>, kind: u32) -> vec4<u3
     }
     return channels;
 }
+
+fn raster_decode_uint_color(bits: vec4<u32>, widths: vec4<u32>) -> vec4<u32> {
+    return select(bits, vec4<u32>(0u, 0u, 0u, 1u), widths == vec4<u32>(0u));
+}
+
+fn raster_decode_sint_color(bits: vec4<u32>, widths: vec4<u32>) -> vec4<i32> {
+    var color = vec4<i32>(0, 0, 0, 1);
+    for (var lane = 0u; lane < 4u; lane++) {
+        if widths[lane] != 0u {
+            color[lane] = raster_sign_extend(bits[lane], widths[lane]);
+        }
+    }
+    return color;
+}

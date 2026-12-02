@@ -948,6 +948,7 @@ impl Probe {
             (TypedFormat::R16Float, 1, 8),
             (TypedFormat::Rg32Float, 2, 4),
             (TypedFormat::Rg32Float, 2, 8),
+            (TypedFormat::Rgba16Float, 4, 4),
             (TypedFormat::Rgba16Float, 4, 8),
             (TypedFormat::Rgba32Float, 4, 4),
         ] {
@@ -995,7 +996,9 @@ impl Probe {
             ctx.clear_render_target_view(renderer, &rtv, [0.5, 0.25, 0.75, 1.0])
                 .map_err(fail)?;
 
+            ctx.begin_occlusion_query(&query).map_err(fail)?;
             ctx.draw(renderer, 3, 0).map_err(fail)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(fail)?;
 
             ctx.resolve_texture_2d(renderer, (&render, 0, 0), (&multisample, 0, 0))
                 .map_err(fail)?;
@@ -1050,6 +1053,11 @@ impl Probe {
                     }
                 }
                 map.unmap().map_err(fail)?;
+            }
+            if ctx.get_occlusion_query_data(&query).map_err(fail)? != Some(6) {
+                return Err(js(format!(
+                    "{samples}x {format:?} did not count six masked samples"
+                )));
             }
             ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
                 .map_err(fail)?;

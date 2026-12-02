@@ -1,6 +1,6 @@
 use crate::graphics::{PixelFormat, TypedFormat as F};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 #[repr(u32)]
 pub(super) enum Kind {
     Float = 0,
@@ -13,7 +13,7 @@ pub(super) enum Kind {
     MiniFloat = 7,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) struct ColorLayout {
     pub(super) kind: Kind,
     pub(super) widths: [u32; 4],

@@ -691,17 +691,8 @@ enum PlaneValue {
 impl PlaneValue {
     fn source(self) -> &'static str {
         match self {
-            Self::Unsigned => {
-                "select(bits, vec4<u32>(0u, 0u, 0u, 1u), params.widths == vec4<u32>(0u))"
-            }
-            Self::Signed => {
-                "vec4<i32>(
-                integer_component(bits.r, params.widths.r, 0u),
-                integer_component(bits.g, params.widths.g, 1u),
-                integer_component(bits.b, params.widths.b, 2u),
-                integer_component(bits.a, params.widths.a, 3u)
-            )"
-            }
+            Self::Unsigned => "raster_decode_uint_color(bits, params.widths)",
+            Self::Signed => "raster_decode_sint_color(bits, params.widths)",
             Self::Float => "raster_decode_float_color(bits, params.widths, params.shape.y)",
             Self::Normalized => {
                 "raster_decode_float_color(bits, params.widths, RASTER_COLOR_UNORM)"

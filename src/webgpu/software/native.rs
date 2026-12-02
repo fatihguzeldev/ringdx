@@ -1,20 +1,9 @@
-use super::{COLOR, OUTPUT, RASTER, color_kind, encode, kernel, uniform};
+use super::{COLOR, ColorLayout, Kind, OUTPUT, RASTER, color_kind, encode, kernel, uniform};
 use crate::{
-    graphics::{Image, PixelFormat, RenderError, TypedFormat},
+    graphics::{Image, PixelFormat, RenderError},
     webgpu::{Renderer, Resident, Result},
 };
 use std::{collections::HashMap, rc::Rc};
-
-pub(super) fn supports(format: PixelFormat) -> bool {
-    matches!(
-        format,
-        PixelFormat::Abgr8888
-            | PixelFormat::Argb8888
-            | PixelFormat::Abgr8888Srgb
-            | PixelFormat::Argb8888Srgb
-            | PixelFormat::Typed(TypedFormat::Rgba8Uint | TypedFormat::Rgba8Sint)
-    ) || matches!(format, PixelFormat::Typed(typed) if typed.packed16_channels().is_some())
-}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -27,7 +16,7 @@ pub(super) struct State {
 struct ColorTransferKey {
     format: wgpu::TextureFormat,
     samples: u32,
-    packed: Option<[u32; 4]>,
+    color: ColorLayout,
 }
 
 struct ColorTransfer {
@@ -60,7 +49,17 @@ impl Renderer {
     }
 
     pub(super) fn can_bridge_color(&self, image: &Image) -> bool {
-        self.raw_color_transfer(image) || supports(image.format())
+        if ColorLayout::select(image.format()).is_none() {
+            return false;
+        }
+        match image.format() {
+            PixelFormat::Typed(format) => {
+                self.raw_color_transfer(image)
+                    || super::super::typed::Layout::color_attachment(format, self.device.features())
+                        .is_some()
+            }
+            format => format.rgba8_target(),
+        }
     }
 
     pub(super) fn software_native_color<'a>(&mut self, image: &'a Image) -> Result<Color<'a>> {
@@ -121,14 +120,10 @@ impl Color<'_> {
         } else {
             format
         };
-        let packed = match self.image.format() {
-            PixelFormat::Typed(format) => format.packed16_channels(),
-            _ => None,
-        };
         let key = ColorTransferKey {
             format,
             samples: self.image.sample_count(),
-            packed,
+            color: ColorLayout::select(self.image.format()).unwrap(),
         };
         state
             .colors
@@ -284,47 +279,38 @@ impl RawColor {
 
 impl ColorTransfer {
     fn new(device: &wgpu::Device, key: ColorTransferKey) -> Self {
-        use wgpu::TextureFormat as Format;
         let ColorTransferKey {
             format,
             samples,
-            packed,
+            color,
         } = key;
-        let widths = packed.map(|[r, g, b, a]| format!("vec4<u32>({r}u,{g}u,{b}u,{a}u)"));
-        let packed_read;
-        let packed_write;
-        let (component, read_value, write_value) = match format {
-            Format::Rgba32Float => {
-                let widths = widths.as_ref().unwrap();
-                packed_read = format!(
-                    "raster_encode_color(bitcast<vec4<u32>>(value), {widths}, RASTER_COLOR_UNORM)"
-                );
-                packed_write =
-                    format!("raster_decode_float_color(value, {widths}, RASTER_COLOR_UNORM)");
-                ("f32", packed_read.as_str(), packed_write.as_str())
-            }
-            Format::Rgba8Uint => ("u32", "value", "value"),
-            Format::Rgba8Sint => (
+        let [r, g, b, a] = color.widths;
+        let width = format!("vec4<u32>({r}u,{g}u,{b}u,{a}u)");
+        let words = color.words();
+        let read_kind = if color.kind == Kind::Srgb {
+            Kind::Unorm
+        } else {
+            color.kind
+        } as u32;
+        let (component, read_bits, write_value) = match color.kind {
+            Kind::Uint => (
+                "u32",
+                "sample_value",
+                format!("raster_decode_uint_color(bits, {width})"),
+            ),
+            Kind::Sint => (
                 "i32",
-                "bitcast<vec4<u32>>(value) & vec4<u32>(255u)",
-                "bitcast<vec4<i32>>(value << vec4<u32>(24u)) >> vec4<u32>(24u)",
+                "bitcast<vec4<u32>>(sample_value)",
+                format!("raster_decode_sint_color(bits, {width})"),
             ),
-            Format::Bgra8Unorm => (
+            _ => (
                 "f32",
-                "vec4<u32>(round(value * 255.0))",
-                "vec4<f32>(value) / 255.0",
+                "bitcast<vec4<u32>>(sample_value)",
+                format!(
+                    "raster_decode_float_color(bits, {width}, {}u)",
+                    color.kind as u32
+                ),
             ),
-            Format::Bgra8UnormSrgb => (
-                "f32",
-                "vec4<u32>(round(value * 255.0))",
-                "vec4<f32>(
-                    raster_srgb_decode(f32(value.r) / 255.0),
-                    raster_srgb_decode(f32(value.g) / 255.0),
-                    raster_srgb_decode(f32(value.b) / 255.0),
-                    f32(value.a) / 255.0
-                )",
-            ),
-            _ => unreachable!("native color transfer requires a supported packed format"),
         };
         let texture = if samples == 1 {
             "texture_2d"
@@ -332,14 +318,6 @@ impl ColorTransfer {
             "texture_multisampled_2d"
         };
         let load_argument = if samples == 1 { "0" } else { "i32(sample)" };
-        let pack = widths.as_ref().map_or_else(
-            || "rgba.r | (rgba.g << 8u) | (rgba.b << 16u) | (rgba.a << 24u)".to_owned(),
-            |widths| format!("raster_pack_color(rgba, {widths}).x"),
-        );
-        let unpack = widths.as_ref().map_or_else(
-            || "(vec4<u32>(raw) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u)".to_owned(),
-            |widths| format!("raster_unpack_color(vec4<u32>(raw), {widths})"),
-        );
         let read_source = format!(
             "
 @group(0) @binding(0) var<storage, read_write> words: array<u32>;
@@ -350,9 +328,13 @@ fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {{
     if any(id.xy >= size.xy) {{ return; }}
     let base = (id.x + id.y * size.x) * size.z;
     for (var sample = 0u; sample < size.z; sample++) {{
-        let value = textureLoad(pixels, vec2<i32>(id.xy), {load_argument});
-        let rgba = {read_value};
-        words[base + sample] = {pack};
+        let sample_value = textureLoad(pixels, vec2<i32>(id.xy), {load_argument});
+        let raw = raster_encode_color({read_bits}, {width}, {read_kind}u);
+        let packed = raster_pack_color(raw, {width});
+        let first = (base + sample) * {words}u;
+        for (var word = 0u; word < {words}u; word++) {{
+            words[first + word] = packed[word];
+        }}
     }}
 }}
 "
@@ -376,8 +358,12 @@ fn screen(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {{
 fn write_native(@builtin(position) position: vec4<f32>{sample_input}) -> @location(0) vec4<{component}> {{
     let pixel = vec2<u32>(position.xy);
     let base = (pixel.x + pixel.y * size.x) * size.z;
-    let raw = words[base + {sample_index}];
-    let value = {unpack};
+    let first = (base + {sample_index}) * {words}u;
+    var packed: vec4<u32>;
+    for (var word = 0u; word < {words}u; word++) {{
+        packed[word] = words[first + word];
+    }}
+    let bits = raster_unpack_color(packed, {width});
     return {write_value};
 }}
 "
@@ -414,11 +400,7 @@ fn write_native(@builtin(position) position: vec4<f32>{sample_input}) -> @locati
             multiview_mask: None,
             cache: None,
         });
-        let read_source = if packed.is_some() {
-            [RASTER, OUTPUT, COLOR, &read_source].join("\n")
-        } else {
-            read_source
-        };
+        let read_source = [RASTER, OUTPUT, COLOR, &read_source].join("\n");
         let read = kernel(
             device,
             "D3D11 native sample read",

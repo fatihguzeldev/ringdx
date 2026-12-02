@@ -1474,6 +1474,7 @@ pub fn buffer_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
 enum ExtendedResource {
     Buffer,
     Texture,
+    Multisample(u32),
 }
 
 const RAW_T4: [u32; 3] = [0x0300_00a1, 0x0010_7000, 4];
@@ -1617,6 +1618,7 @@ fn triangle_tessellation_pair(
             ExtendedResource::Buffer => {
                 hull.splice(color..color + 7, structured_load(0x0010_20f2, 1, 0, 4));
             }
+            ExtendedResource::Multisample(_) => unreachable!(),
         }
         let factor = hull
             .windows(3)
@@ -1643,6 +1645,7 @@ fn triangle_tessellation_pair(
                         .chain(raw_load(0x0010_2042, 1, 28)),
                 );
             }
+            ExtendedResource::Multisample(_) => unreachable!(),
         }
     }
     if primitive_id {
@@ -1829,6 +1832,48 @@ pub fn sampled_geometry_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn multisampled_geometry_shader(samples: u32) -> Vec<u8> {
+    control_point_geometry_shader(3, 3, Some(ExtendedResource::Multisample(samples)))
+}
+
+#[allow(dead_code)]
+pub fn multisampled_vertex_shader(samples: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let program = [
+        0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555,
+        0x0300_005f, 0x0010_10f2, 0,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
+        0x0c00_002e, 0x0010_20f2, 1, 0x4002, 0, 0, 0, 0,
+        0x0010_7e46, 4, 0x4001, 2,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &program,
+    )
+}
+
+#[allow(dead_code)]
+pub fn compute_ms_load_shader(samples: u32, sample: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let program = [
+        0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555,
+        0x0400_009e, 0x0011_e000, 0, 16, // dcl_uav_structured u0, stride=16
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+        0x0c00_002e, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0,
+        0x0010_7e46, 4, 0x4001, sample,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x4001, 0, 0x4001, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &program)
+}
+
+#[allow(dead_code)]
 pub fn buffer_geometry_shader() -> Vec<u8> {
     control_point_geometry_shader(3, 3, Some(ExtendedResource::Buffer))
 }
@@ -1855,6 +1900,9 @@ fn control_point_geometry_shader(
             program.extend(SAMPLER_S2);
         }
         Some(ExtendedResource::Buffer) => program.extend(STRUCTURED_T4),
+        Some(ExtendedResource::Multisample(samples)) => {
+            program.extend([0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555]);
+        }
         None => {}
     }
     for vertex in [0, 1, rows - 1] {
@@ -1879,6 +1927,20 @@ fn control_point_geometry_shader(
         match resource {
             Some(ExtendedResource::Texture) => program.extend(sample_level(0x0010_2042)),
             Some(ExtendedResource::Buffer) => program.extend(structured_load(0x0010_2042, 1, 0, 4)),
+            Some(ExtendedResource::Multisample(_)) => program.extend([
+                0x0c00_002e,
+                0x0010_2042,
+                1,
+                0x4002,
+                0,
+                0,
+                0,
+                0,
+                0x0010_7006,
+                4,
+                0x4001,
+                2, // ld_ms o1.z, l(0,0,0,0), t4.xxxx, sample2
+            ]),
             None => {}
         }
         program.push(0x0100_0013);

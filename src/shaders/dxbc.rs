@@ -396,7 +396,15 @@ impl TextureUse {
     pub(crate) const fn uses_array_samples(self) -> bool {
         matches!(self.dimension, TextureDimension::D2MsArray)
             || matches!(self.dimension, TextureDimension::D2Ms)
-                && (self.samples == 8 || self.array_samples)
+                && (self.samples == 8
+                    || self.array_samples
+                    || matches!(
+                        self.stage,
+                        ResourceStage::Compute
+                            | ResourceStage::Geometry
+                            | ResourceStage::Hull
+                            | ResourceStage::Domain
+                    ))
     }
 
     pub const fn binding(self) -> u32 {
@@ -474,7 +482,6 @@ pub struct VertexCapture {
 }
 
 impl Shader {
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn with_sample_arrays(&self, slots: u128) -> Self {
         let mut shader = self.clone();
         for binding in &mut shader.program.textures {
@@ -517,7 +524,23 @@ impl Shader {
         if output_registers == 0 {
             return Err(ShaderError::invalid(0, "vertex capture has no outputs"));
         }
-        let source = wgsl::emit_vertex_capture(self, input_registers, output_registers);
+        let slots = self
+            .program
+            .textures
+            .iter()
+            .filter(|texture| {
+                texture.dimension == TextureDimension::D2Ms && !texture.uses_array_samples()
+            })
+            .fold(0u128, |slots, texture| slots | (1u128 << texture.slot));
+        // A compute capture accepts the same SRV whether its backing is native or packed.
+        let specialized;
+        let shader = if slots != 0 {
+            specialized = self.with_sample_arrays(slots);
+            &specialized
+        } else {
+            self
+        };
+        let source = wgsl::emit_vertex_capture(shader, input_registers, output_registers);
         Ok(VertexCapture {
             program: ComputeShader {
                 source,
@@ -526,7 +549,7 @@ impl Shader {
                 constants: self.program.constants.clone(),
                 storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
                 counters: Vec::new(),
-                textures: self.program.textures.clone(),
+                textures: shader.program.textures.clone(),
                 samplers: self.program.samplers.clone(),
                 pairs: self.program.sample_pairs.clone(),
                 uses_texture_load: self.uses_texture_load(),

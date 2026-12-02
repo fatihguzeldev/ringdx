@@ -488,6 +488,54 @@ fn geometry_hull_and_domain_share_bounded_buffer_srv_lowering() {
 }
 
 #[test]
+fn compute_and_captured_multisample_loads_use_sample_planes() {
+    use ringdx::shaders::dxbc::{ComputeShader, GeometryShader};
+    for samples in [0, 4, 8] {
+        let compute = ComputeShader::parse(&fixtures::compute_ms_load_shader(samples, 2)).unwrap();
+        let geometry =
+            GeometryShader::parse(&fixtures::multisampled_geometry_shader(samples)).unwrap();
+        let vertex = Shader::parse(
+            &fixtures::multisampled_vertex_shader(samples),
+            ShaderStage::Vertex,
+        )
+        .unwrap();
+        let capture = vertex.vertex_capture().unwrap();
+        for (source, binding) in [
+            (compute.source(), 4),
+            (geometry.source(), 4),
+            (capture.program.source(), 148),
+        ] {
+            assert!(source.contains(&format!("dx_tex{binding}: texture_2d_array<f32>")));
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
+        if samples != 8 {
+            let pixel = Shader::parse(
+                &fixtures::multisample_texture_load_shader(samples, 2),
+                ShaderStage::Pixel,
+            )
+            .unwrap();
+            let render = Pipeline::link(&vertex, &pixel).unwrap();
+            assert!(
+                render
+                    .source()
+                    .contains("dx_tex148: texture_multisampled_2d<f32>")
+            );
+            assert!(
+                render
+                    .source()
+                    .contains("dx_tex4: texture_multisampled_2d<f32>")
+            );
+        }
+    }
+}
+
+#[test]
 fn geometry_output_limit_counts_declared_components() {
     use ringdx::shaders::dxbc::GeometryShader;
 

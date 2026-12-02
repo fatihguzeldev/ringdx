@@ -884,10 +884,14 @@ impl Renderer {
                 }
                 if view.aspect != TextureAspect::Color {
                     self.depth_shader_view(view)?
-                } else if binding.dimension == TextureDimension::D2MsArray {
-                    self.multisampled_color_array(view)?
                 } else if binding.uses_array_samples() {
-                    self.software_sampled_planes(&view.levels[0])?
+                    if binding.dimension == TextureDimension::D2Ms
+                        && self.uses_packed_samples(&view.levels[0])
+                    {
+                        self.software_sampled_planes(&view.levels[0])?
+                    } else {
+                        self.multisampled_color_array(view)?
+                    }
                 } else if view.dimension == TextureDimension::D2Ms {
                     let resident = self.realize(&view.levels[0], false)?;
                     resident

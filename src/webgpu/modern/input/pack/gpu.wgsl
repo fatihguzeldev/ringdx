@@ -2,6 +2,7 @@ struct Params {
     geometry: vec4u,
     grid: vec4u,
     index_bounds: vec4u,
+    stepping: vec4u,
     attributes: array<vec4u, 32>,
 }
 
@@ -29,7 +30,8 @@ fn copy_row(row: u32, source_row: u32) {
 fn pack_stream(@builtin(global_invocation_id) id: vec3u) {
     let row = id.x + id.y * params.grid.y;
     if row < params.geometry.w {
-        copy_row(row, row);
+        let step = params.stepping.x;
+        copy_row(row, select(0u, row / max(step, 1u), step != 0u));
     }
 }
 

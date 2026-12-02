@@ -268,7 +268,12 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
 
-        if draw.tessellation.is_some() {
+        if draw.tessellation.is_some()
+            || draw.pipeline.has_stepped_instances()
+            || (arguments.cpu_contents().is_some()
+                && (draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
+                    || input::needs_vertex_pull(draw.pipeline.inputs(), &self.limits)))
+        {
             if arguments.is_initial_zero() {
                 return Ok(());
             }
@@ -726,7 +731,11 @@ impl Renderer {
             available_streams,
             indirect.is_none() && remap.is_none(),
         )?;
-        if overflow || validated.repair || validated.gather || (pulled && !already_packed) {
+        if overflow
+            || validated.repair
+            || validated.gather
+            || (!already_packed && (pulled || draw.pipeline.has_stepped_instances()))
+        {
             let mut cache = std::mem::take(&mut self.modern.packed);
             let packed = cache.prepare(self, draw, validated.vertices, validated.gather);
             self.modern.packed = cache;

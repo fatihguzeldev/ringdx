@@ -155,6 +155,10 @@ impl ContextState {
             }
             _ => return Err(Error::INVALID_CALL),
         };
+        let raster = modern::Pipeline {
+            instance_steps: layout.map_or([1; super::VERTEX_SLOTS], |layout| layout.instance_steps),
+            ..raster
+        };
         #[cfg(target_arch = "wasm32")]
         let raster = {
             let captured = if let Some(plan) = &geometry_plan {

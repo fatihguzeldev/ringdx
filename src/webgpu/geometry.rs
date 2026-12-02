@@ -547,7 +547,12 @@ impl Renderer {
                     .attributes
                     .iter()
                     .filter(|attribute| attribute.location < input.registers);
-                params[4] = [attrs.clone().count() as u32, groups[0] * THREADS, 0, 0];
+                params[4] = [
+                    attrs.clone().count() as u32,
+                    groups[0] * THREADS,
+                    0,
+                    draw.pipeline.instance_steps[layout.slot as usize],
+                ];
                 for (i, attribute) in attrs.enumerate() {
                     let format = match attribute.format {
                         VertexFormat::Uint8x4 => 1,

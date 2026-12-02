@@ -76,7 +76,9 @@ fn assemble(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
 
-    let row = select(indexes.x, params.draw.z + instance, params.stream.z != 0u);
+    let step = params.copy.w;
+    let instance_row = params.draw.z + select(0u, instance / max(step, 1u), step != 0u);
+    let row = select(indexes.x, instance_row, params.stream.z != 0u);
     let source_offset = params.stream.x + row * params.stream.y;
     for (var i = 0u; i < params.copy.x; i += 1u) {
         let field = params.fields[i];

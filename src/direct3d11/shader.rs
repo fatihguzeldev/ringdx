@@ -47,6 +47,7 @@ pub struct InputLayout(pub(super) Device, pub(super) Rc<LayoutState>);
 pub(super) struct LayoutState {
     shader: Rc<dxbc::Shader>,
     pub(super) inputs: Vec<VertexInput>,
+    pub(super) instance_steps: [u32; VERTEX_SLOTS],
 }
 
 impl InputLayout {
@@ -94,6 +95,27 @@ impl Device {
         elements: &[InputElement<'_>],
         vertex: &VertexShader,
     ) -> Result<InputLayout> {
+        self.input_layout(elements, None, vertex)
+    }
+
+    pub fn create_input_layout_with_step_rates(
+        &self,
+        elements: &[InputElement<'_>],
+        steps: &[u32],
+        vertex: &VertexShader,
+    ) -> Result<InputLayout> {
+        if steps.len() != elements.len() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.input_layout(elements, Some(steps), vertex)
+    }
+
+    fn input_layout(
+        &self,
+        elements: &[InputElement<'_>],
+        steps: Option<&[u32]>,
+        vertex: &VertexShader,
+    ) -> Result<InputLayout> {
         self.dxgi_device().check_live()?;
         if !self.same_object(&vertex.0) || elements.len() > VERTEX_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
@@ -106,18 +128,23 @@ impl Device {
         let mut slots: [Option<VertexInput>; VERTEX_SLOTS] = Default::default();
         let mut relative_end = [0u32; VERTEX_SLOTS];
         let mut classification = [None; VERTEX_SLOTS];
+        let mut instance_steps = [1; VERTEX_SLOTS];
         let mut supplied = 0usize;
         let signature = vertex.1.inputs();
         for (i, element) in elements.iter().enumerate() {
             let slot = element.slot as usize;
+            let step = steps.map_or(u32::from(element.per_instance), |steps| steps[i]);
             if slot >= max_slots
                 || element.semantic.is_empty()
                 || elements[..i].iter().any(|other| {
                     other.semantic.eq_ignore_ascii_case(element.semantic)
                         && other.semantic_index == element.semantic_index
                 })
-                || classification[slot]
-                    .is_some_and(|per_instance| per_instance != element.per_instance)
+                || !element.per_instance && step != 0
+                || classification[slot].is_some_and(|per_instance| {
+                    per_instance != element.per_instance
+                        || (per_instance && instance_steps[slot] != step)
+                })
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -125,6 +152,9 @@ impl Device {
                 return Err(Error::UNSUPPORTED);
             }
             classification[slot] = Some(element.per_instance);
+            if element.per_instance {
+                instance_steps[slot] = step;
+            }
             let offset = if element.offset == u32::MAX {
                 relative_end[slot]
             } else {
@@ -171,6 +201,7 @@ impl Device {
             Rc::new(LayoutState {
                 shader: vertex.1.clone(),
                 inputs,
+                instance_steps,
             }),
         ))
     }

@@ -239,3 +239,139 @@ async fn verify_vertex_streams(
     }
     Ok(())
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_modern_instance_steps(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi,
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+        };
+        let renderer = &mut self.renderer;
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(5)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+            .map_err(js)?;
+        let layout = [
+            InputElement {
+                semantic: "POSITION",
+                semantic_index: 0,
+                format: VertexFormat::Float4,
+                slot: 0,
+                offset: 0,
+                per_instance: false,
+            },
+            InputElement {
+                semantic: "COLOR",
+                semantic_index: 0,
+                format: VertexFormat::Float4,
+                slot: 1,
+                offset: 0,
+                per_instance: true,
+            },
+        ];
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_cull_mode(Cull::None).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        let vertices = [[-1f32, 1., 0., 1.], [3., 1., 0., 1.], [-1., -3., 0., 1.]];
+        let colors = [
+            [0f32, 0., 0., 1.],
+            [1., 0., 0., 1.],
+            [0., 1., 0., 1.],
+            [0., 0., 1., 1.],
+        ];
+        let make_buffer = |data: &[u8]| {
+            device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: data.len() as u32,
+                        bind: BufferBind::VERTEX,
+                        usage: BufferUsage::Default,
+                    },
+                    Some(data),
+                )
+                .map_err(js)
+        };
+        let vbuffer = make_buffer(bytemuck::bytes_of(&vertices))?;
+        ctx.set_vertex_buffer(0, Some(&vbuffer), 16, 0)
+            .map_err(js)?;
+        let desc = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let view = device.create_render_target_view(&output).map_err(js)?;
+        ctx.set_render_target(Some(&view)).map_err(js)?;
+        let capture = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    bind: TextureBind(0),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        for gpu_resident in [false, true] {
+            let instances = make_buffer(bytemuck::bytes_of(&colors))?;
+            if gpu_resident {
+                ctx.update_buffer_region(renderer, &instances, 16, bytemuck::bytes_of(&colors[1]))
+                    .map_err(js)?;
+            }
+            ctx.set_vertex_buffer(1, Some(&instances), 16, 0)
+                .map_err(js)?;
+            for (step, expected) in [
+                (0, [255, 0, 0, 255]),
+                (1, [0, 0, 255, 255]),
+                (2, [0, 255, 0, 255]),
+            ] {
+                let input = device
+                    .create_input_layout_with_step_rates(&layout, &[0, step], &vertex)
+                    .map_err(js)?;
+                ctx.set_input_layout(Some(&input)).map_err(js)?;
+                ctx.draw_instanced(renderer, 3, 3, 0, 1).map_err(js)?;
+                ctx.copy_texture_2d(renderer, &capture, &output)
+                    .map_err(js)?;
+                let data = ctx
+                    .map_texture_2d(renderer, &capture, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                if data.bytes().unwrap()[..4] != expected {
+                    return Err(js(format!(
+                        "instance step {step} with GPU buffer {gpu_resident}: {:?}",
+                        &data.bytes().unwrap()[..4]
+                    )));
+                }
+                data.unmap().map_err(js)?;
+            }
+        }
+        Ok(())
+    }
+}

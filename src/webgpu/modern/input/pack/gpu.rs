@@ -95,9 +95,9 @@ impl Layout {
                 continue;
             }
             let copies = self.copies.iter().filter(|copy| copy.group == group);
-            let constant = copies
-                .clone()
-                .all(|copy| draw.streams[copy.slot].as_ref().unwrap().stride == 0);
+            let constant = copies.clone().all(|copy| {
+                copy.instance_step == 0 || draw.streams[copy.slot].as_ref().unwrap().stride == 0
+            });
             let count = if constant {
                 1
             } else {
@@ -140,10 +140,10 @@ impl Layout {
                                 .map(|stream| (slot, stream))
                         })
                 {
-                    let mut params = [[0u32; 4]; 35];
+                    let mut params = [[0u32; 4]; 36];
                     let mut count_fields = 0;
                     for copy in copies.clone().filter(|copy| copy.slot == slot) {
-                        params[3 + count_fields] = [
+                        params[4 + count_fields] = [
                             copy.src as u32,
                             (copy.dst / 4) as u32,
                             (copy.bytes / 4) as u32,
@@ -169,6 +169,11 @@ impl Layout {
                     if let Some(input) = gather {
                         params[2] = input.bounds;
                     }
+                    params[3][0] = if group == 1 {
+                        draw.pipeline.instance_steps[slot]
+                    } else {
+                        1
+                    };
                     let uniforms = uniforms(&renderer.device, bytemuck::cast_slice(&params));
                     let bindings =
                         kernel.bind(&renderer.device, Some(&source), &output, &uniforms, index);
@@ -223,7 +228,7 @@ impl Layout {
                     let size = size(u64::from(count), 4, limit)?;
                     let output = allocate(&renderer.device, size, wgpu::BufferUsages::INDEX);
                     let [x, y] = grid(count, renderer.limits.max_compute_workgroups_per_dimension)?;
-                    let mut params = [[0u32; 4]; 35];
+                    let mut params = [[0u32; 4]; 36];
                     params[0][3] = count;
                     params[1][1] = x * 64;
                     params[2] = input.bounds;

@@ -157,14 +157,15 @@ impl Process {
             .map(|record| string(host, memory::at_pointer(host, record, 0)))
             .collect::<Result<Vec<_>>>()?;
         let mut elements = Vec::with_capacity(count);
+        let mut steps = Vec::with_capacity(count);
         for (record, name) in records.chunks_exact(stride).zip(&names) {
             let word = |offset| memory::at_u32(record, pointer + offset);
             let per_instance = match (word(16), word(20)) {
                 (0, 0) => false,
-                (1, 1) => true,
-                (1, _) => return Err(Error::UNSUPPORTED),
+                (1, _) => true,
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
+            steps.push(word(20));
             elements.push(InputElement {
                 semantic: name,
                 semantic_index: word(0),
@@ -181,7 +182,7 @@ impl Process {
             usize::try_from(args[3]).map_err(|_| Error::INVALID_ARGUMENT)?,
         )?;
         let vertex = device.create_vertex_shader(&bytecode)?;
-        let layout = device.create_input_layout(&elements, &vertex)?;
+        let layout = device.create_input_layout_with_step_rates(&elements, &steps, &vertex)?;
         if args[4] == 0 {
             return Ok(1);
         }

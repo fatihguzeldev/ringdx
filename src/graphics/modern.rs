@@ -259,6 +259,7 @@ pub struct Pipeline {
     pub(crate) source: Rc<str>,
     /// Active streams in ascending guest slot order.
     pub(crate) inputs: Vec<VertexInput>,
+    pub(crate) instance_steps: [u32; 32],
     pub(crate) constants: Vec<ConstantBuffer>,
     pub(crate) textures: Vec<TextureUse>,
     pub(crate) samplers: Vec<SamplerUse>,
@@ -284,6 +285,7 @@ impl Pipeline {
         Self {
             source: Rc::from(program.source()),
             inputs,
+            instance_steps: [1; 32],
             topology,
             varying_count: program.varying_count(),
             draw_ids: [program.uses_vertex_id(), program.uses_instance_id()],
@@ -315,6 +317,17 @@ impl Pipeline {
 
     pub fn inputs(&self) -> &[VertexInput] {
         &self.inputs
+    }
+
+    pub fn instance_step_rate(&self, slot: u32) -> Option<u32> {
+        self.instance_steps.get(slot as usize).copied()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_stepped_instances(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|input| input.per_instance && self.instance_steps[input.slot as usize] != 1)
     }
 
     pub fn constant_buffers(&self) -> &[ConstantBuffer] {

@@ -36,6 +36,7 @@ struct AttributeCopy {
     src: usize,
     dst: usize,
     bytes: usize,
+    instance_step: u32,
 }
 
 struct Source {
@@ -332,6 +333,11 @@ impl Layout {
                     src: attribute.offset as usize,
                     dst: stride[group] as usize,
                     bytes: bytes as usize,
+                    instance_step: if input.per_instance {
+                        original.instance_steps[input.slot as usize]
+                    } else {
+                        1
+                    },
                 });
                 attribute.offset = stride[group];
                 stride[group] += bytes;
@@ -350,6 +356,7 @@ impl Layout {
             .collect();
         let packed = Rc::new(Pipeline {
             inputs,
+            instance_steps: [1; super::INPUT_SLOTS],
             ..original.as_ref().clone()
         });
         Self {
@@ -373,7 +380,9 @@ impl Layout {
                 continue;
             }
             let copies = || self.copies.iter().filter(|copy| copy.group == group);
-            let constant = copies().all(|copy| streams[copy.slot].as_ref().unwrap().stride == 0);
+            let constant = copies().all(|copy| {
+                copy.instance_step == 0 || streams[copy.slot].as_ref().unwrap().stride == 0
+            });
             let count = if constant {
                 1
             } else {
@@ -396,6 +405,7 @@ impl Layout {
                         .byte_offset
                         .wrapping_add((range.start as u32).wrapping_mul(stream.stride))
                         .wrapping_add(copy.src as u32);
+                    let mut remaining = copy.instance_step;
                     for row in data.chunks_exact_mut(stride as usize) {
                         if src >= stream.byte_offset
                             && let Some(attribute) = bytes
@@ -404,7 +414,14 @@ impl Layout {
                         {
                             row[copy.dst..copy.dst + copy.bytes].copy_from_slice(attribute);
                         }
-                        src = src.wrapping_add(stream.stride);
+                        match remaining {
+                            0 => {}
+                            1 => {
+                                src = src.wrapping_add(stream.stride);
+                                remaining = copy.instance_step;
+                            }
+                            _ => remaining -= 1,
+                        }
                     }
                 }
             }

@@ -248,6 +248,7 @@ async function run() {
   await verifyDxgiD3d11(candidate);
   await verifyModernD3d11(candidate);
   await verify(candidate, "verify_modern_constant_slots");
+  await verify(candidate, "verify_modern_instance_steps");
   await verify(candidate, "verify_software_msaa");
   await verify(candidate, "verify_d3d11_compute");
   await verify(candidate, "verify_d3d11_uav_counters");

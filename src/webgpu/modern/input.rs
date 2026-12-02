@@ -267,7 +267,13 @@ pub(super) fn validate(
             stride
         };
         let last = if input.per_instance {
-            u64::from(draw.instances.end.saturating_sub(1))
+            let relative = draw
+                .instances
+                .end
+                .saturating_sub(draw.instances.start)
+                .saturating_sub(1);
+            let step = draw.pipeline.instance_steps[input.slot as usize];
+            u64::from(draw.instances.start + relative.checked_div(step).unwrap_or(0))
         } else {
             vertices.end.saturating_sub(1)
         };

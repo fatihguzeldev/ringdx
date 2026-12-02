@@ -1148,3 +1148,119 @@ fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
         );
     }
 }
+
+#[test]
+fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
+    use crate::graphics::{PixelFormat, TypedFormat, modern::TextureSupport};
+
+    struct TypedBackend;
+    impl Renderer for TypedBackend {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+            if format == PixelFormat::Typed(TypedFormat::R32Uint) {
+                TextureSupport {
+                    texture_2d: true,
+                    typed_uav_load: true,
+                    typed_uav_store: true,
+                    ..Default::default()
+                }
+            } else {
+                TextureSupport::default()
+            }
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = TypedBackend;
+        let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 32;
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::GetImmediateContext as u32,
+            &[out],
+        ))
+        .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let desc = host.store(
+            64,
+            &[2u32, 2, 2, 1, 42, 1, 0, 0, 0x80, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateTexture2D as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let resource = memory::pointer(&host, out).unwrap();
+        let words = [42u32, 4, 1, 0, 0].map(u32::to_le_bytes).concat();
+        let desc = host.store(64, &words);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateUnorderedAccessView as u32,
+            &[resource, desc, out],
+        ))
+        .unwrap();
+        let uav = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, uav, 7, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+        let descriptor = host.base + 96;
+        ready(process.invoke(&mut host, &mut backend, uav, 8, &[descriptor])).unwrap();
+        assert_eq!(
+            memory::read::<20>(&host, descriptor).unwrap().as_slice(),
+            words
+        );
+        let size = memory::pointer_bytes(&host);
+        let pointer = &uav.to_le_bytes()[..size];
+        let binding = host.store(160, pointer);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSSetUnorderedAccessViews as u32,
+            &[2, 1, binding, 0],
+        ))
+        .unwrap();
+
+        let duplicate = host.store(160, &[pointer, pointer].concat());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSSetUnorderedAccessViews as u32,
+            &[0, 2, duplicate, 0],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSGetUnorderedAccessViews as u32,
+            &[0, 3, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        assert_eq!(memory::pointer(&host, out + size as u64).unwrap(), 0);
+        assert_eq!(memory::pointer(&host, out + 2 * size as u64).unwrap(), uav);
+    }
+}

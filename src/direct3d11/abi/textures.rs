@@ -89,6 +89,21 @@ impl Process {
                 DeviceMethod::CreateShaderResourceView | DeviceMethod::CreateUnorderedAccessView,
                 Object::Buffer(buffer),
             ) => self.create_buffer_view(host, device, method, &buffer, desc)?,
+            (DeviceMethod::CreateUnorderedAccessView, Object::Texture2D(resource)) => {
+                let mip = if desc == 0 {
+                    0
+                } else {
+                    let bytes = memory::read::<20>(host, desc)?;
+                    let word = |offset| memory::at_u32(&bytes, offset);
+                    if word(0) != raw_format(resource.format())?
+                        || word(4) != uav_dimension(resource.dimension())?
+                    {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    word(8)
+                };
+                Object::TextureUav(device.create_texture_unordered_access_view(&resource, mip)?)
+            }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
                 let (mip, layer) = if desc == 0 {
                     (0, 0)
@@ -159,6 +174,29 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match (object, slot) {
+            (Object::TextureUav(view), 3) => self.child_device(host, args, view.device()),
+            (Object::TextureUav(view), 7) => {
+                args.count(1)?;
+                self.output(
+                    host,
+                    args[0],
+                    Object::Texture2D(view.resource()),
+                    Interface::Resource,
+                )?;
+                Ok(0)
+            }
+            (Object::TextureUav(view), 8) => {
+                args.count(1)?;
+                let texture = view.resource();
+                let words = [
+                    raw_format(texture.format())?,
+                    uav_dimension(texture.dimension())?,
+                    view.mip_slice(),
+                    0,
+                    0,
+                ];
+                memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
+            }
             (Object::Texture2D(texture), 3) => self.child_device(host, args, texture.device()),
             (Object::Texture2D(texture), 7) => {
                 args.count(1)?;
@@ -660,4 +698,12 @@ fn raw_format(value: PixelFormat) -> Result<u32> {
         .iter()
         .find_map(|(raw, format)| (*format == value).then_some(*raw))
         .ok_or(Error::UNSUPPORTED)
+}
+
+fn uav_dimension(dimension: TextureDimension) -> Result<u32> {
+    match dimension {
+        TextureDimension::D1 => Ok(2),
+        TextureDimension::D2 => Ok(4),
+        _ => Err(Error::UNSUPPORTED),
+    }
 }

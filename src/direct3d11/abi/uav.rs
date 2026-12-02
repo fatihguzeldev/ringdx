@@ -166,6 +166,10 @@ impl Process {
                 let object = if uav {
                     view.compute_unordered_access_view(slot)
                         .map(Object::BufferUav)
+                        .or_else(|| {
+                            view.compute_texture_unordered_access_view(slot)
+                                .map(Object::TextureUav)
+                        })
                 } else {
                     view.compute_shader_resource(slot)
                         .map(Object::BufferSrv)
@@ -201,6 +205,7 @@ impl Process {
                     Object::BufferSrv(view) => view.device(),
                     Object::TextureSrv(view) => view.device(),
                     Object::BufferUav(view) => view.device(),
+                    Object::TextureUav(view) => view.device(),
                     _ => return Err(Error::UNSUPPORTED),
                 };
                 if !device.same_object(&owner) {
@@ -214,6 +219,28 @@ impl Process {
                 u32::from_le_bytes(memory::read(host, init + u64::from(index) * 4)?)
             };
             views.push((view, initial_count));
+        }
+        if uav
+            && views.iter().enumerate().any(|(index, (view, _))| {
+                view.as_ref().is_some_and(|view| {
+                    views[..index]
+                        .iter()
+                        .filter_map(|(earlier, _)| earlier.as_ref())
+                        .any(|earlier| match (earlier, view) {
+                            (Object::BufferUav(a), Object::BufferUav(b)) => {
+                                a.resource().same_object(&b.resource())
+                            }
+                            (Object::TextureUav(a), Object::TextureUav(b)) => {
+                                a.mip_slice() == b.mip_slice()
+                                    && a.resource().same_object(&b.resource())
+                            }
+                            _ => false,
+                        })
+                })
+            })
+        {
+            // The native void setter ignores a batch writing the same subresource twice.
+            return Ok(0);
         }
         for (slot, (view, initial_count)) in (start..end).zip(views) {
             match (context, view) {
@@ -248,6 +275,12 @@ impl Process {
                         Some(&view),
                         initial_count,
                     )?,
+                (Object::Immediate(ctx), Some(Object::TextureUav(view))) => {
+                    ctx.set_compute_texture_unordered_access_view(slot, Some(&view))?
+                }
+                (Object::Deferred(ctx), Some(Object::TextureUav(view))) => ctx
+                    .borrow_mut()
+                    .set_compute_texture_unordered_access_view(slot, Some(&view))?,
                 (Object::Immediate(ctx), None) => {
                     ctx.set_compute_unordered_access_view(slot, None)?
                 }

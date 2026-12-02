@@ -427,6 +427,7 @@ impl Renderer {
             constants: geometry.vertex_constants,
             shader_resources: &[view(capture_input.clone())],
             unordered_access: &[view(capture_output.clone())],
+            storage_textures: &[],
         })?
         .encode(encoder);
         Ok(())

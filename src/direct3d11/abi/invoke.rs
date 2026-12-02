@@ -165,7 +165,8 @@ impl Process {
             | Object::Texture3D(_)
             | Object::RenderTarget(_)
             | Object::DepthStencil(_)
-            | Object::TextureSrv(_) => self.texture_call(host, object, slot, args),
+            | Object::TextureSrv(_)
+            | Object::TextureUav(_) => self.texture_call(host, object, slot, args),
             Object::Blend(_)
             | Object::DepthState(_)
             | Object::Rasterizer(_)

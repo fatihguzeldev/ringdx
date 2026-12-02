@@ -314,7 +314,14 @@ impl Renderer {
             || software_lines
             || wireframe
             || software_viewport
-            || samples > 1 && draw.sample_pattern != SamplePattern::Default
+            || samples > 1
+                && (draw.sample_pattern != SamplePattern::Default
+                    || draw
+                        .pipeline
+                        .software
+                        .as_ref()
+                        .and_then(|stages| stages.pixel.as_ref())
+                        .is_some_and(|pixel| pixel.reads_centroid_position()))
             || unbound_coverage_target
             || draw
                 .attachments()

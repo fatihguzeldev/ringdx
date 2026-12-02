@@ -946,6 +946,23 @@ impl Probe {
             }
             result.unmap().map_err(js)?;
         }
+        let position = device.create_pixel_shader(&modern_shader_bytes::centroid_position_pixel_shader()).map_err(js)?;
+        context.set_pixel_shader(Some(&position)).map_err(js)?;
+        for (samples, expected) in [(4, [24, 0, 0, 64]), (8, [18, 0, 0, 32])] {
+            let ms = device.create_multisampled_texture_2d(desc, samples).map_err(js)?;
+            let target = device.create_render_target_view(&ms).map_err(js)?;
+            context.set_render_target(Some(&target)).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0.; 4]).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.resolve_texture_2d(renderer, (&resolved, 0, 0), (&ms, 0, 0)).map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            let result = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let actual = &result.bytes().unwrap()[..4];
+            if actual != expected {
+                return Err(js(format!("{samples}x centroid SV_Position: {actual:?}, expected {expected:?}")));
+            }
+            result.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

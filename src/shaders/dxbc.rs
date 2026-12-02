@@ -801,6 +801,17 @@ impl Shader {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn reads_centroid_position(&self) -> bool {
+        self.software_inputs().any(|(input, read, modes)| {
+            input.system_value == SystemValue::Position
+                && modes
+                    .into_iter()
+                    .enumerate()
+                    .any(|(lane, mode)| mode == 5 && read & (1 << lane) != 0)
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn software_fragment_needs_coverage(&self) -> bool {
         self.program.input_coverage
             || self.software_inputs().any(|(_, read, modes)| {

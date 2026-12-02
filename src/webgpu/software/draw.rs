@@ -131,11 +131,21 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
             for (input, read, interpolation) in pixel.software_inputs() {
                 let slot = input.location;
                 if input.system_value == SystemValue::Position {
-                    writeln!(
-                        fragment,
-                        "values[{slot}] = bitcast<vec4<u32>>(at_sample.position);"
-                    )
-                    .unwrap();
+                    for (lane, mode) in interpolation.into_iter().enumerate() {
+                        if read & (1 << lane) == 0 {
+                            continue;
+                        }
+                        let position = if mode == 5 {
+                            "at_centroid"
+                        } else {
+                            "at_sample"
+                        };
+                        writeln!(
+                            fragment,
+                            "values[{slot}][{lane}] = bitcast<u32>({position}.position[{lane}]);"
+                        )
+                        .unwrap();
+                    }
                     continue;
                 }
                 if matches!(

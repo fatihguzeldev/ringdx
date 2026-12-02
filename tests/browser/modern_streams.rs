@@ -6,7 +6,9 @@ impl Probe {
         capture: &js_sys::Function,
     ) -> Result<(), JsValue> {
         let window = 75;
-        self.renderer.register_present_window(window, canvas).map_err(js)?;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
         let result = verify_vertex_streams(&mut self.renderer, window, capture).await;
         let cleanup = self.renderer.unregister_present_window(window).map_err(js);
         result.and(cleanup)
@@ -18,120 +20,161 @@ async fn verify_vertex_streams(
     window: u64,
     capture: &js_sys::Function,
 ) -> Result<(), JsValue> {
-        use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferUsage, Device, InputElement},
-            dxgi,
-            graphics::{
-                Cull,
-                Renderer as Render,
-                modern::{VertexFormat, Viewport},
-                programmable::{Assembly, IndexWidth},
-            },
-        };
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferUsage, Device, InputElement},
+        dxgi,
+        graphics::{
+            Cull, Renderer as Render,
+            modern::{VertexFormat, Viewport},
+            programmable::{Assembly, IndexWidth},
+        },
+    };
 
-        const SEMANTICS: [&str; 16] = [
-            "POSITION", "C1", "C2", "C3", "C4", "C5", "C6", "C7",
-            "C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15",
-        ];
-        if renderer.modern_vertex_streams() < SEMANTICS.len() as u32 {
-            return Err(js("D3D11 cannot consume 16 logical input streams"));
-        }
-        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
-        let mut chain = factory
-            .create_swap_chain(
-                device.dxgi_device(),
-                renderer,
-                dxgi::SwapChainDesc {
-                    width: 4,
-                    height: 4,
-                    format: PixelFormat::Abgr8888,
-                    buffer_count: 1,
-                    effect: dxgi::SwapEffect::Discard,
-                    output: dxgi::Output::Window {handle: window, extent: [4, 4]},
+    const SEMANTICS: [&str; 16] = [
+        "POSITION", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12",
+        "C13", "C14", "C15",
+    ];
+    if renderer.modern_vertex_streams() < SEMANTICS.len() as u32 {
+        return Err(js("D3D11 cannot consume 16 logical input streams"));
+    }
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).map_err(js)?;
+    let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let mut chain = factory
+        .create_swap_chain(
+            device.dxgi_device(),
+            renderer,
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 4,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 1,
+                effect: dxgi::SwapEffect::Discard,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [4, 4],
                 },
-            )
-            .await
-            .map_err(js)?;
-        let texture = device.texture_from_back_buffer(chain.get_buffer(0).map_err(js)?).map_err(js)?;
-        let target = device.create_render_target_view(&texture).map_err(js)?;
-        let context = device.immediate_context();
-        context.set_render_target(Some(&target)).map_err(js)?;
-        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
-        context.set_cull_mode(Cull::None).map_err(js)?;
-        context.set_viewport(Some(Viewport {
-            x: 0., y: 0., width: 4., height: 4., near: 0., far: 1.,
-        })).map_err(js)?;
-        let vertex_shader = device.create_vertex_shader(
-            &modern_shader_bytes::wide_vertex_shader(&SEMANTICS),
-        ).map_err(js)?;
-        let pixel_shader = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
-        context.set_vertex_shader(Some(&vertex_shader)).map_err(js)?;
-        context.set_pixel_shader(Some(&pixel_shader)).map_err(js)?;
+            },
+        )
+        .await
+        .map_err(js)?;
+    let texture = device
+        .texture_from_back_buffer(chain.get_buffer(0).map_err(js)?)
+        .map_err(js)?;
+    let target = device.create_render_target_view(&texture).map_err(js)?;
+    let context = device.immediate_context();
+    context.set_render_target(Some(&target)).map_err(js)?;
+    context
+        .set_topology(Some(Assembly::Triangles))
+        .map_err(js)?;
+    context.set_cull_mode(Cull::None).map_err(js)?;
+    context
+        .set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 4.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+    let vertex_shader = device
+        .create_vertex_shader(&modern_shader_bytes::wide_vertex_shader(&SEMANTICS))
+        .map_err(js)?;
+    let pixel_shader = device
+        .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+        .map_err(js)?;
+    context
+        .set_vertex_shader(Some(&vertex_shader))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&pixel_shader)).map_err(js)?;
 
-        let make = |bind, bytes: &[u8]| {
-            device.create_buffer(
-                BufferDesc {byte_width: bytes.len() as u32, bind, usage: BufferUsage::Immutable},
+    let make = |bind, bytes: &[u8]| {
+        device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: bytes.len() as u32,
+                    bind,
+                    usage: BufferUsage::Immutable,
+                },
                 Some(bytes),
-            ).map_err(js)
-        };
-        let vertices: [[f32; 4]; 5] = [
-            [0., 0., 0., 1.], [0., 0., 0., 1.],
-            [-1., 1., 0., 1.], [3., 1., 0., 1.], [-1., -3., 0., 1.],
-        ];
-        let position = make(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?;
-        let indices = make(BufferBind::INDEX, bytemuck::cast_slice(&[99u16, 3, 4, 5]))?;
-        context.set_vertex_buffer(0, Some(&position), 16, 0).map_err(js)?;
-        context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
-        for slot in 1..=14 {
-            let color = [0., 0.5f32 / 16.0, 0.5 / 16.0, 0.25 / 16.0, 1.0 / 16.0];
-            let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&color))?;
-            context.set_vertex_buffer(slot, Some(&buffer), 0, 4).map_err(js)?;
-        }
-        let rows: [[f32; 5]; 5] = [
-            [0.; 5], [0.; 5], [0., 0.0625, 0.0625, 0.03125, 0.125],
-            [0., 0.0625, 0.0625, 0.03125, 0.125], [0., 0.0625, 0.0625, 0.03125, 0.125],
-        ];
-        let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&rows))?;
-        context.set_vertex_buffer(15, Some(&buffer), 20, 4).map_err(js)?;
+            )
+            .map_err(js)
+    };
+    let vertices: [[f32; 4]; 5] = [
+        [0., 0., 0., 1.],
+        [0., 0., 0., 1.],
+        [-1., 1., 0., 1.],
+        [3., 1., 0., 1.],
+        [-1., -3., 0., 1.],
+    ];
+    let position = make(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?;
+    let indices = make(BufferBind::INDEX, bytemuck::cast_slice(&[99u16, 3, 4, 5]))?;
+    context
+        .set_vertex_buffer(0, Some(&position), 16, 0)
+        .map_err(js)?;
+    context
+        .set_index_buffer(Some(&indices), IndexWidth::U16, 0)
+        .map_err(js)?;
+    for slot in 1..=14 {
+        let color = [0., 0.5f32 / 16.0, 0.5 / 16.0, 0.25 / 16.0, 1.0 / 16.0];
+        let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&color))?;
+        context
+            .set_vertex_buffer(slot, Some(&buffer), 0, 4)
+            .map_err(js)?;
+    }
+    let rows: [[f32; 5]; 5] = [
+        [0.; 5],
+        [0.; 5],
+        [0., 0.0625, 0.0625, 0.03125, 0.125],
+        [0., 0.0625, 0.0625, 0.03125, 0.125],
+        [0., 0.0625, 0.0625, 0.03125, 0.125],
+    ];
+    let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&rows))?;
+    context
+        .set_vertex_buffer(15, Some(&buffer), 20, 4)
+        .map_err(js)?;
 
-        let mut elements = SEMANTICS
-            .iter()
-            .enumerate()
-            .map(|(slot, semantic)| InputElement {
-                semantic,
-                semantic_index: 0,
-                format: VertexFormat::Float4,
-                slot: slot as u32,
-                offset: 0,
-                per_instance: false,
-            })
-            .collect::<Vec<_>>();
-        for indexed_instanced in [false, true] {
-            elements[15].per_instance = indexed_instanced;
-            let layout = device.create_input_layout(&elements, &vertex_shader).map_err(js)?;
-            context.set_input_layout(Some(&layout)).map_err(js)?;
-            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
-            let draw = |renderer: &mut Renderer| {
-                if indexed_instanced {
-                    context.draw_indexed_instanced(renderer, 3, 1, 1, -1, 2)
-                } else {
-                    context.draw(renderer, 3, 2)
-                }
-            };
+    let mut elements = SEMANTICS
+        .iter()
+        .enumerate()
+        .map(|(slot, semantic)| InputElement {
+            semantic,
+            semantic_index: 0,
+            format: VertexFormat::Float4,
+            slot: slot as u32,
+            offset: 0,
+            per_instance: false,
+        })
+        .collect::<Vec<_>>();
+    for indexed_instanced in [false, true] {
+        elements[15].per_instance = indexed_instanced;
+        let layout = device
+            .create_input_layout(&elements, &vertex_shader)
+            .map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        let draw = |renderer: &mut Renderer| {
+            if indexed_instanced {
+                context.draw_indexed_instanced(renderer, 3, 1, 1, -1, 2)
+            } else {
+                context.draw(renderer, 3, 2)
+            }
+        };
+        draw(renderer).map_err(js)?;
+        let before = renderer.statistics();
+        for _ in 0..20 {
             draw(renderer).map_err(js)?;
-            let before = renderer.statistics();
-            for _ in 0..20 {
-                draw(renderer).map_err(js)?;
-            }
-            let after = renderer.statistics();
-            if after.geometry_bytes_uploaded != before.geometry_bytes_uploaded
-                || after.cached_pipelines != before.cached_pipelines
-            {
-                return Err(js("D3D11 16-stream redraw repeated uploads or pipelines"));
-            }
-            chain.present(renderer, 0, 0).await.map_err(js)?;
-            capture.call0(&JsValue::NULL)?;
         }
-        Ok(())
+        let after = renderer.statistics();
+        if after.geometry_bytes_uploaded != before.geometry_bytes_uploaded
+            || after.cached_pipelines != before.cached_pipelines
+        {
+            return Err(js("D3D11 16-stream redraw repeated uploads or pipelines"));
+        }
+        chain.present(renderer, 0, 0).await.map_err(js)?;
+        capture.call0(&JsValue::NULL)?;
+    }
+    Ok(())
 }

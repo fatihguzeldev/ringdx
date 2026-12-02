@@ -73,8 +73,14 @@ async fn verify_dxbc_draw(
     let depth_roles = FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL;
     if device.feature_level().is_some()
         || device.check_format_support(rgba8).map_err(js)? != rgba8_roles
-        || device.check_multisample_quality_levels(rgba8, 1).map_err(js)? != 1
-        || device.check_multisample_quality_levels(rgba8, 4).map_err(js)? != 0
+        || device
+            .check_multisample_quality_levels(rgba8, 1)
+            .map_err(js)?
+            != 1
+        || device
+            .check_multisample_quality_levels(rgba8, 4)
+            .map_err(js)?
+            != 0
         || device.check_format_support(93).map_err(js)? != rgba_roles
         || device.check_format_support(45).map_err(js)? != 0
         || device.check_multisample_quality_levels(45, 1).map_err(js)? != 0

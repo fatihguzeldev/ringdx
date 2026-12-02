@@ -37,6 +37,9 @@ impl Process {
                     (Object::Texture2D(dst), Object::Texture2D(src)) => {
                         submit!(copy_texture_2d, copy_texture_2d, &dst, &src)?
                     }
+                    (Object::Texture3D(dst), Object::Texture3D(src)) => {
+                        submit!(copy_texture_3d, copy_texture_3d, &dst, &src)?
+                    }
                     _ => return Err(super::NOT_IMPLEMENTED),
                 }
             }
@@ -75,6 +78,11 @@ impl Process {
                             dst,
                             src
                         )?;
+                    }
+                    (Object::Texture3D(dst), Object::Texture3D(src)) => {
+                        let dest = (&dst, args.u32(1), [args.u32(2), args.u32(3), args.u32(4)]);
+                        let source = (&src, args.u32(6), region);
+                        submit!(copy_texture_region_3d, copy_texture_region_3d, dest, source)?;
                     }
                     _ => return Err(super::NOT_IMPLEMENTED),
                 }

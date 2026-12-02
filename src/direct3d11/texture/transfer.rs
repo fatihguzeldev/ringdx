@@ -186,7 +186,7 @@ impl ImmediateContext {
             .map_err(|error| self.0.render_error(error))
     }
 
-    fn copy_image(
+    pub(super) fn copy_image(
         &self,
         renderer: &mut impl Renderer,
         dest: &Image,
@@ -268,7 +268,12 @@ impl ImmediateContext {
     }
 }
 
-fn validate_copy(dest: &Image, source: &Image, region: Rect, [x, y]: [u32; 2]) -> Result<()> {
+pub(super) fn validate_copy(
+    dest: &Image,
+    source: &Image,
+    region: Rect,
+    [x, y]: [u32; 2],
+) -> Result<()> {
     if source.id() == dest.id()
         || source.sample_count() != dest.sample_count()
         || region.right > source.width()

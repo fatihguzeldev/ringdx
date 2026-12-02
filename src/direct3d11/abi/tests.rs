@@ -21,9 +21,11 @@ impl Renderer for Backend {
     ) -> crate::graphics::modern::TextureSupport {
         let depth = format == crate::graphics::PixelFormat::Z24S8;
         let color = format == crate::graphics::PixelFormat::Abgr8888;
+        let typed_volume =
+            format == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::R32Uint);
         crate::graphics::modern::TextureSupport {
             texture_2d: depth || color,
-            texture_3d: color,
+            texture_3d: color || typed_volume,
             mip: depth,
             depth_stencil: depth,
             render_target: color,
@@ -1046,6 +1048,151 @@ fn guest_volume_render_targets_keep_the_resource_and_normalize_w_slices() {
             );
             assert_eq!(memory::pointer(&host, out).unwrap(), resource);
         }
+    }
+}
+
+#[test]
+fn guest_volume_maps_and_copies_preserve_depth_pitch_and_regions() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let map_out = host.base + 128;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext,
+            )
+            .unwrap();
+        let ctx = memory::pointer(&host, out).unwrap();
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let desc = host.store(
+            0,
+            &[2u32, 2, 3, 2, 42, 3, 0, 0x30000, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        let mut volume = || {
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                DeviceMethod::CreateTexture3D as u32,
+                &[desc, 0, out],
+            ))
+            .unwrap();
+            memory::pointer(&host, out).unwrap()
+        };
+        let source = volume();
+        let dest = volume();
+        let mut update = [0xee; 72];
+        for value in 0..12usize {
+            let offset = (value / 4) * 24 + (value / 2 % 2) * 12 + (value % 2) * 4;
+            update[offset..offset + 4].copy_from_slice(&((value + 1) as u32).to_le_bytes());
+        }
+        let data = host.store(256, &update);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::UpdateSubresource as u32,
+            &[source, 0, 0, data, 12, 24],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::CopyResource as u32,
+            &[dest, source],
+        ))
+        .unwrap();
+        let box_3d = host.store(0, &[0u32, 0, 0, 1, 2, 1].map(u32::to_le_bytes).concat());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::CopySubresourceRegion as u32,
+            &[dest, 0, 1, 0, 1, source, 0, box_3d],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::Map as u32,
+            &[dest, 0, 3, 0, map_out],
+        ))
+        .unwrap();
+        let map = memory::pointer(&host, map_out).unwrap();
+        let pointer = memory::pointer_bytes(&host);
+        assert_eq!(
+            &host.memory[128 + pointer..136 + pointer],
+            [8u32, 16].map(u32::to_le_bytes).concat()
+        );
+        let mut expected = [1u32, 2, 3, 4, 5, 1, 7, 3, 9, 10, 11, 12];
+        assert_eq!(
+            memory::read_vec(&host, map, 48).unwrap(),
+            expected.map(u32::to_le_bytes).concat()
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                ctx,
+                ContextMethod::CopyResource as u32,
+                &[dest, source]
+            )),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                ctx,
+                ContextMethod::Unmap as u32,
+                &[dest, 1]
+            )),
+            Err(Error::INVALID_CALL)
+        );
+        expected[9] = 0xa247_4510;
+        host.store(896 + 9 * 4, &expected[9].to_le_bytes());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::Unmap as u32,
+            &[dest, 0],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::Map as u32,
+            &[dest, 0, 1, 0, map_out],
+        ))
+        .unwrap();
+        let map = memory::pointer(&host, map_out).unwrap();
+        assert_eq!(
+            memory::read_vec(&host, map, 48).unwrap(),
+            expected.map(u32::to_le_bytes).concat()
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            ctx,
+            ContextMethod::Unmap as u32,
+            &[dest, 0],
+        ))
+        .unwrap();
     }
 }
 

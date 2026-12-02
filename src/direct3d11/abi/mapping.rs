@@ -3,7 +3,7 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::{BufferMapping, MapMode, TextureMapping},
+    direct3d11::{BufferMapping, MapMode, TextureMapping, VolumeMapping},
     graphics::Renderer,
 };
 
@@ -22,6 +22,7 @@ pub(super) struct Mapping {
 enum Native {
     Buffer(BufferMapping, u32),
     Texture(TextureMapping, u32),
+    Volume(VolumeMapping),
 }
 
 impl Native {
@@ -41,6 +42,13 @@ impl Native {
                     mapping.bytes_mut().unwrap()
                 }
             }
+            Self::Volume(mapping) => {
+                if mapping.bytes().is_some() {
+                    mapping.bytes().unwrap()
+                } else {
+                    mapping.bytes_mut().unwrap()
+                }
+            }
         }
     }
 
@@ -48,6 +56,7 @@ impl Native {
         match self {
             Self::Buffer(_, pitch) => [*pitch; 2],
             Self::Texture(mapping, depth_pitch) => [mapping.row_pitch(), *depth_pitch],
+            Self::Volume(mapping) => [mapping.row_pitch(), mapping.slice_pitch()],
         }
     }
 
@@ -60,6 +69,12 @@ impl Native {
                 mapping.unmap()
             }
             Self::Texture(mut mapping, _) => {
+                if let Some(bytes) = mapping.bytes_mut() {
+                    host.read(address, bytes)?;
+                }
+                mapping.unmap()
+            }
+            Self::Volume(mut mapping) => {
                 if let Some(bytes) = mapping.bytes_mut() {
                     host.read(address, bytes)?;
                 }
@@ -144,6 +159,11 @@ impl Process {
                     u32::try_from(len).map_err(|_| Error::OUT_OF_MEMORY)?,
                 )
             }
+            Object::Texture3D(texture) => Native::Volume(
+                context
+                    .map_texture_3d_with_flags(renderer, texture, key.subresource, mode, nonblock)
+                    .await?,
+            ),
             _ => return Err(super::NOT_IMPLEMENTED),
         };
         let bytes = native.bytes();

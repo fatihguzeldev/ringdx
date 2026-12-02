@@ -2,7 +2,7 @@ use super::{
     Allocation, Device, Error, FeatureLevel, ImmediateContext, Result, Rows, Texture2DDesc,
     TextureBind, TextureData, TextureUsage, allocate_image, image_error, write_rows,
 };
-use crate::graphics::{PixelFormat, Rect, Renderer, modern::TextureDimension};
+use crate::graphics::{Image, PixelFormat, Rect, Renderer, modern::TextureDimension};
 use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +63,54 @@ impl Texture3D {
         Rc::ptr_eq(&self.1, &other.1)
     }
 
+    pub(super) fn mip_images(&self, mip: u32) -> Result<&[Image]> {
+        if mip >= self.1.desc.mip_levels {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(&self.1.levels[self.1.mip_range(mip..mip + 1)])
+    }
+
+    pub(in crate::direct3d11) fn prepare_update<'a>(
+        &self,
+        device: &Device,
+        mip: u32,
+        region: Option<TextureBox>,
+        data: VolumeData<'a>,
+    ) -> Result<Option<(TextureBox, Slices<'a>)>> {
+        device.dxgi_device().check_live()?;
+        if !device.same_object(&self.0)
+            || !matches!(
+                self.1.desc.usage,
+                TextureUsage::Default | TextureUsage::Staging(_)
+            )
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let planes = self.mip_images(mip)?;
+        let bounds = planes[0].bounds();
+        let depth = planes.len() as u32;
+        let region = region.unwrap_or(TextureBox {
+            rect: bounds,
+            front: 0,
+            back: depth,
+        });
+        let TextureBox { rect, front, back } = region;
+        if rect.left >= rect.right || rect.top >= rect.bottom || front >= back {
+            return Ok(None);
+        }
+        if rect.right > bounds.right || rect.bottom > bounds.bottom || back > depth {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        planes[0].region_layout(rect).map_err(image_error)?;
+        let slices = data.checked(
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            back - front,
+            self.1.desc.format,
+        )?;
+        Ok(Some((region, slices)))
+    }
+
     pub(in crate::direct3d11) fn slice_range(
         &self,
         mip: u32,
@@ -103,6 +151,9 @@ impl Device {
         }
         if desc.mip_levels > full_chain
             || initial.is_some_and(|data| data.len() != desc.mip_levels as usize)
+            || matches!(desc.usage, TextureUsage::Staging(_)) && desc.bind.0 != 0
+            || desc.usage == TextureUsage::Dynamic
+                && (desc.mip_levels != 1 || desc.bind != TextureBind::SHADER_RESOURCE)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -141,11 +192,10 @@ impl Device {
             && self
                 .feature_level()
                 .is_none_or(|level| level >= FeatureLevel::Level10_0);
-        let bind_supported = desc.bind.0 != 0
-            && (TextureBind::SHADER_RESOURCE
-                | TextureBind::RENDER_TARGET
-                | TextureBind::UNORDERED_ACCESS)
-                .contains(desc.bind)
+        let bind_supported = (TextureBind::SHADER_RESOURCE
+            | TextureBind::RENDER_TARGET
+            | TextureBind::UNORDERED_ACCESS)
+            .contains(desc.bind)
             && (!uav || uav_supported)
             && (!render_target || rtv_supported);
         if extent > limit
@@ -200,6 +250,116 @@ impl Device {
 }
 
 impl ImmediateContext {
+    pub fn copy_texture_3d(
+        &self,
+        renderer: &mut impl Renderer,
+        dest: &Texture3D,
+        source: &Texture3D,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_volume_copy(dest, source)?;
+        let a = dest.desc();
+        let b = source.desc();
+        if dest.same_object(source)
+            || [a.width, a.height, a.depth, a.mip_levels]
+                != [b.width, b.height, b.depth, b.mip_levels]
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.copy_volume_planes(renderer, &dest.1.levels, &source.1.levels, None, [0, 0])
+    }
+
+    pub fn copy_texture_region_3d(
+        &self,
+        renderer: &mut impl Renderer,
+        (dest, dest_mip, [x, y, z]): (&Texture3D, u32, [u32; 3]),
+        (source, source_mip, region): (&Texture3D, u32, Option<TextureBox>),
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_volume_copy(dest, source)?;
+        if dest.same_object(source) && dest_mip == source_mip {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+            && (source.desc().mip_levels > 1 || dest.desc().mip_levels > 1)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        let source = source.mip_images(source_mip)?;
+        let dest = dest.mip_images(dest_mip)?;
+        let region = region.unwrap_or(TextureBox {
+            rect: source[0].bounds(),
+            front: 0,
+            back: source.len() as u32,
+        });
+        if region.front >= region.back
+            || region.rect.left >= region.rect.right
+            || region.rect.top >= region.rect.bottom
+        {
+            return Ok(());
+        }
+        let end = z
+            .checked_add(region.back - region.front)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let source = source
+            .get(region.front as usize..region.back as usize)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let dest = dest
+            .get(z as usize..end as usize)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        self.copy_volume_planes(renderer, dest, source, Some(region.rect), [x, y])
+    }
+
+    pub(in crate::direct3d11) fn check_volume_copy(
+        &self,
+        dest: &Texture3D,
+        source: &Texture3D,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if !self.0.same_object(&dest.0)
+            || !self.0.same_object(&source.0)
+            || dest.desc().usage == TextureUsage::Immutable
+            || dest.desc().format != source.desc().format
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.0.feature_level() == Some(FeatureLevel::Level9_1) {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
+
+    fn copy_volume_planes(
+        &self,
+        renderer: &mut impl Renderer,
+        dest: &[Image],
+        source: &[Image],
+        rect: Option<Rect>,
+        origin: [u32; 2],
+    ) -> Result<()> {
+        for (dest, source) in dest.iter().zip(source) {
+            super::transfer::validate_copy(
+                dest,
+                source,
+                rect.unwrap_or_else(|| source.bounds()),
+                origin,
+            )?;
+        }
+        for (dest, source) in dest.iter().zip(source) {
+            self.copy_image(
+                renderer,
+                dest,
+                source,
+                rect.unwrap_or_else(|| source.bounds()),
+                origin,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn update_texture_3d(
         &self,
         renderer: &mut impl Renderer,
@@ -209,38 +369,18 @@ impl ImmediateContext {
         data: VolumeData<'_>,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        let allocation = &texture.1;
-        if !self.0.same_object(&texture.0)
-            || allocation.desc.usage != TextureUsage::Default
-            || mip >= allocation.desc.mip_levels
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let depth = allocation.layers_at(mip);
-        let levels = &allocation.levels[allocation.mip_range(mip..mip + 1)];
-        let bounds = levels[0].bounds();
-        let TextureBox { rect, front, back } = region.unwrap_or(TextureBox {
-            rect: bounds,
-            front: 0,
-            back: depth,
-        });
-        if rect.left >= rect.right || rect.top >= rect.bottom || front >= back {
+        let Some((TextureBox { rect, front, back }, data)) =
+            texture.prepare_update(&self.0, mip, region, data)?
+        else {
             return Ok(());
-        }
-        if rect.right > bounds.right || rect.bottom > bounds.bottom || back > depth {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        };
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
-        let data = data.checked(width, height, back - front, allocation.desc.format)?;
-        let levels = &levels[front as usize..back as usize];
+        let levels = &texture.mip_images(mip)?[front as usize..back as usize];
         let gpu = self.active_predication()?.is_some()
             || levels.iter().any(|level| !level.cpu_is_current());
-        for level in levels {
-            level.region_layout(rect).map_err(image_error)?;
-            if level.leased() {
-                return Err(Error::INVALID_CALL);
-            }
+        if levels.iter().any(Image::leased) {
+            return Err(Error::INVALID_CALL);
         }
         if !gpu {
             self.flush(renderer)?;
@@ -257,8 +397,8 @@ impl ImmediateContext {
     }
 }
 
-struct Slices<'a> {
-    data: VolumeData<'a>,
+pub(in crate::direct3d11) struct Slices<'a> {
+    pub(in crate::direct3d11) data: VolumeData<'a>,
     plane_bytes: usize,
 }
 
@@ -280,7 +420,10 @@ impl<'a> VolumeData<'a> {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Slices {
-            data: self,
+            data: VolumeData {
+                bytes: &self.bytes[..required],
+                ..self
+            },
             plane_bytes,
         })
     }

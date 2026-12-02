@@ -66,7 +66,7 @@ pub use tessellation::{DomainShader, HullShader};
 pub use texture::{
     DepthStencilView, DepthTextureFormat, ShaderResourceView, Texture1D, Texture1DDesc,
     Texture2DDesc, Texture3D, Texture3DDesc, TextureBind, TextureBox, TextureData, TextureMapping,
-    TextureResource, TextureUsage, VolumeData,
+    TextureResource, TextureUsage, VolumeData, VolumeMapping,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

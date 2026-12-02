@@ -18,7 +18,7 @@ pub(super) use cast::ColorFamily;
 mod depth;
 mod lod;
 mod mapping;
-pub use mapping::TextureMapping;
+pub use mapping::{TextureMapping, VolumeMapping};
 mod transfer;
 mod view;
 mod volume;

@@ -11,6 +11,11 @@ use std::{ops::Range, rc::Rc};
 pub(super) enum Transfer {
     CopyBuffer(Buffer, u32, Buffer, Range<u32>),
     CopyTexture(Texture2D, Texture2D),
+    CopyVolume(Texture3D, Texture3D),
+    CopyVolumeRegion {
+        destination: (Texture3D, u32, [u32; 3]),
+        source: (Texture3D, u32, Option<TextureBox>),
+    },
     CopyTextureRegion {
         destination: (Texture2D, u32, u32, [u32; 2]),
         source: (Texture2D, u32, u32, Option<Rect>),
@@ -80,6 +85,26 @@ impl DeferredContext {
         }))
     }
 
+    pub fn copy_texture_3d(&mut self, destination: &Texture3D, source: &Texture3D) -> Result<()> {
+        self.context.check_volume_copy(destination, source)?;
+        self.record_work(Work::Transfer(Transfer::CopyVolume(
+            destination.clone(),
+            source.clone(),
+        )))
+    }
+
+    pub fn copy_texture_region_3d(
+        &mut self,
+        (dest, dest_mip, origin): (&Texture3D, u32, [u32; 3]),
+        (source, source_mip, region): (&Texture3D, u32, Option<TextureBox>),
+    ) -> Result<()> {
+        self.context.check_volume_copy(dest, source)?;
+        self.record_work(Work::Transfer(Transfer::CopyVolumeRegion {
+            destination: (dest.clone(), dest_mip, origin),
+            source: (source.clone(), source_mip, region),
+        }))
+    }
+
     pub fn resolve_texture_2d(
         &mut self,
         destination: (&Texture2D, u32, u32),
@@ -141,10 +166,11 @@ impl DeferredContext {
         region: Option<TextureBox>,
         data: VolumeData<'_>,
     ) -> Result<()> {
-        self.context.0.dxgi_device().check_live()?;
-        if !self.context.0.same_object(&texture.device()) || mip >= texture.desc().mip_levels {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        let Some((region, data)) = texture.prepare_update(&self.context.0, mip, region, data)?
+        else {
+            return Ok(());
+        };
+        let data = data.data;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(data.bytes.len())
@@ -153,7 +179,7 @@ impl DeferredContext {
         self.record_work(Work::Transfer(Transfer::UpdateVolume(
             texture.clone(),
             mip,
-            region,
+            Some(region),
             bytes.into(),
             data.row_pitch,
             data.slice_pitch,
@@ -189,6 +215,17 @@ impl Transfer {
             Self::CopyTexture(destination, source) => {
                 context.copy_texture_2d(renderer, destination, source)
             }
+            Self::CopyVolume(destination, source) => {
+                context.copy_texture_3d(renderer, destination, source)
+            }
+            Self::CopyVolumeRegion {
+                destination,
+                source,
+            } => context.copy_texture_region_3d(
+                renderer,
+                (&destination.0, destination.1, destination.2),
+                (&source.0, source.1, source.2),
+            ),
             Self::CopyTextureRegion {
                 destination,
                 source,

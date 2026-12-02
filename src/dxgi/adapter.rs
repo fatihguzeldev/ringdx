@@ -1,7 +1,10 @@
 use super::swap_chain::present::PendingPresents;
 use super::{Error, Result};
 use crate::graphics::{DeviceLoss, DeviceLossReason, Renderer};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdapterDesc {
@@ -27,8 +30,13 @@ impl AdapterDesc {
     }
 }
 
+struct FactoryState {
+    adapters: Vec<AdapterDesc>,
+    associated_window: Cell<(u64, bool)>,
+}
+
 #[derive(Clone)]
-pub struct Factory(Rc<Vec<AdapterDesc>>);
+pub struct Factory(Rc<FactoryState>);
 
 impl Factory {
     pub fn new(adapters: Vec<AdapterDesc>) -> Result<Self> {
@@ -40,12 +48,15 @@ impl Factory {
                 return Err(Error::INVALID_CALL);
             }
         }
-        Ok(Self(Rc::new(adapters)))
+        Ok(Self(Rc::new(FactoryState {
+            adapters,
+            associated_window: Cell::new((0, false)),
+        })))
     }
 
     pub fn enum_adapter(&self, index: u32) -> Result<Adapter> {
         let index = index as usize;
-        if self.0.get(index).is_none() {
+        if self.0.adapters.get(index).is_none() {
             return Err(Error::NOT_FOUND);
         }
         Ok(Adapter {
@@ -54,12 +65,20 @@ impl Factory {
         })
     }
 
+    pub(crate) fn associate_window(&self, window: u64, monitored: bool) {
+        self.0.associated_window.set((window, monitored));
+    }
+
+    pub(crate) fn associated_window(&self) -> (u64, bool) {
+        self.0.associated_window.get()
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
-        Rc::<Vec<AdapterDesc>>::downgrade(&self.0)
+        Rc::<FactoryState>::downgrade(&self.0)
     }
 }
 
@@ -71,7 +90,7 @@ pub struct Adapter {
 
 impl Adapter {
     pub fn desc(&self) -> &AdapterDesc {
-        &self.factory.0[self.index]
+        &self.factory.0.adapters[self.index]
     }
 
     pub fn parent(&self) -> &Factory {

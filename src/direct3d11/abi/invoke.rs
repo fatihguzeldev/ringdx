@@ -44,6 +44,14 @@ impl Process {
                 )?;
                 Ok(0)
             }
+            Object::Factory(factory) if slot == 8 => {
+                args.count(2)?;
+                super::swap_chain::set_window_association(host, &factory, args[0], args.u32(1))
+            }
+            Object::Factory(factory) if slot == 9 => {
+                args.count(1)?;
+                super::swap_chain::get_window_association(host, &factory, args[0])
+            }
             Object::Factory(factory) if slot == 10 => {
                 self.factory_create_swap_chain(host, renderer, &factory, args)
                     .await
@@ -127,6 +135,14 @@ impl Process {
                 SwapChainMethod::GetDesc => {
                     args.count(1)?;
                     super::swap_chain::get_desc(host, args[0], chain.borrow().dxgi())
+                }
+                SwapChainMethod::GetFrameStatistics => {
+                    args.count(1)?;
+                    if args[0] == 0 {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    // Windowed bitblt chains report zero in every statistics field.
+                    memory::bytes(host, args[0], &[0; 32])
                 }
                 SwapChainMethod::GetLastPresentCount => {
                     args.count(1)?;

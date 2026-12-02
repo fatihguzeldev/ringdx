@@ -83,6 +83,14 @@ pub trait Host {
         Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
     }
 
+    fn monitor_dxgi_window(
+        &mut self,
+        _previous: Option<u64>,
+        _next: Option<(u64, u32)>,
+    ) -> Result<()> {
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
         None
     }

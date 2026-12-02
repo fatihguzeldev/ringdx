@@ -68,6 +68,7 @@ struct Guest {
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
     resizable_window: Option<[u32; 2]>,
+    window_monitoring: Option<Option<(u64, u32)>>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
 }
 
@@ -84,6 +85,7 @@ impl Guest {
             interfaces: HashMap::new(),
             mapped: false,
             resizable_window: None,
+            window_monitoring: None,
             shared_resources: None,
         }
     }
@@ -182,6 +184,20 @@ impl Host for Guest {
         *window = extent;
         Ok(extent)
     }
+    fn monitor_dxgi_window(
+        &mut self,
+        previous: Option<u64>,
+        next: Option<(u64, u32)>,
+    ) -> Result<()> {
+        let state = self
+            .window_monitoring
+            .as_mut()
+            .ok_or(dxgi::Error::NOT_CURRENTLY_AVAILABLE)?;
+        assert_eq!(state.map(|(handle, _)| handle), previous);
+        *state = next;
+        Ok(())
+    }
+
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
         self.shared_resources.as_ref()
     }
@@ -4518,6 +4534,50 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         );
         assert_eq!(memory::at_u32(&host.memory, 160), 32);
         assert_eq!(memory::at_u32(&host.memory, 164), 24);
+        let associated = host.base + 40;
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 9, &[associated])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, associated).unwrap(), 0);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 8, &[hwnd, 0])),
+            Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 8, &[hwnd, 1])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 9, &[associated])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, associated).unwrap(), hwnd);
+        host.window_monitoring = Some(None);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 8, &[hwnd, 2])),
+            Ok(0)
+        );
+        assert_eq!(host.window_monitoring, Some(Some((hwnd, 2))));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 8, &[0, 0])),
+            Ok(0)
+        );
+        assert_eq!(host.window_monitoring, Some(None));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 9, &[associated])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, associated).unwrap(), 0);
+        let stats = host.store(336, &[0x91; 36]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Ok(0)
+        );
+        assert_eq!(
+            &host.memory[336..372],
+            &[&[0; 32][..], &[0x91; 4][..]].concat()
+        );
         let iid = host.store(240, &Interface::DxgiDevice.iid());
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 7, &[iid, out_chain])),

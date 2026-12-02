@@ -104,3 +104,38 @@ pub(super) fn resize_target(
     chain.set_window_extent(extent)?;
     Ok(0)
 }
+
+pub(super) fn set_window_association(
+    host: &mut impl Host,
+    factory: &dxgi::Factory,
+    handle: u64,
+    flags: u32,
+) -> Result<u64> {
+    const NO_WINDOW_CHANGES: u32 = 1;
+    if flags & !7 != 0 || handle == 0 && flags != 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    if handle != 0 {
+        host.window_extent(handle)?;
+    }
+    let (previous, was_monitored) = factory.associated_window();
+    let old = was_monitored.then_some(previous);
+    let active = handle != 0 && flags & NO_WINDOW_CHANGES == 0;
+    if old.is_some() || active {
+        host.monitor_dxgi_window(old, active.then_some((handle, flags)))?;
+    }
+    factory.associate_window(handle, active);
+    Ok(0)
+}
+
+pub(super) fn get_window_association(
+    host: &mut impl Host,
+    factory: &dxgi::Factory,
+    address: u64,
+) -> Result<u64> {
+    if address == 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    let handle = factory.associated_window().0.to_le_bytes();
+    memory::bytes(host, address, &handle[..memory::pointer_bytes(host)])
+}

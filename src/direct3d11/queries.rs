@@ -1,4 +1,55 @@
-use super::{Device, Error, Result};
+use super::{Device, Error, ImmediateContext, Result};
+use crate::graphics::{BlitCompletion, Renderer};
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone)]
+pub struct EventQuery(Device, Rc<RefCell<Option<BlitCompletion>>>);
+
+impl EventQuery {
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+}
+
+impl Device {
+    pub fn create_event_query(&self) -> Result<EventQuery> {
+        self.dxgi_device().check_live()?;
+        if !self.2.queue_completion {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(EventQuery(self.clone(), Rc::new(RefCell::new(None))))
+    }
+}
+
+impl ImmediateContext {
+    pub fn end_event(&self, renderer: &mut impl Renderer, query: &EventQuery) -> Result<()> {
+        self.check_event_query(query)?;
+        self.0.dxgi_device().check_renderer(renderer)?;
+        let marker = renderer
+            .blit_completion()
+            .map_err(|error| self.0.render_error(error))?
+            .ok_or(Error::UNSUPPORTED)?;
+        *query.1.borrow_mut() = Some(marker);
+        Ok(())
+    }
+
+    pub fn get_event_data(&self, query: &EventQuery) -> Result<bool> {
+        self.check_event_query(query)?;
+        let last_marker = query.1.borrow();
+        last_marker
+            .as_ref()
+            .map(BlitCompletion::is_complete)
+            .ok_or(Error::INVALID_CALL)
+    }
+
+    fn check_event_query(&self, query: &EventQuery) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if !self.0.same_object(&query.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+}
 
 pub const FORMAT_IA_VERTEX_BUFFER: u32 = 0x2;
 pub const FORMAT_IA_INDEX_BUFFER: u32 = 0x4;

@@ -510,6 +510,10 @@ pub trait Renderer {
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())
     }
+    /// Whether a queue marker can report when preceding work has retired.
+    fn supports_queue_completion(&self) -> bool {
+        false
+    }
     /// After an accepted copy/fill, supply a fence for this submission. A
     /// synchronous backend has no outstanding work.
     fn blit_completion(&mut self) -> Result<Option<BlitCompletion>, RenderError> {

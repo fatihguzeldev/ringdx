@@ -192,8 +192,9 @@ fn qualify_with(
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
     let limits = renderer.device_limits();
-    let executable =
-        renderer.is_fallback_adapter() == Some(false) && renderer.supports_modern_draw();
+    let executable = renderer.is_fallback_adapter() == Some(false)
+        && renderer.supports_modern_draw()
+        && renderer.supports_queue_completion();
     select(requested, |level| {
         executable && coverage.qualifies(level, limits)
     })

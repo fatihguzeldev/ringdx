@@ -14,6 +14,7 @@ mod resources;
 mod shader;
 pub use command_list::{CommandList, DeferredContext};
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
+pub use queries::EventQuery;
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
 

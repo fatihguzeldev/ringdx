@@ -100,6 +100,9 @@ fn a_qualified_path_still_needs_a_nonfallback_draw_backend() {
         fn supports_modern_draw(&self) -> bool {
             self.draws
         }
+        fn supports_queue_completion(&self) -> bool {
+            true
+        }
         fn device_limits(&self) -> DeviceLimits {
             LIMITS
         }

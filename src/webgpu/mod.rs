@@ -765,6 +765,9 @@ impl Render for Renderer {
         }
         Renderer::copy_depth_field(self, field, depth, rects)
     }
+    fn supports_queue_completion(&self) -> bool {
+        true
+    }
     fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
         self.flush()?;
         let pending = crate::graphics::BlitCompletion::default();

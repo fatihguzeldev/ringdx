@@ -115,3 +115,71 @@ fn feature_queries_preserve_inputs_and_leave_malformed_outputs_unchanged() {
     );
     assert_eq!(data, [0xAA; 8]);
 }
+
+#[test]
+fn event_query_observes_its_latest_queue_marker_and_device_loss() {
+    use crate::graphics::BlitCompletion;
+
+    #[derive(Default)]
+    struct Worker {
+        loss: DeviceLoss,
+        markers: Vec<BlitCompletion>,
+    }
+
+    impl Renderer for Worker {
+        fn device_loss(&self) -> Option<DeviceLoss> {
+            Some(self.loss.clone())
+        }
+
+        fn supports_queue_completion(&self) -> bool {
+            true
+        }
+
+        fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+            let marker = BlitCompletion::default();
+            self.markers.push(marker.clone());
+            Ok(Some(marker))
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    assert!(matches!(
+        device(&Cpu::default()).create_event_query(),
+        Err(Error::UNSUPPORTED)
+    ));
+    let mut worker = Worker::default();
+    let dev = device(&worker);
+    let context = dev.immediate_context();
+    let query = dev.create_event_query().unwrap();
+    let other = device(&worker).immediate_context();
+
+    assert!(query.device().same_object(&dev));
+    assert_eq!(context.get_event_data(&query), Err(Error::INVALID_CALL));
+    assert_eq!(
+        other.end_event(&mut worker, &query),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(worker.markers.is_empty());
+
+    context.end_event(&mut worker, &query).unwrap();
+    assert_eq!(context.get_event_data(&query), Ok(false));
+    worker.markers[0].complete();
+    assert_eq!(context.get_event_data(&query), Ok(true));
+
+    context.end_event(&mut worker, &query).unwrap();
+    context.end_event(&mut worker, &query).unwrap();
+    worker.markers[1].complete();
+    assert_eq!(context.get_event_data(&query), Ok(false));
+    worker.markers[2].complete();
+    assert_eq!(context.get_event_data(&query), Ok(true));
+
+    worker.loss.report();
+    assert_eq!(context.get_event_data(&query), Err(Error::DEVICE_REMOVED));
+}

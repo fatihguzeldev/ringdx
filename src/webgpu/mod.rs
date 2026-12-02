@@ -317,6 +317,10 @@ impl Renderer {
             ..self.stats
         }
     }
+
+    pub fn max_interstage_shader_variables(&self) -> u32 {
+        self.limits.max_inter_stage_shader_variables
+    }
     fn live(&self) -> Result<()> {
         match self.fault.load(Ordering::Acquire) {
             0 => Ok(()),

@@ -332,15 +332,18 @@ async fn verify_dxbc_draw(
     chain.present(renderer, 0, 0).await.map_err(js)?;
     capture.call0(&JsValue::NULL)?;
 
-    let (vertex, pixel) = modern_shader_bytes::varying_shaders(17);
-    let vs = device.create_vertex_shader(&vertex).map_err(js)?;
-    let ps = device.create_pixel_shader(&pixel).map_err(js)?;
-    let layout = device.create_input_layout(&[position], &vs).map_err(js)?;
-    context.set_vertex_shader(Some(&vs)).map_err(js)?;
-    context.set_pixel_shader(Some(&ps)).map_err(js)?;
-    context.set_input_layout(Some(&layout)).map_err(js)?;
-    if context.draw(renderer, 3, 0) != Err(direct3d11::Error::UNSUPPORTED) {
-        return Err(js("D3D11 linkage exceeded the negotiated interstage limit"));
+    let varying_limit = renderer.max_interstage_shader_variables();
+    if varying_limit < 31 {
+        let (vertex, pixel) = modern_shader_bytes::varying_shaders(varying_limit + 1);
+        let vs = device.create_vertex_shader(&vertex).map_err(js)?;
+        let ps = device.create_pixel_shader(&pixel).map_err(js)?;
+        let layout = device.create_input_layout(&[position], &vs).map_err(js)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_pixel_shader(Some(&ps)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        if context.draw(renderer, 3, 0) != Err(direct3d11::Error::UNSUPPORTED) {
+            return Err(js("D3D11 linkage exceeded the negotiated interstage limit"));
+        }
     }
     context.flush(renderer).map_err(js)?;
     verify_dxbc_texture(renderer, &device, &view, &mut chain, capture).await
@@ -788,45 +791,79 @@ async fn verify_bc_mip_sampling(
     let bc1 = [0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0];
     let blue = [0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0];
     let contents = [bc1, bc1, blue];
-    let initial = contents.each_ref().map(|bytes| TextureData { bytes, row_pitch: 8 });
+    let initial = contents.each_ref().map(|bytes| TextureData {
+        bytes,
+        row_pitch: 8,
+    });
     let texture = device
-        .create_texture_2d(Texture2DDesc {
-            width: 4,
-            height: 4,
-            mip_levels: 3,
-            format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
-            bind: TextureBind::SHADER_RESOURCE,
-            usage: TextureUsage::Immutable,
-        }, Some(&initial))
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                height: 4,
+                mip_levels: 3,
+                format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Immutable,
+            },
+            Some(&initial),
+        )
         .map_err(js)?;
-    let whole = device.create_shader_resource_view(&texture, 0, 3).map_err(js)?;
-    let tail = device.create_shader_resource_view(&texture, 2, 1).map_err(js)?;
+    let whole = device
+        .create_shader_resource_view(&texture, 0, 3)
+        .map_err(js)?;
+    let tail = device
+        .create_shader_resource_view(&texture, 2, 1)
+        .map_err(js)?;
     let (width, height) = restore_target.resource().dimensions();
     let color_desc = Texture2DDesc {
-        width, height, mip_levels: 1, format: PixelFormat::Abgr8888,
-        bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        width,
+        height,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
     };
     let color = device.create_texture_2d(color_desc, None).map_err(js)?;
     let target = device.create_render_target_view(&color).map_err(js)?;
-    let readback = device.create_texture_2d(Texture2DDesc {
-        bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..color_desc
-    }, None).map_err(js)?;
+    let readback = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..color_desc
+            },
+            None,
+        )
+        .map_err(js)?;
     context.set_render_target(Some(&target)).map_err(js)?;
-    context.clear_render_target_view(renderer, &target, [0., 1., 0., 1.]).map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &target, [0., 1., 0., 1.])
+        .map_err(js)?;
     for (first, source) in [(0, whole), (3, tail)] {
-        context.set_shader_resource(ShaderStage::Pixel, 0, Some(&source)).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 0, Some(&source))
+            .map_err(js)?;
         context.draw(renderer, 3, first).map_err(js)?;
     }
-    context.copy_texture_2d(renderer, &readback, &color).map_err(js)?;
-    let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &readback, &color)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
     let offset = |x| ((height * 3 / 4) * map.row_pitch() + x * 4) as usize;
     let bytes = map.bytes().unwrap();
     let left = &bytes[offset(width / 8)..][..4];
     let right = &bytes[offset(width * 7 / 8)..][..4];
     if left != [255, 0, 0, 255] || right != [0, 0, 255, 255] {
-        return Err(js(format!("BC base and tail mip pixels differ: {left:?} {right:?}")));
+        return Err(js(format!(
+            "BC base and tail mip pixels differ: {left:?} {right:?}"
+        )));
     }
     map.unmap().map_err(js)?;
-    context.set_render_target(Some(restore_target)).map_err(js)?;
+    context
+        .set_render_target(Some(restore_target))
+        .map_err(js)?;
     Ok(())
 }

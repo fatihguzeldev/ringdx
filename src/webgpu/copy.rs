@@ -22,6 +22,9 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
+        if self.uses_packed_sample_copy(source, dest) {
+            return self.copy_software_surface(source, dest, None);
+        }
         if source.format() != dest.format()
             || !source.format().is_depth()
                 && !source.format().rgba8_target()
@@ -51,9 +54,6 @@ impl Renderer {
             || y.checked_add(height).is_none_or(|n| n > dest.height())
         {
             return Err(RenderError::InvalidCall);
-        }
-        if self.uses_packed_samples(source) {
-            return self.copy_software_surface(source, dest, None);
         }
         let src = self.realize(source, false)?;
         let dst = self.realize(dest, multisampled)?;

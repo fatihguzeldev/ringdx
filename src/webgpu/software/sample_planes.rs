@@ -212,12 +212,13 @@ impl Renderer {
         if image.leased() {
             return Err(RenderError::WouldBlock);
         }
-        if let Some((revision, view)) = self
+        if let Some((revision, format, view)) = self
             .software
             .surfaces
             .get(&image.id())
             .and_then(|image| image.sampled.as_ref())
             && *revision == image.revision()
+            && *format == image.format()
         {
             return Ok(view.clone());
         }
@@ -227,7 +228,7 @@ impl Renderer {
         planes.encode(self, &mut encoder, image, &texture, 0)?;
         self.queue.submit([encoder.finish()]);
         self.software.surfaces.get_mut(&image.id()).unwrap().sampled =
-            Some((image.revision(), read.clone()));
+            Some((image.revision(), image.format(), read.clone()));
         Ok(read)
     }
 

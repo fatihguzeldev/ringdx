@@ -126,7 +126,7 @@ impl Process {
         };
         let allocation = Rc::get_mut(allocation).unwrap();
         allocation.guest_generate_mips = Some(generate_mips);
-        allocation.typeless_color = family;
+        allocation.set_color_family(family);
         if shared {
             let Object::Texture2D(texture) = &mut texture else {
                 unreachable!()

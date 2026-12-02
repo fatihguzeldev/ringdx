@@ -136,25 +136,43 @@ impl TextureStorage {
     }
 }
 
+impl super::Allocation {
+    pub(in crate::direct3d11) fn set_color_family(&mut self, family: Option<ColorFamily>) {
+        #[cfg(target_arch = "wasm32")]
+        if family.is_some() {
+            for image in self.levels.iter().filter(|image| image.sample_count() > 1) {
+                image.mark_color_typeless();
+            }
+        }
+        self.typeless_color = family;
+    }
+}
+
 impl Device {
     pub fn create_typeless_color_texture_2d(
         &self,
         mut desc: Texture2DDesc,
         family: u32,
+        sample_count: u32,
         array_layers: u32,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
         let family = ColorFamily::from_dxgi(family).ok_or(Error::INVALID_ARGUMENT)?;
         desc.format = family.storage_format();
-        let mut texture = if array_layers == 1 {
-            self.create_texture_2d(desc, initial)?
-        } else {
-            self.create_texture_2d_array(desc, array_layers, initial)?
+        let mut texture = match (sample_count, array_layers, initial) {
+            (1, 1, initial) => self.create_texture_2d(desc, initial)?,
+            (1, layers, initial) => self.create_texture_2d_array(desc, layers, initial)?,
+            (count, layers, None) => {
+                self.create_multisampled_texture_2d_array(desc, count, layers)?
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
         };
         let TextureStorage::Owned(allocation) = &mut texture.storage else {
             unreachable!();
         };
-        Rc::get_mut(allocation).unwrap().typeless_color = Some(family);
+        Rc::get_mut(allocation)
+            .unwrap()
+            .set_color_family(Some(family));
         Ok(texture)
     }
 

@@ -27,6 +27,7 @@ impl Probe {
                 },
                 1,
                 1,
+                1,
                 None,
             )
             .map_err(js)?;
@@ -153,6 +154,7 @@ impl Probe {
                     },
                     family,
                     1,
+                    1,
                     None,
                 )
                 .map_err(js)?;
@@ -224,7 +226,7 @@ impl Probe {
             usage: TextureUsage::Default,
         };
         let rgb32 = device
-            .create_typeless_color_texture_2d(typed_desc, 5, 1, None)
+            .create_typeless_color_texture_2d(typed_desc, 5, 1, 1, None)
             .map_err(js)?;
         let target = device
             .create_color_render_target_view(&rgb32, 6, 0, 0..1)
@@ -255,6 +257,7 @@ impl Probe {
                     ..typed_desc
                 },
                 70,
+                1,
                 1,
                 Some(&[TextureData {
                     bytes: &[0, 128, 0, 128, 0, 0, 0, 0],
@@ -289,6 +292,69 @@ impl Probe {
             return Err(js(format!("BC1 sRGB alias decoded {:?}", &words[8..12])));
         }
         map.unmap().map_err(js)?;
+
+        for count in [4, 8] {
+            let desc = Texture2DDesc {
+                format: PixelFormat::Typed(ringdx::graphics::TypedFormat::Rgba8Uint),
+                ..typed_desc
+            };
+            let ms = device
+                .create_typeless_color_texture_2d(desc, 27, count, 1, None)
+                .map_err(js)?;
+            let target = device
+                .create_color_render_target_view(&ms, 28, 0, 0..1)
+                .map_err(js)?;
+            let norm = device
+                .create_color_shader_resource_view(&ms, 28, 0, 1)
+                .map_err(js)?;
+            let uint = device
+                .create_color_shader_resource_view(&ms, 30, 0, 1)
+                .map_err(js)?;
+            let typed = device
+                .create_multisampled_texture_2d(desc, count)
+                .map_err(js)?;
+            let typed_view = device
+                .create_shader_resource_view(&typed, 0, 1)
+                .map_err(js)?;
+            let load_u32 = device
+                .create_compute_shader(&modern_shader_bytes::compute_typed_ms_load_shader(
+                    count,
+                    count - 1,
+                    0x4444,
+                ))
+                .map_err(js)?;
+            let load_norm = device
+                .create_compute_shader(&modern_shader_bytes::compute_ms_load_shader(
+                    count,
+                    count - 1,
+                ))
+                .map_err(js)?;
+            let codes = [32u32, 96, 224, 255];
+            context
+                .clear_render_target_view(renderer, &target, codes.map(|n| n as f32 / 255.))
+                .map_err(js)?;
+            read(renderer, &norm, &load_norm, 0)?;
+            read(renderer, &uint, &load_u32, 1)?;
+            context.copy_texture_2d(renderer, &typed, &ms).map_err(js)?;
+            read(renderer, &typed_view, &load_u32, 2)?;
+            context
+                .copy_buffer_with_renderer(renderer, &staging, &results)
+                .map_err(js)?;
+            let map = context
+                .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let words = bytemuck::cast_slice::<u8, u32>(map.bytes().unwrap());
+            let floats =
+                std::array::from_fn(|lane| (f32::from_bits(words[lane]) * 255.).round() as u32);
+            if floats != codes || words[4..] != [codes, codes].as_flattened()[..] {
+                return Err(js(format!(
+                    "{count}× typeless aliases and typed copy read {floats:?}, {:?}",
+                    &words[4..]
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

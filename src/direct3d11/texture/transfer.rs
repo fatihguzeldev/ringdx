@@ -194,7 +194,7 @@ impl ImmediateContext {
         region: Rect,
         [x, y]: [u32; 2],
     ) -> Result<()> {
-        let alias = (source.format() != dest.format())
+        let alias = (source.sample_count() == 1 && source.format() != dest.format())
             .then(|| source.reinterpret(dest.format()).map_err(image_error))
             .transpose()?;
         let source = alias.as_ref().unwrap_or(source);

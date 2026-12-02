@@ -235,6 +235,8 @@ struct Storage {
     pitch: u32,
     format: PixelFormat,
     samples: u8,
+    #[cfg(target_arch = "wasm32")]
+    color_typeless: Cell<bool>,
     revision: Cell<u64>,
     #[cfg(any(target_arch = "wasm32", test))]
     dirty_since: Cell<u64>,
@@ -504,6 +506,8 @@ impl Image {
                 pitch,
                 format,
                 samples: 1,
+                #[cfg(target_arch = "wasm32")]
+                color_typeless: Cell::new(false),
                 revision: Cell::new(0),
                 #[cfg(any(target_arch = "wasm32", test))]
                 dirty_since: Cell::new(0),
@@ -533,6 +537,16 @@ impl Image {
     }
     pub fn format(&self) -> PixelFormat {
         self.1.unwrap_or(self.0.format)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn mark_color_typeless(&self) {
+        self.0.color_typeless.set(true);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn is_color_typeless(&self) -> bool {
+        self.0.color_typeless.get()
     }
 
     pub(crate) fn reinterpret(&self, format: PixelFormat) -> Result<Self, ImageError> {

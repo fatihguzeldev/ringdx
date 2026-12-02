@@ -12,7 +12,7 @@ impl Renderer {
             if source.1 != source.0.bounds() || dest.1 != [0, 0] {
                 return Err(RenderError::InvalidCall);
             }
-            if self.uses_packed_samples(source.0) {
+            if self.uses_packed_sample_copy(source.0, dest.0) {
                 return self.copy_software_surface(source.0, dest.0, Some(predicate));
             }
             return self.copy_texture_samples_predicated(source.0, dest.0, predicate);

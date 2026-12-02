@@ -41,7 +41,7 @@ pub(super) struct State {
 struct Surface {
     owner: WeakImage,
     packed: Rc<PackedSurface>,
-    sampled: Option<(u64, wgpu::TextureView)>,
+    sampled: Option<(u64, PixelFormat, wgpu::TextureView)>,
 }
 
 pub(super) struct PackedSurface {
@@ -230,6 +230,7 @@ impl Renderer {
     pub(super) fn uses_packed_samples(&self, image: &Image) -> bool {
         match (image.sample_count(), image.format()) {
             (SAMPLES, _) | (4, PixelFormat::Z24S8) => true,
+            (4, _) if image.is_color_typeless() => true,
             (4, PixelFormat::Typed(format)) => {
                 emulates_color(image.format())
                     || super::typed::Layout::color_attachment(format, self.device.features())
@@ -253,6 +254,13 @@ impl Renderer {
                             .is_some_and(|(_, flags)| flags.contains(Flags::MULTISAMPLE_X4)
                                 && !flags.contains(Flags::MULTISAMPLE_RESOLVE))
             )
+    }
+
+    pub(super) fn uses_packed_sample_copy(&self, source: &Image, dest: &Image) -> bool {
+        source.sample_count() != 1
+            && (self.uses_packed_samples(source)
+                || self.uses_packed_samples(dest)
+                || source.format() != dest.format())
     }
 
     fn guard_software_dispatch(
@@ -537,18 +545,41 @@ impl Renderer {
         dest: &Image,
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        if !self.uses_packed_samples(source)
+        if !self.uses_packed_sample_copy(source, dest)
             || dest.sample_count() != source.sample_count()
             || source.format() != dest.format()
+                && !ColorLayout::select(source.format())
+                    .zip(ColorLayout::select(dest.format()))
+                    .is_some_and(|(from, to)| from.widths == to.widths)
             || source.bounds() != dest.bounds()
             || source.id() == dest.id()
         {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
-        let from = self.packed_surface(source)?;
-        let to = self.packed_surface(dest)?;
+        let native_source = (!self.uses_packed_samples(source))
+            .then(|| self.software_native_color(source))
+            .transpose()?;
+        let native_dest = (!self.uses_packed_samples(dest))
+            .then(|| self.software_native_color(dest))
+            .transpose()?;
+        let from = match &native_source {
+            Some(color) => color.packed.clone(),
+            None => self.packed_surface(source)?,
+        };
+        let to = match &native_dest {
+            Some(color) => color.packed.clone(),
+            None => self.packed_surface(dest)?,
+        };
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(native) = &native_source {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
+        if let Some(native) = &native_dest
+            && predicate.is_some()
+        {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
         for (from, to) in from.slabs().zip(to.slabs()) {
             if predicate.is_some() {
                 let size = u32::try_from(to.words.size()).map_err(|_| RenderError::Unsupported)?;
@@ -563,8 +594,15 @@ impl Renderer {
                 encoder.copy_buffer_to_buffer(&from.words, 0, &to.words, 0, to.words.size());
             }
         }
+        if let Some(native) = &native_dest {
+            native.write(&mut self.software.native, &self.device, &mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
-        dest.mark_gpu_write();
+        if native_dest.is_some() {
+            self.mark(dest);
+        } else {
+            dest.mark_gpu_write();
+        }
         Ok(())
     }
 

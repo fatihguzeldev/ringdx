@@ -424,6 +424,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
             Step::GeometryOutput { emit, cut, stream } => {
                 if *emit {
                     writeln!(result, "geom_count = geom_emit(geom_invocation, geom_count, {stream}u, geom_restart[{stream}], &geom_registers);").unwrap();
+                    result.push_str("if geom_count == geom_max_vertices { geom_counts[geom_invocation] = geom_count; return; }\n");
                     writeln!(result, "geom_restart[{stream}] = false;").unwrap();
                 }
                 if *cut {

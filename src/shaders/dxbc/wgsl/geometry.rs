@@ -26,9 +26,9 @@ pub(in crate::shaders::dxbc) fn emit_geometry(shader: &Shader) -> String {
 @group(0) @binding(2) var<storage, read_write> geom_counts: array<u32>;
 @group(0) @binding(3) var<uniform> geom_config: {BITS};
 const geom_input_registers = {inputs}u;
+const geom_max_vertices = {vertices_out}u;
 fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: ptr<function, {output_array}>) -> u32 {{
-    if count >= {vertices_out}u {{ return count; }}
-    let first = (invocation * {vertices_out}u + count) * {output_stride}u;
+    let first = (invocation * geom_max_vertices + count) * {output_stride}u;
     geom_output[first] = {BITS}(select(0u, 1u, restart), stream, 0u, 0u);
     for (var reg = 0u; reg < {outputs}u; reg++) {{
         geom_output[first + 1u + reg] = (*values)[reg];

@@ -1851,11 +1851,13 @@ impl Program {
                     "missing DXBC geometry declaration",
                 ));
             };
+            let components: u32 = output_masks.iter().map(|mask| mask.count_ones()).sum();
             if geometry
                 .input_rows
                 .iter()
                 .any(|&rows| rows != 0 && rows != input.vertices())
                 || vertices * geometry.instances.unwrap_or(1) > 1024
+                || vertices * components > 1024
             {
                 return Err(ShaderError::invalid(
                     chunk.offset,

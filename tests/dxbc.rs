@@ -196,6 +196,7 @@ fn expands_geometry_stream_records_with_restart_and_register_masks() {
     assert!(!shader.uses_instance_id());
     let source = shader.source();
     assert_eq!(source.matches("geom_count = geom_emit(").count(), 3);
+    assert_eq!(source.matches("geom_count == geom_max_vertices").count(), 3);
     assert!(source.contains("geom_restart[0] = true;"));
     assert!(source.contains("vec4<u32>(select(0u, 1u, restart), stream, 0u, 0u)"));
     assert!(source.contains("select(geom_input_registers, geom_config.w, geom_config.w != 0u)"));
@@ -209,6 +210,26 @@ fn expands_geometry_stream_records_with_restart_and_register_masks() {
     .validate(&module)
     .unwrap();
     assert_eq!(module.entry_points[0].name, "geometry_main");
+}
+
+#[test]
+fn geometry_output_limit_counts_declared_components() {
+    use ringdx::shaders::dxbc::GeometryShader;
+
+    let mut bytes = fixtures::geometry_point_to_triangle_shader();
+    let count_declaration = bytes
+        .chunks_exact(4)
+        .position(|word| word == 0x0200_005eu32.to_le_bytes())
+        .unwrap()
+        * 4
+        + 4;
+    bytes[count_declaration..count_declaration + 4].copy_from_slice(&128u32.to_le_bytes());
+    assert!(GeometryShader::parse(&bytes).is_ok());
+    bytes[count_declaration..count_declaration + 4].copy_from_slice(&129u32.to_le_bytes());
+    assert_eq!(
+        GeometryShader::parse(&bytes).unwrap_err().fault,
+        ShaderFault::Invalid
+    );
 }
 
 #[test]

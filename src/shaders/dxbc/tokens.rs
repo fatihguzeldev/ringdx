@@ -2087,8 +2087,7 @@ impl Program {
                                 .rows
                                 .get_mut(register as usize)
                                 .ok_or_else(|| ShaderError::invalid(at, "DXBC input register"))?;
-                            let max = if stage == Stage::Geometry { 6 } else { 32 };
-                            if !(1..=max).contains(&vertex) || *rows != 0 && *rows != vertex {
+                            if !(1..=32).contains(&vertex) || *rows != 0 && *rows != vertex {
                                 return Err(ShaderError::invalid(at, "DXBC input row count"));
                             }
                             *rows = vertex;

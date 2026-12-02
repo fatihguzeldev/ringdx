@@ -445,6 +445,26 @@ fn geometry_primitive_id_resets_for_each_graphics_instance() {
 }
 
 #[test]
+fn geometry_reads_all_thirty_two_control_points_from_an_untessellated_patch() {
+    use ringdx::shaders::dxbc::{GeometryInput, GeometryShader};
+
+    let geometry = GeometryShader::parse(&fixtures::geometry_shader_for_patch(32)).unwrap();
+    assert_eq!(geometry.input_primitive(), GeometryInput::Patch(32));
+    assert!(
+        geometry
+            .source()
+            .contains("geom_input_base + 31u * geom_input_stride")
+    );
+    let module = naga::front::wgsl::parse_str(geometry.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn geometry_relative_vertex_access_is_bounded_to_its_primitive() {
     use ringdx::shaders::dxbc::{GeometryInput, GeometryShader};
 

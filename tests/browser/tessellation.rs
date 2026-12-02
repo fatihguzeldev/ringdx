@@ -413,32 +413,37 @@ impl Probe {
             return Err(js(format!("DrawAuto tessellation real/unused patch pixels: {:?}, {:?}", pixel(4,4), pixel(6,1))));
         }
         map.unmap().map_err(js)?;
-        let patch_geometry = device
-            .create_geometry_shader(&modern_shader_bytes::untessellated_patch_geometry_shader())
-            .map_err(|error| js(format!("untessellated patch GS: {error:?}")))?;
-        let controls = [positions[1], positions[2], positions[0], positions[3]];
-        let control_buffer = immutable(bytemuck::bytes_of(&controls), BufferBind::VERTEX)?;
         context.set_hull_shader(None).map_err(js)?;
         context.set_domain_shader(None).map_err(js)?;
-        context.set_geometry_shader(Some(&patch_geometry)).map_err(js)?;
-        context.set_vertex_buffer(0, Some(&control_buffer), 28, 0).map_err(js)?;
-        context.set_patch_topology(Some(3)).map_err(js)?;
-        if context.draw(renderer, 4, 0) != Err(ringdx::direct3d11::Error::UNSUPPORTED) {
-            return Err(js("accepted a patch shape different from the geometry shader declaration"));
-        }
-        context.set_patch_topology(Some(4)).map_err(js)?;
-        for (count, expected) in [(3, [0, 0, 255, 255]), (4, [255, 0, 0, 0])] {
-            context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
-            context.draw(renderer, count, 0).map_err(js)?;
-            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
-            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
-                .await.map_err(js)?;
-            let offset = map.row_pitch() as usize + 4;
-            let actual = &map.bytes().unwrap()[offset..offset+4];
-            if actual != expected {
-                return Err(js(format!("untessellated geometry patch with {count} control points: {actual:?}, expected {expected:?}")));
+        for points in [4u8, 32] {
+            let patch_geometry = device
+                .create_geometry_shader(&modern_shader_bytes::geometry_shader_for_patch(u32::from(points)))
+                .map_err(|error| js(format!("untessellated patch GS: {error:?}")))?;
+            let mut controls = [positions[0]; 32];
+            controls[0] = positions[1];
+            controls[1] = positions[2];
+            controls[usize::from(points) - 1] = positions[3];
+            let control_buffer = immutable(bytemuck::cast_slice(&controls[..usize::from(points)]), BufferBind::VERTEX)?;
+            context.set_geometry_shader(Some(&patch_geometry)).map_err(js)?;
+            context.set_vertex_buffer(0, Some(&control_buffer), 28, 0).map_err(js)?;
+            context.set_patch_topology(Some(3)).map_err(js)?;
+            if context.draw(renderer, u32::from(points), 0) != Err(ringdx::direct3d11::Error::UNSUPPORTED) {
+                return Err(js("accepted a patch shape different from the geometry shader declaration"));
             }
-            map.unmap().map_err(js)?;
+            context.set_patch_topology(Some(points)).map_err(js)?;
+            for (count, expected) in [(points - 1, [0, 0, 255, 255]), (points, [255, 0, 0, 0])] {
+                context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+                context.draw(renderer, u32::from(count), 0).map_err(js)?;
+                context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                    .await.map_err(js)?;
+                let offset = map.row_pitch() as usize + 4;
+                let actual = &map.bytes().unwrap()[offset..offset + 4];
+                if actual != expected {
+                    return Err(js(format!("untessellated geometry patch with {count} of {points} control points: {actual:?}, expected {expected:?}")));
+                }
+                map.unmap().map_err(js)?;
+            }
         }
         Ok(())
     }

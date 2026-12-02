@@ -149,6 +149,10 @@ impl DomainShader {
         &self.shader.output
     }
 
+    pub fn storage_buffers(&self) -> &[super::StorageUse] {
+        &self.shader.program.storage
+    }
+
     pub fn sampled_resources(&self) -> super::SampledResources<'_> {
         self.shader.sampled_resources()
     }
@@ -223,6 +227,7 @@ pub struct HullShader {
     samplers: Vec<super::SamplerUse>,
     sample_pairs: Vec<super::SamplePair>,
     uses_texture_load: bool,
+    storage: Vec<super::StorageUse>,
 }
 
 pub(super) struct HullPhase {
@@ -477,6 +482,7 @@ impl HullShader {
         }
         let sizes = signature_masks.map(|masks| register_count(&masks));
         let mut textures = std::collections::BTreeMap::new();
+        let mut storage = std::collections::BTreeMap::new();
         let mut samplers = std::collections::BTreeMap::new();
         let mut pairs = std::collections::BTreeMap::new();
         let mut uses_texture_load = false;
@@ -493,6 +499,17 @@ impl HullShader {
                     ));
                 }
             }
+            for &buffer in &phase.shader.program.storage {
+                if storage
+                    .insert(buffer.slot, buffer)
+                    .is_some_and(|previous| previous != buffer)
+                {
+                    return Err(ShaderError::invalid(
+                        program.offset,
+                        "inconsistent DXBC hull phase buffer resource",
+                    ));
+                }
+            }
             for &sampler in resources.samplers {
                 samplers.insert(sampler.slot, sampler);
             }
@@ -501,7 +518,21 @@ impl HullShader {
             }
             uses_texture_load |= resources.uses_texture_load;
         }
-        let source = wgsl::emit_hull(layout, &compiled, constants.clone(), sizes, passthrough);
+        if storage.keys().any(|slot| textures.contains_key(slot)) {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "inconsistent DXBC hull phase resource kind",
+            ));
+        }
+        let storage: Vec<_> = storage.into_values().collect();
+        let source = wgsl::emit_hull(
+            layout,
+            &compiled,
+            constants.clone(),
+            &storage,
+            sizes,
+            passthrough,
+        );
         let phases = compiled
             .iter()
             .map(|phase| {
@@ -525,12 +556,17 @@ impl HullShader {
             samplers: samplers.into_values().collect(),
             sample_pairs: pairs.into_values().collect(),
             uses_texture_load,
+            storage,
         })
     }
 
     pub fn source(&self) -> &str {
         &self.source
     }
+    pub fn storage_buffers(&self) -> &[super::StorageUse] {
+        &self.storage
+    }
+
     pub fn sampled_resources(&self) -> super::SampledResources<'_> {
         super::SampledResources {
             textures: &self.textures,
@@ -638,7 +674,7 @@ impl HullPrelude {
         let code = token & 2047;
         let controls = token >> 11 & 8191;
         let invalid = || ShaderError::invalid(at, "invalid DXBC hull global declaration");
-        if matches!(code, 88..=90) {
+        if matches!(code, 88..=90 | 161..=162) {
             return Ok(false);
         }
         if token >> 31 != 0 || instruction.len() != 1 + usize::from(code == 152) {

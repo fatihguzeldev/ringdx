@@ -162,6 +162,10 @@ impl GeometryShader {
         self.shader.program.version
     }
 
+    pub fn storage_buffers(&self) -> &[super::StorageUse] {
+        &self.shader.program.storage
+    }
+
     pub fn sampled_resources(&self) -> super::SampledResources<'_> {
         self.shader.sampled_resources()
     }

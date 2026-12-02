@@ -1,8 +1,8 @@
 use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
 use crate::shaders::dxbc::{
-    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_META_BASE, Shader,
-    Stage, StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureComponent,
-    TextureDimension,
+    BUFFER_SRV_SLOTS, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
+    STORAGE_TEXTURE_ATOMIC_META_BASE, Shader, Stage, StorageAccess,
+    StorageKind, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
@@ -93,6 +93,38 @@ fn emit_storage_buffer(
     } else {
         (0, binding, storage.bounds_index())
     };
+    emit_buffer_at(result, storage, atomic, group, physical, index);
+}
+
+pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
+    if !storage.is_empty() {
+        writeln!(
+            result,
+            "@group({EXTENDED_STAGE_SRV_GROUP}) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, {BUFFER_SRV_SLOTS}>;"
+        )
+        .unwrap();
+        for &buffer in storage {
+            emit_buffer_at(
+                result,
+                buffer,
+                false,
+                EXTENDED_STAGE_SRV_GROUP,
+                buffer.binding(),
+                buffer.slot,
+            );
+        }
+    }
+}
+
+fn emit_buffer_at(
+    result: &mut String,
+    storage: StorageUse,
+    atomic: bool,
+    group: u32,
+    physical: u32,
+    index: u32,
+) {
+    let binding = storage.binding();
     let access = if storage.access == StorageAccess::ReadOnly {
         "read"
     } else {

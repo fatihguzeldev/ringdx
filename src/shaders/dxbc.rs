@@ -115,6 +115,8 @@ pub(crate) const PIXEL_STORAGE_TEXTURE_BASE: u32 = PIXEL_UAV_COUNTERS_BINDING + 
 const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
+pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
+pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -53,6 +53,7 @@ pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
     }
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
+    super::compute::emit_buffer_srvs(&mut result, &program.storage);
     emit_numeric_helpers(&mut result, &[shader]);
     writeln!(
         result,
@@ -92,6 +93,7 @@ pub(in crate::shaders::dxbc) fn emit_hull(
     layout: crate::shaders::dxbc::tessellation::HullLayout,
     phases: &[crate::shaders::dxbc::tessellation::HullPhase],
     constants: Vec<crate::shaders::dxbc::ComputeConstantBuffer>,
+    storage: &[crate::shaders::dxbc::StorageUse],
     [inputs, outputs, patch_registers]: [u32; 3],
     passthrough: bool,
 ) -> String {
@@ -131,6 +133,7 @@ pub(in crate::shaders::dxbc) fn emit_hull(
         &refs,
         refs.iter().any(|phase| phase.uses_texture_load()),
     );
+    super::compute::emit_buffer_srvs(&mut result, storage);
     emit_numeric_helpers(&mut result, &refs);
     if refs
         .iter()

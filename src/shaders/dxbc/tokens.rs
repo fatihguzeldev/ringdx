@@ -1732,7 +1732,12 @@ impl Program {
                 }
                 157..=158 | 161..=162
                     if stage == Stage::Compute
-                        || stage == Stage::Pixel && version == (5, 0) && code <= 158 =>
+                        || version == (5, 0)
+                            && if code <= 158 {
+                                stage == Stage::Pixel
+                            } else {
+                                matches!(stage, Stage::Geometry | Stage::Hull(_) | Stage::Domain)
+                            } =>
                 {
                     const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
                     let operand = operands.operand()?;

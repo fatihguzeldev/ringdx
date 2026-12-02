@@ -448,6 +448,46 @@ fn geometry_hull_and_domain_reflect_texture_reads_in_compute_wgsl() {
 }
 
 #[test]
+fn geometry_hull_and_domain_share_bounded_buffer_srv_lowering() {
+    use ringdx::shaders::dxbc::{
+        DomainShader, GeometryShader, HullShader, StorageAccess, StorageKind, StorageUse,
+    };
+    let (hs, ds) = fixtures::buffer_tessellation_shaders();
+    let gs = fixtures::buffer_geometry_shader();
+    let hull = HullShader::parse(&hs).unwrap();
+    let domain = DomainShader::parse(&ds).unwrap();
+    let geometry = GeometryShader::parse(&gs).unwrap();
+    let structured = StorageKind::Structured { stride: 24 };
+    for (source, storage, kind) in [
+        (hull.source(), hull.storage_buffers(), structured),
+        (domain.source(), domain.storage_buffers(), StorageKind::Raw),
+        (geometry.source(), geometry.storage_buffers(), structured),
+    ] {
+        assert_eq!(
+            storage,
+            &[StorageUse {
+                slot: 4,
+                access: StorageAccess::ReadOnly,
+                kind
+            }]
+        );
+        assert_eq!(
+            source
+                .matches("@group(1) @binding(18) var<storage, read>")
+                .count(),
+            1
+        );
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn geometry_output_limit_counts_declared_components() {
     use ringdx::shaders::dxbc::GeometryShader;
 

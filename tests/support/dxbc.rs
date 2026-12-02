@@ -61,13 +61,27 @@ pub fn distance_geometry_shader() -> Vec<u8> {
     ];
     for row in 0..3 {
         code.extend([
-            0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, row, 0,
-            0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, row, 1,
+            0x0600_0036,
+            0x0010_20f2,
+            0,
+            0x0020_1e46,
+            row,
+            0,
+            0x0600_0036,
+            0x0010_20f2,
+            1,
+            0x0020_1e46,
+            row,
+            1,
             0x0100_0013, // emit
         ]);
     }
     code.push(0x0100_003e);
-    let signature = [("SV_Position", 1, 0), ("SV_ClipDistance", 2, 1), ("SV_CullDistance", 3, 1)];
+    let signature = [
+        ("SV_Position", 1, 0),
+        ("SV_ClipDistance", 2, 1),
+        ("SV_CullDistance", 3, 1),
+    ];
     shader(0x0002_0050, &signature, &signature, &code)
 }
 
@@ -2779,42 +2793,75 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(factor, false, false, false, None)
+    triangle_tessellation_pair(factor, false, false, false, None, false)
+}
+
+#[allow(dead_code)]
+pub fn distance_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_pair(1., false, false, false, None, true)
 }
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_patch_id_shader(factor: f32) -> Vec<u8> {
-    triangle_tessellation_pair(factor, true, false, false, None).1
+    triangle_tessellation_pair(factor, true, false, false, None, false).1
 }
 
 #[allow(dead_code)]
 pub fn wide_tessellation_domain() -> Vec<u8> {
-    triangle_tessellation_pair(2., false, true, false, None).1
+    triangle_tessellation_pair(2., false, true, false, None, false).1
 }
 
 #[allow(dead_code)]
 pub fn tessellation_interpolation_domain() -> Vec<u8> {
-    triangle_tessellation_pair(2., false, true, true, None).1
+    triangle_tessellation_pair(2., false, true, true, None, false).1
 }
 
 #[allow(dead_code)]
 pub fn sampled_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::Texture))
+    triangle_tessellation_pair(
+        1.,
+        false,
+        false,
+        false,
+        Some(ExtendedResource::Texture),
+        false,
+    )
 }
 
 #[allow(dead_code)]
 pub fn buffer_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::Buffer))
+    triangle_tessellation_pair(
+        1.,
+        false,
+        false,
+        false,
+        Some(ExtendedResource::Buffer),
+        false,
+    )
 }
 
 #[allow(dead_code)]
 pub fn typed_buffer_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::TypedBuffer))
+    triangle_tessellation_pair(
+        1.,
+        false,
+        false,
+        false,
+        Some(ExtendedResource::TypedBuffer),
+        false,
+    )
 }
 
 #[allow(dead_code)]
 pub fn constant_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::Constants))
+    triangle_tessellation_pair(
+        1.,
+        false,
+        false,
+        false,
+        Some(ExtendedResource::Constants),
+        false,
+    )
 }
 
 fn extended_constants() -> impl Iterator<Item = u32> {
@@ -2940,8 +2987,18 @@ fn triangle_tessellation_pair(
     wide: bool,
     interpolate: bool,
     resource: Option<ExtendedResource>,
+    distances: bool,
 ) -> (Vec<u8>, Vec<u8>) {
-    let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    let signature = if distances {
+        [
+            ("SV_Position", 1, 0),
+            ("SV_ClipDistance", 2, 1),
+            ("SV_CullDistance", 3, 1),
+        ]
+        .as_slice()
+    } else {
+        [("SV_Position", 1, 0), ("COLOR", 0, 1)].as_slice()
+    };
     let patch = [
         ("SV_TessFactor", 13, 0),
         ("SV_TessFactor", 13, 1),
@@ -2997,6 +3054,46 @@ fn triangle_tessellation_pair(
     ];
     let mut hull = hull.to_vec();
     let mut domain = domain_program.to_vec();
+    if distances {
+        for (code, input) in [(&mut hull, 0x0020_1002), (&mut domain, 0x0021_9002)] {
+            let i = code
+                .windows(4)
+                .position(|words| words == [0x0400_005f, input | 0xf0, 3, 1])
+                .unwrap();
+            code.splice(
+                i..i + 4,
+                [
+                    0x0500_0061,
+                    input | 0x30,
+                    3,
+                    1,
+                    2,
+                    0x0500_0061,
+                    input | 0xc0,
+                    3,
+                    1,
+                    3,
+                ],
+            );
+            let o = code
+                .windows(3)
+                .position(|words| words == [0x0300_0065, 0x0010_20f2, 1])
+                .unwrap();
+            code.splice(
+                o..o + 3,
+                [
+                    0x0400_0067,
+                    0x0010_2032,
+                    1,
+                    2,
+                    0x0400_0067,
+                    0x0010_20c2,
+                    1,
+                    3,
+                ],
+            );
+        }
+    }
     if let Some(resource) = resource {
         let color = hull
             .windows(3)
@@ -3150,8 +3247,8 @@ fn triangle_tessellation_pair(
         domain.splice(ret..ret, writes);
     }
     (
-        shader_with_patch(0x0003_0050, &signature, &signature, &patch, &hull),
-        shader_with_patch(0x0004_0050, &signature, &outputs, &patch, &domain),
+        shader_with_patch(0x0003_0050, signature, signature, &patch, &hull),
+        shader_with_patch(0x0004_0050, signature, &outputs, &patch, &domain),
     )
 }
 

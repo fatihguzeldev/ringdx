@@ -205,6 +205,14 @@ impl Probe {
             {
                 return Err(js("software 8x query count differed from visible samples"));
             }
+            if passed == 8 {
+                ctx.set_predication(Some(&predicate), true).map_err(js)?;
+                ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+                // Passing stencil and depth on the remaining samples would overwrite
+                // their red color and increment the outer query without predication.
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.set_predication(None, false).map_err(js)?;
+            }
         }
         if let Some((outer, _)) = &counts {
             ctx.end_occlusion_query(renderer, outer).map_err(js)?;

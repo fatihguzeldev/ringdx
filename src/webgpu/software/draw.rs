@@ -260,6 +260,18 @@ impl Renderer {
             })
             .collect::<Result<_>>()?;
         let width = draw.attachments().next().unwrap().width();
+        let workgroups = [
+            (scissor.right - scissor.left).div_ceil(8),
+            (scissor.bottom - scissor.top).div_ceil(8),
+            1,
+        ];
+        let guarded = draw
+            .predicate
+            .map(|predicate| {
+                use crate::webgpu::predication::Arguments;
+                self.guard_arguments(predicate, Arguments::Direct(&workgroups))
+            })
+            .transpose()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for first in (0..total).step_by(length as usize) {
             let triangles = (total - first).min(length);
@@ -279,6 +291,7 @@ impl Renderer {
                 })
             };
             self.prepare_compute(&Dispatch {
+                predicate: None,
                 shader: &program.capture,
                 groups: DispatchGroups::Direct([(triangles * 3).div_ceil(64), 1, 1]),
                 constants: &constants,
@@ -320,11 +333,11 @@ impl Renderer {
                 ],
                 &pixel_constants,
             );
-            pass.dispatch_workgroups(
-                (scissor.right - scissor.left).div_ceil(8),
-                (scissor.bottom - scissor.top).div_ceil(8),
-                1,
-            );
+            if let Some(guarded) = &guarded {
+                pass.dispatch_workgroups_indirect(guarded, 0);
+            } else {
+                pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
+            }
         }
         for (pending, counted) in [(scopes, false), (draw.occlusion_counts, true)] {
             for scope in pending {

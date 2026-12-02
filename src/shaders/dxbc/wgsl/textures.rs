@@ -1,8 +1,8 @@
 use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
-    ComponentType, MIRROR_ONCE_SOURCE_CLOSE, MIRROR_ONCE_SOURCE_OPEN, SAMPLED_RESOURCE_GROUP,
-    SamplerUse, Shader, Stage, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
-    texture_load_vectors,
+    ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN,
+    SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage, TEXTURE_LOAD_DEFAULTS_BINDING,
+    TextureDimension, TextureUse, texture_load_vectors,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -104,7 +104,7 @@ fn sample_name(texture: u32, sampler: u32, offset: Option<[i8; 3]>) -> String {
     format!("dx_sample_{texture}_{sampler}_{}", x | (y << 4) | (z << 8))
 }
 
-fn mirror_name(dimension: TextureDimension) -> Option<&'static str> {
+fn addressed_dimension(dimension: TextureDimension) -> Option<&'static str> {
     match dimension {
         D1 => Some("1d"),
         D1Array => Some("1da"),
@@ -115,7 +115,7 @@ fn mirror_name(dimension: TextureDimension) -> Option<&'static str> {
     }
 }
 
-fn emit_mirror_dimension(result: &mut String, tex: TextureUse, name: &str) {
+fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
     let (coords, dimensions, weight, taps, anisotropy) = match tex.dimension {
         D1 => (
             ".xy",
@@ -155,7 +155,7 @@ fn emit_mirror_dimension(result: &mut String, tex: TextureUse, name: &str) {
         _ => unreachable!(),
     };
     result.push_str(
-        &include_str!("mirror_once_texture.wgsl")
+        &include_str!("sampler_addressed_texture.wgsl")
             .replace("NAME", name)
             .replace("TYPE", &format!("{}<f32>", binding_type(tex)))
             .replace("COORDS", coords)
@@ -169,7 +169,15 @@ fn emit_mirror_dimension(result: &mut String, tex: TextureUse, name: &str) {
             )
             .replace("WEIGHT", weight)
             .replace("TAPS", &format!("{taps}u"))
-            .replace("ANISOTROPY", anisotropy),
+            .replace("ANISOTROPY", anisotropy)
+            .replace(
+                "CHANNEL_MASK",
+                match tex.dimension {
+                    D1 | D1Array => "vec3<u32>(7u, 0u, 0u)",
+                    D2 | D2Array => "vec3<u32>(7u, 7u, 0u)",
+                    _ => "vec3<u32>(7u)",
+                },
+            ),
     );
 }
 
@@ -221,16 +229,24 @@ fn emit_sample(
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
     let sample_bias = format!("dx_sampler_bias{sampler}");
     let settings = format!("dx_sampler_settings{sampler}");
-    let mirror = mirror_name(texture.dimension);
-    if let Some(mirror) = mirror
+    let addressed = addressed_dimension(texture.dimension);
+    if let Some(dimension) = addressed
         && dimensions.insert(texture.dimension)
     {
-        writeln!(result, "{MIRROR_ONCE_SOURCE_OPEN}").unwrap();
+        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
         if dimensions.len() == 1 {
-            result.push_str(include_str!("mirror_once.wgsl"));
+            result.push_str(include_str!("sampler_addressing.wgsl"));
         }
-        emit_mirror_dimension(result, texture, mirror);
-        writeln!(result, "{MIRROR_ONCE_SOURCE_CLOSE}").unwrap();
+        emit_addressed_dimension(result, texture, dimension);
+        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
+    }
+    let border = format!("dx_sampler_border_{binding}_{sampler}");
+    if addressed.is_some() && helpers.insert(border.clone()) {
+        writeln!(
+            result,
+            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+        )
+        .unwrap();
     }
     let extra = if quad {
         ", dx: vecDIM<f32>, dy: vecDIM<f32>, bias: f32"
@@ -248,7 +264,7 @@ fn emit_sample(
         extra = extra.replace("DIM", &dims.to_string())
     )
     .unwrap();
-    if let Some(mirror) = mirror {
+    if let Some(dimension) = addressed {
         let extend = |value| {
             if dims == 3 {
                 value
@@ -259,9 +275,9 @@ fn emit_sample(
         let uv = extend("uv".to_owned());
         let [x, y, z] = spatial_offset(texture.dimension, inst.texture_offset.unwrap_or([0; 3]));
         let coords = format!("dx_tex{binding}, {uv}, {slice}");
-        let options = format!("vec3<i32>({x}, {y}, {z}), {settings}");
+        let options = format!("vec3<i32>({x}, {y}, {z}), {settings}, {border}");
         let sample = if matches!(inst.operation, Op::SampleLevel) {
-            format!("dx_mirror_level_{mirror}({coords}, lod + {sample_bias}, {options})")
+            format!("dx_addressed_level_{dimension}({coords}, lod + {sample_bias}, {options})")
         } else {
             let implicit = !quad && matches!(inst.operation, Op::Sample | Op::SampleBias);
             let dx = extend(if implicit { "dpdx(uv)" } else { "dx" }.to_owned());
@@ -273,13 +289,16 @@ fn emit_sample(
             } else {
                 sample_bias.clone()
             };
-            format!("dx_mirror_grad_{mirror}({coords}, {dx}, {dy}, {bias}, {options})")
+            format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
         };
         writeln!(
             result,
-            "{MIRROR_ONCE_SOURCE_OPEN}
-if {settings}.y != 0u {{ return {sample}; }}
-{MIRROR_ONCE_SOURCE_CLOSE}"
+            "{EXTENDED_SAMPLER_SOURCE_OPEN}
+if {settings}.y != 0u {{
+                if !{border}_bound {{ return vec4<f32>(0.0); }}
+                return {sample};
+            }}
+{EXTENDED_SAMPLER_SOURCE_CLOSE}"
         )
         .unwrap();
     }

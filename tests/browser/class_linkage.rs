@@ -12,10 +12,7 @@ impl Probe {
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
-            shaders::{
-                ShaderStage,
-                dxbc::{ClassBinding, ClassOffsets, specialize_class_linkage},
-            },
+            shaders::{ShaderStage, dxbc::ResourceStage},
         };
 
         let renderer = &mut self.renderer;
@@ -93,20 +90,35 @@ impl Probe {
             .map_err(js)?;
 
         let code = modern_shader_bytes::class_linked_pixel_shader();
+        let linkage = device.create_class_linkage().map_err(js)?;
+        let alternate = linkage.create_class_instance("ReD", 0, 0, 0, 0).map_err(js)?;
+        let pixel = device.create_pixel_shader_with_linkage(&code, Some(&linkage)).map_err(js)?;
+        let named = linkage.get_class_instance("Named", 0).map_err(js)?;
+        let system = |instances: &[ringdx::direct3d11::ClassInstance]| {
+            context.set_pixel_shader_classes(Some(&pixel), instances).map_err(js)?;
+            let saved = context.shader_classes(ResourceStage::Pixel);
+            if !context.pixel_shader().is_some_and(|shader| shader.same_object(&pixel))
+                || !saved.iter().zip(instances).all(|(found, expected)| found.same_object(expected))
+                || saved.len() != instances.len()
+            {
+                return Err(js("Class binding lost the original shader or instance identity"));
+            }
+            Ok(())
+        };
         for (types, vectors, selector, expected) in [
             ([0, 1], [1, 0], 0, [64, 255, 0, 255]),
             ([0, 1], [1, 0], 1, [191, 0, 0, 255]),
             ([1, 0], [0, 1], 1, [64, 0, 0, 255]),
         ] {
-            let bindings = std::array::from_fn::<_, 2, _>(|slot| ClassBinding {
-                type_id: types[slot],
-                offsets: ClassOffsets {
-                    constant_vector: vectors[slot],
-                    ..ClassOffsets::default()
-                },
+            let instances = std::array::from_fn::<_, 2, _>(|slot| {
+                if types[slot] == 1 {
+                    alternate.clone()
+                } else if vectors[slot] == 1 {
+                    named.clone()
+                } else {
+                    unreachable!()
+                }
             });
-            let pixel = specialize_class_linkage(&code, &bindings).map_err(js)?;
-            let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
             let selection = device
                 .create_buffer(
                     BufferDesc {
@@ -117,7 +129,7 @@ impl Probe {
                     Some(bytemuck::bytes_of(&[selector as u32, 0, 0, 0])),
                 )
                 .map_err(js)?;
-            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            system(&instances)?;
             context
                 .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
                 .map_err(js)?;
@@ -136,6 +148,10 @@ impl Probe {
                 )));
             }
             read.unmap().map_err(js)?;
+        }
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        if context.pixel_shader().is_some() || !context.shader_classes(ResourceStage::Pixel).is_empty() {
+            return Err(js("A shader with missing class instances remained enabled"));
         }
         Ok(())
     }

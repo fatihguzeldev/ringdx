@@ -224,6 +224,86 @@ fn created_class_instances_keep_their_class_library_and_offsets() {
 }
 
 #[test]
+fn linked_shader_getter_preserves_instance_identity_and_guest_size_width() {
+    let bytes = crate::direct3d11::test_dxbc::class_linked_pixel_shader();
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let slots = host.base + 96;
+        let count = host.base + 128;
+        let code = host.store(256, &bytes);
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(
+                &mut host,
+                slots,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, slots).unwrap();
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let mut call = |object, slot, arguments: &[u64]| {
+            ready(process.invoke(&mut host, &mut backend, object, slot, arguments))
+        };
+        call(device, DeviceMethod::CreateClassLinkage as u32, &[out]).unwrap();
+        let linkage = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreatePixelShader as u32,
+            &[code, bytes.len() as u64, linkage, out],
+        ))
+        .unwrap();
+        let shader = memory::pointer(&host, out).unwrap();
+        let name = host.store(0, b"Named\0");
+        ready(process.invoke(&mut host, &mut backend, linkage, 7, &[name, 0, out])).unwrap();
+        let named = memory::pointer(&host, out).unwrap();
+        let pointer_bytes = memory::pointer_bytes(&host);
+        host.store(96, &named.to_le_bytes()[..pointer_bytes]);
+        host.store(96 + pointer_bytes, &named.to_le_bytes()[..pointer_bytes]);
+        let mut call = |object, slot, arguments: &[u64]| {
+            ready(process.invoke(&mut host, &mut backend, object, slot, arguments))
+        };
+        call(
+            context,
+            ContextMethod::PSSetShader as u32,
+            &[shader, slots, 2],
+        )
+        .unwrap();
+        assert_eq!(call(named, 2, &[]), Ok(0));
+        assert_eq!(call(shader, 2, &[]), Ok(0));
+        host.store(128, &2u32.to_le_bytes());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::PSGetShader as u32,
+            &[out, slots, count],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), shader);
+        assert_eq!(memory::pointer(&host, slots).unwrap(), named);
+        assert_eq!(
+            memory::pointer(&host, slots + pointer_bytes as u64).unwrap(),
+            named
+        );
+        assert_eq!(memory::read::<4>(&host, count).unwrap(), 2u32.to_le_bytes());
+        let text = host.store(192, &[0; 8]);
+        host.store(128, &8u64.to_le_bytes()[..pointer_bytes]);
+        ready(process.invoke(&mut host, &mut backend, named, 9, &[text, count])).unwrap();
+        assert_eq!(memory::pointer(&host, count).unwrap(), 6);
+        assert_eq!(memory::read::<6>(&host, text).unwrap(), *b"Named\0");
+    }
+}
+
+#[test]
 fn guest_typeless_depth_and_stencil_views_preserve_descriptors_and_resource_identity() {
     use crate::shaders::ShaderStage;
 

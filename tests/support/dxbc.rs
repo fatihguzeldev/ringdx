@@ -1857,7 +1857,7 @@ pub fn class_linked_pixel_shader() -> Vec<u8> {
         0x0100_003e,
     ];
     let metadata = words(&[
-        0,
+        1,
         2,
         1,
         2,
@@ -1866,19 +1866,25 @@ pub fn class_linked_pixel_shader() -> Vec<u8> {
         28, // two class types, one span covering two slots
         2,
         2,
-        68,
-        72, // slot span, two type IDs and table IDs
-        80,
+        84,
+        88, // slot span, two type IDs and table IDs
+        96,
         0x0001_0000,
         0,
-        84,
+        100,
         0x0001_0000,
         0, // names and arity
+        104,
+        0,
+        0x0001_0000,
+        0, // Named type 0 at constant vector 1
         0x0001_0000,
         0,
         1, // type IDs 0/1, table IDs 0/1
         0x0064_6552,
         0x0044_6552, // "Red", "ReD"
+        0x656d_614e,
+        0x64, // "Named"
     ]);
     let mut executable = vec![0x50, instructions.len() as u32 + 2];
     executable.extend(instructions);

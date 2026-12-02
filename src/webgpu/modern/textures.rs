@@ -662,7 +662,7 @@ fn resource_layout(
     device: &wgpu::Device,
     program: Resources<'_>,
     visibility: fn(ResourceStage) -> wgpu::ShaderStages,
-    formats: Option<&typed::Formats>,
+    formats: Option<&typed::Layout>,
 ) -> Option<wgpu::BindGroupLayout> {
     let entries = resource_entries(program, visibility, formats)?;
     Some(create_layout(device, &entries))
@@ -671,14 +671,14 @@ fn resource_layout(
 fn resource_entries(
     program: Resources<'_>,
     visibility: fn(ResourceStage) -> wgpu::ShaderStages,
-    formats: Option<&typed::Formats>,
+    formats: Option<&typed::Layout>,
 ) -> Option<Vec<wgpu::BindGroupLayoutEntry>> {
     let textures = program.textures;
     let samplers = program.samplers;
     if textures.is_empty()
         && samplers.is_empty()
         && program.pixel_uavs.is_empty()
-        && formats.is_none_or(|slots| slots.iter().all(Option::is_none))
+        && formats.is_none_or(|layout| layout.formats.iter().all(Option::is_none))
         && program
             .buffer_srvs
             .iter()
@@ -865,7 +865,7 @@ impl Cache {
         &mut self,
         device: &wgpu::Device,
         pipeline: &Pipeline,
-        formats: Option<&typed::Formats>,
+        formats: Option<&typed::Layout>,
     ) -> Option<wgpu::BindGroupLayout> {
         let program: Resources<'_> = pipeline.into();
         let entries = resource_entries(program, visibility, formats)?;

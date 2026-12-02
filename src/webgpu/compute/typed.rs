@@ -5,7 +5,8 @@ use crate::{
         modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
     shaders::dxbc::{
-        PIXEL_STORAGE_TEXTURE_BASE, StorageTextureUse, TextureComponent, TextureDimension,
+        PIXEL_STORAGE_TEXTURE_BASE, STORAGE_TEXTURE_ATOMIC_METADATA, StorageTextureUse,
+        TextureComponent, TextureDimension,
     },
 };
 use wgpu::{
@@ -14,7 +15,6 @@ use wgpu::{
 };
 
 mod atomic;
-use atomic::{AtomicPlanes, META_BINDING_BASE};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::webgpu) struct Format(W, &'static str);
@@ -71,7 +71,13 @@ pub(in crate::webgpu) fn support(value: TypedFormat, features: wgpu::Features, r
     Format::select(value, features).is_some_and(|format| format.supports(features, read))
 }
 
-pub(in crate::webgpu) type Formats = [Option<Format>; 8];
+type Formats = [Option<Format>; 8];
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub(in crate::webgpu) struct Layout {
+    pub formats: Formats,
+    pub atomic_groups: atomic::Groups,
+}
 
 pub(super) struct Bindings {
     pub(super) group: wgpu::BindGroup,
@@ -83,7 +89,7 @@ pub(in crate::webgpu) struct Resources {
     views: Vec<(u32, wgpu::TextureView)>,
     dimensions: Vec<(u32, wgpu::Buffer)>,
     layers: Vec<Transfer>,
-    atomics: Vec<(u32, AtomicPlanes)>,
+    atomics: Option<atomic::Arena>,
 }
 
 impl Resources {
@@ -105,18 +111,11 @@ impl Resources {
                         resource: buffer.as_entire_binding(),
                     }),
             )
-            .chain(self.atomics.iter().flat_map(move |(slot, atomic)| {
-                [
-                    wgpu::BindGroupEntry {
-                        binding: base + slot,
-                        resource: atomic.data.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: base + META_BINDING_BASE + slot,
-                        resource: atomic.shape.as_entire_binding(),
-                    },
-                ]
-            }))
+            .chain(
+                self.atomics
+                    .iter()
+                    .flat_map(move |arena| arena.entries(base)),
+            )
     }
 
     pub(in crate::webgpu) fn uses_image(&self, id: u64) -> bool {
@@ -124,14 +123,14 @@ impl Resources {
     }
 
     pub(super) fn transfers(&self) -> bool {
-        !self.layers.is_empty() || !self.atomics.is_empty()
+        !self.layers.is_empty() || self.atomics.is_some()
     }
 
     pub(super) fn scratch_bytes(&self) -> u64 {
         self.layers
             .iter()
             .map(Transfer::scratch_bytes)
-            .chain(self.atomics.iter().map(|(_, plane)| plane.scratch_bytes()))
+            .chain(self.atomics.iter().map(atomic::Arena::scratch_bytes))
             .sum()
     }
 
@@ -139,7 +138,7 @@ impl Resources {
         for transfer in &self.layers {
             transfer.copy(encoder, true);
         }
-        for (_, atomic) in &self.atomics {
+        if let Some(atomic) = &self.atomics {
             atomic.copy(encoder, true);
         }
     }
@@ -150,7 +149,7 @@ impl Resources {
                 transfer.copy(encoder, false);
             }
         }
-        for (_, atomic) in &self.atomics {
+        if let Some(atomic) = &self.atomics {
             atomic.copy(encoder, false);
         }
     }
@@ -170,10 +169,10 @@ impl Slots {
 }
 
 pub(in crate::webgpu) struct Inputs<'a> {
-    pub(in crate::webgpu) formats: Formats,
+    formats: Formats,
     views: [Option<StorageTexture<'a>>; 8],
     textures: u32,
-    atomics: u32,
+    atomics: atomic::Plan,
     dimensions: u8,
 }
 
@@ -220,12 +219,19 @@ impl<'a> Inputs<'a> {
         )
     }
 
-    pub(in crate::webgpu) fn atomic_count(&self) -> u32 {
-        self.atomics
+    pub(in crate::webgpu) fn layout(&self) -> Layout {
+        Layout {
+            formats: self.formats,
+            atomic_groups: self.atomics.groups,
+        }
+    }
+
+    pub(in crate::webgpu) fn atomic_buffer_count(&self) -> u32 {
+        self.atomics.count()
     }
 
     pub(in crate::webgpu) fn uniform_count(&self) -> u32 {
-        self.atomics + self.dimensions.count_ones()
+        u32::from(self.atomic_buffer_count() != 0) + self.dimensions.count_ones()
     }
 
     fn prepare(
@@ -239,7 +245,7 @@ impl<'a> Inputs<'a> {
             formats: [None; 8],
             views: [None; 8],
             textures: 0,
-            atomics: 0,
+            atomics: atomic::Plan::default(),
             dimensions: 0,
         };
         let features = renderer.device.features();
@@ -283,12 +289,14 @@ impl<'a> Inputs<'a> {
                 inputs.dimensions |= 1 << slot;
             } else if binding.atomic() {
                 if !matches!(format.0, W::R32Uint | W::R32Sint)
-                    || slots.binding_base + META_BINDING_BASE + binding.slot
+                    || slots.binding_base + STORAGE_TEXTURE_ATOMIC_METADATA
                         >= renderer.limits.max_bindings_per_bind_group
                 {
                     return Err(RenderError::Unsupported);
                 }
-                inputs.atomics += 1;
+                inputs
+                    .atomics
+                    .add(slot, view, atomic_limit(&renderer.limits))?;
             } else {
                 if binding.read && !renderer.read_write_storage_textures
                     || !format.supports(features, binding.read)
@@ -331,7 +339,8 @@ impl<'a> Inputs<'a> {
         uniforms: u32,
     ) -> Result<()> {
         if self.textures > renderer.limits.max_storage_textures_per_shader_stage
-            || storage + self.atomics > renderer.limits.max_storage_buffers_per_shader_stage
+            || storage + self.atomic_buffer_count()
+                > renderer.limits.max_storage_buffers_per_shader_stage
             || uniforms + self.uniform_count()
                 > renderer.limits.max_uniform_buffers_per_shader_stage
         {
@@ -392,7 +401,8 @@ impl<'a> Inputs<'a> {
         bindings: &[StorageTextureUse],
     ) -> Result<Resources> {
         let mut layers = Vec::new();
-        let mut atomics = Vec::new();
+        let atomics = (self.atomic_buffer_count() != 0)
+            .then(|| atomic::Arena::new(renderer, &self.atomics, &self.views));
         let mut views = Vec::new();
         let mut dimensions = Vec::new();
         for binding in bindings {
@@ -419,7 +429,6 @@ impl<'a> Inputs<'a> {
                 continue;
             }
             if binding.atomic() {
-                atomics.push((binding.slot, AtomicPlanes::new(renderer, view)?));
                 continue;
             }
             let gpu = match view.dimension {
@@ -452,6 +461,36 @@ impl<'a> Inputs<'a> {
             atomics,
         })
     }
+}
+
+fn atomic_limit(limits: &wgpu::Limits) -> u64 {
+    limits
+        .max_buffer_size
+        .min(limits.max_storage_buffer_binding_size)
+}
+
+pub(in crate::webgpu) fn pixel_buffer_budget(
+    draw: &Draw<'_>,
+    limits: &wgpu::Limits,
+) -> Result<[u32; 2]> {
+    let mut atomics = atomic::Plan::default();
+    let mut uniforms = 0;
+    for binding in &draw.pipeline.pixel_storage_textures {
+        let slot = binding.slot as usize;
+        let Some(view) = draw
+            .pixel_storage_textures
+            .get(slot)
+            .and_then(Option::as_ref)
+        else {
+            continue;
+        };
+        if binding.atomic() {
+            atomics.add(slot, view.as_storage_texture(), atomic_limit(limits))?;
+        }
+        uniforms += u32::from(binding.dimensions_only());
+    }
+    let storage = atomics.count();
+    Ok([storage, uniforms + u32::from(storage != 0)])
 }
 
 fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {
@@ -564,13 +603,13 @@ impl Transfer {
 
 pub(super) fn layout(
     device: &wgpu::Device,
-    formats: &Formats,
+    layout: &Layout,
     bindings: &[StorageTextureUse],
 ) -> Option<wgpu::BindGroupLayout> {
     let mut entries = Vec::new();
     extend_layout(
         &mut entries,
-        formats,
+        layout,
         bindings,
         0,
         wgpu::ShaderStages::COMPUTE,
@@ -585,15 +624,24 @@ pub(super) fn layout(
 
 pub(in crate::webgpu) fn extend_layout(
     entries: &mut Vec<wgpu::BindGroupLayoutEntry>,
-    formats: &Formats,
+    layout: &Layout,
     bindings: &[StorageTextureUse],
     base: u32,
     visibility: wgpu::ShaderStages,
 ) {
+    entries.extend(
+        atomic::Arena::layout(base, &layout.atomic_groups).map(|mut entry| {
+            entry.visibility = visibility;
+            entry
+        }),
+    );
     for binding in bindings {
-        let Some(Format(format, _)) = formats[binding.slot as usize] else {
+        let Some(Format(format, _)) = layout.formats[binding.slot as usize] else {
             continue;
         };
+        if binding.atomic() {
+            continue;
+        }
         if binding.dimensions_only() {
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding: base + binding.slot,
@@ -605,13 +653,6 @@ pub(in crate::webgpu) fn extend_layout(
                 },
                 count: None,
             });
-            continue;
-        }
-        if binding.atomic() {
-            entries.extend(AtomicPlanes::layout(base + binding.slot).map(|mut entry| {
-                entry.visibility = visibility;
-                entry
-            }));
             continue;
         }
         let access = match (binding.read, binding.write) {

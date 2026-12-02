@@ -31,7 +31,7 @@ pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
 type PipelineKey = (
     *const ComputeShader,
-    typed::Formats,
+    typed::Layout,
     sampled::SamplerSettings,
 );
 
@@ -163,7 +163,7 @@ impl Renderer {
         typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
         let storage = shader.storage_buffers().len() as u32;
-        let atomics = typed.atomic_count();
+        let atomics = typed.atomic_buffer_count();
         let constants = shader
             .constant_buffers()
             .iter()
@@ -292,7 +292,7 @@ impl Renderer {
                 samplers: dispatch.samplers,
             },
         );
-        let key = (Rc::as_ptr(shader), typed.formats, sampler_biases);
+        let key = (Rc::as_ptr(shader), typed.layout(), sampler_biases);
         let compiled = self.compute.pipeline(
             &self.device,
             shader,
@@ -462,7 +462,7 @@ impl Renderer {
         if let Some(compiled) =
             self.compute
                 .pipelines
-                .get_mut(&(Rc::as_ptr(shader), [None; 8], biases))
+                .get_mut(&(Rc::as_ptr(shader), typed::Layout::default(), biases))
         {
             compiled.last = None;
         }
@@ -694,7 +694,7 @@ impl State {
         physical_storage: &[StorageUse],
         packed_capture: bool,
     ) -> Result<&mut Compiled> {
-        let (_, formats, biases) = key;
+        let (_, storage_layout, biases) = key;
         if !self.pipelines.contains_key(key) {
             if self.pipelines.len() >= 64 {
                 self.pipelines
@@ -753,7 +753,7 @@ impl State {
                 entries: &entries,
             });
             let sampled = sampled::compute_layout(device, shader);
-            let typed = typed::layout(device, formats, shader.storage_textures());
+            let typed = typed::layout(device, storage_layout, shader.storage_textures());
             let groups = [Some(&layout), typed.as_ref(), sampled.as_ref()];
             let group_count = if sampled.is_some() {
                 3
@@ -772,7 +772,10 @@ impl State {
             } else if typed.is_some() {
                 shader
                     .source_with_storage_textures(
-                        &formats.map(|value| value.map(typed::Format::wgsl)),
+                        &storage_layout
+                            .formats
+                            .map(|value| value.map(typed::Format::wgsl)),
+                        &storage_layout.atomic_groups,
                     )
                     .into()
             } else {

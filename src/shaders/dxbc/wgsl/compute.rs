@@ -3,8 +3,9 @@ use super::{
 };
 use crate::shaders::dxbc::{
     BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING,
-    STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_META_BASE, Shader, Stage, StorageAccess,
-    StorageKind, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
+    STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_DATA_BASE, STORAGE_TEXTURE_ATOMIC_METADATA,
+    Shader, Stage, StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureComponent,
+    TextureDimension,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
@@ -587,8 +588,17 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     result: &mut String,
     bindings: &[StorageTextureUse],
     formats: &[Option<&str>; 8],
+    atomic_groups: &[Option<u8>; 8],
     [group, base]: [u32; 2],
 ) {
+    if let Some(max) = atomic_groups.iter().flatten().max() {
+        let metadata = base + STORAGE_TEXTURE_ATOMIC_METADATA;
+        writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_atomic_image_metadata: array<{BITS}, 16>;").unwrap();
+        for arena in 0..=*max {
+            let binding = base + STORAGE_TEXTURE_ATOMIC_DATA_BASE + u32::from(arena);
+            writeln!(result, "@group({group}) @binding({binding}) var<storage, read_write> cs_atomic_image_data{arena}: array<atomic<u32>>;").unwrap();
+        }
+    }
     for &binding in bindings {
         let slot = binding.slot;
         if binding.dimensions {
@@ -603,12 +613,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             }
         }
         if binding.atomic() {
-            emit_atomic_image(
-                result,
-                binding,
-                formats[slot as usize].is_some(),
-                [group, base],
-            );
+            emit_atomic_image(result, binding, atomic_groups[slot as usize]);
             continue;
         }
         let Some(format) = formats[slot as usize] else {
@@ -714,21 +719,15 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     }
 }
 
-fn emit_atomic_image(
-    result: &mut String,
-    binding: StorageTextureUse,
-    bound: bool,
-    [group, base]: [u32; 2],
-) {
+fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Option<u8>) {
     let slot = binding.slot;
     let functions = AtomicOp::ALL
         .into_iter()
         .filter(|operation| binding.atomic_ops & operation.bit() != 0);
-    if bound {
-        let data = format!("cs_image_data{slot}");
-        let shape = format!("cs_image_shape{slot}");
-        let index = base + slot;
-        let meta = index + STORAGE_TEXTURE_ATOMIC_META_BASE;
+    if let Some(arena) = arena {
+        let data = format!("cs_atomic_image_data{arena}");
+        let shape_index = slot * 2;
+        let offset_index = shape_index + 1;
         let coord = match binding.dimension {
             TextureDimension::D1 => "vec3<u32>(address.x, 0u, 0u)",
             TextureDimension::D1Array => "vec3<u32>(address.x, 0u, address.y)",
@@ -738,13 +737,12 @@ fn emit_atomic_image(
         };
         writeln!(
             result,
-            "@group({group}) @binding({index}) var<storage, read_write> {data}: array<atomic<u32>>;
-@group({group}) @binding({meta}) var<uniform> {shape}: vec4<u32>;
-
-fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{
+            "fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{
     let p = {coord};
-    if any(p >= {shape}.xyz) {{ return vec2<u32>(0u); }}
-    return vec2<u32>((p.z * {shape}.y + p.y) * {shape}.w + p.x, 1u);
+    let shape = cs_atomic_image_metadata[{shape_index}];
+    if any(p >= shape.xyz) {{ return vec2<u32>(0u); }}
+    let base = cs_atomic_image_metadata[{offset_index}].x;
+    return vec2<u32>(base + (p.z * shape.y + p.y) * shape.w + p.x, 1u);
 }}"
         )
         .unwrap();

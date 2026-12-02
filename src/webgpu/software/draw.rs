@@ -36,7 +36,7 @@ const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
 #[derive(PartialEq, Eq, Hash)]
 struct ProgramKey {
     pipeline: *const Pipeline,
-    storage_formats: Option<typed::Formats>,
+    storage_layout: Option<typed::Layout>,
     buffer_arena: bool,
     separate_constants: u32,
     packed_constants: u32,
@@ -144,11 +144,12 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         if key.separate_constants != 0 {
             fragment = uniforms::storage_source(&fragment, key.separate_constants);
         }
-        if let Some(formats) = key.storage_formats {
+        if let Some(layout) = key.storage_layout {
             fragment = crate::shaders::dxbc::specialize_pixel_storage(
                 &fragment,
                 &draw.pipeline.pixel_storage_textures,
-                &formats.map(|format| format.map(typed::Format::wgsl)),
+                &layout.formats.map(|format| format.map(typed::Format::wgsl)),
+                &layout.atomic_groups,
                 1,
             );
         }
@@ -305,8 +306,8 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
                 || !draw_pipeline.pixel_uavs.is_empty()
                 || !draw_pipeline.buffer_srvs[1].is_empty()
                 || key
-                    .storage_formats
-                    .is_some_and(|formats| formats.iter().any(Option::is_some)))
+                    .storage_layout
+                    .is_some_and(|layout| layout.formats.iter().any(Option::is_some)))
             .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_load()))
         });
         Ok(Self {
@@ -634,7 +635,7 @@ impl Renderer {
         let storage_textures = self.prepare_pixel_textures(draw, 1)?;
         let atomics = storage_textures
             .as_ref()
-            .map_or(0, typed::Inputs::atomic_count);
+            .map_or(0, typed::Inputs::atomic_buffer_count);
         let pixel_uniforms = 1
             + u32::from(draw.pipeline.selects_viewport())
             + storage_textures
@@ -699,10 +700,10 @@ impl Renderer {
         if arena.is_none() {
             self.prepare_raster_buffer_srvs(draw, 1..2)?;
         }
-        let storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
+        let storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
-            storage_formats,
+            storage_layout,
             buffer_arena: arena.is_some(),
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),

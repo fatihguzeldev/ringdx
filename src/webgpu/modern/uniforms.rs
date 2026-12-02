@@ -43,21 +43,9 @@ pub(super) fn needs_buffer_packing(
     {
         return false;
     }
-    let pixel_textures = pipeline
-        .pixel_storage_textures
-        .iter()
-        .filter(|binding| {
-            draw.pixel_storage_textures
-                .get(binding.slot as usize)
-                .is_some_and(Option::is_some)
-        })
-        .fold([0, 0], |[storage, uniforms], binding| {
-            let atomic = u32::from(binding.atomic());
-            [
-                storage + atomic,
-                uniforms + atomic + u32::from(binding.dimensions_only()),
-            ]
-        });
+    let Ok(pixel_textures) = super::super::compute::typed::pixel_buffer_budget(draw, limits) else {
+        return false;
+    };
     let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);
     matches!(
         storage_bindings(

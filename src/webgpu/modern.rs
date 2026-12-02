@@ -924,7 +924,7 @@ impl Renderer {
             remap_ids.is_some(),
             pull_varyings,
             storage_textures.as_ref().map_or([0; 2], |inputs| {
-                [inputs.atomic_count(), inputs.uniform_count()]
+                [inputs.atomic_buffer_count(), inputs.uniform_count()]
             }),
         )?;
         let counters = self.prepare_pixel_uavs(draw)?;
@@ -937,7 +937,7 @@ impl Renderer {
             [remap_ids.is_some(), pulled, pull_varyings],
             storage_constants,
         );
-        key.storage_formats = storage_textures.as_ref().map(|inputs| inputs.formats);
+        key.storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
             .modern

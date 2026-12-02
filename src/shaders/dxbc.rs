@@ -200,7 +200,8 @@ pub struct ComputeConstantBuffer {
 }
 
 pub(crate) const STORAGE_TEXTURE_GROUP: u32 = 1;
-pub(crate) const STORAGE_TEXTURE_ATOMIC_META_BASE: u32 = 8;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_DATA_BASE: u32 = 8;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StorageTextureUse {
@@ -271,6 +272,7 @@ impl ComputeShader {
             &mut source,
             &shader.program.storage_textures,
             &[None; 8],
+            &[None; 8],
             [STORAGE_TEXTURE_GROUP, 0],
         );
         Ok(Self {
@@ -318,12 +320,17 @@ impl ComputeShader {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn source_with_storage_textures(&self, formats: &[Option<&str>; 8]) -> String {
+    pub(crate) fn source_with_storage_textures(
+        &self,
+        formats: &[Option<&str>; 8],
+        atomic_groups: &[Option<u8>; 8],
+    ) -> String {
         let mut source = self.source[..self.storage_suffix].to_owned();
         wgsl::emit_storage_textures(
             &mut source,
             &self.storage_textures,
             formats,
+            atomic_groups,
             [STORAGE_TEXTURE_GROUP, 0],
         );
         source
@@ -1008,6 +1015,7 @@ fn emit_pixel_storage_fallback(source: &mut String, pixel: &Shader) {
             source,
             &pixel.program.storage_textures,
             &[None; 8],
+            &[None; 8],
             [SAMPLED_RESOURCE_GROUP, PIXEL_STORAGE_TEXTURE_BASE],
         );
     }
@@ -1018,6 +1026,7 @@ pub(crate) fn specialize_pixel_storage(
     source: &str,
     bindings: &[StorageTextureUse],
     formats: &[Option<&str>; 8],
+    atomic_groups: &[Option<u8>; 8],
     group: u32,
 ) -> String {
     let (source, _) = source
@@ -1028,6 +1037,7 @@ pub(crate) fn specialize_pixel_storage(
         &mut source,
         bindings,
         formats,
+        atomic_groups,
         [group, PIXEL_STORAGE_TEXTURE_BASE],
     );
     source

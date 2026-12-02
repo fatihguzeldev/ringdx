@@ -34,7 +34,7 @@ pub(super) struct Key {
     pub(super) pulled: bool,
     pub(super) pull_varyings: bool,
     storage_constants: u32,
-    pub(super) storage_formats: Option<typed::Formats>,
+    pub(super) storage_layout: Option<typed::Layout>,
 }
 
 impl Key {
@@ -105,7 +105,7 @@ impl Key {
             pulled,
             pull_varyings,
             storage_constants,
-            storage_formats: None,
+            storage_layout: None,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -200,11 +200,12 @@ impl State {
         } else {
             std::borrow::Cow::Borrowed(program.source.as_ref())
         };
-        if let Some(formats) = key.storage_formats {
+        if let Some(layout) = key.storage_layout {
             source = std::borrow::Cow::Owned(crate::shaders::dxbc::specialize_pixel_storage(
                 &source,
                 &program.pixel_storage_textures,
-                &formats.map(|format| format.map(typed::Format::wgsl)),
+                &layout.formats.map(|format| format.map(typed::Format::wgsl)),
+                &layout.atomic_groups,
                 textures::GROUP,
             ));
         }
@@ -279,7 +280,7 @@ impl State {
         let constants = uniforms::layout(device, &program.constants, key.storage_constants);
         let textures = self
             .texture_cache
-            .layout(device, program, key.storage_formats.as_ref());
+            .layout(device, program, key.storage_layout.as_ref());
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
         let auxiliary = if key.pulled {

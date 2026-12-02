@@ -142,7 +142,10 @@ pub(super) fn emit_uav(
     let (extent, layers) = if binding.dimensions_only() {
         (format!("cs_image_details{slot}.xyz"), "extent.z".into())
     } else if binding.atomic() {
-        (format!("cs_image_shape{slot}.xyz"), "extent.z".into())
+        (
+            format!("cs_atomic_image_metadata[{}].xyz", slot * 2),
+            "extent.z".into(),
+        )
     } else {
         (
             format!("textureDimensions(cs_image{slot})"),

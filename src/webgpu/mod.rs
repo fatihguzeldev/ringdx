@@ -159,10 +159,16 @@ impl Renderer {
             })
             .await
             .map_err(|_| RenderError::Unsupported)?;
+        let mut limits = wgpu::Limits::default();
+        limits.max_vertex_buffers = adapter
+            .limits()
+            .max_vertex_buffers
+            .clamp(limits.max_vertex_buffers, 16);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
                 required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                required_limits: limits,
                 ..Default::default()
             })
             .await

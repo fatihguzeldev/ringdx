@@ -90,6 +90,13 @@ impl SamplerUse {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SamplePair {
+    pub stage: ShaderStage,
+    pub texture_slot: u32,
+    pub sampler_slot: u32,
+}
+
 const fn resource_binding_base(stage: ShaderStage) -> u32 {
     match stage {
         ShaderStage::Pixel => 0,
@@ -212,6 +219,7 @@ pub struct Pipeline {
     constants: Vec<ConstantBuffer>,
     textures: Vec<TextureUse>,
     samplers: Vec<SamplerUse>,
+    sample_pairs: Vec<SamplePair>,
     varying_count: u32,
     vertex_id: bool,
     instance_id: bool,
@@ -246,11 +254,19 @@ impl Pipeline {
             .chain(&pixel.program.samplers)
             .copied()
             .collect();
+        let sample_pairs = vertex
+            .program
+            .sample_pairs
+            .iter()
+            .chain(&pixel.program.sample_pairs)
+            .copied()
+            .collect();
         Ok(Self {
             source,
             constants,
             textures,
             samplers,
+            sample_pairs,
             varying_count,
             vertex_id,
             instance_id,
@@ -271,6 +287,10 @@ impl Pipeline {
 
     pub fn samplers(&self) -> &[SamplerUse] {
         &self.samplers
+    }
+
+    pub fn sample_pairs(&self) -> &[SamplePair] {
+        &self.sample_pairs
     }
 
     pub fn varying_count(&self) -> u32 {

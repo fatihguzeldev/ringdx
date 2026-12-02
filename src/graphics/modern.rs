@@ -3,7 +3,9 @@ use super::{
     programmable::{Assembly, Elements, Raster, Stream},
 };
 use crate::shaders::ShaderStage;
-pub use crate::shaders::dxbc::{SAMPLED_RESOURCE_GROUP, SamplerUse, TextureDimension, TextureUse};
+pub use crate::shaders::dxbc::{
+    SAMPLED_RESOURCE_GROUP, SamplePair, SamplerUse, TextureDimension, TextureUse,
+};
 use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,6 +95,7 @@ pub struct Pipeline {
     pub(crate) constants: Vec<ConstantBuffer>,
     pub(crate) textures: Vec<TextureUse>,
     pub(crate) samplers: Vec<SamplerUse>,
+    pub(crate) sample_pairs: Vec<SamplePair>,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
@@ -117,6 +120,10 @@ impl Pipeline {
 
     pub fn samplers(&self) -> &[SamplerUse] {
         &self.samplers
+    }
+
+    pub fn sample_pairs(&self) -> &[SamplePair] {
+        &self.sample_pairs
     }
 
     pub fn topology(&self) -> Assembly {

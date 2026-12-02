@@ -5,7 +5,7 @@ mod level9;
 
 use ringdx::shaders::{
     ShaderFault, ShaderStage,
-    dxbc::{ComponentType, ConstantBuffer, Pipeline, Shader, SystemValue},
+    dxbc::{ComponentType, ConstantBuffer, Pipeline, SamplePair, Shader, SystemValue},
 };
 
 #[test]
@@ -14,6 +14,14 @@ fn links_fxc_level_nine_texture_sample_with_live_bindings() {
     let pixel = Shader::parse(level9::TEXTURE_9_1, ShaderStage::Pixel).unwrap();
     let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
     assert_eq!(pipeline.varying_count(), 2);
+    assert_eq!(
+        pipeline.sample_pairs(),
+        [SamplePair {
+            stage: ShaderStage::Pixel,
+            texture_slot: 0,
+            sampler_slot: 0,
+        }]
+    );
     let [texture] = pipeline.textures() else {
         panic!("expected a single texture");
     };
@@ -94,6 +102,7 @@ fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
         let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
         assert!(pipeline.samplers().is_empty());
+        assert!(pipeline.sample_pairs().is_empty());
         assert_eq!(pipeline.textures()[0].slot, 4);
         let source = pipeline.source();
         assert!(source.contains("address.w >= textureNumLevels(tex)"));

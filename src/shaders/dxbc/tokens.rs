@@ -1,6 +1,6 @@
 use super::{
-    ConstantBuffer, Input, SamplerUse, ShaderError, ShaderStage, SystemValue, TextureDimension,
-    TextureUse, container::Chunk,
+    ConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, ShaderStage, SystemValue,
+    TextureDimension, TextureUse, container::Chunk,
 };
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
@@ -190,6 +190,7 @@ pub(super) struct Program {
     pub constants: Vec<ConstantBuffer>,
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
+    pub sample_pairs: Vec<SamplePair>,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
 }
 
@@ -453,6 +454,7 @@ impl Program {
             constants: Vec::new(),
             textures: Vec::new(),
             samplers: Vec::new(),
+            sample_pairs: Vec::new(),
             input_read: [0; MAX_SIGNATURE_REGISTERS],
         };
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
@@ -461,6 +463,7 @@ impl Program {
         let mut declared_samplers = [false; SamplerUse::SLOTS];
         let mut read_textures = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
+        let mut sample_pairs = [0u16; TextureUse::SLOTS];
         let mut defined = Defined::default();
         let mut branches: Vec<Branch> = Vec::new();
         let mut declarations = true;
@@ -834,6 +837,7 @@ impl Program {
                                 return Err(ShaderError::invalid(at, "undeclared DXBC sampler"));
                             }
                             read_samplers[sampler as usize] = true;
+                            sample_pairs[texture as usize] |= 1 << sampler;
                         }
                         (mask, &sources[..1])
                     } else {
@@ -905,6 +909,16 @@ impl Program {
                 })
             })
             .collect();
+        for (texture_slot, mut samplers) in sample_pairs.into_iter().enumerate() {
+            while samplers != 0 {
+                program.sample_pairs.push(SamplePair {
+                    stage,
+                    texture_slot: texture_slot as u32,
+                    sampler_slot: samplers.trailing_zeros(),
+                });
+                samplers &= samplers - 1;
+            }
+        }
         Ok(program)
     }
 }

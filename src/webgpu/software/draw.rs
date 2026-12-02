@@ -19,6 +19,7 @@ use crate::{
         Renderer, Result,
         compute::typed,
         geometry::{Page, PrimitiveAssembly},
+        modern::uniforms,
     },
 };
 use std::{
@@ -73,6 +74,7 @@ impl Program {
         corners: u32,
         storage_formats: Option<typed::Formats>,
         buffer_arena: bool,
+        spilled: u32,
     ) -> Result<Self> {
         let (outputs, capture, output_registers) = match &stages.vertex {
             SoftwareVertex::Guest(vertex) => {
@@ -105,6 +107,9 @@ impl Program {
                 var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
             }".to_owned()
         };
+        if spilled != 0 {
+            fragment = uniforms::storage_source(&fragment, spilled);
+        }
         if let Some(formats) = storage_formats {
             fragment = crate::shaders::dxbc::specialize_pixel_storage(
                 &fragment,
@@ -565,13 +570,11 @@ impl Renderer {
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
         let storage_textures = self.prepare_pixel_textures(draw, 1)?;
+        let atomics = storage_textures
+            .as_ref()
+            .map_or(0, typed::Inputs::atomic_count);
         let pixel_uniforms = 1
-            + draw
-                .pipeline
-                .constants
-                .iter()
-                .filter(|constant| constant.stage == ShaderStage::Pixel)
-                .count() as u32
+            + atomics
             + u32::from(
                 stages
                     .pixel
@@ -581,24 +584,26 @@ impl Renderer {
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-        let fits = |extra_storage, extra_uniforms| {
-            let storage = 6 + extra_storage;
-            let uniforms = pixel_uniforms + extra_uniforms;
-            storage <= self.limits.max_storage_buffers_per_shader_stage
-                && uniforms <= self.limits.max_uniform_buffers_per_shader_stage
-                && storage_textures.as_ref().is_none_or(|textures| {
-                    textures.validate_budget(self, storage, uniforms).is_ok()
-                })
+        let spill = |extra_storage, extra_uniforms| {
+            uniforms::spill(
+                &self.limits,
+                draw.pipeline
+                    .constant_buffers()
+                    .iter()
+                    .filter(|constant| constant.stage == ShaderStage::Pixel)
+                    .map(|constant| (constant.binding(), u64::from(constant.registers) * 16)),
+                pixel_uniforms + extra_uniforms,
+                6 + atomics + extra_storage,
+            )
         };
-        let arena = if fits(
+        let direct = spill(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
-        ) {
-            None
-        } else if uavs + srvs != 0 && fits(1, 1) {
-            Some(self.software_buffer_arena(draw)?)
-        } else {
-            return Err(RenderError::Unsupported);
+        );
+        let (spilled, arena) = match direct {
+            Ok(spilled) => (spilled, None),
+            Err(_) if uavs + srvs != 0 => (spill(1, 1)?, Some(self.software_buffer_arena(draw)?)),
+            Err(error) => return Err(error),
         };
         let counters =
             self.prepare_pixel_uavs_in(draw, arena.as_ref().map(|arena| &arena.words))?;
@@ -621,6 +626,7 @@ impl Renderer {
                 corners,
                 storage_formats,
                 arena.is_some(),
+                spilled,
             )?);
             state
                 .programs

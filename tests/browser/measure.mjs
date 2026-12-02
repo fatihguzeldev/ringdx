@@ -225,6 +225,7 @@ async function run() {
   }
   await verifyDxgiD3d11(candidate);
   await verifyModernD3d11(candidate);
+  await candidate.verify_d3d11_compute();
   const wide = document.createElement("canvas");
   wide.width = wide.height = 4;
   let wideFrames = 0;

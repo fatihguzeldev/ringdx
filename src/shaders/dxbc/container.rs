@@ -1,4 +1,4 @@
-use super::{ComponentType, Input, ShaderError, SystemValue};
+use super::{ComponentType, DownlevelProfile, Input, ShaderError, ShaderStage, SystemValue};
 
 const HEADER_BYTES: usize = 32;
 const MAX_PARTS: usize = 256;
@@ -7,6 +7,7 @@ const MAX_SEMANTIC_BYTES: usize = 1024;
 
 pub(super) struct Container<'a> {
     pub program: Chunk<'a>,
+    pub aon9: Option<Chunk<'a>>,
     pub input: Vec<Input>,
     pub output: Vec<Input>,
 }
@@ -24,6 +25,55 @@ impl Chunk<'_> {
             .get(offset..offset + 4)
             .ok_or_else(|| ShaderError::invalid(self.offset + offset, "truncated DXBC word"))?;
         Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    pub(super) fn downlevel_profile(
+        self,
+        stage: ShaderStage,
+    ) -> Result<DownlevelProfile, ShaderError> {
+        let legacy_stage = match stage {
+            ShaderStage::Vertex => 0xfffe_0200,
+            ShaderStage::Pixel => 0xffff_0200,
+        };
+        let len = self.word(8)? as usize;
+        let code = self.word(12)? as usize;
+        if self.word(0)? as usize != self.bytes.len()
+            || self.word(4)? & !1 != legacy_stage
+            || code < 36
+            || len < 8
+            || !code.is_multiple_of(4)
+            || !len.is_multiple_of(4)
+            || code.checked_add(len) != Some(self.bytes.len())
+        {
+            return Err(ShaderError::invalid(self.offset, "invalid Aon9 header"));
+        }
+        let profile = match self.word(code)? ^ legacy_stage {
+            0 => DownlevelProfile::Level9_1,
+            1 => DownlevelProfile::Level9_3,
+            _ => {
+                return Err(ShaderError::invalid(
+                    self.offset + code,
+                    "invalid Aon9 shader version",
+                ));
+            }
+        };
+        let mut cursor = code + 4;
+        while cursor < self.bytes.len() {
+            let token = self.word(cursor)?;
+            if token == 0x0000_ffff && cursor + 4 == self.bytes.len() {
+                return Ok(profile);
+            }
+            let payload_words = match token & 0xffff {
+                0xffff => break,
+                0xfffe => (token >> 16) & 0x7fff,
+                _ => (token >> 24) & 15,
+            };
+            cursor += 4 * (1 + payload_words as usize);
+        }
+        Err(ShaderError::invalid(
+            self.offset + code,
+            "invalid Aon9 instruction stream",
+        ))
     }
 }
 
@@ -69,6 +119,7 @@ impl<'a> Container<'a> {
         }
         parts.sort_unstable_by_key(|p| p.0);
         let mut program = None;
+        let mut aon9 = None;
         let mut input = None;
         let mut output = None;
         let mut previous_end = table_end;
@@ -84,6 +135,7 @@ impl<'a> Container<'a> {
             let tag = &bytes[offset..offset + 4];
             let entry = match tag {
                 b"SHDR" | b"SHEX" => &mut program,
+                b"Aon9" => &mut aon9,
                 b"ISGN" | b"ISG1" => &mut input,
                 b"OSGN" | b"OSG5" | b"OSG1" => &mut output,
                 _ => continue,
@@ -100,6 +152,7 @@ impl<'a> Container<'a> {
             output.ok_or_else(|| ShaderError::invalid(0, "missing DXBC output signature"))?;
         Ok(Self {
             program,
+            aon9: aon9.map(|(part, _)| part),
             input: signature(input, input_tag)?,
             output: signature(output, output_tag)?,
         })

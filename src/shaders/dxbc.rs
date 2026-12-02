@@ -11,6 +11,12 @@ pub enum ComponentType {
     Sint,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownlevelProfile {
+    Level9_1,
+    Level9_3,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SystemValue {
     Arbitrary,
@@ -40,6 +46,7 @@ pub struct ConstantBuffer {
 #[derive(Debug)]
 pub struct Shader {
     stage: ShaderStage,
+    downlevel: Option<DownlevelProfile>,
     input: Vec<Input>,
     output: Vec<Input>,
     program: tokens::Program,
@@ -49,11 +56,19 @@ impl Shader {
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {
         let container::Container {
             program,
+            aon9,
             input,
             output,
         } = container::Container::parse(bytes)?;
         let program_offset = program.offset;
+        let downlevel = aon9.map(|part| part.downlevel_profile(stage)).transpose()?;
         let program = tokens::Program::parse(program, stage, &input, &output)?;
+        if downlevel.is_some() && program.version != (4, 0) {
+            return Err(ShaderError::invalid(
+                program_offset,
+                "Aon9 requires an SM4.0 program",
+            ));
+        }
         for param in &input {
             let allowed = match (stage, param.system_value) {
                 (_, SystemValue::Arbitrary) => true,
@@ -110,6 +125,7 @@ impl Shader {
         }
         Ok(Self {
             stage,
+            downlevel,
             input,
             output,
             program,
@@ -118,6 +134,10 @@ impl Shader {
 
     pub fn version(&self) -> (u8, u8) {
         self.program.version
+    }
+
+    pub fn downlevel_profile(&self) -> Option<DownlevelProfile> {
+        self.downlevel
     }
 
     pub fn inputs(&self) -> &[Input] {

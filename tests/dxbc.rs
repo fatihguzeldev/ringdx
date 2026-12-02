@@ -1,10 +1,76 @@
 #[path = "support/dxbc.rs"]
 mod fixtures;
+#[path = "support/dxbc_level9.rs"]
+mod level9;
 
 use ringdx::shaders::{
     ShaderFault, ShaderStage,
     dxbc::{ComponentType, ConstantBuffer, Pipeline, Shader, SystemValue},
 };
+
+#[test]
+fn links_original_fxc_level_nine_shaders() {
+    use ringdx::shaders::dxbc::DownlevelProfile;
+
+    let vertex = Shader::parse(level9::VERTEX_9_1, ShaderStage::Vertex).unwrap();
+    assert_eq!(vertex.version(), (4, 0));
+    assert_eq!(vertex.downlevel_profile(), Some(DownlevelProfile::Level9_1));
+    for (bytecode, profile) in [
+        (level9::COLOR_9_1, DownlevelProfile::Level9_1),
+        (level9::COLOR_9_3, DownlevelProfile::Level9_3),
+    ] {
+        let pixel = Shader::parse(bytecode, ShaderStage::Pixel).unwrap();
+        assert_eq!(pixel.downlevel_profile(), Some(profile));
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.varying_count(), 1);
+        assert_eq!(pipeline.constant_buffers()[0].registers, 8);
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    let shader = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    assert_eq!(shader.downlevel_profile(), None);
+}
+
+#[test]
+fn rejects_malformed_aon9_parts_before_profile_admission() {
+    let bytes = level9::COLOR_9_1;
+    let start = bytes.windows(4).position(|word| word == b"Aon9").unwrap() + 8;
+    let code =
+        start + u32::from_le_bytes(bytes[start + 12..start + 16].try_into().unwrap()) as usize;
+    for (offset, replacement) in [
+        (start, 4u32),
+        (start + 12, u32::MAX),
+        (start + 12, 16),
+        (start + 4, 0xfffe_0200),
+        (code, 0xfffe_0200),
+        (code + 4, 0x0f00_001f),
+        (code + 28, 0),
+    ] {
+        let mut damaged = bytes.to_vec();
+        damaged[offset..offset + 4].copy_from_slice(&replacement.to_le_bytes());
+        assert_eq!(
+            Shader::parse(&damaged, ShaderStage::Pixel)
+                .unwrap_err()
+                .fault,
+            ShaderFault::Invalid,
+            "word at offset {offset}",
+        );
+    }
+    let mut damaged = bytes.to_vec();
+    let shdr = damaged.windows(4).position(|word| word == b"SHDR").unwrap() + 8;
+    damaged[shdr] = 0x41;
+    assert_eq!(
+        Shader::parse(&damaged, ShaderStage::Pixel)
+            .unwrap_err()
+            .fault,
+        ShaderFault::Invalid,
+    );
+}
 
 #[test]
 fn reflects_live_interstage_locations_without_counting_builtins() {

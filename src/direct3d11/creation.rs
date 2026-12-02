@@ -118,6 +118,19 @@ impl Device {
     pub fn creation_flags(&self) -> u32 {
         self.2.flags
     }
+
+    pub fn set_exception_mode(&self, flags: u32) -> Result<()> {
+        const RAISE_DRIVER_INTERNAL_ERROR: u32 = 0x1;
+        if flags & !RAISE_DRIVER_INTERNAL_ERROR != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.3.set(flags);
+        Ok(())
+    }
+
+    pub fn exception_mode(&self) -> u32 {
+        self.3.get()
+    }
 }
 
 pub fn create_device(

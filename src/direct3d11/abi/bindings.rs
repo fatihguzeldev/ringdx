@@ -223,6 +223,62 @@ impl Process {
         Ok(0)
     }
 
+    pub(super) fn ia_get_vertex_buffers(
+        &mut self,
+        host: &mut impl Host,
+        context: &Object,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(5)?;
+        let context = immediate_view(context);
+        let slots = context
+            .device()
+            .feature_level()
+            .map_or(32, |level| level.minimum_limits().streams);
+        let start = args.u32(0);
+        let count = args.u32(1);
+        let end = start
+            .checked_add(count)
+            .filter(|&end| end <= slots)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let pointer = memory::pointer_bytes(host);
+        for (address, width) in [(args[2], pointer), (args[3], 4), (args[4], 4)] {
+            if address != 0 {
+                memory::span(host, address, count as usize * width)?;
+            }
+        }
+        let mut objects = Vec::with_capacity(if args[2] != 0 { count as usize } else { 0 });
+        let mut strides = [0u8; 32 * 4];
+        let mut offsets = [0u8; 32 * 4];
+        for (index, slot) in (start..end).enumerate() {
+            let current = context.vertex_buffer(slot);
+            if let Some((_, stride, offset)) = &current {
+                strides[index * 4..index * 4 + 4].copy_from_slice(&stride.to_le_bytes());
+                offsets[index * 4..index * 4 + 4].copy_from_slice(&offset.to_le_bytes());
+            }
+            if args[2] != 0 {
+                objects.push((
+                    args[2] + (index * pointer) as u64,
+                    current.map(|(buffer, _, _)| Object::Buffer(buffer)),
+                    Interface::Buffer,
+                ));
+            }
+        }
+        let size = count as usize * 4;
+        let values = [(args[3], &strides[..size]), (args[4], &offsets[..size])]
+            .into_iter()
+            .filter_map(|(address, bytes)| {
+                (address != 0).then_some(Write {
+                    address,
+                    value: Value::Bytes(bytes),
+                })
+            });
+        self.output_array_with(host, objects, values)
+    }
+
     pub(super) fn viewport_state(
         &self,
         host: &mut impl Host,
@@ -318,6 +374,39 @@ impl Process {
             |ctx| ctx.set_stream_output_targets(&targets[..count]),
         )?;
         Ok(0)
+    }
+
+    pub(super) fn get_stream_output(
+        &mut self,
+        host: &mut impl Host,
+        context: &Object,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(2)?;
+        let count = args.u32(0) as usize;
+        if count > 4 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if count == 0 || args[1] == 0 {
+            return Ok(0);
+        }
+        let pointer = memory::pointer_bytes(host);
+        memory::span(host, args[1], count * pointer)?;
+        let targets = immediate_view(context).stream_output_targets();
+        self.output_array(
+            host,
+            targets
+                .into_iter()
+                .take(count)
+                .enumerate()
+                .map(|(index, target)| {
+                    (
+                        args[1] + (index * pointer) as u64,
+                        target.map(Object::Buffer),
+                        Interface::Buffer,
+                    )
+                }),
+        )
     }
 }
 

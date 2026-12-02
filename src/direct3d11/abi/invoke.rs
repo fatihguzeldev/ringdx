@@ -290,6 +290,15 @@ impl Process {
                 args.count(0)?;
                 Ok(device.creation_flags().into())
             }
+            DeviceMethod::SetExceptionMode => {
+                args.count(1)?;
+                device.set_exception_mode(args.u32(0))?;
+                Ok(0)
+            }
+            DeviceMethod::GetExceptionMode => {
+                args.count(0)?;
+                Ok(device.exception_mode().into())
+            }
             DeviceMethod::CreateClassLinkage => {
                 args.count(1)?;
                 memory::validate_output(host, args[0], memory::pointer_bytes(host))?;
@@ -547,6 +556,9 @@ impl Process {
             ContextMethod::IAGetIndexBuffer => {
                 return self.ia_get_index_buffer(host, &context, args);
             }
+            ContextMethod::IAGetVertexBuffers => {
+                return self.ia_get_vertex_buffers(host, &context, args);
+            }
             ContextMethod::RSSetViewports
             | ContextMethod::RSGetViewports
             | ContextMethod::RSSetScissorRects
@@ -554,6 +566,7 @@ impl Process {
                 return self.viewport_state(host, &context, method, args);
             }
             ContextMethod::SOSetTargets => return self.set_stream_output(host, &context, args),
+            ContextMethod::SOGetTargets => return self.get_stream_output(host, &context, args),
             ContextMethod::VSSetShaderResources
             | ContextMethod::PSSetShaderResources
             | ContextMethod::VSGetShaderResources

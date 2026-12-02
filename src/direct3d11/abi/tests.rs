@@ -188,6 +188,153 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn guest_vertex_and_stream_output_getters_publish_current_bindings_and_exception_mode() {
+    use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage, StreamOutputTarget};
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut backend = Backend;
+        let mut process = Process::new(factory());
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let buffer = |bind| {
+            device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: 64,
+                        bind,
+                        usage: BufferUsage::Default,
+                    },
+                    None,
+                )
+                .unwrap()
+        };
+        let vertex = buffer(BufferBind::VERTEX);
+        let stream = buffer(BufferBind::STREAM_OUTPUT);
+        let output = host.base + 64;
+        let pointer = memory::pointer_bytes(&host) as u64;
+        let context = device.immediate_context();
+        context.set_vertex_buffer(30, Some(&vertex), 16, 8).unwrap();
+        context
+            .set_stream_output_targets(&[
+                None,
+                Some(StreamOutputTarget {
+                    buffer: &stream,
+                    offset: 4,
+                }),
+            ])
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                output,
+                Object::Device(device.clone()),
+                Interface::Device,
+            )
+            .unwrap();
+        let guest_device = memory::pointer(&host, output).unwrap();
+        process
+            .output(
+                &mut host,
+                output,
+                Object::Immediate(context),
+                Interface::DeviceContext,
+            )
+            .unwrap();
+        let guest_context = memory::pointer(&host, output).unwrap();
+        process
+            .output(&mut host, output, Object::Buffer(vertex), Interface::Buffer)
+            .unwrap();
+        let guest_vertex = memory::pointer(&host, output).unwrap();
+        process
+            .output(&mut host, output, Object::Buffer(stream), Interface::Buffer)
+            .unwrap();
+        let guest_stream = memory::pointer(&host, output).unwrap();
+
+        let mut invoke = |host: &mut Guest, this, method, args: &[u64]| {
+            ready(process.invoke(host, &mut backend, this, method, args))
+        };
+        let stride = output + 24;
+        let offset = output + 36;
+        invoke(
+            &mut host,
+            guest_context,
+            ContextMethod::IAGetVertexBuffers as u32,
+            &[30, 2, output, stride, offset],
+        )
+        .unwrap();
+        assert_eq!(memory::pointer(&host, output).unwrap(), guest_vertex);
+        assert_eq!(memory::pointer(&host, output + pointer).unwrap(), 0);
+        assert_eq!(
+            memory::read::<8>(&host, stride).unwrap(),
+            [16, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            memory::read::<8>(&host, offset).unwrap(),
+            [8, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(
+            invoke(
+                &mut host,
+                guest_context,
+                ContextMethod::IAGetVertexBuffers as u32,
+                &[30, 2, output, 1, 0]
+            )
+            .is_err()
+        );
+        assert_eq!(memory::pointer(&host, output).unwrap(), guest_vertex);
+        invoke(
+            &mut host,
+            guest_context,
+            ContextMethod::SOGetTargets as u32,
+            &[2, output],
+        )
+        .unwrap();
+        assert_eq!(memory::pointer(&host, output).unwrap(), 0);
+        assert_eq!(
+            memory::pointer(&host, output + pointer).unwrap(),
+            guest_stream
+        );
+        assert_eq!(
+            invoke(
+                &mut host,
+                guest_device,
+                DeviceMethod::GetExceptionMode as u32,
+                &[]
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(
+                &mut host,
+                guest_device,
+                DeviceMethod::SetExceptionMode as u32,
+                &[1]
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(
+                &mut host,
+                guest_device,
+                DeviceMethod::SetExceptionMode as u32,
+                &[2]
+            ),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            invoke(
+                &mut host,
+                guest_device,
+                DeviceMethod::GetExceptionMode as u32,
+                &[]
+            ),
+            Ok(1)
+        );
+        assert_eq!(device.exception_mode(), 1);
+    }
+}
+
+#[test]
 fn guest_dxgi_shared_handle_reopens_between_processes_until_last_release() {
     let registry = SharedTextures::default();
     let factory = factory();

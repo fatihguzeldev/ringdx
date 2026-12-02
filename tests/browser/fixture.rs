@@ -62,6 +62,7 @@ mod browser {
     include!("class_linkage.rs");
     include!("modern_streams.rs");
     include!("modern_compute.rs");
+    include!("modern_compute_coherence.rs");
     include!("modern_pipeline_statistics.rs");
     include!("modern_primitive_id.rs");
     include!("modern_compute_textures.rs");

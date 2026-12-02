@@ -1,0 +1,96 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_coherent_compute(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, PipelineStatistics, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(286)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let shader = device.create_compute_shader(&modern_shader_bytes::coherent_compute_shader(true, false)).map_err(js)?;
+        let make = |words: &[u32]| device.create_storage_buffer(
+            BufferDesc { byte_width: size_of_val(words) as u32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Structured { stride: 4 }, Some(bytemuck::cast_slice(words)),
+        ).map_err(js);
+        let staged = device.create_buffer(BufferDesc {
+            byte_width: 40, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let args = device.create_indirect_buffer(
+            BufferDesc {byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[u32::MAX, 0, 2, 1])),
+        ).map_err(js)?;
+        let args_view = device.create_buffer_unordered_access_view(&args, 1..2).map_err(js)?;
+        let write_args = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(2)).map_err(js)?;
+        ctx.set_compute_shader(Some(&write_args)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&args_view)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        let blocked = device.create_occlusion_predicate().map_err(js)?;
+        ctx.begin_occlusion_predicate(&blocked).map_err(js)?;
+        ctx.end_occlusion_predicate(renderer, &blocked).map_err(js)?;
+
+        let expect = [4u32, 101, 102, 103, 104, 105, 106, 107, 108, 836];
+        for (indirect, enabled) in [(false, true), (true, true), (false, false), (true, false)] {
+            let data = make(&[0;10])?;
+            let view = device.create_buffer_unordered_access_view(&data, 0..10).map_err(js)?;
+            let scope = device.create_pipeline_statistics_query().map_err(js)?;
+            ctx.begin_pipeline_statistics(&scope).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            if indirect {
+                let mut deferred = device.create_deferred_context().map_err(js)?;
+                deferred.set_compute_shader(Some(&shader)).map_err(js)?;
+                deferred.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+                deferred.set_predication((!enabled).then_some(&blocked), false).map_err(js)?;
+                deferred.dispatch_indirect(&args, 4).map_err(js)?;
+                let command = deferred.finish_command_list().map_err(js)?;
+                ctx.execute_command_list(renderer, &command).map_err(js)?;
+            } else {
+                ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+                ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+                ctx.set_predication((!enabled).then_some(&blocked), false).map_err(js)?;
+                ctx.dispatch(renderer, [2, 2, 1]).map_err(js)?;
+            }
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Coherent dispatch read back its dispatch arguments"));
+            }
+            ctx.end_pipeline_statistics(renderer, &scope).map_err(js)?;
+            ctx.set_predication(None, false).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staged, &data).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
+            let expected = if enabled { expect } else { [0; 10] };
+            let actual = map.bytes().unwrap();
+            if actual != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Coherent dispatch indirect={indirect} enabled={enabled}: {actual:?}, expected {expected:?}")));
+            }
+            map.unmap().map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let measured = ctx.get_pipeline_statistics(&scope).map_err(js)?;
+            let expected = PipelineStatistics { cs_invocations: 8 * u64::from(enabled), ..Default::default() };
+            if measured != Some(expected) {
+                return Err(js(format!("Coherent dispatch invocations {measured:?}, wanted {expected:?}")));
+            }
+        }
+        let image = device.create_texture_2d(Texture2DDesc {
+            width: 10, height: 1, mip_levels: 1,
+            format: PixelFormat::Typed(ringdx::graphics::TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        }, None).map_err(js)?;
+        let image = device.create_texture_unordered_access_view(&image, 0).map_err(js)?;
+        let data = make(&[0;10])?;
+        let values = device.create_buffer_unordered_access_view(&data, 0..10).map_err(js)?;
+        let shader = device.create_compute_shader(&modern_shader_bytes::coherent_compute_shader(true, true)).map_err(js)?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&values)).map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(1, Some(&image)).map_err(js)?;
+        ctx.dispatch(renderer, [2,2,1]).map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staged, &data).map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expect) {
+            return Err(js(format!("Coherent typed texture image did not publish its writes: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        Ok(())
+    }
+}

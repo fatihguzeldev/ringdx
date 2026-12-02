@@ -19,6 +19,7 @@ mod memory;
 mod queries;
 mod shaders;
 mod textures;
+mod transfers;
 mod uav;
 
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};

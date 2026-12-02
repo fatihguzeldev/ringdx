@@ -648,7 +648,7 @@ fn buffer_usage(usage: TextureUsage) -> BufferUsage {
     }
 }
 
-fn format(value: u32) -> Result<PixelFormat> {
+pub(super) fn format(value: u32) -> Result<PixelFormat> {
     queries::TEXTURE_FORMATS
         .iter()
         .find_map(|(raw, format)| (*raw == value).then_some(*format))

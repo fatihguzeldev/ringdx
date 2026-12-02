@@ -122,7 +122,7 @@ impl TextureStorage {
 }
 
 impl Texture2D {
-    fn is_one_dimensional(&self) -> bool {
+    pub(super) fn is_one_dimensional(&self) -> bool {
         matches!(
             self.dimension(),
             TextureDimension::D1 | TextureDimension::D1Array

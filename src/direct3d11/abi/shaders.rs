@@ -2,12 +2,9 @@ use super::{
     ContextMethod, DeviceMethod, Error, Host, Interface, Object, Process, Result, Value, Write,
     memory::{self, Arguments},
 };
-use crate::{
-    direct3d11::{
-        ComputeShader, Device, DomainShader, GeometryShader, HullShader, InputElement, InputLayout,
-        PixelShader, StreamOutputElement, VertexShader,
-    },
-    graphics::modern::VertexFormat,
+use crate::direct3d11::{
+    ComputeShader, Device, DomainShader, GeometryShader, HullShader, InputElement, InputLayout,
+    PixelShader, StreamOutputElement, VertexShader,
 };
 
 macro_rules! shader_handles {
@@ -171,7 +168,8 @@ impl Process {
             elements.push(InputElement {
                 semantic: name,
                 semantic_index: word(0),
-                format: vertex_format(word(4))?,
+                format: crate::direct3d11::shader::vertex_format_for_dxgi(word(4))
+                    .ok_or(Error::UNSUPPORTED)?,
                 slot: word(8),
                 offset: word(12),
                 per_instance,
@@ -281,29 +279,4 @@ fn string(host: &impl Host, address: u64) -> Result<String> {
         result.push(byte);
     }
     Err(Error::INVALID_ARGUMENT)
-}
-
-fn vertex_format(format: u32) -> Result<VertexFormat> {
-    use VertexFormat::*;
-    Ok(match format {
-        2 => Float4,
-        3 => Uint4,
-        4 => Sint4,
-        6 => Float3,
-        7 => Uint3,
-        8 => Sint3,
-        14 => Sint16x4,
-        13 => Snorm16x4,
-        16 => Float2,
-        17 => Uint2,
-        18 => Sint2,
-        28 => Unorm8x4,
-        30 => Uint8x4,
-        37 => Snorm16x2,
-        38 => Sint16x2,
-        41 => Float1,
-        42 => Uint1,
-        43 => Sint1,
-        _ => return Err(Error::UNSUPPORTED),
-    })
 }

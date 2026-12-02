@@ -514,26 +514,13 @@ impl Process {
                     std::array::from_fn(|index| f32::from_bits(memory::at_u32(&bytes, index * 4)));
                 call!(submit clear_render_target_view(&view, color))?;
             }
-            ContextMethod::ClearDepthStencilView => {
-                args.count(4)?;
-                let Object::DepthStencil(view) =
-                    self.get(host, args[0], Interface::DepthStencilView)?
-                else {
-                    return Err(Error::INVALID_ARGUMENT);
-                };
-                let flags = args.u32(1);
-                if flags & !3 != 0 {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-                let Object::Immediate(ctx) = &context else {
-                    return Err(NOT_IMPLEMENTED);
-                };
-                ctx.clear_depth_stencil_view(
-                    renderer,
-                    &view,
-                    (flags & 1 != 0).then(|| f32::from_bits(args.u32(2))),
-                    (flags & 2 != 0).then(|| args.u32(3) as u8),
-                )?;
+            ContextMethod::ClearDepthStencilView
+            | ContextMethod::CopyResource
+            | ContextMethod::CopySubresourceRegion
+            | ContextMethod::UpdateSubresource
+            | ContextMethod::GenerateMips
+            | ContextMethod::ResolveSubresource => {
+                return self.transfer(host, renderer, &context, method, args);
             }
             ContextMethod::GetDevice => {
                 let device = match &context {

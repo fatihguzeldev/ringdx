@@ -314,6 +314,50 @@ async fn verify_modern_texture_shapes(
         }
         map.unmap().map_err(js)?;
     }
+    let source = device
+        .create_texture_2d(sample, Some(&texels[..1]))
+        .map_err(js)?;
+    let source_view = device
+        .create_shader_resource_view(&source, 0, 1)
+        .map_err(js)?;
+    let pixel = device
+        .create_pixel_shader(&shader::sample_pixel_shader(3))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&source_view))
+        .map_err(js)?;
+    let anisotropic = SamplerDesc {
+        min: Filter::Linear,
+        mag: Filter::Linear,
+        mip: Filter::Linear,
+        ..sampler.desc()
+    };
+    let four = device
+        .create_anisotropic_sampler_state(anisotropic, 4)
+        .map_err(js)?;
+    let sixteen = device
+        .create_anisotropic_sampler_state(anisotropic, 16)
+        .map_err(js)?;
+    for state in [&four, &sixteen, &four] {
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(state))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+    }
+    context
+        .copy_texture_2d(renderer, &readback, &output)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    if map.bytes().unwrap()[..4] != [12, 11, 91, 255] {
+        return Err(js(
+            "D3D11 anisotropic texture sample produced the wrong color",
+        ));
+    }
+    map.unmap().map_err(js)?;
     verify_integer_render_targets(renderer, device, target).await
 }
 

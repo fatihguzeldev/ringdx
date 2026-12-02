@@ -108,15 +108,34 @@ async function verifyModernD3d11(probe) {
   const operations = new WeakMap();
   let resourceGroups = 0;
   let resourceSamplers = 0;
+  const anisotropic = [];
+  const anisotropicSamplers = new WeakMap();
+  const anisotropicGroups = new WeakMap();
+  const anisotropicBinds = [];
   const group = GPUDevice.prototype.createBindGroup;
   const sampler = GPUDevice.prototype.createSampler;
   GPUDevice.prototype.createBindGroup = function (descriptor) {
-    if (descriptor.label === "Direct3D shader resources") resourceGroups++;
-    return group.call(this, descriptor);
+    const result = group.call(this, descriptor);
+    if (descriptor.label === "Direct3D shader resources") {
+      resourceGroups++;
+      for (const entry of descriptor.entries) {
+        const max = anisotropicSamplers.get(entry.resource);
+        if (max !== undefined) anisotropicGroups.set(result, max);
+      }
+    }
+    return result;
   };
   GPUDevice.prototype.createSampler = function (descriptor) {
-    if (descriptor?.label === "Direct3D sampler state") resourceSamplers++;
-    return sampler.call(this, descriptor);
+    const result = sampler.call(this, descriptor);
+    if (descriptor?.label === "Direct3D sampler state") {
+      resourceSamplers++;
+      if (descriptor.maxAnisotropy > 1) {
+        anisotropicSamplers.set(result, descriptor.maxAnisotropy);
+        anisotropic.push([descriptor.maxAnisotropy, descriptor.minFilter,
+                          descriptor.magFilter, descriptor.mipmapFilter]);
+      }
+    }
+    return result;
   };
   const begin = GPUCommandEncoder.prototype.beginRenderPass;
   GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
@@ -133,6 +152,8 @@ async function verifyModernD3d11(probe) {
     GPURenderPassEncoder.prototype[name] = function (...args) {
       const counts = operations.get(this);
       if (counts) counts[index]++;
+      if (name === "setBindGroup" && anisotropicGroups.has(args[1]))
+        anisotropicBinds.push(anisotropicGroups.get(args[1]));
       return original.apply(this, args);
     };
     return () => { GPURenderPassEncoder.prototype[name] = original; };
@@ -177,6 +198,11 @@ async function verifyModernD3d11(probe) {
     for (const undo of restore) undo();
   }
   if (checks !== colors.length) throw Error("D3D11 draw fixtures missed a frame");
+  const expectedAnisotropic = [4, 16].map(max => [max, "linear", "linear", "linear"]);
+  if (JSON.stringify(anisotropic) !== JSON.stringify(expectedAnisotropic) ||
+      JSON.stringify(anisotropicBinds) !== JSON.stringify([4, 16, 4]))
+    throw Error("D3D11 anisotropic sampler states or reuse: " +
+                JSON.stringify([anisotropic, anisotropicBinds]));
   const cachedBindings = [
     [1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2],
     [1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 0, 2], [1, 1, 0, 2], [1, 20, 0, 2],

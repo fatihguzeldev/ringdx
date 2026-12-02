@@ -154,12 +154,13 @@ fn links_patch_only_tessellation_without_control_point_outputs() {
 #[test]
 fn translates_ordinary_subroutines_with_bounded_returns_and_shader_registers() {
     use ringdx::shaders::dxbc::ComputeShader;
-    for bytes in [
-        fixtures::compute_ordinary_subroutine_shader(false, 1, 2),
-        fixtures::compute_ordinary_subroutine_shader(true, 1, 2),
-        fixtures::compute_subroutine_stack_limit_shader(),
+    for (bytes, shared_bytes) in [
+        (fixtures::compute_ordinary_subroutine_shader(false, 1, 2), 0),
+        (fixtures::compute_ordinary_subroutine_shader(true, 1, 2), 8),
+        (fixtures::compute_subroutine_stack_limit_shader(), 0),
     ] {
         let compute = ComputeShader::parse(&bytes).unwrap();
+        assert_eq!(compute.workgroup_storage_bytes(), shared_bytes);
         let module = naga::front::wgsl::parse_str(compute.source()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

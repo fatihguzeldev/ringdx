@@ -708,6 +708,8 @@ pub fn compute_ordinary_subroutine_shader(
         0x0300_002c, LABEL, 0,
     ];
     if fence {
+        // Unused full-size declaration must not consume the scheduler's scratch.
+        code.splice(4..4, [0x0400_009f, 0x0011_f000, 0, 32_768]);
         code.push(0x0100_48be);
     }
     #[rustfmt::skip]

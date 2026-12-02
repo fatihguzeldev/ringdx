@@ -4105,6 +4105,12 @@ impl Program {
         program
             .shared_memory
             .retain(|slot, _| used_shared.contains(slot));
+        program.shared_words = program
+            .shared_memory
+            .values()
+            .map(|shared| shared.base + shared.words)
+            .max()
+            .unwrap_or(0);
         program
             .storage_textures
             .retain(|binding| binding.read || binding.write || binding.dimensions);

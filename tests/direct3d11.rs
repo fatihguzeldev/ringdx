@@ -32,6 +32,7 @@ struct TestRenderer {
     remove_on_submit: bool,
     modern_draws: Vec<CapturedDraw>,
     depth_clears: Vec<(u64, Option<f32>, Option<u8>)>,
+    texture_resolves: Vec<(u32, u32)>,
     texture_scales: Vec<((u32, u32), (u32, u32))>,
     texture_copies: Vec<(u64, u64, ringdx::graphics::Rect, u32, u32)>,
 }
@@ -89,6 +90,23 @@ impl Renderer for TestRenderer {
         stencil: Option<u8>,
     ) -> Result<(), RenderError> {
         self.depth_clears.push((depth.id(), z, stencil));
+        Ok(())
+    }
+    fn modern_texture_support(
+        &self,
+        format: ringdx::graphics::PixelFormat,
+    ) -> modern::TextureSupport {
+        use ringdx::graphics::PixelFormat;
+        modern::TextureSupport {
+            render_target: format == PixelFormat::Abgr8888,
+            sample_count_four: format == PixelFormat::Abgr8888,
+            multisample_resolve: format == PixelFormat::Abgr8888,
+            ..Default::default()
+        }
+    }
+    fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<(), RenderError> {
+        self.texture_resolves
+            .push((source.sample_count(), dest.sample_count()));
         Ok(())
     }
     fn stretch_rect(
@@ -1871,4 +1889,61 @@ fn compressed_texture_copies_preserve_blocks_pitch_and_tail_mips() {
     let tail = ready(context.map_texture_2d(&mut queue, &dest, 3, 0, MapMode::Read)).unwrap();
     assert_eq!(tail.row_pitch(), 8);
     assert_eq!(tail.bytes().unwrap(), last);
+}
+
+#[test]
+fn multisampled_texture_validation_and_resolve_use_distinct_subresources() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::PixelFormat,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 8,
+        height: 4,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    assert_eq!(device.check_multisample_quality_levels(28, 4), Ok(1));
+    assert_eq!(device.check_multisample_quality_levels(28, 8), Ok(0));
+    let source = device.create_multisampled_texture_2d(desc, 4).unwrap();
+    let dest = device.create_texture_2d(desc, None).unwrap();
+    assert_eq!(source.sample_count(), 4);
+    assert_eq!(dest.sample_count(), 1);
+    assert!(device.create_multisampled_texture_2d(desc, 8).is_err());
+    assert!(
+        device
+            .create_multisampled_texture_2d(
+                Texture2DDesc {
+                    mip_levels: 0,
+                    ..desc
+                },
+                4
+            )
+            .is_err()
+    );
+    assert!(
+        device
+            .create_multisampled_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                4
+            )
+            .is_err()
+    );
+    context
+        .resolve_texture_2d(&mut queue, (&dest, 0, 0), (&source, 0, 0))
+        .unwrap();
+    assert_eq!(queue.texture_resolves, [(4, 1)]);
+    assert_eq!(
+        context.resolve_texture_2d(&mut queue, (&source, 0, 0), (&dest, 0, 0)),
+        Err(Error::INVALID_ARGUMENT)
+    );
 }

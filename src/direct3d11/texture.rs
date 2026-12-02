@@ -112,6 +112,10 @@ impl TextureStorage {
 }
 
 impl Texture2D {
+    pub fn sample_count(&self) -> u32 {
+        self.image().sample_count()
+    }
+
     pub fn array_size(&self) -> u32 {
         self.storage.array_size()
     }
@@ -142,7 +146,7 @@ impl Device {
         desc: Texture2DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
-        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, initial)
+        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, 1, initial)
     }
 
     pub fn create_texture_cube(
@@ -150,7 +154,33 @@ impl Device {
         desc: Texture2DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
-        self.create_color_or_depth_2d(desc, TextureDimension::Cube, 6, initial)
+        self.create_color_or_depth_2d(desc, TextureDimension::Cube, 6, 1, initial)
+    }
+
+    pub fn create_multisampled_texture_2d(
+        &self,
+        desc: Texture2DDesc,
+        sample_count: u32,
+    ) -> Result<Texture2D> {
+        self.dxgi_device().check_live()?;
+        if desc.mip_levels != 1
+            || desc.usage != TextureUsage::Default
+            || !matches!(
+                desc.bind,
+                TextureBind::RENDER_TARGET | TextureBind::DEPTH_STENCIL
+            )
+            || !(2..=32).contains(&sample_count)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if sample_count != 4
+            || self.2.formats.texture_roles(desc.format)
+                & super::queries::FORMAT_MULTISAMPLE_RENDERTARGET
+                == 0
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, sample_count, None)
     }
 
     fn create_color_or_depth_2d(
@@ -158,6 +188,7 @@ impl Device {
         mut desc: Texture2DDesc,
         dimension: TextureDimension,
         layers: u32,
+        samples: u32,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
@@ -246,9 +277,13 @@ impl Device {
             let height = (desc.height >> mip).max(1);
             for face in 0..layers {
                 let data = initial.map(|data| data[(face * desc.mip_levels + mip) as usize]);
-                allocation
-                    .levels
-                    .push(allocate_image(width, height, desc.format, data)?);
+                let image = if samples == 1 {
+                    allocate_image(width, height, desc.format, data)?
+                } else {
+                    Image::gpu_surface_with_samples(width, height, desc.format, samples)
+                        .map_err(image_error)?
+                };
+                allocation.levels.push(image);
             }
         }
         Ok(Texture2D {
@@ -401,6 +436,7 @@ fn texture_update<'a, 'b>(
     if !device.same_object(&texture.device)
         || texture.desc().usage != TextureUsage::Default
         || texture.format().is_depth()
+        || texture.sample_count() != 1
     {
         return Err(Error::INVALID_ARGUMENT);
     }

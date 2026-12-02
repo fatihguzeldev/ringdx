@@ -92,6 +92,42 @@ impl ImmediateContext {
         self.copy_image(renderer, dest, source, region, origin)
     }
 
+    pub fn resolve_texture_2d(
+        &self,
+        renderer: &mut impl Renderer,
+        (dest, dest_mip, dest_layer): (&Texture2D, u32, u32),
+        (source, source_mip, source_layer): (&Texture2D, u32, u32),
+    ) -> Result<()> {
+        self.check_copy(renderer, dest, source)?;
+        if dest.desc().usage != TextureUsage::Default
+            || dest.sample_count() != 1
+            || source.sample_count() == 1
+            || source.format().is_depth()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let source = source
+            .storage
+            .subresource(source_mip, source_layer)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let dest = dest
+            .storage
+            .subresource(dest_mip, dest_layer)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if source.bounds() != dest.bounds() || source.leased() || dest.leased() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.0.2.formats.texture_roles(source.format())
+            & crate::direct3d11::queries::FORMAT_MULTISAMPLE_RESOLVE
+            == 0
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        renderer
+            .resolve_color(source, dest)
+            .map_err(|error| self.0.render_error(error))
+    }
+
     fn copy_image(
         &self,
         renderer: &mut impl Renderer,

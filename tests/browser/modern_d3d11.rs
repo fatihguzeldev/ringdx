@@ -62,7 +62,8 @@ async fn verify_dxbc_draw(
     use direct3d11::queries::*;
     let rgba8 = 28;
     let sampled_2d = FORMAT_TEXTURE2D | FORMAT_SHADER_SAMPLE | FORMAT_CPU_LOCKABLE;
-    let color_target = FORMAT_RENDER_TARGET | FORMAT_BLENDABLE;
+    let color_target = FORMAT_RENDER_TARGET | FORMAT_BLENDABLE
+        | FORMAT_MULTISAMPLE_RENDERTARGET | FORMAT_MULTISAMPLE_RESOLVE;
     let rgba_roles = sampled_2d
         | color_target
         | FORMAT_TEXTURE3D
@@ -70,7 +71,7 @@ async fn verify_dxbc_draw(
         | FORMAT_MIP
         | FORMAT_MIP_AUTOGEN;
     let rgba8_roles = rgba_roles | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
-    let depth_roles = FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL;
+    let depth_roles = FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL | FORMAT_MULTISAMPLE_RENDERTARGET;
     let bc_roles = sampled_2d | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP;
     if device.feature_level().is_some()
         || device.check_format_support(rgba8).map_err(js)? != rgba8_roles
@@ -81,7 +82,7 @@ async fn verify_dxbc_draw(
         || device
             .check_multisample_quality_levels(rgba8, 4)
             .map_err(js)?
-            != 0
+            != 1
         || device.check_format_support(93).map_err(js)? != rgba_roles
         || device.check_format_support(45).map_err(js)? != 0
         || device.check_multisample_quality_levels(45, 1).map_err(js)? != 0
@@ -651,6 +652,8 @@ async fn verify_dxbc_texture(
     chain.present(renderer, 0, 0).await.map_err(js)?;
     capture.call0(&JsValue::NULL)?;
 
+    verify_multisample_resolve(renderer, device).await?;
+
     for (format, expected) in [
         (PixelFormat::R8Unorm, &b"\x40"[..]),
         (PixelFormat::Rg8Unorm, &b"\x40\x80"[..]),
@@ -866,4 +869,37 @@ async fn verify_bc_mip_sampling(
         .set_render_target(Some(restore_target))
         .map_err(js)?;
     Ok(())
+}
+
+async fn verify_multisample_resolve(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage};
+
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 2, height: 2, mip_levels: 1,
+        format: PixelFormat::Abgr8888Srgb,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let source = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+    let target = device.create_render_target_view(&source).map_err(js)?;
+    let result = device.create_texture_2d(desc, None).map_err(js)?;
+    let staging = device.create_texture_2d(Texture2DDesc {
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::Read),
+        ..desc
+    }, None).map_err(js)?;
+    context.clear_render_target_view(renderer, &target, [0.25, 0.5, 0.75, 1.0]).map_err(js)?;
+    context.resolve_texture_2d(renderer, (&result, 0, 0), (&source, 0, 0)).map_err(js)?;
+    context.copy_texture_2d(renderer, &staging, &result).map_err(js)?;
+    let mapped = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+    for pixel in mapped.bytes().unwrap().chunks_exact(4) {
+        if pixel.iter().zip([137u8, 188, 225, 255]).any(|(&actual, expected)| actual.abs_diff(expected) > 1) {
+            return Err(js(format!("4x sRGB resolve readback differed: {pixel:?}")));
+        }
+    }
+    mapped.unmap().map_err(js)
 }

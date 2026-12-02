@@ -241,6 +241,8 @@ pub struct TextureSupport {
     pub render_target: bool,
     pub blendable: bool,
     pub depth_stencil: bool,
+    pub sample_count_four: bool,
+    pub multisample_resolve: bool,
     pub cpu_lockable: bool,
     pub display: bool,
 }

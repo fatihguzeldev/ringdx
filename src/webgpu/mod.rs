@@ -400,11 +400,24 @@ impl Renderer {
                 format,
             );
             let color = multisampled.then(|| {
-                let ms = GpuImage::multisampled(&self.device, img, format).view;
-                if !overwrite && img.format() == PixelFormat::Xrgb8888 {
+                let multi = GpuImage::multisampled(&self.device, img, format);
+                let (ms, resolved) = if img.format().is_srgb() {
+                    (multi.srgb_view(), gpu.srgb_view())
+                } else {
+                    (multi.view, gpu.view.clone())
+                };
+                if !overwrite
+                    && matches!(
+                        img.format(),
+                        PixelFormat::Xrgb8888
+                            | PixelFormat::Xrgb8888Srgb
+                            | PixelFormat::R8Unorm
+                            | PixelFormat::Rg8Unorm
+                    )
+                {
                     let mut encoder = self.device.create_command_encoder(&Default::default());
                     let mut initial = attachment(&ms, Some(wgpu::Color::BLACK));
-                    initial.resolve_target = Some(&gpu.view);
+                    initial.resolve_target = Some(&resolved);
                     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         color_attachments: &[Some(initial)],
                         ..Default::default()
@@ -708,17 +721,29 @@ impl Render for Renderer {
                 ..Default::default()
             };
         }
+        let features = self.device.features();
+        use wgpu::TextureFormatFeatureFlags as Flags;
+        let multisample =
+            |format: wgpu::TextureFormat| format.guaranteed_format_features(features).flags;
         // WebGPU may compare depth24plus-stencil8 values at float32 precision.
         if format == PixelFormat::Z16 {
             return TextureSupport {
                 texture_2d: true,
                 depth_stencil: true,
+                sample_count_four: multisample(wgpu::TextureFormat::Depth16Unorm)
+                    .contains(Flags::MULTISAMPLE_X4),
                 ..Default::default()
             };
         }
         if !format.rgba8_target() {
             return TextureSupport::default();
         }
+        let color_format = if format.is_srgb() {
+            COLOR.add_srgb_suffix()
+        } else {
+            COLOR
+        };
+        let color = multisample(color_format);
         let volume_or_cube = !matches!(format, PixelFormat::Rg8Unorm | PixelFormat::A8Unorm);
         TextureSupport {
             texture_2d: true,
@@ -730,7 +755,8 @@ impl Render for Renderer {
             render_target: true,
             blendable: true,
             depth_stencil: false,
-
+            sample_count_four: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+            multisample_resolve: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             cpu_lockable: true,
             display: matches!(
                 format,

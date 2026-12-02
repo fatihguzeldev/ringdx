@@ -67,6 +67,7 @@ pub const FORMAT_DEPTH_STENCIL: u32 = 0x10000;
 pub const FORMAT_CPU_LOCKABLE: u32 = 0x20000;
 pub const FORMAT_MULTISAMPLE_RESOLVE: u32 = 0x40000;
 pub const FORMAT_DISPLAY: u32 = 0x80000;
+pub const FORMAT_MULTISAMPLE_RENDERTARGET: u32 = 0x200000;
 
 pub const FEATURE_THREADING: u32 = 0;
 pub const FEATURE_DOUBLES: u32 = 1;
@@ -140,6 +141,13 @@ impl FormatSupport {
         }
     }
 
+    pub(super) fn texture_roles(&self, format: PixelFormat) -> u32 {
+        TEXTURE_FORMATS
+            .iter()
+            .position(|&(_, known)| known == format)
+            .map_or(0, |i| self.textures[i])
+    }
+
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
         let texture = TEXTURE_FORMATS
             .iter()
@@ -184,6 +192,8 @@ fn texture_roles(roles: TextureSupport) -> u32 {
         (roles.render_target, FORMAT_RENDER_TARGET),
         (roles.blendable, FORMAT_BLENDABLE),
         (roles.depth_stencil, FORMAT_DEPTH_STENCIL),
+        (roles.sample_count_four, FORMAT_MULTISAMPLE_RENDERTARGET),
+        (roles.multisample_resolve, FORMAT_MULTISAMPLE_RESOLVE),
         (roles.cpu_lockable, FORMAT_CPU_LOCKABLE),
         (roles.display, FORMAT_DISPLAY),
     ]
@@ -204,9 +214,12 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let support = self.check_format_support(format)?;
-        Ok(u32::from(
-            sample_count == 1 && support & (FORMAT_RENDER_TARGET | FORMAT_DEPTH_STENCIL) != 0,
-        ))
+        let available = match sample_count {
+            1 => support & (FORMAT_RENDER_TARGET | FORMAT_DEPTH_STENCIL) != 0,
+            4 => support & FORMAT_MULTISAMPLE_RENDERTARGET != 0,
+            _ => false,
+        };
+        Ok(u32::from(available))
     }
 
     pub fn check_feature_support(&self, feature: u32, data: &mut [u8]) -> Result<()> {

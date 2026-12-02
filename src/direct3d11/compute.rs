@@ -237,7 +237,11 @@ impl View {
                 format
                     .buffer_view()
                     .is_some_and(|layout| layout.component == component)
-                    && (!atomic || matches!(format, TypedFormat::R32Uint | TypedFormat::R32Sint))
+                    && (!atomic
+                        || matches!(
+                            format,
+                            TypedFormat::R32Float | TypedFormat::R32Uint | TypedFormat::R32Sint
+                        ))
             }
             _ => false,
         };

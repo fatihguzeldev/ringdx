@@ -4296,6 +4296,26 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn float_uav_exchange_shader(dimension: u32, exchange: bool, bits: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_009c | dimension << 11, 0x0011_e000, 3, 0x5555,
+        0x0400_009e, 0x0011_e000, 0, 16,
+        0x0200_0068, 2,
+        0x0400_009b, 1, 1, 1,
+        // Preserve the old value without any float arithmetic.
+        if exchange {0x0c00_00b8} else {0x0c00_00b4},
+        0x0010_0012, 0, 0x0011_e000, 3, 0x4002, 1, 1, 0, 0, 0x4001, bits,
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 0, 0x4001, 0, 0x0010_000a, 0,
+        // The normal typed load must observe the exchange and the format's alpha default.
+        0x0a00_00a3, 0x0010_00f2, 1, 0x4002, 1, 1, 0, 0, 0x0011_ee46, 3,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x4001, 1, 0x4001, 0, 0x0010_0e46, 1,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_typed_texture_atomics_at(
     component: u32,
     dimension: u32,

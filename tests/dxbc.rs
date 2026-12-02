@@ -43,6 +43,17 @@ fn parses_full_pixel_constants_with_typed_uav_dimensions() {
 }
 
 #[test]
+fn permits_float_uav_exchange_without_allowing_float_integer_atomics() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for dimension in [1, 3] {
+        let shader =
+            |exchange| fixtures::float_uav_exchange_shader(dimension, exchange, 0x8000_0000);
+        ComputeShader::parse(&shader(true)).unwrap();
+        assert!(ComputeShader::parse(&shader(false)).is_err());
+    }
+}
+
+#[test]
 fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();

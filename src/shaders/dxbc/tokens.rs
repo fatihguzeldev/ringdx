@@ -3154,13 +3154,14 @@ impl Program {
                     let (target, address_mask) =
                         if let Some(storage) = program.storage_at(resource.register) {
                             if !storage.writable()
-                                || matches!(
-                                    storage.kind(),
-                                    StorageKind::Typed {
-                                        component: TextureComponent::Float,
-                                        ..
-                                    }
-                                )
+                                || operation != AtomicOp::Exchange
+                                    && matches!(
+                                        storage.kind(),
+                                        StorageKind::Typed {
+                                            component: TextureComponent::Float,
+                                            ..
+                                        }
+                                    )
                             {
                                 return Err(ShaderError::invalid(
                                     at,
@@ -3203,7 +3204,9 @@ impl Program {
                             else {
                                 return Err(ShaderError::invalid(at, "undeclared DXBC atomic UAV"));
                             };
-                            if binding.component == TextureComponent::Float {
+                            if binding.component == TextureComponent::Float
+                                && operation != AtomicOp::Exchange
+                            {
                                 return Err(ShaderError::invalid(
                                     at,
                                     "DXBC typed atomics require integer data",

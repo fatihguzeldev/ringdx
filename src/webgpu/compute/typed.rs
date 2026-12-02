@@ -357,7 +357,7 @@ impl<'a> Inputs<'a> {
             if binding.dimensions_only() {
                 inputs.dimensions |= 1 << slot;
             } else if let Some(bytes) = format.buffer_texel_bytes(binding) {
-                if binding.atomic() && !matches!(format.0, W::R32Uint | W::R32Sint)
+                if binding.atomic() && !matches!(format.0, W::R32Float | W::R32Uint | W::R32Sint)
                     || format.packed() && binding.read
                     || STORAGE_TEXTURE_ATOMIC_METADATA
                         >= renderer.limits.max_bindings_per_bind_group

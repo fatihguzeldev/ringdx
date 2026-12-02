@@ -837,11 +837,17 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             atomic::emit_paged_image(result, slot, &data, functions);
         }
         if binding.read {
+            let alpha = if binding.component == TextureComponent::Float {
+                "0x3f800000u"
+            } else {
+                "1u"
+            };
             writeln!(result, "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{\n    let span = cs_image_range{slot}(address);").unwrap();
-            let read =
-                |buffer: &str| format!("return {BITS}(atomicLoad(&{buffer}[span.x]), 0u, 0u, 1u);");
+            let read = |buffer: &str| {
+                format!("return {BITS}(atomicLoad(&{buffer}[span.x]), 0u, 0u, {alpha});")
+            };
             emit_atomic_page_access(result, &data, read);
-            writeln!(result, "    return {BITS}(0u, 0u, 0u, 1u);\n}}").unwrap();
+            writeln!(result, "    return {BITS}(0u, 0u, 0u, {alpha});\n}}").unwrap();
         }
         if binding.write {
             writeln!(result, "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{\n    let span = cs_image_range{slot}(address);").unwrap();

@@ -28,6 +28,19 @@ pub(super) struct SharedTexture {
 
 impl SharedTextures {
     pub fn export(&self, texture: &mut Texture2D) -> Result<()> {
+        self.check_or_export(texture, true)
+    }
+
+    pub(super) fn validate_export(&self, texture: &mut Texture2D) -> Result<()> {
+        self.check_or_export(texture, false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn registered_handles(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    fn check_or_export(&self, texture: &mut Texture2D, export: bool) -> Result<()> {
         let device = texture.device.dxgi_device();
         device.check_live()?;
         if texture.dimension() != TextureDimension::D2 {
@@ -44,6 +57,9 @@ impl SharedTextures {
             || allocation.shared.is_some()
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if !export {
+            return Ok(());
         }
         let mut registry = self.0.borrow_mut();
         if registry.len() == registry.capacity() {

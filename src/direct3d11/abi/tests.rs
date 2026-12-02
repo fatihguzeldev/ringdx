@@ -506,7 +506,7 @@ fn guest_dxgi_shared_handle_reopens_between_processes_until_last_release() {
     let factory = factory();
     let mut backend = Backend;
     let mut producer = Process::with_shared_textures(factory.clone(), registry.clone());
-    let mut consumer = Process::with_shared_textures(factory.clone(), registry);
+    let mut consumer = Process::with_shared_textures(factory.clone(), registry.clone());
     let mut source = Guest::new(PointerWidth::Bits32);
     let mut dest = Guest::new(PointerWidth::Bits64);
     let source_out = source.base + 128;
@@ -524,6 +524,46 @@ fn guest_dxgi_shared_handle_reopens_between_processes_until_last_release() {
     let dest_device = memory::pointer(&dest, dest_out).unwrap();
     let desc = [4u32, 4, 1, 1, 28, 1, 0, 0, 0x28, 0, 2].map(u32::to_le_bytes);
     let desc_address = source.store(0, desc.as_flattened());
+    let method = DeviceMethod::CreateTexture2D as u32;
+    let entries = producer.entries.len();
+    assert_eq!(
+        ready(producer.invoke(
+            &mut source,
+            &mut backend,
+            source_device,
+            method,
+            &[desc_address, 0, 0]
+        )),
+        Ok(1)
+    );
+    assert_eq!(producer.entries.len(), entries);
+    assert_eq!(registry.registered_handles(), 0);
+
+    let invalid = [4u32, 4, 2, 1, 28, 1, 0, 0, 0x28, 0, 2].map(u32::to_le_bytes);
+    let invalid_desc = source.store(400, invalid.as_flattened());
+    assert_eq!(
+        ready(producer.invoke(
+            &mut source,
+            &mut backend,
+            source_device,
+            method,
+            &[invalid_desc, 0, 0]
+        )),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let invalid_out = source.base + 1022;
+    assert_eq!(
+        ready(producer.invoke(
+            &mut source,
+            &mut backend,
+            source_device,
+            method,
+            &[desc_address, 0, invalid_out]
+        )),
+        Err(POINTER)
+    );
+    assert_eq!(registry.registered_handles(), 0);
+
     ready(producer.invoke(
         &mut source,
         &mut backend,
@@ -532,6 +572,7 @@ fn guest_dxgi_shared_handle_reopens_between_processes_until_last_release() {
         &[desc_address, 0, source_out],
     ))
     .unwrap();
+    assert_eq!(registry.registered_handles(), 1);
     let original = memory::pointer(&source, source_out).unwrap();
     let iid = source.store(64, &Interface::DxgiResource.iid());
     ready(producer.invoke(&mut source, &mut backend, original, 0, &[iid, source_out])).unwrap();

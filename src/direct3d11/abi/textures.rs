@@ -72,13 +72,15 @@ impl Process {
                         misc == 4,
                         pattern,
                     )?;
-                    if shared {
-                        self.shared_textures.export(&mut texture)?;
-                    }
                     if let TextureStorage::Owned(allocation) = &mut texture.storage {
                         Rc::get_mut(allocation).unwrap().guest_resource_clamp = resource_clamp;
                     }
-                    return self.publish_texture(host, args[2], Object::Texture2D(texture));
+                    return self.publish_created_texture(
+                        host,
+                        args[2],
+                        Object::Texture2D(texture),
+                        shared,
+                    );
                 }
                 let rows = initial.as_ref().map(rows);
                 let initial = rows.as_deref();
@@ -127,13 +129,28 @@ impl Process {
         allocation.guest_resource_clamp = resource_clamp;
         allocation.set_color_family(family);
         allocation.typeless_depth = depth_family;
+        self.publish_created_texture(host, args[2], texture, shared)
+    }
+
+    fn publish_created_texture(
+        &mut self,
+        host: &mut impl Host,
+        address: u64,
+        mut object: Object,
+        shared: bool,
+    ) -> Result<u64> {
         if shared {
-            let Object::Texture2D(texture) = &mut texture else {
+            let Object::Texture2D(texture) = &mut object else {
                 unreachable!()
             };
-            self.shared_textures.export(texture)?;
+            if address == 0 {
+                self.shared_textures.validate_export(texture)?;
+            } else {
+                memory::validate_output(host, address, memory::pointer_bytes(host))?;
+                self.shared_textures.export(texture)?;
+            }
         }
-        self.publish_texture(host, args[2], texture)
+        self.publish_texture(host, address, object)
     }
 
     fn publish_texture(

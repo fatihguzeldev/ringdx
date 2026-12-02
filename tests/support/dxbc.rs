@@ -812,17 +812,37 @@ pub fn addressed_sample_pixel_shader(u: f32, level: f32, offset: i8, gradient: b
 }
 
 #[allow(dead_code)]
-pub fn comparison_pixel_shader(dimension: u32, address: [f32; 4], reference: f32, level_zero: bool) -> Vec<u8> {
+pub fn comparison_pixel_shader(
+    dimension: u32,
+    address: [f32; 4],
+    reference: f32,
+    level_zero: bool,
+) -> Vec<u8> {
     let mut instructions = vec![
-        0x0300_085a, 0x0010_6000, 2, // comparison s2
-        0x0400_0058 | dimension << 11, 0x0010_7000, 4, 0x5555,
-        0x0300_0065, 0x0010_20f2, 0,
+        0x0300_085a,
+        0x0010_6000,
+        2, // comparison s2
+        0x0400_0058 | dimension << 11,
+        0x0010_7000,
+        4,
+        0x5555,
+        0x0300_0065,
+        0x0010_20f2,
+        0,
         if level_zero { 0x0e00_0047 } else { 0x0e00_0046 },
-        0x0010_20f2, 0, 0x0000_4002,
+        0x0010_20f2,
+        0,
+        0x0000_4002,
     ];
     instructions.extend(address.map(f32::to_bits));
     instructions.extend([
-        0x0010_7006, 4, 0x0010_6000, 2, 0x0000_4001, reference.to_bits(), 0x0100_003e,
+        0x0010_7006,
+        4,
+        0x0010_6000,
+        2,
+        0x0000_4001,
+        reference.to_bits(),
+        0x0100_003e,
     ]);
     shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
 }
@@ -866,10 +886,20 @@ pub fn gather_pixel_shader(
     let length = 12 + 2 * u32::from(reference.is_some()) + 5 * u32::from(offset.is_some());
     let selection = u32::from(channel) * 0x550;
     let mut instructions = vec![
-        0x0300_005a | sampler_controls, 0x0010_6000, 2,
-        0x0400_0058 | dimension << 11, 0x0010_7000, 4, format,
-        0x0300_0065, 0x0010_20f2, 0, opcode | (length << 24),
-        0x0010_20f2, 0, 0x0000_4002,
+        0x0300_005a | sampler_controls,
+        0x0010_6000,
+        2,
+        0x0400_0058 | dimension << 11,
+        0x0010_7000,
+        4,
+        format,
+        0x0300_0065,
+        0x0010_20f2,
+        0,
+        opcode | (length << 24),
+        0x0010_20f2,
+        0,
+        0x0000_4002,
     ];
     instructions.extend(address.map(f32::to_bits));
     if let Some([x, y]) = offset {
@@ -881,7 +911,11 @@ pub fn gather_pixel_shader(
     }
     instructions.push(0x0100_003e);
     let code = shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions);
-    if integer { integer_target_signature(code, false) } else { code }
+    if integer {
+        integer_target_signature(code, false)
+    } else {
+        code
+    }
 }
 
 #[allow(dead_code)]

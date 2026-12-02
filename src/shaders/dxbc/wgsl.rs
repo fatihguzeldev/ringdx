@@ -1,8 +1,7 @@
 use super::{
-    ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, Stage,
-    SystemValue, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
+    ComponentType, Input, Shader, ShaderError, Stage, SystemValue,
     tokens::{
-        Compare, GeometryId, Modifier, Op, Register, RegisterIndex, RelativeIndex,
+        Compare, GeometryId, Instruction, Modifier, Op, Register, RegisterIndex, RelativeIndex,
         RelativeRegister, Source, Step,
     },
 };
@@ -10,6 +9,7 @@ use std::fmt::Write;
 
 mod compute;
 mod geometry;
+mod textures;
 mod vertex_capture;
 pub(super) use vertex_capture::{
     INPUT as CAPTURE_INPUT, OUTPUT as CAPTURE_OUTPUT, emit_vertex_capture,
@@ -140,87 +140,16 @@ fn source_bits(src: Source, stage: Stage) -> String {
     }
 }
 
-fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
-    let Register::Resource(slot) = source[1].register else {
-        unreachable!()
-    };
-    let index = shader
-        .program
-        .textures
-        .binary_search_by_key(&slot, |texture| texture.slot)
-        .unwrap();
-    shader.program.textures[index]
-}
-
-fn coordinates(src: Source, stage: Stage, texture: TextureUse) -> String {
-    let bits = source_bits(src, stage);
-    let lanes = if texture.dimension == TextureDimension::D2 {
-        "xy"
-    } else {
-        "xyz"
-    };
-    format!("bitcast<{FLOAT}>({bits}).{lanes}")
-}
-
-fn texture_type(component: ComponentType) -> (&'static str, &'static str) {
-    match component {
-        ComponentType::Float => ("f32", ""),
-        ComponentType::Uint => ("u32", "_uint"),
-        ComponentType::Sint => ("i32", "_sint"),
-    }
-}
-
-fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize, mask: u8) -> String {
+fn evaluate(instruction: &Instruction, shader: &Shader, i: usize) -> String {
+    let op = instruction.operation;
+    let source = &instruction.sources[..instruction.source_count];
+    let mask = instruction.mask;
     let stage = shader.stage;
     if matches!(op, Op::LoadRaw | Op::LoadStructured) {
         return compute::storage_load(shader, source, mask);
     }
-    if matches!(op, Op::Load) || op.samples() {
-        let texture = sampled_texture(source, shader);
-        let binding = texture.binding();
-        let swizzle: String = source[1].swizzle.into_iter().map(lane).collect();
-        if matches!(op, Op::Load) {
-            let bits = source_bits(source[0], stage);
-            let lanes = if texture.dimension == TextureDimension::D2 {
-                "xy"
-            } else {
-                "xyz"
-            };
-            let stage = usize::from(stage == Stage::Pixel);
-            let word = lane((texture.slot / u32::BITS) as u8);
-            let bit = texture.slot % u32::BITS;
-            let (scalar, suffix) = texture_type(texture.component);
-            let fallback = format!("{scalar}((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
-            return format!(
-                "bitcast<{BITS}>(dx_load_{lanes}{suffix}(dx_tex{binding}, {bits}, {fallback}).{swizzle})"
-            );
-        }
-        let Register::Sampler(sampler) = source[2].register else {
-            unreachable!()
-        };
-        let sampler = SamplerUse {
-            stage: stage.graphics().unwrap(),
-            slot: sampler,
-        }
-        .binding();
-        let access = match op {
-            Op::Sample => {
-                let uv = coordinates(source[0], stage, texture);
-                format!("textureSample(dx_tex{binding}, dx_samp{sampler}, {uv})")
-            }
-            Op::SampleBias => {
-                let uv = coordinates(source[0], stage, texture);
-                let bias = source_bits(source[3], stage);
-                format!(
-                    "textureSampleBias(dx_tex{binding}, dx_samp{sampler}, {uv}, bitcast<{FLOAT}>({bias}).x)"
-                )
-            }
-            Op::SampleWithHoistedGradient => {
-                format!("textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, uv{i}, dx{i}, dy{i})")
-            }
-            _ => unreachable!(),
-        };
-        return format!("bitcast<{BITS}>({access}.{swizzle})");
+    if op.loads_texture() || op.samples() {
+        return textures::evaluate(instruction, shader, i);
     }
     let [a, b, c] = std::array::from_fn(|i| {
         source
@@ -381,11 +310,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
         if let Some(inst) = step.write()
             && matches!(inst.operation, Op::SampleWithHoistedGradient)
         {
-            let texture = sampled_texture(&inst.sources, shader);
-            let uv = coordinates(inst.sources[0], shader.stage, texture);
-            writeln!(result, "let uv{i} = {uv};").unwrap();
-            writeln!(result, "let dx{i} = dpdx(uv{i});").unwrap();
-            writeln!(result, "let dy{i} = dpdy(uv{i});").unwrap();
+            textures::hoist_gradient(result, shader, inst, i);
         }
     }
     let test = |condition, nonzero| {
@@ -534,13 +459,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 continue;
             }
         };
-        let expr = evaluate(
-            instruction.operation,
-            &instruction.sources[..instruction.source_count],
-            shader,
-            i,
-            instruction.mask,
-        );
+        let expr = evaluate(instruction, shader, i);
         let index = capture_destination(result, instruction.destination, i, "");
         emit_write(
             result,
@@ -979,50 +898,8 @@ pub(super) fn link(
     }
     for shader in [vertex, pixel] {
         emit_constants(&mut result, shader);
-        for texture in &shader.program.textures {
-            let binding = texture.binding();
-            let (scalar, _) = texture_type(texture.component);
-            let texture_type = match texture.dimension {
-                TextureDimension::D2 => "texture_2d",
-                TextureDimension::D3 => "texture_3d",
-                TextureDimension::Cube => "texture_cube",
-            };
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {texture_type}<{scalar}>;").unwrap();
-        }
-        for sampler in &shader.program.samplers {
-            let binding = sampler.binding();
-            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
-        }
     }
-    if uses_texture_load {
-        writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
-        for (dimension, count, lanes) in [
-            (TextureDimension::D2, 2, "xy"),
-            (TextureDimension::D3, 3, "xyz"),
-        ] {
-            for component in [
-                ComponentType::Float,
-                ComponentType::Uint,
-                ComponentType::Sint,
-            ] {
-                if [vertex, pixel].iter().any(|shader| {
-                    shader.program.textures.iter().any(|texture| {
-                        texture.dimension == dimension && texture.component == component
-                    })
-                }) {
-                    // D3D clears present channels and keeps format defaults for missing channels.
-                    let (scalar, suffix) = texture_type(component);
-                    let vector = format!("vec4<{scalar}>");
-                    writeln!(result, "fn dx_load_{lanes}{suffix}(tex: texture_{count}d<{scalar}>, address: {BITS}, fallback_alpha: {scalar}) -> {vector} {{
-                    let fallback = {vector}(0, 0, 0, fallback_alpha);
-                    if address.w >= textureNumLevels(tex) {{ return fallback; }}
-                    if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return fallback; }}
-                    return textureLoad(tex, vec{count}<i32>(address.{lanes}), i32(address.w));
-                }}").unwrap();
-                }
-            }
-        }
-    }
+    textures::emit(&mut result, &[vertex, pixel], uses_texture_load);
     emit_numeric_helpers(&mut result, &[vertex, pixel]);
     result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");
     for (i, varying) in varyings.iter().enumerate() {

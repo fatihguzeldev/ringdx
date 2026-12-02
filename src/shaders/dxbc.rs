@@ -180,16 +180,23 @@ pub const TEXTURE_LOAD_DEFAULTS_BINDING: u32 = 288;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TextureDimension {
+    D1,
+    D1Array,
     D2,
+    D2Array,
+    D2Ms,
     D3,
     Cube,
+    CubeArray,
 }
 
 impl TextureDimension {
     fn coordinate_mask(self) -> u8 {
         match self {
-            Self::D2 => 3,
-            Self::D3 | Self::Cube => 7,
+            Self::D1 => 1,
+            Self::D1Array | Self::D2 | Self::D2Ms => 3,
+            Self::D2Array | Self::D3 | Self::Cube => 7,
+            Self::CubeArray => 15,
         }
     }
 }
@@ -200,6 +207,7 @@ pub struct TextureUse {
     pub slot: u32,
     pub dimension: TextureDimension,
     pub component: TextureComponent,
+    pub samples: u32,
 }
 
 impl TextureUse {
@@ -477,6 +485,7 @@ impl Pipeline {
                 sources: [source; 4],
                 source_count: 1,
                 saturate: false,
+                texture_offset: None,
             }));
         }
         let vertex = Shader {
@@ -515,7 +524,7 @@ impl Pipeline {
             .iter()
             .chain(&pixel.program.instructions)
             .filter_map(tokens::Step::write)
-            .any(|instruction| matches!(instruction.operation, tokens::Op::Load));
+            .any(|instruction| instruction.operation.loads_texture());
         let (source, varying_count) =
             wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
         let pixel_target_write_masks = pixel.program.declared_outputs[..8].try_into().unwrap();

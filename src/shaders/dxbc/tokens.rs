@@ -116,6 +116,7 @@ pub(super) enum Op {
     ShiftRight(bool),
     IToF,
     Load,
+    LoadMs,
     LoadRaw,
     LoadStructured,
     Log2,
@@ -162,6 +163,7 @@ impl Op {
             42 => (Self::ShiftRight(true), 2),
             43 => (Self::IToF, 1),
             45 => (Self::Load, 2),
+            46 => (Self::LoadMs, 3),
             47 => (Self::Log2, 1),
             49 => (Self::CompareFloat(Compare::Less), 2),
             50 => (Self::Mad, 3),
@@ -204,6 +206,7 @@ impl Op {
                 | Self::ShiftRight(_)
                 | Self::IToF
                 | Self::Load
+                | Self::LoadMs
                 | Self::LoadRaw
                 | Self::LoadStructured
                 | Self::Not
@@ -227,6 +230,10 @@ impl Op {
         )
     }
 
+    pub(super) fn loads_texture(self) -> bool {
+        matches!(self, Self::Load | Self::LoadMs)
+    }
+
     fn read_mask(self, write_mask: u8) -> u8 {
         match self {
             Self::Dot(count) => (1 << count) - 1,
@@ -243,6 +250,7 @@ pub(super) struct Instruction {
     pub sources: [Source; 4],
     pub source_count: usize,
     pub saturate: bool,
+    pub texture_offset: Option<[i8; 3]>,
 }
 
 #[derive(Debug)]
@@ -410,6 +418,36 @@ struct Cursor<'a> {
     position: usize,
 }
 
+#[derive(Default)]
+struct ResourceExtensions {
+    shape: Option<(u32, u32)>,
+    format: Option<u32>,
+    offset: Option<[i8; 3]>,
+}
+
+fn texture_dimension(token: u32, at: usize) -> Result<TextureDimension, ShaderError> {
+    Ok(match token {
+        2 => TextureDimension::D1,
+        3 => TextureDimension::D2,
+        4 => TextureDimension::D2Ms,
+        5 => TextureDimension::D3,
+        6 => TextureDimension::Cube,
+        7 => TextureDimension::D1Array,
+        8 => TextureDimension::D2Array,
+        10 => TextureDimension::CubeArray,
+        _ => return Err(ShaderError::unsupported(at, "DXBC texture dimension")),
+    })
+}
+
+fn texture_component(token: u32, at: usize) -> Result<TextureComponent, ShaderError> {
+    Ok(match token {
+        0x1111 | 0x2222 | 0x5555 => TextureComponent::Float,
+        0x3333 => TextureComponent::Sint,
+        0x4444 => TextureComponent::Uint,
+        _ => return Err(ShaderError::unsupported(at, "DXBC texture type")),
+    })
+}
+
 impl Cursor<'_> {
     fn at(&self) -> usize {
         self.offset + self.position * 4
@@ -424,45 +462,38 @@ impl Cursor<'_> {
         Ok(value)
     }
 
-    fn storage_load_extension(
-        &mut self,
-        mut token: u32,
-    ) -> Result<Option<StorageKind>, ShaderError> {
-        let mut shape = None;
-        let mut typed = false;
+    fn resource_extensions(&mut self, mut token: u32) -> Result<ResourceExtensions, ShaderError> {
+        let mut result = ResourceExtensions::default();
         while token >> 31 != 0 {
             let at = self.at();
             token = self.take()?;
             match token & 63 {
-                2 if shape.is_none() && token & 0x7f80_0000 == 0 => {
-                    let stride = (token >> 11) & 4095;
-                    shape = Some(match (token >> 6) & 31 {
-                        11 if stride == 0 => StorageKind::Raw,
-                        12 if stride != 0 => StorageKind::Structured { stride },
-                        _ => {
-                            return Err(ShaderError::invalid(
-                                at,
-                                "DXBC storage load extension shape",
-                            ));
-                        }
-                    });
+                1 if result.offset.is_none() && token & !0x801f_fe3f == 0 => {
+                    result.offset = Some(std::array::from_fn(|axis| {
+                        let bits = ((token >> (9 + axis * 4)) & 15) as i8;
+                        (bits << 4) >> 4
+                    }));
                 }
-                3 if !typed && token & 0x7fc0_0000 == 0 => {
+                2 if result.shape.is_none() && token & 0x7f80_0000 == 0 => {
+                    let stride = (token >> 11) & 4095;
+                    result.shape = Some(((token >> 6) & 31, stride));
+                }
+                3 if result.format.is_none() && token & 0x7fc0_0000 == 0 => {
                     let format = (token >> 6) & 65535;
                     if (0..4).any(|lane| !(1..=8).contains(&((format >> (lane * 4)) & 15))) {
-                        return Err(ShaderError::invalid(at, "DXBC storage load return type"));
+                        return Err(ShaderError::invalid(at, "DXBC resource return type"));
                     }
-                    typed = true;
+                    result.format = Some(format);
                 }
                 _ => {
                     return Err(ShaderError::unsupported(
                         at,
-                        "DXBC storage opcode extension",
+                        "DXBC resource opcode extension",
                     ));
                 }
             }
         }
-        Ok(shape)
+        Ok(result)
     }
 
     fn operand(&mut self) -> Result<Operand, ShaderError> {
@@ -940,13 +971,13 @@ impl Program {
             if !flow.reachable && !matches!(code, 18 | 21 | 22 | 58) {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
-            let storage_extension = if token >> 31 != 0 {
-                if stage != Stage::Compute || !matches!(code, 165 | 167) {
+            let resource_extensions = if token >> 31 != 0 {
+                if !matches!(code, 45 | 46 | 69 | 74 | 165 | 167) {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
-                operands.storage_load_extension(token)?
+                operands.resource_extensions(token)?
             } else {
-                None
+                ResourceExtensions::default()
             };
             match code {
                 88..=90 | 92..=106 | 143 | 155 | 157..=158 | 161..=162 | 206 if !declarations => {
@@ -1112,29 +1143,21 @@ impl Program {
                     }
                     let duplicate = match (code, operand.register) {
                         (88, Register::Resource(slot)) => {
-                            let dimension = match controls >> 11 {
-                                3 => TextureDimension::D2,
-                                5 => TextureDimension::D3,
-                                6 => TextureDimension::Cube,
-                                _ => {
-                                    return Err(ShaderError::unsupported(
-                                        at,
-                                        "DXBC texture dimension",
-                                    ));
-                                }
-                            };
-                            let component = match operands.take()? {
-                                0x1111 | 0x2222 | 0x5555 => TextureComponent::Float,
-                                0x3333 => TextureComponent::Sint,
-                                0x4444 => TextureComponent::Uint,
-                                _ => return Err(ShaderError::unsupported(at, "DXBC texture type")),
-                            };
+                            let dimension = texture_dimension(controls >> 11 & 31, at)?;
+                            let samples = controls >> 16;
+                            if dimension != TextureDimension::D2Ms && samples != 0
+                                || dimension == TextureDimension::D2Ms && samples > 127
+                                || version == (4, 0) && dimension == TextureDimension::CubeArray
+                            {
+                                return Err(ShaderError::invalid(at, "DXBC texture controls"));
+                            }
+                            let component = texture_component(operands.take()?, at)?;
                             declared_textures
                                 .get_mut(slot as usize)
                                 .ok_or_else(|| {
                                     ShaderError::invalid(at, "DXBC texture slot out of range")
                                 })?
-                                .replace((dimension, component))
+                                .replace((dimension, component, samples))
                                 .is_some()
                         }
                         (90, Register::Sampler(slot)) if controls == 0 => {
@@ -1600,7 +1623,7 @@ impl Program {
                         ));
                     }
                     if matches!(stage, Stage::Compute | Stage::Geometry)
-                        && matches!(operation, Op::Load)
+                        && operation.loads_texture()
                     {
                         return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
@@ -1671,7 +1694,15 @@ impl Program {
                                 "DXBC storage load kind mismatch",
                             ));
                         }
-                        if storage_extension.is_some_and(|shape| shape != binding.kind) {
+                        let expected_shape = match binding.kind {
+                            StorageKind::Raw => (11, 0),
+                            StorageKind::Structured { stride } => (12, stride),
+                        };
+                        if resource_extensions
+                            .shape
+                            .is_some_and(|shape| shape != expected_shape)
+                            || resource_extensions.offset.is_some()
+                        {
                             return Err(ShaderError::invalid(
                                 at,
                                 "DXBC storage extension disagrees with declaration",
@@ -1679,31 +1710,74 @@ impl Program {
                         }
                         used_storage[binding.bounds_index() as usize] = true;
                         (1, &sources[..source_count - 1])
-                    } else if matches!(operation, Op::Load) || operation.samples() {
+                    } else if operation.loads_texture() || operation.samples() {
                         let Register::Resource(texture) = sources[1].register else {
                             return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
                         };
-                        let (dimension, component) = declared_textures
+                        let (dimension, component, samples) = declared_textures
                             .get(texture as usize)
                             .copied()
                             .flatten()
                             .ok_or_else(|| ShaderError::invalid(at, "undeclared DXBC texture"))?;
+                        if let Some((shape, stride)) = resource_extensions.shape
+                            && (stride != 0 || texture_dimension(shape, at)? != dimension)
+                        {
+                            return Err(ShaderError::invalid(at, "DXBC texture extension shape"));
+                        }
+                        if let Some(format) = resource_extensions.format
+                            && texture_component(format, at)? != component
+                        {
+                            return Err(ShaderError::invalid(at, "DXBC texture extension format"));
+                        }
                         read_textures[texture as usize] = true;
                         let mut mask = dimension.coordinate_mask();
-                        if matches!(operation, Op::Load) {
-                            if dimension == TextureDimension::Cube {
+                        if operation.loads_texture() {
+                            if matches!(
+                                dimension,
+                                TextureDimension::Cube | TextureDimension::CubeArray
+                            ) {
                                 return Err(ShaderError::invalid(
                                     at,
                                     "DXBC ld does not accept a texture cube",
                                 ));
                             }
-                            mask |= 8; // Mip level is the fourth address component.
+                            if matches!(operation, Op::LoadMs) {
+                                let sample = &sources[2];
+                                if version == (4, 0)
+                                    && (stage != Stage::Pixel
+                                        || samples == 0
+                                        || !matches!(sample.register, Register::Immediate(_)))
+                                {
+                                    return Err(ShaderError::invalid(at, "DXBC SM4 sample index"));
+                                }
+                                if dimension == TextureDimension::D2Ms {
+                                    program.read(sample, 1, &defined, &mut read_constants, at)?;
+                                }
+                            } else if dimension == TextureDimension::D2Ms {
+                                return Err(ShaderError::unsupported(
+                                    at,
+                                    "DXBC multisample load without sample index",
+                                ));
+                            }
+                            if dimension != TextureDimension::D2Ms {
+                                mask |= 8;
+                            }
                         } else {
-                            if component != TextureComponent::Float {
+                            if component != TextureComponent::Float
+                                || dimension == TextureDimension::D2Ms
+                            {
                                 return Err(ShaderError::invalid(
                                     at,
-                                    "DXBC integer texture sampling",
+                                    "DXBC texture does not support filtering",
                                 ));
+                            }
+                            if resource_extensions.offset.is_some()
+                                && matches!(
+                                    dimension,
+                                    TextureDimension::Cube | TextureDimension::CubeArray
+                                )
+                            {
+                                return Err(ShaderError::invalid(at, "DXBC cube sample offset"));
                             }
                             let Register::Sampler(sampler) = sources[2].register else {
                                 return Err(ShaderError::invalid(
@@ -1744,6 +1818,7 @@ impl Program {
                         sources,
                         source_count,
                         saturate,
+                        texture_offset: resource_extensions.offset,
                     }));
                 }
             }
@@ -1816,11 +1891,12 @@ impl Program {
             .filter_map(|(slot, read)| {
                 declared_textures[slot]
                     .filter(|_| read)
-                    .map(|(dimension, component)| TextureUse {
+                    .map(|(dimension, component, samples)| TextureUse {
                         stage,
                         slot: slot as u32,
                         dimension,
                         component,
+                        samples,
                     })
             })
             .collect();

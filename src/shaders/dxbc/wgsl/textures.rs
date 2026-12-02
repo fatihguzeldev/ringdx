@@ -1,0 +1,252 @@
+use super::{BITS, FLOAT, lane, source_bits};
+use crate::shaders::dxbc::{
+    ComponentType, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage,
+    TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
+    tokens::{Instruction, Op, Register, Source, Step},
+};
+use std::{collections::HashSet, fmt::Write};
+
+use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D3};
+
+fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
+    let Register::Resource(slot) = source[1].register else {
+        unreachable!()
+    };
+    let index = shader
+        .program
+        .textures
+        .binary_search_by_key(&slot, |texture| texture.slot)
+        .unwrap();
+    shader.program.textures[index]
+}
+
+fn binding_type(dimension: TextureDimension) -> &'static str {
+    match dimension {
+        D1 | D2 => "texture_2d",
+        D1Array | D2Array => "texture_2d_array",
+        D2Ms => "texture_multisampled_2d",
+        D3 => "texture_3d",
+        Cube => "texture_cube",
+        CubeArray => "texture_cube_array",
+    }
+}
+
+fn texture_type(component: ComponentType) -> (&'static str, &'static str) {
+    match component {
+        ComponentType::Float => ("f32", ""),
+        ComponentType::Uint => ("u32", "_uint"),
+        ComponentType::Sint => ("i32", "_sint"),
+    }
+}
+
+fn coordinates(bits: &str, dimension: TextureDimension) -> String {
+    let floats = format!("bitcast<{FLOAT}>({bits})");
+    match dimension {
+        D1 | D1Array => format!("vec2<f32>({floats}.x, 0.5)"),
+        D2 | D2Array | D2Ms => format!("{floats}.xy"),
+        D3 | Cube | CubeArray => format!("{floats}.xyz"),
+    }
+}
+
+fn layer(bits: &str, texture: TextureUse) -> String {
+    let lane = match texture.dimension {
+        D1Array => 'y',
+        D2Array => 'z',
+        CubeArray => 'w',
+        _ => return String::new(),
+    };
+    let binding = texture.binding();
+    format!(
+        ", clamp(i32(round(bitcast<{FLOAT}>({bits}).{lane})), 0, i32(textureNumLayers(dx_tex{binding})) - 1)"
+    )
+}
+
+fn load_helper_name(dimension: TextureDimension) -> &'static str {
+    match dimension {
+        D1 => "x",
+        D1Array => "x_array",
+        D2 => "xy",
+        D2Array => "xy_array",
+        D2Ms => "xy_ms",
+        D3 => "xyz",
+        Cube | CubeArray => unreachable!(),
+    }
+}
+
+fn spatial_offset(dimension: TextureDimension, [x, y, z]: [i8; 3]) -> [i8; 3] {
+    match dimension {
+        D1 | D1Array => [x, 0, 0],
+        D2 | D2Array | D2Ms => [x, y, 0],
+        D3 => [x, y, z],
+        Cube | CubeArray => unreachable!(),
+    }
+}
+
+pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String {
+    let op = inst.operation;
+    let source = &inst.sources;
+    let texture = sampled_texture(source, shader);
+    let binding = texture.binding();
+    let swizzle: String = source[1].swizzle.into_iter().map(lane).collect();
+    let mut bits = source_bits(source[0], shader.stage);
+    if op.loads_texture() {
+        if let Some(offset) = inst.texture_offset {
+            let [x, y, z] = spatial_offset(texture.dimension, offset).map(|value| value as u32);
+            bits = format!("dx_offset_address({bits}, {BITS}({x}u, {y}u, {z}u, 0u))");
+        }
+        let stage = usize::from(shader.stage == Stage::Pixel);
+        let word = lane((texture.slot / u32::BITS) as u8);
+        let bit = texture.slot % u32::BITS;
+        let (scalar, suffix) = texture_type(texture.component);
+        let fallback = format!("{scalar}((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
+        let name = load_helper_name(texture.dimension);
+        let sample = if texture.dimension == D2Ms {
+            format!(", {}.x", source_bits(source[2], shader.stage))
+        } else {
+            String::new()
+        };
+        return format!(
+            "bitcast<{BITS}>(dx_load_{name}{suffix}(dx_tex{binding}, {bits}, {fallback}{sample}).{swizzle})"
+        );
+    }
+    let Register::Sampler(slot) = source[2].register else {
+        unreachable!()
+    };
+    let sampler = SamplerUse {
+        stage: shader.stage.graphics().unwrap(),
+        slot,
+    }
+    .binding();
+    let layer = layer(&bits, texture);
+    let offset = inst.texture_offset.map_or_else(String::new, |offset| {
+        let [x, y, z] = spatial_offset(texture.dimension, offset);
+        if texture.dimension == D3 {
+            format!(", vec3<i32>({x}, {y}, {z})")
+        } else {
+            format!(", vec2<i32>({x}, {y})")
+        }
+    });
+    let uv = coordinates(&bits, texture.dimension);
+    let access = match op {
+        Op::Sample => {
+            format!("textureSample(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}{offset})")
+        }
+        Op::SampleBias => {
+            let bias = source_bits(source[3], shader.stage);
+            format!(
+                "textureSampleBias(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, bitcast<{FLOAT}>({bias}).x{offset})"
+            )
+        }
+        Op::SampleWithHoistedGradient => format!(
+            "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, uv{i}{layer}, dx{i}, dy{i}{offset})"
+        ),
+        _ => unreachable!(),
+    };
+    format!("bitcast<{BITS}>({access}.{swizzle})")
+}
+
+pub(super) fn hoist_gradient(result: &mut String, shader: &Shader, inst: &Instruction, i: usize) {
+    let texture = sampled_texture(&inst.sources, shader);
+    let bits = source_bits(inst.sources[0], shader.stage);
+    let uv = coordinates(&bits, texture.dimension);
+    writeln!(result, "let uv{i} = {uv};").unwrap();
+    writeln!(result, "let dx{i} = dpdx(uv{i});").unwrap();
+    writeln!(result, "let dy{i} = dpdy(uv{i});").unwrap();
+}
+
+pub(super) fn emit(result: &mut String, shaders: &[&Shader], uses_texture_load: bool) {
+    for shader in shaders {
+        for texture in &shader.program.textures {
+            let binding = texture.binding();
+            let (scalar, _) = texture_type(texture.component);
+            let ty = binding_type(texture.dimension);
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;").unwrap();
+        }
+        for sampler in &shader.program.samplers {
+            let binding = sampler.binding();
+            writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
+        }
+    }
+    if !uses_texture_load {
+        return;
+    }
+    writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
+    let mut helpers = HashSet::new();
+    let mut offsets = false;
+    for shader in shaders {
+        for instruction in shader.program.instructions.iter().filter_map(Step::write) {
+            if instruction.operation.loads_texture() {
+                offsets |= instruction.texture_offset.is_some();
+                let texture = sampled_texture(&instruction.sources, shader);
+                if helpers.insert((texture.dimension, texture.component)) {
+                    emit_load(result, texture);
+                }
+            }
+        }
+    }
+    if offsets {
+        writeln!(result, "fn dx_offset_address(address: {BITS}, delta: {BITS}) -> {BITS} {{ return address + delta; }}").unwrap();
+    }
+}
+
+fn emit_load(result: &mut String, texture: TextureUse) {
+    let dimension = texture.dimension;
+    let name = load_helper_name(dimension);
+    let binding = binding_type(dimension);
+    let (scalar, suffix) = texture_type(texture.component);
+    let (check, coords, layer) = match dimension {
+        D1 => (
+            "address.x >= dimensions.x",
+            "vec2<i32>(i32(address.x), 0)",
+            "",
+        ),
+        D1Array => (
+            "address.x >= dimensions.x || address.y >= textureNumLayers(tex)",
+            "vec2<i32>(i32(address.x), 0)",
+            ", i32(address.y)",
+        ),
+        D2 => (
+            "any(address.xy >= textureDimensions(tex, address.w))",
+            "vec2<i32>(address.xy)",
+            "",
+        ),
+        D2Array => (
+            "any(address.xy >= dimensions) || address.z >= textureNumLayers(tex)",
+            "vec2<i32>(address.xy)",
+            ", i32(address.z)",
+        ),
+        D2Ms => (
+            "any(address.xy >= textureDimensions(tex)) || sample >= textureNumSamples(tex)",
+            "vec2<i32>(address.xy)",
+            "",
+        ),
+        D3 => (
+            "any(address.xyz >= textureDimensions(tex, address.w))",
+            "vec3<i32>(address.xyz)",
+            "",
+        ),
+        Cube | CubeArray => unreachable!(),
+    };
+    let (sample, level, level_check) = if dimension == D2Ms {
+        (", sample: u32", "i32(sample)", "")
+    } else {
+        (
+            "",
+            "i32(address.w)",
+            "if address.w >= textureNumLevels(tex) { return fallback; }",
+        )
+    };
+    let dimensions = if matches!(dimension, D1 | D1Array | D2Array) {
+        "let dimensions = textureDimensions(tex, address.w);"
+    } else {
+        ""
+    };
+    let vector = format!("vec4<{scalar}>");
+    writeln!(result, "fn dx_load_{name}{suffix}(tex: {binding}<{scalar}>, address: {BITS}, fallback_alpha: {scalar}{sample}) -> {vector} {{
+    let fallback = {vector}(0, 0, 0, fallback_alpha);
+    {level_check}
+    {dimensions}
+    if {check} {{ return fallback; }}
+    return textureLoad(tex, {coords}{layer}, {level});
+}}").unwrap();
+}

@@ -55,3 +55,6 @@ pub const INDEXABLE_TEMP: &[u8] = include_bytes!("dxbc_fxc/indexable_temp.dxbc")
 
 // Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/loop1.dxbc.
 pub const LOOP: &[u8] = include_bytes!("dxbc_fxc/loop.dxbc");
+
+// Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/sample1.dxbc.
+pub const SAMPLE: &[u8] = include_bytes!("dxbc_fxc/sample.dxbc");

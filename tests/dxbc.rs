@@ -349,6 +349,133 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
 }
 
 #[test]
+fn samples_logical_resource_arrays_with_rounded_clamped_layers() {
+    use ringdx::shaders::dxbc::TextureDimension;
+
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (token, dimension, ty, layer) in [
+        (2, TextureDimension::D1, "texture_2d", None),
+        (7, TextureDimension::D1Array, "texture_2d_array", Some('y')),
+        (8, TextureDimension::D2Array, "texture_2d_array", Some('z')),
+        (
+            10,
+            TextureDimension::CubeArray,
+            "texture_cube_array",
+            Some('w'),
+        ),
+    ] {
+        let pixel =
+            Shader::parse(&fixtures::sample_pixel_shader(token), ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.textures()[0].dimension, dimension);
+        let source = pipeline.source();
+        assert!(source.contains(&format!("var dx_tex4: {ty}<f32>;")));
+        if let Some(layer) = layer {
+            assert!(source.contains(&format!(
+                ".{layer})), 0, i32(textureNumLayers(dx_tex4)) - 1)"
+            )));
+        }
+        if matches!(dimension, TextureDimension::D1 | TextureDimension::D1Array) {
+            assert!(source.contains(".x, 0.5)"));
+        }
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
+fn links_original_fxc_sample_with_resource_opcode_extensions() {
+    let vertex = Shader::parse(
+        &fixtures::texture_coordinate_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let pixel = Shader::parse(fxc::SAMPLE, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.textures()[0].slot, 3);
+    assert_eq!(pipeline.samplers()[0].slot, 5);
+    assert_eq!(pipeline.constant_buffers()[0].registers, 3);
+    let source = pipeline.source();
+    assert!(source.contains("textureSample(dx_tex3, dx_samp133,"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
+fn loads_logical_array_layers_and_individual_msaa_samples() {
+    use ringdx::shaders::dxbc::TextureDimension;
+
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (bytes, dimension, expected, checks) in [
+        (
+            fixtures::array_texture_load_shader(7),
+            TextureDimension::D1Array,
+            0,
+            [
+                "address.y >= textureNumLayers(tex)",
+                "vec2<i32>(i32(address.x), 0), i32(address.y), i32(address.w)",
+            ],
+        ),
+        (
+            fixtures::array_texture_load_shader(8),
+            TextureDimension::D2Array,
+            0,
+            [
+                "address.z >= textureNumLayers(tex)",
+                "vec2<i32>(address.xy), i32(address.z), i32(address.w)",
+            ],
+        ),
+        (
+            fixtures::multisample_texture_load_shader(4, 2),
+            TextureDimension::D2Ms,
+            4,
+            [
+                "sample >= textureNumSamples(tex)",
+                "vec2<i32>(address.xy), i32(sample)",
+            ],
+        ),
+        (
+            fixtures::multisample_texture_load_shader(0, 2),
+            TextureDimension::D2Ms,
+            0,
+            [
+                "sample >= textureNumSamples(tex)",
+                "vec2<i32>(address.xy), i32(sample)",
+            ],
+        ),
+    ] {
+        let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.textures()[0].dimension, dimension);
+        assert_eq!(pipeline.textures()[0].samples, expected);
+        assert!(pipeline.uses_texture_load());
+        assert!(pipeline.samplers().is_empty());
+        let source = pipeline.source();
+        assert!(checks.iter().all(|check| source.contains(check)));
+        if dimension != TextureDimension::D2Ms {
+            assert!(source.contains("vec4<u32>(4294967295u, 0u, 0u, 0u)"));
+        }
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
     let vertex = Shader::parse(&fixtures::load_vertex_shader(127), ShaderStage::Vertex).unwrap();
     for (dimension, lanes) in [(3, "xy"), (5, "xyz")] {

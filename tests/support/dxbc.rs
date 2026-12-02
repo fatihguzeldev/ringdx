@@ -3,6 +3,26 @@ pub fn vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn texture_coordinate_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0 POSITION
+        0x0300_005f, 0x0010_10f2, 1, // dcl_input v1 TEXCOORD
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0 A
+        0x0400_0067, 0x0010_20f2, 1, 1, // dcl_output_siv o1, position
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 1, // mov o0, v1
+        0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 0, // mov o1, v0
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0040,
+        &[("POSITION", 0, 0), ("TEXCOORD", 0, 1)],
+        &[("A", 0, 0), ("SV_Position", 1, 1)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn geometry_point_to_triangle_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
@@ -250,7 +270,35 @@ pub fn sample_pixel_shader(dimension: u32) -> Vec<u8> {
         0x0010_7c66, 4, 0x0010_6000, 2,
         0x0100_003e,
     ];
-    shader(0x40, &[], &[("SV_Target", 0, 0)], &instructions)
+    let version = if dimension == 10 { 0x41 } else { 0x40 };
+    shader(version, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_0058 | dimension << 11, 0x0010_7000, 4, 0x5555, // dcl_resource t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        // ld_aoffimmi(-1, 0, 0) o0, l(1, 0, 1, 0), t4
+        0x8d00_002d, 0x8000_1e01, 0x8000_0002 | dimension << 6, 0x0015_5543,
+        0x0010_20f2, 0, 0x0000_4002, 1, 0, 1, 0, 0x0010_7e46, 4,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn multisample_texture_load_shader(samples: u32, sample: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2dms t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0c00_002e, 0x0010_20f2, 0, 0x0000_4002, 0, 0, 0, 0, // ld_ms o0, l(0,0,0,0), t4, sample
+        0x0010_7e46, 4, 0x0000_4001, sample,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
 }
 
 #[allow(dead_code)]

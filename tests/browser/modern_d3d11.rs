@@ -291,6 +291,17 @@ async fn verify_dxbc_draw(
     chain.present(renderer, 0, 0).await.map_err(js)?;
     capture.call0(&JsValue::NULL)?;
 
+    let denorm = device
+        .create_pixel_shader(&modern_shader_bytes::denorm_pixel_shader())
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&denorm)).map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &view, [0., 0., 1., 1.])
+        .map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    chain.present(renderer, 0, 0).await.map_err(js)?;
+    capture.call0(&JsValue::NULL)?;
+
     let (vertex, pixel) = modern_shader_bytes::varying_shaders(17);
     let vs = device.create_vertex_shader(&vertex).map_err(js)?;
     let ps = device.create_pixel_shader(&pixel).map_err(js)?;

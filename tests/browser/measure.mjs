@@ -122,20 +122,26 @@ async function verifyModernD3d11(probe) {
     };
     return () => { GPURenderPassEncoder.prototype[name] = original; };
   });
+  const background = [0, 0, 255, 255];
+  const colors = [
+    [[128, 64, 32, 255], [32, 128, 64, 255]],
+    [[128, 64, 32, 255], [32, 128, 64, 255]],
+    [[128, 64, 32, 255], [32, 128, 128, 255]],
+    [[64, 0, 128, 255], [0, 32, 128, 255]],
+    [[32, 64, 191, 255], background],
+    [[0, 128, 64, 255], background],
+  ];
   let checks = 0;
   try {
     await probe.verify_modern_d3d11(canvas, () => {
       const copy = new OffscreenCanvas(canvas.width, canvas.height);
       const context = copy.getContext("2d");
       context.drawImage(canvas, 0, 0);
-      const left = checks === 3 ? [64, 0, 128, 255]
-        : checks === 4 ? [32, 64, 191, 255] : [128, 64, 32, 255];
-      const right = checks === 3 ? [0, 32, 128, 255]
-        : checks === 4 ? [0, 0, 255, 255] : [32, 128, checks === 2 ? 128 : 64, 255];
+      const [left, right] = colors[checks];
       for (const [x, y, expected] of [
         [1, 6, left],
         [10, 6, right],
-        [5, 0, [0, 0, 255, 255]],
+        [5, 0, background],
       ]) {
         const got = context.getImageData(x, y, 1, 1).data;
         if (expected.some((channel, index) => channel !== got[index]))
@@ -147,8 +153,8 @@ async function verifyModernD3d11(probe) {
     GPUCommandEncoder.prototype.beginRenderPass = begin;
     for (const undo of restore) undo();
   }
-  if (checks !== 5) throw Error("D3D11 draw fixtures missed a frame");
-  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2], [1, 1, 0, 0]]))
+  if (checks !== colors.length) throw Error("D3D11 draw fixtures missed a frame");
+  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2], [1, 1, 0, 0], [1, 1, 0, 0]]))
     throw Error("D3D11 render pass repeated pipeline or input bindings: " + JSON.stringify(passes));
 }
 

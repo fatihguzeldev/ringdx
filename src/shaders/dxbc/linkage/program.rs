@@ -1,0 +1,524 @@
+use super::{ClassBinding, ClassLinkage, MAX_INTERFACES};
+use crate::shaders::{
+    ShaderError,
+    dxbc::container::{Chunk, Parts},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_WORDS: usize = 65_536 * 16;
+const MAX_NESTING: usize = 32;
+
+const BREAK: u32 = 2;
+const CASE: u32 = 6;
+const DEFAULT: u32 = 10;
+const ENDSWITCH: u32 = 23;
+const LABEL: u32 = 44;
+const CUSTOMDATA: u32 = 53;
+const RET: u32 = 62;
+const RETC: u32 = 63;
+const SWITCH: u32 = 76;
+const FCALL: u32 = 120;
+const FUNCTION_BODY: u32 = 144;
+const FUNCTION_TABLE: u32 = 145;
+const INTERFACE: u32 = 146;
+
+#[derive(Clone, Copy)]
+struct Packet<'a> {
+    words: &'a [u32],
+    offset: usize,
+}
+
+impl Packet<'_> {
+    fn opcode(self) -> u32 {
+        self.words[0] & 2047
+    }
+
+    fn flags(self) -> u32 {
+        self.words[0] & 0x00ff_f800
+    }
+
+    fn invalid(self, message: &'static str) -> ShaderError {
+        ShaderError::invalid(self.offset, message)
+    }
+}
+
+struct Interface {
+    location: u32,
+    count: u32,
+    calls: usize,
+    tables: Vec<u32>,
+    indexed: bool,
+}
+
+#[derive(Default)]
+struct Program<'a> {
+    main: Vec<Packet<'a>>,
+    functions: BTreeMap<u32, Vec<Packet<'a>>>,
+    tables: BTreeMap<u32, &'a [u32]>,
+    interfaces: BTreeMap<u32, Interface>,
+}
+
+pub fn specialize_class_linkage(
+    bytes: &[u8],
+    bindings: &[ClassBinding],
+) -> Result<Vec<u8>, ShaderError> {
+    let parts = Parts::parse(bytes)?;
+    let Some(linkage) = parts.class_linkage()? else {
+        return if bindings.is_empty() {
+            Ok(bytes.to_vec())
+        } else {
+            Err(ShaderError::invalid(
+                0,
+                "DXBC shader has no interface slots",
+            ))
+        };
+    };
+    if bindings.len() != linkage.interface_slot_count() as usize {
+        return Err(ShaderError::invalid(0, "DXBC class binding count"));
+    }
+    let tables = bindings
+        .iter()
+        .enumerate()
+        .map(|(slot, binding)| linkage.resolve(slot as u32, *binding))
+        .collect::<Result<Vec<_>, _>>()?;
+    let chunk = parts
+        .program
+        .ok_or_else(|| ShaderError::invalid(0, "missing DXBC program"))?
+        .0;
+    let (version, words) = decode(chunk)?;
+    let program = Program::parse(&words[2..], chunk.offset + 8)?;
+    program.validate(&linkage, chunk.offset)?;
+    let mut expansion = Expansion {
+        program: &program,
+        tables: &tables,
+        bindings,
+        words: vec![version, 0],
+        calls: Vec::new(),
+    };
+    for packet in &program.main {
+        expansion.emit(*packet)?;
+    }
+    expansion.words[1] = expansion.words.len() as u32;
+    parts.with_specialized_program(bytes, &expansion.words)
+}
+
+fn decode(chunk: Chunk<'_>) -> Result<(u32, Vec<u32>), ShaderError> {
+    if chunk.bytes.len() < 8
+        || !chunk.bytes.len().is_multiple_of(4)
+        || chunk.bytes.len() / 4 > MAX_WORDS
+        || chunk.word(4)? as usize != chunk.bytes.len() / 4
+    {
+        return Err(ShaderError::invalid(
+            chunk.offset,
+            "invalid DXBC linkage program size",
+        ));
+    }
+    let version = chunk.word(0)?;
+    if version & 0xffff != 0x50 {
+        return Err(ShaderError::invalid(
+            chunk.offset,
+            "DXBC interfaces require shader model 5",
+        ));
+    }
+    let words = chunk
+        .bytes
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
+    Ok((version, words))
+}
+
+impl<'a> Program<'a> {
+    fn parse(words: &'a [u32], start: usize) -> Result<Self, ShaderError> {
+        let mut program = Self::default();
+        let mut body_declarations = BTreeSet::new();
+        let mut next_interface = 0;
+        let mut body = None;
+        let mut offset = 0;
+        while let Some(&token) = words.get(offset) {
+            let opcode = token & 2047;
+            let at = start + offset * 4;
+            let large = matches!(opcode, FUNCTION_BODY..=INTERFACE) && token >> 31 != 0;
+            let length = if large || opcode == CUSTOMDATA {
+                words.get(offset + 1).copied().unwrap_or(0) as usize
+            } else {
+                ((token >> 24) & 127) as usize
+            };
+            let header = 1 + usize::from(large);
+            let end = offset.saturating_add(length);
+            let packet_words = words
+                .get(offset..end)
+                .filter(|_| length >= header)
+                .ok_or_else(|| {
+                    ShaderError::invalid(at, "invalid DXBC linkage instruction length")
+                })?;
+            let packet = Packet {
+                words: packet_words,
+                offset: at,
+            };
+            offset = end;
+            let args = &packet_words[header..];
+            if matches!(opcode, FUNCTION_BODY..=INTERFACE) && body.is_some() {
+                return Err(packet.invalid("DXBC interface declaration inside a function body"));
+            }
+            match opcode {
+                FUNCTION_BODY if packet.flags() == 0 => {
+                    let &[id] = args else {
+                        return Err(packet.invalid("invalid DXBC function body declaration"));
+                    };
+                    if !body_declarations.insert(id) {
+                        return Err(packet.invalid("duplicate DXBC function body declaration"));
+                    }
+                }
+                FUNCTION_TABLE if packet.flags() == 0 => {
+                    let &[id, count, ref functions @ ..] = args else {
+                        return Err(packet.invalid("invalid DXBC function table"));
+                    };
+                    if count == 0
+                        || count as usize != functions.len()
+                        || program.tables.insert(id, functions).is_some()
+                    {
+                        return Err(packet.invalid("invalid or duplicate DXBC function table"));
+                    }
+                }
+                INTERFACE if packet.flags() & !0x800 == 0 => {
+                    let &[location, calls, sizes, ref tables @ ..] = args else {
+                        return Err(packet.invalid("invalid DXBC interface declaration"));
+                    };
+                    let count = sizes >> 16;
+                    if count == 0
+                        || calls == 0
+                        || tables.is_empty()
+                        || tables.len() != (sizes & 65535) as usize
+                        || location != next_interface
+                        || location + count > MAX_INTERFACES
+                    {
+                        return Err(packet.invalid("invalid DXBC interface size or range"));
+                    }
+                    let mut tables = tables.to_vec();
+                    tables.sort_unstable();
+                    tables.dedup();
+                    program.interfaces.insert(
+                        location,
+                        Interface {
+                            location,
+                            count,
+                            calls: calls as usize,
+                            tables,
+                            indexed: packet.flags() != 0,
+                        },
+                    );
+                    next_interface += count;
+                }
+                FUNCTION_BODY..=INTERFACE => {
+                    return Err(packet.invalid("invalid DXBC linkage flags"));
+                }
+                LABEL => {
+                    let &[0x0011_1000, id] = args else {
+                        return Err(packet.invalid("invalid DXBC interface body label"));
+                    };
+                    if packet.flags() != 0
+                        || packet.words[0] >> 31 != 0
+                        || !body_declarations.contains(&id)
+                        || program.functions.insert(id, Vec::new()).is_some()
+                    {
+                        return Err(
+                            packet.invalid("invalid or duplicate DXBC interface body label")
+                        );
+                    }
+                    body = Some(id);
+                }
+                _ => {
+                    if let Some(id) = body {
+                        program.functions.get_mut(&id).unwrap().push(packet);
+                    } else {
+                        program.main.push(packet);
+                    }
+                }
+            }
+        }
+        if program.functions.len() != body_declarations.len() {
+            return Err(ShaderError::invalid(
+                start,
+                "missing DXBC interface function body",
+            ));
+        }
+        Ok(program)
+    }
+
+    fn validate(&self, linkage: &ClassLinkage, at: usize) -> Result<(), ShaderError> {
+        let slots = self
+            .interfaces
+            .values()
+            .last()
+            .map_or(0, |i| i.location + i.count);
+        if slots != linkage.interface_slot_count() {
+            return Err(ShaderError::invalid(
+                at,
+                "DXBC interface declarations disagree with reflection",
+            ));
+        }
+        for functions in self.tables.values() {
+            if functions.iter().any(|id| !self.functions.contains_key(id)) {
+                return Err(ShaderError::invalid(
+                    at,
+                    "DXBC function table references a missing body",
+                ));
+            }
+        }
+        for interface in self.interfaces.values() {
+            if interface.tables.iter().any(|id| {
+                self.tables
+                    .get(id)
+                    .is_none_or(|fns| fns.len() != interface.calls)
+            }) {
+                return Err(ShaderError::invalid(
+                    at,
+                    "DXBC interface table has the wrong method count",
+                ));
+            }
+        }
+        for list in self.functions.values() {
+            if list.last().is_none_or(|op| op.words != [0x0100_003e]) {
+                return Err(ShaderError::invalid(
+                    at,
+                    "DXBC interface function must end in ret",
+                ));
+            }
+            if list[..list.len() - 1]
+                .iter()
+                .any(|op| matches!(op.opcode(), RET | RETC))
+            {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "early return from DXBC interface function",
+                ));
+            }
+        }
+        let mut call_sites = 0usize;
+        for packet in self
+            .main
+            .iter()
+            .chain(self.functions.values().flatten())
+            .filter(|p| p.opcode() == FCALL)
+        {
+            let call = self.call(*packet)?;
+            call_sites += if call.relative.is_empty() {
+                1
+            } else {
+                call.interface.count as usize
+            };
+            if call_sites > 4096 {
+                return Err(ShaderError::invalid(at, "DXBC interface call-site limit"));
+            }
+        }
+        Ok(())
+    }
+
+    fn call(&self, packet: Packet<'a>) -> Result<Call<'_, 'a>, ShaderError> {
+        let &[token, site, operand, slot, ref index @ ..] = packet.words else {
+            return Err(packet.invalid("truncated DXBC interface call"));
+        };
+        if token >> 31 != 0 || packet.flags() != 0 || operand & !0x0e00_0000 != 0x0021_3000 {
+            return Err(packet.invalid("invalid DXBC interface call token"));
+        }
+        let interface = self
+            .interfaces
+            .get(&slot)
+            .filter(|i| (site as usize) < i.calls)
+            .ok_or_else(|| packet.invalid("unknown DXBC interface or method"))?;
+        let (base, relative) = match ((operand >> 22) & 7, (operand >> 25) & 7, index) {
+            (0, 0, &[index]) if index < interface.count => (index, &[][..]),
+            (0, 2, relative) if interface.indexed && !relative.is_empty() => (0, relative),
+            (0, 3, &[base, ref relative @ ..]) if interface.indexed && !relative.is_empty() => {
+                (base, relative)
+            }
+            _ => return Err(packet.invalid("invalid DXBC interface index")),
+        };
+        if !relative.is_empty() && operand_end(relative, 0) != Some(relative.len()) {
+            return Err(packet.invalid("invalid DXBC relative interface operand"));
+        }
+        Ok(Call {
+            interface,
+            site: site as usize,
+            base,
+            relative,
+        })
+    }
+}
+
+struct Call<'a, 'b> {
+    interface: &'a Interface,
+    site: usize,
+    base: u32,
+    relative: &'b [u32],
+}
+
+struct Expansion<'a, 'b> {
+    program: &'a Program<'b>,
+    tables: &'a [u32],
+    bindings: &'a [ClassBinding],
+    words: Vec<u32>,
+    calls: Vec<u32>,
+}
+
+impl<'a, 'b> Expansion<'a, 'b> {
+    fn append(&mut self, words: &[u32], at: usize) -> Result<(), ShaderError> {
+        if self.words.len() + words.len() > MAX_WORDS {
+            return Err(ShaderError::unsupported(
+                at,
+                "specialized DXBC program exceeds word limit",
+            ));
+        }
+        self.words.extend_from_slice(words);
+        Ok(())
+    }
+
+    fn emit(&mut self, packet: Packet<'b>) -> Result<(), ShaderError> {
+        if packet.opcode() != FCALL {
+            return self.append(packet.words, packet.offset);
+        }
+        let call = self.program.call(packet)?;
+        if call.relative.is_empty() {
+            return self.emit_case(&call, call.base, packet.offset);
+        }
+        let mut switch = vec![SWITCH | ((1 + call.relative.len()) as u32) << 24];
+        switch.extend_from_slice(call.relative);
+        self.append(&switch, packet.offset)?;
+        for slot in 0..call.interface.count {
+            self.append(
+                &[CASE | (3 << 24), 0x4001, slot.wrapping_sub(call.base)],
+                packet.offset,
+            )?;
+            self.emit_case(&call, slot, packet.offset)?;
+            self.append(&[BREAK | (1 << 24)], packet.offset)?;
+        }
+        // Out-of-range selection is undefined. The fallback also keeps merged shader registers defined.
+        self.append(&[DEFAULT | (1 << 24)], packet.offset)?;
+        self.emit_case(&call, 0, packet.offset)?;
+        self.append(&[BREAK | (1 << 24), ENDSWITCH | (1 << 24)], packet.offset)
+    }
+
+    fn emit_case(&mut self, call: &Call<'_, 'b>, slot: u32, at: usize) -> Result<(), ShaderError> {
+        let table = self.tables[(call.interface.location + slot) as usize];
+        if call.interface.tables.binary_search(&table).is_err() {
+            return Err(ShaderError::invalid(
+                at,
+                "class does not implement the DXBC interface",
+            ));
+        }
+        let body = self.program.tables[&table][call.site];
+        if self.calls.len() == MAX_NESTING || self.calls.contains(&body) {
+            return Err(ShaderError::invalid(
+                at,
+                "recursive or deeply nested DXBC class call",
+            ));
+        }
+        self.calls.push(body);
+        let packets = &self.program.functions[&body];
+        for &packet in &packets[..packets.len() - 1] {
+            if packet.opcode() == FCALL {
+                self.emit(packet)?;
+            } else {
+                let rewritten = self.rewrite_this(packet)?;
+                self.append(&rewritten, packet.offset)?;
+            }
+        }
+        self.calls.pop();
+        Ok(())
+    }
+
+    fn rewrite_this(&self, packet: Packet<'b>) -> Result<Vec<u32>, ShaderError> {
+        let header = extended_end(packet.words, 0)
+            .ok_or_else(|| packet.invalid("invalid DXBC extended class opcode"))?;
+        let mut output = packet.words[..header].to_vec();
+        let mut offset = header;
+        while offset < packet.words.len() {
+            let end = operand_end(packet.words, offset)
+                .ok_or_else(|| packet.invalid("invalid DXBC class instruction operand"))?;
+            let operand = &packet.words[offset..end];
+            let token = operand[0];
+            if (token >> 12) & 255 == 29 {
+                let index = extended_end(operand, 0).unwrap();
+                let &[index] = &operand[index..] else {
+                    return Err(ShaderError::unsupported(
+                        packet.offset,
+                        "relative DXBC this pointer",
+                    ));
+                };
+                if (token >> 20) & 2047 != 1 {
+                    return Err(ShaderError::unsupported(
+                        packet.offset,
+                        "relative DXBC this pointer",
+                    ));
+                }
+                let binding = self
+                    .bindings
+                    .get(index as usize)
+                    .ok_or_else(|| packet.invalid("unknown DXBC this pointer"))?;
+                let offsets = binding.offsets;
+                output.push((token & 0x8000_0fff) | 0x4000);
+                output.extend_from_slice(&operand[1..operand.len() - 1]);
+                output.extend([
+                    offsets.constant_buffer,
+                    offsets.constant_vector,
+                    offsets.texture,
+                    offsets.sampler,
+                ]);
+            } else {
+                output.extend_from_slice(operand);
+            }
+            offset = end;
+        }
+        if output.len() > 127 {
+            return Err(ShaderError::unsupported(
+                packet.offset,
+                "specialized DXBC instruction length",
+            ));
+        }
+        output[0] = (output[0] & 0x80ff_ffff) | (output.len() as u32) << 24;
+        Ok(output)
+    }
+}
+
+fn extended_end(words: &[u32], start: usize) -> Option<usize> {
+    let mut end = start;
+    while words.get(end)? >> 31 != 0 {
+        end += 1;
+    }
+    Some(end + 1)
+}
+
+fn operand_end(words: &[u32], start: usize) -> Option<usize> {
+    fn parse(words: &[u32], start: usize, depth: usize) -> Option<usize> {
+        if depth > 1 {
+            return None;
+        }
+        let mut end = extended_end(words, start)?;
+        let token = words[start];
+        let dimensions = (token >> 20) & 3;
+        for index in 0..dimensions {
+            let representation = (token >> (22 + index * 3)) & 7;
+            end += match representation {
+                0 | 3 => 1,
+                1 | 4 => 2,
+                2 => 0,
+                _ => return None,
+            };
+            if representation >= 2 {
+                end = parse(words, end, depth + 1)?;
+            }
+        }
+        let file = (token >> 12) & 255;
+        if matches!(file, 4 | 5) {
+            let lanes = match token & 3 {
+                1 => 1,
+                2 => 4,
+                _ => return None,
+            };
+            end += lanes * if file == 4 { 1 } else { 2 };
+        }
+        (end <= words.len()).then_some(end)
+    }
+    parse(words, start, 0)
+}

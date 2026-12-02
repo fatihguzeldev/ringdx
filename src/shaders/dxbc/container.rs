@@ -212,6 +212,49 @@ impl<'a> Parts<'a> {
             .transpose()
     }
 
+    pub(super) fn with_specialized_program(
+        &self,
+        bytes: &[u8],
+        program: &[u32],
+    ) -> Result<Vec<u8>, ShaderError> {
+        let count = self.interfaces.is_some() as usize;
+        let container = Chunk { bytes, offset: 0 };
+        let parts = container.word(28)? as usize;
+        let mut output = vec![0; HEADER_BYTES + 4 * (parts - count)];
+        output[..4].copy_from_slice(b"DXBC");
+        output[20..24].copy_from_slice(&1u32.to_le_bytes());
+        output[28..32].copy_from_slice(&((parts - count) as u32).to_le_bytes());
+        let mut slot = HEADER_BYTES;
+        for index in 0..parts {
+            let start = container.word(HEADER_BYTES + index * 4)? as usize;
+            let tag = &bytes[start..start + 4];
+            if tag == b"IFCE" {
+                continue;
+            }
+            let offset = output.len().next_multiple_of(4);
+            output.resize(offset, 0);
+            output[slot..slot + 4].copy_from_slice(&(offset as u32).to_le_bytes());
+            slot += 4;
+            output.extend_from_slice(tag);
+            if matches!(tag, b"SHEX" | b"SHDR") {
+                output.extend_from_slice(&((program.len() * 4) as u32).to_le_bytes());
+                output.extend(program.iter().flat_map(|word| word.to_le_bytes()));
+            } else {
+                let end = start + 8 + container.word(start + 4)? as usize;
+                output.extend_from_slice(&bytes[start + 4..end]);
+            }
+        }
+        if output.len() > MAX_CONTAINER_BYTES {
+            return Err(ShaderError::unsupported(
+                0,
+                "specialized DXBC container exceeds byte limit",
+            ));
+        }
+        let length = output.len() as u32;
+        output[24..28].copy_from_slice(&length.to_le_bytes());
+        Ok(output)
+    }
+
     pub(super) fn input_signature(&self) -> Result<Vec<Input>, ShaderError> {
         let (input, tag) = self
             .input

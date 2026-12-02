@@ -4,6 +4,9 @@ use super::{
 };
 use std::collections::HashMap;
 
+mod program;
+pub use program::specialize_class_linkage;
+
 pub(super) const MAX_INTERFACES: u32 = 253;
 
 const MAX_CLASSES: usize = u16::MAX as usize;
@@ -76,6 +79,28 @@ impl ClassLinkage {
         let entries = self.tables.get(span)?;
         let index = entries.binary_search_by_key(&type_id, |&(id, _)| id).ok()?;
         Some(entries[index].1)
+    }
+
+    fn resolve(&self, slot: u32, binding: ClassBinding) -> Result<u32, ShaderError> {
+        let table = self.table_for(slot, binding.type_id).ok_or_else(|| {
+            ShaderError::invalid(0, "class does not implement the DXBC interface")
+        })?;
+        let ty = &self.types[binding.type_id as usize];
+        let offsets = binding.offsets;
+        let fits = |base: u32, count: u32, limit| {
+            count == 0 || base.checked_add(count).is_some_and(|end| end <= limit)
+        };
+        if (ty.constants != 0 && offsets.constant_buffer >= 14)
+            || !fits(offsets.constant_vector, ty.constants, 4096)
+            || !fits(offsets.texture, ty.textures, 128)
+            || !fits(offsets.sampler, ty.samplers, 16)
+        {
+            return Err(ShaderError::invalid(
+                0,
+                "DXBC class binding extends beyond resources",
+            ));
+        }
+        Ok(table)
     }
 
     pub(super) fn parse(chunk: Chunk<'_>) -> Result<Self, ShaderError> {

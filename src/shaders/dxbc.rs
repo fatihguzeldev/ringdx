@@ -14,6 +14,7 @@ pub use geometry::{
 };
 pub use linkage::{
     ClassBinding, ClassInstance, ClassLinkage, ClassOffsets, ClassType, read_class_linkage,
+    specialize_class_linkage,
 };
 pub use tessellation::{
     DOMAIN_CONSTANT_BINDING_BASE, DOMAIN_WORKGROUP_SIZE, DomainShader, HULL_CONSTANT_BINDING_BASE,

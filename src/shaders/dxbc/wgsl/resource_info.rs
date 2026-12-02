@@ -74,7 +74,7 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
         );
         let dimension = texture.dimension;
         let tex = format!("dx_tex{binding}");
-        atlas::variants(result, |output, virtualized| {
+        atlas::texture_variants(result, binding, |output, virtualized| {
             let (levels, extent) = if virtualized {
                 (
                     format!("dx_atlas_levels({tex})"),

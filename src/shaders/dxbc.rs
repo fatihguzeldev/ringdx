@@ -520,7 +520,7 @@ pub const SAMPLED_ATLAS_ROWS_BINDING: u32 = 574;
 pub(crate) const SAMPLED_ATLAS_ROWS_WIDTH: u32 = 1024;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wgsl::enable_sampled_atlas_source;
+pub(crate) use wgsl::{enable_sampled_atlas_source, enable_sampled_atlas_source_for};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TextureDimension {

@@ -50,7 +50,7 @@ pub(super) fn emit(
     } else {
         "1u".to_owned()
     };
-    atlas::variants(result, |output, virtualized| {
+    atlas::texture_variants(result, texture, |output, virtualized| {
         let size = match (dimension == D3, virtualized) {
             (true, true) => format!("vec3<f32>(dx_atlas_dims(dx_tex{texture}, 0u))"),
             (false, true) => {

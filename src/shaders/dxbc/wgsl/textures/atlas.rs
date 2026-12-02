@@ -4,7 +4,7 @@ use crate::shaders::dxbc::{
 };
 use std::fmt::Write;
 
-const START: &str = "/* DXBC atlas native */";
+const START: &str = "/* DXBC atlas native ";
 const ALTERNATE: &str = "/* DXBC atlas alternative\n";
 const END: &str = "\nDXBC atlas alternative */";
 
@@ -12,7 +12,31 @@ pub(in crate::shaders::dxbc::wgsl) fn variants(
     output: &mut String,
     emit: impl Fn(&mut String, bool),
 ) {
-    output.push_str(START);
+    emit_variants(output, "all", emit);
+}
+
+pub(in crate::shaders::dxbc::wgsl) fn texture_variants(
+    output: &mut String,
+    binding: u32,
+    emit: impl Fn(&mut String, bool),
+) {
+    emit_variants(output, &binding.to_string(), emit);
+}
+
+pub(super) fn shared_variants(output: &mut String, emit: impl Fn(&mut String, bool)) {
+    emit_variants(output, "shared", emit);
+}
+
+pub(super) fn sampler_variant(output: &mut String, emit: impl Fn(&mut String)) {
+    emit_variants(output, "sampler", |output, virtualized| {
+        if !virtualized {
+            emit(output);
+        }
+    });
+}
+
+fn emit_variants(output: &mut String, marker: &str, emit: impl Fn(&mut String, bool)) {
+    write!(output, "{START}{marker}*/").unwrap();
     emit(output, false);
     output.push_str(ALTERNATE);
     emit(output, true);
@@ -23,6 +47,22 @@ pub(in crate::shaders::dxbc::wgsl) fn variants(
 pub(crate) fn enable_sampled_atlas_source(
     source: std::borrow::Cow<'_, str>,
 ) -> std::borrow::Cow<'_, str> {
+    specialize(source, None::<fn(u32) -> bool>)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn enable_sampled_atlas_source_for(
+    source: std::borrow::Cow<'_, str>,
+    retain: impl Fn(u32) -> bool,
+) -> std::borrow::Cow<'_, str> {
+    specialize(source, Some(retain))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn specialize(
+    source: std::borrow::Cow<'_, str>,
+    retain: Option<impl Fn(u32) -> bool>,
+) -> std::borrow::Cow<'_, str> {
     let Some((head, _)) = source.split_once(START) else {
         return source;
     };
@@ -31,9 +71,27 @@ pub(crate) fn enable_sampled_atlas_source(
     let mut rest = &source[head.len()..];
     while let Some((head, pair)) = rest.split_once(START) {
         output.push_str(head);
-        let (_, alternative) = pair.split_once(ALTERNATE).expect("DXBC atlas alternative");
-        let (contents, tail) = alternative.split_once(END).expect("DXBC atlas terminator");
-        output.push_str(contents);
+        let (marker, contents) = pair.split_once("*/").expect("DXBC atlas marker");
+        let (native, alternative) = contents
+            .split_once(ALTERNATE)
+            .expect("DXBC atlas alternative");
+        let (virtualized, tail) = alternative.split_once(END).expect("DXBC atlas terminator");
+        match (marker, retain.as_ref()) {
+            ("shared", Some(_)) => {
+                output.push_str(native);
+                output.push_str(virtualized);
+            }
+            ("sampler", Some(_)) => output.push_str(native),
+            ("all" | "shared" | "sampler", _) => output.push_str(virtualized),
+            (binding, retain) => {
+                let binding = binding.parse().expect("DXBC atlas resource binding");
+                output.push_str(if retain.is_some_and(|keep| keep(binding)) {
+                    native
+                } else {
+                    virtualized
+                });
+            }
+        }
         rest = tail;
     }
     output.push_str(rest);
@@ -64,7 +122,7 @@ pub(super) fn emit_binding(
 ) {
     use TextureDimension::*;
     let binding = texture.binding();
-    variants(result, |out, virtualized| {
+    texture_variants(result, binding, |out, virtualized| {
         if virtualized {
             let volume = texture.dimension == D3;
             writeln!(
@@ -157,13 +215,18 @@ mod tests {
 
     #[test]
     fn validates_atlas_loads_sampling_and_resource_queries() {
-        let validate = |source: &str| {
-            let source = enable_extended_sampler_source(enable_sampled_atlas_source(source.into()));
+        let validate = |source: &str, mixed: bool| {
+            let source = if mixed {
+                enable_sampled_atlas_source_for(source.into(), |slot| slot % 3 == 0)
+            } else {
+                enable_sampled_atlas_source(source.into())
+            };
+            let source = enable_extended_sampler_source(source);
             let module = naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
+                naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
             )
             .validate(&module)
             .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
@@ -185,21 +248,26 @@ mod tests {
         ]);
         for pixel in pixels {
             let pixel = Shader::parse(&pixel, ShaderStage::Pixel).unwrap();
-            validate(Pipeline::link(&vertex, &pixel).unwrap().source());
+            validate(Pipeline::link(&vertex, &pixel).unwrap().source(), false);
         }
         for dimension in 2..=10 {
             let shader = ComputeShader::parse(&fixtures::compute_texture_dimensions_shader(
                 dimension, false,
             ))
             .unwrap();
-            validate(shader.source());
+            validate(shader.source(), false);
         }
         for sample in [false, true] {
             let code = fixtures::compute_texture_shader(sample);
-            validate(ComputeShader::parse(&code).unwrap().source());
+            validate(ComputeShader::parse(&code).unwrap().source(), false);
             let code = fixtures::textured_vertex_shader(sample);
             let vertex = Shader::parse(&code, ShaderStage::Vertex).unwrap();
-            validate(vertex.vertex_capture().unwrap().program.source());
+            validate(vertex.vertex_capture().unwrap().program.source(), false);
         }
+        let pixel =
+            Shader::parse(&fixtures::wide_sampled_atlas_shader(), ShaderStage::Pixel).unwrap();
+        validate(Pipeline::link(&vertex, &pixel).unwrap().source(), true);
+        let compute = ComputeShader::parse(&fixtures::compute_full_texture_file_shader()).unwrap();
+        validate(compute.source(), true);
     }
 }

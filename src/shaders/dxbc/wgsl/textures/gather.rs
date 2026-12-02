@@ -104,8 +104,13 @@ pub(super) fn emit(
     };
     let helper = format!("{shape}_{scalar}");
     if helpers.insert(format!("gather_type_{helper}")) {
-        atlas::variants(result, |output, virtualized| {
-            emit_type(output, texture, scalar, &helper, virtualized);
+        atlas::shared_variants(result, |output, virtualized| {
+            let name = if virtualized {
+                format!("{helper}_atlas")
+            } else {
+                helper.clone()
+            };
+            emit_type(output, texture, scalar, &name, virtualized);
         });
     }
 
@@ -138,7 +143,12 @@ pub(super) fn emit(
     let channel = gather.component;
     let minimum = resource_min_lod(texture);
     let fallback_alpha = fallback_alpha(texture);
-    atlas::variants(result, |output, virtualized| {
+    atlas::texture_variants(result, binding, |output, virtualized| {
+        let helper = if virtualized {
+            format!("{helper}_atlas")
+        } else {
+            helper.clone()
+        };
         let levels = if virtualized {
             "dx_atlas_levels"
         } else {

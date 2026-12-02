@@ -12,7 +12,7 @@ pub(super) fn emit(result: &mut String, texture: crate::shaders::dxbc::TextureUs
     let word = lane((slot / u32::BITS) as u8);
     let bit = 1u32 << (slot % u32::BITS);
     let sample_four = format!("(dx_load_alpha[{}].{word} & {bit}u) != 0u", 2 + lane_index);
-    atlas::variants(result, |output, virtualized| {
+    atlas::texture_variants(result, binding, |output, virtualized| {
         let samples = if virtualized {
             format!("dx_atlas_samples(dx_tex{binding})")
         } else if texture.dimension == TextureDimension::D2Ms && !texture.uses_array_samples() {

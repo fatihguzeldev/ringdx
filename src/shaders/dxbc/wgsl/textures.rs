@@ -13,7 +13,7 @@ mod lod;
 mod sample_query;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use atlas::enable_sampled_atlas_source;
+pub(crate) use atlas::{enable_sampled_atlas_source, enable_sampled_atlas_source_for};
 
 use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};
 
@@ -185,7 +185,11 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str, vi
         _ => unreachable!(),
     };
     let tap = if tex.addressed_cube {
-        "return dx_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
+        if virtualized {
+            "return dx_atlas_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
+        } else {
+            "return dx_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
+        }
     } else {
         include_str!("sampler_texel_tap.wgsl")
     };
@@ -310,22 +314,34 @@ fn emit_sample(
         _ => ", dx: vecDIM<f32>, dy: vecDIM<f32>",
     };
     let mut sources = [String::new(), String::new()];
-    for (variant, (result, dimensions)) in sources.iter_mut().zip(dimensions).enumerate() {
+    let mut definitions = [String::new(), String::new()];
+    for (variant, ((result, definitions), dimensions)) in sources
+        .iter_mut()
+        .zip(&mut definitions)
+        .zip(dimensions)
+        .enumerate()
+    {
         let virtualized = variant != 0;
         let mut texture = texture;
         texture.addressed_cube |= virtualized && matches!(texture.dimension, Cube | CubeArray);
-        let addressed = addressed_dimension(texture);
+        let addressed = addressed_dimension(texture).map(|dimension| {
+            if virtualized {
+                format!("{dimension}_atlas")
+            } else {
+                dimension.to_owned()
+            }
+        });
         let template_dimension = if texture.addressed_cube {
             Cube
         } else {
             texture.dimension
         };
-        if let Some(dimension) = addressed
+        if let Some(dimension) = addressed.as_deref()
             && dimensions.insert(template_dimension)
         {
-            writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
-            emit_addressed_dimension(result, texture, dimension, virtualized);
-            writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
+            writeln!(definitions, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
+            emit_addressed_dimension(definitions, texture, dimension, virtualized);
+            writeln!(definitions, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
         }
         writeln!(
             result,
@@ -501,7 +517,12 @@ fn emit_sample(
         }
         writeln!(result, "}}").unwrap();
     }
-    atlas::variants(result, |output, virtualized| {
+    if definitions.iter().any(|source| !source.is_empty()) {
+        atlas::shared_variants(result, |output, virtualized| {
+            output.push_str(&definitions[usize::from(virtualized)]);
+        });
+    }
+    atlas::texture_variants(result, binding, |output, virtualized| {
         output.push_str(&sources[usize::from(virtualized)])
     });
 }
@@ -548,8 +569,13 @@ pub(super) fn evaluate(
             )
             .unwrap();
         }
+        let mut call = String::new();
+        atlas::texture_variants(&mut call, binding, |output, virtualized| {
+            let mode = if virtualized { "atlas_" } else { "" };
+            write!(output, "dx_{mode}load_{name}{suffix}").unwrap();
+        });
         return format!(
-            "bitcast<{BITS}>(dx_load_{name}{suffix}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample}).{swizzle})"
+            "bitcast<{BITS}>({call}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample}).{swizzle})"
         );
     }
     let Register::Sampler(slot) = source[2].register else {
@@ -673,15 +699,20 @@ pub(super) fn emit_group(
         });
         if native_cube || atlas_cube {
             let cube = include_str!("sampler_cube.wgsl");
-            atlas::variants(result, |output, virtualized| {
+            let (common, taps) = cube.split_once("fn dx_cube_edge_tap").unwrap();
+            result.push_str(common);
+            let taps = format!("fn dx_cube_edge_tap{taps}");
+            atlas::shared_variants(result, |output, virtualized| {
                 if virtualized {
                     output.push_str(&atlas::template(
-                        cube.replace("texture_2d_array<f32>", "DxAtlasTexture"),
+                        taps.replace("texture_2d_array<f32>", "DxAtlasTexture")
+                            .replace("dx_cube_edge_tap", "dx_atlas_cube_edge_tap")
+                            .replace("dx_cube_tap", "dx_atlas_cube_tap"),
                         Cube,
                         "f32",
                     ));
                 } else if native_cube {
-                    output.push_str(cube);
+                    output.push_str(&taps);
                 }
             });
         }
@@ -732,14 +763,12 @@ pub(super) fn emit_group(
             )
             .unwrap();
             if sampler.native {
-                atlas::variants(result, |output, virtualized| {
-                    if !virtualized {
-                        writeln!(
-                            output,
-                            "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
-                        )
-                        .unwrap();
-                    }
+                atlas::sampler_variant(result, |output| {
+                    writeln!(
+                        output,
+                        "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
+                    )
+                    .unwrap();
                 });
             }
         }
@@ -819,7 +848,7 @@ pub(super) fn emit_group(
                     texture.component,
                     texture.uses_array_samples(),
                 )) {
-                    atlas::variants(result, |output, virtualized| {
+                    atlas::shared_variants(result, |output, virtualized| {
                         if virtualized {
                             emit_atlas_load(output, texture);
                         } else {
@@ -966,7 +995,7 @@ fn emit_atlas_load(result: &mut String, texture: TextureUse) {
     } else {
         "if minimum > f32(levels - 1u) || f32(mip) < floor(minimum) { return fallback; }"
     };
-    writeln!(result, "fn dx_load_{name}{suffix}(tex: DxAtlasTexture, address: {BITS}, fallback_alpha: {scalar}, minimum: f32{sample_tail}) -> vec4<{scalar}> {{
+    writeln!(result, "fn dx_atlas_load_{name}{suffix}(tex: DxAtlasTexture, address: {BITS}, fallback_alpha: {scalar}, minimum: f32{sample_tail}) -> vec4<{scalar}> {{
     let fallback = vec4<{scalar}>(0, 0, 0, fallback_alpha);
     let levels = dx_atlas_levels(tex);
     let mip = {mip};

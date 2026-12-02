@@ -1,0 +1,125 @@
+pub fn vertex_shader() -> Vec<u8> {
+    shader(
+        0x0001_0040,
+        &[("POSITION", 0, 0), ("COLOR", 0, 1)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &[
+            0x0300_005f,
+            0x0010_10f2,
+            0, // dcl_input v0.xyzw
+            0x0300_005f,
+            0x0010_10f2,
+            1, // dcl_input v1.xyzw
+            0x0400_0067,
+            0x0010_20f2,
+            0,
+            1, // dcl_output_siv o0.xyzw, position
+            0x0300_0065,
+            0x0010_20f2,
+            1, // dcl_output o1.xyzw
+            0x0500_0036,
+            0x0010_20f2,
+            0,
+            0x0010_1e46,
+            0, // mov o0, v0
+            0x0500_0036,
+            0x0010_20f2,
+            1,
+            0x0010_1e46,
+            1,           // mov o1, v1
+            0x0100_003e, // ret
+        ],
+    )
+}
+
+pub fn pixel_shader() -> Vec<u8> {
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &[("SV_Target", 0, 0)],
+        &[
+            0x0100_086a, // dcl_globalFlags refactoringAllowed
+            0x0400_2064,
+            0x0010_10f2,
+            0,
+            1, // dcl_input_ps_siv linear_noperspective v0, position
+            0x0300_1062,
+            0x0010_10f2,
+            1, // dcl_input_ps linear v1.xyzw
+            0x0300_0065,
+            0x0010_20f2,
+            0, // dcl_output o0.xyzw
+            0x0a00_0038,
+            0x0010_20f2,
+            0,
+            0x0010_1e46,
+            1,
+            0x0000_4e46,
+            0x3f00_0000,
+            0x3f00_0000,
+            0x3f00_0000,
+            0x3f80_0000, // mul o0, v1, l(0.5,0.5,0.5,1)
+            0x0100_003e, // ret
+        ],
+    )
+}
+
+fn shader(
+    version: u32,
+    inputs: &[(&str, u32, u32)],
+    outputs: &[(&str, u32, u32)],
+    instructions: &[u32],
+) -> Vec<u8> {
+    let mut program = vec![version, 2 + instructions.len() as u32];
+    program.extend_from_slice(instructions);
+    let mut data = vec![0; 44];
+    data[..4].copy_from_slice(b"DXBC");
+    data[20..24].copy_from_slice(&1u32.to_le_bytes());
+    data[28..32].copy_from_slice(&3u32.to_le_bytes());
+    for (part, (tag, content)) in [
+        (b"ISGN", signature(inputs, true)),
+        (b"OSGN", signature(outputs, false)),
+        (
+            if version == 0x50 { b"SHEX" } else { b"SHDR" },
+            words(&program),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let offset = data.len() as u32;
+        data[32 + part * 4..36 + part * 4].copy_from_slice(&offset.to_le_bytes());
+        data.extend_from_slice(tag);
+        data.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        data.extend(content);
+    }
+    let size = data.len() as u32;
+    data[24..28].copy_from_slice(&size.to_le_bytes());
+    data
+}
+
+fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
+    let mut data = words(&[elements.len() as u32, 8]);
+    data.resize(8 + elements.len() * 24, 0);
+    for (index, (name, system_value, register)) in elements.iter().enumerate() {
+        let entry = 8 + index * 24;
+        let name_offset = data.len() as u32;
+        let used = if is_input { 0x0f00 } else { 0 };
+        data[entry..entry + 24].copy_from_slice(&words(&[
+            name_offset,
+            0,
+            *system_value,
+            3,
+            *register,
+            15 | used,
+        ]));
+        data.extend_from_slice(name.as_bytes());
+        data.push(0);
+    }
+    data.resize(data.len().next_multiple_of(4), 0);
+    data
+}
+
+fn words(data: &[u32]) -> Vec<u8> {
+    data.iter().flat_map(|word| word.to_le_bytes()).collect()
+}

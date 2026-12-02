@@ -16,8 +16,9 @@ fn integer_component(bits: u32, width: u32, lane: u32) -> i32 {
 fn write_planes(@builtin(global_invocation_id) id: vec3<u32>) {
     let extent = textureDimensions(planes);
     if any(id.xy >= extent) { return; }
-    let base = (id.x + id.y * extent.x) * 8u;
-    for (var i = 0u; i < 8u; i++) {
+    let count = params.shape.z;
+    let base = (id.x + id.y * extent.x) * count;
+    for (var i = 0u; i < count; i++) {
         let index = (base + i) * params.shape.x;
         var packed: vec4<u32>;
         for (var word = 0u; word < params.shape.x; word++) {

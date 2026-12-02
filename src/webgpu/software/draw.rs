@@ -1,6 +1,6 @@
 use super::{
-    COLOR, ColorLayout, OUTPUT, RASTER, SAMPLES, color_kind, depth_kind, depth_words, encode,
-    kernel, uniform,
+    COLOR, ColorLayout, OUTPUT, RASTER, color_kind, depth_kind, depth_words, encode, kernel,
+    uniform,
 };
 use crate::{
     graphics::{
@@ -196,9 +196,9 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        if samples != SAMPLES
-            && draw.targets[0].is_some_and(|image| !super::native::supports(image.format()))
-        {
+        if draw.targets[0].is_some_and(|image| {
+            !self.uses_packed_samples(image) && !super::native::supports(image.format())
+        }) {
             return Err(RenderError::Unsupported);
         }
         let triangle_count = (draw.range.end - draw.range.start) / 3;
@@ -249,24 +249,22 @@ impl Renderer {
                 })
             })
             .clone();
-        let native_color = if samples == SAMPLES {
-            None
-        } else {
-            draw.targets[0]
-                .map(|target| self.software_native_color(target))
-                .transpose()?
+        let native_color = match draw.targets[0] {
+            Some(image) if !self.uses_packed_samples(image) => {
+                Some(self.software_native_color(image)?)
+            }
+            _ => None,
         };
         let color = match (&native_color, draw.targets[0]) {
             (Some(native), _) => native.words.clone(),
             (None, Some(image)) => self.software_surface(image)?,
             _ => empty.clone(),
         };
-        let native_depth = if samples == SAMPLES {
-            None
-        } else {
-            draw.depth
-                .map(|image| self.software_native_depth(image))
-                .transpose()?
+        let native_depth = match draw.depth {
+            Some(image) if !self.uses_packed_samples(image) => {
+                Some(self.software_native_depth(image)?)
+            }
+            _ => None,
         };
         let depth = match (&native_depth, draw.depth) {
             (Some(native), _) => native.words.clone(),
@@ -506,7 +504,7 @@ impl Renderer {
             self.release_compute_bindings(&capture.shader);
         }
         for image in draw.attachments() {
-            if samples == SAMPLES {
+            if self.uses_packed_samples(image) {
                 image.mark_gpu_write();
             } else {
                 self.mark(image);

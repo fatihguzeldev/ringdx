@@ -9,17 +9,18 @@ struct ColorResolve {
 @group(0) @binding(2) var<uniform> params: ColorResolve;
 
 fn resolve_color(pixel: vec2<u32>) -> vec4<u32> {
-    let base = (pixel.x + pixel.y * params.extent.x) * 8u;
+    let count = params.shape.w;
+    let base = (pixel.x + pixel.y * params.extent.x) * count;
     let kind = params.extent.w;
     var color: vec4<f32>;
-    for (var sample = 0u; sample < 8u; sample++) {
+    for (var sample = 0u; sample < count; sample++) {
         let index = (base + sample) * params.shape.x;
         var packed: vec4<u32>;
         for (var word = 0u; word < params.shape.x; word++) {
             packed[word] = samples[index + word];
         }
         let bits = raster_unpack_color(packed, params.widths);
-        color += raster_decode_float_color(bits, params.widths, kind) * 0.125;
+        color += raster_decode_float_color(bits, params.widths, kind) / f32(count);
     }
     let bits = raster_encode_color(bitcast<vec4<u32>>(color), params.widths, kind);
     if params.shape.z == 2u {

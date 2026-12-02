@@ -313,13 +313,15 @@ pub struct TextureUse {
     pub dimension: TextureDimension,
     pub component: TextureComponent,
     pub samples: u32,
+    pub(crate) array_samples: bool,
 }
 
 impl TextureUse {
     pub const SLOTS: usize = 128;
 
     pub(crate) const fn uses_array_samples(self) -> bool {
-        matches!(self.dimension, TextureDimension::D2Ms) && self.samples == 8
+        matches!(self.dimension, TextureDimension::D2Ms)
+            && (self.samples == 8 || self.array_samples)
     }
 
     pub const fn binding(self) -> u32 {
@@ -355,7 +357,7 @@ const fn resource_binding_base(stage: ResourceStage) -> u32 {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Shader {
     stage: Stage,
     downlevel: Option<DownlevelProfile>,
@@ -372,6 +374,17 @@ pub struct VertexCapture {
 }
 
 impl Shader {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn with_sample_arrays(&self, slots: u128) -> Self {
+        let mut shader = self.clone();
+        for binding in &mut shader.program.textures {
+            if binding.dimension == TextureDimension::D2Ms && slots & (1u128 << binding.slot) != 0 {
+                binding.array_samples = true;
+            }
+        }
+        shader
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn vertex_pull_source(
         &self,

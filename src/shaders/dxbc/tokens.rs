@@ -88,7 +88,7 @@ pub(super) struct AttributeRange {
     pub mask: u8,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct IndexedInputs {
     pub rows: [u32; 32],
     pub attribute_ranges: [Option<AttributeRange>; 32],
@@ -96,7 +96,7 @@ pub(super) struct IndexedInputs {
     pub relative_input: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct HullDeclarations {
     pub phase_instances: Option<u32>,
     instance_declared: bool,
@@ -111,7 +111,7 @@ pub(super) struct PhaseSignatures<'a> {
     pub control_output: &'a [Input],
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct TempArray {
     pub bank: u32,
     pub registers: u32,
@@ -189,7 +189,7 @@ impl AtomicOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Atomic {
     pub operation: AtomicOp,
     pub destination: Option<(Register, u8)>,
@@ -399,7 +399,7 @@ impl Op {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Instruction {
     pub operation: Op,
     pub destination: Register,
@@ -410,7 +410,7 @@ pub(super) struct Instruction {
     pub texture_offset: Option<[i8; 3]>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Step {
     Write(Instruction),
     SinCos {
@@ -490,7 +490,7 @@ impl Step {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Program {
     pub version: (u8, u8),
     pub instructions: Vec<Step>,
@@ -2712,6 +2712,7 @@ impl Program {
                         dimension,
                         component,
                         samples,
+                        array_samples: false,
                     })
             })
             .collect();

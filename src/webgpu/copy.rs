@@ -52,7 +52,7 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        if source.sample_count() == super::software::SAMPLES {
+        if self.uses_packed_samples(source) {
             return self.copy_software_surface(source, dest, None);
         }
         let src = self.realize(source, false)?;
@@ -105,7 +105,7 @@ impl Renderer {
     }
 
     pub(super) fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
-        if source.sample_count() == super::software::SAMPLES {
+        if self.uses_packed_samples(source) {
             return self.resolve_software_surface(source, dest, None);
         }
         if source.sample_count() == 1

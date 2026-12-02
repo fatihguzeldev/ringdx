@@ -198,15 +198,15 @@ fn validate_view(
         if level.leased() {
             return Err(RenderError::WouldBlock);
         }
-        let samples = if binding.uses_array_samples() {
-            8
-        } else if multisampled {
-            4
+        let samples = level.sample_count();
+        let compatible_samples = if multisampled {
+            matches!(samples, 4 | 8) && (binding.samples == 0 || binding.samples == samples)
         } else {
-            1
+            samples == 1
         };
-        if level.sample_count() != samples
-            || samples == 8 && super::super::software::color_kind(level.format()).is_none()
+        if !compatible_samples
+            || binding.uses_array_samples()
+                && super::super::software::color_kind(level.format()).is_none()
             || !matches!(
                 level.format(),
                 PixelFormat::Compressed(_) | PixelFormat::Typed(_)
@@ -352,6 +352,7 @@ impl Bindings {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    specialized: HashMap<SampleArrays, SampleArrayProgram>,
     zero: HashMap<(TextureDimension, TextureComponent), wgpu::TextureView>,
     samplers: Vec<(SamplerDesc, wgpu::Sampler)>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
@@ -389,7 +390,93 @@ impl Cache {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SampleArrays {
+    pipeline: *const Pipeline,
+    slots: [u128; 2],
+}
+
+struct SampleArrayProgram {
+    owner: Weak<Pipeline>,
+    pipeline: Rc<Pipeline>,
+}
+
 impl Renderer {
+    pub(super) fn specialize_sample_arrays(
+        &mut self,
+        draw: &Draw<'_>,
+    ) -> Result<Option<Rc<Pipeline>>> {
+        use crate::graphics::modern::SoftwareVertex;
+        use crate::shaders::dxbc::{Pipeline as DxbcPipeline, Shader};
+
+        let mut slots = [0u128; 2];
+        for &binding in draw.pipeline.textures() {
+            if binding.dimension == TextureDimension::D2Ms
+                && !binding.uses_array_samples()
+                && view(draw, binding.stage, binding.slot)
+                    .and_then(|view| view.levels.first())
+                    .is_some_and(|image| self.uses_packed_samples(image))
+            {
+                slots[stage_index(binding.stage)] |= 1u128 << binding.slot;
+            }
+        }
+        if slots == [0, 0] {
+            return Ok(None);
+        }
+        let key = SampleArrays {
+            pipeline: Rc::as_ptr(draw.pipeline),
+            slots,
+        };
+        let variants = &mut self.modern.texture_cache.specialized;
+        if let Some(program) = variants.get(&key)
+            && program.owner.strong_count() > 0
+        {
+            return Ok(Some(program.pipeline.clone()));
+        }
+        variants.retain(|_, program| program.owner.strong_count() > 0);
+        if variants.len() == 32 {
+            variants.clear();
+        }
+        let mut pipeline = draw.pipeline.as_ref().clone();
+        let stages = pipeline.software.as_mut().ok_or(RenderError::Unsupported)?;
+        if let SoftwareVertex::Guest(vertex) = &mut stages.vertex
+            && slots[0] != 0
+        {
+            *vertex = Rc::new(vertex.with_sample_arrays(slots[0]));
+        }
+        if let Some(pixel) = &mut stages.pixel
+            && slots[1] != 0
+        {
+            *pixel = Rc::new(pixel.with_sample_arrays(slots[1]));
+        }
+        let captured;
+        let vertex = match &stages.vertex {
+            SoftwareVertex::Guest(shader) => shader.as_ref(),
+            SoftwareVertex::Captured { outputs, .. } => {
+                captured =
+                    Shader::from_captured_outputs(outputs).map_err(|_| RenderError::InvalidCall)?;
+                &captured
+            }
+        };
+        let linked = if let Some(pixel) = &stages.pixel {
+            DxbcPipeline::link(vertex, pixel)
+        } else {
+            DxbcPipeline::link_without_pixel(vertex)
+        }
+        .map_err(|_| RenderError::Unsupported)?;
+        pipeline.source = Rc::from(linked.source());
+        pipeline.textures = linked.textures().to_vec();
+        let pipeline = Rc::new(pipeline);
+        variants.insert(
+            key,
+            SampleArrayProgram {
+                owner: Rc::downgrade(draw.pipeline),
+                pipeline: pipeline.clone(),
+            },
+        );
+        Ok(Some(pipeline))
+    }
+
     pub(super) fn modern_textures(
         &mut self,
         draw: &Draw<'_>,

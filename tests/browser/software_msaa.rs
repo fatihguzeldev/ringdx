@@ -527,23 +527,30 @@ impl Probe {
         }
         use ringdx::graphics::TypedFormat;
         ctx.set_depth_stencil_state(None, 0).map_err(js)?;
-        for (format, components) in [
-            (TypedFormat::R16Float, 1),
-            (TypedFormat::Rg32Float, 2),
-            (TypedFormat::Rgba16Float, 4),
+        for (format, components, samples) in [
+            (TypedFormat::R16Float, 1, 8),
+            (TypedFormat::Rg32Float, 2, 4),
+            (TypedFormat::Rg32Float, 2, 8),
+            (TypedFormat::Rgba16Float, 4, 8),
+            (TypedFormat::Rgba32Float, 4, 4),
         ] {
+            let fail = |error| js(format!("{samples}x {format:?}: {error:?}"));
             let desc = Texture2DDesc {
                 format: PixelFormat::Typed(format),
                 bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
                 width: 3,
                 ..desc
             };
-            let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
-            let rtv = device.create_render_target_view(&multisample).map_err(js)?;
+            let multisample = device
+                .create_multisampled_texture_2d(desc, samples)
+                .map_err(fail)?;
+            let rtv = device
+                .create_render_target_view(&multisample)
+                .map_err(fail)?;
             let sampled = device
                 .create_shader_resource_view(&multisample, 0, 1)
-                .map_err(js)?;
-            let render = device.create_texture_2d(desc, None).map_err(js)?;
+                .map_err(fail)?;
+            let render = device.create_texture_2d(desc, None).map_err(fail)?;
             let read = device
                 .create_texture_2d(
                     Texture2DDesc {
@@ -553,10 +560,10 @@ impl Probe {
                     },
                     None,
                 )
-                .map_err(js)?;
-            let output = device.create_render_target_view(&render).map_err(js)?;
-            ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
-            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+                .map_err(fail)?;
+            let output = device.create_render_target_view(&render).map_err(fail)?;
+            ctx.set_render_targets(Some(&rtv), None).map_err(fail)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(fail)?;
             ctx.set_viewport(Some(Viewport {
                 x: 0.,
                 y: 0.,
@@ -565,38 +572,52 @@ impl Probe {
                 near: 0.,
                 far: 1.,
             }))
-            .map_err(js)?;
-            ctx.set_blend_state(None, None, 4).map_err(js)?;
+            .map_err(fail)?;
+            ctx.set_blend_state(None, None, 4).map_err(fail)?;
+
             ctx.clear_render_target_view(renderer, &rtv, [0.5, 0.25, 0.75, 1.0])
-                .map_err(js)?;
-            ctx.draw(renderer, 3, 0).map_err(js)?;
+                .map_err(fail)?;
+
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
+
             ctx.resolve_texture_2d(renderer, (&render, 0, 0), (&multisample, 0, 0))
-                .map_err(js)?;
+                .map_err(fail)?;
+
             let load = device
-                .create_pixel_shader(&modern_shader_bytes::multisample_texture_load_shader(8, 2))
-                .map_err(js)?;
-            ctx.set_render_targets(Some(&output), None).map_err(js)?;
-            for (use_load, expected) in [
-                (false, [0.4375f32, 0.34375, 0.65625, 1.0]),
-                (true, [0., 1., 0., 1.]),
-            ] {
+                .create_pixel_shader(&modern_shader_bytes::multisample_texture_load_shader(
+                    samples, 2,
+                ))
+                .map_err(fail)?;
+            ctx.set_render_targets(Some(&output), None).map_err(fail)?;
+            let resolve_color = if samples == 4 {
+                [0.375f32, 0.4375, 0.5625, 1.0]
+            } else {
+                [0.4375f32, 0.34375, 0.65625, 1.0]
+            };
+            for (use_load, expected) in [(false, resolve_color), (true, [0., 1., 0., 1.])] {
                 if use_load {
                     ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
-                        .map_err(js)?;
-                    ctx.set_pixel_shader(Some(&load)).map_err(js)?;
-                    ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
-                    ctx.draw(renderer, 3, 0).map_err(js)?;
+                        .map_err(fail)?;
+                    ctx.set_pixel_shader(Some(&load)).map_err(fail)?;
+                    ctx.set_blend_state(None, None, u32::MAX).map_err(fail)?;
+
+                    ctx.draw(renderer, 3, 0).map_err(fail)?;
                 }
-                ctx.copy_texture_2d(renderer, &read, &render).map_err(js)?;
+
+                ctx.copy_texture_2d(renderer, &read, &render)
+                    .map_err(fail)?;
                 let map = ctx
                     .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
                     .await
-                    .map_err(js)?;
+                    .map_err(fail)?;
                 let pixel_size = format.bytes_per_pixel() as usize;
                 for row in map.bytes().unwrap().chunks_exact(map.row_pitch() as usize) {
                     for pixel in row[..3 * pixel_size].chunks_exact(pixel_size) {
                         for lane in 0..components {
-                            let value = if format == TypedFormat::Rg32Float {
+                            let value = if matches!(
+                                format,
+                                TypedFormat::Rg32Float | TypedFormat::Rgba32Float
+                            ) {
                                 f32::from_le_bytes(pixel[lane * 4..][..4].try_into().unwrap())
                             } else {
                                 half::f16::from_le_bytes(pixel[lane * 2..][..2].try_into().unwrap())
@@ -604,17 +625,17 @@ impl Probe {
                             };
                             if value != expected[lane] {
                                 return Err(js(format!(
-                                    "8x {format:?} load={use_load}, got {value} expected {}",
+                                    "{samples}x {format:?} load={use_load}, got {value} expected {}",
                                     expected[lane]
                                 )));
                             }
                         }
                     }
                 }
-                map.unmap().map_err(js)?;
+                map.unmap().map_err(fail)?;
             }
             ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
-                .map_err(js)?;
+                .map_err(fail)?;
         }
         let desc = Texture2DDesc {
             format: PixelFormat::Typed(TypedFormat::Bgr565Unorm),
@@ -633,30 +654,37 @@ impl Probe {
                 None,
             )
             .map_err(js)?;
-        for (samples, expected) in [(1, 0x07e0), (8, (14 << 11) | (22 << 5) | 20)] {
+        for (samples, expected) in [
+            (1, 0x07e0),
+            (4, (12 << 11) | (28 << 5) | 17),
+            (8, (14 << 11) | (22 << 5) | 20),
+        ] {
+            let fail = |error| js(format!("{samples}x 565: {error:?}"));
             let source = if samples == 1 {
                 device.create_texture_2d(desc, None)
             } else {
                 device.create_multisampled_texture_2d(desc, samples)
             }
-            .map_err(js)?;
-            let target = device.create_render_target_view(&source).map_err(js)?;
-            ctx.set_render_targets(Some(&target), None).map_err(js)?;
-            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
-            ctx.set_blend_state(None, None, 1).map_err(js)?;
+            .map_err(fail)?;
+            let target = device.create_render_target_view(&source).map_err(fail)?;
+            ctx.set_render_targets(Some(&target), None).map_err(fail)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(fail)?;
+            ctx.set_blend_state(None, None, 1).map_err(fail)?;
+
             ctx.clear_render_target_view(renderer, &target, [0.5, 0.25, 0.75, 0.4])
-                .map_err(js)?;
-            ctx.draw(renderer, 3, 0).map_err(js)?;
+                .map_err(fail)?;
+
+            ctx.draw(renderer, 3, 0).map_err(fail)?;
             if samples > 1 {
                 ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&source, 0, 0))
-                    .map_err(js)?;
+                    .map_err(fail)?;
             }
             let input = if samples == 1 { &source } else { &resolved };
-            ctx.copy_texture_2d(renderer, &read, input).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &read, input).map_err(fail)?;
             let map = ctx
                 .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
                 .await
-                .map_err(js)?;
+                .map_err(fail)?;
             for row in map.bytes().unwrap().chunks_exact(map.row_pitch() as usize) {
                 for bits in row[..6].chunks_exact(2) {
                     let actual = u16::from_le_bytes(bits.try_into().unwrap());
@@ -667,14 +695,14 @@ impl Probe {
                     }
                 }
             }
-            map.unmap().map_err(js)?;
-            if samples == 8 {
+            map.unmap().map_err(fail)?;
+            if samples > 1 {
                 let target_desc = Texture2DDesc {
                     format: PixelFormat::Typed(TypedFormat::Rgba32Float),
                     ..desc
                 };
-                let output = device.create_texture_2d(target_desc, None).map_err(js)?;
-                let output_view = device.create_render_target_view(&output).map_err(js)?;
+                let output = device.create_texture_2d(target_desc, None).map_err(fail)?;
+                let output_view = device.create_render_target_view(&output).map_err(fail)?;
                 let read = device
                     .create_texture_2d(
                         Texture2DDesc {
@@ -684,35 +712,41 @@ impl Probe {
                         },
                         None,
                     )
-                    .map_err(js)?;
+                    .map_err(fail)?;
                 let sampled = device
                     .create_shader_resource_view(&source, 0, 1)
-                    .map_err(js)?;
+                    .map_err(fail)?;
+
                 let load = device
                     .create_pixel_shader(&modern_shader_bytes::multisample_texture_load_shader(
-                        8, 1,
+                        if samples == 4 { 0 } else { samples },
+                        1,
                     ))
-                    .map_err(js)?;
+                    .map_err(fail)?;
                 ctx.set_render_targets(Some(&output_view), None)
-                    .map_err(js)?;
-                ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+                    .map_err(fail)?;
+                ctx.set_blend_state(None, None, u32::MAX).map_err(fail)?;
                 ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
-                    .map_err(js)?;
-                ctx.set_pixel_shader(Some(&load)).map_err(js)?;
-                ctx.draw(renderer, 3, 0).map_err(js)?;
-                ctx.copy_texture_2d(renderer, &read, &output).map_err(js)?;
+                    .map_err(fail)?;
+                ctx.set_pixel_shader(Some(&load)).map_err(fail)?;
+
+                ctx.draw(renderer, 3, 0).map_err(fail)?;
+                ctx.copy_texture_2d(renderer, &read, &output)
+                    .map_err(fail)?;
                 let map = ctx
                     .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
                     .await
-                    .map_err(js)?;
+                    .map_err(fail)?;
                 let bytes = map.bytes().unwrap();
                 let actual = std::array::from_fn::<_, 4, _>(|lane| {
                     f32::from_le_bytes(bytes[lane * 4..][..4].try_into().unwrap())
                 });
                 if actual != [16. / 31., 16. / 63., 23. / 31., 1.] {
-                    return Err(js(format!("565 multisample Load returned {actual:?}")));
+                    return Err(js(format!(
+                        "{samples}x 565 multisample Load returned {actual:?}"
+                    )));
                 }
-                map.unmap().map_err(js)?;
+                map.unmap().map_err(fail)?;
             }
         }
         Ok(())

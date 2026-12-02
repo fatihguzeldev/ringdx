@@ -62,7 +62,7 @@ impl TessellationDomain {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct DomainDeclarations {
     pub shape: Option<TessellationDomain>,
     pub control_points: Option<u32>,

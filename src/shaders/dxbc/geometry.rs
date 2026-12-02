@@ -38,7 +38,7 @@ pub enum GeometryOutput {
     TriangleStrip,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct GeometryDeclarations {
     pub input: Option<GeometryInput>,
     pub output: Option<GeometryOutput>,

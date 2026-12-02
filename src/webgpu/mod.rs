@@ -768,6 +768,7 @@ impl Render for Renderer {
             let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
             let software_eight =
                 attachment.is_some() && software::format_supported(PixelFormat::Typed(format));
+            let software_four = attachment.is_some() && software::packed_four(format, flags);
             return TextureSupport {
                 texture_1d: color,
                 texture_2d: color,
@@ -779,7 +780,7 @@ impl Render for Renderer {
                 render_target: attachment.is_some(),
                 blendable: format == crate::graphics::TypedFormat::Bgr565Unorm
                     || flags.contains(Flags::BLENDABLE),
-                sample_count_four: flags.contains(Flags::MULTISAMPLE_X4),
+                sample_count_four: flags.contains(Flags::MULTISAMPLE_X4) || software_four,
                 sample_count_eight: software_eight,
                 multisample_resolve: flags
                     .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
@@ -1273,7 +1274,7 @@ impl Render for Renderer {
         if z.is_none() && stencil.is_none() {
             return Ok(());
         }
-        if depth.sample_count() == software::SAMPLES {
+        if self.uses_packed_samples(depth) {
             return self.clear_software_depth(depth, z, stencil, None);
         }
         self.flush()?;
@@ -1338,7 +1339,7 @@ impl Render for Renderer {
         if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
             return Ok(());
         }
-        if clear.target.sample_count() == software::SAMPLES {
+        if self.uses_packed_samples(clear.target) {
             if clear.depth.is_some() || !clear.rects.is_empty() {
                 return Err(RenderError::Unsupported);
             }

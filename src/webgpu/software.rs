@@ -9,7 +9,7 @@ mod draw;
 mod native;
 mod native_depth;
 
-pub(super) const SAMPLES: u32 = 8;
+const SAMPLES: u32 = 8;
 const RASTER: &str = include_str!("software_raster.wgsl");
 const OUTPUT: &str = include_str!("software_output.wgsl");
 const COLOR: &str = include_str!("software_color.wgsl");
@@ -51,6 +51,16 @@ fn depth_words(format: PixelFormat) -> u32 {
     } else {
         1
     }
+}
+
+pub(super) fn packed_four(
+    format: crate::graphics::TypedFormat,
+    flags: wgpu::TextureFormatFeatureFlags,
+) -> bool {
+    use wgpu::TextureFormatFeatureFlags as Flags;
+    format_supported(PixelFormat::Typed(format))
+        && !(flags.contains(Flags::MULTISAMPLE_X4)
+            && (format.is_integer() || flags.contains(Flags::MULTISAMPLE_RESOLVE)))
 }
 
 pub(super) fn color_kind(format: PixelFormat) -> Option<u32> {
@@ -119,6 +129,17 @@ impl State {
 }
 
 impl Renderer {
+    pub(super) fn uses_packed_samples(&self, image: &Image) -> bool {
+        match (image.sample_count(), image.format()) {
+            (SAMPLES, _) => true,
+            (4, PixelFormat::Typed(format)) => {
+                super::typed::Layout::color_attachment(format, self.device.features())
+                    .is_some_and(|(_, flags)| packed_four(format, flags))
+            }
+            _ => false,
+        }
+    }
+
     fn guard_software_dispatch(
         &mut self,
         predicate: Option<&Predicate>,
@@ -131,7 +152,7 @@ impl Renderer {
     }
 
     fn software_surface(&mut self, image: &Image) -> Result<wgpu::Buffer> {
-        if image.sample_count() != SAMPLES || !format_supported(image.format()) {
+        if !self.uses_packed_samples(image) || !format_supported(image.format()) {
             return Err(RenderError::Unsupported);
         }
         if image.leased() {
@@ -250,7 +271,7 @@ impl Renderer {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Direct3D software multisample shader planes"),
             size: wgpu::Extent3d {
-                depth_or_array_layers: SAMPLES,
+                depth_or_array_layers: image.sample_count(),
                 ..super::image::extent(image.width(), image.height())
             },
             mip_level_count: 1,
@@ -294,7 +315,16 @@ impl Renderer {
         let [r, g, b, a] = layout.widths;
         let params = uniform(
             &self.device,
-            &[r, g, b, a, layout.words(), layout.kind as u32, 0, 0],
+            &[
+                r,
+                g,
+                b,
+                a,
+                layout.words(),
+                layout.kind as u32,
+                image.sample_count(),
+                0,
+            ],
         );
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D software sample plane copy"),
@@ -482,8 +512,8 @@ impl Renderer {
         dest: &Image,
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        if source.sample_count() != SAMPLES
-            || dest.sample_count() != SAMPLES
+        if !self.uses_packed_samples(source)
+            || dest.sample_count() != source.sample_count()
             || source.format() != dest.format()
             || source.bounds() != dest.bounds()
             || source.id() == dest.id()
@@ -512,7 +542,7 @@ impl Renderer {
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         let layout = ColorLayout::select(source.format()).ok_or(RenderError::InvalidCall)?;
-        if source.sample_count() != SAMPLES
+        if !self.uses_packed_samples(source)
             || dest.sample_count() != 1
             || source.format() != dest.format()
             || source.bounds() != dest.bounds()
@@ -569,7 +599,7 @@ impl Renderer {
                     PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm) => 2,
                     _ => u32::from(format == super::image::COLOR),
                 },
-                0,
+                source.sample_count(),
             ],
         );
         let pipeline = self.software.resolve.get_or_insert_with(|| {

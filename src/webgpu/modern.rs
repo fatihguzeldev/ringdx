@@ -519,6 +519,15 @@ impl Renderer {
         if indirect.is_none() && (draw.range.is_empty() || draw.instances.is_empty()) {
             return Ok(());
         }
+        let specialized = self.specialize_sample_arrays(draw)?;
+        let rewritten = specialized.as_ref().map(|pipeline| Draw {
+            pipeline,
+            range: draw.range.clone(),
+            instances: draw.instances.clone(),
+            raster: draw.raster.clone(),
+            ..*draw
+        });
+        let draw = rewritten.as_ref().unwrap_or(draw);
         let geometry_bounds = indirect
             .filter(|args| args.bounds_geometry)
             .map(|args| &args.buffer);
@@ -575,7 +584,9 @@ impl Renderer {
         let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
         let captured = indirect.is_some_and(|args| args.captured.is_some());
         if (wide_varyings && !capture_stage && !captured)
-            || samples == super::software::SAMPLES
+            || draw
+                .attachments()
+                .any(|image| self.uses_packed_samples(image))
             || !draw.occlusion_counts.is_empty()
             || packed_565
         {

@@ -47,7 +47,11 @@ impl Renderer {
             && from == to
             && image.format() == front.format()
         {
-            self.copy_rect(image, super::full(image), &front, 0, 0)?;
+            if image.sample_count() == 1 {
+                self.copy_rect(image, super::full(image), &front, 0, 0)?;
+            } else {
+                self.resolve_color(image, &front)?;
+            }
         } else if let Some(visible_source) = from.intersection(src_bounds) {
             let dirty = dirty.unwrap_or(std::slice::from_ref(&visible_source));
             let mut clips = Vec::new();
@@ -71,6 +75,7 @@ impl Renderer {
                 && from.right.abs_diff(from.left) == to.right.abs_diff(to.left)
                 && from.bottom.abs_diff(from.top) == to.bottom.abs_diff(to.top)
                 && front.format() == image.format()
+                && image.sample_count() == 1
             {
                 let x = |v| (i64::from(from.left) + i64::from(v) - i64::from(to.left)) as u32;
                 let y = |v| (i64::from(from.top) + i64::from(v) - i64::from(to.top)) as u32;

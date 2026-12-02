@@ -166,6 +166,29 @@ impl Probe {
                 )));
             }
         }
+        // A preceding COPY present gives the canvas a retained client-area front.
+        let size = 64;
+        let previous = Image::new(size, size, F::Argb8888).map_err(js)?;
+        self.renderer
+            .present_copy_image(&previous, None, None, None, None)
+            .map_err(js)?;
+        let factory = Factory::for_renderer(SdkProfile::D3d9, Default::default(), &self.renderer);
+        let mut params = PresentationParameters::windowed(size, size, F::Argb8888);
+        params.multisample = 4;
+        let mut d = factory.create_device(1, 1, params).map_err(js)?;
+        d.clear(&mut self.renderer, &[], Some([1., 0., 0., 1.]), None, None)
+            .map_err(js)?;
+        let frame = d
+            .present_when_ready(&mut self.renderer, PresentRequest::full())
+            .await
+            .map_err(|error| {
+                js(format!(
+                    "four-sample present after a COPY present failed: {error:?}"
+                ))
+            })?;
+        if frame.status != PresentStatus::Presented {
+            return Err(js("four-sample frame after COPY was not accepted"));
+        }
         Ok(())
     }
 }

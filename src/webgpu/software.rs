@@ -66,6 +66,37 @@ impl PackedSurface {
     }
 }
 
+struct SlabUniforms {
+    first: wgpu::Buffer,
+    rest: Vec<wgpu::Buffer>,
+}
+
+impl SlabUniforms {
+    fn new<const N: usize>(
+        device: &wgpu::Device,
+        surface: &PackedSurface,
+        params: impl Fn(&SampleSlab) -> [u32; N],
+    ) -> Self {
+        Self {
+            first: uniform(device, &params(&surface.first)),
+            rest: surface
+                .rest
+                .iter()
+                .map(|slab| uniform(device, &params(slab)))
+                .collect(),
+        }
+    }
+
+    fn zip<'a>(
+        &'a self,
+        surface: &'a PackedSurface,
+    ) -> impl Iterator<Item = (&'a SampleSlab, &'a wgpu::Buffer)> {
+        surface
+            .slabs()
+            .zip(std::iter::once(&self.first).chain(&self.rest))
+    }
+}
+
 pub(super) fn format_supported(format: PixelFormat) -> bool {
     color_kind(format).is_some() || depth_kind(format).is_some()
 }
@@ -237,9 +268,31 @@ impl Renderer {
             return Ok(surface.packed.clone());
         }
         self.software.prune();
+        let packed = self.allocate_packed_surface(image, 0)?;
+        self.software
+            .surfaces
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        self.software.surfaces.insert(
+            image.id(),
+            Surface {
+                owner: image.downgrade(),
+                packed: packed.clone(),
+                sampled: None,
+            },
+        );
+        Ok(packed)
+    }
+
+    fn allocate_packed_surface(
+        &self,
+        image: &Image,
+        staging_pitch: u32,
+    ) -> Result<Rc<PackedSurface>> {
         let row_size = packed_row_size(image);
-        let rows_per_slab =
-            u64::from(image.height()).min(self.packed_storage_limit() / row_size) as u32;
+        let rows_per_slab = u64::from(image.height())
+            .min(self.packed_storage_limit() / row_size.max(u64::from(staging_pitch)))
+            as u32;
         if rows_per_slab == 0 {
             return Err(RenderError::OutOfMemory);
         }
@@ -260,34 +313,13 @@ impl Renderer {
                 .step_by(rows_per_slab as usize)
                 .map(allocate),
         );
-        let packed = Rc::new(PackedSurface { first, rest });
-        self.software
-            .surfaces
-            .try_reserve(1)
-            .map_err(|_| RenderError::OutOfMemory)?;
-        self.software.surfaces.insert(
-            image.id(),
-            Surface {
-                owner: image.downgrade(),
-                packed: packed.clone(),
-                sampled: None,
-            },
-        );
-        Ok(packed)
+        Ok(Rc::new(PackedSurface { first, rest }))
     }
 
     fn packed_storage_limit(&self) -> u64 {
         self.limits
             .max_buffer_size
             .min(self.limits.max_storage_buffer_binding_size)
-    }
-
-    fn packed_software_buffer(&self, image: &Image) -> Result<wgpu::Buffer> {
-        let size = packed_row_size(image) * u64::from(image.height());
-        if size > self.packed_storage_limit() {
-            return Err(RenderError::OutOfMemory);
-        }
-        Ok(self.packed_buffer(size))
     }
 
     fn packed_buffer(&self, size: u64) -> wgpu::Buffer {
@@ -336,15 +368,10 @@ impl Renderer {
         } else {
             None
         };
-        let packed = native
-            .is_none()
-            .then(|| self.packed_surface(image))
-            .transpose()?;
-        let buffers = native.iter().map(|native| &native.words).chain(
-            packed
-                .iter()
-                .flat_map(|surface| surface.slabs().map(|slab| &slab.words)),
-        );
+        let packed = match &native {
+            Some(native) => native.packed.clone(),
+            None => self.packed_surface(image)?,
+        };
         let mut constants = [0u32; 12];
         constants[..4].copy_from_slice(&raw);
         constants[4..8].copy_from_slice(&layout.widths);
@@ -375,7 +402,8 @@ impl Renderer {
         {
             native.read(&mut self.software.native, &self.device, &mut encoder);
         }
-        for samples in buffers {
+        for slab in packed.slabs() {
+            let samples = &slab.words;
             let (groups, guarded) = self.clear_software_dispatch(samples, predicate)?;
             constants[9] = groups[0] * 64;
             let params = uniform(&self.device, &constants);
@@ -552,21 +580,11 @@ impl Renderer {
         } else {
             Some(self.software_native_color(source)?)
         };
-        let packed = imported
-            .is_none()
-            .then(|| self.packed_surface(source))
-            .transpose()?;
-        let rows = packed
-            .as_ref()
-            .map_or(source.height(), |surface| surface.slab_at(0).rows);
-        let slabs = imported
-            .iter()
-            .map(|native| (0, source.height(), &native.words))
-            .chain(packed.iter().flat_map(|surface| {
-                surface
-                    .slabs()
-                    .map(|slab| (slab.first_row, slab.rows, &slab.words))
-            }));
+        let packed = match &imported {
+            Some(native) => native.packed.clone(),
+            None => self.packed_surface(source)?,
+        };
+        let rows = packed.slab_at(0).rows;
         let to = self.realize(dest, predicate.is_none())?;
         let format = to.gpu.texture.format();
         let bytes = format
@@ -630,7 +648,8 @@ impl Renderer {
                 rows_per_image: None,
             },
         };
-        for (first_row, rows, from) in slabs {
+        for slab in packed.slabs() {
+            let rows = slab.rows;
             params[1] = rows;
             let uniform = uniform(&self.device, &params);
             let groups = [
@@ -639,7 +658,7 @@ impl Renderer {
             ];
             let guarded = self.guard_software_dispatch(predicate, groups)?;
             let mut image = to.gpu.texture.as_image_copy();
-            image.origin.y = first_row;
+            image.origin.y = slab.first_row;
             let extent = super::image::extent(source.width(), rows);
             if guarded.is_some() {
                 encoder.copy_texture_to_buffer(image, linear, extent);
@@ -648,7 +667,7 @@ impl Renderer {
                 &mut encoder,
                 &self.device,
                 &pipeline,
-                &[from, &staging, &uniform],
+                &[&slab.words, &staging, &uniform],
                 groups,
                 guarded.as_ref(),
             );

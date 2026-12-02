@@ -1,7 +1,10 @@
-use super::{COLOR, ColorLayout, Kind, OUTPUT, RASTER, color_kind, encode, kernel, uniform};
+use super::{
+    COLOR, ColorLayout, Kind, OUTPUT, PackedSurface, RASTER, SlabUniforms, color_kind, encode,
+    kernel,
+};
 use crate::{
-    graphics::{Image, PixelFormat, RenderError},
-    webgpu::{Renderer, Resident, Result},
+    graphics::{Image, PixelFormat},
+    webgpu::{Renderer, Resident, Result, image},
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -27,8 +30,8 @@ struct ColorTransfer {
 pub(super) struct Color<'a> {
     resident: Rc<Resident>,
     image: &'a Image,
-    pub(super) words: wgpu::Buffer,
-    size: wgpu::Buffer,
+    pub(super) packed: Rc<PackedSurface>,
+    uniforms: SlabUniforms,
     raw: Option<RawColor>,
 }
 
@@ -64,48 +67,30 @@ impl Renderer {
 
     pub(super) fn software_native_color<'a>(&mut self, image: &'a Image) -> Result<Color<'a>> {
         let resident = self.realize(image, false)?;
-        let words = self.packed_software_buffer(image)?;
-        let raw = if self.raw_color_transfer(image) {
+        let raw = self.raw_color_transfer(image).then(|| {
             let bytes = image.format().bytes_per_pixel();
             let pitch =
                 (image.width() * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let size = u64::from(pitch) * u64::from(image.height());
-            if size
-                > self
-                    .limits
-                    .max_buffer_size
-                    .min(self.limits.max_storage_buffer_binding_size)
-            {
-                return Err(RenderError::OutOfMemory);
-            }
-            let linear = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("D3D11 native typed color staging rows"),
-                size,
-                usage: wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            Some(RawColor {
-                linear,
-                pitch,
-                bytes,
-            })
-        } else {
-            None
-        };
-        let params = raw
-            .as_ref()
-            .map_or([image.sample_count(), 0], |raw| [raw.pitch / 4, raw.bytes]);
-        let size = uniform(
-            &self.device,
-            &[image.width(), image.height(), params[0], params[1]],
-        );
+            (bytes, pitch)
+        });
+        let packed = self.allocate_packed_surface(image, raw.map_or(0, |(_, pitch)| pitch))?;
+        let uniforms = SlabUniforms::new(&self.device, &packed, |slab| {
+            let [lanes, row] = raw
+                .map_or([image.sample_count(), slab.first_row], |(bytes, pitch)| {
+                    [pitch / 4, bytes]
+                });
+            [image.width(), slab.rows, lanes, row]
+        });
+        let raw = raw.map(|(bytes, pitch)| RawColor {
+            linear: self.packed_buffer(u64::from(pitch) * u64::from(packed.slab_at(0).rows)),
+            pitch,
+            bytes,
+        });
         Ok(Color {
             resident,
             image,
-            words,
-            size,
+            packed,
+            uniforms,
             raw,
         })
     }
@@ -139,11 +124,6 @@ impl Color<'_> {
     ) {
         if let Some(raw) = &self.raw {
             let texture = &self.resident.gpu.texture;
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                raw.copy_buffer(),
-                texture.size(),
-            );
             let pipeline = state.import.get_or_insert_with(|| {
                 kernel(
                     device,
@@ -152,17 +132,23 @@ impl Color<'_> {
                     "import_texels",
                 )
             });
-            encode(
-                encoder,
-                device,
-                pipeline,
-                &[&self.words, &raw.linear, &self.size],
-                [
-                    self.image.width().div_ceil(8),
-                    self.image.height().div_ceil(8),
-                ],
-                None,
-            );
+            for (slab, size) in self.uniforms.zip(&self.packed) {
+                let mut source = texture.as_image_copy();
+                source.origin.y = slab.first_row;
+                encoder.copy_texture_to_buffer(
+                    source,
+                    raw.copy_buffer(),
+                    image::extent(self.image.width(), slab.rows),
+                );
+                encode(
+                    encoder,
+                    device,
+                    pipeline,
+                    &[&slab.words, &raw.linear, size],
+                    [self.image.width().div_ceil(8), slab.rows.div_ceil(8)],
+                    None,
+                );
+            }
             return;
         }
         let transfer = self.transfer(state, device);
@@ -176,32 +162,30 @@ impl Color<'_> {
                 usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
                 ..Default::default()
             });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("D3D11 native sample read"),
-            layout: &transfer.read.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.words.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.size.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&raw),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&transfer.read);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(
-            self.image.width().div_ceil(8),
-            self.image.height().div_ceil(8),
-            1,
-        );
+        for (slab, size) in self.uniforms.zip(&self.packed) {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("D3D11 native sample read"),
+                layout: &transfer.read.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: slab.words.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: size.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&raw),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&transfer.read);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(self.image.width().div_ceil(8), slab.rows.div_ceil(8), 1);
+        }
     }
 
     pub(super) fn write(
@@ -219,48 +203,58 @@ impl Color<'_> {
                     "export_texels",
                 )
             });
-            encode(
-                encoder,
-                device,
-                pipeline,
-                &[&self.words, &raw.linear, &self.size],
-                [
-                    self.image.width().div_ceil(8 * (4 / raw.bytes).max(1)),
-                    self.image.height().div_ceil(8),
-                ],
-                None,
-            );
             let texture = &self.resident.gpu.texture;
-            encoder.copy_buffer_to_texture(
-                raw.copy_buffer(),
-                texture.as_image_copy(),
-                texture.size(),
-            );
+            for (slab, size) in self.uniforms.zip(&self.packed) {
+                encode(
+                    encoder,
+                    device,
+                    pipeline,
+                    &[&slab.words, &raw.linear, size],
+                    [
+                        self.image.width().div_ceil(8 * (4 / raw.bytes).max(1)),
+                        slab.rows.div_ceil(8),
+                    ],
+                    None,
+                );
+                let mut dest = texture.as_image_copy();
+                dest.origin.y = slab.first_row;
+                encoder.copy_buffer_to_texture(
+                    raw.copy_buffer(),
+                    dest,
+                    image::extent(self.image.width(), slab.rows),
+                );
+            }
             return;
         }
         let transfer = self.transfer(state, device);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("D3D11 native sample write"),
-            layout: &transfer.write.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.words.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.size.as_entire_binding(),
-                },
-            ],
-        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("D3D11 software raster color transfer"),
             color_attachments: &[Some(self.resident.color_attachment(None))],
             ..Default::default()
         });
         pass.set_pipeline(&transfer.write);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
+        let layout = transfer.write.get_bind_group_layout(0);
+        for (slab, size) in self.uniforms.zip(&self.packed) {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("D3D11 native sample write"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: slab.words.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: size.as_entire_binding(),
+                    },
+                ],
+            });
+            if slab.rows != self.image.height() {
+                pass.set_scissor_rect(0, slab.first_row, self.image.width(), slab.rows);
+            }
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -328,7 +322,7 @@ fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {{
     if any(id.xy >= size.xy) {{ return; }}
     let base = (id.x + id.y * size.x) * size.z;
     for (var sample = 0u; sample < size.z; sample++) {{
-        let sample_value = textureLoad(pixels, vec2<i32>(id.xy), {load_argument});
+        let sample_value = textureLoad(pixels, vec2<i32>(i32(id.x), i32(id.y + size.w)), {load_argument});
         let raw = raster_encode_color({read_bits}, {width}, {read_kind}u);
         let packed = raster_pack_color(raw, {width});
         let first = (base + sample) * {words}u;
@@ -357,7 +351,7 @@ fn screen(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {{
 @fragment
 fn write_native(@builtin(position) position: vec4<f32>{sample_input}) -> @location(0) vec4<{component}> {{
     let pixel = vec2<u32>(position.xy);
-    let base = (pixel.x + pixel.y * size.x) * size.z;
+    let base = (pixel.x + (pixel.y - size.w) * size.x) * size.z;
     let first = (base + {sample_index}) * {words}u;
     var packed: vec4<u32>;
     for (var word = 0u; word < {words}u; word++) {{

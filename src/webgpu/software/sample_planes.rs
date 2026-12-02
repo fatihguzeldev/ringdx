@@ -131,22 +131,16 @@ impl Planes {
         texture: &wgpu::Texture,
         base_array_layer: u32,
     ) -> Result<()> {
-        let packed = renderer.uses_packed_samples(image);
-        let slabs = packed.then(|| renderer.packed_surface(image)).transpose()?;
-        let native = (!packed)
+        let native = (!renderer.uses_packed_samples(image))
             .then(|| renderer.software_native_color(image))
             .transpose()?;
-        if let Some(native) = &native {
-            native.read(&mut renderer.software.native, &renderer.device, encoder);
-        }
-        let sources = native
-            .iter()
-            .map(|native| (0, image.height(), &native.words))
-            .chain(slabs.iter().flat_map(|surface| {
-                surface
-                    .slabs()
-                    .map(|slab| (slab.first_row, slab.rows, &slab.words))
-            }));
+        let packed = match &native {
+            Some(native) => {
+                native.read(&mut renderer.software.native, &renderer.device, encoder);
+                native.packed.clone()
+            }
+            None => renderer.packed_surface(image)?,
+        };
         let device = &renderer.device;
         let samples = image.sample_count();
         let write = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -169,7 +163,7 @@ impl Planes {
             )
         });
         let [r, g, b, a] = self.color.widths;
-        for (first_row, rows, words) in sources {
+        for slab in packed.slabs() {
             let params = uniform(
                 device,
                 &[
@@ -180,7 +174,7 @@ impl Planes {
                     self.color.words(),
                     self.color.kind as u32,
                     samples,
-                    first_row,
+                    slab.first_row,
                 ],
             );
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -189,7 +183,7 @@ impl Planes {
                 entries: &[
                     Entry {
                         binding: 0,
-                        resource: words.as_entire_binding(),
+                        resource: slab.words.as_entire_binding(),
                     },
                     Entry {
                         binding: 1,
@@ -204,7 +198,7 @@ impl Planes {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(image.width().div_ceil(8), rows.div_ceil(8), 1);
+            pass.dispatch_workgroups(image.width().div_ceil(8), slab.rows.div_ceil(8), 1);
         }
         Ok(())
     }

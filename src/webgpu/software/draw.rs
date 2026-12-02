@@ -403,7 +403,7 @@ impl Renderer {
                 Some(self.software_native_color(image)?)
             };
             let words = match &native {
-                Some(native) => AttachmentWords::Single(native.words.clone()),
+                Some(native) => AttachmentWords::Packed(native.packed.clone()),
                 None => AttachmentWords::Packed(self.packed_surface(image)?),
             };
             let bytes = u64::from(image.width())
@@ -639,7 +639,7 @@ impl Renderer {
             _ => None,
         };
         let depth = match (&native_depth, draw.depth) {
-            (Some(native), _) => AttachmentWords::Single(native.words.clone()),
+            (Some(native), _) => AttachmentWords::Packed(native.packed.clone()),
             (None, Some(image)) => AttachmentWords::Packed(self.packed_surface(image)?),
             _ => AttachmentWords::Single(
                 self.software

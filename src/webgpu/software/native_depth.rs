@@ -1,4 +1,4 @@
-use super::{OUTPUT, RASTER, kernel, uniform};
+use super::{OUTPUT, PackedSurface, RASTER, SampleSlab, SlabUniforms, kernel};
 use crate::{
     graphics::{Image, RenderError},
     webgpu::{Renderer, Resident, Result},
@@ -19,8 +19,8 @@ struct Transfer {
 pub(super) struct Depth<'a> {
     resident: Rc<Resident>,
     image: &'a Image,
-    pub(super) words: wgpu::Buffer,
-    size: wgpu::Buffer,
+    pub(super) packed: Rc<PackedSurface>,
+    uniforms: SlabUniforms,
 }
 
 impl Renderer {
@@ -29,21 +29,24 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let resident = self.realize(image, false)?;
-        let words = self.packed_software_buffer(image)?;
-        let size = uniform(
-            &self.device,
-            &[
+        let packed = self.allocate_packed_surface(image, 0)?;
+        let uniforms = SlabUniforms::new(&self.device, &packed, |slab| {
+            [
                 image.width(),
-                image.height(),
+                slab.rows,
                 image.sample_count(),
                 super::depth_words(image.format()),
-            ],
-        );
+                slab.first_row,
+                0,
+                0,
+                0,
+            ]
+        });
         Ok(Depth {
             resident,
             image,
-            words,
-            size,
+            packed,
+            uniforms,
         })
     }
 }
@@ -56,15 +59,15 @@ impl Depth<'_> {
         )
     }
 
-    fn buffers(&self) -> [Entry<'_>; 2] {
+    fn buffers<'a>(slab: &'a SampleSlab, size: &'a wgpu::Buffer) -> [Entry<'a>; 2] {
         [
             Entry {
                 binding: 0,
-                resource: self.words.as_entire_binding(),
+                resource: slab.words.as_entire_binding(),
             },
             Entry {
                 binding: 1,
-                resource: self.size.as_entire_binding(),
+                resource: size.as_entire_binding(),
             },
         ]
     }
@@ -95,30 +98,29 @@ impl Depth<'_> {
             .format()
             .has_stencil()
             .then(|| view(Aspect::StencilOnly));
-        let mut entries = self.buffers().to_vec();
-        entries.push(Entry {
-            binding: 2,
-            resource: BindingResource::TextureView(&depth),
-        });
-        if let Some(view) = &stencil {
+        for (slab, size) in self.uniforms.zip(&self.packed) {
+            let mut entries = Vec::with_capacity(4);
+            entries.extend(Self::buffers(slab, size));
             entries.push(Entry {
-                binding: 3,
-                resource: BindingResource::TextureView(view),
+                binding: 2,
+                resource: BindingResource::TextureView(&depth),
             });
+            if let Some(view) = &stencil {
+                entries.push(Entry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(view),
+                });
+            }
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("D3D11 native depth reads"),
+                layout: &transfer.read.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&transfer.read);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(self.image.width().div_ceil(8), slab.rows.div_ceil(8), 1);
         }
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("D3D11 native depth reads"),
-            layout: &transfer.read.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&transfer.read);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(
-            self.image.width().div_ceil(8),
-            self.image.height().div_ceil(8),
-            1,
-        );
     }
 
     pub(super) fn write(
@@ -151,23 +153,28 @@ impl Depth<'_> {
             }),
             ..Default::default()
         });
-        let mut draw = |pipeline: &wgpu::RenderPipeline| {
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("D3D11 native depth writes"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &self.buffers(),
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.set_stencil_reference(255);
-            pass.draw(0..3, 0..1);
-        };
-        if depth_write {
-            draw(transfer.depth.as_ref().unwrap());
-        }
-        if stencil_write {
-            for pipeline in transfer.stencil.as_ref().unwrap() {
-                draw(pipeline);
+        pass.set_stencil_reference(255);
+        for (slab, size) in self.uniforms.zip(&self.packed) {
+            if slab.rows != self.image.height() {
+                pass.set_scissor_rect(0, slab.first_row, self.image.width(), slab.rows);
+            }
+            let mut draw = |pipeline: &wgpu::RenderPipeline| {
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("D3D11 native depth writes"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &Self::buffers(slab, size),
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            if depth_write {
+                draw(transfer.depth.as_ref().unwrap());
+            }
+            if stencil_write {
+                for pipeline in transfer.stencil.as_ref().unwrap() {
+                    draw(pipeline);
+                }
             }
         }
     }

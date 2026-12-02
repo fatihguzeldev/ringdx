@@ -799,7 +799,7 @@ impl Render for Renderer {
                 mip: color,
                 render_target,
                 blendable: emulated
-                    || format == crate::graphics::TypedFormat::Bgr565Unorm
+                    || format.packed16_channels().is_some()
                     || flags.contains(Flags::BLENDABLE),
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4) || software_four,
                 sample_count_eight: software_eight,
@@ -1379,9 +1379,10 @@ impl Render for Renderer {
                 return Err(RenderError::Unsupported);
             }
             let mut values = clear.color.ok_or(RenderError::InvalidCall)?;
-            if typed == Some(crate::graphics::TypedFormat::Bgr565Unorm) {
-                use crate::graphics::typed_format::{decode_bgr565, encode_bgr565};
-                values = decode_bgr565(encode_bgr565(values));
+            if let Some(format) = typed
+                && format.packed16_channels().is_some()
+            {
+                values = format.decode_packed16(format.encode_packed16(values));
             }
             self.flush()?;
             let resource = self.realize(clear.target, true)?;

@@ -13,14 +13,16 @@ enum Upload {
     Raw,
     Rgb32 { alpha: [u8; 4] },
     Norm16 { signed: bool },
-    Bgr565,
+    Packed16(F),
 }
 
 impl Layout {
     pub(super) fn select(format: F, features: wgpu::Features) -> Option<Self> {
         let normalized_16 = features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
         let (format, upload) = match format {
-            F::Bgr565Unorm => (W::Rgba32Float, Upload::Bgr565),
+            format if format.packed16_channels().is_some() => {
+                (W::Rgba32Float, Upload::Packed16(format))
+            }
             F::Rgb32Float => (
                 W::Rgba32Float,
                 Upload::Rgb32 {
@@ -76,7 +78,7 @@ impl Layout {
     pub(super) fn color_attachment(format: F, features: wgpu::Features) -> Option<(W, Flags)> {
         let layout = Self::select(format, features)?;
         let support = layout.format.guaranteed_format_features(features);
-        if !matches!(layout.upload, Upload::Raw | Upload::Bgr565)
+        if !matches!(layout.upload, Upload::Raw | Upload::Packed16(_))
             || !support
                 .allowed_usages
                 .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
@@ -140,8 +142,8 @@ impl Layout {
                                         decoded.extend_from_slice(&alpha);
                                     }
                                 }
-                                Upload::Bgr565 => {
-                                    append_bgr565(row, &mut decoded);
+                                Upload::Packed16(format) => {
+                                    append_packed16(format, row, &mut decoded);
                                 }
                                 Upload::Norm16 { signed } => {
                                     for component in row.chunks_exact(2) {
@@ -207,15 +209,19 @@ fn raw_format(format: F) -> Option<W> {
         F::R8Snorm => W::R8Snorm,
         F::R8Sint => W::R8Sint,
         F::Rgb9E5Float => W::Rgb9e5Ufloat,
-        F::Rgb32Float | F::Rgb32Uint | F::Rgb32Sint | F::Bgr565Unorm => return None,
+        F::Rgb32Float
+        | F::Rgb32Uint
+        | F::Rgb32Sint
+        | F::Bgr565Unorm
+        | F::Bgra5551Unorm
+        | F::Bgra4444Unorm => return None,
     })
 }
 
-pub(super) fn append_bgr565(row: &[u8], decoded: &mut Vec<u8>) {
-    use crate::graphics::typed_format::decode_bgr565;
+pub(super) fn append_packed16(format: F, row: &[u8], decoded: &mut Vec<u8>) {
     for word in row.chunks_exact(2) {
-        decoded.extend_from_slice(bytemuck::bytes_of(&decode_bgr565(u16::from_le_bytes(
-            word.try_into().unwrap(),
-        ))));
+        decoded.extend_from_slice(bytemuck::bytes_of(
+            &format.decode_packed16(u16::from_le_bytes(word.try_into().unwrap())),
+        ));
     }
 }

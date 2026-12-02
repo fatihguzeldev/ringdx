@@ -638,7 +638,7 @@ impl Renderer {
                 layout.words(),
                 bytes,
                 match source.format() {
-                    PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm) => 2,
+                    PixelFormat::Typed(packed) if packed.packed16_channels().is_some() => 2,
                     _ => u32::from(format == super::image::COLOR),
                 },
                 source.sample_count(),

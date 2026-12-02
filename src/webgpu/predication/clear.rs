@@ -46,9 +46,10 @@ impl Renderer {
         };
         let mut words = [0u32; 8];
         if let Some(mut color) = color {
-            if target.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm) {
-                use crate::graphics::typed_format::{decode_bgr565, encode_bgr565};
-                color = decode_bgr565(encode_bgr565(color));
+            if let PixelFormat::Typed(format) = target.format()
+                && format.packed16_channels().is_some()
+            {
+                color = format.decode_packed16(format.encode_packed16(color));
             }
             let sample = format.sample_type(None, Some(self.device.features()));
             let integers = matches!(

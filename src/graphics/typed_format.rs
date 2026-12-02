@@ -42,6 +42,8 @@ pub enum TypedFormat {
     R8Sint = 64,
     Rgb9E5Float = 67,
     Bgr565Unorm = 85,
+    Bgra5551Unorm = 86,
+    Bgra4444Unorm = 115,
 }
 
 impl TypedFormat {
@@ -107,7 +109,9 @@ impl TypedFormat {
             | Self::R16Uint
             | Self::R16Snorm
             | Self::R16Sint
-            | Self::Bgr565Unorm => 2,
+            | Self::Bgr565Unorm
+            | Self::Bgra5551Unorm
+            | Self::Bgra4444Unorm => 2,
             Self::R8Uint | Self::R8Snorm | Self::R8Sint => 1,
         }
     }
@@ -125,6 +129,8 @@ impl TypedFormat {
                 | Self::Rgba16Sint
                 | Self::Rgb10A2Unorm
                 | Self::Rgb10A2Uint
+                | Self::Bgra5551Unorm
+                | Self::Bgra4444Unorm
                 | Self::Rgba8Uint
                 | Self::Rgba8Snorm
                 | Self::Rgba8Sint
@@ -185,20 +191,63 @@ fn normalized_16_expansion_keeps_single_step_and_signed_endpoints() {
     assert!(normalized_16(32767u16.to_le_bytes(), false) < 0.5);
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn decode_bgr565(word: u16) -> [f32; 4] {
-    [
-        f32::from(word >> 11) / 31.,
-        f32::from((word >> 5) & 63) / 63.,
-        f32::from(word & 31) / 31.,
-        1.,
-    ]
+#[cfg(any(target_arch = "wasm32", test))]
+impl TypedFormat {
+    pub(crate) fn packed16_channels(self) -> Option<[u32; 4]> {
+        match self {
+            Self::Bgr565Unorm => Some([5, 6, 5, 0]),
+            Self::Bgra5551Unorm => Some([5, 5, 5, 1]),
+            Self::Bgra4444Unorm => Some([4; 4]),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn decode_packed16(self, word: u16) -> [f32; 4] {
+        let widths = self.packed16_channels().unwrap();
+        let mut color = [0., 0., 0., 1.];
+        let mut offset = 0;
+        for lane in [2, 1, 0, 3] {
+            let width = widths[lane];
+            if width != 0 {
+                let maximum = (1u16 << width) - 1;
+                color[lane] = f32::from((word >> offset) & maximum) / f32::from(maximum);
+            }
+            offset += width;
+        }
+        color
+    }
+
+    pub(crate) fn encode_packed16(self, color: [f32; 4]) -> u16 {
+        let widths = self.packed16_channels().unwrap();
+        let mut word = 0;
+        let mut offset = 0;
+        for lane in [2, 1, 0, 3] {
+            let width = widths[lane];
+            if width != 0 {
+                let maximum = (1u16 << width) - 1;
+                let value = f64::from(color[lane].clamp(0., 1.)) * f64::from(maximum);
+                word |= (value.round_ties_even() as u16) << offset;
+            }
+            offset += width;
+        }
+        word
+    }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn encode_bgr565(color: [f32; 4]) -> u16 {
-    let quantize = |value: f32, max: u16| {
-        (f64::from(value.clamp(0., 1.)) * f64::from(max)).round_ties_even() as u16
-    };
-    (quantize(color[0], 31) << 11) | (quantize(color[1], 63) << 5) | quantize(color[2], 31)
+#[cfg(test)]
+mod tests {
+    use super::TypedFormat;
+
+    #[test]
+    fn packed_colors_round_trip_without_changing_bits() {
+        for format in [
+            TypedFormat::Bgr565Unorm,
+            TypedFormat::Bgra5551Unorm,
+            TypedFormat::Bgra4444Unorm,
+        ] {
+            for word in 0..=u16::MAX {
+                assert_eq!(format.encode_packed16(format.decode_packed16(word)), word);
+            }
+        }
+    }
 }

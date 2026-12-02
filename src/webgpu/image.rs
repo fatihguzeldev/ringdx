@@ -234,14 +234,14 @@ pub(super) fn upload(
                 PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => {
                     return Err(RenderError::Unsupported);
                 }
-                PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm) => {
+                PixelFormat::Typed(format) if format.packed16_channels().is_some() => {
                     let row_bytes = width * 16;
                     let mut converted = Vec::new();
                     converted
                         .try_reserve_exact(row_bytes * height)
                         .map_err(|_| RenderError::OutOfMemory)?;
                     for row in bytes.chunks(pitch) {
-                        super::typed::append_bgr565(&row[..width * 2], &mut converted);
+                        super::typed::append_packed16(format, &row[..width * 2], &mut converted);
                     }
                     write(
                         queue,

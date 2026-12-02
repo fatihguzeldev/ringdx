@@ -581,7 +581,7 @@ impl Renderer {
         let samples = first.sample_count();
         let software_target = draw.targets.iter().flatten().any(|target| {
             super::software::emulates_color(target.format())
-                || target.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm)
+                || matches!(target.format(), PixelFormat::Typed(format) if format.packed16_channels().is_some())
         });
         let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
         let captured = indirect.is_some_and(|args| args.captured.is_some());

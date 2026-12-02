@@ -21,9 +21,11 @@ impl Renderer {
         }
         let depth = matches!(image.format(), PixelFormat::Z16 | PixelFormat::Z32Float);
 
-        let bgr565 =
-            image.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm);
-        let pixel_bytes = if bgr565 {
+        let packed16 = match image.format() {
+            PixelFormat::Typed(format) if format.packed16_channels().is_some() => Some(format),
+            _ => None,
+        };
+        let pixel_bytes = if packed16.is_some() {
             16
         } else if depth || matches!(image.format(), PixelFormat::Typed(_)) {
             image.format().bytes_per_pixel()
@@ -89,12 +91,12 @@ impl Renderer {
             .zip(native.chunks_exact_mut(image.pitch() as usize))
         {
             let green = image::green_bits(image.format());
-            if bgr565 {
+            if let Some(format) = packed16 {
                 for (raw, dest) in src.chunks_exact(16).zip(dst.chunks_exact_mut(2)) {
                     let color = std::array::from_fn(|lane| {
                         f32::from_le_bytes(raw[lane * 4..][..4].try_into().unwrap())
                     });
-                    let bits = crate::graphics::typed_format::encode_bgr565(color);
+                    let bits = format.encode_packed16(color);
                     dest.copy_from_slice(&bits.to_le_bytes());
                 }
             } else if green != 0 {

@@ -163,7 +163,7 @@ const fn typed(format: Typed) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Typed(format))
 }
 
-pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 68] = [
+pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 70] = [
     (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
     (40, PixelFormat::Z32Float),
@@ -244,6 +244,8 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 68] = [
     typed(Typed::R8Sint),
     typed(Typed::Rgb9E5Float),
     typed(Typed::Bgr565Unorm),
+    typed(Typed::Bgra5551Unorm),
+    typed(Typed::Bgra4444Unorm),
 ];
 
 #[derive(Clone, Copy)]

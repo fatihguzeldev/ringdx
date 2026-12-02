@@ -60,7 +60,7 @@ impl Probe {
 
     pub async fn verify_d3d11_draw_statistics(&mut self) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferUsage, Device, InputElement, PipelineStatistics, Texture2DDesc, TextureBind, TextureUsage},
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, DepthStencilDesc, Device, InputElement, PipelineStatistics, StreamOutputElement, StreamOutputStatistics, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage},
             dxgi::{AdapterDesc, Factory},
             graphics::{
                 Cull,
@@ -197,6 +197,123 @@ impl Probe {
             let actual = context.get_pipeline_statistics(&query).map_err(js)?;
             if actual != Some(expected) {
                 return Err(js(format!("Measured tessellation factor {factor}, enabled={enabled}: {actual:?}, expected {expected:?}")));
+            }
+        }
+
+        let disabled_depth = device.create_depth_stencil_state(DepthStencilDesc {
+            depth_enable: false,
+            depth_write: false,
+            ..Default::default()
+        }).map_err(js)?;
+        context.set_depth_stencil_state(Some(&disabled_depth), 0).map_err(js)?;
+        context.set_hull_shader(None).map_err(js)?;
+        context.set_domain_shader(None).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_pixel_shader(None).map_err(js)?;
+        context.set_viewport(None).map_err(js)?;
+        context.set_render_target(None).map_err(js)?;
+        let stream = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::vertex_shader(),
+            &[StreamOutputElement {
+                semantic: Some("COLOR"), semantic_index: 0, first_component: 3,
+                components: 1, output_slot: 0,
+            }], &[4], false,
+        ).map_err(js)?;
+        let feedback = device.create_buffer(BufferDesc {
+            byte_width: 24, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+        }, None).map_err(js)?;
+        for (output, indexed, enabled) in [
+            (false, false, true), (true, false, true), (true, true, true), (true, true, false),
+        ] {
+            context.set_topology(Some(if indexed { Assembly::TriangleStrip } else { Assembly::Triangles })).map_err(js)?;
+            context.set_geometry_shader(output.then_some(&stream)).map_err(js)?;
+            let targets = [Some(StreamOutputTarget { buffer: &feedback, offset: 0 })];
+            context.set_stream_output_targets(if output { &targets } else { &[] }).map_err(js)?;
+            context.set_predication((!enabled).then_some(&blocked), false).map_err(js)?;
+            let query = device.create_pipeline_statistics_query().map_err(js)?;
+            let stream_query = device.create_stream_output_statistics(None).map_err(js)?;
+            context.begin_pipeline_statistics(&query).map_err(js)?;
+            context.begin_stream_output_statistics(&stream_query).map_err(js)?;
+            if indexed {
+                context.draw_indexed(renderer, 7, 0, 0).map_err(js)?;
+            } else {
+                context.draw(renderer, 3, 0).map_err(js)?;
+            }
+            context.end_stream_output_statistics(renderer, &stream_query).map_err(js)?;
+            context.end_pipeline_statistics(renderer, &query).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let vertices = 3 * u64::from(enabled) * if indexed { 2 } else { 1 };
+            let expected = PipelineStatistics {
+                ia_vertices: vertices, ia_primitives: vertices / 3, vs_invocations: vertices,
+                ..Default::default()
+            };
+            let actual = context.get_pipeline_statistics(&query).map_err(js)?;
+            let emitted = u64::from(output) * vertices / 3;
+            let stream_expected = StreamOutputStatistics {
+                primitives_written: emitted, primitives_storage_needed: emitted,
+            };
+            let written = context.get_stream_output_statistics_data(&stream_query).map_err(js)?;
+            if actual != Some(expected) || written != Some(stream_expected) {
+                return Err(js(format!("Measured no raster (SO={output}, indexed={indexed}, enabled={enabled}): {actual:?}, {written:?}, expected {expected:?}, {stream_expected:?}")));
+            }
+        }
+        context.set_predication(None, false).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        let feedback = device.create_buffer(BufferDesc {
+            byte_width: 192, bind: BufferBind::STREAM_OUTPUT | BufferBind::VERTEX,
+            usage: BufferUsage::Default,
+        }, None).map_err(js)?;
+        let fields = ["SV_Position", "COLOR"].map(|semantic| StreamOutputElement {
+            semantic: Some(semantic), semantic_index: 0, first_component: 0,
+            components: 4, output_slot: 0,
+        });
+        let stream = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::vertex_shader(), &fields, &[32], false,
+        ).map_err(js)?;
+        context.set_geometry_shader(Some(&stream)).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        context.set_geometry_shader(None).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&feedback), 32, 0).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_viewport(Some(Viewport {
+            x: 0., y: 0., width: 4., height: 4., near: 0., far: 1.,
+        })).map_err(js)?;
+        let arguments = device.create_indirect_buffer(
+            BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 0, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+        let writer = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(3)).map_err(js)?;
+        context.set_compute_shader(Some(&writer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let query = device.create_pipeline_statistics_query().map_err(js)?;
+        for auto in [true, false] {
+            context.begin_pipeline_statistics(&query).map_err(js)?;
+            if auto {
+                let reads = renderer.statistics().readbacks;
+                context.draw_auto(renderer).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Measured DrawAuto read the stream cursor on the host"));
+                }
+            } else {
+                context.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await.map_err(js)?;
+            }
+            context.end_pipeline_statistics(renderer, &query).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let expected = PipelineStatistics {
+                ia_vertices: 3, ia_primitives: 1, vs_invocations: 3,
+                clipping_invocations: 1, clipping_primitives: 1, ps_invocations: 1,
+                ..Default::default()
+            };
+            let actual = context.get_pipeline_statistics(&query).map_err(js)?;
+            if actual != Some(expected) {
+                return Err(js(format!("Measured indirect draw (DrawAuto={auto}): {actual:?}, expected {expected:?}")));
             }
         }
         Ok(())

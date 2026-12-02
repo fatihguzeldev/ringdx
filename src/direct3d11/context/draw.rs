@@ -120,7 +120,7 @@ impl ContextState {
                 .ok_or(Error::INVALID_ARGUMENT)?;
             streams[input.slot as usize] = Some(Stream {
                 slot: input.slot,
-                data: binding.resource.bytes.borrow().clone(),
+                data: binding.resource.snapshot()?,
                 byte_offset: binding.offset,
                 stride: binding.stride,
                 per_instance: input.per_instance,
@@ -133,7 +133,8 @@ impl ContextState {
             let slot = buffer.slot as usize;
             slots[stage][slot] = bindings.constants[stage][slot]
                 .as_ref()
-                .map(|resource| resource.bytes.borrow().clone());
+                .map(|resource| resource.snapshot())
+                .transpose()?;
         }
         let mut textures: [Vec<_>; 2] = Default::default();
         for texture in pipeline.textures() {
@@ -163,10 +164,12 @@ impl ContextState {
             depth: bindings.depth.clone(),
             pipeline,
             streams,
-            indices: bindings.index.as_ref().map(|bound| Elements {
-                data: bound.resource.bytes.borrow().clone(),
-                byte_offset: bound.offset,
-                format: bound.format,
+            indices: bindings.index.as_ref().and_then(|bound| {
+                bound.resource.try_snapshot().map(|data| Elements {
+                    data,
+                    byte_offset: bound.offset,
+                    format: bound.format,
+                })
             }),
             constants,
             textures,

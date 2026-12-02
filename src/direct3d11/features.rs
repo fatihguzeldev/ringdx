@@ -194,7 +194,7 @@ struct Coverage(u32);
 
 impl Coverage {
     // A path is added only after all mandatory behavior in that group is qualified.
-    const RINGDX: Self = Self(0);
+    const RINGDX: Self = Self(Path::BufferMapping.bit());
 
     fn qualifies(&self, level: FeatureLevel, available: DeviceLimits) -> bool {
         let required = level.minimum_limits();

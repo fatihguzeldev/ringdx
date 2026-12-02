@@ -1,5 +1,9 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
-use std::{cell::RefCell, ops::BitOr, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::{BitOr, Range},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferBind(pub u32);
@@ -26,6 +30,35 @@ impl BitOr for BufferBind {
 pub enum BufferUsage {
     Default,
     Immutable,
+    Dynamic,
+    Staging(CpuAccess),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuAccess {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+impl CpuAccess {
+    pub(super) fn permits(self, mode: MapMode) -> bool {
+        matches!(
+            (self, mode),
+            (Self::Read | Self::ReadWrite, MapMode::Read)
+                | (Self::Write | Self::ReadWrite, MapMode::Write)
+                | (Self::ReadWrite, MapMode::ReadWrite)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMode {
+    Read,
+    Write,
+    ReadWrite,
+    WriteDiscard,
+    WriteNoOverwrite,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +70,22 @@ pub struct BufferDesc {
 
 pub(super) struct BufferStorage {
     pub(super) desc: BufferDesc,
-    pub(super) bytes: RefCell<Rc<[u8]>>,
+    bytes: RefCell<Rc<[u8]>>,
+    mapped: Cell<bool>,
+}
+
+impl BufferStorage {
+    pub(super) fn is_mapped(&self) -> bool {
+        self.mapped.get()
+    }
+
+    pub(super) fn snapshot(&self) -> Result<Rc<[u8]>> {
+        self.try_snapshot().ok_or(Error::INVALID_CALL)
+    }
+
+    pub(super) fn try_snapshot(&self) -> Option<Rc<[u8]>> {
+        (!self.is_mapped()).then(|| self.bytes.borrow().clone())
+    }
 }
 
 #[derive(Clone)]
@@ -60,12 +108,14 @@ impl Buffer {
 impl Device {
     pub fn create_buffer(&self, desc: BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
         self.dxgi_device().check_live()?;
-        if desc.byte_width == 0 || desc.bind.0 == 0 {
+        let staging = matches!(desc.usage, BufferUsage::Staging(_));
+        if desc.byte_width == 0 || (desc.bind.0 == 0) != staging {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if self
-            .feature_level()
-            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+        if !staging
+            && self
+                .feature_level()
+                .is_some_and(|level| level <= FeatureLevel::Level9_3)
             && desc.bind.0.count_ones() != 1
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -92,6 +142,7 @@ impl Device {
             Rc::new(BufferStorage {
                 desc,
                 bytes: RefCell::new(bytes),
+                mapped: Cell::new(false),
             }),
         ))
     }
@@ -103,14 +154,154 @@ impl ImmediateContext {
         if !self.0.same_object(&buffer.0) || buffer.desc().usage != BufferUsage::Default {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if buffer.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
         let replacement = copy_contents(buffer.desc().byte_width, Some(bytes))?;
+        self.replace_buffer_bytes(buffer, replacement);
+        Ok(())
+    }
+
+    pub fn map_buffer(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferMapping> {
+        self.0.dxgi_device().check_live()?;
+        if !self.0.same_object(&buffer.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let desc = buffer.desc();
+        let allowed = match desc.usage {
+            BufferUsage::Dynamic => {
+                mode == MapMode::WriteDiscard
+                    || (mode == MapMode::WriteNoOverwrite && desc.bind != BufferBind::CONSTANT)
+            }
+            BufferUsage::Staging(access) => access.permits(mode),
+            _ => false,
+        };
+        if !allowed {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let previous = buffer.1.snapshot()?;
+        let bytes = if mode == MapMode::Read {
+            MappingBytes::Read(previous)
+        } else {
+            let initial = (mode != MapMode::WriteDiscard).then_some(previous.as_ref());
+            MappingBytes::Write(copy_bytes(desc.byte_width, initial)?)
+        };
+        buffer.1.mapped.set(true);
+        self.0.context_state().buffer_updated(&buffer.1);
+        Ok(BufferMapping {
+            buffer: buffer.clone(),
+            mode,
+            bytes,
+        })
+    }
+
+    pub fn copy_buffer(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
+        self.check_buffer_copy(dst, src)?;
+        if dst.desc().byte_width != src.desc().byte_width {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.replace_buffer_bytes(dst, src.1.snapshot()?);
+        Ok(())
+    }
+
+    pub fn copy_buffer_region(
+        &self,
+        dst: &Buffer,
+        dst_offset: u32,
+        src: &Buffer,
+        region: Range<u32>,
+    ) -> Result<()> {
+        self.check_buffer_copy(dst, src)?;
+        let src_bytes = src.1.snapshot()?;
+        let source = src_bytes
+            .get(region.start as usize..region.end as usize)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let start = dst_offset as usize;
+        let end = start
+            .checked_add(source.len())
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let previous = dst.1.snapshot()?;
+        if end > previous.len() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if !source.is_empty() {
+            let mut replacement = copy_bytes(dst.desc().byte_width, Some(&previous))?;
+            replacement[start..end].copy_from_slice(source);
+            self.replace_buffer_bytes(dst, replacement.into());
+        }
+        Ok(())
+    }
+
+    fn check_buffer_copy(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if !self.0.same_object(&src.0)
+            || !self.0.same_object(&dst.0)
+            || src.same_object(dst)
+            || dst.desc().usage == BufferUsage::Immutable
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if src.1.is_mapped() || dst.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    fn replace_buffer_bytes(&self, buffer: &Buffer, replacement: Rc<[u8]>) {
         *buffer.1.bytes.borrow_mut() = replacement;
         self.0.context_state().buffer_updated(&buffer.1);
+    }
+}
+
+enum MappingBytes {
+    Read(Rc<[u8]>),
+    Write(Vec<u8>),
+}
+
+pub struct BufferMapping {
+    buffer: Buffer,
+    mode: MapMode,
+    bytes: MappingBytes,
+}
+
+impl BufferMapping {
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match &self.bytes {
+            MappingBytes::Read(data) => Some(data),
+            MappingBytes::Write(data) if self.mode == MapMode::ReadWrite => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn bytes_mut(&mut self) -> Option<&mut [u8]> {
+        match &mut self.bytes {
+            MappingBytes::Write(data) => Some(data),
+            MappingBytes::Read(_) => None,
+        }
+    }
+
+    pub fn unmap(mut self) -> Result<()> {
+        let device = &self.buffer.0;
+        device.dxgi_device().check_live()?;
+        if let MappingBytes::Write(data) = &mut self.bytes {
+            *self.buffer.1.bytes.borrow_mut() = std::mem::take(data).into();
+        }
         Ok(())
     }
 }
 
+impl Drop for BufferMapping {
+    fn drop(&mut self) {
+        self.buffer.1.mapped.set(false);
+        self.buffer.0.context_state().buffer_updated(&self.buffer.1);
+    }
+}
+
 fn copy_contents(count: u32, initial: Option<&[u8]>) -> Result<Rc<[u8]>> {
+    Ok(copy_bytes(count, initial)?.into())
+}
+
+fn copy_bytes(count: u32, initial: Option<&[u8]>) -> Result<Vec<u8>> {
     let count = count as usize;
     let initial = initial
         .map(|source| source.get(..count).ok_or(Error::INVALID_ARGUMENT))
@@ -124,5 +315,8 @@ fn copy_contents(count: u32, initial: Option<&[u8]>) -> Result<Rc<[u8]>> {
     } else {
         bytes.resize(count, 0);
     }
-    Ok(bytes.into())
+    Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests;

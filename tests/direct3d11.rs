@@ -459,7 +459,7 @@ fn shader_and_input_layout_objects_validate_stages_semantics_and_owners() {
 #[test]
 fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submission() {
     use ringdx::{
-        direct3d11::{BufferBind, BufferDesc, BufferUsage, InputElement},
+        direct3d11::{BufferBind, BufferDesc, BufferUsage, InputElement, MapMode},
         dxgi,
         graphics::{
             Cull, PixelFormat,
@@ -540,7 +540,7 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
         .create_buffer(
             BufferDesc {
                 byte_width: 164,
-                usage: BufferUsage::Default,
+                usage: BufferUsage::Dynamic,
                 bind: BufferBind::VERTEX,
             },
             Some(&[11; 164]),
@@ -577,7 +577,15 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
         .unwrap();
     context.draw_instanced(&mut queue, 3, 1, 2, 5).unwrap();
 
-    context.update_buffer(&vertex_data, &[22; 164]).unwrap();
+    let mut mapped = context
+        .map_buffer(&vertex_data, MapMode::WriteDiscard)
+        .unwrap();
+    mapped.bytes_mut().unwrap().fill(22);
+    assert_eq!(
+        context.draw_instanced(&mut queue, 3, 1, 2, 5),
+        Err(Error::INVALID_CALL)
+    );
+    mapped.unmap().unwrap();
     context.update_buffer(&constants, &[44; 16]).unwrap();
     ready(chain.present(&mut queue, 0, 0)).unwrap();
     let second_storage = chain.get_buffer(0).unwrap().storage_id();

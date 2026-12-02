@@ -428,6 +428,35 @@ pub fn compute_group_statistics_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_all_buffer_srvs_shader() -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..128 {
+        code.extend([0x0300_00a1, 0x0010_7000, slot]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0400_009e, 0x0011_e000, 0, 4,
+        0x0400_189c, 0x0011_e000, 1, 0x4444,
+        0x0200_0068, 1, 0x0400_009b, 1, 1, 1,
+        0x0500_0036, 0x0010_0012, 0, 0x4001, 0,
+    ]);
+    for slot in 0..128 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0700_00a5, 0x0010_0022, 0, 0x4001, 0, 0x0010_7006, slot,
+            0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_001a, 0,
+        ]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 0, 0x4001, 0, 0x0010_000a, 0,
+        0x0700_00a4, 0x0011_e0f2, 1, 0x4001, 0, 0x0010_0006, 0,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn coherent_compute_shader(coherent: bool, texture: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut code = vec![

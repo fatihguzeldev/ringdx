@@ -1,0 +1,62 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_compute_buffer_srvs(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(287)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let shader = device.create_compute_shader(&modern_shader_bytes::compute_all_buffer_srvs_shader())
+            .map_err(|error| js(format!("128 buffer SRV shader creation: {error:?}")))?;
+        let data: [[u32; 4]; 129] = std::array::from_fn(|i| [i as u32, 0xdead_beef, 0, 0]);
+        let sources = device.create_storage_buffer(
+            BufferDesc { byte_width: size_of_val(&data) as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default },
+            BufferLayout::Raw, Some(bytemuck::bytes_of(&data)),
+        ).map_err(js)?;
+        let output = device.create_storage_buffer(
+            BufferDesc { byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Structured { stride: 4 }, None,
+        ).map_err(js)?;
+        let words = device.create_buffer_unordered_access_view(&output, 0..1).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 4, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let desc = Texture2DDesc { width: 1, height: 1, mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint), bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default };
+        let image = device.create_texture_2d(desc, None).map_err(js)?;
+        let image_view = device.create_texture_unordered_access_view(&image, 0).map_err(js)?;
+        let image_read = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&words)).map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(1, Some(&image_view)).map_err(js)?;
+        for aliases in [false, true] {
+            for slot in 0..128u32 {
+                let first = if aliases {4} else {4 * (slot + 1)};
+                let view = device.create_buffer_shader_resource_view(&sources, first..first + 1)
+                    .map_err(|error| js(format!("128 buffer SRV slot {slot}, element {first}: {error:?}")))?;
+                ctx.set_compute_shader_resource(slot, Some(&view)).map_err(js)?;
+            }
+            ctx.dispatch(renderer, [1,1,1]).map_err(|error| js(format!("All 128 buffer SRVs: {error:?}")))?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let expected: u32 = if aliases {128} else {8256};
+            if map.bytes().unwrap() != expected.to_le_bytes() {
+                return Err(js(format!("128 buffer SRVs (aliases={aliases}): {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            ctx.copy_texture_2d(renderer, &image_read, &image).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &image_read, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != expected.to_le_bytes() {
+                return Err(js(format!("Mixed typed UAV resource alongside 128 buffer SRVs: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

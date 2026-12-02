@@ -197,6 +197,10 @@ impl Renderer {
                 max_color_attachment_bytes_per_sample,
                 128
             ),
+            max_compute_workgroup_storage_size: available!(
+                max_compute_workgroup_storage_size,
+                32_768
+            ),
             max_compute_invocations_per_workgroup: available!(
                 max_compute_invocations_per_workgroup,
                 1_024

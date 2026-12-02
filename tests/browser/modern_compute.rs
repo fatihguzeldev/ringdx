@@ -115,6 +115,35 @@ impl Probe {
             map.unmap().map_err(js)?;
         }
         verify_gpu_index_draw(&mut self.renderer, &device, &output).await?;
+        let shared = device
+            .create_compute_shader(&modern_shader_bytes::compute_workgroup_exchange_shader())
+            .map_err(js)?;
+        context
+            .update_buffer(&output, bytemuck::bytes_of(&initial))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&shared)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&view))
+            .map_err(js)?;
+        context
+            .dispatch(&mut self.renderer, [2, 1, 1])
+            .map_err(js)?;
+        context
+            .copy_buffer_with_renderer(&mut self.renderer, &dest, &output)
+            .map_err(js)?;
+        let mapping = context
+            .map_buffer_with_renderer(&mut self.renderer, &dest, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let mut exchanged = initial;
+        exchanged[3..11].copy_from_slice(&[13, 14, 11, 12, 13, 14, 11, 12]);
+        if mapping.bytes().unwrap() != bytemuck::bytes_of(&exchanged) {
+            return Err(js(format!(
+                "compute group-shared exchange differed: {:?}",
+                mapping.bytes()
+            )));
+        }
+        mapping.unmap().map_err(js)?;
         verify_gpu_uniform_draws(&mut self.renderer, &device).await?;
         verify_indirect_dispatch(&mut self.renderer, &device).await
     }

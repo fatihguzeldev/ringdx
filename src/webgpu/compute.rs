@@ -446,6 +446,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         .zip(group_limits)
         .any(|(size, limit)| size > limit)
         || group.into_iter().product::<u32>() > limits.max_compute_invocations_per_workgroup
+        || shader.workgroup_storage_bytes() > limits.max_compute_workgroup_storage_size
         || matches!(dispatch.groups, DispatchGroups::Direct(groups)
             if groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension))
         || storage_count > limits.max_storage_buffers_per_shader_stage

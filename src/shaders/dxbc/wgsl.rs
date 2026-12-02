@@ -83,6 +83,8 @@ fn evaluate(op: Op, source: &[Source], stage: ShaderStage) -> String {
         Op::Not => return format!("~{a}"),
         Op::Or => return format!("{a} | {b}"),
         Op::Xor => return format!("{a} ^ {b}"),
+        Op::Min => return format!("dx_extremum({a}, {b}, false)"),
+        Op::Max => return format!("dx_extremum({a}, {b}, true)"),
         Op::IToF => return format!("bitcast<{BITS}>({FLOAT}(bitcast<vec4<i32>>({a})))"),
         Op::UToF => return format!("bitcast<{BITS}>({FLOAT}({a}))"),
         _ => {}
@@ -100,8 +102,6 @@ fn evaluate(op: Op, source: &[Source], stage: ShaderStage) -> String {
         Op::Fract => format!("fract({a})"),
         Op::Log2 => format!("log2({a})"),
         Op::Mad => format!("fma({a}, {b}, {c})"),
-        Op::Min => format!("min({a}, {b})"),
-        Op::Max => format!("max({a}, {b})"),
         Op::Mul => format!("{a} * {b}"),
         Op::Floor => format!("floor({a})"),
         Op::Ceil => format!("ceil({a})"),
@@ -370,6 +370,31 @@ pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<(String, u32), Sha
             let nan = (bits & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
             return bitcast<vec4<u32>>(select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), nan));
         }\n");
+    }
+    if [vertex, pixel].iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .any(|inst| matches!(inst.operation, Op::Min | Op::Max))
+    }) {
+        // Compare bits to avoid WGSL's finite-math assumptions. D3D compares denormals as signed zeros.
+        result.push_str(
+            "fn dx_float_key(bits: vec4<u32>) -> vec4<u32> {
+            let sign = vec4<u32>(0x80000000u);
+            let zero = (bits & vec4<u32>(0x7f800000u)) == vec4<u32>(0u);
+            let flushed = select(bits, bits & sign, zero);
+            return select(~flushed, flushed ^ sign, (flushed & sign) == vec4<u32>(0u));
+        }
+        fn dx_extremum(a: vec4<u32>, b: vec4<u32>, maximum: bool) -> vec4<u32> {
+            let a_nan = (a & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+            let b_nan = (b & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+            let ak = dx_float_key(a);
+            let bk = dx_float_key(b);
+            let compare = select((bk < ak), (bk > ak), maximum);
+            return select(select(select(a, b, compare), b, a_nan), a, b_nan);
+        }\n",
+        );
     }
     result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");
     for (i, varying) in varyings.iter().enumerate() {

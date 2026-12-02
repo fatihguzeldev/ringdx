@@ -642,6 +642,46 @@ pub fn geometry_vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn stream_output_format_shader(values: [[u32; 4]; 3]) -> Vec<u8> {
+    let mut instructions = vec![0x0400_0067, 0x0010_20f2, 0, 1]; // SV_Position
+    for register in 1..=3 {
+        instructions.extend([0x0300_0065, 0x0010_20f2, register]);
+    }
+    for (register, [x, y, z, w]) in [[0, 0, 0, 1.0f32.to_bits()]]
+        .into_iter()
+        .chain(values)
+        .enumerate()
+    {
+        instructions.extend([
+            0x0800_0036,
+            0x0010_20f2,
+            register as u32,
+            0x4002,
+            x,
+            y,
+            z,
+            w,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    let mut bytecode = shader(
+        0x0001_0050,
+        &[],
+        &[
+            ("SV_Position", 1, 0),
+            ("FLOAT", 0, 1),
+            ("UINT", 0, 2),
+            ("SINT", 0, 3),
+        ],
+        &instructions,
+    );
+    let output = u32::from_le_bytes(bytecode[36..40].try_into().unwrap()) as usize;
+    bytecode[output + 28 + 2 * 24] = 1;
+    bytecode[output + 28 + 3 * 24] = 2;
+    bytecode
+}
+
+#[allow(dead_code)]
 pub fn textured_vertex_shader(sample: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![

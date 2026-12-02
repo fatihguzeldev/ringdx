@@ -24,7 +24,7 @@ use wgpu::util::DeviceExt;
 
 mod passthrough;
 mod primitive_assembly;
-mod stream_output;
+pub(super) mod stream_output;
 
 use primitive_assembly::INDEXED_ASSEMBLY_PAGE;
 pub(super) use primitive_assembly::PrimitiveAssembly;

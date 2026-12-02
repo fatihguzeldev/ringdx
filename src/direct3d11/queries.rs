@@ -132,6 +132,7 @@ impl ImmediateContext {
 pub const FORMAT_BUFFER: u32 = 0x1;
 pub const FORMAT_IA_VERTEX_BUFFER: u32 = 0x2;
 pub const FORMAT_IA_INDEX_BUFFER: u32 = 0x4;
+pub const FORMAT_SO_BUFFER: u32 = 0x8;
 pub const FORMAT_TEXTURE1D: u32 = 0x10;
 pub const FORMAT_TEXTURE2D: u32 = 0x20;
 pub const FORMAT_TEXTURE3D: u32 = 0x40;
@@ -263,6 +264,7 @@ pub(super) struct FormatSupport {
     modern_draw: bool,
     shader_buffer_views: bool,
     depth_shader_views: bool,
+    stream_output: bool,
     textures: [TextureCapabilities; TEXTURE_FORMATS.len()],
 }
 
@@ -279,6 +281,7 @@ impl Default for FormatSupport {
             modern_draw: false,
             shader_buffer_views: false,
             depth_shader_views: false,
+            stream_output: false,
             textures: [TextureCapabilities::default(); TEXTURE_FORMATS.len()],
         }
     }
@@ -290,6 +293,7 @@ impl FormatSupport {
             modern_draw: renderer.supports_modern_draw(),
             shader_buffer_views: renderer.supports_shader_buffer_views(),
             depth_shader_views: renderer.supports_depth_shader_views(),
+            stream_output: renderer.supports_stream_output(),
             textures: TEXTURE_FORMATS.map(|(_, format)| {
                 let support = renderer.modern_texture_support(format);
                 TextureCapabilities {
@@ -423,9 +427,18 @@ impl FormatSupport {
         let vertex = super::shader::vertex_format_for_dxgi(format)
             .filter(|&vertex| super::shader::vertex_format_supported(level, vertex))
             .map_or(0, |_| FORMAT_IA_VERTEX_BUFFER);
+        let stream_output = if self.stream_output
+            && level.is_none_or(|level| level >= FeatureLevel::Level10_0)
+            && super::stream_output::format_supported(format)
+        {
+            FORMAT_SO_BUFFER
+        } else {
+            0
+        };
         texture
             | buffer
             | vertex
+            | stream_output
             | match format {
                 42 if level != Some(FeatureLevel::Level9_1) => FORMAT_IA_INDEX_BUFFER,
                 57 => FORMAT_IA_INDEX_BUFFER,

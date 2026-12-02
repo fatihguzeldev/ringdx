@@ -11,6 +11,7 @@ struct Cpu {
     modern: bool,
     buffers: bool,
     loss: DeviceLoss,
+    stream_output: bool,
     texture_roles: bool,
 }
 
@@ -25,6 +26,10 @@ impl Renderer for Cpu {
 
     fn supports_shader_buffer_views(&self) -> bool {
         self.buffers
+    }
+
+    fn supports_stream_output(&self) -> bool {
+        self.stream_output
     }
 
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
@@ -119,6 +124,38 @@ fn backend_with_no_modern_pipeline_does_not_advertise_formats() {
     assert_eq!(dev.check_format_support(42), Ok(0));
     assert_eq!(dev.check_format_support(87), Ok(0));
     assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(0));
+}
+
+#[test]
+fn stream_output_format_role_requires_the_backend_and_an_eligible_level() {
+    let dev = device(&Cpu {
+        modern: true,
+        stream_output: true,
+        ..Default::default()
+    });
+    for format in [2, 3, 4, 6, 7, 8, 16, 17, 18, 41, 42, 43] {
+        assert_ne!(
+            dev.check_format_support(format).unwrap() & FORMAT_SO_BUFFER,
+            0
+        );
+        assert_eq!(
+            dev.2.formats.supports(Some(FeatureLevel::Level9_3), format) & FORMAT_SO_BUFFER,
+            0
+        );
+        assert_ne!(
+            dev.2
+                .formats
+                .supports(Some(FeatureLevel::Level10_0), format)
+                & FORMAT_SO_BUFFER,
+            0
+        );
+    }
+    for format in [0, 1, 5, 9, 24, 28, 54, 62] {
+        assert_eq!(
+            dev.check_format_support(format).unwrap() & FORMAT_SO_BUFFER,
+            0
+        );
+    }
 }
 
 #[test]

@@ -2,6 +2,17 @@ use super::{Renderer, Result, bind, encode, kernel};
 use crate::graphics::{RenderError, modern::GeometryDraw};
 use wgpu::util::DeviceExt;
 
+type Declaration = [[u32; 4]; 129];
+
+pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
+    // The count pass binds the geometry arguments, four cursors and a write plan.
+    limits.max_storage_buffers_per_shader_stage >= 6
+        && limits.max_bindings_per_bind_group >= 7
+        && limits.max_uniform_buffer_binding_size >= size_of::<Declaration>() as u64
+        && limits.max_compute_workgroup_size_x >= 64
+        && limits.max_compute_invocations_per_workgroup >= 64
+}
+
 pub(super) struct State {
     prepare: wgpu::ComputePipeline,
     store: wgpu::ComputePipeline,
@@ -118,7 +129,7 @@ impl Renderer {
         );
         encode(encoder, &state.prepare, &group, [1, 1]);
         for (slot, layout, _, target, cursor) in &resources {
-            let mut declaration = [[0; 4]; 129];
+            let mut declaration: Declaration = [[0; 4]; 129];
             declaration[0] = [
                 *slot as u32,
                 layout.stride / 4,

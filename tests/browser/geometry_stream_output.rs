@@ -18,6 +18,7 @@ impl Probe {
         let factory =
             ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(234)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        verify_stream_output_formats(renderer, &device).await?;
         let context = device.immediate_context();
         let vertex = device
             .create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader())
@@ -490,6 +491,74 @@ impl Probe {
         }
         Ok(())
     }
+}
+
+async fn verify_stream_output_formats(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, CpuAccess, MapMode, StreamOutputElement,
+            StreamOutputTarget, queries::FORMAT_SO_BUFFER,
+        },
+        graphics::programmable::Assembly,
+    };
+
+    let values = [
+        [0x3f00_0000, 0xbf80_0000, 0x8000_0000, 0x7f80_0000],
+        [0xfedc_ba98, 77, 0x8000_0001, u32::MAX],
+        [(-77i32) as u32, (-1i32) as u32, i32::MIN as u32, i32::MAX as u32],
+    ];
+    let bytecode = modern_shader_bytes::stream_output_format_shader(values);
+    let vertex = device.create_vertex_shader(&bytecode).map_err(js)?;
+    let context = device.immediate_context();
+    context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+    context.set_topology(Some(Assembly::Points)).map_err(js)?;
+
+    let guard = [0xa234_5678u32; 10];
+    let desc = BufferDesc {
+        byte_width: size_of_val(&guard) as u32,
+        bind: BufferBind::STREAM_OUTPUT,
+        usage: BufferUsage::Default,
+    };
+    let make_target = || device.create_buffer(desc, Some(bytemuck::bytes_of(&guard))).map_err(js);
+    let staging = device.create_buffer(BufferDesc {
+        bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+    }, None).map_err(js)?;
+
+    for (components, formats) in (1..=4).zip([[41, 42, 43], [16, 17, 18], [6, 7, 8], [2, 3, 4]]) {
+        let elements = std::array::from_fn::<_, 3, _>(|slot| StreamOutputElement {
+            semantic: Some(["FLOAT", "UINT", "SINT"][slot]), semantic_index: 0, first_component: 0,
+            components, output_slot: slot as u8,
+        });
+        let geometry = device.create_geometry_shader_with_stream_output(
+            &bytecode, &elements, &[u32::from(components) * 4; 3], false,
+        ).map_err(js)?;
+        let targets = [make_target()?, make_target()?, make_target()?];
+        let bound = targets.each_ref().map(|buffer| Some(StreamOutputTarget { buffer, offset: 4 }));
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_stream_output_targets(&bound).map_err(js)?;
+        context.draw(renderer, 2, 0).map_err(js)?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        for ((target, format), values) in targets.iter().zip(formats).zip(values) {
+            if device.check_format_support(format).map_err(js)? & FORMAT_SO_BUFFER == 0 {
+                return Err(js(format!("Stream output role missing for format {format}")));
+            }
+            context.copy_buffer_with_renderer(renderer, &staging, target).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let lanes = usize::from(components);
+            let mut expected = guard;
+            expected[1..1+lanes].copy_from_slice(&values[..lanes]);
+            expected[1+lanes..1+2*lanes].copy_from_slice(&values[..lanes]);
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Stream output bytes differ for format {format}: {:x?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+    }
+    context.clear_state().map_err(js)?;
+    Ok(())
 }
 
 #[wasm_bindgen]

@@ -904,6 +904,10 @@ impl Render for Renderer {
         true
     }
 
+    fn supports_stream_output(&self) -> bool {
+        geometry::stream_output::supported(&self.limits)
+    }
+
     fn supports_modern_draw(&self) -> bool {
         true
     }

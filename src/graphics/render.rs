@@ -618,6 +618,15 @@ pub trait Renderer {
     ) -> Result<GpuStreamOutputStatistics, RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn supports_pipeline_statistics(&self) -> bool {
+        false
+    }
+    fn finish_pipeline_statistics(
+        &mut self,
+        _scope: &super::modern::BufferMemory,
+    ) -> Result<GpuPipelineStatistics, RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn finish_occlusion(
         &mut self,
         _scope: &super::modern::BufferMemory,
@@ -858,6 +867,87 @@ impl GpuStreamOutputStatistics {
     }
 
     pub fn read(&self) -> Option<Result<StreamOutputStatistics, RenderError>> {
+        self.0.get().copied()
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PipelineStatistics {
+    pub ia_vertices: u64,
+    pub ia_primitives: u64,
+    pub vs_invocations: u64,
+    pub gs_invocations: u64,
+    pub gs_primitives: u64,
+    pub clipping_invocations: u64,
+    pub clipping_primitives: u64,
+    pub ps_invocations: u64,
+    pub hs_invocations: u64,
+    pub ds_invocations: u64,
+    pub cs_invocations: u64,
+}
+
+impl PipelineStatistics {
+    pub const SIZE: usize = std::mem::size_of::<Self>();
+
+    pub(crate) const fn counters(self) -> [u64; 11] {
+        [
+            self.ia_vertices,
+            self.ia_primitives,
+            self.vs_invocations,
+            self.gs_invocations,
+            self.gs_primitives,
+            self.clipping_invocations,
+            self.clipping_primitives,
+            self.ps_invocations,
+            self.hs_invocations,
+            self.ds_invocations,
+            self.cs_invocations,
+        ]
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn from_counters(counters: [u64; 11]) -> Self {
+        let [
+            ia_vertices,
+            ia_primitives,
+            vs_invocations,
+            gs_invocations,
+            gs_primitives,
+            clipping_invocations,
+            clipping_primitives,
+            ps_invocations,
+            hs_invocations,
+            ds_invocations,
+            cs_invocations,
+        ] = counters;
+        Self {
+            ia_vertices,
+            ia_primitives,
+            vs_invocations,
+            gs_invocations,
+            gs_primitives,
+            clipping_invocations,
+            clipping_primitives,
+            ps_invocations,
+            hs_invocations,
+            ds_invocations,
+            cs_invocations,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct GpuPipelineStatistics(
+    std::sync::Arc<std::sync::OnceLock<Result<PipelineStatistics, RenderError>>>,
+);
+
+impl GpuPipelineStatistics {
+    pub fn finish(&self, value: Result<PipelineStatistics, RenderError>) {
+        let _ = self.0.set(value);
+    }
+
+    pub fn read(&self) -> Option<Result<PipelineStatistics, RenderError>> {
         self.0.get().copied()
     }
 }

@@ -3121,10 +3121,12 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
 mod output_merger;
 
 #[test]
-fn guest_stream_output_query_slots_preserve_descriptors_sizes_and_results() {
+fn guest_pipeline_and_stream_output_query_slots_preserve_sizes_and_results() {
     use crate::graphics::{
-        GpuPredicate, GpuStreamOutputStatistics, StreamOutputStatistics, modern::BufferMemory,
+        GpuPipelineStatistics, GpuPredicate, GpuStreamOutputStatistics, PipelineStatistics,
+        StreamOutputStatistics, modern::BufferMemory,
     };
+    const VALUE_BASE: u64 = 0x1234_5678_0000_0000;
 
     struct Queries;
     impl Renderer for Queries {
@@ -3136,6 +3138,30 @@ fn guest_stream_output_query_slots_preserve_descriptors_sizes_and_results() {
         }
         fn supports_occlusion_predicates(&self) -> bool {
             true
+        }
+        fn supports_pipeline_statistics(&self) -> bool {
+            true
+        }
+        fn finish_pipeline_statistics(
+            &mut self,
+            scope: &BufferMemory,
+        ) -> std::result::Result<GpuPipelineStatistics, RenderError> {
+            assert_eq!(scope.size(), 88);
+            let marker = GpuPipelineStatistics::default();
+            marker.finish(Ok(PipelineStatistics {
+                ia_vertices: VALUE_BASE + 1,
+                ia_primitives: VALUE_BASE + 2,
+                vs_invocations: VALUE_BASE + 3,
+                gs_invocations: VALUE_BASE + 4,
+                gs_primitives: VALUE_BASE + 5,
+                clipping_invocations: VALUE_BASE + 6,
+                clipping_primitives: VALUE_BASE + 7,
+                ps_invocations: VALUE_BASE + 8,
+                hs_invocations: VALUE_BASE + 9,
+                ds_invocations: VALUE_BASE + 10,
+                cs_invocations: VALUE_BASE + 11,
+            }));
+            Ok(marker)
         }
         fn finish_occlusion(
             &mut self,
@@ -3179,9 +3205,15 @@ fn guest_stream_output_query_slots_preserve_descriptors_sizes_and_results() {
         ))
         .unwrap();
         let context = memory::pointer(&host, out).unwrap();
-        for kind in 6u32..=15 {
+        for kind in std::iter::once(4).chain(6u32..=15) {
             let overflow = !kind.is_multiple_of(2);
-            let size = if overflow { 4 } else { 16 };
+            let size = if kind == 4 {
+                88
+            } else if overflow {
+                4
+            } else {
+                16
+            };
             let desc = [kind.to_le_bytes(), [0; 4]].concat();
             let input = host.store(0, &desc);
             let method = if overflow {
@@ -3277,6 +3309,11 @@ fn guest_stream_output_query_slots_preserve_descriptors_sizes_and_results() {
                     &[0, 0],
                 ))
                 .unwrap();
+            } else if kind == 4 {
+                let expected: Vec<u8> = (1..=11)
+                    .flat_map(|i| (VALUE_BASE + i).to_le_bytes())
+                    .collect();
+                assert_eq!(memory::read::<88>(&host, out).unwrap().as_slice(), expected);
             } else {
                 assert_eq!(
                     memory::read::<16>(&host, out).unwrap().as_slice(),

@@ -93,6 +93,7 @@ pub(super) struct Profile {
     pub(super) timestamp_frequency: Option<u64>,
     pub(super) occlusion_predicates: bool,
     pub(super) counted_occlusion: bool,
+    pub(super) pipeline_statistics: bool,
 }
 
 impl Profile {
@@ -103,6 +104,7 @@ impl Profile {
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
             occlusion_predicates: renderer.supports_occlusion_predicates(),
             counted_occlusion: renderer.supports_counted_occlusion(),
+            pipeline_statistics: renderer.supports_pipeline_statistics(),
             ..Self::default()
         }
     }

@@ -34,6 +34,8 @@ enum Command {
     EndCountedOcclusion(OcclusionQuery),
     BeginStreamOutputStatistics(StreamOutputStatisticsQuery),
     EndStreamOutputStatistics(StreamOutputStatisticsQuery),
+    BeginPipelineStatistics(super::PipelineStatisticsQuery),
+    EndPipelineStatistics(super::PipelineStatisticsQuery),
     StreamOutputs(stream_output::Targets),
     Predication(Predication),
     UavCounter(BufferMemory, u32),
@@ -71,9 +73,11 @@ pub struct DeferredContext {
     open_predicates: Vec<OcclusionPredicate>,
     open_counted: Vec<OcclusionQuery>,
     open_stream_statistics: Vec<StreamOutputStatisticsQuery>,
+    open_pipeline_statistics: Vec<super::PipelineStatisticsQuery>,
     predicate_starts: Vec<usize>,
     counted_starts: Vec<usize>,
     stream_statistics_starts: Vec<usize>,
+    pipeline_statistics_starts: Vec<usize>,
 }
 
 struct Recording {
@@ -82,6 +86,7 @@ struct Recording {
     predicate_starts: Vec<usize>,
     counted_starts: Vec<usize>,
     stream_statistics_starts: Vec<usize>,
+    pipeline_statistics_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -100,9 +105,11 @@ impl Device {
             open_predicates: Vec::new(),
             open_counted: Vec::new(),
             open_stream_statistics: Vec::new(),
+            open_pipeline_statistics: Vec::new(),
             predicate_starts: Vec::new(),
             counted_starts: Vec::new(),
             stream_statistics_starts: Vec::new(),
+            pipeline_statistics_starts: Vec::new(),
         })
     }
 }
@@ -380,6 +387,46 @@ impl DeferredContext {
         Ok(())
     }
 
+    pub fn begin_pipeline_statistics(
+        &mut self,
+        query: &super::PipelineStatisticsQuery,
+    ) -> Result<()> {
+        self.context.check_pipeline_statistics(query)?;
+        if self
+            .open_pipeline_statistics
+            .iter()
+            .any(|open| open.same_object(query))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.open_pipeline_statistics
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.pipeline_statistics_starts
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let start = self.commands.len();
+        self.record(Command::BeginPipelineStatistics(query.clone()))?;
+        self.pipeline_statistics_starts.push(start);
+        self.open_pipeline_statistics.push(query.clone());
+        Ok(())
+    }
+
+    pub fn end_pipeline_statistics(
+        &mut self,
+        query: &super::PipelineStatisticsQuery,
+    ) -> Result<()> {
+        self.context.check_pipeline_statistics(query)?;
+        let slot = self
+            .open_pipeline_statistics
+            .iter()
+            .position(|open| open.same_object(query))
+            .ok_or(Error::INVALID_CALL)?;
+        self.record(Command::EndPipelineStatistics(query.clone()))?;
+        self.open_pipeline_statistics.remove(slot);
+        Ok(())
+    }
+
     pub fn set_stream_output_targets(
         &mut self,
         requested: &[Option<super::StreamOutputTarget<'_>>],
@@ -606,7 +653,8 @@ impl DeferredContext {
             .try_reserve(
                 self.open_predicates.len()
                     + self.open_counted.len()
-                    + self.open_stream_statistics.len(),
+                    + self.open_stream_statistics.len()
+                    + self.open_pipeline_statistics.len(),
             )
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         if !restore_state {
@@ -624,12 +672,18 @@ impl DeferredContext {
                 .drain(..)
                 .map(Command::EndStreamOutputStatistics),
         );
+        self.commands.extend(
+            self.open_pipeline_statistics
+                .drain(..)
+                .map(Command::EndPipelineStatistics),
+        );
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             commands: std::mem::take(&mut self.commands),
             predicate_starts: std::mem::take(&mut self.predicate_starts),
             counted_starts: std::mem::take(&mut self.counted_starts),
             stream_statistics_starts: std::mem::take(&mut self.stream_statistics_starts),
+            pipeline_statistics_starts: std::mem::take(&mut self.pipeline_statistics_starts),
         })))
     }
 
@@ -743,6 +797,15 @@ impl Recording {
             predicate
         })
     }
+
+    fn pipeline_statistics(&self) -> impl Iterator<Item = &super::PipelineStatisticsQuery> {
+        self.pipeline_statistics_starts.iter().map(|&start| {
+            let Command::BeginPipelineStatistics(query) = &self.commands[start] else {
+                unreachable!()
+            };
+            query
+        })
+    }
 }
 
 impl CommandList {
@@ -827,6 +890,9 @@ impl<'a> Replay<'a> {
             || recording
                 .stream_statistics()
                 .any(StreamOutputStatisticsQuery::is_active)
+            || recording
+                .pipeline_statistics()
+                .any(super::PipelineStatisticsQuery::is_active)
         {
             return Err(Error::INVALID_CALL);
         }
@@ -882,6 +948,12 @@ impl<'a> Replay<'a> {
                 }
                 Command::EndStreamOutputStatistics(query) => {
                     context.end_stream_output_statistics(renderer, query)?
+                }
+                Command::BeginPipelineStatistics(query) => {
+                    context.begin_pipeline_statistics(query)?
+                }
+                Command::EndPipelineStatistics(query) => {
+                    context.end_pipeline_statistics(renderer, query)?
                 }
                 Command::Execute(state, work) => {
                     if self
@@ -961,6 +1033,9 @@ impl Drop for Replay<'_> {
             }
             for query in self.recording.stream_statistics() {
                 self.context.abandon_stream_output_statistics(query);
+            }
+            for query in self.recording.pipeline_statistics() {
+                self.context.abandon_pipeline_statistics(query);
             }
         }
         let mut previous = if self.restore_state {

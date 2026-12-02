@@ -46,6 +46,7 @@ pub(super) struct ContextState {
     pub(super) query_order: RefCell<super::queries::QueryOrder>,
     pub(super) occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
     pub(super) counted_occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
+    pub(super) pipeline_statistics: RefCell<Option<Rc<Vec<crate::graphics::modern::BufferMemory>>>>,
     pub(super) stream_output_queries:
         RefCell<Rc<Vec<crate::graphics::modern::StreamOutputQueryScope>>>,
 }
@@ -63,6 +64,7 @@ impl ContextState {
             query_order: RefCell::default(),
             occlusion: RefCell::default(),
             counted_occlusion: RefCell::default(),
+            pipeline_statistics: RefCell::default(),
             stream_output_queries: RefCell::default(),
         }
     }

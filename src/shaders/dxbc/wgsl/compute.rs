@@ -263,6 +263,10 @@ fn emit_buffer_at(
     } else {
         "read_write"
     };
+    // Different typed views of this declaration may update separate texels in one word.
+    let atomic = atomic
+        || (storage.access == StorageAccess::ReadWrite
+            && matches!(storage.kind, StorageKind::Typed { .. }));
     let word = if atomic { "atomic<u32>" } else { "u32" };
     writeln!(
         result,
@@ -310,16 +314,11 @@ fn emit_access(
         )
         .unwrap(),
         StorageKind::Typed { .. } => {
-            let start = if writable {
-                "bounds.x + address * bounds.z"
-            } else {
-                "bounds.x * 4u + ((bounds.w >> 5u) & 3u) + address * stride"
-            };
             writeln!(
                 result,
                 "    let stride = bounds.w & 31u;
     if stride == 0u || address >= bounds.y / stride {{ return vec2<u32>(0u); }}
-    return vec2<u32>({start}, bounds.z);
+    return vec2<u32>(bounds.x * 4u + ((bounds.w >> 5u) & 3u) + address * stride, bounds.z);
 }}"
             )
             .unwrap();
@@ -354,7 +353,7 @@ fn emit_access(
         item.clone()
     };
     let load = match kind {
-        StorageKind::Typed { component, .. } if !writable => {
+        StorageKind::Typed { component, .. } => {
             let item = format!("{buffer}[byte_index >> 2u]");
             let word = if atomic {
                 format!("atomicLoad(&{item})")
@@ -396,7 +395,11 @@ fn emit_access(
 }}"
     )
     .unwrap();
-    if writable {
+    if let StorageKind::Typed { component, .. } = kind
+        && writable
+    {
+        emit_typed_store(result, binding, buffer, bounds, component);
+    } else if writable {
         let write = if atomic {
             format!("atomicStore(&{item}, value[lane]);")
         } else {
@@ -413,6 +416,72 @@ fn emit_access(
         )
         .unwrap();
     }
+}
+
+fn emit_typed_store(
+    result: &mut String,
+    binding: &str,
+    buffer: &str,
+    bounds: &str,
+    component: TextureComponent,
+) {
+    let convert = match component {
+        TextureComponent::Float => "dx_buffer_store_float(value[lane], width, encoding)",
+        TextureComponent::Sint => "dx_buffer_texel_encode_sint(value[lane], width)",
+        TextureComponent::Uint => "min(value[lane], mask)",
+    };
+    write!(
+        result,
+        "
+fn cs_write_word{binding}(word: u32, bits: u32, mask: u32) {{
+    if mask == 0u {{ return; }}
+    let cell = &{buffer}[word];
+    if mask == 0xffffffffu {{
+        atomicStore(cell, bits);
+        return;
+    }}
+    var previous = atomicLoad(cell);
+    loop {{
+        let update = atomicCompareExchangeWeak(cell, previous, (previous & ~mask) | bits);
+        if update.exchanged {{ break; }}
+        previous = update.old_value;
+    }}
+}}
+
+fn cs_store{binding}(address: u32, offset: u32, value: {BITS}, count: u32) {{
+    let span = cs_range{binding}(address, offset);
+    let lanes = min(count, span.y);
+    let lane_bytes = ({bounds}.w >> 7u) & 7u;
+    var word = span.x >> 2u;
+    if lane_bytes == 4u {{
+        for (var lane = 0u; lane < lanes; lane++) {{
+            atomicStore(&{buffer}[word + lane], value[lane]);
+        }}
+        return;
+    }}
+    let encoding = {bounds}.w >> 10u;
+    var word_bits = 0u;
+    var word_mask = 0u;
+    for (var lane = 0u; lane < lanes; lane++) {{
+        let byte_index = span.x + lane * lane_bytes;
+        let next_word = byte_index >> 2u;
+        if next_word != word {{
+            cs_write_word{binding}(word, word_bits, word_mask);
+            word = next_word;
+            word_bits = 0u;
+            word_mask = 0u;
+        }}
+        let channel = select(vec2u((byte_index & 3u) * 8u, lane_bytes * 8u), dx_buffer_packed_bits(lane, encoding), lane_bytes == 0u);
+        let width = channel.y;
+        let mask = dx_buffer_texel_width_mask(width);
+        word_mask |= mask << channel.x;
+        word_bits |= ({convert} & mask) << channel.x;
+    }}
+    cs_write_word{binding}(word, word_bits, word_mask);
+}}
+"
+    )
+    .unwrap();
 }
 
 pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader, pixel_group: u32) {

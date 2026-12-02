@@ -76,7 +76,11 @@ pub(crate) struct BufferTexel {
 
 impl BufferTexel {
     pub(crate) fn writable(self) -> bool {
-        self.encoding == BufferEncoding::Scalar && self.lane_bytes == 4 && self.lanes != 3
+        match self.encoding {
+            BufferEncoding::BgraUnorm => false,
+            BufferEncoding::Scalar if self.lane_bytes == 4 => self.lanes != 3,
+            _ => true,
+        }
     }
 }
 

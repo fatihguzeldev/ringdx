@@ -1305,12 +1305,12 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
 }
 
 fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
-    let packed_buffer_reads = shaders.iter().any(|shader| {
-        shader.program.storage.iter().any(|usage| {
-            usage.access == StorageAccess::ReadOnly
-                && matches!(usage.kind, StorageKind::Typed { .. })
-        })
-    });
+    let mut typed_buffers = shaders
+        .iter()
+        .flat_map(|shader| &shader.program.storage)
+        .filter(|usage| matches!(usage.kind, StorageKind::Typed { .. }));
+    let packed_buffer_access = typed_buffers.clone().next().is_some();
+    let packed_buffer_writes = typed_buffers.any(|usage| usage.access == StorageAccess::ReadWrite);
     if shaders
         .iter()
         .flat_map(|shader| &shader.program.instructions)
@@ -1329,16 +1329,23 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
                 Op::BitExtract(_) | Op::BitInsert | Op::FloatToHalf | Op::HalfToFloat
             )
         })
-        || packed_buffer_reads
+        || packed_buffer_access
     {
         result.push_str(include_str!("wgsl/bit_conversions.wgsl"));
     }
-    if packed_buffer_reads {
+    if packed_buffer_access {
         result.push_str(
             &include_str!("../../graphics/normalized_color.wgsl")
                 .replace("normalized_color_ratio", "dx_buffer_normalized_ratio"),
         );
         result.push_str(include_str!("wgsl/buffer_texels.wgsl"));
+    }
+    if packed_buffer_writes {
+        result.push_str(
+            &include_str!("../../graphics/texel_encoding.wgsl")
+                .replace("texel_", "dx_buffer_texel_"),
+        );
+        result.push_str(include_str!("wgsl/buffer_stores.wgsl"));
     }
     if shaders.iter().any(|shader| {
         shader

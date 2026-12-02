@@ -487,6 +487,8 @@ impl Probe {
 
     pub async fn verify_d3d11_typed_uav_store_matrix(&mut self) -> Result<(), JsValue> {
         use ringdx::{
+            direct3d11::Device,
+            dxgi::{AdapterDesc, Factory},
             graphics::{
                 Renderer as _, TypedFormat as F,
                 modern::{Dispatch, DispatchGroups, StorageTexture, TextureDimension},
@@ -551,6 +553,10 @@ impl Probe {
             cases.push((format, 0x5555, float, unorm8, bits));
         }
         assert_eq!(cases.len(), 40);
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &self.renderer);
+        let mut buffer_cases = 0;
+
         for (format, component, values, words, bits) in cases {
             if !self.renderer.modern_texture_support(format).typed_uav_store {
                 return Err(js(format!("D3D11 required UAV store format unavailable: {format:?}")));
@@ -580,7 +586,18 @@ impl Probe {
                 }
                 Ok(())
             }).map_err(js)??;
+            let buffer_format = match format {
+                PixelFormat::Typed(format) => format,
+                PixelFormat::Abgr8888 => F::Rgba8Unorm,
+                PixelFormat::Rg8Unorm => F::Rg8Unorm,
+                PixelFormat::R8Unorm => F::R8Unorm,
+                PixelFormat::A8Unorm => continue,
+                _ => unreachable!(),
+            };
+            verify_buffer_uav_store(&mut self.renderer, &device, buffer_format, component, values, &packed[..size]).await?;
+            buffer_cases += 1;
         }
+        assert_eq!(buffer_cases, 39);
         Ok(())
     }
 
@@ -684,4 +701,50 @@ impl Probe {
         }).map_err(js)??;
         Ok(())
     }
+}
+
+
+async fn verify_buffer_uav_store(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    format: ringdx::graphics::TypedFormat,
+    component: u32,
+    values: [u32; 4],
+    packed: &[u8],
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, MapMode};
+
+    let ctx = device.immediate_context();
+    let size = packed.len();
+    let initial = (0..5 * size).map(|i| (i * 37 + 19) as u8).collect::<Vec<_>>();
+    let desc = BufferDesc {
+        byte_width: initial.len() as u32,
+        bind: BufferBind::UNORDERED_ACCESS,
+        usage: BufferUsage::Default,
+    };
+    let output = device.create_buffer(desc, Some(&initial)).map_err(js)?;
+    let view = device.create_typed_buffer_unordered_access_view(&output, format, 1..4)
+        .map_err(|error| js(format!("Required typed Buffer UAV {format:?}: {error:?}")))?;
+    let stage = device.create_buffer(BufferDesc {
+        bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+    }, None).map_err(js)?;
+    let shader = device.create_compute_shader(&modern_shader_bytes::compute_store_buffer_value(component, values))
+        .map_err(|error| js(format!("Typed Buffer UAV shader {format:?}: {error:?}")))?;
+    ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+    ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+    // All four invocations execute together. Adjacent 8/16-bit stores share a
+    // word, and the fourth dispatch lane must not disturb the trailing guard.
+    ctx.dispatch(renderer, [1, 1, 1])
+        .map_err(|error| js(format!("Typed Buffer UAV dispatch {format:?}: {error:?}")))?;
+    ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+    ctx.copy_buffer_with_renderer(renderer, &stage, &output).map_err(js)?;
+    let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+    let mut expected = initial;
+    for texel in expected[size..4 * size].chunks_exact_mut(size) {
+        texel.copy_from_slice(packed);
+    }
+    if map.bytes().unwrap() != expected {
+        return Err(js(format!("Typed Buffer UAV {format:?}: expected {expected:?}, got {:?}", map.bytes())));
+    }
+    map.unmap().map_err(js)
 }

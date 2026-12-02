@@ -62,10 +62,16 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
             } else {
                 format!("atomic_address{i}.y")
             };
-            (
-                target,
-                format!("cs_range{binding}(atomic_address{i}.x, {offset})"),
-            )
+            let span = format!("cs_range{binding}(atomic_address{i}.x, {offset})");
+            if matches!(storage.kind(), StorageKind::Typed { .. }) {
+                writeln!(result, "let atomic_span{i} = {span};").unwrap();
+                (
+                    target,
+                    format!("vec2u(atomic_span{i}.x >> 2u, atomic_span{i}.y)"),
+                )
+            } else {
+                (target, span)
+            }
         }
         AtomicTarget::Texture(slot) => (
             format!("_image{slot}"),

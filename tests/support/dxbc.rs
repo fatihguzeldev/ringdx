@@ -3898,6 +3898,20 @@ pub fn compute_store_texture_value_at(
 }
 
 #[allow(dead_code)]
+pub fn compute_store_buffer_value(component: u32, values: [u32; 4]) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_089c, 0x0011_e000, 0, component, // typed buffer u0
+        0x0200_005f, 0x0002_0012, // dcl_input vThreadID.x
+        0x0400_009b, 4, 1, 1,
+        0x0900_00a4, 0x0011_e0f2, 0, 0x0002_000a,
+        0x4002, values[0], values[1], values[2], values[3],
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn pixel_store_narrow_texture(value: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

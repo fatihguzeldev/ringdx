@@ -357,18 +357,40 @@ impl Renderer {
         if memory.cpu_contents().is_some() {
             return Ok(());
         }
+        let revision = memory.revision();
+        let data = self.read_buffer_region(memory, 0, memory.size()).await?;
+        if !memory.accept_readback(revision, data) {
+            return Err(RenderError::WouldBlock);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn read_buffer_region(
+        &mut self,
+        memory: &BufferMemory,
+        offset: u32,
+        size: u32,
+    ) -> Result<std::rc::Rc<[u8]>> {
+        if size == 0
+            || !offset.is_multiple_of(4)
+            || offset
+                .checked_add(size)
+                .is_none_or(|end| end > memory.size())
+        {
+            return Err(RenderError::InvalidCall);
+        }
         let source = self.realize_buffer_memory(memory)?;
         self.flush()?;
         let revision = memory.revision();
-        let size = source.size();
+        let copy_size = u64::from(size).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D buffer staging readback"),
-            size,
+            size: copy_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&source, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(&source, u64::from(offset), &staging, 0, copy_size);
         self.queue.submit([encoder.finish()]);
 
         let (done, wait) = futures_channel::oneshot::channel();
@@ -387,14 +409,14 @@ impl Renderer {
             .slice(..)
             .get_mapped_range()
             .map_err(|_| RenderError::DeviceLost)?;
-        let data = std::rc::Rc::from(&bytes[..memory.size() as usize]);
+        let data = std::rc::Rc::from(&bytes[..size as usize]);
         drop(bytes);
         staging.unmap();
-        if !memory.accept_readback(revision, data) {
+        self.stats.readbacks += 1;
+        if memory.revision() != revision {
             return Err(RenderError::WouldBlock);
         }
-        self.stats.readbacks += 1;
-        Ok(())
+        Ok(data)
     }
 }
 

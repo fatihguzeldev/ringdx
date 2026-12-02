@@ -570,6 +570,18 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn draw_modern_indirect_with_readback(
+        &mut self,
+        draw: &super::modern::Draw<'_>,
+        arguments: &super::modern::BufferMemory,
+        offset: u32,
+        scopes: &[super::modern::BufferMemory],
+    ) -> impl std::future::Future<Output = Result<(), RenderError>>
+    where
+        Self: Sized,
+    {
+        std::future::ready(self.draw_modern_indirect(draw, arguments, offset, scopes))
+    }
     fn draw_modern_auto(
         &mut self,
         _draw: &super::modern::Draw<'_>,

@@ -934,6 +934,17 @@ impl Render for Renderer {
         self.render_indirect(draw, arguments, offset, scopes)
     }
 
+    async fn draw_modern_indirect_with_readback(
+        &mut self,
+        draw: &crate::graphics::modern::Draw<'_>,
+        arguments: &crate::graphics::modern::BufferMemory,
+        offset: u32,
+        scopes: &[crate::graphics::modern::BufferMemory],
+    ) -> Result<()> {
+        self.render_indirect_with_readback(draw, arguments, offset, scopes)
+            .await
+    }
+
     fn draw_modern_auto(
         &mut self,
         draw: &crate::graphics::modern::Draw<'_>,

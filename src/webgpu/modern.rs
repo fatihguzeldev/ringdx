@@ -249,7 +249,69 @@ impl State {
     }
 }
 
+fn needs_cpu_indirect(draw: &Draw<'_>) -> bool {
+    draw.tessellation.is_some() || draw.geometry.is_some() || draw.pipeline.has_stepped_instances()
+}
+
+fn indirect_argument_range(
+    draw: &Draw<'_>,
+    arguments: &BufferMemory,
+    offset: u32,
+) -> Result<std::ops::Range<u32>> {
+    let size = if draw.indices.is_some() { 20 } else { 16 };
+    let end = offset
+        .checked_add(size)
+        .filter(|&end| offset.is_multiple_of(4) && end <= arguments.size())
+        .ok_or(RenderError::InvalidCall)?;
+    Ok(offset..end)
+}
+
 impl Renderer {
+    pub(super) async fn render_indirect_with_readback(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        offset: u32,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        if !needs_cpu_indirect(draw)
+            || arguments.is_initial_zero()
+            || arguments.cpu_contents().is_some()
+        {
+            return self.render_indirect(draw, arguments, offset, scopes);
+        }
+        self.live()?;
+        let range = indirect_argument_range(draw, arguments, offset)?;
+        let bytes = self
+            .read_buffer_region(arguments, offset, range.end - range.start)
+            .await?;
+        self.render_indirect_arguments(draw, &bytes, scopes)
+    }
+
+    fn render_indirect_arguments(
+        &mut self,
+        draw: &Draw<'_>,
+        data: &[u8],
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        let word = |index: usize| {
+            let start = index * 4;
+            u32::from_le_bytes(data[start..start + 4].try_into().unwrap())
+        };
+        let range = |first: u32, count: u32| {
+            Ok(first..first.checked_add(count).ok_or(RenderError::InvalidCall)?)
+        };
+        let indexed = draw.indices.is_some();
+        let packet = Draw {
+            range: range(word(2), word(0))?,
+            instances: range(word(if indexed { 4 } else { 3 }), word(1))?,
+            base_vertex: if indexed { word(3) as i32 } else { 0 },
+            raster: draw.raster.clone(),
+            ..*draw
+        };
+        self.render_modern_draw(&packet, scopes, None)
+    }
+
     pub(super) fn render_modern(&mut self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> Result<()> {
         self.render_modern_draw(draw, scopes, None)
     }
@@ -262,42 +324,24 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         self.live()?;
+        let range = indirect_argument_range(draw, arguments, offset)?;
         let indexed = draw.indices.is_some();
-        let size = if indexed { 20 } else { 16 };
-        if !offset.is_multiple_of(4)
-            || offset
-                .checked_add(size)
-                .is_none_or(|end| end > arguments.size())
-        {
-            return Err(RenderError::InvalidCall);
-        }
-
-        if draw.tessellation.is_some()
-            || draw.geometry.is_some()
-            || draw.pipeline.has_stepped_instances()
-            || (arguments.cpu_contents().is_some()
+        let size = range.end - range.start;
+        let cpu = arguments.cpu_contents();
+        if needs_cpu_indirect(draw)
+            || cpu.is_some()
                 && (draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
-                    || input::needs_vertex_pull(draw.pipeline.inputs(), &self.limits)))
+                    || input::needs_vertex_pull(draw.pipeline.inputs(), &self.limits))
         {
             if arguments.is_initial_zero() {
                 return Ok(());
             }
-            let data = arguments.cpu_contents().ok_or(RenderError::Unsupported)?;
-            let word = |index: usize| {
-                let start = offset as usize + index * 4;
-                u32::from_le_bytes(data[start..start + 4].try_into().unwrap())
-            };
-            let range = |first: u32, count: u32| {
-                Ok(first..first.checked_add(count).ok_or(RenderError::InvalidCall)?)
-            };
-            let packet = Draw {
-                range: range(word(2), word(0))?,
-                instances: range(word(if indexed { 4 } else { 3 }), word(1))?,
-                base_vertex: if indexed { word(3) as i32 } else { 0 },
-                raster: draw.raster.clone(),
-                ..*draw
-            };
-            return self.render_modern_draw(&packet, scopes, None);
+            let data = cpu.ok_or(RenderError::Unsupported)?;
+            return self.render_indirect_arguments(
+                draw,
+                &data[range.start as usize..range.end as usize],
+                scopes,
+            );
         }
         if draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
             || !self

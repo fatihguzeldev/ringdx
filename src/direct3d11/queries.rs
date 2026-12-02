@@ -447,6 +447,9 @@ impl FormatSupport {
                 }
                 if level.is_some_and(|level| level <= FeatureLevel::Level9_3) {
                     roles &= !(FORMAT_TEXTURE1D | FORMAT_MULTISAMPLE_LOAD);
+                    if matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm) {
+                        roles &= !(FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE);
+                    }
                 }
                 if matches!(format, PixelFormat::Z32Float | PixelFormat::Z32FloatS8)
                     && level.is_some_and(|level| level <= FeatureLevel::Level9_3)

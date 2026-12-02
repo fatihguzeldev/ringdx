@@ -123,6 +123,8 @@ async fn verify_dxbc_draw(
                 | FORMAT_SHADER_GATHER
                 | color_target
                 | FORMAT_TEXTURE1D
+                | FORMAT_TEXTURE3D
+                | FORMAT_TEXTURECUBE
                 | FORMAT_MIP
                 | FORMAT_CAST_WITHIN_BIT_LAYOUT
                 | FORMAT_MIP_AUTOGEN
@@ -132,6 +134,8 @@ async fn verify_dxbc_draw(
                 | FORMAT_SHADER_GATHER
                 | color_target
                 | FORMAT_TEXTURE1D
+                | FORMAT_TEXTURE3D
+                | FORMAT_TEXTURECUBE
                 | FORMAT_MIP
                 | FORMAT_MIP_AUTOGEN
         || device.check_format_support(61).map_err(js)?

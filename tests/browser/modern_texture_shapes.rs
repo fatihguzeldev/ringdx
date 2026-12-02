@@ -315,6 +315,91 @@ async fn verify_modern_texture_shapes(
         }
         map.unmap().map_err(js)?;
     }
+    use ringdx::direct3d11::Texture3DDesc;
+    for (format, stored, expected) in [
+        (PixelFormat::Rg8Unorm, &[255, 64][..], [0, 64, 255, 255]),
+        (PixelFormat::A8Unorm, &[128][..], [0, 0, 0, 128]),
+    ] {
+        let desc = Texture3DDesc {
+            width: 1,
+            height: 1,
+            depth: 2,
+            mip_levels: 1,
+            format,
+            bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let volume = device.create_texture_3d(desc, None).map_err(js)?;
+        let target = device
+            .create_volume_render_target_view(&volume, 0, 0, 2)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [1., 0.25, 0., 0.5])
+            .map_err(js)?;
+        let staging = device
+            .create_texture_3d(
+                Texture3DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_3d(renderer, &staging, &volume)
+            .map_err(js)?;
+        let map = context
+            .map_texture_3d(renderer, &staging, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        assert_eq!((map.row_pitch(), map.slice_pitch()), (4, 4));
+        for slice in map.bytes().unwrap().chunks_exact(4) {
+            assert_eq!(&slice[..stored.len()], stored, "{format:?} volume staging");
+        }
+        map.unmap().map_err(js)?;
+        let volume = device
+            .create_volume_shader_resource_view(&volume, 0, 1)
+            .map_err(js)?;
+        let cube = device
+            .create_texture_cube(
+                Texture2DDesc { format, ..sample },
+                Some(
+                    &[TextureData {
+                        bytes: stored,
+                        row_pitch: stored.len() as u32,
+                    }; 6],
+                ),
+            )
+            .map_err(js)?;
+        let cube = device
+            .create_shader_resource_view(&cube, 0, 1)
+            .map_err(js)?;
+        for (dimension, view) in [(5, volume), (6, cube)] {
+            let pixel = device
+                .create_pixel_shader(&shader::sample_pixel_shader(dimension))
+                .map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            context
+                .set_shader_resource(ShaderStage::Pixel, 4, Some(&view))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &readback, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            assert_eq!(
+                map.bytes().unwrap()[..4],
+                expected,
+                "{format:?} sampled {:?}",
+                view.dimension()
+            );
+            map.unmap().map_err(js)?;
+        }
+    }
     let source = device
         .create_texture_2d(sample, Some(&texels[..1]))
         .map_err(js)?;

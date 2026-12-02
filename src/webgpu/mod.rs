@@ -935,12 +935,11 @@ impl Render for Renderer {
             COLOR
         };
         let color = multisample(color_format);
-        let volume_or_cube = !matches!(format, PixelFormat::Rg8Unorm | PixelFormat::A8Unorm);
         TextureSupport {
             texture_1d: true,
             texture_2d: true,
-            texture_3d: volume_or_cube && self.limits.max_texture_dimension_3d > 0,
-            texture_cube: volume_or_cube && self.limits.max_texture_array_layers >= 6,
+            texture_3d: self.limits.max_texture_dimension_3d > 0,
+            texture_cube: self.limits.max_texture_array_layers >= 6,
             typed_uav_store: compute::typed::support(format, features, false),
             typed_uav_load: false,
             shader_load: true,

@@ -204,6 +204,9 @@ impl Device {
             || !bind_supported
             || !desc.format.rgba8_target() && !block_format && !typed_format && !packed_rgb
             || matches!(desc.format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
+                && self
+                    .feature_level()
+                    .is_some_and(|level| level <= FeatureLevel::Level9_3)
         {
             return Err(Error::UNSUPPORTED);
         }

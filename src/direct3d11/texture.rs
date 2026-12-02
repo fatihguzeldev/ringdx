@@ -466,7 +466,10 @@ impl Device {
             format
                 if format.rgba8_target()
                     && (!cube
-                        || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
+                        || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
+                        || self
+                            .feature_level()
+                            .is_none_or(|level| level >= FeatureLevel::Level10_0))
                     && (TextureBind::SHADER_RESOURCE
                         | TextureBind::RENDER_TARGET
                         | TextureBind::UNORDERED_ACCESS)

@@ -173,7 +173,8 @@ pub(super) fn native_format(format: PixelFormat) -> u32 {
         | PixelFormat::Abgr8888Srgb
         | PixelFormat::Rg8Unorm
         | PixelFormat::R8Unorm
-        | PixelFormat::A8Unorm => 0,
+        | PixelFormat::A8Unorm
+        | PixelFormat::Compressed(_) => 0,
     }
 }
 

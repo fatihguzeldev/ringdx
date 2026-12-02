@@ -1,5 +1,7 @@
 mod completion;
+mod compressed;
 pub use completion::BlitCompletion;
+pub use compressed::CompressedFormat;
 mod image;
 mod memory;
 pub mod modern;

@@ -214,6 +214,11 @@ impl Device {
                         || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
                     && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
                         .contains(desc.bind) => {}
+            PixelFormat::Compressed(_)
+                if desc.width.is_multiple_of(4)
+                    && desc.height.is_multiple_of(4)
+                    && TextureBind::SHADER_RESOURCE.contains(desc.bind)
+                    && desc.usage != TextureUsage::Dynamic => {}
             PixelFormat::Z16 | PixelFormat::Z24S8
                 if dimension == TextureDimension::D2
                     && desc.bind == TextureBind::DEPTH_STENCIL
@@ -358,14 +363,12 @@ impl TextureUpdate {
         context: &ImmediateContext,
         renderer: &mut impl Renderer,
     ) -> Result<()> {
-        let rows = Rows {
-            row_bytes: self.row_pitch as usize,
-            height: (self.region.bottom - self.region.top) as usize,
-            data: TextureData {
-                bytes: &self.bytes,
-                row_pitch: self.row_pitch,
-            },
-        };
+        let rows = Rows::new(
+            self.region.right - self.region.left,
+            self.region.bottom - self.region.top,
+            self.image.format(),
+            TextureData { bytes: &self.bytes, row_pitch: self.row_pitch },
+        )?;
         context.update_image(renderer, &self.image, self.region, &rows)
     }
 }
@@ -399,6 +402,7 @@ fn texture_update<'a, 'b>(
     if region.right > bounds.right || region.bottom > bounds.bottom {
         return Err(Error::INVALID_ARGUMENT);
     }
+    image.region_layout(region).map_err(image_error)?;
     let width = region.right - region.left;
     let height = region.bottom - region.top;
     Ok(Some((
@@ -410,21 +414,18 @@ fn texture_update<'a, 'b>(
 
 fn write_rows(image: &Image, region: Rect, rows: &Rows<'_>) -> Result<()> {
     let pitch = image.pitch() as usize;
-    let offset = region.top as usize * pitch
-        + region.left as usize * image.format().bytes_per_pixel() as usize;
+    let offset = image.region_layout(region).map_err(image_error)?.offset;
     image
         .write_region(region, |bytes| rows.copy_into(&mut bytes[offset..], pitch))
         .map_err(image_error)
 }
 
 fn row_data_len(width: u32, height: u32, format: PixelFormat, row_pitch: u32) -> Result<usize> {
-    let row_bytes = width
-        .checked_mul(format.bytes_per_pixel())
-        .ok_or(Error::INVALID_ARGUMENT)?;
+    let row_bytes = format.row_bytes(width).ok_or(Error::INVALID_ARGUMENT)?;
     if row_pitch < row_bytes {
         return Err(Error::INVALID_ARGUMENT);
     }
-    (height as usize - 1)
+    (format.rows(height) as usize - 1)
         .checked_mul(row_pitch as usize)
         .and_then(|last_row| last_row.checked_add(row_bytes as usize))
         .ok_or(Error::INVALID_ARGUMENT)
@@ -439,14 +440,14 @@ struct Rows<'a> {
 impl<'a> Rows<'a> {
     fn new(width: u32, height: u32, format: PixelFormat, data: TextureData<'a>) -> Result<Self> {
         let required = row_data_len(width, height, format, data.row_pitch)?;
-        let row_bytes = (width * format.bytes_per_pixel()) as usize;
+        let row_bytes = format.row_bytes(width).ok_or(Error::INVALID_ARGUMENT)? as usize;
         if data.bytes.len() < required {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Self {
             data,
             row_bytes,
-            height: height as usize,
+            height: format.rows(height) as usize,
         })
     }
 

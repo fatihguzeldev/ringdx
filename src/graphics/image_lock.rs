@@ -11,13 +11,7 @@ pub(crate) struct ImageMapping {
 
 impl Image {
     pub(crate) fn lock_region(&self, r: Rect, discard: bool) -> Result<ImageMapping, ImageError> {
-        if r.left >= r.right
-            || r.top >= r.bottom
-            || r.right > self.width()
-            || r.bottom > self.height()
-        {
-            return Err(ImageError::InvalidLayout);
-        }
+        let layout = self.region_layout(r)?;
         let mut regions = self.0.leases.borrow_mut();
         if regions
             .iter()
@@ -40,13 +34,11 @@ impl Image {
             .bytes
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
-        let bpp = self.format().bytes_per_pixel() as usize;
-        let row = (r.right - r.left) as usize * bpp;
-        let start = r.top as usize * self.pitch() as usize + r.left as usize * bpp;
+        let start = layout.offset;
         let len = if full {
             self.storage_len()
         } else {
-            (r.bottom - r.top - 1) as usize * self.pitch() as usize + row
+            (layout.rows - 1) * self.pitch() as usize + layout.row_bytes
         };
         let mut bytes = Vec::new();
         bytes
@@ -88,9 +80,9 @@ impl ImageMapping {
             *dst = std::mem::take(&mut self.bytes);
         } else {
             let pitch = image.pitch() as usize;
-            let bpp = image.format().bytes_per_pixel() as usize;
-            let width = (r.right - r.left) as usize * bpp;
-            let start = r.top as usize * pitch + r.left as usize * bpp;
+            let layout = image.region_layout(r)?;
+            let width = layout.row_bytes;
+            let start = layout.offset;
             for (y, row) in self.bytes.chunks(pitch).enumerate() {
                 let offset = start + y * pitch;
                 dst[offset..offset + width].copy_from_slice(&row[..width]);

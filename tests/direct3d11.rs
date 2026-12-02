@@ -1773,3 +1773,102 @@ fn render_target_slots_keep_holes_and_reject_conflicts_atomically() {
     context.set_render_target_slots(&[], None).unwrap();
     assert!(context.render_target_slots().0.iter().all(Option::is_none));
 }
+
+#[test]
+fn compressed_texture_copies_preserve_blocks_pitch_and_tail_mips() {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{CompressedFormat, PixelFormat, Rect},
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 8,
+        height: 8,
+        mip_levels: 0,
+        format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+        bind: TextureBind::SHADER_RESOURCE,
+        usage: TextureUsage::Default,
+    };
+    let first = [1; 40];
+    let last = [4; 8];
+    let source = device
+        .create_texture_2d(
+            desc,
+            Some(&[
+                TextureData {
+                    bytes: &first,
+                    row_pitch: 24,
+                },
+                TextureData {
+                    bytes: &last,
+                    row_pitch: 8,
+                },
+                TextureData {
+                    bytes: &last,
+                    row_pitch: 8,
+                },
+                TextureData {
+                    bytes: &last,
+                    row_pitch: 8,
+                },
+            ]),
+        )
+        .unwrap();
+    let dest = device
+        .create_texture_2d(
+            Texture2DDesc {
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                bind: TextureBind(0),
+                ..desc
+            },
+            None,
+        )
+        .unwrap();
+    assert!(device.create_shader_resource_view(&source, 2, 2).is_ok());
+    assert!(device.create_render_target_view(&source).is_err());
+    let update = TextureData {
+        bytes: &[7; 8],
+        row_pitch: 8,
+    };
+    assert_eq!(
+        context.update_texture_2d(
+            &mut queue,
+            &source,
+            0,
+            Some(Rect {
+                left: 1,
+                top: 0,
+                right: 5,
+                bottom: 4
+            }),
+            update
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    context
+        .update_texture_2d(
+            &mut queue,
+            &source,
+            0,
+            Some(Rect {
+                left: 4,
+                top: 4,
+                right: 8,
+                bottom: 8,
+            }),
+            update,
+        )
+        .unwrap();
+    context.copy_texture_2d(&mut queue, &dest, &source).unwrap();
+    let base = ready(context.map_texture_2d(&mut queue, &dest, 0, 0, MapMode::Read)).unwrap();
+    assert_eq!(base.row_pitch(), 16);
+    assert_eq!(&base.bytes().unwrap()[..24], &[1; 24]);
+    assert_eq!(&base.bytes().unwrap()[24..], &[7; 8]);
+    base.unmap().unwrap();
+    let tail = ready(context.map_texture_2d(&mut queue, &dest, 3, 0, MapMode::Read)).unwrap();
+    assert_eq!(tail.row_pitch(), 8);
+    assert_eq!(tail.bytes().unwrap(), last);
+}

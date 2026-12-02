@@ -1,8 +1,8 @@
 use super::{
     Error, FeatureLevel, ImmediateContext, Result, ShaderResourceView, Texture2D, TextureBind,
-    TextureUsage,
+    TextureUsage, image_error,
 };
-use crate::graphics::{Image, Rect, Renderer};
+use crate::graphics::{Image, PixelFormat, Rect, Renderer};
 
 impl ImmediateContext {
     pub fn generate_mips(
@@ -51,9 +51,7 @@ impl ImmediateContext {
             validate_copy(dst, src, src.bounds(), [0, 0])?;
         }
         for (dst, src) in dest.storage.levels().iter().zip(source.storage.levels()) {
-            renderer
-                .copy_rect(src, src.bounds(), dst, 0, 0)
-                .map_err(|error| self.0.render_error(error))?;
+            self.copy_image(renderer, dst, src, src.bounds(), [0, 0])?;
         }
         Ok(())
     }
@@ -91,8 +89,38 @@ impl ImmediateContext {
             return Ok(());
         }
         validate_copy(dest, source, region, origin)?;
+        self.copy_image(renderer, dest, source, region, origin)
+    }
+
+    fn copy_image(
+        &self,
+        renderer: &mut impl Renderer,
+        dest: &Image,
+        source: &Image,
+        region: Rect,
+        [x, y]: [u32; 2],
+    ) -> Result<()> {
+        if matches!(source.format(), PixelFormat::Compressed(_)) {
+            // Shader sampling creates separate GPU views of these CPU-owned blocks.
+            let to = copy_region(region, [x, y]);
+            let src = source.region_layout(region).map_err(image_error)?;
+            let dst = dest.region_layout(to).map_err(image_error)?;
+            return source
+                .try_read(|bytes| {
+                    dest.write_region(to, |output| {
+                        for row in 0..src.rows {
+                            let from = src.offset + row * source.pitch() as usize;
+                            let to = dst.offset + row * dest.pitch() as usize;
+                            output[to..to + src.row_bytes]
+                                .copy_from_slice(&bytes[from..from + src.row_bytes]);
+                        }
+                    })
+                })
+                .map_err(image_error)?
+                .map_err(image_error);
+        }
         renderer
-            .copy_rect(source, region, dest, origin[0], origin[1])
+            .copy_rect(source, region, dest, x, y)
             .map_err(|error| self.0.render_error(error))
     }
 
@@ -138,8 +166,22 @@ fn validate_copy(dest: &Image, source: &Image, region: Rect, [x, y]: [u32; 2]) -
     {
         return Err(Error::INVALID_ARGUMENT);
     }
+    if matches!(source.format(), PixelFormat::Compressed(_)) {
+        source.region_layout(region).map_err(image_error)?;
+        dest.region_layout(copy_region(region, [x, y]))
+            .map_err(image_error)?;
+    }
     if source.leased() || dest.leased() {
         return Err(Error::INVALID_CALL);
     }
     Ok(())
+}
+
+fn copy_region(source: Rect, [left, top]: [u32; 2]) -> Rect {
+    Rect {
+        left,
+        top,
+        right: left + (source.right - source.left),
+        bottom: top + (source.bottom - source.top),
+    }
 }

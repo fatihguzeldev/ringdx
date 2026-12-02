@@ -95,18 +95,17 @@ impl Image {
         if let Some(backing) = &self.0.caller {
             self.observe_caller(backing);
             let pitch = self.pitch() as usize;
-            let bpp = self.format().bytes_per_pixel() as usize;
-            let offset = rect.top as usize * pitch + rect.left as usize * bpp;
+            let layout = self.region_layout(rect)?;
             let row = if rect == self.bounds() {
                 pitch
             } else {
-                (rect.right - rect.left) as usize * bpp
+                layout.row_bytes
             };
-            let len = (rect.bottom - rect.top - 1) as usize * pitch + row;
+            let len = (layout.rows - 1) * pitch + row;
             backing.cached.set(None);
             backing
                 .lease
-                .write_rows(offset, pitch, row, &bytes[..len])?;
+                .write_rows(layout.offset, pitch, row, &bytes[..len])?;
             backing.observed.set(backing.lease.revision());
         }
         Ok(())

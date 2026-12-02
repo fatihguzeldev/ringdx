@@ -4,7 +4,7 @@ use caller_memory::CallerBacking;
 pub use caller_memory::CallerImageMemory;
 #[path = "image_lock.rs"]
 mod image_lock;
-use super::{Rect, VideoMemory, VideoReservation, memory::ImageBudget};
+use super::{CompressedFormat, Rect, VideoMemory, VideoReservation, memory::ImageBudget};
 pub(crate) use image_lock::ImageMapping;
 use std::{
     cell::{Cell, RefCell},
@@ -27,6 +27,7 @@ pub enum PixelFormat {
     R8Unorm,
     Rg8Unorm,
     A8Unorm,
+    Compressed(CompressedFormat),
     V8U8,
     L6V5U5,
     Z16Lockable,
@@ -38,8 +39,10 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
+    /// Returns zero when storage is defined in compressed texel blocks.
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
+            Self::Compressed(_) => 0,
             Self::Index8 | Self::Stencil8Lockable | Self::R8Unorm | Self::A8Unorm => 1,
             Self::Rgb555
             | Self::Rgb565
@@ -59,6 +62,31 @@ impl PixelFormat {
             | Self::Z32FloatLockable
             | Self::Z32Lockable => 4,
         }
+    }
+
+    pub const fn block_extent(self) -> u32 {
+        if matches!(self, Self::Compressed(_)) {
+            4
+        } else {
+            1
+        }
+    }
+
+    pub const fn block_bytes(self) -> u32 {
+        match self {
+            Self::Compressed(format) => format.block_bytes(),
+            _ => self.bytes_per_pixel(),
+        }
+    }
+
+    pub(crate) const fn row_bytes(self, width: u32) -> Option<u32> {
+        width
+            .div_ceil(self.block_extent())
+            .checked_mul(self.block_bytes())
+    }
+
+    pub(crate) const fn rows(self, height: u32) -> u32 {
+        height.div_ceil(self.block_extent())
     }
 
     pub(crate) fn bgra(self, pixel: &[u8], palette: &[u8]) -> Option<[u8; 4]> {
@@ -89,23 +117,28 @@ impl PixelFormat {
     }
 
     pub const fn is_srgb(self) -> bool {
-        matches!(
-            self,
-            Self::Xrgb8888Srgb | Self::Argb8888Srgb | Self::Abgr8888Srgb
-        )
+        match self {
+            Self::Compressed(format) => format.is_srgb(),
+            _ => matches!(
+                self,
+                Self::Xrgb8888Srgb | Self::Argb8888Srgb | Self::Abgr8888Srgb
+            ),
+        }
     }
 
     pub(crate) const fn rgba8_target(self) -> bool {
-        self.is_srgb()
-            || matches!(
-                self,
-                Self::Argb8888
-                    | Self::Abgr8888
-                    | Self::Xrgb8888
-                    | Self::R8Unorm
-                    | Self::Rg8Unorm
-                    | Self::A8Unorm
-            )
+        matches!(
+            self,
+            Self::Argb8888
+                | Self::Abgr8888
+                | Self::Xrgb8888
+                | Self::Argb8888Srgb
+                | Self::Abgr8888Srgb
+                | Self::Xrgb8888Srgb
+                | Self::R8Unorm
+                | Self::Rg8Unorm
+                | Self::A8Unorm
+        )
     }
 
     pub const fn is_bump(self) -> bool {
@@ -244,10 +277,16 @@ impl std::fmt::Debug for Storage {
     }
 }
 
+pub(crate) struct ImageRegion {
+    pub offset: usize,
+    pub row_bytes: usize,
+    pub rows: usize,
+}
+
 impl Image {
     pub fn new(width: u32, height: u32, format: PixelFormat) -> Result<Self, ImageError> {
-        let pitch = width
-            .checked_mul(format.bytes_per_pixel())
+        let pitch = format
+            .row_bytes(width)
             .and_then(|row| row.checked_next_multiple_of(4))
             .ok_or(ImageError::InvalidLayout)?;
         Self::with_pitch(width, height, format, pitch)
@@ -270,7 +309,11 @@ impl Image {
         pool: &VideoMemory,
         managed: bool,
     ) -> Result<Self, ImageError> {
-        let budget = ImageBudget::new(pool, u64::from(pitch) * u64::from(height), managed)?;
+        let budget = ImageBudget::new(
+            pool,
+            u64::from(pitch) * u64::from(format.rows(height)),
+            managed,
+        )?;
         Self::allocate(width, height, format, pitch, Some(budget))
     }
 
@@ -304,14 +347,12 @@ impl Image {
         format: PixelFormat,
         pitch: u32,
     ) -> Result<usize, ImageError> {
-        let row = width
-            .checked_mul(format.bytes_per_pixel())
-            .ok_or(ImageError::InvalidLayout)?;
+        let row = format.row_bytes(width).ok_or(ImageError::InvalidLayout)?;
         if width == 0 || height == 0 || pitch < row {
             return Err(ImageError::InvalidLayout);
         }
         (pitch as usize)
-            .checked_mul(height as usize)
+            .checked_mul(format.rows(height) as usize)
             .ok_or(ImageError::InvalidLayout)
     }
     pub fn from_bytes(
@@ -342,11 +383,11 @@ impl Image {
         format: PixelFormat,
         samples: u32,
     ) -> Result<Self, ImageError> {
-        if !matches!(samples, 1 | 4) {
+        if !matches!(samples, 1 | 4) || samples != 1 && format.block_extent() != 1 {
             return Err(ImageError::InvalidLayout);
         }
-        let pitch = width
-            .checked_mul(format.bytes_per_pixel())
+        let pitch = format
+            .row_bytes(width)
             .and_then(|n| n.checked_next_multiple_of(4))
             .ok_or(ImageError::InvalidLayout)?;
         Self::byte_len(width, height, format, pitch)?;
@@ -415,7 +456,7 @@ impl Image {
         Ok(image)
     }
     fn storage_len(&self) -> usize {
-        self.pitch() as usize * self.height() as usize
+        self.pitch() as usize * self.format().rows(self.height()) as usize
     }
 
     fn from_parts(
@@ -520,8 +561,7 @@ impl Image {
             .map_err(|_| ImageError::Busy)?;
         let result = f(&mut bytes);
         if self.0.caller.is_some() {
-            let offset = region.top as usize * self.pitch() as usize
-                + region.left as usize * self.format().bytes_per_pixel() as usize;
+            let offset = self.region_layout(region)?.offset;
             self.publish_caller(region, &bytes[offset..])?;
         }
         self.cpu_write(region);
@@ -565,6 +605,30 @@ impl Image {
     pub(crate) fn write<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> R {
         self.try_write(f)
             .expect("image CPU write must be synchronized")
+    }
+
+    pub(crate) fn region_layout(&self, rect: Rect) -> Result<ImageRegion, ImageError> {
+        let format = self.format();
+        let block = format.block_extent();
+        if rect.left >= rect.right
+            || rect.top >= rect.bottom
+            || rect.right > self.width()
+            || rect.bottom > self.height()
+            || !rect.left.is_multiple_of(block)
+            || !rect.top.is_multiple_of(block)
+            || rect.right != self.width() && !rect.right.is_multiple_of(block)
+            || rect.bottom != self.height() && !rect.bottom.is_multiple_of(block)
+        {
+            return Err(ImageError::InvalidLayout);
+        }
+        Ok(ImageRegion {
+            offset: (rect.top / block) as usize * self.pitch() as usize
+                + (rect.left / block) as usize * format.block_bytes() as usize,
+            row_bytes: format
+                .row_bytes(rect.right - rect.left)
+                .ok_or(ImageError::InvalidLayout)? as usize,
+            rows: format.rows(rect.bottom - rect.top) as usize,
+        })
     }
 
     pub(crate) fn bounds(&self) -> Rect {
@@ -659,7 +723,7 @@ impl Image {
             && let Ok(mut bytes) = self.0.bytes.try_borrow_mut()
             && !bytes.is_empty()
             && self.unused_bits().is_none()
-            && self.pitch() == self.width() * self.format().bytes_per_pixel()
+            && self.format().row_bytes(self.width()) == Some(self.pitch())
         {
             *bytes = Vec::new();
         }
@@ -747,7 +811,10 @@ impl Image {
             return false;
         }
         let pitch = self.pitch() as usize;
-        let used = (self.width() * self.format().bytes_per_pixel()) as usize;
+        let used = self
+            .format()
+            .row_bytes(self.width())
+            .expect("validated layout") as usize;
         let unused = self.unused_bits();
         if used < pitch || unused.is_some() {
             for (dest, old) in bytes.chunks_exact_mut(pitch).zip(data.chunks_exact(pitch)) {

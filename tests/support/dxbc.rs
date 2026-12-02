@@ -161,6 +161,18 @@ pub fn flat_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn reciprocal_pixel_shader(version: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        // rcp o0, l(2,4,8,1)
+        0x0800_0081, 0x0010_20f2, 0, 0x0000_4002, 0x4000_0000, 0x4080_0000, 0x4100_0000, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(version, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
     assert!((1..32).contains(&count));
     let names: Vec<_> = (1..=count).map(|index| format!("VARY{index}")).collect();

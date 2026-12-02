@@ -489,6 +489,12 @@ impl Program {
                 _ => {
                     declarations = false;
                     let (operation, source_count) = Op::new(code, at)?;
+                    if matches!(operation, Op::Reciprocal) && version.0 < 5 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC opcode requires shader model 5",
+                        ));
+                    }
                     let saturate = controls & 0x2000 != 0;
                     if controls & !0x2000 != 0 || saturate && !operation.floating_modifiers() {
                         return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));

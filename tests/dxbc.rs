@@ -152,6 +152,17 @@ fn every_truncated_container_is_rejected() {
 }
 
 #[test]
+fn rejects_shader_model_five_opcode_in_four_profile() {
+    for version in [0x40, 0x41] {
+        let bytecode = fixtures::reciprocal_pixel_shader(version);
+        let result = Shader::parse(&bytecode, ShaderStage::Pixel);
+        assert_eq!(result.unwrap_err().fault, ShaderFault::Invalid);
+    }
+    let bytecode = fixtures::reciprocal_pixel_shader(0x50);
+    assert!(Shader::parse(&bytecode, ShaderStage::Pixel).is_ok());
+}
+
+#[test]
 fn bounds_semantic_scan_before_allocating_its_name() {
     let valid = "A".repeat(1024);
     let valid_shader = fixtures::vertex_shader_with_input_name(&valid);

@@ -31,6 +31,7 @@ use std::{
 
 const PAGE_PRIMITIVES: u32 = 128;
 const PRIMITIVE_BYTES: u32 = 320;
+const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
 
 #[derive(PartialEq, Eq, Hash)]
 struct ProgramKey {
@@ -658,7 +659,8 @@ impl Renderer {
                     .map(|constant| (constant.binding(), u64::from(constant.registers) * 16)),
                 pixel_uniforms + extra_uniforms,
             )?;
-            let storage = 6 + atomics + extra_storage;
+            // Captured vertices, the primitive page, color and depth are always present.
+            let storage = 4 + atomics + extra_storage;
             let max_storage = self.limits.max_storage_buffers_per_shader_stage;
             if storage + spill.bindings.count_ones() <= max_storage {
                 Ok(ConstantStorage {
@@ -782,12 +784,6 @@ impl Renderer {
                     .clone(),
             ),
         };
-        let count = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Direct3D software passed samples"),
-            size: 8,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
         // The post-stage draw is conservatively sized on the CPU. The kernel
         // uses the produced GPU count and larger pages avoid one workgroup
         // grid over the whole scissor for each 128 possible empty primitives.
@@ -813,7 +809,10 @@ impl Renderer {
         } else {
             1
         };
-        let primitives = self.geometry_buffer(length * edges, PRIMITIVE_BYTES)?;
+        let primitive_page = self.geometry_buffer(
+            1,
+            PRIMITIVE_PAGE_HEADER_BYTES + length * edges * PRIMITIVE_BYTES,
+        )?;
         let capture_buffers = program
             .capture
             .as_ref()
@@ -1061,7 +1060,7 @@ impl Renderer {
                 &program.setup,
                 &[
                     (0, output),
-                    (1, &primitives),
+                    (1, &primitive_page),
                     (4, &config),
                     (6, vertex_count),
                 ],
@@ -1086,12 +1085,10 @@ impl Renderer {
                     &program.draw,
                     &[
                         (0, output),
-                        (1, &primitives),
+                        (1, &primitive_page),
                         (2, color_words),
                         (3, depth_words),
                         (4, tile_config.as_ref().unwrap_or(&config)),
-                        (5, &count),
-                        (6, vertex_count),
                     ],
                     &pixel_constants,
                     regions.as_ref(),
@@ -1154,7 +1151,7 @@ impl Renderer {
                     &mut encoder,
                     &self.device,
                     pipeline,
-                    &[&count, &result],
+                    &[&primitive_page, &result],
                     [1, 1],
                     None,
                 );

@@ -299,7 +299,8 @@ async function run() {
   await verify(candidate, "verify_modern_constant_slots");
   await verify(candidate, "verify_modern_instance_steps");
   await verify(candidate, "verify_software_msaa");
-  await verify(candidate, "verify_d3d11_constant_spill");
+  const { limits } = await navigator.gpu.requestAdapter();
+  await verify(candidate, "verify_d3d11_constant_spill", limits.maxStorageBuffersPerShaderStage);
   await verify(candidate, "verify_d3d11_linked_shader_tables");
   await verify(candidate, "verify_d3d11_vertex_capture_bindings");
   await verify(candidate, "verify_d3d11_all_capture_srvs");

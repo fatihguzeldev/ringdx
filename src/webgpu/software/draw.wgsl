@@ -4,6 +4,12 @@ struct SoftwarePrimitive {
     lengths: vec4<u32>,
 }
 
+struct SoftwarePrimitivePage {
+    passed_samples: array<atomic<u32>, 2>,
+    row_count: u32,
+    rows: array<SoftwarePrimitive>,
+}
+
 struct SoftwareRegion {
     viewport: vec4<f32>,
     depth: vec4<f32>,
@@ -36,11 +42,10 @@ struct SoftwareParams {
 }
 
 @group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
-@group(0) @binding(1) var<storage, read_write> primitives: array<SoftwarePrimitive>;
+@group(0) @binding(1) var<storage, read_write> primitive_page: SoftwarePrimitivePage;
 @group(0) @binding(2) var<storage, read_write> target_color: array<u32>;
 @group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
 @group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
-@group(0) @binding(5) var<storage, read_write> sample_count: array<atomic<u32>, 2>;
 @group(0) @binding(6) var<storage, read> captured_vertex_count: u32;
 var<workgroup> tile_count: atomic<u32>;
 const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
@@ -91,13 +96,15 @@ fn software_point(position: vec4<f32>, depth_clip: bool, region: SoftwareRegion)
 @compute @workgroup_size(64)
 fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let row = id.x + id.y * grid.x * 64u;
-    if row >= primitive_count() { return; }
+    let rows = primitive_count();
+    if row == 0u { primitive_page.row_count = rows; }
+    if row >= rows { return; }
     let region_index = software_region_index(row);
     let region = software_region(region_index);
     if SOFTWARE_ROUTES_VIEWPORTS && any(region.clip.xy >= region.clip.zw) {
         let edges = select(1u, 3u, software_wireframe());
         for (var edge = 0u; edge < edges; edge++) {
-            primitives[row * edges + edge].lengths.x = 0u;
+            primitive_page.rows[row * edges + edge].lengths.x = 0u;
         }
         return;
     }
@@ -108,7 +115,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
             bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip, region
         );
         point.lengths.z = region_index;
-        primitives[row] = point;
+        primitive_page.rows[row] = point;
         return;
     }
     if SOFTWARE_CORNERS == 2u {
@@ -117,7 +124,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
             bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip, region
         );
         line.lengths.z = region_index;
-        primitives[row] = line;
+        primitive_page.rows[row] = line;
         return;
     }
     let clipped = raster_clip(array<vec4<f32>, 3>(
@@ -165,10 +172,10 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     if wireframe {
         let edges = wireframe_edges(result);
         for (var edge = 0u; edge < 3u; edge++) {
-            primitives[row * 3u + edge] = edges[edge];
+            primitive_page.rows[row * 3u + edge] = edges[edge];
         }
     } else {
-        primitives[row] = result;
+        primitive_page.rows[row] = result;
     }
 }
 
@@ -229,7 +236,7 @@ fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples
 fn software_pixel(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     if any(pixel >= draw_params.scissor.zw) { return 0u; }
-    let rows = primitive_count();
+    let rows = primitive_page.row_count;
     if rows == 0u { return 0u; }
     let center = vec2<i32>(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
@@ -267,7 +274,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let edges = select(1u, 3u, wireframe);
     let count = rows * edges;
     for (var item = 0u; item < count; item++) {
-        let primitive = primitives[item];
+        let primitive = primitive_page.rows[item];
         let row = item / edges;
         if primitive.lengths.x < 3u
             || any(center + 128 < primitive.bounds.xy)
@@ -459,9 +466,9 @@ fn software_draw(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_in
         workgroupBarrier();
         if lane_index == 0u {
             let sum = atomicLoad(&tile_count);
-            let old = atomicAdd(&sample_count[0], sum);
+            let old = atomicAdd(&primitive_page.passed_samples[0], sum);
             if old > 0xffffffffu - sum {
-                atomicAdd(&sample_count[1], 1u);
+                atomicAdd(&primitive_page.passed_samples[1], 1u);
             }
         }
     }

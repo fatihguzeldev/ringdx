@@ -1823,22 +1823,29 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_constant_spill(&mut self) -> Result<(), JsValue> {
-        self.verify_d3d11_constant_spill_internal(&[]).await
+    pub async fn verify_d3d11_constant_spill(&mut self, storage_limit: u32) -> Result<(), JsValue> {
+        let texture_atomics = storage_limit.saturating_sub(5).clamp(3, 7);
+        self.verify_d3d11_constant_spill_internal(&[], texture_atomics)
+            .await
     }
 
     pub async fn verify_d3d11_vertex_capture_bindings(&mut self) -> Result<(), JsValue> {
-        self.verify_d3d11_constant_spill_internal(&modern_shader_bytes::VERTEX_CAPTURE_SRVS).await
+        self.verify_d3d11_constant_spill_internal(&modern_shader_bytes::VERTEX_CAPTURE_SRVS, 0)
+            .await
     }
 
     pub async fn verify_d3d11_all_capture_srvs(&mut self) -> Result<(), JsValue> {
         let slots = std::array::from_fn::<_, 128, _>(|slot| slot as u32);
-        self.verify_d3d11_constant_spill_internal(&slots).await
+        self.verify_d3d11_constant_spill_internal(&slots, 0).await
     }
 }
 
 impl Probe {
-    async fn verify_d3d11_constant_spill_internal(&mut self, vertex_slots: &[u32]) -> Result<(), JsValue> {
+    async fn verify_d3d11_constant_spill_internal(
+        &mut self,
+        vertex_slots: &[u32],
+        texture_atomics: u32,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
@@ -2053,18 +2060,18 @@ impl Probe {
         let pixel = device
             .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_dimensions(3))
             .map_err(|err| js(format!("D3D11 typed UAV dimension shader: {err:?}")))?;
-        let dimension_views = (0..3)
-            .map(|_| {
-                let texture = device.create_texture_2d(
-                    Texture2DDesc {
-                        format: PixelFormat::Typed(TypedFormat::R32Uint),
-                        bind: TextureBind::UNORDERED_ACCESS,
-                        ..desc
-                    },
-                    None,
-                )?;
-                device.create_texture_unordered_access_view(&texture, 0)
-            })
+        let typed_desc = Texture2DDesc {
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            ..desc
+        };
+        let typed_textures = (0..texture_atomics)
+            .map(|_| device.create_texture_2d(typed_desc, None))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(js)?;
+        let dimension_views = typed_textures
+            .iter()
+            .map(|texture| device.create_texture_unordered_access_view(texture, 0))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|err| js(format!("D3D11 typed UAV dimension view: {err:?}")))?;
         let slots: Vec<_> = dimension_views
@@ -2124,6 +2131,46 @@ impl Probe {
             {
                 return Err(js("14 PS constants + typed UAV dimensions skipped the numeric query"));
             }
+        }
+
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_atomics(texture_atomics))
+            .map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        ctx.begin_occlusion_query(&query).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(|err| {
+            js(format!(
+                "14 PS constants + {texture_atomics} texture atomics and counted occlusion: {err:?}"
+            ))
+        })?;
+        ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+        let readback = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..typed_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        for texture in typed_textures {
+            ctx.copy_texture_2d(renderer, &readback, &texture).map_err(js)?;
+            let map = ctx
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = &map.bytes().unwrap()[..4];
+            if actual != 4u32.to_le_bytes() {
+                return Err(js(format!("Counted raster texture atomic returned {actual:?}")));
+            }
+            map.unmap().map_err(js)?;
+        }
+        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
+            return Err(js(
+                "Typed texture atomics skipped numeric occlusion query samples",
+            ));
         }
         Ok(())
     }

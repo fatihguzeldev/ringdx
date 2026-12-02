@@ -438,3 +438,219 @@ fn guest_map_writes_back_on_unmap_and_releases_failed_publication() {
         assert!(!host.mapped);
     }
 }
+
+#[test]
+fn guest_buffer_views_bind_and_copy_independent_uav_counts() {
+    use crate::graphics::modern::BufferMemory;
+
+    struct CounterBackend;
+    impl Renderer for CounterBackend {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn copy_modern_buffer(
+            &mut self,
+            source: &BufferMemory,
+            source_offset: u32,
+            target: &BufferMemory,
+            target_offset: u32,
+            size: u32,
+        ) -> std::result::Result<(), RenderError> {
+            let source = source.cpu_contents().unwrap();
+            let mut data = target.cpu_contents().unwrap().to_vec();
+            data[target_offset as usize..(target_offset + size) as usize]
+                .copy_from_slice(&source[source_offset as usize..(source_offset + size) as usize]);
+            target.replace_cpu_contents(data.into());
+            Ok(())
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = CounterBackend;
+        let adapter = factory().enum_adapter(0).unwrap();
+        let native = Device::new(adapter, &backend);
+        let out = host.base + 32;
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::GetImmediateContext as u32,
+            &[out],
+        ))
+        .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let words = |values: &[u32]| {
+            values
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        let desc = host.store(64, &words(&[32, 0, 0x88, 0, 0x40, 4]));
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateBuffer as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let resource = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateShaderResourceView as u32,
+            &[resource, 0, out],
+        ))
+        .unwrap();
+        let srv = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, srv, 7, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+        let descriptor = host.base + 96;
+        ready(process.invoke(&mut host, &mut backend, srv, 8, &[descriptor])).unwrap();
+        assert_eq!(
+            memory::read::<24>(&host, descriptor).unwrap().as_slice(),
+            words(&[0, 1, 0, 8, 0, 0])
+        );
+        let desc = host.store(64, &words(&[0, 1, 1, 6, 4]));
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                DeviceMethod::CreateUnorderedAccessView as u32,
+                &[resource, desc, 0]
+            )),
+            Ok(1)
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateUnorderedAccessView as u32,
+            &[resource, desc, out],
+        ))
+        .unwrap();
+        let uav = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, uav, 8, &[descriptor])).unwrap();
+        assert_eq!(
+            memory::read::<20>(&host, descriptor).unwrap().as_slice(),
+            words(&[0, 1, 1, 6, 4])
+        );
+        let size = memory::pointer_bytes(&host);
+        let set = host.store(120, &srv.to_le_bytes()[..size]);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSSetShaderResources as u32,
+            &[3, 1, set],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSGetShaderResources as u32,
+            &[3, 1, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), srv);
+        let set = host.store(120, &uav.to_le_bytes()[..size]);
+        let initial = host.store(136, &7u32.to_le_bytes());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSSetUnorderedAccessViews as u32,
+            &[2, 1, set, initial],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSGetShaderResources as u32,
+            &[3, 1, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSGetUnorderedAccessViews as u32,
+            &[2, 1, out],
+        ))
+        .unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), uav);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CSSetUnorderedAccessViews as u32,
+            &[2, 1, 0, 0],
+        ))
+        .unwrap();
+        let desc = host.store(64, &words(&[16, 3, 0, 0x20000, 0, 0]));
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateBuffer as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let staging = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::CopyStructureCount as u32,
+            &[staging, 4, uav],
+        ))
+        .unwrap();
+        let Object::Buffer(buffer) = process.get(&host, staging, Interface::Buffer).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(
+            buffer.1.memory.cpu_contents().unwrap().as_ref(),
+            words(&[0, 7, 0, 0])
+        );
+
+        let desc = host.store(64, &words(&[32, 0, 0x88, 0, 0x20, 0]));
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateBuffer as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let raw_resource = memory::pointer(&host, out).unwrap();
+        let desc = host.store(64, &words(&[39, 11, 4, 4, 1, 0]));
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateShaderResourceView as u32,
+            &[raw_resource, desc, out],
+        ))
+        .unwrap();
+        let raw_view = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, raw_view, 8, &[descriptor])).unwrap();
+        assert_eq!(
+            memory::read::<24>(&host, descriptor).unwrap().as_slice(),
+            words(&[39, 11, 4, 4, 1, 0])
+        );
+    }
+}

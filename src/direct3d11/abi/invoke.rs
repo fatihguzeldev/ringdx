@@ -166,6 +166,9 @@ impl Process {
             | Object::RenderTarget(_)
             | Object::DepthStencil(_)
             | Object::TextureSrv(_) => self.texture_call(host, object, slot, args),
+            Object::BufferSrv(_) | Object::BufferUav(_) => {
+                self.buffer_view_call(host, object, slot, args)
+            }
             Object::CommandList(list) if slot == 3 => self.child_device(host, args, list.device()),
             Object::CommandList(_) if slot == 7 => Ok(0),
             Object::Shader(shader) if slot == 3 => self.child_device(host, args, shader.device()),
@@ -331,6 +334,7 @@ impl Process {
             | DeviceMethod::CreateTexture2D
             | DeviceMethod::CreateTexture3D => self.create_texture(host, &device, method, args),
             DeviceMethod::CreateShaderResourceView
+            | DeviceMethod::CreateUnorderedAccessView
             | DeviceMethod::CreateRenderTargetView
             | DeviceMethod::CreateDepthStencilView => {
                 self.create_texture_view(host, &device, method, args)
@@ -472,6 +476,15 @@ impl Process {
             | ContextMethod::DSGetConstantBuffers
             | ContextMethod::CSGetConstantBuffers => {
                 return self.constant_buffers(host, &context, method, args);
+            }
+            ContextMethod::CSSetShaderResources
+            | ContextMethod::CSGetShaderResources
+            | ContextMethod::CSSetUnorderedAccessViews
+            | ContextMethod::CSGetUnorderedAccessViews => {
+                return self.compute_buffer_views(host, &context, method, args);
+            }
+            ContextMethod::CopyStructureCount => {
+                return self.copy_guest_structure_count(host, renderer, &context, args);
             }
             ContextMethod::IAGetIndexBuffer => {
                 return self.ia_get_index_buffer(host, &context, args);

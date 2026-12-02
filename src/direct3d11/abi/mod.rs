@@ -18,6 +18,7 @@ mod memory;
 mod queries;
 mod shaders;
 mod textures;
+mod uav;
 
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
@@ -81,6 +82,8 @@ enum Object {
     RenderTarget(super::RenderTargetView),
     DepthStencil(super::DepthStencilView),
     TextureSrv(super::ShaderResourceView),
+    BufferSrv(super::BufferShaderResourceView),
+    BufferUav(super::BufferUnorderedAccessView),
     CommandList(CommandList),
     Query(queries::Query),
     Shader(shaders::Shader),
@@ -116,7 +119,8 @@ impl Object {
             Self::Texture3D(_) => Interface::Texture3D,
             Self::RenderTarget(_) => Interface::RenderTargetView,
             Self::DepthStencil(_) => Interface::DepthStencilView,
-            Self::TextureSrv(_) => Interface::ShaderResourceView,
+            Self::TextureSrv(_) | Self::BufferSrv(_) => Interface::ShaderResourceView,
+            Self::BufferUav(_) => Interface::UnorderedAccessView,
             Self::CommandList(_) => Interface::CommandList,
             Self::Query(query) => query.interface(),
             Self::Shader(shader) => shader.interface(),
@@ -155,6 +159,8 @@ impl Object {
             (Self::RenderTarget(a), Self::RenderTarget(b)) => a.same_object(b),
             (Self::DepthStencil(a), Self::DepthStencil(b)) => a.same_object(b),
             (Self::TextureSrv(a), Self::TextureSrv(b)) => a.same_object(b),
+            (Self::BufferSrv(a), Self::BufferSrv(b)) => a.same_object(b),
+            (Self::BufferUav(a), Self::BufferUav(b)) => a.same_object(b),
             (Self::CommandList(a), Self::CommandList(b)) => a.same_object(b),
             (Self::Query(a), Self::Query(b)) => a.same_object(b),
             (Self::Shader(a), Self::Shader(b)) => a.same_object(b),

@@ -42,6 +42,14 @@ pub struct BufferShaderResourceView(Device, Rc<View>);
 pub struct BufferUnorderedAccessView(Device, Rc<View>);
 
 impl BufferShaderResourceView {
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+
     pub fn resource(&self) -> Buffer {
         Buffer(self.0.clone(), self.1.storage.clone())
     }
@@ -52,6 +60,10 @@ impl BufferShaderResourceView {
 }
 
 impl BufferUnorderedAccessView {
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }
@@ -280,6 +292,23 @@ impl ImmediateContext {
         }
         compute.resources[slot] = view.map(|view| view.1.clone());
         Ok(())
+    }
+
+    pub fn compute_shader_resource(&self, slot: u32) -> Option<BufferShaderResourceView> {
+        let state = self.context_state().bindings.borrow();
+        let view = state
+            .compute
+            .resources
+            .get(slot as usize)?
+            .as_ref()?
+            .clone();
+        Some(BufferShaderResourceView(self.0.clone(), view))
+    }
+
+    pub fn compute_unordered_access_view(&self, slot: u32) -> Option<BufferUnorderedAccessView> {
+        let state = self.context_state().bindings.borrow();
+        let view = state.compute.outputs.get(slot as usize)?.as_ref()?.clone();
+        Some(BufferUnorderedAccessView(self.0.clone(), view))
     }
 
     pub fn set_compute_unordered_access_view(

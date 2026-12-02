@@ -85,6 +85,10 @@ impl Process {
         let resource = self.get(host, args[0], Interface::Resource)?;
         let desc = args[1];
         let object = match (method, resource) {
+            (
+                DeviceMethod::CreateShaderResourceView | DeviceMethod::CreateUnorderedAccessView,
+                Object::Buffer(buffer),
+            ) => self.create_buffer_view(host, device, method, &buffer, desc)?,
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
                 let (mip, layer) = if desc == 0 {
                     (0, 0)

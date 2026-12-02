@@ -9,7 +9,7 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                AddressMode, Cull, TypedFormat as F,
+                AddressMode, CompressedFormat, Cull, TypedFormat as F,
                 modern::{Filter, VertexFormat, Viewport},
                 programmable::Assembly,
             },
@@ -309,6 +309,35 @@ impl Probe {
         // A resident GPU write must invalidate the sampled atlas even when every SRV stays bound.
         ctx.clear_render_target_view(renderer, &mutated.unwrap(), [11., 0., 0., 1.])
             .map_err(js)?;
-        check(renderer, expected + last_term + (11 - 8) * 8, false).await
+        expected += last_term + (11 - 8) * 8;
+        check(renderer, expected, false).await?;
+
+        // The BC1 view needs 8 MiB natively and 256 MiB if expanded into rgba32uint.
+        let width = 4096;
+        let red_block = [0, 0xf8, 0, 0, 0, 0, 0, 0];
+        let blocks = red_block.repeat((width * width / 16) as usize);
+        let compressed = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width,
+                    height: width,
+                    format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+                    bind: TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Immutable,
+                    ..target_desc
+                },
+                Some(&[TextureData {
+                    bytes: &blocks,
+                    row_pitch: width * 2,
+                }]),
+            )
+            .map_err(js)?;
+        let compressed = device
+            .create_shader_resource_view(&compressed, 0, 1)
+            .map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 3, Some(&compressed))
+            .map_err(js)?;
+        check(renderer, expected + (1 - 4) * 4, false).await?;
+        check(renderer, expected + (1 - 4) * 4, true).await
     }
 }

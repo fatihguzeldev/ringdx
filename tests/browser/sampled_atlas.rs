@@ -108,6 +108,7 @@ impl Probe {
         let mut expected = 0;
         let mut last = None;
         let mut mutated = None;
+        let mut alias = None;
         for slot in 0..128 {
             let weight = slot + 1;
             let desc = Texture2DDesc {
@@ -256,6 +257,9 @@ impl Probe {
                     )
                 }
             };
+            if slot == 7 {
+                alias = Some(view.clone());
+            }
             if slot == 127 {
                 last = Some((view, value * weight));
             } else {
@@ -306,11 +310,18 @@ impl Probe {
             .map_err(js)?;
         check(renderer, expected + last_term, false).await?;
         check(renderer, expected + last_term, true).await?;
-        // A resident GPU write must invalidate the sampled atlas even when every SRV stays bound.
-        ctx.clear_render_target_view(renderer, &mutated.unwrap(), [11., 0., 0., 1.])
+        // Two logical slots reference the very same mip and both must see each ordered GPU update.
+        ctx.set_shader_resource(ShaderStage::Pixel, 11, alias.as_ref())
             .map_err(js)?;
-        expected += last_term + (11 - 8) * 8;
+        expected += last_term + (8 - 12) * 12;
         check(renderer, expected, false).await?;
+        let mutated = mutated.unwrap();
+        for red in [11, 9, 13] {
+            ctx.clear_render_target_view(renderer, &mutated, [red as f32, 0., 0., 1.])
+                .map_err(js)?;
+            check(renderer, expected + (red - 8) * (8 + 12), false).await?;
+        }
+        expected += (13 - 8) * (8 + 12);
 
         // The BC1 view needs 8 MiB natively and 256 MiB if expanded into rgba32uint.
         let width = 4096;

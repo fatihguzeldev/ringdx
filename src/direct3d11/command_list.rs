@@ -41,11 +41,13 @@ pub struct DeferredContext {
     snapshot: Option<Rc<Bindings>>,
     commands: Vec<Command>,
     open_predicates: Vec<OcclusionPredicate>,
+    predicate_starts: Vec<usize>,
 }
 
 struct Recording {
     device: Device,
     commands: Vec<Command>,
+    predicate_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -62,6 +64,7 @@ impl Device {
             snapshot: None,
             commands: Vec::new(),
             open_predicates: Vec::new(),
+            predicate_starts: Vec::new(),
         })
     }
 }
@@ -144,7 +147,12 @@ impl DeferredContext {
         self.open_predicates
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.predicate_starts
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let start = self.commands.len();
         self.record(Command::BeginOcclusion(predicate.clone()))?;
+        self.predicate_starts.push(start);
         self.open_predicates.push(predicate.clone());
         Ok(())
     }
@@ -276,6 +284,7 @@ impl DeferredContext {
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             commands: std::mem::take(&mut self.commands),
+            predicate_starts: std::mem::take(&mut self.predicate_starts),
         })))
     }
 
@@ -322,6 +331,17 @@ deferred_bindings! {
     fn clear_state();
 }
 
+impl Recording {
+    fn predicates(&self) -> impl Iterator<Item = &OcclusionPredicate> {
+        self.predicate_starts.iter().map(|&start| {
+            let Command::BeginOcclusion(predicate) = &self.commands[start] else {
+                unreachable!()
+            };
+            predicate
+        })
+    }
+}
+
 impl CommandList {
     pub fn device(&self) -> Device {
         self.0.device.clone()
@@ -351,19 +371,15 @@ impl ImmediateContext {
         if !self.0.same_object(&commands.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let recording = &commands.0.commands;
-        if recording.iter().any(|command| {
-            matches!(command, Command::BeginOcclusion(predicate) if predicate.is_active())
-        }) {
+        let recording = &commands.0;
+        if recording.predicates().any(OcclusionPredicate::is_active) {
             return Err(Error::INVALID_CALL);
         }
         let mut previous = std::mem::take(&mut *self.context_state().bindings.borrow_mut());
-        let result = self.replay(renderer, recording);
+        let result = self.replay(renderer, &recording.commands);
         if result.is_err() {
-            for command in recording {
-                if let Command::BeginOcclusion(predicate) = command {
-                    self.abandon_occlusion_predicate(predicate);
-                }
+            for predicate in recording.predicates() {
+                self.abandon_occlusion_predicate(predicate);
             }
         }
         *self.context_state().bindings.borrow_mut() = if restore_state {

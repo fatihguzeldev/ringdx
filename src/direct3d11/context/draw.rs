@@ -398,11 +398,13 @@ impl ImmediateContext {
             blend_constant: prepared.output.blend_constant,
             scissor: prepared.output.scissor,
         };
-        let scopes = self.context_state().occlusion.borrow().clone();
-        let result = if scopes.is_empty() {
-            renderer.draw_modern(&draw)
-        } else {
-            renderer.draw_modern_with_occlusion(&draw, &scopes)
+        let scopes = {
+            let active = self.context_state().occlusion.borrow();
+            (!active.is_empty()).then(|| active.clone())
+        };
+        let result = match scopes {
+            None => renderer.draw_modern(&draw),
+            Some(scopes) => renderer.draw_modern_with_occlusion(&draw, &scopes),
         };
         result.map_err(|error| self.0.render_error(error))
     }

@@ -683,7 +683,7 @@ impl ImmediateContext {
                         }
                         Work::Clear(view, color) => self.clear_view(renderer, view, *color)?,
                         Work::UpdateBuffer(buffer, data) => {
-                            self.apply_update(buffer, data.clone())?
+                            self.apply_update_with_renderer(renderer, buffer, data.clone())?
                         }
                         Work::UpdateTexture(update) => update.execute(self, renderer)?,
                         Work::Draw {

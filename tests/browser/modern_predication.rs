@@ -266,6 +266,13 @@ impl Probe {
             .update_buffer_with_renderer(renderer, &buffer, &[0; 32])
             .map_err(js)?;
         context.set_predication(None, true).map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_predication(Some(&visible), true).map_err(js)?;
+        deferred.update_buffer(&buffer, &[0; 32]).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        context
+            .execute_command_list_with_state(renderer, &commands, true)
+            .map_err(js)?;
         context
             .set_render_target(Some(&volume_skip_view))
             .map_err(js)?;

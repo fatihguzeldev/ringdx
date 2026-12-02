@@ -170,9 +170,7 @@ impl Renderer {
             return Ok(());
         }
         let guarded;
-        let draw_count = if !draw.pipeline_statistics.is_empty()
-            && let Some(predicate) = draw.predicate
-        {
+        let draw_count = if let Some(predicate) = draw.predicate {
             use super::predication::Arguments;
             let vertices = [draw.range.end - draw.range.start];
             let arguments =

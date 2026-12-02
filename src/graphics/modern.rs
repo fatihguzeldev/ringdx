@@ -194,6 +194,7 @@ pub struct Draw<'a> {
     pub instances: Range<u32>,
     pub viewport: Viewport,
     pub raster: Raster,
+    pub depth_bias_slope: f32,
     pub stencil_reference: u32,
     pub blend_constant: [f32; 4],
     pub scissor: Option<Rect>,

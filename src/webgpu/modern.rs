@@ -183,7 +183,10 @@ impl Renderer {
         if draw.target.leased() {
             return Err(RenderError::WouldBlock);
         }
-        if draw.range.start > draw.range.end || draw.instances.start > draw.instances.end {
+        if draw.range.start > draw.range.end
+            || draw.instances.start > draw.instances.end
+            || !draw.depth_bias_slope.is_finite()
+        {
             return Err(RenderError::InvalidCall);
         }
         if draw.range.is_empty() || draw.instances.is_empty() {

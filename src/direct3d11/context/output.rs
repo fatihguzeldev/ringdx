@@ -134,6 +134,7 @@ pub(super) struct OutputBindings {
 
 pub(super) struct DrawOutput {
     pub(super) raster: Raster,
+    pub(super) depth_bias_slope: f32,
     pub(super) scissor: Option<Rect>,
     pub(super) stencil_reference: u32,
     pub(super) blend_constant: [f32; 4],
@@ -164,19 +165,24 @@ impl OutputBindings {
             raster.depth_test = depth_state.depth_compare;
             raster.depth_write = depth_state.depth_write;
         }
-        if depth == Some(crate::graphics::PixelFormat::Z24S8) {
-            if let Some([front, back]) = depth_state.stencil {
-                let (cw, ccw) = if rasterizer.front_counter_clockwise {
-                    (back, front)
-                } else {
-                    (front, back)
-                };
-                raster.stencil = Some(cw);
-                raster.ccw_stencil = Some(ccw);
-            }
+        if depth == Some(crate::graphics::PixelFormat::Z24S8)
+            && let Some([front, back]) = depth_state.stencil
+        {
+            let (cw, ccw) = if rasterizer.front_counter_clockwise {
+                (back, front)
+            } else {
+                (front, back)
+            };
+            raster.stencil = Some(cw);
+            raster.ccw_stencil = Some(ccw);
         }
         DrawOutput {
             raster,
+            depth_bias_slope: if depth.is_some() {
+                rasterizer.slope_scaled_depth_bias
+            } else {
+                0.0
+            },
             scissor: rasterizer.scissor_enable.then(|| {
                 let rect = self.scissor.unwrap_or(SignedRect::new(0, 0, 0, 0));
                 Rect {

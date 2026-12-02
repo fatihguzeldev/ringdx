@@ -15,6 +15,7 @@ pub(super) struct Key {
     program: *const Pipeline,
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
+    depth_bias_slope: u32,
     depth: Option<wgpu::TextureFormat>,
     color: wgpu::TextureFormat,
     strip_index: Option<IndexWidth>,
@@ -33,6 +34,11 @@ impl Key {
             program: Rc::as_ptr(draw.pipeline),
             strides,
             raster,
+            depth_bias_slope: if depth.is_none() || draw.depth_bias_slope == 0.0 {
+                0
+            } else {
+                draw.depth_bias_slope.to_bits()
+            },
             depth,
             color: if draw.target.format().is_srgb() {
                 color.add_srgb_suffix()
@@ -154,6 +160,7 @@ impl State {
                         .unwrap_or_default(),
                     bias: wgpu::DepthBiasState {
                         constant: key.raster.depth_bias,
+                        slope_scale: f32::from_bits(key.depth_bias_slope),
                         ..Default::default()
                     },
                 }

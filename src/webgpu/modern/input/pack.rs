@@ -62,6 +62,7 @@ impl Packed {
             instances: self.instances.clone(),
             base_vertex: self.base_vertex,
             raster: original.raster.clone(),
+            depth_bias_slope: original.depth_bias_slope,
             ..*original
         }
     }

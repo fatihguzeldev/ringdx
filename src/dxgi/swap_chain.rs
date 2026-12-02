@@ -1,0 +1,228 @@
+use super::{Device, Error, Factory, Result};
+use crate::graphics::{Image, PixelFormat, Renderer};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapEffect {
+    Discard,
+    Sequential,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Headless,
+    Window { handle: u64, extent: [u32; 2] },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwapChainDesc {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub buffer_count: u32,
+    pub effect: SwapEffect,
+    pub output: Output,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResizeBuffers {
+    pub width: u32,
+    pub height: u32,
+    pub format: Option<PixelFormat>,
+    pub buffer_count: u32,
+}
+
+#[derive(Clone)]
+pub struct BackBuffer {
+    // Only guest-visible views clone this lease. The renderer retains Image alone.
+    lease: Rc<Image>,
+    device: Device,
+    writable: bool,
+}
+
+impl BackBuffer {
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn image(&self) -> &Image {
+        &self.lease
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.writable
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.lease, &other.lease)
+    }
+}
+
+pub struct SwapChain {
+    device: Device,
+    desc: SwapChainDesc,
+    output: Output,
+    generation: u64,
+    buffers: Vec<Rc<Image>>,
+}
+
+impl Factory {
+    pub async fn create_swap_chain(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        desc: SwapChainDesc,
+    ) -> Result<SwapChain> {
+        if !self.same_object(device.adapter().parent()) {
+            return Err(Error::INVALID_CALL);
+        }
+        let desc = checked_desc(device, renderer, desc)?;
+        if let Output::Window { handle, .. } = desc.output {
+            renderer
+                .with_present_window(handle, 0, |_| Ok(()))
+                .map_err(|error| device.render_error(error))?;
+        }
+        let buffers = prepare(device, renderer, desc).await?;
+        Ok(SwapChain {
+            device: device.clone(),
+            desc,
+            output: desc.output,
+            generation: 1,
+            buffers,
+        })
+    }
+}
+
+impl SwapChain {
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn desc(&self) -> SwapChainDesc {
+        self.desc
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn get_buffer(&self, index: u32) -> Result<BackBuffer> {
+        self.device.check_live()?;
+        let lease = self
+            .buffers
+            .get(index as usize)
+            .ok_or(Error::INVALID_CALL)?;
+        Ok(BackBuffer {
+            lease: lease.clone(),
+            device: self.device.clone(),
+            writable: index == 0,
+        })
+    }
+
+    pub fn set_window_extent(&mut self, extent: [u32; 2]) -> Result<()> {
+        let Output::Window { handle, .. } = self.output else {
+            return Err(Error::INVALID_CALL);
+        };
+        self.output = Output::Window { handle, extent };
+        Ok(())
+    }
+
+    pub async fn resize_buffers(
+        &mut self,
+        renderer: &mut impl Renderer,
+        request: ResizeBuffers,
+    ) -> Result<()> {
+        self.device.check_renderer(renderer)?;
+        self.check_replaceable()?;
+        let generation = self.generation.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
+        let desc = checked_desc(
+            &self.device,
+            renderer,
+            SwapChainDesc {
+                width: request.width,
+                height: request.height,
+                format: request.format.unwrap_or(self.desc.format),
+                buffer_count: if request.buffer_count == 0 {
+                    self.desc.buffer_count
+                } else {
+                    request.buffer_count
+                },
+                output: self.output,
+                ..self.desc
+            },
+        )?;
+        let buffers = prepare(&self.device, renderer, desc).await?;
+        self.check_replaceable()?;
+        self.buffers = buffers;
+        self.desc = desc;
+        self.generation = generation;
+        Ok(())
+    }
+
+    fn check_replaceable(&self) -> Result<()> {
+        if self
+            .buffers
+            .iter()
+            .any(|slot| Rc::strong_count(slot) > 1 || slot.leased())
+        {
+            Err(Error::INVALID_CALL)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn checked_desc(
+    device: &Device,
+    renderer: &impl Renderer,
+    mut desc: SwapChainDesc,
+) -> Result<SwapChainDesc> {
+    device.check_renderer(renderer)?;
+    if let Output::Window { handle, extent } = desc.output {
+        if handle == 0 {
+            return Err(Error::INVALID_CALL);
+        }
+        if desc.width == 0 {
+            desc.width = extent[0];
+        }
+        if desc.height == 0 {
+            desc.height = extent[1];
+        }
+    }
+    if desc.width == 0 || desc.height == 0 || !(1..=16).contains(&desc.buffer_count) {
+        return Err(Error::INVALID_CALL);
+    }
+    let limit = renderer.device_limits().texture_2d;
+    if desc.width > limit
+        || desc.height > limit
+        || !matches!(desc.format, PixelFormat::Argb8888 | PixelFormat::Abgr8888)
+    {
+        return Err(Error::UNSUPPORTED);
+    }
+    Ok(desc)
+}
+
+async fn prepare(
+    device: &Device,
+    renderer: &mut impl Renderer,
+    desc: SwapChainDesc,
+) -> Result<Vec<Rc<Image>>> {
+    let count = match desc.effect {
+        SwapEffect::Discard => 1,
+        SwapEffect::Sequential => desc.buffer_count as usize,
+    };
+    let mut images = Vec::new();
+    images
+        .try_reserve_exact(count)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    for _ in 0..count {
+        images.push(Image::gpu_surface(desc.width, desc.height, desc.format)?);
+    }
+    let result = renderer.prepare_images(&images).await;
+    device.check_live()?;
+    result.map_err(|error| device.render_error(error))?;
+    Ok(images.into_iter().map(Rc::new).collect())
+}
+
+#[cfg(test)]
+mod tests;

@@ -104,7 +104,7 @@ impl Device {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
-    pub fn check_live(&self) -> Result<()> {
+    pub(crate) fn check_live(&self) -> Result<()> {
         if self.0.removed.get() || self.0.backend.as_ref().is_some_and(DeviceLoss::is_lost) {
             Err(Error::DEVICE_REMOVED)
         } else {
@@ -112,13 +112,25 @@ impl Device {
         }
     }
 
-    pub fn check_renderer(&self, renderer: &impl Renderer) -> Result<()> {
+    pub(crate) fn check_renderer(&self, renderer: &impl Renderer) -> Result<()> {
+        self.check_backend(renderer.device_loss().as_ref())
+    }
+
+    pub(crate) fn check_backend(&self, backend: Option<&DeviceLoss>) -> Result<()> {
         self.check_live()?;
-        match (&self.0.backend, renderer.device_loss()) {
-            (Some(owner), Some(other)) if owner.same_device(&other) => Ok(()),
+        match (self.0.backend.as_ref(), backend) {
+            (Some(owner), Some(other)) if owner.same_device(other) => Ok(()),
             (None, None) => Ok(()),
             _ => Err(Error::INVALID_CALL),
         }
+    }
+
+    pub(crate) fn render_error(&self, error: crate::graphics::RenderError) -> Error {
+        let error = Error::from(error);
+        if error == Error::DEVICE_REMOVED {
+            self.0.removed.set(true);
+        }
+        error
     }
 }
 

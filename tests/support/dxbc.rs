@@ -3247,6 +3247,80 @@ pub fn raster_sample_query_shader(sample: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn pull_interpolation_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_005f, 0x0010_10f2, 0,
+        0x0300_005f, 0x0010_10f2, 1,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0300_0065, 0x0010_20f2, 2,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
+        0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 1,
+        0x0500_0036, 0x0010_20f2, 2, 0x0010_1e46, 1,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0), ("COLOR", 0, 1)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1), ("EXTRA", 0, 2)],
+        &code,
+    )
+}
+
+#[allow(dead_code)]
+pub fn pull_interpolation_pixel_shader(mode: u32, relative: bool, quad: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0300_0062 | mode << 11, 0x0010_10f2, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+    ];
+    let mut inputs = vec![("COLOR", 0, 1)];
+    if relative {
+        code.splice(
+            3..3,
+            [
+                0x0300_0062 | mode << 11,
+                0x0010_10f2,
+                2,
+                0x0400_005b,
+                0x0010_10f2,
+                1,
+                2,
+            ],
+        );
+        code.extend([0x0500_0036, 0x0010_0012, 0, 0x4001, 1]);
+        inputs.push(("EXTRA", 0, 2));
+    }
+    let input: &[u32] = if relative {
+        &[0x00d0_100a, 1, 0x0010_000a, 0]
+    } else {
+        &[0x0010_100a, 1]
+    };
+    for (opcode, dest_mask, other) in [
+        (204, 1, &[0x4001, 0][..]),
+        (203, 2, &[0x4002, 25, 0, 0, 0]),
+        (205, 4, &[][..]),
+    ] {
+        code.extend([
+            ((3 + input.len() + other.len()) as u32) << 24 | opcode,
+            0x0010_0002 | dest_mask << 4,
+            1,
+        ]);
+        code.extend_from_slice(input);
+        code.extend_from_slice(other);
+    }
+    code.extend(if quad {
+        [0x0500_007a, 0x0010_0082, 1, 0x0010_000a, 1]
+    } else {
+        [0x0500_0036, 0x0010_0082, 1, 0x4001, 1f32.to_bits()]
+    });
+    code.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 1, 0x0100_003e]);
+    shader(0x0000_0050, &inputs, &[("SV_Target", 0, 0)], &code)
+}
+
+#[allow(dead_code)]
 pub fn constant_geometry_shader() -> Vec<u8> {
     control_point_geometry_shader(3, 3, Some(ExtendedResource::Constants))
 }

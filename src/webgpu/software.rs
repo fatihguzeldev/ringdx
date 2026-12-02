@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 mod draw;
+mod native;
 
 pub(super) const SAMPLES: u32 = 8;
 const RASTER: &str = include_str!("software_raster.wgsl");
@@ -17,6 +18,7 @@ pub(super) struct State {
     resolve: Option<wgpu::ComputePipeline>,
     sampled: [Option<wgpu::ComputePipeline>; 3],
     draw: draw::State,
+    native: native::State,
 }
 
 struct Surface {
@@ -107,27 +109,11 @@ impl Renderer {
             return Ok(surface.words.clone());
         }
         self.software.prune();
-        let size = u64::from(image.width()) * u64::from(image.height()) * u64::from(SAMPLES) * 4;
-        if size
-            > self
-                .limits
-                .max_buffer_size
-                .min(self.limits.max_storage_buffer_binding_size)
-        {
-            return Err(RenderError::OutOfMemory);
-        }
+        let words = self.packed_software_buffer(image)?;
         self.software
             .surfaces
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        let words = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Direct3D packed 8x samples"),
-            size,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         self.software.surfaces.insert(
             image.id(),
             Surface {
@@ -137,6 +123,29 @@ impl Renderer {
             },
         );
         Ok(words)
+    }
+
+    fn packed_software_buffer(&self, image: &Image) -> Result<wgpu::Buffer> {
+        let size = u64::from(image.width())
+            * u64::from(image.height())
+            * u64::from(image.sample_count())
+            * 4;
+        if size
+            > self
+                .limits
+                .max_buffer_size
+                .min(self.limits.max_storage_buffer_binding_size)
+        {
+            return Err(RenderError::OutOfMemory);
+        }
+        Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D packed raster samples"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }))
     }
 
     pub(super) fn software_sampled_planes(&mut self, image: &Image) -> Result<wgpu::TextureView> {

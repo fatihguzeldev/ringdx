@@ -1,7 +1,7 @@
 use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_kind, encode, kernel, uniform};
 use crate::{
     graphics::{
-        Cull, PixelFormat, Rect, RenderError, StencilState,
+        Cull, Image, PixelFormat, Rect, RenderError, StencilState,
         modern::{
             BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, Pipeline, SoftwareStages,
             StorageView,
@@ -162,6 +162,11 @@ impl Renderer {
                 return Err(RenderError::InvalidCall);
             }
         }
+        let first_attachment = draw.attachments().next().ok_or(RenderError::InvalidCall)?;
+        let samples = first_attachment.sample_count();
+        if samples != SAMPLES && draw.depth.is_some() {
+            return Err(RenderError::Unsupported);
+        }
         let triangle_count = (draw.range.end - draw.range.start) / 3;
         let total = triangle_count
             .checked_mul(draw.instances.end - draw.instances.start)
@@ -207,9 +212,17 @@ impl Renderer {
                 })
             })
             .clone();
-        let color = match draw.targets[0] {
-            Some(image) => self.software_surface(image)?,
-            None => empty.clone(),
+        let native_color = if samples == SAMPLES {
+            None
+        } else {
+            draw.targets[0]
+                .map(|target| self.software_native_color(target))
+                .transpose()?
+        };
+        let color = match (&native_color, draw.targets[0]) {
+            (Some(native), _) => native.words.clone(),
+            (None, Some(image)) => self.software_surface(image)?,
+            _ => empty.clone(),
         };
         let depth = match draw.depth {
             Some(image) => self.software_surface(image)?,
@@ -259,7 +272,6 @@ impl Renderer {
                 ))
             })
             .collect::<Result<_>>()?;
-        let width = draw.attachments().next().unwrap().width();
         let workgroups = [
             (scissor.right - scissor.left).div_ceil(8),
             (scissor.bottom - scissor.top).div_ceil(8),
@@ -273,6 +285,9 @@ impl Renderer {
             })
             .transpose()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(native) = &native_color {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
         for first in (0..total).step_by(length as usize) {
             let triangles = (total - first).min(length);
             self.assemble_raster_vertices(
@@ -303,7 +318,7 @@ impl Renderer {
             let words = params(
                 draw,
                 scissor,
-                width,
+                first_attachment,
                 triangles,
                 &program,
                 !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
@@ -340,6 +355,9 @@ impl Renderer {
                 pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
             }
         }
+        if let Some(native) = &native_color {
+            native.write(&mut self.software.native, &self.device, &mut encoder);
+        }
         for (pending, counted) in [(scopes, false), (draw.occlusion_counts, true)] {
             for scope in pending {
                 let result = self.realize_buffer_memory(scope)?;
@@ -372,7 +390,11 @@ impl Renderer {
         }
         self.release_compute_bindings(&program.capture);
         for image in draw.attachments() {
-            image.mark_gpu_write();
+            if samples == SAMPLES {
+                image.mark_gpu_write();
+            } else {
+                self.mark(image);
+            }
         }
         self.stats.batches += 1;
         self.stats.draws += 1;
@@ -418,7 +440,7 @@ fn bind(
 fn params(
     draw: &Draw<'_>,
     scissor: Rect,
-    width: u32,
+    attachment: &Image,
     triangles: u32,
     program: &Program,
     count: bool,
@@ -473,10 +495,10 @@ fn params(
         triangles,
         program.output_registers,
         program.position,
-        SAMPLES,
+        attachment.sample_count(),
     ]);
     words.extend([
-        width,
+        attachment.width(),
         match draw.raster.cull {
             Cull::None => 0,
             Cull::Clockwise => 1,

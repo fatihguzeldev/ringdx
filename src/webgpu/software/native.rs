@@ -1,0 +1,250 @@
+use super::{COLOR, OUTPUT, RASTER, kernel, uniform};
+use crate::{
+    graphics::Image,
+    webgpu::{Renderer, Resident, Result},
+};
+use std::{collections::HashMap, rc::Rc};
+
+#[derive(Default)]
+pub(super) struct State {
+    colors: HashMap<(wgpu::TextureFormat, u32), ColorTransfer>,
+}
+
+struct ColorTransfer {
+    read: wgpu::ComputePipeline,
+    write: wgpu::RenderPipeline,
+}
+
+pub(super) struct Color<'a> {
+    resident: Rc<Resident>,
+    image: &'a Image,
+    pub(super) words: wgpu::Buffer,
+    size: wgpu::Buffer,
+}
+
+impl Renderer {
+    pub(super) fn software_native_color<'a>(&mut self, image: &'a Image) -> Result<Color<'a>> {
+        let resident = self.realize(image, false)?;
+        let words = self.packed_software_buffer(image)?;
+        let size = uniform(
+            &self.device,
+            &[image.width(), image.height(), image.sample_count(), 0],
+        );
+        Ok(Color {
+            resident,
+            image,
+            words,
+            size,
+        })
+    }
+}
+
+impl Color<'_> {
+    fn transfer<'a>(&self, state: &'a mut State, device: &wgpu::Device) -> &'a ColorTransfer {
+        let native = self.resident.color_attachment(None);
+        let format = native.view.texture().format();
+        let format = if self.image.format().is_srgb() {
+            format.add_srgb_suffix()
+        } else {
+            format
+        };
+        let samples = self.image.sample_count();
+        state
+            .colors
+            .entry((format, samples))
+            .or_insert_with(|| ColorTransfer::new(device, format, samples))
+    }
+
+    pub(super) fn read(
+        &self,
+        state: &mut State,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let transfer = self.transfer(state, device);
+        // The base linear view exposes stored sRGB codes without a decode/encode round trip.
+        let raw = self
+            .resident
+            .color_attachment(None)
+            .view
+            .texture()
+            .create_view(&wgpu::TextureViewDescriptor {
+                usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                ..Default::default()
+            });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("D3D11 native sample read"),
+            layout: &transfer.read.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.words.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.size.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&raw),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&transfer.read);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(
+            self.image.width().div_ceil(8),
+            self.image.height().div_ceil(8),
+            1,
+        );
+    }
+
+    pub(super) fn write(
+        &self,
+        state: &mut State,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let transfer = self.transfer(state, device);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("D3D11 native sample write"),
+            layout: &transfer.write.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.words.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.size.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("D3D11 software raster color transfer"),
+            color_attachments: &[Some(self.resident.color_attachment(None))],
+            ..Default::default()
+        });
+        pass.set_pipeline(&transfer.write);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+impl ColorTransfer {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+        use wgpu::TextureFormat as Format;
+        let (component, read_value, write_value) = match format {
+            Format::Rgba8Uint => ("u32", "value", "value"),
+            Format::Rgba8Sint => (
+                "i32",
+                "bitcast<vec4<u32>>(value) & vec4<u32>(255u)",
+                "bitcast<vec4<i32>>(value << vec4<u32>(24u)) >> vec4<u32>(24u)",
+            ),
+            Format::Bgra8Unorm => (
+                "f32",
+                "vec4<u32>(round(value * 255.0))",
+                "vec4<f32>(value) / 255.0",
+            ),
+            Format::Bgra8UnormSrgb => (
+                "f32",
+                "vec4<u32>(round(value * 255.0))",
+                "vec4<f32>(
+                    raster_srgb_decode(f32(value.r) / 255.0),
+                    raster_srgb_decode(f32(value.g) / 255.0),
+                    raster_srgb_decode(f32(value.b) / 255.0),
+                    f32(value.a) / 255.0
+                )",
+            ),
+            _ => unreachable!("native color transfer requires a supported packed format"),
+        };
+        let texture = if samples == 1 {
+            "texture_2d"
+        } else {
+            "texture_multisampled_2d"
+        };
+        let load_argument = if samples == 1 { "0" } else { "i32(sample)" };
+        let read_source = format!(
+            "
+@group(0) @binding(0) var<storage, read_write> words: array<u32>;
+@group(0) @binding(1) var<uniform> size: vec4<u32>;
+@group(0) @binding(2) var pixels: {texture}<{component}>;
+@compute @workgroup_size(8, 8)
+fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {{
+    if any(id.xy >= size.xy) {{ return; }}
+    let base = (id.x + id.y * size.x) * size.z;
+    for (var sample = 0u; sample < size.z; sample++) {{
+        let value = textureLoad(pixels, vec2<i32>(id.xy), {load_argument});
+        let rgba = {read_value};
+        words[base + sample] = rgba.r | (rgba.g << 8u) | (rgba.b << 16u) | (rgba.a << 24u);
+    }}
+}}
+"
+        );
+        let sample_input = if samples == 1 {
+            ""
+        } else {
+            ", @builtin(sample_index) sample: u32"
+        };
+        let sample_index = if samples == 1 { "0u" } else { "sample" };
+        let source = format!(
+            "
+@group(0) @binding(0) var<storage, read> words: array<u32>;
+@group(0) @binding(1) var<uniform> size: vec4<u32>;
+@vertex
+fn screen(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {{
+    let corners = array(vec2f(-1., -1.), vec2f(-1., 3.), vec2f(3., -1.));
+    return vec4<f32>(corners[vertex], 0.0, 1.0);
+}}
+@fragment
+fn write_native(@builtin(position) position: vec4<f32>{sample_input}) -> @location(0) vec4<{component}> {{
+    let pixel = vec2<u32>(position.xy);
+    let base = (pixel.x + pixel.y * size.x) * size.z;
+    let raw = words[base + {sample_index}];
+    let value = (vec4<u32>(raw) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
+    return {write_value};
+}}
+"
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("D3D11 software sample to native color"),
+            source: wgpu::ShaderSource::Wgsl([RASTER, OUTPUT, COLOR, &source].join("\n").into()),
+        });
+        let write = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("D3D11 software sample write"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("screen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("write_native"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let read = kernel(
+            device,
+            "D3D11 native sample read",
+            &read_source,
+            "read_native",
+        );
+        Self { read, write }
+    }
+}

@@ -1,3 +1,42 @@
+struct CountedOcclusionProbe<'a>(&'a Renderer);
+
+impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
+    fn device_loss(&self) -> Option<ringdx::graphics::DeviceLoss> {
+        self.0.device_loss()
+    }
+
+    fn supports_counted_occlusion(&self) -> bool {
+        true
+    }
+
+    fn supports_occlusion_predicates(&self) -> bool {
+        self.0.supports_occlusion_predicates()
+    }
+
+    fn supports_modern_draw(&self) -> bool {
+        self.0.supports_modern_draw()
+    }
+
+    fn device_limits(&self) -> ringdx::graphics::DeviceLimits {
+        self.0.device_limits()
+    }
+
+    fn modern_texture_support(
+        &self,
+        format: PixelFormat,
+    ) -> ringdx::graphics::modern::TextureSupport {
+        self.0.modern_texture_support(format)
+    }
+
+    fn draw(&mut self, _: ringdx::graphics::Draw<'_>) -> Result<(), ringdx::graphics::RenderError> {
+        unreachable!("the probe only supplies device creation capabilities")
+    }
+
+    fn clear(&mut self, _: Clear<'_>) -> Result<(), ringdx::graphics::RenderError> {
+        unreachable!("the probe only supplies device creation capabilities")
+    }
+}
+
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_software_msaa(&mut self) -> Result<(), JsValue> {
@@ -16,7 +55,10 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = Device::new(
+            factory.enum_adapter(0).map_err(js)?,
+            &CountedOcclusionProbe(renderer),
+        );
         let ctx = device.immediate_context();
         for format in [28, 45] {
             if device
@@ -143,14 +185,9 @@ impl Probe {
         let equal = state(Compare::Equal, Compare::Equal, StencilOp::Keep)?;
         let less = state(Compare::Less, Compare::Equal, StencilOp::Keep)?;
         let predicate = device.create_occlusion_predicate().map_err(js)?;
-        let counts = if renderer.supports_counted_occlusion() {
-            let outer = device.create_occlusion_query().map_err(js)?;
-            let inner = device.create_occlusion_query().map_err(js)?;
-            ctx.begin_occlusion_query(&outer).map_err(js)?;
-            Some((outer, inner))
-        } else {
-            None
-        };
+        let outer = device.create_occlusion_query().map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        ctx.begin_occlusion_query(&outer).map_err(js)?;
         for (mask, depth_state, stencil_ref, expected, passed) in [
             (0x81, &replace, 7, [191, 64, 0, 255], 8),
             (0xff, &equal, 3, [191, 64, 0, 255], 0),
@@ -160,13 +197,9 @@ impl Probe {
                 .map_err(js)?;
             ctx.set_blend_state(None, None, mask).map_err(js)?;
             ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
-            if let Some((_, query)) = &counts {
-                ctx.begin_occlusion_query(query).map_err(js)?;
-            }
+            ctx.begin_occlusion_query(&query).map_err(js)?;
             ctx.draw(renderer, 3, 0).map_err(js)?;
-            if let Some((_, query)) = &counts {
-                ctx.end_occlusion_query(renderer, query).map_err(js)?;
-            }
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             ctx.end_occlusion_predicate(renderer, &predicate)
                 .map_err(js)?;
             ctx.copy_texture_2d(renderer, &copy, &multisample)
@@ -200,9 +233,7 @@ impl Probe {
                     "software 8x predicate differed from visible sample mask",
                 ));
             }
-            if let Some((_, query)) = &counts
-                && ctx.get_occlusion_query_data(query).map_err(js)? != Some(passed)
-            {
+            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(passed) {
                 return Err(js("software 8x query count differed from visible samples"));
             }
             if passed == 8 {
@@ -214,12 +245,10 @@ impl Probe {
                 ctx.set_predication(None, false).map_err(js)?;
             }
         }
-        if let Some((outer, _)) = &counts {
-            ctx.end_occlusion_query(renderer, outer).map_err(js)?;
-            renderer.wait().await.map_err(js)?;
-            if ctx.get_occlusion_query_data(outer).map_err(js)? != Some(32) {
-                return Err(js("software 8x query did not accumulate in draw order"));
-            }
+        ctx.end_occlusion_query(renderer, &outer).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if ctx.get_occlusion_query_data(&outer).map_err(js)? != Some(32) {
+            return Err(js("software 8x query did not accumulate in draw order"));
         }
         let image = device
             .create_shader_resource_view(&snapshot, 0, 1)
@@ -261,6 +290,54 @@ impl Probe {
                 )));
             }
             read.unmap().map_err(js)?;
+        }
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
+            .map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        for (samples, expected) in [(1, [0, 255, 0, 255]), (4, [191, 64, 0, 255])] {
+            let native = if samples == 1 {
+                device.create_texture_2d(desc, None)
+            } else {
+                device.create_multisampled_texture_2d(desc, samples)
+            }
+            .map_err(js)?;
+            let target = device.create_render_target_view(&native).map_err(js)?;
+            ctx.set_render_target(Some(&target)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &target, [1., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.set_blend_state(None, None, 1 << (samples - 1))
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            if samples == 4 {
+                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&native, 0, 0))
+                    .map_err(js)?;
+            }
+            let source = if samples == 1 { &native } else { &resolved };
+            ctx.copy_texture_2d(renderer, &staging, source)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if read
+                .bytes()
+                .unwrap()
+                .chunks_exact(4)
+                .any(|pixel| pixel != expected)
+            {
+                return Err(js(format!(
+                    "software {samples}x raster did not preserve native sample colors: {:?}, expected {expected:?}",
+                    read.bytes().unwrap(),
+                )));
+            }
+            read.unmap().map_err(js)?;
+            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
+                return Err(js(format!(
+                    "software {samples}x counted occlusion differed"
+                )));
+            }
         }
         Ok(())
     }

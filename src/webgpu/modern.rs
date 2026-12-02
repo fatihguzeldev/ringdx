@@ -527,7 +527,7 @@ impl Renderer {
         };
         let bounds = first.bounds();
         let samples = first.sample_count();
-        if samples == super::software::SAMPLES {
+        if samples == super::software::SAMPLES || !draw.occlusion_counts.is_empty() {
             if indirect.is_some() || remap.is_some() {
                 return Err(RenderError::Unsupported);
             }
@@ -543,9 +543,6 @@ impl Renderer {
                 return Ok(());
             }
             return self.render_software(draw, scissor.unwrap(), scopes);
-        }
-        if !draw.occlusion_counts.is_empty() {
-            return Err(RenderError::Unsupported);
         }
         if !matches!(samples, 1 | 4)
             || draw

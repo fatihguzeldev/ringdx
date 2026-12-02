@@ -50,6 +50,7 @@ mod browser {
     include!("modern_vertex_bounds.rs");
     include!("modern_streams.rs");
     include!("modern_compute.rs");
+    include!("modern_uav_counters.rs");
     include!("modern_indirect_draw.rs");
     include!("geometry_d3d11.rs");
     include!("geometry_stream_output.rs");

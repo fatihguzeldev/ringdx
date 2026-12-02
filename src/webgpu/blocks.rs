@@ -77,8 +77,15 @@ fn alternate_decoder(format: CompressedFormat) -> Option<CompressedFormat> {
     })
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum CopyContents {
+    Packed,
+    Preserved,
+    Replaced,
+}
+
 impl Renderer {
-    fn block_surface(&self, image: &Image) -> Result<Rc<Surface>> {
+    fn block_surface(&mut self, image: &Image, contents: CopyContents) -> Result<Rc<Surface>> {
         if let Some(surface) = self.block_surfaces.current(image) {
             return Ok(surface.clone());
         }
@@ -108,18 +115,29 @@ impl Renderer {
             })
         };
         let raw = create("Direct3D packed texture bytes", raw, width, height);
-        image
-            .try_read(|bytes| {
-                image::write(
-                    &self.queue,
-                    raw.as_image_copy(),
-                    bytes,
-                    image.pitch(),
-                    width,
-                    height,
-                );
-            })
-            .map_err(|_| RenderError::WouldBlock)?;
+        if contents != CopyContents::Replaced {
+            image
+                .try_read(|bytes| {
+                    image::write(
+                        &self.queue,
+                        raw.as_image_copy(),
+                        bytes,
+                        image.pitch(),
+                        width,
+                        height,
+                    );
+                })
+                .map_err(|_| RenderError::WouldBlock)?;
+            self.stats.texture_uploads += 1;
+            self.stats.texture_bytes_uploaded +=
+                u64::from(width) * u64::from(height) * u64::from(pixel_format.block_bytes());
+        }
+        if contents == CopyContents::Packed {
+            return Ok(Rc::new(Surface {
+                raw,
+                decoded: Vec::new(),
+            }));
+        }
         // Signed BC views use a different decoder. Keep both interpretations
         // ordered with the raw copy so a later draw can bind either one.
         let mut decoded = Vec::with_capacity(2);
@@ -135,7 +153,11 @@ impl Renderer {
                         image.width(),
                         image.height(),
                     );
-                    layout.upload(&self.queue, image, texture.as_image_copy())?;
+                    if contents == CopyContents::Preserved {
+                        self.stats.texture_bytes_uploaded +=
+                            layout.upload(&self.queue, image, texture.as_image_copy())?;
+                        self.stats.texture_uploads += 1;
+                    }
                     decoded.push((pixel, texture));
                 }
             }
@@ -146,7 +168,11 @@ impl Renderer {
                     image.width(),
                     image.height(),
                 );
-                upload_packed_rgb(&self.queue, image, texture.as_image_copy(), format)?;
+                if contents == CopyContents::Preserved {
+                    self.stats.texture_bytes_uploaded +=
+                        upload_packed_rgb(&self.queue, image, texture.as_image_copy(), format)?;
+                    self.stats.texture_uploads += 1;
+                }
                 decoded.push((pixel_format, texture));
             }
             _ => unreachable!(),
@@ -198,11 +224,22 @@ impl Renderer {
         }
         self.flush()?;
         self.block_surfaces.prune();
+        let dest_is_block = supported(dest.format());
+        let source_contents = if dest_is_block {
+            CopyContents::Preserved
+        } else {
+            CopyContents::Packed
+        };
+        let dest_contents = if predicate.is_none() && to == dest.bounds() {
+            CopyContents::Replaced
+        } else {
+            CopyContents::Preserved
+        };
         let src = supported(format)
-            .then(|| self.block_surface(source))
+            .then(|| self.block_surface(source, source_contents))
             .transpose()?;
-        let dst = supported(dest.format())
-            .then(|| self.block_surface(dest))
+        let dst = dest_is_block
+            .then(|| self.block_surface(dest, dest_contents))
             .transpose()?;
         let ordinary_source;
         let ordinary_dest;

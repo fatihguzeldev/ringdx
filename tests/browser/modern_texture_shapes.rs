@@ -610,6 +610,7 @@ async fn verify_modern_texture_shapes(
     verify_shared_exponent_copy(renderer, device, target).await?;
     verify_compressed_integer_copy(renderer, device, target).await?;
     verify_bc6h_integer_copy(renderer, device, target).await?;
+    verify_block_transfer_uploads(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
     verify_typeless_color_staging(renderer, device).await?;
@@ -1340,6 +1341,90 @@ async fn verify_bc6h_integer_copy(
         }
     }
     Ok(())
+}
+
+async fn verify_block_transfer_uploads(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    target: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{CompressedFormat, TypedFormat},
+    };
+    let ctx = device.immediate_context();
+    let source_desc = Texture2DDesc {
+        width: 4,
+        height: 4,
+        format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+        bind: TextureBind::SHADER_RESOURCE,
+        ..target
+    };
+    let raw = [0x00, 0xf8, 31, 0, 0, 0, 0, 0];
+    let source = device
+        .create_texture_2d(
+            source_desc,
+            Some(&[TextureData {
+                bytes: &raw,
+                row_pitch: 8,
+            }]),
+        )
+        .map_err(js)?;
+    let integer_desc = Texture2DDesc {
+        width: 1,
+        height: 1,
+        format: PixelFormat::Typed(TypedFormat::Rg32Uint),
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::Read),
+        ..target
+    };
+    let integer = device.create_texture_2d(integer_desc, None).map_err(js)?;
+    let dest = device.create_texture_2d(source_desc, None).map_err(js)?;
+    let read = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..source_desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    let predicate = device.create_occlusion_predicate().map_err(js)?;
+    ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+    ctx.end_occlusion_predicate(renderer, &predicate)
+        .map_err(js)?;
+    ctx.set_predication(Some(&predicate), true).map_err(js)?;
+    let before = renderer.statistics().texture_bytes_uploaded;
+    ctx.copy_texture_2d(renderer, &integer, &source)
+        .map_err(js)?;
+    ctx.set_predication(None, false).map_err(js)?;
+    let after = renderer.statistics().texture_bytes_uploaded;
+    if after - before != 8 {
+        return Err(js(format!(
+            "BC1 source with no shader read uploaded {} bytes, expected its eight block bytes",
+            after - before
+        )));
+    }
+    ctx.copy_texture_2d(renderer, &dest, &integer).map_err(js)?;
+    let overwritten = renderer.statistics().texture_bytes_uploaded - after;
+    if overwritten != 0 {
+        return Err(js(format!(
+            "Overwrite of an entire BC1 destination uploaded {overwritten} bytes"
+        )));
+    }
+    ctx.copy_texture_2d(renderer, &read, &dest).map_err(js)?;
+    let mapping = ctx
+        .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    if mapping.bytes() != Some(&raw) {
+        return Err(js(format!(
+            "Copy with unused planes pruned returned {:?}",
+            mapping.bytes()
+        )));
+    }
+    mapping.unmap().map_err(js)
 }
 
 async fn verify_typeless_color_staging(

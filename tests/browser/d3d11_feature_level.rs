@@ -31,7 +31,7 @@ impl Probe {
         }
 
         for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-            let mut host = FeatureLevelGuest { width, memory: [0; 256], interfaces: Vec::new(), window: None };
+            let mut host = FeatureLevelGuest { width, memory: [0; 2048], interfaces: Vec::new(), window: None };
             let mut process = Process::new(factory.clone());
             host.memory[8..16].copy_from_slice(bytemuck::bytes_of(&levels));
             let args: [u32; 10] = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, 24, 40, 48];
@@ -127,7 +127,7 @@ impl Probe {
 
 struct FeatureLevelGuest {
     width: ringdx::graphics::PointerWidth,
-    memory: [u8; 256],
+    memory: [u8; 2048],
     interfaces: Vec<ringdx::direct3d11::abi::InterfaceRef>,
     window: Option<(u64, [u32; 2])>,
 }

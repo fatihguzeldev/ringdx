@@ -24,6 +24,7 @@ impl Probe {
                     &mut self.renderer,
                     window,
                     [canvas.width(), canvas.height()],
+                    capture,
                 )
                 .await
             }
@@ -185,6 +186,7 @@ async fn verify_dxgi_fullscreen_without_host(
     renderer: &mut Renderer,
     window: u64,
     extent: [u32; 2],
+    capture: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::abi::{Export, Frame, Interface, Process, ReturnValue, SwapChainMethod},
@@ -197,12 +199,12 @@ async fn verify_dxgi_fullscreen_without_host(
         let mut process = Process::new(factory);
         let mut host = FeatureLevelGuest {
             width,
-            memory: [0; 256],
+            memory: [0; 2048],
             interfaces: Vec::new(),
             window: Some((window, extent)),
         };
         let descriptor = 128;
-        let words = [extent[0], extent[1], 60, 1, 28, 0, 0, 1, 0, 0x20, 2];
+        let words = [extent[0], extent[1], 60, 1, 28, 0, 0, 1, 0, 0x30, 2];
         for (index, word) in words.into_iter().enumerate() {
             let offset = descriptor + index * 4;
             host.memory[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
@@ -226,9 +228,9 @@ async fn verify_dxgi_fullscreen_without_host(
             SDK_VERSION,
             descriptor as u32,
             16,
+            104,
             0,
-            0,
-            0,
+            112,
         ];
         let frame = match width {
             PointerWidth::Bits32 => {
@@ -318,6 +320,143 @@ async fn verify_dxgi_fullscreen_without_host(
                 "windowed test present returned {present:#x} after failed fullscreen"
             )));
         }
+        verify_swap_chain_shader_input(renderer, &mut process, &mut host, swap, extent, capture)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn verify_swap_chain_shader_input(
+    renderer: &mut Renderer,
+    process: &mut ringdx::direct3d11::abi::Process,
+    host: &mut FeatureLevelGuest,
+    swap: u64,
+    extent: [u32; 2],
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::abi::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
+
+    macro_rules! call {
+        ($object:expr, $method:expr, $args:expr) => {
+            process
+                .invoke(host, renderer, $object, $method as u32, $args)
+                .await
+                .map_err(js)?
+        };
+    }
+    fn store_pointer(host: &mut FeatureLevelGuest, offset: usize, value: u64) {
+        let size = host.pointer_bytes();
+        host.memory[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
+    }
+
+    let device = host.pointer(104).map_err(js)?;
+    let context = host.pointer(112).map_err(js)?;
+    let out = 120;
+    host.memory[208..224].copy_from_slice(&Interface::Texture2D.iid());
+    call!(swap, SwapChainMethod::GetBuffer, &[0, 208, out]);
+    let target = host.pointer(out).map_err(js)?;
+    call!(
+        device,
+        DeviceMethod::CreateRenderTargetView,
+        &[target, 0, out]
+    );
+    let target = host.pointer(out).map_err(js)?;
+    call!(swap, SwapChainMethod::GetBuffer, &[1, 208, out]);
+    let source = host.pointer(out).map_err(js)?;
+    call!(source, 10, &[1440]);
+    if host.memory[1472..1476] != 8u32.to_le_bytes() {
+        return Err(js(
+            "sequential read-only swap buffer did not report SHADER_RESOURCE bind",
+        ));
+    }
+    call!(
+        device,
+        DeviceMethod::CreateShaderResourceView,
+        &[source, 0, out]
+    );
+    let source_view = host.pointer(out).map_err(js)?;
+    call!(source_view, 7, &[out]);
+    if host.pointer(out).map_err(js)? != source {
+        return Err(js("swap-buffer SRV GetResource changed COM identity"));
+    }
+
+    let vertex = modern_shader_bytes::position_only_vertex_shader();
+    host.memory[256..256 + vertex.len()].copy_from_slice(&vertex);
+    call!(
+        device,
+        DeviceMethod::CreateVertexShader,
+        &[256, vertex.len() as u64, 0, out]
+    );
+    let vs = host.pointer(out).map_err(js)?;
+    let pixel = modern_shader_bytes::load_pixel_shader(3, [0, 0, 0, 0]);
+    host.memory[544..544 + pixel.len()].copy_from_slice(&pixel);
+    call!(
+        device,
+        DeviceMethod::CreatePixelShader,
+        &[544, pixel.len() as u64, 0, out]
+    );
+    let ps = host.pointer(out).map_err(js)?;
+    host.memory[1000..1009].copy_from_slice(b"POSITION\0");
+    store_pointer(host, 1024, 1000);
+    let words = 1024 + host.pointer_bytes();
+    host.memory[words..words + 24].copy_from_slice(bytemuck::bytes_of(&[0u32, 2, 0, 0, 0, 0]));
+    call!(
+        device,
+        DeviceMethod::CreateInputLayout,
+        &[1024, 1, 256, vertex.len() as u64, out]
+    );
+    let layout = host.pointer(out).map_err(js)?;
+
+    let triangle = [
+        [-1f32, -1., 0.5, 1.],
+        [3., -1., 0.5, 1.],
+        [-1., 3., 0.5, 1.],
+    ];
+    host.memory[1104..1152].copy_from_slice(bytemuck::bytes_of(&triangle));
+    store_pointer(host, 1160, 1104);
+    host.memory[1184..1208].copy_from_slice(bytemuck::bytes_of(&[48u32, 1, 1, 0, 0, 0]));
+    call!(device, DeviceMethod::CreateBuffer, &[1184, 1160, out]);
+    let buffer = host.pointer(out).map_err(js)?;
+    host.memory[1248..1272].copy_from_slice(bytemuck::bytes_of(&[
+        0f32,
+        0.,
+        extent[0] as f32,
+        extent[1] as f32,
+        0.,
+        1.,
+    ]));
+    host.memory[1280..1320].copy_from_slice(bytemuck::bytes_of(&[3u32, 1, 0, 0, 0, 0, 1, 0, 0, 0]));
+    call!(device, DeviceMethod::CreateRasterizerState, &[1280, out]);
+    let raster = host.pointer(out).map_err(js)?;
+
+    store_pointer(host, 1328, target);
+    store_pointer(host, 1336, source_view);
+    store_pointer(host, 1344, buffer);
+    host.memory[1352..1356].copy_from_slice(&16u32.to_le_bytes());
+    host.memory[1360..1376].copy_from_slice(bytemuck::bytes_of(&[0.25f32, 0.5, 1., 1.]));
+    call!(
+        context,
+        ContextMethod::ClearRenderTargetView,
+        &[target, 1360]
+    );
+    call!(swap, SwapChainMethod::Present, &[0, 0]);
+    call!(context, ContextMethod::IASetInputLayout, &[layout]);
+    call!(
+        context,
+        ContextMethod::IASetVertexBuffers,
+        &[0, 1, 1344, 1352, 1356]
+    );
+    call!(context, ContextMethod::IASetPrimitiveTopology, &[4]);
+    call!(context, ContextMethod::VSSetShader, &[vs, 0, 0]);
+    call!(context, ContextMethod::PSSetShader, &[ps, 0, 0]);
+    call!(context, ContextMethod::RSSetState, &[raster]);
+    call!(context, ContextMethod::RSSetViewports, &[1, 1248]);
+    call!(context, ContextMethod::OMSetRenderTargets, &[1, 1328, 0]);
+    call!(context, ContextMethod::PSSetShaderResources, &[4, 1, 1336]);
+    for frame in [3., 4.] {
+        call!(context, ContextMethod::Draw, &[3, 0]);
+        call!(swap, SwapChainMethod::Present, &[0, 0]);
+        capture.call1(&JsValue::NULL, &JsValue::from_f64(frame))?;
     }
     Ok(())
 }

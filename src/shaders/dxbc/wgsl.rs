@@ -89,7 +89,7 @@ fn evaluate(op: Op, source: &[Source], stage: ShaderStage) -> String {
         Op::UToF => return format!("bitcast<{BITS}>({FLOAT}({a}))"),
         _ => {}
     }
-    let fp = |value: String| format!("bitcast<{FLOAT}>({value})");
+    let fp = |value: String| format!("dx_float({value})");
     let (a, b, c) = (fp(a), fp(b), fp(c));
     let value = match op {
         Op::Add => format!("{a} + {b}"),
@@ -111,7 +111,7 @@ fn evaluate(op: Op, source: &[Source], stage: ShaderStage) -> String {
         Op::Reciprocal => format!("{FLOAT}(1.0) / {a}"),
         _ => unreachable!(),
     };
-    format!("bitcast<{BITS}>({value})")
+    format!("dx_flush_denorm(bitcast<{BITS}>({value}))")
 }
 
 fn emit_program(result: &mut String, shader: &Shader) {
@@ -373,14 +373,32 @@ pub(super) fn link(
             .unwrap();
         }
     }
+    if [vertex, pixel].iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .any(|i| i.saturate || i.operation.floating_alu())
+    }) {
+        result.push_str(
+            "fn dx_flush_denorm(bits: vec4<u32>) -> vec4<u32> {
+            let sign = vec4<u32>(0x80000000u);
+            let zero = (bits & vec4<u32>(0x7f800000u)) == vec4<u32>(0u);
+            return select(bits, bits & sign, zero);
+        }
+        fn dx_float(bits: vec4<u32>) -> vec4<f32> {
+            return bitcast<vec4<f32>>(dx_flush_denorm(bits));
+        }\n",
+        );
+    }
     if [vertex, pixel]
         .iter()
         .any(|shader| shader.program.instructions.iter().any(|i| i.saturate))
     {
         result.push_str("fn saturate(bits: vec4<u32>) -> vec4<u32> {
-            let value = bitcast<vec4<f32>>(bits);
+            let value = dx_float(bits);
             let nan = (bits & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
-            return bitcast<vec4<u32>>(select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), nan));
+            return dx_flush_denorm(bitcast<vec4<u32>>(select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), nan)));
         }\n");
     }
     if [vertex, pixel].iter().any(|shader| {
@@ -394,8 +412,7 @@ pub(super) fn link(
         result.push_str(
             "fn dx_float_key(bits: vec4<u32>) -> vec4<u32> {
             let sign = vec4<u32>(0x80000000u);
-            let zero = (bits & vec4<u32>(0x7f800000u)) == vec4<u32>(0u);
-            let flushed = select(bits, bits & sign, zero);
+            let flushed = dx_flush_denorm(bits);
             return select(~flushed, flushed ^ sign, (flushed & sign) == vec4<u32>(0u));
         }
         fn dx_extremum(a: vec4<u32>, b: vec4<u32>, maximum: bool) -> vec4<u32> {

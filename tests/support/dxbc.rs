@@ -173,6 +173,25 @@ pub fn reciprocal_pixel_shader(version: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn denorm_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0200_0068, 1, // dcl_temps 1
+        // mul o0.x, l(largest positive denorm), l(2^127)
+        0x0700_0038, 0x0010_2012, 0, 0x0000_4001, 0x007f_ffff, 0x0000_4001, 0x7f00_0000,
+        // mul r0.y, l(smallest positive normal), l(0.5)
+        0x0700_0038, 0x0010_0022, 0, 0x0000_4001, 0x0080_0000, 0x0000_4001, 0x3f00_0000,
+        // or o0.y, r0.y, l(0.5 as bits)
+        0x0700_003c, 0x0010_2022, 0, 0x0010_001a, 0, 0x0000_4001, 0x3f00_0000,
+        // mov o0.zw, l(0,0,0.25,1)
+        0x0800_0036, 0x0010_20c2, 0, 0x0000_4002, 0, 0, 0x3e80_0000, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
     assert!((1..32).contains(&count));
     let names: Vec<_> = (1..=count).map(|index| format!("VARY{index}")).collect();

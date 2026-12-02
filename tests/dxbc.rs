@@ -163,6 +163,26 @@ fn rejects_shader_model_five_opcode_in_four_profile() {
 }
 
 #[test]
+fn flushes_arithmetic_denormals_at_both_register_edges() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::denorm_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert!(
+        pipeline
+            .source()
+            .contains("dx_flush_denorm(bitcast<vec4<u32>>(dx_float(")
+    );
+    assert!(pipeline.source().contains("r0.yyyy | vec4<u32>"));
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn bounds_semantic_scan_before_allocating_its_name() {
     let valid = "A".repeat(1024);
     let valid_shader = fixtures::vertex_shader_with_input_name(&valid);

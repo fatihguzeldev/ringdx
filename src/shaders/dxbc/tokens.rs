@@ -95,6 +95,10 @@ impl Op {
         )
     }
 
+    pub(super) fn floating_alu(self) -> bool {
+        self.floating_modifiers() && !matches!(self, Self::Mov)
+    }
+
     fn read_mask(self, write_mask: u8) -> u8 {
         if let Self::Dot(count) = self {
             (1 << count) - 1

@@ -246,7 +246,7 @@ impl ResourceDecls {
             [_, 0x0020_8e46, slot, _] if packet.opcode() == 89 => {
                 self.old_constants.insert(slot, offset);
             }
-            [_, 0x0010_7000, slot, _] if packet.opcode() == 88 => {
+            [_, 0x0010_7000, slot, ..] if matches!(packet.opcode(), 88 | 161 | 162) => {
                 self.resources.insert(slot, None);
             }
             [_, 0x0010_6000, slot] if packet.opcode() == 90 => {
@@ -278,10 +278,17 @@ impl ResourceDecls {
             _ => None,
         }
         .ok_or_else(|| packet.invalid("invalid DXBC class resource index"))?;
-        let slot =
-            immediate_index(&operand[start..end], representation, temps).ok_or_else(|| {
-                ShaderError::unsupported(packet.offset, "unresolved DXBC class resource slot")
-            })?;
+        let Some(slot) = immediate_index(&operand[start..end], representation, temps) else {
+            // Explicit global ranges keep their runtime selection for the shared shader parser.
+            if representation == 3 && self.declared(file, operand[start]) {
+                output.extend_from_slice(operand);
+                return Ok(());
+            }
+            return Err(ShaderError::unsupported(
+                packet.offset,
+                "unresolved DXBC class resource slot",
+            ));
+        };
         let mut replacement = token & !0x01c0_0000;
         if file == 8 && slot < 14 {
             let representation = (token >> 25) & 7;
@@ -341,6 +348,15 @@ impl ResourceDecls {
         output.extend_from_slice(&operand[1..start]);
         output.push(slot);
         Ok(())
+    }
+
+    fn declared(&self, file: u32, slot: u32) -> bool {
+        match file {
+            6 => matches!(self.samplers.get(&slot), Some(None)),
+            7 => matches!(self.resources.get(&slot), Some(None)),
+            8 => self.old_constants.contains_key(&slot),
+            _ => false,
+        }
     }
 
     pub(super) fn add_missing(self, words: &mut Vec<u32>, required_temps: u32) {

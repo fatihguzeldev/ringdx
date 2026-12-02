@@ -534,12 +534,27 @@ impl Renderer {
             .filter(|args| args.bounds_geometry)
             .map(|args| &args.buffer);
         let first_attachment = draw.attachments().next();
-        let scissor = first_attachment.map(|image| {
-            let bounds = image.bounds();
+        let bounds = first_attachment.map(Image::bounds).or_else(|| {
+            (!draw.pipeline.pixel_uavs.is_empty()).then(|| {
+                // D3D11 §16.11 clips targetless rasterization to a 2D texture's
+                // maximum extent, even when the viewport extends beyond it.
+                let bound = |edge: f32| edge.clamp(0., 16_384.) as u32;
+                let x = draw.viewport.x.floor();
+                let y = draw.viewport.y.floor();
+                Rect {
+                    left: bound(x),
+                    top: bound(y),
+                    right: bound(x + draw.viewport.width.floor()),
+                    bottom: bound(y + draw.viewport.height.floor()),
+                }
+            })
+        });
+        let scissor = bounds.map(|bounds| {
             draw.scissor.map_or(bounds, |rect| Rect {
+                left: rect.left.max(bounds.left),
+                top: rect.top.max(bounds.top),
                 right: rect.right.min(bounds.right),
                 bottom: rect.bottom.min(bounds.bottom),
-                ..rect
             })
         });
         let empty_scissor =
@@ -547,7 +562,7 @@ impl Renderer {
         if let Some(geometry) = draw.geometry
             && geometry.pipeline.stream_output().is_some_and(|layout| {
                 layout.rasterized_stream.is_none()
-                    || first_attachment.is_none()
+                    || bounds.is_none()
                     || empty_scissor
                     || draw.viewport.width == 0.0
                     || draw.viewport.height == 0.0
@@ -575,15 +590,10 @@ impl Renderer {
         }
         let wide_varyings =
             draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables;
-        let Some(first) = first_attachment else {
-            return if draw.pipeline.pixel_uavs.is_empty() {
-                Ok(())
-            } else {
-                Err(RenderError::Unsupported)
-            };
+        let Some(bounds) = bounds else {
+            return Ok(());
         };
-        let bounds = first.bounds();
-        let samples = first.sample_count();
+        let samples = first_attachment.map_or(1, Image::sample_count);
         let software_target = draw.targets.iter().flatten().any(|target| {
             super::software::emulates_color(target.format())
                 || matches!(target.format(), PixelFormat::Typed(format) if format.packed16_channels().is_some())
@@ -600,7 +610,8 @@ impl Renderer {
             Assembly::Lines | Assembly::LineStrip
         ) && draw.line_rasterization
             != crate::graphics::modern::LineRasterization::Aliased;
-        if (wide_varyings && !capture_stage && !captured)
+        if first_attachment.is_none()
+            || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines
             || draw

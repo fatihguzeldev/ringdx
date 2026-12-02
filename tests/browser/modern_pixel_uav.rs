@@ -4,11 +4,12 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
-                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+                MapMode, OutputUav, OutputUavSlot, RasterizerDesc, Texture2DDesc, TextureBind,
+                TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull,
+                Cull, SignedRect,
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
@@ -123,6 +124,29 @@ impl Probe {
         let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
         if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
             return Err(js(format!("8x pixel UAV draw color differed: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        let uav_only = device.create_pixel_shader(&modern_shader_bytes::pixel_raw_uav_only_shader()).map_err(js)?;
+        context.set_pixel_shader(Some(&uav_only)).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 2., y: 1., width: 2.75, height: 1., near: 0., far: 1.})).map_err(js)?;
+        let scissored = device.create_rasterizer_state(RasterizerDesc {
+            cull: Cull::None,
+            scissor_enable: true,
+            ..RasterizerDesc::default()
+        }).map_err(js)?;
+        context.set_rasterizer_state(Some(&scissored)).map_err(js)?;
+        context.set_scissor_rect(Some(SignedRect::new(3, 0, 5, 3))).map_err(js)?;
+        context.set_blend_state(None, None, 0).map_err(js)?;
+        context.set_output_merger(
+            Some((&[], None)),
+            Some((0, &[OutputUavSlot {view: Some(OutputUav::Buffer(&first)), initial_count: u32::MAX}])),
+        ).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        expected[5] = 26;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("RTV-less UAV draw should use viewport/scissor and ignore sample mask: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
         Ok(())

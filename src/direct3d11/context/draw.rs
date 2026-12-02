@@ -260,7 +260,12 @@ impl ContextState {
         if !stream_output
             && (viewport.width == 0.0
                 || viewport.height == 0.0
-                || (bindings.targets.iter().all(Option::is_none) && bindings.depth.is_none()))
+                || (bindings.targets.iter().all(Option::is_none)
+                    && bindings.depth.is_none()
+                    && !bindings
+                        .pixel_shader
+                        .as_ref()
+                        .is_some_and(|pixel| pixel.has_unordered_access())))
         {
             return Ok(None);
         }

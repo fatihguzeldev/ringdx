@@ -645,6 +645,10 @@ impl Shader {
         })
     }
 
+    pub(crate) fn has_unordered_access(&self) -> bool {
+        !self.program.storage.is_empty()
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn software_unordered_access(&self) -> &[StorageUse] {
         &self.program.storage

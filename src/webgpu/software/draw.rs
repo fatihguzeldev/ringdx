@@ -32,6 +32,7 @@ const PRIMITIVE_BYTES: u32 = 320;
 pub(super) struct State {
     programs: HashMap<*const Pipeline, (Weak<Pipeline>, Rc<Program>)>,
     empty: Option<wgpu::Buffer>,
+    empty_depth: Option<wgpu::Buffer>,
     empty_count: Option<wgpu::Buffer>,
     combined_color: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
@@ -427,8 +428,8 @@ impl Renderer {
             }
             color_layouts[slot] = Some(layout);
         }
-        let first_attachment = draw.attachments().next().ok_or(RenderError::InvalidCall)?;
-        let samples = first_attachment.sample_count();
+        let first_attachment = draw.attachments().next();
+        let samples = first_attachment.map_or(1, Image::sample_count);
         if draw.alpha_to_coverage
             && samples > 1
             && !draw.pipeline.writes_coverage()
@@ -544,7 +545,19 @@ impl Renderer {
         let depth = match (&native_depth, draw.depth) {
             (Some(native), _) => native.words.clone(),
             (None, Some(image)) => self.software_surface(image)?,
-            _ => empty.clone(),
+            _ => self
+                .software
+                .draw
+                .empty_depth
+                .get_or_insert_with(|| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D unused software depth attachment"),
+                        size: 8,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    })
+                })
+                .clone(),
         };
         let count = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software passed samples"),
@@ -880,12 +893,13 @@ fn bind(
 fn params(
     draw: &Draw<'_>,
     scissor: Rect,
-    attachment: &Image,
+    attachment: Option<&Image>,
     program: &Program,
     count: bool,
     [primitives, first, bounded]: [u32; 3],
     colors: &ColorBindings<'_>,
 ) -> Vec<u32> {
+    let samples = attachment.map_or(1, Image::sample_count);
     let viewport = draw.viewport;
     let depth_format = draw
         .depth
@@ -925,16 +939,16 @@ fn params(
         primitives,
         program.output_registers,
         program.position,
-        attachment.sample_count(),
+        samples,
     ]);
     words.extend([
-        attachment.width(),
+        attachment.map_or(0, Image::width),
         match draw.raster.cull {
             Cull::None => 0,
             Cull::Clockwise => 1,
             Cull::CounterClockwise => 2,
         },
-        draw.raster.sample_mask,
+        attachment.map_or(1, |_| draw.raster.sample_mask),
         u32::from(count),
     ]);
     words.extend([
@@ -958,7 +972,7 @@ fn params(
         draw.line_rasterization as u32,
         u32::from(
             draw.alpha_to_coverage
-                && attachment.sample_count() > 1
+                && samples > 1
                 && !draw.pipeline.writes_coverage(),
         ),
     ]);

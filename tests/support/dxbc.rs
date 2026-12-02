@@ -2004,6 +2004,19 @@ pub fn pixel_raw_uav_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn pixel_raw_uav_only_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_009d, 0x0011_e000, 0, // dcl_uav_raw u0
+        0x0200_0068, 1,
+        // imm_atomic_iadd r0.x, u0, l(4,0,0,0), l(7)
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 0, 0x0000_4002, 4, 0, 0, 0, 0x0000_4001, 7,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn position_only_vertex_shader() -> Vec<u8> {
     let instructions = [
         0x0300_005f,

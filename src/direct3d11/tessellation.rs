@@ -201,10 +201,10 @@ pub(super) fn link(
     };
     if let Some(geometry) = geometry {
         let topology = InputTopology::Regular(topology);
-        let raster =
-            super::geometry::link_raster(vertex, domain.outputs(), geometry, pixel, topology)?;
+        let (raster, stage) =
+            super::geometry::link_raster(domain.outputs(), geometry, pixel, topology)?;
         let geometry = modern::GeometryPipeline {
-            shader: geometry.shader.clone(),
+            stage,
             capture: plan.capture.clone(),
             input_registers: plan.input_register_count(),
             capture_registers: domain.output_register_count(),

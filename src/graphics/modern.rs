@@ -104,9 +104,31 @@ pub enum InputTopology {
     Patch(u8),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum GeometryStage {
+    Shader(Rc<crate::shaders::dxbc::GeometryShader>),
+    Passthrough(Rc<[crate::shaders::dxbc::Input]>),
+}
+
+impl GeometryStage {
+    pub(crate) fn outputs(&self) -> &[crate::shaders::dxbc::Input] {
+        match self {
+            Self::Shader(shader) => shader.outputs(),
+            Self::Passthrough(signature) => signature,
+        }
+    }
+
+    pub(crate) fn shader(&self) -> Option<&Rc<crate::shaders::dxbc::GeometryShader>> {
+        match self {
+            Self::Shader(shader) => Some(shader),
+            Self::Passthrough(_) => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct GeometryPipeline {
-    pub(crate) shader: Rc<crate::shaders::dxbc::GeometryShader>,
+    pub(crate) stage: GeometryStage,
     pub(crate) capture: Rc<crate::shaders::dxbc::ComputeShader>,
     pub(crate) input_registers: u32,
     pub(crate) capture_registers: u32,
@@ -116,6 +138,15 @@ pub struct GeometryPipeline {
 }
 
 impl GeometryPipeline {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn output_register_count(&self) -> u32 {
+        self.stage
+            .shader()
+            .map_or(self.capture_registers, |shader| {
+                shader.output_register_count()
+            })
+    }
+
     pub fn input_register_count(&self) -> u32 {
         self.input_registers
     }
@@ -321,6 +352,28 @@ impl Pipeline {
                     registers: buffer.registers,
                 })
                 .collect(),
+        }
+    }
+
+    pub(crate) fn stream_output_only() -> Self {
+        Self {
+            source: Rc::from(""),
+            inputs: Vec::new(),
+            topology: Assembly::Points,
+            instance_steps: [1; 32],
+            varying_count: 0,
+            draw_ids: [false; 2],
+            #[cfg(target_arch = "wasm32")]
+            software: None,
+            textures: Vec::new(),
+            samplers: Vec::new(),
+            sample_pairs: Vec::new(),
+            uses_texture_load: false,
+            pixel_target_mask: 0,
+            pixel_target_write_masks: [0; 8],
+            pixel_target_components: [None; 8],
+            writes_depth: false,
+            constants: Vec::new(),
         }
     }
 

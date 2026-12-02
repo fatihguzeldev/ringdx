@@ -1,10 +1,10 @@
 use super::{
-    Buffer, BufferBind, Device, Error, ImmediateContext, Result, resources::BufferStorage,
-    shader::shader_error, stream_output,
+    Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, Result,
+    resources::BufferStorage, shader::shader_error, stream_output,
 };
 use crate::{
     graphics::{
-        modern::{self, InputTopology},
+        modern::{self, GeometryStage, InputTopology},
         programmable::Assembly,
     },
     shaders::dxbc::{self, GeometryInput, GeometryOutput, SystemValue},
@@ -15,7 +15,7 @@ use std::rc::Rc;
 pub struct GeometryShader(pub(super) Device, pub(super) Rc<Program>);
 
 pub(super) struct Program {
-    pub(super) shader: Rc<dxbc::GeometryShader>,
+    pub(super) stage: GeometryStage,
     pub(super) stream_output: Option<Rc<modern::StreamOutputLayout>>,
 }
 
@@ -41,7 +41,7 @@ impl Device {
         Ok(GeometryShader(
             self.clone(),
             Rc::new(Program {
-                shader: Rc::new(shader),
+                stage: GeometryStage::Shader(Rc::new(shader)),
                 stream_output: None,
             }),
         ))
@@ -54,12 +54,25 @@ impl Device {
         strides: &[u32],
         rasterized: bool,
     ) -> Result<GeometryShader> {
-        let shader = self.parse_geometry_shader(bytecode)?;
-        let stream_output = stream_output::layout(&shader, elements, strides, rasterized)?;
+        self.dxgi_device().check_live()?;
+        if self
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level10_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        let stage = match self.parse_geometry_shader(bytecode) {
+            Ok(shader) => GeometryStage::Shader(Rc::new(shader)),
+            Err(error) => {
+                let vertex = self.create_vertex_shader(bytecode).map_err(|_| error)?;
+                GeometryStage::Passthrough(Rc::from(vertex.1.outputs()))
+            }
+        };
+        let stream_output = stream_output::layout(stage.outputs(), elements, strides, rasterized)?;
         Ok(GeometryShader(
             self.clone(),
             Rc::new(Program {
-                shader: Rc::new(shader),
+                stage,
                 stream_output: Some(Rc::new(stream_output)),
             }),
         ))
@@ -138,11 +151,11 @@ pub(super) fn link(
     topology: InputTopology,
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
     let capture = vertex.vertex_capture().map_err(shader_error)?;
-    let raster = link_raster(vertex, vertex.outputs(), program, pixel, topology)?;
+    let (raster, stage) = link_raster(vertex.outputs(), program, pixel, topology)?;
     Ok((
         raster,
         modern::GeometryPipeline {
-            shader: program.shader.clone(),
+            stage,
             capture: Rc::new(capture.program),
             input_registers: capture.input_registers,
             capture_registers: capture.output_registers,
@@ -154,63 +167,82 @@ pub(super) fn link(
 }
 
 pub(super) fn link_raster(
-    vertex: &dxbc::Shader,
     producer: &[dxbc::Input],
     program: &Program,
     pixel: Option<&dxbc::Shader>,
     topology: InputTopology,
-) -> Result<modern::Pipeline> {
-    let geometry = &program.shader;
-    let compatible = match (topology, geometry.input_primitive()) {
-        (InputTopology::Regular(Assembly::Points), GeometryInput::Point)
-        | (InputTopology::Regular(Assembly::Lines), GeometryInput::Line)
-        | (InputTopology::Regular(Assembly::Triangles), GeometryInput::Triangle) => true,
-        (InputTopology::Patch(expected), GeometryInput::Patch(declared)) => expected == declared,
-        _ => false,
+) -> Result<(modern::Pipeline, GeometryStage)> {
+    let output = program.stream_output.as_deref();
+    let rasterized = output.is_none_or(|stream| stream.rasterized);
+    let (stage, raster_topology) = match &program.stage {
+        GeometryStage::Shader(geometry) => {
+            let compatible = match (topology, geometry.input_primitive()) {
+                (InputTopology::Regular(Assembly::Points), GeometryInput::Point)
+                | (InputTopology::Regular(Assembly::Lines), GeometryInput::Line)
+                | (InputTopology::Regular(Assembly::Triangles), GeometryInput::Triangle) => true,
+                (InputTopology::Patch(expected), GeometryInput::Patch(declared)) => {
+                    expected == declared
+                }
+                _ => false,
+            };
+            if !compatible {
+                return Err(Error::UNSUPPORTED);
+            }
+            for input in geometry.inputs() {
+                if matches!(
+                    input.system_value,
+                    SystemValue::PrimitiveId | SystemValue::GeometryInstanceId
+                ) {
+                    continue;
+                }
+                let used = geometry
+                    .input_read_masks()
+                    .get(input.location as usize)
+                    .copied()
+                    .unwrap_or(0)
+                    & input.mask;
+                if used != 0 && !compatible_output(producer, input, used) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+            }
+            let topology = match geometry.output_topology() {
+                GeometryOutput::PointList => Assembly::Points,
+                GeometryOutput::LineStrip => Assembly::Lines,
+                GeometryOutput::TriangleStrip => Assembly::Triangles,
+            };
+            (program.stage.clone(), topology)
+        }
+        GeometryStage::Passthrough(signature) => {
+            for slot in output.unwrap().slots.iter().flatten() {
+                for &[source, _] in &slot.components {
+                    let register = source / 4;
+                    let mask = 1 << (source % 4);
+                    let input = signature
+                        .iter()
+                        .find(|input| input.location == register && input.mask & mask != 0)
+                        .unwrap();
+                    if !compatible_output(producer, input, mask) {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                }
+            }
+            let topology = match topology {
+                InputTopology::Regular(
+                    topology @ (Assembly::Points | Assembly::Lines | Assembly::Triangles),
+                ) => topology,
+                InputTopology::Patch(_) if !rasterized => Assembly::Points,
+                _ => return Err(Error::UNSUPPORTED),
+            };
+            (GeometryStage::Passthrough(Rc::from(producer)), topology)
+        }
     };
-    if !compatible {
-        return Err(Error::UNSUPPORTED);
+    if !rasterized {
+        return Ok((modern::Pipeline::stream_output_only(), stage));
     }
-    for input in geometry.inputs() {
-        if matches!(
-            input.system_value,
-            SystemValue::PrimitiveId | SystemValue::GeometryInstanceId
-        ) {
-            continue;
-        }
-        let used = geometry
-            .input_read_masks()
-            .get(input.location as usize)
-            .copied()
-            .unwrap_or(0)
-            & input.mask;
-        if used == 0 {
-            continue;
-        }
-        if !producer.iter().any(|output| {
-            output.semantic.eq_ignore_ascii_case(&input.semantic)
-                && output.semantic_index == input.semantic_index
-                && output.component_type == input.component_type
-                && output.system_value == input.system_value
-                && output.location == input.location
-                && used & !output.mask == 0
-        }) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-    }
-
-    let rasterized = program
-        .stream_output
-        .as_ref()
-        .is_none_or(|stream| stream.rasterized);
-    let linked = if rasterized {
-        dxbc::Pipeline::link_captured_outputs(geometry.outputs(), pixel)
-    } else {
-        dxbc::Pipeline::link_without_pixel(vertex)
-    }
-    .map_err(shader_error)?;
+    let linked =
+        dxbc::Pipeline::link_captured_outputs(stage.outputs(), pixel).map_err(shader_error)?;
     let mut registers = 0u32;
-    for output in geometry.outputs() {
+    for output in stage.outputs() {
         registers |= 1u32 << output.location;
     }
     let attributes = (0..32)
@@ -221,12 +253,7 @@ pub(super) fn link_raster(
             format: modern::VertexFormat::Uint4,
         })
         .collect();
-    let raster_topology = match geometry.output_topology() {
-        GeometryOutput::PointList => Assembly::Points,
-        GeometryOutput::LineStrip => Assembly::Lines,
-        GeometryOutput::TriangleStrip => Assembly::Triangles,
-    };
-    Ok(modern::Pipeline::from_dxbc(
+    let pipeline = modern::Pipeline::from_dxbc(
         &linked,
         vec![modern::VertexInput {
             slot: 0,
@@ -234,5 +261,17 @@ pub(super) fn link_raster(
             per_instance: false,
         }],
         raster_topology,
-    ))
+    );
+    Ok((pipeline, stage))
+}
+
+fn compatible_output(producer: &[dxbc::Input], input: &dxbc::Input, needed: u8) -> bool {
+    producer.iter().any(|output| {
+        output.semantic.eq_ignore_ascii_case(&input.semantic)
+            && output.semantic_index == input.semantic_index
+            && output.component_type == input.component_type
+            && output.system_value == input.system_value
+            && output.location == input.location
+            && needed & !output.mask == 0
+    })
 }

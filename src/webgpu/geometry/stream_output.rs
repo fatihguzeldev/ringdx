@@ -1,4 +1,4 @@
-use super::{Renderer, Result, Scratch, bind, encode, kernel};
+use super::{Renderer, Result, bind, encode, kernel};
 use crate::graphics::{RenderError, modern::GeometryDraw};
 use wgpu::util::DeviceExt;
 
@@ -36,7 +36,7 @@ impl Renderer {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         geometry: GeometryDraw<'_>,
-        scratch: &Scratch,
+        [vertices, arguments]: [&wgpu::Buffer; 2],
         primitive_size: u32,
         registers: u32,
     ) -> Result<()> {
@@ -91,7 +91,7 @@ impl Renderer {
             &self.device,
             &state.prepare.get_bind_group_layout(0),
             [
-                &scratch.arguments,
+                arguments,
                 cursors[0],
                 cursors[1],
                 cursors[2],
@@ -122,7 +122,7 @@ impl Renderer {
             let group = bind(
                 &self.device,
                 &state.store.get_bind_group_layout(0),
-                [&scratch.raster, &state.plan, target, cursor, &declaration],
+                [vertices, &state.plan, target, cursor, &declaration],
             );
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&state.store);

@@ -25,7 +25,7 @@ pub struct StreamOutputTarget<'a> {
 pub(super) type Targets = [Option<(Rc<BufferStorage>, u32)>; 4];
 
 pub(super) fn layout(
-    shader: &dxbc::GeometryShader,
+    signature: &[dxbc::Input],
     elements: &[StreamOutputElement<'_>],
     strides: &[u32],
     rasterized: bool,
@@ -62,8 +62,7 @@ pub(super) fn layout(
             components: Vec::new(),
         });
         if let Some(semantic) = element.semantic {
-            let output = shader
-                .outputs()
+            let output = signature
                 .iter()
                 .find(|output| {
                     output.semantic_index == element.semantic_index

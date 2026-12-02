@@ -166,7 +166,7 @@ impl ContextState {
         #[cfg(target_arch = "wasm32")]
         let raster = {
             let captured = if let Some(plan) = &geometry_plan {
-                Some((plan.shader.outputs(), plan.shader.output_register_count()))
+                Some((plan.stage.outputs(), plan.output_register_count()))
             } else {
                 tessellation
                     .as_ref()
@@ -355,7 +355,9 @@ impl ContextState {
                     )?,
                     geometry_constants: capture_constants(
                         &bindings.geometry.constants,
-                        plan.shader.constant_buffers(),
+                        plan.stage
+                            .shader()
+                            .map_or(&[], |shader| shader.constant_buffers()),
                     )?,
                     plan,
                     stream_outputs,

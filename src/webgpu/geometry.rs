@@ -16,6 +16,7 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
+mod passthrough;
 mod stream_output;
 
 const THREADS: u32 = 64;
@@ -60,6 +61,7 @@ struct Scratch {
 pub(super) struct State {
     assemble: Option<wgpu::ComputePipeline>,
     strips: Option<Strips>,
+    passthrough_count: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<*const GeometryShader, Compiled>,
@@ -119,7 +121,9 @@ impl Renderer {
         captured: Option<CapturedGeometry<'_>>,
     ) -> Result<()> {
         let plan = geometry.pipeline;
-        let shader = &plan.shader;
+        let Some(shader) = plan.stage.shader() else {
+            return self.run_passthrough(draw, geometry, scopes, rasterize, bounds, captured);
+        };
         let corners = shader.input_primitive().vertices();
         let primitive_count = (draw.range.end - draw.range.start) / corners;
         if primitive_count == 0 {
@@ -233,9 +237,8 @@ impl Renderer {
         (rasterize, bounds, captured): (bool, Option<&wgpu::Buffer>, Option<CapturedGeometry<'_>>),
     ) -> Result<()> {
         let plan = geometry.pipeline;
-        let shader = &plan.shader;
+        let shader = plan.stage.shader().unwrap();
         let corners = shader.input_primitive().vertices();
-        let records = page.count * corners;
         let invocations = page.count * shader.instances();
         let registers = shader.output_register_count();
         let factor = match shader.output_topology() {
@@ -250,37 +253,18 @@ impl Renderer {
         let source_vertices = if let Some(captured) = captured {
             captured.vertices
         } else {
-            self.assemble_capture(
+            self.capture_geometry_inputs(
                 &mut encoder,
                 draw,
-                AssemblyInput {
-                    streams: &plan.inputs,
-                    corners,
-                    registers: plan.input_register_count(),
-                },
+                geometry,
                 &page,
-                &scratch.vertex_input,
+                corners,
+                (
+                    &scratch.vertex_input,
+                    &scratch.capture_input,
+                    &scratch.capture_output,
+                ),
             )?;
-            let view = |buffer: BufferMemory| {
-                Some(StorageView {
-                    counter: None,
-                    size: buffer.size(),
-                    buffer,
-                    offset: 0,
-                })
-            };
-            let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
-            self.prepare_compute(&Dispatch {
-                textures: &[],
-                samplers: &[],
-                predicate: draw.predicate,
-                shader: &plan.capture,
-                groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
-                constants: geometry.vertex_constants,
-                shader_resources: &[view(scratch.capture_input.clone())],
-                unordered_access: &[view(scratch.capture_output.clone())],
-            })?
-            .encode(&mut encoder);
             &scratch.vertex_output
         };
         let valid_vertices = [draw.range.end - draw.range.start];
@@ -366,7 +350,13 @@ impl Renderer {
         encode(&mut encoder, &strips.scan_group, &group, groups);
         encode(&mut encoder, &strips.scan_draw, &group, [1, 1]);
         encode(&mut encoder, &strips.expand, &group, groups);
-        self.encode_stream_output(&mut encoder, geometry, scratch, factor, registers)?;
+        self.encode_stream_output(
+            &mut encoder,
+            geometry,
+            [&scratch.raster, &scratch.arguments],
+            factor,
+            registers,
+        )?;
         self.queue.submit([encoder.finish()]);
         if !rasterize {
             return Ok(());
@@ -395,6 +385,51 @@ impl Renderer {
                 &scratch.raster,
             )),
         )
+    }
+
+    fn capture_geometry_inputs(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &Draw<'_>,
+        geometry: GeometryDraw<'_>,
+        page: &Page,
+        corners: u32,
+        (input, capture_input, capture_output): (&wgpu::Buffer, &BufferMemory, &BufferMemory),
+    ) -> Result<()> {
+        let plan = geometry.pipeline;
+        let records = page.count * corners;
+        self.assemble_capture(
+            encoder,
+            draw,
+            AssemblyInput {
+                streams: &plan.inputs,
+                corners,
+                registers: plan.input_register_count(),
+            },
+            page,
+            input,
+        )?;
+        let view = |buffer: BufferMemory| {
+            Some(StorageView {
+                counter: None,
+                size: buffer.size(),
+                buffer,
+                offset: 0,
+            })
+        };
+        let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
+        self.prepare_compute(&Dispatch {
+            textures: &[],
+            samplers: &[],
+            predicate: draw.predicate,
+            shader: &plan.capture,
+            groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
+            constants: geometry.vertex_constants,
+            shader_resources: &[view(capture_input.clone())],
+            unordered_access: &[view(capture_output.clone())],
+        })?
+        .encode(encoder);
+        Ok(())
     }
 
     pub(super) fn geometry_buffer(&self, count: u32, stride: u32) -> Result<wgpu::Buffer> {

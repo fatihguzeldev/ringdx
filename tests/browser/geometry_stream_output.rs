@@ -455,3 +455,130 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_null_geometry_stream_output(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi,
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(103)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let bytecode = modern_shader_bytes::geometry_vertex_shader();
+        let vertex = device.create_vertex_shader(&bytecode).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let elements = [
+            StreamOutputElement { semantic: Some("SV_Position"), semantic_index: 0, first_component: 0, components: 3, output_slot: 0 },
+            StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 3, output_slot: 0 },
+            StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0, first_component: 3, components: 1, output_slot: 1 },
+        ];
+        let null = device.create_geometry_shader_with_stream_output(&bytecode, &elements, &[24, 4], false)
+            .map_err(|error| js(format!("create VS-bytecode stream output: {error:?}")))?;
+        let draw_and_capture = device.create_geometry_shader_with_stream_output(&bytecode, &elements, &[24, 4], true)
+            .map_err(js)?;
+        let layout = |color| device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12,
+                format: color, per_instance: false },
+        ], &vertex).map_err(js);
+        let source_layout = layout(VertexFormat::Float4)?;
+        let feedback_layout = layout(VertexFormat::Float3)?;
+        let vertices = [
+            [-1f32, 1., 0.5, 1., 0., 0., 1.],
+            [0.,    1., 0.5, 1., 0., 0., 1.],
+            [-1.,  -1., 0.5, 1., 0., 0., 1.],
+            [0.,    1., 0.5, 0., 1., 0., 1.],
+            [1.,    1., 0.5, 0., 1., 0., 1.],
+            [1.,   -1., 0.5, 0., 1., 0., 1.],
+        ];
+        let buffer = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32, bind, usage: BufferUsage::Default,
+        }, Some(bytes)).map_err(js);
+        let feedback_bind = BufferBind::STREAM_OUTPUT | BufferBind::VERTEX;
+        let input = buffer(bytemuck::bytes_of(&vertices), BufferBind::VERTEX)?;
+        let mut reserved = vertices.map(|row| <[f32; 6]>::try_from(&row[..6]).unwrap());
+        reserved[..3].fill([2.; 6]);
+        let feedback = buffer(bytemuck::bytes_of(&reserved), feedback_bind)?;
+        let marker = 0x8123_4567u32;
+        let short = buffer(bytemuck::bytes_of(&[marker; 5]), BufferBind::STREAM_OUTPUT)?;
+        let stream_outputs = [
+            Some(StreamOutputTarget { buffer: &feedback, offset: 0 }),
+            Some(StreamOutputTarget { buffer: &short, offset: 0 }),
+        ];
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        deferred.set_geometry_shader(Some(&null)).map_err(js)?;
+        deferred.set_input_layout(Some(&source_layout)).map_err(js)?;
+        deferred.set_vertex_buffer(0, Some(&input), 28, 0).map_err(js)?;
+        deferred.set_patch_topology(Some(3)).map_err(js)?;
+        deferred.set_stream_output_targets(&stream_outputs).map_err(js)?;
+        deferred.draw(6, 0).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.execute_command_list(renderer, &commands).map_err(js)?;
+
+        let desc = Texture2DDesc {
+            width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        };
+        let color = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&color).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_input_layout(Some(&feedback_layout)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&feedback), 24, 0).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+
+        for raster_and_capture in [false, true] {
+            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+            if raster_and_capture {
+                context.set_geometry_shader(Some(&draw_and_capture)).map_err(js)?;
+                context.set_input_layout(Some(&source_layout)).map_err(js)?;
+                context.set_vertex_buffer(0, Some(&input), 28, 0).map_err(js)?;
+                context.set_stream_output_targets(&stream_outputs).map_err(js)?;
+                context.draw(renderer, 6, 0).map_err(js)?;
+            } else {
+                context.draw_auto(renderer).map_err(js)?;
+            }
+            context.copy_texture_2d(renderer, &staging, &color).map_err(js)?;
+            if !raster_and_capture && renderer.statistics().readbacks != reads {
+                return Err(js("NULL GS or DrawAuto read an intermediate GPU count"));
+            }
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let row = map.row_pitch() as usize;
+            let pixels = map.bytes().unwrap();
+            let right = if raster_and_capture { [0, 255, 0, 255] } else { [0, 0, 255, 255] };
+            if pixels[row + 4..row + 8] != [255, 0, 0, 255] || pixels[row + 24..row + 28] != right {
+                return Err(js(format!("NULL GS pixels on rasterized {raster_and_capture}: {:?}, {:?}", &pixels[row + 4..row+8], &pixels[row+24..row+28])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 20, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &short).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let one = 1f32.to_bits();
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[one, one, one, marker, marker]) {
+            return Err(js("NULL GS stream output store crossed its complete-primitive capacity"));
+        }
+        map.unmap().map_err(js)?;
+        Ok(())
+    }
+}

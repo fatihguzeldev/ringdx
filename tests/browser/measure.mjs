@@ -3,7 +3,7 @@ import { pairedFrames, pairedGpu } from "./paired.mjs";
 import { gpuTimers } from "./gpu-time.mjs";
 import { reference } from "./reference.mjs";
 
-import { verifyTessellationShaders } from "./tessellation.mjs";
+import { verifyFixedTessellation, verifyTessellationShaders } from "./tessellation.mjs";
 
 const errors = [];
 addEventListener("error", (e) => errors.push(e.message));
@@ -186,7 +186,7 @@ async function verifyModernD3d11(probe) {
 }
 
 async function run() {
-  const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_shader_sources } = await import(
+  const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
   );
   await init();
@@ -197,6 +197,7 @@ async function run() {
     software_raster_cases(), software_output_cases(), software_color_cases(), software_fragment_source(),
   );
   await verifyTessellationShaders(tessellation_shader_sources());
+  await verifyFixedTessellation(tessellation_mesh_sources());
   await verifyRendererLoss(setup_loss_probe);
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
@@ -249,6 +250,7 @@ async function run() {
   };
   try {
     await candidate.verify_modern_geometry(() => geometrySubmissions);
+    await candidate.verify_modern_tessellation();
   } finally {
     GPUQueue.prototype.submit = submit;
   }

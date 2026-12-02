@@ -648,8 +648,9 @@ impl Renderer {
         } else {
             None
         };
-        if draw.tessellation.is_some() {
-            return Err(RenderError::Unsupported);
+        if let Some(pass) = draw.tessellation {
+            input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
+            return self.run_tessellation(draw, pass, scopes);
         }
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {

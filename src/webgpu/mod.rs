@@ -25,6 +25,7 @@ mod pipeline;
 mod software;
 mod static_vertices;
 mod stream;
+mod tessellation;
 mod typed;
 use stream::Stream;
 
@@ -135,6 +136,7 @@ pub struct Renderer {
     predicate_arguments: Option<wgpu::ComputePipeline>,
     predicate_clears: predication::ClearPipelines,
     geometry: geometry::State,
+    tessellation: tessellation::State,
     modern_buffers: modern_buffers::Buffers,
     commands: Vec<Command>,
     sampled: HashSet<u64>,
@@ -282,6 +284,7 @@ impl Renderer {
             predicate_arguments: None,
             predicate_clears: Default::default(),
             geometry: Default::default(),
+            tessellation: Default::default(),
             modern_buffers: Default::default(),
             commands: Vec::new(),
             sampled: HashSet::new(),

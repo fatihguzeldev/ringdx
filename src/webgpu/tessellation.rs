@@ -1,0 +1,619 @@
+use super::{
+    Renderer, Result, compute,
+    geometry::{AssemblyInput, Page, bind, encode, grid, kernel},
+    modern::IndirectRaster,
+};
+use crate::{
+    graphics::{
+        RenderError,
+        modern::{
+            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, StorageView,
+            TessellationDraw, TessellationPipeline, VertexStream,
+        },
+    },
+    shaders::dxbc::{
+        ComputeConstantBuffer, DOMAIN_CONSTANT_BINDING_BASE, HULL_CONSTANT_BINDING_BASE,
+        SystemValue, TessellationDomain, TessellationOutput, TessellationPartitioning,
+    },
+};
+use std::{
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
+use wgpu::{
+    BufferBindingType::{Storage, Uniform},
+    BufferUsages as Usage,
+    util::DeviceExt,
+};
+
+const THREADS: u32 = 64;
+const MAX_POINTS: u32 = 4225;
+const MAX_INDICES: u32 = 24576;
+const SCRATCH_BUDGET: u64 = 32 << 20;
+
+#[derive(Default)]
+pub(super) struct State {
+    meshes: HashMap<TessellationDomain, wgpu::ComputePipeline>,
+    finish: Option<Finish>,
+    programs: HashMap<*const TessellationPipeline, Compiled>,
+}
+
+struct Finish {
+    offsets: wgpu::ComputePipeline,
+    pack: wgpu::ComputePipeline,
+    expand: wgpu::ComputePipeline,
+}
+
+struct Compiled {
+    owner: Weak<TessellationPipeline>,
+    hull: Stage,
+    domain: Stage,
+}
+
+struct Scratch {
+    ia: wgpu::Buffer,
+    vertices: wgpu::Buffer,
+    control: wgpu::Buffer,
+    patch: wgpu::Buffer,
+    points: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    work: wgpu::Buffer,
+    domain_results: wgpu::Buffer,
+    raster: wgpu::Buffer,
+    capture_input: BufferMemory,
+    capture_output: BufferMemory,
+    raster_stream: BufferMemory,
+    domain_config: wgpu::Buffer,
+    domain_args: wgpu::Buffer,
+    raster_args: wgpu::Buffer,
+}
+
+impl Scratch {
+    fn allocate(renderer: &mut Renderer, max_patches: u32, bytes: [u32; 10]) -> Result<Self> {
+        let [
+            ia,
+            vertices,
+            control,
+            patch,
+            points,
+            counts,
+            indices,
+            work,
+            domain_results,
+            raster,
+        ] = bytes.map(|stride| renderer.geometry_buffer(max_patches, stride));
+        let (ia, vertices, raster) = (ia?, vertices?, raster?);
+        let memory = |renderer: &mut Renderer, buffer: &wgpu::Buffer| {
+            renderer.adopt_buffer_memory(buffer.clone(), buffer.size() as u32)
+        };
+        let capture_input = memory(renderer, &ia)?;
+        let capture_output = memory(renderer, &vertices)?;
+        let raster_stream = memory(renderer, &raster)?;
+        let device = &renderer.device;
+        let args = |size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D tessellation work arguments"),
+                size,
+                usage: Usage::STORAGE | usage,
+                mapped_at_creation: false,
+            })
+        };
+        Ok(Self {
+            ia,
+            vertices,
+            control: control?,
+            patch: patch?,
+            points: points?,
+            counts: counts?,
+            indices: indices?,
+            work: work?,
+            domain_results: domain_results?,
+            raster,
+            capture_input,
+            capture_output,
+            raster_stream,
+            domain_config: args(16, Usage::UNIFORM),
+            domain_args: args(12, Usage::INDIRECT),
+            raster_args: args(16, Usage::INDIRECT),
+        })
+    }
+}
+
+impl Renderer {
+    pub(super) fn run_tessellation(
+        &mut self,
+        draw: &Draw<'_>,
+        pass: TessellationDraw<'_>,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        let plan = pass.pipeline;
+        let corners = plan.hull.layout().input_control_points;
+        let primitives = (draw.range.end - draw.range.start) / corners;
+        if primitives == 0 {
+            return Ok(());
+        }
+        let instances = draw.instances.end - draw.instances.start;
+        if instances == 0 {
+            return Ok(());
+        }
+        if draw
+            .pipeline
+            .inputs()
+            .iter()
+            .map(|input| input.attributes.len())
+            .sum::<usize>()
+            > self.limits.max_vertex_attributes as usize
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let constants = [
+            (
+                pass.hull_constants,
+                plan.hull.constant_buffers(),
+                HULL_CONSTANT_BINDING_BASE,
+                3,
+            ),
+            (
+                pass.domain_constants,
+                plan.domain.constant_buffers(),
+                DOMAIN_CONSTANT_BINDING_BASE,
+                4,
+            ),
+        ];
+        let mut uniforms = Vec::with_capacity(2);
+        for (bound, declarations, first, storage) in constants {
+            if declarations.len() as u32 + 1 > self.limits.max_uniform_buffers_per_shader_stage
+                || storage > self.limits.max_storage_buffers_per_shader_stage
+            {
+                return Err(RenderError::Unsupported);
+            }
+            uniforms.push(self.tessellation_constants(bound, declarations, first)?);
+        }
+        let [_, control_regs, patch_regs] = plan.hull.register_counts();
+        let domain_regs = plan.domain.output_register_count();
+        let bytes = [
+            corners * (plan.input_register_count() + 1) * 16,
+            corners * plan.capture_register_count() * 16,
+            plan.hull.layout().output_control_points * control_regs * 16,
+            patch_regs * 16,
+            MAX_POINTS * 16,
+            16,
+            MAX_INDICES * 4,
+            MAX_POINTS * 16,
+            MAX_POINTS * domain_regs * 16,
+            MAX_INDICES * domain_regs * 16,
+        ];
+        let limit = self
+            .limits
+            .max_buffer_size
+            .min(self.limits.max_storage_buffer_binding_size);
+        let per_patch = u64::from(bytes.iter().sum::<u32>());
+        let max_patches = (SCRATCH_BUDGET.max(per_patch) / per_patch)
+            .min(limit / u64::from(*bytes.iter().max().unwrap()))
+            .min(
+                u64::from(self.limits.max_compute_workgroups_per_dimension) * u64::from(THREADS)
+                    / u64::from(MAX_POINTS),
+            )
+            .min(u64::from(primitives)) as u32;
+        if max_patches == 0 {
+            return Err(RenderError::Unsupported);
+        }
+        let factors = factor_addresses(plan);
+        let scratch = Scratch::allocate(self, max_patches, bytes)?;
+        // Retain just the currently live program variants, as geometry does.
+        self.tessellation
+            .programs
+            .retain(|_, program| program.owner.strong_count() != 0);
+        let owner = plan;
+        let program = self
+            .tessellation
+            .programs
+            .entry(Rc::as_ptr(owner))
+            .or_insert_with(|| Compiled::new(&self.device, owner));
+        let (hull, domain) = (program.hull.clone(), program.domain.clone());
+        let result = (|| {
+            for instance in 0..instances {
+                for first in (0..primitives).step_by(max_patches as usize) {
+                    self.run_tessellation_page(
+                        draw,
+                        pass,
+                        scopes,
+                        &scratch,
+                        Page {
+                            count: (primitives - first).min(max_patches),
+                            first_primitive: first,
+                            first_instance: instance,
+                            primitives_per_instance: primitives,
+                        },
+                        &hull,
+                        &domain,
+                        [&uniforms[0], &uniforms[1]],
+                        factors,
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        self.release_compute_bindings(&plan.capture);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_tessellation_page(
+        &mut self,
+        draw: &Draw<'_>,
+        pass: TessellationDraw<'_>,
+        scopes: &[BufferMemory],
+        scratch: &Scratch,
+        page: Page,
+        hull: &Stage,
+        domain: &Stage,
+        [hs_constants, ds_constants]: [&[Constant]; 2],
+        [edges, inside]: [[u32; 4]; 2],
+    ) -> Result<()> {
+        let plan = pass.pipeline;
+        let layout = plan.hull.layout();
+        let corners = layout.input_control_points;
+        let [_, control, patch] = plan.hull.register_counts();
+        let registers = plan.domain.output_register_count();
+        let count = page.count;
+        self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.assemble_capture(
+            &mut encoder,
+            draw,
+            AssemblyInput {
+                streams: &plan.inputs,
+                corners,
+                registers: plan.input_register_count(),
+            },
+            &page,
+            &scratch.ia,
+        )?;
+        let view = |buffer: &BufferMemory| {
+            Some(StorageView {
+                size: buffer.size(),
+                buffer: buffer.clone(),
+                offset: 0,
+            })
+        };
+        let groups = grid(
+            count * corners,
+            self.limits.max_compute_workgroups_per_dimension,
+        )?;
+        self.prepare_compute(&Dispatch {
+            shader: &plan.capture,
+            groups: DispatchGroups::Direct([groups[0], groups[1], 1]),
+            constants: pass.vertex_constants,
+            shader_resources: &[view(&scratch.capture_input)],
+            unordered_access: &[view(&scratch.capture_output)],
+        })?
+        .encode(&mut encoder);
+
+        let hull_config = self.tessellation_uniform(&[
+            count,
+            0,
+            plan.capture_register_count(),
+            page.first_primitive,
+        ]);
+        let binding = hull.resources(
+            &self.device,
+            [
+                &scratch.vertices,
+                &scratch.control,
+                &scratch.patch,
+                &hull_config,
+            ],
+            hs_constants,
+        );
+        encode(
+            &mut encoder,
+            &hull.pipeline,
+            &binding,
+            [count.div_ceil(THREADS), 1],
+        );
+        let params =
+            self.tessellation_uniform(&[[count, patch, control, registers], edges, inside]);
+        self.subdivide_patches(&mut encoder, layout.domain, scratch, &params, count);
+        let binding = domain.resources(
+            &self.device,
+            [
+                &scratch.control,
+                &scratch.patch,
+                &scratch.work,
+                &scratch.domain_results,
+                &scratch.domain_config,
+            ],
+            ds_constants,
+        );
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&domain.pipeline);
+            pass.set_bind_group(0, &binding, &[]);
+            pass.dispatch_workgroups_indirect(&scratch.domain_args, 0);
+        }
+        let pipeline = &self.tessellation.finish.as_ref().unwrap().expand;
+        dispatch_slots(
+            &self.device,
+            &mut encoder,
+            pipeline,
+            [
+                (0, &scratch.counts),
+                (1, &params),
+                (7, &scratch.indices),
+                (8, &scratch.domain_results),
+                (9, &scratch.raster),
+            ],
+            [count, 1],
+        );
+        self.queue.submit([encoder.finish()]);
+        self.render_modern_draw(
+            &Draw {
+                tessellation: None,
+                streams: &[Some(VertexStream {
+                    slot: 0,
+                    data: BufferData::Device(scratch.raster_stream.clone()),
+                    byte_offset: 0,
+                    stride: registers * 16,
+                    per_instance: false,
+                })],
+                indices: None,
+                base_vertex: 0,
+                range: 0..count * MAX_INDICES,
+                instances: 0..1,
+                raster: draw.raster.clone(),
+                ..*draw
+            },
+            scopes,
+            Some(&IndirectRaster::geometry(&scratch.raster_args)),
+        )
+    }
+
+    fn subdivide_patches(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        domain: TessellationDomain,
+        scratch: &Scratch,
+        params: &wgpu::Buffer,
+        count: u32,
+    ) {
+        let device = &self.device;
+        let mesh = self.tessellation.meshes.entry(domain).or_insert_with(|| {
+            let name = match domain {
+                TessellationDomain::Isoline => "mesh_isoline",
+                TessellationDomain::Triangle => "mesh_triangle",
+                TessellationDomain::Quad => "mesh_quad",
+            };
+            let source = format!("{}\n{}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}",
+                include_str!("tessellation/mesh.wgsl"), include_str!("tessellation/surfaces.wgsl"));
+            kernel(device, "Direct3D fixed tessellation", &source, "subdivide", None)
+        });
+        let group = bind(
+            device,
+            &mesh.get_bind_group_layout(0),
+            [
+                &scratch.patch,
+                &scratch.points,
+                &scratch.indices,
+                &scratch.counts,
+                params,
+            ],
+        );
+        encode(encoder, mesh, &group, [count.div_ceil(THREADS), 1]);
+        let finish = self.tessellation.finish.get_or_insert_with(|| {
+            let source = include_str!("tessellation/finish.wgsl");
+            let pipeline = |entry| {
+                kernel(
+                    device,
+                    "Direct3D tessellation mesh packing",
+                    source,
+                    entry,
+                    None,
+                )
+            };
+            Finish {
+                offsets: pipeline("offsets"),
+                pack: pipeline("pack_points"),
+                expand: pipeline("expand_indices"),
+            }
+        });
+        let group = bind(
+            device,
+            &finish.offsets.get_bind_group_layout(0),
+            [
+                &scratch.counts,
+                params,
+                &scratch.domain_args,
+                &scratch.raster_args,
+                &scratch.domain_config,
+            ],
+        );
+        encode(encoder, &finish.offsets, &group, [1, 1]);
+        dispatch_slots(
+            device,
+            encoder,
+            &finish.pack,
+            [
+                (0, &scratch.counts),
+                (5, &scratch.points),
+                (6, &scratch.work),
+            ],
+            [count, 1],
+        );
+    }
+
+    fn tessellation_uniform<T: bytemuck::Pod>(&self, contents: &T) -> wgpu::Buffer {
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D tessellation pass constants"),
+                contents: bytemuck::bytes_of(contents),
+                usage: Usage::UNIFORM,
+            })
+    }
+
+    fn tessellation_constants(
+        &mut self,
+        buffers: &[Option<BufferMemory>],
+        declarations: &[ComputeConstantBuffer],
+        first: u32,
+    ) -> Result<Vec<Constant>> {
+        declarations
+            .iter()
+            .map(|constant| {
+                let size = u64::from(constant.registers) * 16;
+                let memory = buffers.get(constant.slot as usize).and_then(Option::as_ref);
+                let buffer = self.compute_uniform(memory, size)?;
+                Ok(Constant {
+                    binding: first + constant.slot,
+                    size,
+                    buffer,
+                })
+            })
+            .collect()
+    }
+}
+
+struct Constant {
+    binding: u32,
+    size: u64,
+    buffer: wgpu::Buffer,
+}
+
+impl Compiled {
+    fn new(device: &wgpu::Device, plan: &Rc<TessellationPipeline>) -> Self {
+        Self {
+            owner: Rc::downgrade(plan),
+            hull: Stage::new(
+                device,
+                plan.hull.source(),
+                "hull_main",
+                &[true, false, false],
+                plan.hull.constant_buffers(),
+            ),
+            domain: Stage::new(
+                device,
+                plan.domain.source(),
+                "domain_main",
+                &[true, true, true, false],
+                plan.domain.constant_buffers(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Stage {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl Stage {
+    fn new(
+        device: &wgpu::Device,
+        source: &str,
+        entry: &str,
+        storage: &[bool],
+        constants: &[ComputeConstantBuffer],
+    ) -> Self {
+        let mut entries: Vec<_> = storage
+            .iter()
+            .enumerate()
+            .map(|(slot, &read_only)| {
+                compute::buffer_layout(slot as u32, Storage { read_only }, 16)
+            })
+            .collect();
+        let config = entries.len() as u32;
+        entries.push(compute::buffer_layout(config, Uniform, 16));
+        entries.extend(constants.iter().map(|cb| {
+            compute::buffer_layout(config + 1 + cb.slot, Uniform, u64::from(cb.registers) * 16)
+        }));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(entry),
+            entries: &entries,
+        });
+        let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(entry),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = kernel(device, entry, source, entry, Some(&pipeline));
+        Self { layout, pipeline }
+    }
+
+    fn resources<const N: usize>(
+        &self,
+        device: &wgpu::Device,
+        buffers: [&wgpu::Buffer; N],
+        constants: &[Constant],
+    ) -> wgpu::BindGroup {
+        let entries: Vec<_> = buffers
+            .into_iter()
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .chain(constants.iter().map(|constant| wgpu::BindGroupEntry {
+                binding: constant.binding,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &constant.buffer,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(constant.size),
+                }),
+            }))
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D tessellation shader bindings"),
+            layout: &self.layout,
+            entries: &entries,
+        })
+    }
+}
+
+fn dispatch_slots<const N: usize>(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::ComputePipeline,
+    buffers: [(u32, &wgpu::Buffer); N],
+    groups: [u32; 2],
+) {
+    let entries = buffers.map(|(binding, buffer)| wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Direct3D tessellation packing bindings"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
+    encode(encoder, pipeline, &group, groups);
+}
+
+fn factor_addresses(plan: &TessellationPipeline) -> [[u32; 4]; 2] {
+    let mut edges = [0; 4];
+    let mut inside = [0; 4];
+    for factor in plan.hull.patch_constants() {
+        let slot = factor.semantic_index as usize;
+        let word = factor.location * 4 + factor.mask.trailing_zeros();
+        match factor.system_value {
+            SystemValue::TessFactor => edges[slot] = word,
+            SystemValue::InsideTessFactor => inside[slot] = word,
+            _ => (),
+        }
+    }
+    let layout = plan.hull.layout();
+    inside[2] = match layout.partitioning {
+        TessellationPartitioning::Integer => 0,
+        TessellationPartitioning::Pow2 => 1,
+        TessellationPartitioning::FractionalOdd => 2,
+        TessellationPartitioning::FractionalEven => 3,
+    };
+    inside[3] = match layout.output {
+        TessellationOutput::Points => 0,
+        TessellationOutput::Lines => 1,
+        TessellationOutput::TrianglesClockwise => 2,
+        TessellationOutput::TrianglesCounterClockwise => 3,
+    };
+    [edges, inside]
+}

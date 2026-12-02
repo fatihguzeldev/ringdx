@@ -12,3 +12,148 @@ pub fn tessellation_shader_sources() -> Result<js_sys::Array, JsValue> {
     .into_iter()
     .collect())
 }
+
+#[wasm_bindgen]
+pub fn tessellation_mesh_sources() -> js_sys::Array {
+    let mesh = include_str!("../../src/webgpu/tessellation/mesh.wgsl");
+    let surfaces = include_str!("../../src/webgpu/tessellation/surfaces.wgsl");
+    ["mesh_isoline", "mesh_triangle", "mesh_quad"]
+        .into_iter()
+        .map(|name| JsValue::from_str(&format!(
+            "{mesh}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}"
+        )))
+        .collect()
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_modern_tessellation(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::IndexWidth,
+            },
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 8,
+            height: 8,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let readback = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read),
+            ..desc
+        }, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(2.);
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let (culled, _) = modern_shader_bytes::triangle_tessellation_shaders(0.);
+        let culled = device.create_hull_shader(&culled).map_err(js)?;
+        let element = |semantic, offset, format| InputElement {
+            semantic, semantic_index: 0, format, slot: 0, offset, per_instance: false,
+        };
+        let input = device.create_input_layout(&[
+            element("POSITION", 0, VertexFormat::Float3),
+            element("COLOR", 12, VertexFormat::Float4),
+        ], &vertex).map_err(js)?;
+        let positions: [[f32; 7]; 7] = [
+            [0.,   0., 0.5, 1., 1., 1., 1.],
+            [-1.,  1., 0.5, 1., 0., 0., 1.],
+            [0.,   1., 0.5, 1., 0., 0., 1.],
+            [-1., -1., 0.5, 1., 0., 0., 1.],
+            [0.,   1., 0.5, 0., 1., 0., 1.],
+            [1.,   1., 0.5, 0., 1., 0., 1.],
+            [1.,  -1., 0.5, 0., 1., 0., 1.],
+        ];
+        let index_words = [0xffffu16, 0, 1, 2, 3, 4, 5];
+        let immutable = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32,
+            bind,
+            usage: BufferUsage::Immutable,
+        }, Some(bytes)).map_err(js);
+        let buffer = immutable(bytemuck::bytes_of(&positions), BufferBind::VERTEX)?;
+        let indices = immutable(bytemuck::bytes_of(&index_words), BufferBind::INDEX)?;
+        let viewport = Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. };
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&buffer), 28, 0).map_err(js)?;
+        context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(viewport)).map_err(js)?;
+        let blue = [0., 0., 1., 1.];
+        let reads = renderer.statistics().readbacks;
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("tessellation read intermediate shader data back"));
+        }
+        let check_pixels = |mapping: &ringdx::direct3d11::TextureMapping, visible| {
+            for (x, y, color) in [
+                (1, 1, [255, 0, 0, 255]),
+                (6, 1, [0, 255, 0, 255]),
+                (4, 7, [0, 0, 255, 255]),
+            ] {
+                let expected = if visible { color } else { [0, 0, 255, 255] };
+                let offset = y * mapping.row_pitch() as usize + x * 4;
+                let actual = &mapping.bytes().unwrap()[offset..offset + 4];
+                if actual != expected {
+                    return Err(js(format!("tessellation output at {x},{y}: {actual:?}, expected {expected:?}")));
+                }
+            }
+            Ok(())
+        };
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await.map_err(js)?;
+        check_pixels(&map, true)?;
+        map.unmap().map_err(js)?;
+
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_render_target(Some(&target)).map_err(js)?;
+        deferred.set_vertex_buffer(0, Some(&buffer), 28, 0).map_err(js)?;
+        deferred.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        deferred.set_hull_shader(Some(&culled)).map_err(js)?;
+        deferred.set_domain_shader(Some(&domain)).map_err(js)?;
+        deferred.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        deferred.set_input_layout(Some(&input)).map_err(js)?;
+        deferred.set_patch_topology(Some(3)).map_err(js)?;
+        deferred.set_cull_mode(Cull::None).map_err(js)?;
+        deferred.set_viewport(Some(viewport)).map_err(js)?;
+        deferred.clear_render_target_view(&target, blue).map_err(js)?;
+        deferred.draw(6, 1).map_err(js)?;
+        deferred.set_hull_shader(Some(&hull)).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        context.execute_command_list(renderer, &commands).map_err(js)?;
+        if !context.hull_shader().is_some_and(|bound| bound.same_object(&hull)) {
+            return Err(js("deferred tessellation state changed the immediate binding"));
+        }
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await.map_err(js)?;
+        check_pixels(&map, false)?;
+        map.unmap().map_err(js)?;
+        Ok(())
+    }
+}

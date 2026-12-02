@@ -69,94 +69,113 @@ fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerBi
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::webgpu) struct SamplerSettings {
-    slots: Option<Rc<[[u32; 4]; SamplerUse::SLOTS]>>,
-    borders: Option<Rc<[BorderSample]>>,
+    slots: Option<Rc<[SamplerProgram; SamplerUse::SLOTS]>>,
+    textures: Option<Rc<[SamplerTexture]>>,
+    extended: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+struct SamplerProgram {
+    bias: u32,
+    modes: u32,
+    min: u32,
+    max: u32,
+    comparison: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct BorderSample {
+struct SamplerTexture {
     texture: u32,
     sampler: u32,
     color: Option<[u32; 4]>,
+    unorm: u32,
 }
 
 impl SamplerSettings {
-    pub fn new(
+    fn new(
         samplers: impl Iterator<Item = SamplerUse>,
         pairs: impl Iterator<Item = SamplePair>,
         bindings: TextureBindings<'_>,
     ) -> Self {
-        let mut slots: Option<[[u32; 4]; SamplerUse::SLOTS]> = None;
-        let mut border_slots = 0u16;
+        let mut slots: Option<[SamplerProgram; SamplerUse::SLOTS]> = None;
+        let mut texture_slots = 0u16;
+        let mut extended = false;
         for sampler in samplers {
-            if let Some(state) = bindings
+            let state = bindings
                 .samplers
                 .get(sampler.slot as usize)
                 .copied()
-                .flatten()
-            {
+                .flatten();
+            if sampler.comparison {
+                slots.get_or_insert_default();
+                texture_slots |= 1 << sampler.slot;
+                extended = true;
+            }
+            if let Some(state) = state {
                 let desc = state.desc();
                 let addresses = [desc.u, desc.v, desc.w];
                 let border = addresses.contains(&AddressMode::Border);
                 let mirror = state.mirror_once();
-                let emulated = border || mirror.contains(&true);
+                let emulated = sampler.comparison || border || mirror.contains(&true);
                 let bias = state.lod_bias().to_bits();
                 if !emulated && bias == 0 {
                     continue;
                 }
-                let words = &mut slots.get_or_insert_default()[sampler.slot as usize];
-                words[0] = bias;
+                let program = &mut slots.get_or_insert_default()[sampler.slot as usize];
+                program.bias = bias;
                 if emulated {
+                    extended = true;
                     for (axis, mirror) in mirror.into_iter().enumerate() {
                         let address = if mirror {
                             5
                         } else {
                             addresses[axis] as u32 + 1
                         };
-                        words[1] |= address << (axis * 3);
+                        program.modes |= address << (axis * 3);
                     }
                     for (filter, mode) in [desc.min, desc.mag, desc.mip].into_iter().enumerate() {
-                        words[1] |= u32::from(mode == Filter::Linear) << (filter + 9);
+                        program.modes |= u32::from(mode == Filter::Linear) << (filter + 9);
                     }
-                    words[1] |= u32::from(state.max_anisotropy().unwrap_or(1)) << 12;
-                    words[2] = desc.lod_min.to_bits();
-                    words[3] = desc.lod_max.to_bits();
+                    program.modes |= u32::from(state.max_anisotropy().unwrap_or(1)) << 12;
+                    program.min = desc.lod_min.to_bits();
+                    program.max = desc.lod_max.to_bits();
+                    program.comparison = state.comparison().map_or(0, |op| op as u32 + 1);
                 }
                 if border {
-                    border_slots |= 1 << sampler.slot;
+                    texture_slots |= 1 << sampler.slot;
                 }
             }
         }
-        let borders = (border_slots != 0).then(|| {
+        let textures = (texture_slots != 0).then(|| {
             pairs
-                .filter(|pair| border_slots & (1 << pair.sampler_slot) != 0)
+                .filter(|pair| texture_slots & (1 << pair.sampler_slot) != 0)
                 .map(|pair| {
-                    let sampler = SamplerUse {
-                        stage: pair.stage,
-                        slot: pair.sampler_slot,
-                    }
-                    .binding();
-                    let color = bindings
+                    let view = bindings
                         .textures
                         .get(pair.texture_slot as usize)
-                        .and_then(Option::as_ref)
-                        .and_then(|view| view.levels.first())
-                        .map(|image| {
-                            let state = bindings.samplers[pair.sampler_slot as usize].unwrap();
-                            border::color(image.format(), state.border_color()).map(f32::to_bits)
-                        });
-                    BorderSample {
-                        texture: sampler - pair.sampler_slot - TextureUse::SLOTS as u32
-                            + pair.texture_slot,
-                        sampler,
+                        .and_then(Option::as_ref);
+                    let color = view.and_then(|view| view.levels.first()).map(|image| {
+                        let state = bindings.samplers[pair.sampler_slot as usize];
+                        let input = state.map_or([0.; 4], SamplerBinding::border_color);
+                        border::color(image.format(), input).map(f32::to_bits)
+                    });
+                    SamplerTexture {
+                        texture: pair.texture_binding(),
+                        sampler: SamplerUse::binding_for(pair.stage, pair.sampler_slot),
                         color,
+                        unorm: if pair.comparison {
+                            view.and_then(comparison_bits).unwrap_or(0)
+                        } else {
+                            0
+                        },
                     }
                 })
                 .collect()
         });
         Self {
             slots: slots.map(Rc::new),
-            borders,
+            textures,
+            extended,
         }
     }
 
@@ -200,15 +219,21 @@ impl SamplerSettings {
         let Some(settings) = self.slots.as_ref() else {
             return source;
         };
-        for (slot, &[bias, modes, min, max]) in settings.iter().enumerate() {
+        for (
+            slot,
+            &SamplerProgram {
+                bias,
+                modes,
+                min,
+                max,
+                comparison,
+            },
+        ) in settings.iter().enumerate()
+        {
             if bias == 0 && modes == 0 {
                 continue;
             }
-            let binding = SamplerUse {
-                stage,
-                slot: slot as u32,
-            }
-            .binding();
+            let binding = SamplerUse::binding_for(stage, slot as u32);
             let declaration = format!(
                 "const dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
             );
@@ -216,27 +241,29 @@ impl SamplerSettings {
                 source.to_mut().replace_range(
                     start..start + declaration.len(),
                     &format!(
-                        "const dx_sampler_settings{binding} = vec4<u32>(0u, {modes}u, {min}u, {max}u);\nconst dx_sampler_bias{binding} = {:?}f;",
+                        "const dx_sampler_settings{binding} = vec4<u32>({comparison}u, {modes}u, {min}u, {max}u);\nconst dx_sampler_bias{binding} = {:?}f;",
                         f32::from_bits(bias),
                     ),
                 );
             }
         }
-        for border in self.borders.iter().flat_map(|borders| borders.iter()) {
+        for border in self.textures.iter().flat_map(|textures| textures.iter()) {
             let name = format!("dx_sampler_border_{}_{}", border.texture, border.sampler);
-            let declaration = format!("const {name} = vec4<f32>(0.0);\nconst {name}_bound = true;");
+            let declaration = format!(
+                "const {name} = vec4<f32>(0.0);\nconst {name}_bound = true;\nconst {name}_unorm = 0u;"
+            );
             if let Some(start) = source.find(&declaration) {
                 let [r, g, b, a] = border.color.unwrap_or([0; 4]).map(f32::from_bits);
                 source.to_mut().replace_range(
                     start..start + declaration.len(),
                     &format!(
-                        "const {name} = vec4<f32>({r:?}f, {g:?}f, {b:?}f, {a:?}f);\nconst {name}_bound = {};",
-                        border.color.is_some(),
+                        "const {name} = vec4<f32>({r:?}f, {g:?}f, {b:?}f, {a:?}f);\nconst {name}_bound = {};\nconst {name}_unorm = {}u;",
+                        border.color.is_some(), border.unorm,
                     ),
                 );
             }
         }
-        if settings.iter().any(|words| words[1] != 0) {
+        if self.extended {
             crate::shaders::dxbc::enable_extended_sampler_source(source)
         } else {
             source
@@ -327,9 +354,22 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
 
 impl Resources<'_> {
     fn needs_filtering(&self, texture: TextureUse) -> bool {
-        self.pairs
+        self.pairs.iter().any(|pair| {
+            pair.stage == texture.stage && pair.texture_slot == texture.slot && !pair.comparison
+        })
+    }
+
+    fn compares(self, texture: TextureUse) -> bool {
+        self.pairs.iter().any(|pair| {
+            pair.stage == texture.stage && pair.texture_slot == texture.slot && pair.comparison
+        })
+    }
+
+    fn native_samplers(self) -> impl Iterator<Item = SamplerUse> {
+        self.samplers
             .iter()
-            .any(|pair| pair.stage == texture.stage && pair.texture_slot == texture.slot)
+            .copied()
+            .filter(|binding| !binding.comparison)
     }
 }
 
@@ -360,6 +400,7 @@ pub(super) fn validate(
             return Err(RenderError::Unsupported);
         }
     }
+    let program = Resources::from(draw.pipeline.as_ref());
     let mut texture_counts = [0; 2];
     for &binding in textures {
         if binding.binding() >= limits.max_bindings_per_bind_group {
@@ -371,12 +412,10 @@ pub(super) fn validate(
         }
         texture_counts[stage_index(binding.stage)] += 1;
         if let Some(view) = view(draw, binding.stage, binding.slot) {
-            validate_view(
-                binding,
-                view,
-                Resources::from(draw.pipeline.as_ref()).needs_filtering(binding),
-                features,
-            )?;
+            validate_view(binding, view, program.needs_filtering(binding), features)?;
+            if program.compares(binding) && comparison_bits(view).is_none() {
+                return Err(RenderError::Unsupported);
+            }
             if view
                 .levels
                 .iter()
@@ -392,7 +431,7 @@ pub(super) fn validate(
             return Err(RenderError::Unsupported);
         }
         sampler_counts[stage_index(binding.stage)] += 1;
-        if !valid_sampler(sampler(draw, binding.stage, binding.slot)) {
+        if !valid_sampler(sampler(draw, binding.stage, binding.slot), binding) {
             return Err(RenderError::InvalidCall);
         }
     }
@@ -408,10 +447,30 @@ pub(super) fn validate(
     Ok(())
 }
 
-fn valid_sampler(sampler: Option<SamplerBinding>) -> bool {
-    sampler.map(SamplerBinding::desc).is_none_or(|desc| {
-        desc.lod_min.is_finite() && desc.lod_max.is_finite() && desc.lod_min <= desc.lod_max
+fn valid_sampler(sampler: Option<SamplerBinding>, binding: SamplerUse) -> bool {
+    sampler.is_none_or(|state| {
+        let desc = state.desc();
+        state.comparison().is_some() == binding.comparison
+            && desc.lod_min.is_finite()
+            && desc.lod_max.is_finite()
+            && desc.lod_min <= desc.lod_max
     })
+}
+
+fn comparison_bits(view: &TextureView) -> Option<u32> {
+    let format = view.levels.first()?.format();
+    match (view.aspect, format) {
+        (TextureAspect::Depth, PixelFormat::Z16)
+        | (TextureAspect::Color, PixelFormat::Typed(crate::graphics::TypedFormat::R16Unorm)) => {
+            Some(16)
+        }
+        (TextureAspect::Depth, PixelFormat::Z24S8) => Some(24),
+        (TextureAspect::Depth, PixelFormat::Z32Float | PixelFormat::Z32FloatS8)
+        | (TextureAspect::Color, PixelFormat::Typed(crate::graphics::TypedFormat::R32Float)) => {
+            Some(0)
+        }
+        _ => None,
+    }
 }
 
 fn validate_view(
@@ -643,12 +702,16 @@ fn resource_entries(
         },
         count: None,
     }));
-    entries.extend(samplers.iter().map(|&sampler| wgpu::BindGroupLayoutEntry {
-        binding: sampler.binding(),
-        visibility: visibility(sampler.stage),
-        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-        count: None,
-    }));
+    entries.extend(
+        program
+            .native_samplers()
+            .map(|sampler| wgpu::BindGroupLayoutEntry {
+                binding: sampler.binding(),
+                visibility: visibility(sampler.stage),
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            }),
+    );
     if let Some(visibility) = program.defaults {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: TEXTURE_LOAD_DEFAULTS_BINDING,
@@ -767,8 +830,8 @@ impl Bindings {
             && self
                 .samplers
                 .iter()
-                .zip(program.samplers)
-                .all(|(&old, binding)| old == sampler(*binding).map(SamplerBinding::native_sampler))
+                .zip(program.native_samplers())
+                .all(|(&old, binding)| old == sampler(binding).map(SamplerBinding::native_sampler))
     }
 
     pub(super) fn live(&self) -> bool {
@@ -1090,10 +1153,13 @@ impl Renderer {
             }
             if let Some(view) = view(binding) {
                 validate_view(binding, view, program.needs_filtering(binding), feature)?;
+                if program.compares(binding) && comparison_bits(view).is_none() {
+                    return Err(RenderError::Unsupported);
+                }
             }
         }
         for &binding in program.samplers {
-            if !valid_sampler(sampler(binding)) {
+            if !valid_sampler(sampler(binding), binding) {
                 return Err(RenderError::InvalidCall);
             }
         }
@@ -1271,9 +1337,7 @@ impl Renderer {
             textures.push(texture);
         }
         let samplers: Vec<_> = program
-            .samplers
-            .iter()
-            .copied()
+            .native_samplers()
             .map(|binding| sampler(binding).map(SamplerBinding::native_sampler))
             .collect();
         let native_samplers: Vec<_> = samplers
@@ -1292,16 +1356,12 @@ impl Renderer {
                     resource: wgpu::BindingResource::TextureView(view),
                 }),
         );
-        entries.extend(
-            program
-                .samplers
-                .iter()
-                .zip(&native_samplers)
-                .map(|(&binding, sampler)| wgpu::BindGroupEntry {
-                    binding: binding.binding(),
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                }),
-        );
+        entries.extend(program.native_samplers().zip(&native_samplers).map(
+            |(binding, sampler)| wgpu::BindGroupEntry {
+                binding: binding.binding(),
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ));
         let load_buffer;
         if loads {
             load_buffer = self

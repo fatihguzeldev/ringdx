@@ -1,10 +1,10 @@
 use super::{Device, Error, FeatureLevel, Result, state_cache::StateCache};
-use crate::graphics::modern::SamplerBinding;
+use crate::graphics::{Compare, modern::SamplerBinding};
 use std::rc::Rc;
 
 pub use crate::graphics::modern::SamplerDesc;
 
-type Key = [u32; 15];
+type Key = [u32; 16];
 pub(super) type SamplerCache = StateCache<Key, SamplerBinding>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -13,6 +13,7 @@ pub struct SamplerOptions {
     pub lod_bias: f32,
     pub mirror_once: [bool; 3],
     pub border_color: [f32; 4],
+    pub comparison: Option<Compare>,
 }
 
 #[derive(Clone)]
@@ -37,6 +38,10 @@ impl SamplerState {
 
     pub fn border_color(&self) -> [f32; 4] {
         self.1.border_color()
+    }
+
+    pub fn comparison(&self) -> Option<Compare> {
+        self.1.comparison()
     }
 
     pub fn device(&self) -> Device {
@@ -95,7 +100,8 @@ impl Device {
         .ok_or(Error::INVALID_ARGUMENT)?
         .with_mirror_once(options.mirror_once)
         .with_border_color(options.border_color)
-        .ok_or(Error::INVALID_ARGUMENT)?;
+        .ok_or(Error::INVALID_ARGUMENT)?
+        .with_comparison(options.comparison);
         let desc = binding.desc();
         if !desc.lod_min.is_finite()
             || !desc.lod_max.is_finite()
@@ -145,6 +151,7 @@ impl Device {
             border_color[1].to_bits(),
             border_color[2].to_bits(),
             border_color[3].to_bits(),
+            options.comparison.map_or(0, |value| value as u32 + 1),
         ];
         let binding = self.context_state().samplers.intern(key, binding)?;
         Ok(SamplerState(self.clone(), binding))

@@ -925,6 +925,7 @@ fn links_fxc_level_nine_texture_sample_with_live_bindings() {
             stage: ShaderStage::Pixel.into(),
             texture_slot: 0,
             sampler_slot: 0,
+            comparison: false,
         }]
     );
     let [texture] = pipeline.textures() else {
@@ -1250,6 +1251,7 @@ fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
             stage: ShaderStage::Pixel.into(),
             texture_slot: 4,
             sampler_slot: 2,
+            comparison: false,
         }]
     );
     let source = pipeline.source();
@@ -1262,6 +1264,30 @@ fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
     )
     .validate(&module)
     .unwrap();
+}
+
+#[test]
+fn reflects_comparison_sampler_in_both_sampling_forms() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for level_zero in [false, true] {
+        let bytes = fixtures::comparison_pixel_shader(3, [0.5; 4], 0.5, level_zero);
+        let shader = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &shader).unwrap();
+        assert!(pipeline.samplers()[0].comparison);
+        assert!(pipeline.sample_pairs()[0].comparison);
+        let source = pipeline.source();
+        assert!(!source.contains("var dx_samp130"));
+        let source = source
+            .replace("/* Direct3D sampler addressing source", "")
+            .replace("Direct3D sampler addressing source */", "");
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }
 
 #[test]

@@ -382,11 +382,13 @@ fn encode_blend(desc: BlendTargetsDesc) -> Vec<u8> {
 }
 
 const ANISOTROPIC_FILTER: u32 = 0x55;
+const COMPARISON_FILTER: u32 = 0x80;
 
 fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, SamplerOptions)> {
     let raw = memory::read::<52>(host, address)?;
     let word = |offset| memory::at_u32(&raw, offset);
-    let bits = word(0);
+    let raw = word(0);
+    let bits = raw & !COMPARISON_FILTER;
     let anisotropic = bits == ANISOTROPIC_FILTER;
     if !anisotropic && bits & !0x15 != 0 {
         return Err(Error::UNSUPPORTED);
@@ -414,6 +416,9 @@ fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, SamplerO
             lod_bias: f32::from_bits(word(16)),
             mirror_once: [word(4), word(8), word(12)].map(|mode| mode == 5),
             border_color: [word(28), word(32), word(36), word(40)].map(f32::from_bits),
+            comparison: (raw & COMPARISON_FILTER != 0)
+                .then(|| compare(word(24)))
+                .transpose()?,
         },
     ))
 }
@@ -428,6 +433,13 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
             1,
         ),
     };
+    let comparison = state.comparison();
+    let filter = filter
+        | if comparison.is_some() {
+            COMPARISON_FILTER
+        } else {
+            0
+        };
     let [u, v, w] = std::array::from_fn(|axis| {
         if state.mirror_once()[axis] {
             5
@@ -443,7 +455,7 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
         w,
         state.lod_bias().to_bits(),
         max_anisotropy,
-        1,
+        comparison.map_or(1, |value| value as u32 + 1),
         r,
         g,
         b,

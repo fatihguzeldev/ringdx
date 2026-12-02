@@ -1,5 +1,5 @@
 use super::{
-    AddressMode, Image, Rect, SignedRect,
+    AddressMode, Compare, Image, Rect, SignedRect,
     programmable::{Assembly, Blend, IndexWidth, Raster},
 };
 pub use crate::shaders::dxbc::{
@@ -742,6 +742,7 @@ pub struct SamplerBinding {
     lod_bias: f32,
     mirror_once: [bool; 3],
     border_color: [f32; 4],
+    comparison: Option<Compare>,
 }
 
 impl SamplerBinding {
@@ -753,6 +754,7 @@ impl SamplerBinding {
                 lod_bias: 0.,
                 mirror_once: [false; 3],
                 border_color: [0.; 4],
+                comparison: None,
             })
     }
 
@@ -788,6 +790,15 @@ impl SamplerBinding {
 
     pub fn border_color(self) -> [f32; 4] {
         self.border_color
+    }
+
+    pub fn with_comparison(mut self, comparison: Option<Compare>) -> Self {
+        self.comparison = comparison;
+        self
+    }
+
+    pub fn comparison(self) -> Option<Compare> {
+        self.comparison
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -834,6 +845,7 @@ impl From<SamplerDesc> for SamplerBinding {
             lod_bias: 0.,
             mirror_once: [false; 3],
             border_color: [0.; 4],
+            comparison: None,
         }
     }
 }

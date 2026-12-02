@@ -194,22 +194,20 @@ fn emit_sample(
     let Register::Sampler(slot) = inst.sources[2].register else {
         unreachable!()
     };
-    let sampler = SamplerUse {
-        stage: shader.stage.resources(),
-        slot,
-    }
-    .binding();
+    let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
     let name = sample_name(binding, sampler, inst.texture_offset);
-    let kind = if quad {
-        "quad"
-    } else {
-        match inst.operation {
-            Op::Sample => "implicit",
-            Op::SampleBias => "bias",
-            Op::SampleLevel => "level",
-            Op::SampleWithHoistedGradient | Op::SampleGradient => "grad",
-            _ => unreachable!(),
-        }
+    let comparison = inst.operation.comparison_sample();
+    let kind = match (inst.operation, quad) {
+        (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => "cmp_quad",
+        (Op::SampleCompare, false) => "cmp",
+        (Op::SampleCompareWithHoistedGradient, false) => "cmp_grad",
+        (Op::SampleCompareLevelZero, false) => "cmp_lz",
+        (_, true) => "quad",
+        (Op::Sample, false) => "implicit",
+        (Op::SampleBias, false) => "bias",
+        (Op::SampleLevel, false) => "level",
+        (Op::SampleWithHoistedGradient | Op::SampleGradient, false) => "grad",
+        _ => unreachable!(),
     };
     let function = format!("{name}_{kind}");
     if !helpers.insert(function.clone()) {
@@ -236,6 +234,7 @@ fn emit_sample(
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
         if dimensions.len() == 1 {
             result.push_str(include_str!("sampler_addressing.wgsl"));
+            result.push_str(include_str!("sampler_comparison.wgsl"));
         }
         emit_addressed_dimension(result, texture, dimension);
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
@@ -244,23 +243,24 @@ fn emit_sample(
     if addressed.is_some() && helpers.insert(border.clone()) {
         writeln!(
             result,
-            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\nconst {border}_unorm = 0u;\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
         )
         .unwrap();
     }
-    let extra = if quad {
-        ", dx: vecDIM<f32>, dy: vecDIM<f32>, bias: f32"
-    } else {
-        match inst.operation {
-            Op::Sample => "",
-            Op::SampleBias => ", bias: f32",
-            Op::SampleLevel => ", lod: f32",
-            _ => ", dx: vecDIM<f32>, dy: vecDIM<f32>",
+    let compare_args = if comparison { ", reference: f32" } else { "" };
+    let extra = match (inst.operation, quad) {
+        (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => {
+            ", dx: vecDIM<f32>, dy: vecDIM<f32>"
         }
+        (_, true) => ", dx: vecDIM<f32>, dy: vecDIM<f32>, bias: f32",
+        (Op::Sample | Op::SampleCompare | Op::SampleCompareLevelZero, false) => "",
+        (Op::SampleBias, false) => ", bias: f32",
+        (Op::SampleLevel, false) => ", lod: f32",
+        _ => ", dx: vecDIM<f32>, dy: vecDIM<f32>",
     };
     writeln!(
         result,
-        "fn {function}(uv: vec{dims}<f32>{layer}{extra}) -> vec4<f32> {{",
+        "fn {function}(uv: vec{dims}<f32>{layer}{extra}{compare_args}) -> vec4<f32> {{",
         extra = extra.replace("DIM", &dims.to_string())
     )
     .unwrap();
@@ -275,14 +275,26 @@ fn emit_sample(
         let uv = extend("uv".to_owned());
         let [x, y, z] = spatial_offset(texture.dimension, inst.texture_offset.unwrap_or([0; 3]));
         let coords = format!("dx_tex{binding}, {uv}, {slice}");
-        let options = format!("vec3<i32>({x}, {y}, {z}), {settings}, {border}");
-        let sample = if matches!(inst.operation, Op::SampleLevel) {
-            format!("dx_addressed_level_{dimension}({coords}, lod + {sample_bias}, {options})")
+        let filter = if comparison {
+            format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
         } else {
-            let implicit = !quad && matches!(inst.operation, Op::Sample | Op::SampleBias);
+            "DX_ORDINARY_SAMPLE".to_owned()
+        };
+        let options = format!("vec3<i32>({x}, {y}, {z}), {settings}, {border}, {filter}");
+        let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
+            let detail = if comparison { "0.0" } else { "lod" };
+            format!("dx_addressed_level_{dimension}({coords}, {detail} + {sample_bias}, {options})")
+        } else {
+            let implicit = !quad
+                && matches!(
+                    inst.operation,
+                    Op::Sample | Op::SampleBias | Op::SampleCompare
+                );
             let dx = extend(if implicit { "dpdx(uv)" } else { "dx" }.to_owned());
             let dy = extend(if implicit { "dpdy(uv)" } else { "dy" }.to_owned());
-            let bias = if quad {
+            let bias = if comparison {
+                sample_bias.clone()
+            } else if quad {
                 format!("{sample_bias} + bias")
             } else if matches!(inst.operation, Op::SampleBias) {
                 format!("{sample_bias} + clamp(bias, -16.0, 15.99)")
@@ -291,14 +303,26 @@ fn emit_sample(
             };
             format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
         };
+        if comparison {
+            writeln!(
+                result,
+                "{EXTENDED_SAMPLER_SOURCE_OPEN}
+                if {border}_bound && {settings}.x != 0u {{ return {sample}; }}
+            {EXTENDED_SAMPLER_SOURCE_CLOSE}
+                return vec4<f32>(0.0);
+            }}"
+            )
+            .unwrap();
+            return;
+        }
         writeln!(
             result,
             "{EXTENDED_SAMPLER_SOURCE_OPEN}
-if {settings}.y != 0u {{
+            if {settings}.y != 0u {{
                 if !{border}_bound {{ return vec4<f32>(0.0); }}
                 return {sample};
             }}
-{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+            {EXTENDED_SAMPLER_SOURCE_CLOSE}"
         )
         .unwrap();
     }
@@ -390,16 +414,22 @@ pub(super) fn evaluate(
     let Register::Sampler(slot) = source[2].register else {
         unreachable!()
     };
-    let sampler = SamplerUse {
-        stage: shader.stage.resources(),
-        slot,
-    }
-    .binding();
+    let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
     let layer = layer(&bits, texture);
     let name = sample_name(binding, sampler, inst.texture_offset);
     let uv = coordinates(&bits, texture.dimension, "0.5");
+    let compare = || {
+        let reference = source_bits(source[3], registers);
+        format!("bitcast<{FLOAT}>({reference}).x")
+    };
     let access = match op {
-        Op::Sample | Op::SampleBias | Op::SampleWithHoistedGradient if registers.lane.is_some() => {
+        Op::Sample
+        | Op::SampleBias
+        | Op::SampleWithHoistedGradient
+        | Op::SampleCompare
+        | Op::SampleCompareWithHoistedGradient
+            if registers.lane.is_some() =>
+        {
             let gradient = |lane| {
                 coordinates(
                     &format!("bitcast<{BITS}>(dx_quad_values[{lane}] - dx_quad_values[0])"),
@@ -408,13 +438,22 @@ pub(super) fn evaluate(
                 )
             };
             let (dx, dy) = (gradient(1), gradient(2));
-            let bias = if matches!(op, Op::SampleBias) {
-                let detail = source_bits(source[3], registers);
-                format!("clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99)")
+            if op.comparison_sample() {
+                format!("{name}_cmp_quad({uv}{layer}, {dx}, {dy}, {})", compare())
             } else {
-                "0.0".to_owned()
-            };
-            format!("{name}_quad({uv}{layer}, {dx}, {dy}, {bias})")
+                let bias = if matches!(op, Op::SampleBias) {
+                    let detail = source_bits(source[3], registers);
+                    format!("clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99)")
+                } else {
+                    "0.0".to_owned()
+                };
+                format!("{name}_quad({uv}{layer}, {dx}, {dy}, {bias})")
+            }
+        }
+        Op::SampleCompare => format!("{name}_cmp({uv}{layer}, {})", compare()),
+        Op::SampleCompareLevelZero => format!("{name}_cmp_lz({uv}{layer}, {})", compare()),
+        Op::SampleCompareWithHoistedGradient => {
+            format!("{name}_cmp_grad(uv{i}{layer}, dx{i}, dy{i}, {})", compare())
         }
         Op::Sample => format!("{name}_implicit({uv}{layer})"),
         Op::SampleBias => {
@@ -482,17 +521,31 @@ pub(super) fn emit_group(
             }
             writeln!(
                 result,
-                "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;\nconst dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
+                "const dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
             )
             .unwrap();
+            if !sampler.comparison {
+                writeln!(
+                    result,
+                    "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
+                )
+                .unwrap();
+            }
         }
         for inst in shader.program.instructions.iter().filter_map(Step::write) {
             let implicit = matches!(
                 inst.operation,
-                Op::Sample | Op::SampleBias | Op::SampleWithHoistedGradient
+                Op::Sample
+                    | Op::SampleBias
+                    | Op::SampleWithHoistedGradient
+                    | Op::SampleCompare
+                    | Op::SampleCompareWithHoistedGradient
             );
             if !software_quads && implicit
-                || matches!(inst.operation, Op::SampleLevel | Op::SampleGradient)
+                || matches!(
+                    inst.operation,
+                    Op::SampleLevel | Op::SampleGradient | Op::SampleCompareLevelZero
+                )
             {
                 emit_sample(
                     result,

@@ -330,6 +330,9 @@ pub(super) enum Op {
     SampleLevel,
     SampleGradient,
     SampleWithHoistedGradient,
+    SampleCompare,
+    SampleCompareLevelZero,
+    SampleCompareWithHoistedGradient,
     Sqrt,
     UToF,
     Xor,
@@ -388,6 +391,8 @@ impl Op {
             67 => (Self::Trunc, 1),
             68 => (Self::InverseSqrt, 1),
             69 => (Self::Sample, 3),
+            70 => (Self::SampleCompare, 4),
+            71 => (Self::SampleCompareLevelZero, 4),
             72 => (Self::SampleLevel, 4),
             73 => (Self::SampleGradient, 5),
             74 => (Self::SampleBias, 4),
@@ -451,6 +456,9 @@ impl Op {
                 | Self::SampleLevel
                 | Self::SampleGradient
                 | Self::SampleWithHoistedGradient
+                | Self::SampleCompare
+                | Self::SampleCompareLevelZero
+                | Self::SampleCompareWithHoistedGradient
                 | Self::UToF
                 | Self::Xor
         )
@@ -472,16 +480,36 @@ impl Op {
                 | Self::SampleLevel
                 | Self::SampleGradient
                 | Self::SampleWithHoistedGradient
+                | Self::SampleCompare
+                | Self::SampleCompareLevelZero
+                | Self::SampleCompareWithHoistedGradient
         )
     }
 
     fn implicit_sample(self) -> bool {
-        matches!(self, Self::Sample | Self::SampleBias)
+        matches!(self, Self::Sample | Self::SampleBias | Self::SampleCompare)
+    }
+
+    pub(super) fn comparison_sample(self) -> bool {
+        matches!(
+            self,
+            Self::SampleCompare
+                | Self::SampleCompareLevelZero
+                | Self::SampleCompareWithHoistedGradient
+        )
+    }
+
+    pub(super) fn hoisted_sample_gradient(self) -> bool {
+        matches!(
+            self,
+            Self::SampleWithHoistedGradient | Self::SampleCompareWithHoistedGradient
+        )
     }
 
     pub(super) fn needs_quad(self) -> bool {
         self.implicit_sample()
-            || matches!(self, Self::Derivative(_) | Self::SampleWithHoistedGradient)
+            || self.hoisted_sample_gradient()
+            || matches!(self, Self::Derivative(_))
     }
 
     pub(super) fn loads_texture(self) -> bool {
@@ -1490,7 +1518,7 @@ impl Program {
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
         let mut read_constants = [false; MAX_CONSTANT_SLOTS];
         let mut declared_textures = [None; TextureUse::SLOTS];
-        let mut declared_samplers = [false; SamplerUse::SLOTS];
+        let mut declared_samplers = [None; SamplerUse::SLOTS];
         let mut read_textures = [false; TextureUse::SLOTS];
         let mut read_dimensions = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
@@ -1989,12 +2017,12 @@ impl Program {
                                 .replace((dimension, component, samples))
                                 .is_some()
                         }
-                        (90, Register::Sampler(slot)) if controls == 0 => {
+                        (90, Register::Sampler(slot)) if matches!(controls, 0 | 0x800) => {
                             let defined =
                                 declared_samplers.get_mut(slot as usize).ok_or_else(|| {
                                     ShaderError::invalid(at, "DXBC sampler slot out of range")
                                 })?;
-                            std::mem::replace(defined, true)
+                            defined.replace(controls == 0x800).is_some()
                         }
                         (90, Register::Sampler(_)) => {
                             return Err(ShaderError::unsupported(at, "DXBC sampler mode"));
@@ -3003,7 +3031,7 @@ impl Program {
                     }
                     if stage == Stage::Compute
                         && operation.samples()
-                        && !matches!(operation, Op::SampleLevel)
+                        && !matches!(operation, Op::SampleLevel | Op::SampleCompareLevelZero)
                     {
                         return Err(ShaderError::unsupported(
                             at,
@@ -3051,7 +3079,7 @@ impl Program {
                             ));
                         }
                     }
-                    if matches!(operation, Op::Sample)
+                    if matches!(operation, Op::Sample | Op::SampleCompare)
                         && flow.active()
                         && matches!(
                             sources[0].register,
@@ -3060,7 +3088,11 @@ impl Program {
                                 | Register::ConstantBuffer { .. }
                         )
                     {
-                        operation = Op::SampleWithHoistedGradient;
+                        operation = if operation.comparison_sample() {
+                            Op::SampleCompareWithHoistedGradient
+                        } else {
+                            Op::SampleWithHoistedGradient
+                        };
                     }
                     if matches!(operation, Op::Select)
                         && !matches!(sources[0].modifier, Modifier::Identity)
@@ -3243,17 +3275,47 @@ impl Program {
                                     "invalid DXBC sampler operand",
                                 ));
                             };
-                            if !declared_samplers
+                            let comparison = operation.comparison_sample();
+                            let declared = declared_samplers
                                 .get(sampler as usize)
                                 .copied()
-                                .unwrap_or_default()
-                            {
-                                return Err(ShaderError::invalid(at, "undeclared DXBC sampler"));
+                                .flatten()
+                                .ok_or_else(|| {
+                                    ShaderError::invalid(at, "undeclared DXBC sampler")
+                                })?;
+                            if declared != comparison {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC sampling operation mismatches sampler mode",
+                                ));
+                            }
+                            if comparison {
+                                if sources[1].swizzle != [0; 4] {
+                                    return Err(ShaderError::invalid(
+                                        at,
+                                        "DXBC comparison requires red component",
+                                    ));
+                                }
+                                if matches!(
+                                    dimension,
+                                    TextureDimension::Cube
+                                        | TextureDimension::CubeArray
+                                        | TextureDimension::D3
+                                ) {
+                                    return Err(ShaderError::unsupported(
+                                        at,
+                                        "DXBC comparison texture dimension",
+                                    ));
+                                }
                             }
                             read_samplers[sampler as usize] = true;
                             sample_pairs[texture as usize] |= 1 << sampler;
                             match operation {
-                                Op::SampleBias | Op::SampleLevel => {
+                                Op::SampleBias
+                                | Op::SampleLevel
+                                | Op::SampleCompare
+                                | Op::SampleCompareLevelZero
+                                | Op::SampleCompareWithHoistedGradient => {
                                     program.read(
                                         &sources[3],
                                         1,
@@ -3459,11 +3521,11 @@ impl Program {
         program.samplers = read_samplers
             .into_iter()
             .enumerate()
-            .filter_map(|(slot, read)| {
-                read.then_some(SamplerUse {
-                    stage,
-                    slot: slot as u32,
-                })
+            .filter(|&(_, read)| read)
+            .map(|(slot, _)| SamplerUse {
+                stage,
+                slot: slot as u32,
+                comparison: declared_samplers[slot].unwrap(),
             })
             .collect();
         for (texture_slot, mut samplers) in sample_pairs.into_iter().enumerate() {
@@ -3472,6 +3534,7 @@ impl Program {
                     stage,
                     texture_slot: texture_slot as u32,
                     sampler_slot: samplers.trailing_zeros(),
+                    comparison: declared_samplers[samplers.trailing_zeros() as usize].unwrap(),
                 });
                 samplers &= samplers - 1;
             }

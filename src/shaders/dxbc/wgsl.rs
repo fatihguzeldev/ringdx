@@ -553,7 +553,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
     // Inputs and statically addressed constants can be differentiated before a varying branch.
     for (i, step) in shader.program.instructions.iter().enumerate() {
         if let Some(inst) = step.write()
-            && matches!(inst.operation, Op::SampleWithHoistedGradient)
+            && inst.operation.hoisted_sample_gradient()
         {
             textures::hoist_gradient(result, shader, inst, i);
         }

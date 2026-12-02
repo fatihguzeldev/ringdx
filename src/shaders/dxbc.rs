@@ -497,13 +497,18 @@ pub(crate) fn texture_load_vectors(textures: impl IntoIterator<Item = TextureUse
 pub struct SamplerUse {
     pub stage: ResourceStage,
     pub slot: u32,
+    pub comparison: bool,
 }
 
 impl SamplerUse {
     pub const SLOTS: usize = 16;
 
     pub const fn binding(self) -> u32 {
-        resource_binding_base(self.stage) + TextureUse::SLOTS as u32 + self.slot
+        Self::binding_for(self.stage, self.slot)
+    }
+
+    pub(crate) const fn binding_for(stage: ResourceStage, slot: u32) -> u32 {
+        resource_binding_base(stage) + TextureUse::SLOTS as u32 + slot
     }
 }
 
@@ -512,6 +517,14 @@ pub struct SamplePair {
     pub stage: ResourceStage,
     pub texture_slot: u32,
     pub sampler_slot: u32,
+    pub comparison: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SamplePair {
+    pub(crate) const fn texture_binding(self) -> u32 {
+        resource_binding_base(self.stage) + self.texture_slot
+    }
 }
 
 const fn resource_binding_base(stage: ResourceStage) -> u32 {

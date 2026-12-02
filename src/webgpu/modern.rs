@@ -4,14 +4,14 @@ mod pipeline;
 mod textures;
 mod uniforms;
 
-use super::{Renderer, Resident, Result, attachment, image};
+use super::{Renderer, Resident, Result, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
     modern::{Draw, Pipeline, Viewport},
     programmable::IndexWidth,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -25,7 +25,7 @@ pub(super) struct State {
     scanned: input::IndexBounds,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
-    texture_defaults: textures::Defaults,
+    texture_cache: textures::Cache,
 }
 
 struct Pass {
@@ -33,6 +33,7 @@ struct Pass {
     color: Rc<Resident>,
     depth: Option<(u64, Rc<Resident>)>,
     clear: Option<wgpu::Color>,
+    sampled: HashSet<u64>,
 }
 
 impl Pass {
@@ -71,8 +72,8 @@ struct Bindings {
     pipeline: wgpu::RenderPipeline,
     streams: Vec<Binding>,
     index: Option<(Binding, IndexWidth)>,
-    uniforms: Option<uniforms::Bindings>,
-    textures: Option<textures::Bindings>,
+    uniforms: Option<Rc<uniforms::Bindings>>,
+    textures: Option<Rc<textures::Bindings>>,
 }
 
 impl Bindings {
@@ -119,17 +120,15 @@ struct Command {
 impl State {
     pub(super) fn pending_use(&self, image: u64) -> bool {
         self.pass.as_ref().is_some_and(|pass| {
-            pass.target == image || pass.depth.as_ref().is_some_and(|(id, _)| *id == image)
-        }) || self.commands.iter().any(|command| {
-            command
-                .bindings
-                .textures
-                .as_ref()
-                .is_some_and(|textures| textures.images().any(|id| id == image))
+            pass.target == image
+                || pass.depth.as_ref().is_some_and(|(id, _)| *id == image)
+                || pass.sampled.contains(&image)
         })
     }
 
     pub(super) fn prune_textures(&mut self, keep: impl Fn(u64) -> bool) {
+        self.texture_cache
+            .retain(|textures| textures.images().all(&keep));
         for recent in &mut self.recent {
             if recent
                 .as_ref()
@@ -146,6 +145,8 @@ impl State {
     }
 
     pub(super) fn prune_bindings(&mut self) {
+        self.texture_cache.retain(textures::Bindings::live);
+        self.uniforms.prune_bindings();
         for recent in &mut self.recent {
             if recent.as_ref().is_some_and(|entry| {
                 entry.owner.strong_count() == 0
@@ -242,18 +243,30 @@ impl Renderer {
             .commands
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
+        let ids = self.modern.draw_ids.record(
+            &self.device,
+            &self.limits,
+            draw,
+            &mut self.stats.geometry_bytes_uploaded,
+        )?;
+        let pass = self.modern.pass.as_mut().unwrap();
+        if let Some(textures) = &bindings.textures
+            && self
+                .modern
+                .commands
+                .last()
+                .and_then(|command| command.bindings.textures.as_ref())
+                .is_none_or(|previous| !Rc::ptr_eq(textures, previous))
+        {
+            pass.sampled.extend(textures.images());
+        }
         self.modern.commands.push(Command {
             bindings,
             viewport: draw.viewport,
             range: draw.range.clone(),
             base_vertex: draw.base_vertex,
             instances: draw.instances.clone(),
-            ids: self.modern.draw_ids.record(
-                &self.device,
-                &self.limits,
-                draw,
-                &mut self.stats.geometry_bytes_uploaded,
-            )?,
+            ids,
             scissor,
             stencil: if draw.raster.stencil.is_some() {
                 draw.stencil_reference
@@ -265,7 +278,6 @@ impl Renderer {
                 wgpu::Color { r, g, b, a }
             }),
         });
-        let pass = self.modern.pass.as_ref().unwrap();
         if draw.raster.write_mask[0] != 0 {
             pass.color.revision.set(draw.target.mark_gpu_write());
         }
@@ -314,6 +326,7 @@ impl Renderer {
             color,
             depth,
             clear,
+            sampled: HashSet::new(),
         });
         Ok(())
     }
@@ -379,7 +392,7 @@ impl Renderer {
         self.modern.draw_ids.flush(&self.queue);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let colors = [Some(attachment(&batch.color.gpu.view, batch.clear))];
+            let colors = [Some(batch.color.color_attachment(batch.clear))];
             let depth =
                 batch
                     .depth

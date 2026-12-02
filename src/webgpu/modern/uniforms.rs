@@ -99,6 +99,7 @@ struct Upload {
 pub(super) struct Cache {
     buffers: HashMap<(*const u8, u64), Upload>,
     zeros: Option<wgpu::Buffer>,
+    groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
 }
 
 pub(super) struct Bindings {
@@ -127,13 +128,29 @@ impl Bindings {
 }
 
 impl Cache {
+    pub(super) fn prune_bindings(&mut self) {
+        for entry in &mut self.groups {
+            if entry.as_ref().is_some_and(|(_, binding)| !binding.live()) {
+                *entry = None;
+            }
+        }
+    }
+
     pub(super) fn bind(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         draw: &Draw<'_>,
         uploaded: &mut u64,
-    ) -> Result<Bindings> {
+    ) -> Result<Rc<Bindings>> {
+        if let Some((_, bindings)) = self
+            .groups
+            .iter()
+            .flatten()
+            .find(|(previous, bindings)| previous == layout && bindings.matches(draw))
+        {
+            return Ok(bindings.clone());
+        }
         let buffers = draw
             .pipeline
             .constants
@@ -185,7 +202,10 @@ impl Cache {
             .iter()
             .map(|&binding| data(draw, binding).map(Rc::downgrade))
             .collect();
-        Ok(Bindings { group, bound })
+        let bindings = Rc::new(Bindings { group, bound });
+        self.groups.rotate_right(1);
+        self.groups[0] = Some((layout.clone(), bindings.clone()));
+        Ok(bindings)
     }
 
     fn upload(

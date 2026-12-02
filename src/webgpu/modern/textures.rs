@@ -82,10 +82,7 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
             if [desc.u, desc.v, desc.w].contains(&AddressMode::Border) {
                 return Err(RenderError::Unsupported);
             }
-            if !desc.lod_min.is_finite()
-                || !desc.lod_max.is_finite()
-                || desc.lod_min < 0.
-                || desc.lod_min > desc.lod_max
+            if !desc.lod_min.is_finite() || !desc.lod_max.is_finite() || desc.lod_min > desc.lod_max
             {
                 return Err(RenderError::InvalidCall);
             }
@@ -137,6 +134,7 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
 struct View {
     source: Weak<[Image]>,
     revisions: Vec<(u64, u64)>,
+    depth: u32,
     srgb: bool,
 }
 
@@ -156,6 +154,7 @@ impl Bindings {
                     (None, None) => true,
                     (Some(old), Some(new)) => {
                         std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
+                            && old.depth == new.depth_or_array_layers
                             && old.srgb == new.srgb
                             && old
                                 .revisions
@@ -189,9 +188,42 @@ impl Bindings {
 }
 
 #[derive(Default)]
-pub(super) struct Defaults {
+pub(super) struct Cache {
     zero: [Option<wgpu::TextureView>; 3],
-    sampler: Option<wgpu::Sampler>,
+    samplers: Vec<(SamplerDesc, wgpu::Sampler)>,
+    groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
+}
+
+impl Cache {
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Bindings) -> bool) {
+        for entry in &mut self.groups {
+            if entry.as_ref().is_some_and(|(_, group)| !keep(group)) {
+                *entry = None;
+            }
+        }
+    }
+
+    fn sampler(&mut self, device: &wgpu::Device, desc: Option<SamplerDesc>) -> wgpu::Sampler {
+        let desc = desc.unwrap_or(SamplerDesc {
+            min: Filter::Linear,
+            mag: Filter::Linear,
+            mip: Filter::Linear,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: f32::MAX,
+        });
+        if let Some((_, sampler)) = self.samplers.iter().find(|(key, _)| *key == desc) {
+            return sampler.clone();
+        }
+        if self.samplers.len() == 32 {
+            self.samplers.clear();
+        }
+        let sampler = create_sampler(device, desc);
+        self.samplers.push((desc, sampler.clone()));
+        sampler
+    }
 }
 
 impl Renderer {
@@ -199,7 +231,17 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         layout: &wgpu::BindGroupLayout,
-    ) -> Result<Bindings> {
+    ) -> Result<Rc<Bindings>> {
+        if let Some((_, bound)) = self
+            .modern
+            .texture_cache
+            .groups
+            .iter()
+            .flatten()
+            .find(|(previous, bound)| previous == layout && bound.matches(draw))
+        {
+            return Ok(bound.clone());
+        }
         let mut views = Vec::with_capacity(draw.pipeline.textures().len());
         let mut textures = Vec::with_capacity(views.capacity());
         for binding in draw.pipeline.textures() {
@@ -207,6 +249,7 @@ impl Renderer {
             views.push(view.map(|view| {
                 View {
                     source: Rc::downgrade(&view.levels),
+                    depth: view.depth_or_array_layers,
                     srgb: view.srgb,
                     revisions: view
                         .levels
@@ -233,7 +276,7 @@ impl Renderer {
                     )?
                 }
             } else {
-                self.modern.texture_defaults.zero[binding.dimension as usize]
+                self.modern.texture_cache.zero[binding.dimension as usize]
                     .get_or_insert_with(|| {
                         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                             label: Some("Unbound Direct3D shader resource"),
@@ -275,23 +318,7 @@ impl Renderer {
             .collect();
         let native_samplers: Vec<_> = samplers
             .iter()
-            .map(|&desc| match desc {
-                Some(desc) => create_sampler(&self.device, desc),
-                None => self
-                    .modern
-                    .texture_defaults
-                    .sampler
-                    .get_or_insert_with(|| {
-                        self.device.create_sampler(&wgpu::SamplerDescriptor {
-                            label: Some("Default Direct3D sampler"),
-                            mag_filter: wgpu::FilterMode::Linear,
-                            min_filter: wgpu::FilterMode::Linear,
-                            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                            ..Default::default()
-                        })
-                    })
-                    .clone(),
-            })
+            .map(|&desc| self.modern.texture_cache.sampler(&self.device, desc))
             .collect();
 
         let mut entries = Vec::with_capacity(textures.len() + samplers.len());
@@ -316,11 +343,14 @@ impl Renderer {
             layout,
             entries: &entries,
         });
-        Ok(Bindings {
+        let bindings = Rc::new(Bindings {
             group,
             views,
             samplers,
-        })
+        });
+        self.modern.texture_cache.groups.rotate_right(1);
+        self.modern.texture_cache.groups[0] = Some((layout.clone(), bindings.clone()));
+        Ok(bindings)
     }
 }
 
@@ -354,8 +384,8 @@ fn create_sampler(device: &wgpu::Device, desc: SamplerDesc) -> wgpu::Sampler {
             Filter::Point => wgpu::MipmapFilterMode::Nearest,
             Filter::Linear => wgpu::MipmapFilterMode::Linear,
         },
-        lod_min_clamp: desc.lod_min,
-        lod_max_clamp: desc.lod_max,
+        lod_min_clamp: desc.lod_min.max(0.),
+        lod_max_clamp: desc.lod_max.max(0.),
         ..Default::default()
     })
 }

@@ -1,7 +1,7 @@
 use super::{Error, Host, Interface, Object, Process, Result, memory};
 use crate::dxgi::{Factory, Monitor, MonitorDesc, MonitorTarget};
 
-fn lookup(host: &impl Host, target: MonitorTarget) -> Result<MonitorDesc> {
+pub(super) fn lookup(host: &impl Host, target: MonitorTarget) -> Result<MonitorDesc> {
     let desc = host.dxgi_monitor(target)?;
     let matches = match target {
         MonitorTarget::AdapterIndex { adapter_luid, .. } => desc.adapter_luid == adapter_luid,
@@ -49,13 +49,7 @@ pub(super) fn description(host: &mut impl Host, monitor: &Monitor, address: u64)
     if address == 0 {
         return Err(Error::INVALID_CALL);
     }
-    let desc = lookup(
-        host,
-        MonitorTarget::Handle {
-            adapter_luid: monitor.adapter.desc().luid,
-            handle: monitor.handle,
-        },
-    )?;
+    let desc = lookup(host, monitor.target())?;
     let mut bytes = [0; 96];
     for (target, code_unit) in bytes[..64].chunks_exact_mut(2).zip(desc.device_name) {
         target.copy_from_slice(&code_unit.to_le_bytes());

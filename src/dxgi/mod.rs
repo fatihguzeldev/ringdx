@@ -3,6 +3,10 @@ use crate::graphics::{ImageError, RenderError};
 mod adapter;
 pub use adapter::{Adapter, AdapterDesc, Device, Factory};
 
+mod fullscreen;
+pub(crate) use fullscreen::FullscreenState;
+pub use fullscreen::{DisplayMode, FrameStatistics, FullscreenLease, ModeChange};
+
 mod monitor;
 pub(crate) use monitor::Monitor;
 pub use monitor::{MonitorDesc, MonitorTarget};
@@ -15,6 +19,7 @@ impl Error {
     pub const NOT_FOUND: Self = Self(0x887a0002);
     pub const UNSUPPORTED: Self = Self(0x887a0004);
     pub const DEVICE_REMOVED: Self = Self(0x887a0005);
+    pub const FRAME_STATISTICS_DISJOINT: Self = Self(0x887a000b);
     pub const DRIVER_INTERNAL_ERROR: Self = Self(0x887a0020);
     pub const NOT_CURRENTLY_AVAILABLE: Self = Self(0x887a0022);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);

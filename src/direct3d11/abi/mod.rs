@@ -14,6 +14,7 @@ mod bindings;
 mod class_linkage;
 mod creation;
 mod frame;
+mod fullscreen;
 mod interfaces;
 mod invoke;
 mod mapping;
@@ -98,6 +99,14 @@ pub trait Host {
             _ => dxgi::Error::NOT_FOUND,
         }
         .into())
+    }
+
+    fn acquire_dxgi_fullscreen(
+        &mut self,
+        _window: u64,
+        _target: &dxgi::MonitorDesc,
+    ) -> Result<dxgi::ModeChange<Box<dyn dxgi::FullscreenLease>>> {
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
     }
 
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {

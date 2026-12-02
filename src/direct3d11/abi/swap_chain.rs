@@ -70,7 +70,8 @@ pub(super) fn get_desc(host: &mut impl Host, address: u64, chain: &dxgi::SwapCha
         Output::Headless => 0,
     };
     bytes[window_offset..tail].copy_from_slice(&handle.to_le_bytes()[..pointer_size]);
-    bytes[tail..tail + 4].copy_from_slice(&1u32.to_le_bytes());
+    let windowed = u32::from(chain.active_fullscreen().is_none());
+    bytes[tail..tail + 4].copy_from_slice(&windowed.to_le_bytes());
     let effect = match desc.effect {
         SwapEffect::Discard => 0u32,
         SwapEffect::Sequential => 1,
@@ -94,8 +95,22 @@ pub(super) fn resize_target(
         return Err(Error::INVALID_CALL);
     }
     let format = memory::at_u32(&mode, 16);
-    if format != 0 {
-        creation::format(format)?;
+    let mode = dxgi::DisplayMode {
+        extent,
+        refresh: [memory::at_u32(&mode, 8), memory::at_u32(&mode, 12)],
+        format: if format == 0 {
+            None
+        } else {
+            Some(creation::format(format)?)
+        },
+        scanline_ordering: memory::at_u32(&mode, 20),
+        scaling: memory::at_u32(&mode, 24),
+    };
+    if mode.scanline_ordering > 3 || mode.scaling > 2 {
+        return Err(Error::INVALID_CALL);
+    }
+    if let Some(status) = super::fullscreen::resize_target(chain, mode)? {
+        return Ok(status);
     }
     let Output::Window { handle, .. } = chain.desc().output else {
         return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());

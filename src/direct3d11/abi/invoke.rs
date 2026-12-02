@@ -1,6 +1,6 @@
 use super::{
     ContextMethod, DeviceMethod, Error, Host, Interface, InterfaceRef, NOT_IMPLEMENTED, Object,
-    Process, Result, SwapChainMethod, Value, Write, creation,
+    Process, Result, SwapChainMethod, creation,
     memory::{self, Arguments},
 };
 use crate::{
@@ -164,6 +164,18 @@ impl Process {
                 SwapChainMethod::GetContainingOutput => {
                     args.count(1)?;
                     let chain = chain.borrow();
+                    if let Some(state) = chain.dxgi().active_fullscreen() {
+                        if args[0] == 0 {
+                            return Err(Error::INVALID_CALL);
+                        }
+                        self.output(
+                            host,
+                            args[0],
+                            Object::Monitor(state.monitor.clone()),
+                            Interface::DxgiOutput,
+                        )?;
+                        return Ok(0);
+                    }
                     let dxgi::Output::Window { handle, .. } = chain.dxgi().desc().output else {
                         return Err(Error::UNSUPPORTED);
                     };
@@ -176,11 +188,7 @@ impl Process {
                 }
                 SwapChainMethod::GetFrameStatistics => {
                     args.count(1)?;
-                    if args[0] == 0 {
-                        return Err(Error::INVALID_CALL);
-                    }
-                    // Windowed bitblt chains report zero in every statistics field.
-                    memory::bytes(host, args[0], &[0; 32])
+                    super::fullscreen::frame_statistics(host, chain.borrow().dxgi(), args[0])
                 }
                 SwapChainMethod::GetLastPresentCount => {
                     args.count(1)?;
@@ -192,33 +200,16 @@ impl Process {
                 }
                 SwapChainMethod::SetFullscreenState => {
                     args.count(2)?;
-                    if args.u32(0) == 0 {
-                        if args[1] != 0 {
-                            return Err(Error::INVALID_CALL);
-                        }
-                        return Ok(0);
-                    }
-                    Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+                    self.set_fullscreen(
+                        host,
+                        chain.borrow_mut().dxgi_mut(),
+                        args.u32(0) != 0,
+                        args[1],
+                    )
                 }
                 SwapChainMethod::GetFullscreenState => {
                     args.count(2)?;
-                    let mut writes = Vec::with_capacity(2);
-                    if args[0] != 0 {
-                        memory::span(host, args[0], 4)?;
-                        writes.push(Write {
-                            address: args[0],
-                            value: Value::Bytes(&[0; 4]),
-                        });
-                    }
-                    if args[1] != 0 {
-                        memory::span(host, args[1], memory::pointer_bytes(host))?;
-                        writes.push(Write {
-                            address: args[1],
-                            value: Value::Interface(None),
-                        });
-                    }
-                    host.publish(&writes)?;
-                    Ok(0)
+                    self.get_fullscreen(host, chain.borrow().dxgi(), args[0], args[1])
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },

@@ -70,6 +70,7 @@ struct Guest {
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
     dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
+    exclusive: Option<Rc<ExclusiveOutput>>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
 }
 
@@ -88,6 +89,7 @@ impl Guest {
             resizable_window: None,
             window_monitoring: None,
             dxgi_monitor: None,
+            exclusive: None,
             shared_resources: None,
         }
     }
@@ -223,6 +225,26 @@ impl Host for Guest {
             return Err(dxgi::Error::NOT_FOUND.into());
         }
         Ok(desc)
+    }
+
+    fn acquire_dxgi_fullscreen(
+        &mut self,
+        window: u64,
+        target: &dxgi::MonitorDesc,
+    ) -> Result<dxgi::ModeChange<Box<dyn dxgi::FullscreenLease>>> {
+        let state = self
+            .exclusive
+            .as_ref()
+            .ok_or(dxgi::Error::NOT_CURRENTLY_AVAILABLE)?;
+        assert_eq!(Some((window, *target)), self.dxgi_monitor);
+        if state.pending.get() {
+            return Ok(dxgi::ModeChange::InProgress);
+        }
+        assert!(state.claim.replace(Some(target.handle)).is_none());
+        Ok(dxgi::ModeChange::Complete(Box::new(TestFullscreen(
+            state.clone(),
+            target.handle,
+        ))))
     }
 
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
@@ -4377,6 +4399,61 @@ fn guest_indirect_calls_use_the_ordered_renderer_entry_for_immediate_and_deferre
     }
 }
 
+#[derive(Default)]
+struct ExclusiveOutput {
+    claim: std::cell::Cell<Option<u64>>,
+    released: std::cell::Cell<u32>,
+    pending: std::cell::Cell<bool>,
+    disjoint: std::cell::Cell<bool>,
+    display_mode: std::cell::Cell<Option<dxgi::DisplayMode>>,
+}
+
+struct TestFullscreen(Rc<ExclusiveOutput>, u64);
+
+impl dxgi::FullscreenLease for TestFullscreen {
+    fn is_active(&self) -> bool {
+        self.0.claim.get() == Some(self.1)
+    }
+
+    fn leave(&mut self) -> dxgi::Result<dxgi::ModeChange<()>> {
+        if self.0.pending.get() {
+            return Ok(dxgi::ModeChange::InProgress);
+        }
+        self.0.claim.set(None);
+        Ok(dxgi::ModeChange::Complete(()))
+    }
+
+    fn resize_target(
+        &mut self,
+        mode: dxgi::DisplayMode,
+    ) -> dxgi::Result<dxgi::ModeChange<[u32; 2]>> {
+        self.0.display_mode.set(Some(mode));
+        Ok(dxgi::ModeChange::Complete(mode.extent))
+    }
+
+    fn frame_statistics(&self) -> dxgi::Result<dxgi::FrameStatistics> {
+        if self.0.disjoint.replace(false) {
+            return Err(dxgi::Error::FRAME_STATISTICS_DISJOINT);
+        }
+        Ok(dxgi::FrameStatistics {
+            present_count: 3,
+            present_refresh_count: 7,
+            sync_refresh_count: 29,
+            sync_qpc_time: 0x1234_5678_9abc_i64,
+            sync_gpu_time: 0,
+        })
+    }
+}
+
+impl Drop for TestFullscreen {
+    fn drop(&mut self) {
+        if dxgi::FullscreenLease::is_active(self) {
+            self.0.claim.set(None);
+            self.0.released.set(self.0.released.get() + 1);
+        }
+    }
+}
+
 #[test]
 fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
     struct WindowBackend;
@@ -4688,11 +4765,150 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
             Ok(0)
         );
         assert_eq!(memory::pointer(&host, output_ptr).unwrap(), output_owner);
+        // A registered output is insufficient to claim exclusive ownership.
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, monitor])),
+            Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+        );
+        let state = Rc::new(ExclusiveOutput::default());
+        host.exclusive = Some(state.clone());
+        let fullscreen = host.base + 384;
+        state.pending.set(true);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, 0])),
+            Ok(0x087a0008)
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                chain,
+                11,
+                &[fullscreen, output_ptr]
+            )),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 384), 0);
+        assert_eq!(memory::pointer(&host, output_ptr).unwrap(), 0);
+        state.pending.set(false);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, monitor])),
+            Ok(0)
+        );
+        assert_eq!(state.claim.get(), Some(desc_monitor.handle));
+        // The chain retains the monitor even after the last guest reference.
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, monitor, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                chain,
+                11,
+                &[fullscreen, output_ptr]
+            )),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 384), 1);
+        assert_eq!(memory::pointer(&host, output_ptr).unwrap(), monitor);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 15, &[output_ptr])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, output_ptr).unwrap(), monitor);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, monitor, 2, &[])),
+            Ok(1)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 160 + window_end), 0);
+
+        let mode_words = [800u32, 600, 120, 1, 89, 1, 2].map(u32::to_le_bytes);
+        let mode = host.store(264, mode_words.as_flattened());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 14, &[mode])),
+            Ok(0)
+        );
+        assert_eq!(
+            state.display_mode.get(),
+            Some(dxgi::DisplayMode {
+                extent: [800, 600],
+                refresh: [120, 1],
+                format: Some(crate::graphics::PixelFormat::Typed(
+                    crate::graphics::TypedFormat::Rgb10A2XrBias
+                )),
+                scanline_ordering: 1,
+                scaling: 2,
+            })
+        );
+        let stats = host.store(336, &[0x91; 36]);
+        state.disjoint.set(true);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+        );
+        assert_eq!(host.memory[336..372], [0x91; 36]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 336), 3);
+        assert_eq!(memory::at_u32(&host.memory, 340), 7);
+        assert_eq!(memory::at_u32(&host.memory, 344), 29);
+        assert_eq!(host.memory[348..352], [0; 4]);
+        assert_eq!(host.memory[352..360], 0x1234_5678_9abc_i64.to_le_bytes());
+        assert_eq!(host.memory[360..368], [0; 8]);
+        assert_eq!(host.memory[368..372], [0x91; 4]);
+        state.pending.set(true);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[0, 0])),
+            Ok(0x087a0008)
+        );
+        assert_eq!(state.claim.get(), Some(desc_monitor.handle));
+        state.pending.set(false);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[0, 0])),
+            Ok(0)
+        );
+        assert_eq!(state.claim.get(), None);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, 0])),
+            Ok(0)
+        );
+        // System revocation changes reported state before any explicit exit.
+        state.claim.set(None);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                chain,
+                11,
+                &[fullscreen, output_ptr]
+            )),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 384), 0);
+        assert_eq!(memory::pointer(&host, output_ptr).unwrap(), 0);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, 0])),
+            Ok(0)
+        );
         let iid = host.store(240, &Interface::DxgiDevice.iid());
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 7, &[iid, out_chain])),
             Ok(0)
         );
         assert_eq!(memory::pointer(&host, out_chain).unwrap(), device);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(state.claim.get(), None);
+        assert_eq!(state.released.get(), 1);
     }
 }

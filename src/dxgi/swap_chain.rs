@@ -1,4 +1,4 @@
-use super::{Device, Error, Factory, Result};
+use super::{Device, Error, Factory, FullscreenState, Result};
 use crate::graphics::{Image, PixelFormat, Renderer};
 use std::{cell::Cell, rc::Rc};
 
@@ -122,6 +122,7 @@ pub struct SwapChain {
     generation: u64,
     buffers: Rc<BufferGeneration>,
     presentation: PresentState,
+    pub(crate) fullscreen: Option<FullscreenState>,
 }
 
 impl Factory {
@@ -153,6 +154,7 @@ impl Factory {
             generation: 1,
             buffers,
             presentation: PresentState::default(),
+            fullscreen: None,
         })
     }
 }
@@ -172,6 +174,12 @@ impl SwapChain {
 
     pub(crate) fn set_creation_details(&mut self, details: SwapChainDetails) {
         self.details = details;
+    }
+
+    pub(crate) fn active_fullscreen(&self) -> Option<&FullscreenState> {
+        self.fullscreen
+            .as_ref()
+            .filter(|state| state.lease.is_active())
     }
 
     pub fn generation(&self) -> u64 {

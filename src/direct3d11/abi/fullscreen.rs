@@ -1,0 +1,169 @@
+use super::{Error, Host, Interface, Object, Process, Result, Value, Write, memory, monitor};
+use crate::dxgi::{self, FullscreenState, ModeChange, MonitorTarget, Output, SwapChain};
+
+const MODE_CHANGE_IN_PROGRESS: u64 = 0x087a0008;
+
+impl Process {
+    pub(super) fn set_fullscreen(
+        &self,
+        host: &mut impl Host,
+        chain: &mut SwapChain,
+        fullscreen: bool,
+        address: u64,
+    ) -> Result<u64> {
+        if !fullscreen {
+            if address != 0 {
+                return Err(Error::INVALID_CALL);
+            }
+            if let Some(state) = chain.fullscreen.as_mut()
+                && state.lease.is_active()
+                && state.lease.leave()? == ModeChange::InProgress
+            {
+                return Ok(MODE_CHANGE_IN_PROGRESS);
+            }
+            chain.fullscreen = None;
+            return Ok(0);
+        }
+
+        let explicit = if address == 0 {
+            None
+        } else {
+            let Object::Monitor(monitor) = self.get(host, address, Interface::DxgiOutput)? else {
+                return Err(Error::INVALID_CALL);
+            };
+            let factory = chain.device().adapter().parent();
+            if !monitor.adapter.parent().same_object(factory) {
+                return Err(Error::INVALID_CALL);
+            }
+            Some(monitor.target())
+        };
+        enter_fullscreen(host, chain, explicit)
+    }
+
+    pub(super) fn get_fullscreen(
+        &mut self,
+        host: &mut impl Host,
+        chain: &SwapChain,
+        fullscreen: u64,
+        output: u64,
+    ) -> Result<u64> {
+        let state = chain.active_fullscreen();
+        let value = u32::from(state.is_some()).to_le_bytes();
+        let mut writes = Vec::with_capacity(2);
+        if fullscreen != 0 {
+            memory::validate_output(host, fullscreen, 4)?;
+            writes.push(Write {
+                address: fullscreen,
+                value: Value::Bytes(&value),
+            });
+        }
+        if output != 0 {
+            memory::validate_output(host, output, memory::pointer_bytes(host))?;
+            let reference = state
+                .map(|state| {
+                    self.export(
+                        Object::Monitor(state.monitor.clone()),
+                        Interface::DxgiOutput,
+                    )
+                })
+                .transpose()?;
+            writes.push(Write {
+                address: output,
+                value: Value::Interface(reference),
+            });
+        }
+        self.publish(host, &writes)?;
+        Ok(0)
+    }
+}
+
+pub(super) fn enter_fullscreen(
+    host: &mut impl Host,
+    chain: &mut SwapChain,
+    target: Option<MonitorTarget>,
+) -> Result<u64> {
+    chain.device().check_live()?;
+    let Output::Window { handle, .. } = chain.desc().output else {
+        return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+    };
+    let active = chain.active_fullscreen();
+    if active.is_some_and(|state| target.is_none_or(|target| state.monitor.target() == target)) {
+        return Ok(0);
+    }
+
+    let target = target.unwrap_or(MonitorTarget::Window(handle));
+    let desc = match monitor::lookup(host, target) {
+        Ok(desc) if desc.attached_to_desktop => desc,
+        Ok(_) | Err(Error::UNSUPPORTED) => return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),
+        Err(error) if error == dxgi::Error::NOT_FOUND.into() => {
+            return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+        }
+        Err(error) => return Err(error),
+    };
+    let adapter = chain
+        .device()
+        .adapter()
+        .parent()
+        .adapter_with_luid(desc.adapter_luid)?;
+    let monitor = adapter.monitor(desc.handle);
+    if let Some(state) = chain.fullscreen.as_mut()
+        && state.lease.is_active()
+    {
+        return Ok(match state.lease.change_output(&desc)? {
+            ModeChange::Complete(()) => {
+                state.monitor = monitor;
+                0
+            }
+            ModeChange::InProgress => MODE_CHANGE_IN_PROGRESS,
+        });
+    }
+    chain.fullscreen = None;
+    match host.acquire_dxgi_fullscreen(handle, &desc)? {
+        ModeChange::Complete(lease) if lease.is_active() => {
+            chain.fullscreen = Some(FullscreenState { monitor, lease });
+            Ok(0)
+        }
+        ModeChange::Complete(_) => Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),
+        ModeChange::InProgress => Ok(MODE_CHANGE_IN_PROGRESS),
+    }
+}
+
+pub(super) fn resize_target(chain: &mut SwapChain, mode: dxgi::DisplayMode) -> Result<Option<u64>> {
+    let Some(state) = chain
+        .fullscreen
+        .as_mut()
+        .filter(|state| state.lease.is_active())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match state.lease.resize_target(mode)? {
+        ModeChange::Complete(extent) => {
+            chain.set_window_extent(extent)?;
+            0
+        }
+        ModeChange::InProgress => MODE_CHANGE_IN_PROGRESS,
+    }))
+}
+
+pub(super) fn frame_statistics(
+    host: &mut impl Host,
+    chain: &SwapChain,
+    address: u64,
+) -> Result<u64> {
+    if address == 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    memory::validate_output(host, address, 32)?;
+    chain.device().check_live()?;
+    let mut bytes = [0; 32];
+    // Windowed bitblt chains return all-zero statistics.
+    if let Some(state) = chain.active_fullscreen() {
+        let stats = state.lease.frame_statistics()?;
+        bytes[0..4].copy_from_slice(&stats.present_count.to_le_bytes());
+        bytes[4..8].copy_from_slice(&stats.present_refresh_count.to_le_bytes());
+        bytes[8..12].copy_from_slice(&stats.sync_refresh_count.to_le_bytes());
+        bytes[16..24].copy_from_slice(&stats.sync_qpc_time.to_le_bytes());
+        bytes[24..32].copy_from_slice(&stats.sync_gpu_time.to_le_bytes());
+    }
+    memory::bytes(host, address, &bytes)
+}

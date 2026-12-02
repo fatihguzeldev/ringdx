@@ -21,3 +21,12 @@ pub(crate) struct Monitor {
     pub adapter: Adapter,
     pub handle: u64,
 }
+
+impl Monitor {
+    pub fn target(&self) -> MonitorTarget {
+        MonitorTarget::Handle {
+            adapter_luid: self.adapter.desc().luid,
+            handle: self.handle,
+        }
+    }
+}

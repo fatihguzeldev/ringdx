@@ -1,0 +1,126 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_modern_outputs(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                Texture2D, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::{COLOR_TARGET_SLOTS, VertexFormat, Viewport}, programmable::Assembly},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(0)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 4,
+            height: 4,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let mut textures = Vec::new();
+        let mut views = Vec::new();
+        for _ in 0..COLOR_TARGET_SLOTS {
+            let texture = device.create_texture_2d(desc, None).map_err(js)?;
+            let view = device.create_render_target_view(&texture).map_err(js)?;
+            context.clear_render_target_view(renderer, &view, [0., 0., 0.25, 1.]).map_err(js)?;
+            textures.push(texture);
+            views.push(view);
+        }
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read),
+            ..desc
+        }, None).map_err(js)?;
+        let depth = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind::DEPTH_STENCIL,
+            format: PixelFormat::Z16,
+            ..desc
+        }, None).map_err(js)?;
+        let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        context.clear_depth_stencil_view(renderer, &depth, Some(1.), None).map_err(js)?;
+
+        let vs = device.create_vertex_shader(&modern_shader_bytes::vertex_shader()).map_err(js)?;
+        let multi = device.create_pixel_shader(&modern_shader_bytes::wide_render_targets_pixel_shader()).map_err(js)?;
+        let sparse = device.create_pixel_shader(&modern_shader_bytes::mrt_depth_pixel_shader()).map_err(js)?;
+        let color = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let position = InputElement {
+            semantic: "POSITION",
+            semantic_index: 0,
+            format: VertexFormat::Float4,
+            slot: 0,
+            offset: 0,
+            per_instance: false,
+        };
+        let layout = device.create_input_layout(&[
+            position, InputElement { semantic: "COLOR", offset: 16, ..position },
+        ], &vs).map_err(js)?;
+        let create_geometry = |z| {
+            let positions: [[f32; 8]; 3] = [
+                [-1., 1., z, 1., 0., 1., 0., 1.],
+                [3., 1., z, 1., 0., 1., 0., 1.],
+                [-1., -3., z, 1., 0., 1., 0., 1.],
+            ];
+            device.create_buffer(BufferDesc {
+                byte_width: size_of_val(&positions) as u32,
+                bind: BufferBind::VERTEX,
+                usage: BufferUsage::Immutable,
+            }, Some(bytemuck::bytes_of(&positions))).map_err(js)
+        };
+        let near = create_geometry(0.125)?;
+        let mid = create_geometry(0.5)?;
+        let far = create_geometry(0.75)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport {
+            x: 0., y: 0., width: 4., height: 4., near: 0., far: 1.,
+        })).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&far), 32, 0).map_err(js)?;
+        context.set_pixel_shader(Some(&multi)).map_err(js)?;
+        context.set_render_target_slots(&views.iter().map(Some).collect::<Vec<_>>(), None).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+
+        let read = async |renderer: &mut Renderer, texture: &Texture2D, expected: [u8;4]| {
+            context.copy_texture_2d(renderer, &staging, texture).map_err(js)?;
+            let mapped = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let bytes = mapped.bytes().unwrap();
+            if bytes.chunks_exact(4).any(|pixel| pixel != expected) {
+                return Err(js(format!("MRT pixels {bytes:?}, expected {expected:?}")));
+            }
+            mapped.unmap().map_err(js)
+        };
+        for (slot, texture) in textures.iter().enumerate() {
+            let red = (((slot + 1) as f32 / 8.) * 255.).round() as u8;
+            read(renderer, texture, [red,128, if slot == 2 {64} else {0},255]).await?;
+        }
+
+        context.set_render_target_slots(&[None, Some(&views[1]), Some(&views[2])], Some(&depth)).map_err(js)?;
+        context.set_pixel_shader(Some(&sparse)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.set_render_targets(Some(&views[0]), Some(&depth)).map_err(js)?;
+        context.set_pixel_shader(Some(&color)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&mid), 32, 0).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        read(renderer, &textures[0], [32,128,0,255]).await?;
+        read(renderer, &textures[1], [64,128,0,255]).await?;
+        read(renderer, &textures[2], [128,128,64,255]).await?;
+
+        context.clear_depth_stencil_view(renderer, &depth, Some(1.), None).map_err(js)?;
+        context.set_render_targets(None, Some(&depth)).map_err(js)?;
+        context.set_pixel_shader(None).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&near), 32, 0).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.set_render_targets(Some(&views[0]), Some(&depth)).map_err(js)?;
+        context.set_pixel_shader(Some(&color)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&mid), 32, 0).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        read(renderer, &textures[0], [32,128,0,255]).await?;
+        Ok(())
+    }
+}

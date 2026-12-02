@@ -490,6 +490,32 @@ pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
     )
 }
 
+#[allow(dead_code)]
+pub fn wide_render_targets_pixel_shader() -> Vec<u8> {
+    let outputs: Vec<_> = (0..8).map(|slot| ("SV_Target", 64, slot)).collect();
+    let mut instructions = Vec::new();
+    for (_, _, slot) in &outputs {
+        let write = if *slot == 2 { 0x0010_2032 } else { 0x0010_20f2 };
+        instructions.extend([0x0300_0065, write, *slot]); // dcl_output oN
+    }
+    for (_, _, slot) in &outputs {
+        let write = if *slot == 2 { 0x0010_2032 } else { 0x0010_20f2 };
+        let red = (*slot as f32 + 1.0) / 8.0;
+        instructions.extend([
+            0x0800_0036,
+            write,
+            *slot,
+            0x0000_4002,
+            red.to_bits(),
+            0x3f00_0000,
+            0,
+            0x3f80_0000,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x50, &[], &outputs, &instructions)
+}
+
 fn shader(
     version: u32,
     inputs: &[(&str, u32, u32)],

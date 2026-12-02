@@ -1008,13 +1008,37 @@ impl Probe {
         let snorm = modern_shader_bytes::color_target_pixel_shader([-0.5, 0., 0., 1.]);
         let counted = ringdx::graphics::Renderer::supports_counted_occlusion(renderer)
             .then(|| device.create_occlusion_query()).transpose().map_err(js)?;
-        for (format, code, expected) in [
+        let mut formats = vec![
             (F::R8Uint, &indexed, &[173][..]),
             (F::R16Snorm, &snorm, &[0, 192][..]),
             (F::Rgba8Unorm, &color, &[128, 64, 255, 191][..]),
             (F::Bgra8Unorm, &color, &[255, 64, 128, 191][..]),
             (F::Bgrx8Unorm, &color, &[255, 64, 128, 255][..]),
+        ];
+        let zero = [0u8; 16];
+        let float = modern_shader_bytes::color_target_pixel_shader([0.; 4]);
+        let uint = modern_shader_bytes::integer_target_pixel_shader(false, [0; 4]);
+        let sint = modern_shader_bytes::integer_target_pixel_shader(true, [0; 4]);
+        for (code, variants) in [
+            (&float, &[
+                F::Rgba32Float, F::Rgba16Float, F::Rgba16Unorm, F::Rgba16Snorm,
+                F::Rg32Float, F::Rgb10A2Unorm, F::Rg11B10Float, F::Rgba8Snorm,
+                F::Rg16Float, F::Rg16Unorm, F::Rg16Snorm, F::R32Float, F::Rg8Unorm,
+                F::Rg8Snorm, F::R16Float, F::R16Unorm, F::R8Unorm, F::R8Snorm,
+            ][..]),
+            (&uint, &[
+                F::Rgba32Uint, F::Rgba16Uint, F::Rg32Uint, F::Rgb10A2Uint, F::Rgba8Uint,
+                F::Rg16Uint, F::R32Uint, F::Rg8Uint, F::R16Uint,
+            ][..]),
+            (&sint, &[
+                F::Rgba32Sint, F::Rgba16Sint, F::Rg32Sint, F::Rgba8Sint, F::Rg16Sint,
+                F::R32Sint, F::Rg8Sint, F::R16Sint, F::R8Sint,
+            ][..]),
         ] {
+            formats.extend(variants.iter().map(|&format| (format, code, &zero[..format.bytes_per_pixel() as usize])));
+        }
+        assert_eq!(formats.len(), 41);
+        for (format, code, expected) in formats {
             let bytes = format.bytes_per_pixel() as usize;
             let desc = BufferDesc {
                 byte_width: (7 * bytes) as u32,
@@ -1043,6 +1067,22 @@ impl Probe {
             ctx.set_render_target_slots(&[Some(&target), Some(&second)], None).map_err(js)?;
             if ctx.stage_buffer_resource(ResourceStage::Pixel, 4).is_some() {
                 return Err(js("Buffer RTV did not clear the SRV alias"));
+            }
+            if format == F::Rgba8Unorm {
+                ctx.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+                let multi = device.create_pixel_shader(&modern_shader_bytes::wide_render_targets_pixel_shader()).map_err(js)?;
+                ctx.set_pixel_shader(Some(&multi)).map_err(js)?;
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.copy_buffer_with_renderer(renderer, &stage, &buffer).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+                let mut expected = initial.clone();
+                expected[4..16].copy_from_slice(&[0, 0, 255, 255].repeat(3));
+                expected[8..12].copy_from_slice(&[32, 128, 0, 255]);
+                expected[20..24].copy_from_slice(&[64, 128, 0, 255]);
+                if map.bytes().unwrap() != expected {
+                    return Err(js(format!("Two disjoint Buffer RTV writes and clear had wrong order: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
             }
             ctx.set_render_target(Some(&target)).map_err(js)?;
             let shader = device.create_pixel_shader(code).map_err(js)?;

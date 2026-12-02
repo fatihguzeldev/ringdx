@@ -124,6 +124,33 @@ impl Probe {
             return Err(js("Pixel buffer arena did not write back the hidden append counter"));
         }
         map.unmap().map_err(js)?;
+        let bytes = [0x5au8; 64];
+        let narrow = device.create_buffer(buffer_desc, Some(&bytes)).map_err(js)?;
+        let narrow_view = device.create_typed_buffer_unordered_access_view(&narrow, TypedFormat::R8Uint, 1..3).map_err(js)?;
+        let mut narrow_views = views;
+        narrow_views[2].view = Some(OutputUav::Buffer(&narrow_view));
+        for counted in [false, true] {
+            context.update_buffer(&narrow, &bytes).map_err(js)?;
+            context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &narrow_views))).map_err(js)?;
+            if counted {
+                context.begin_occlusion_query(&query).map_err(js)?;
+            }
+            context.draw(renderer, 3, 0).map_err(js)?;
+            if counted {
+                context.end_occlusion_query(renderer, &query).map_err(js)?;
+            }
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &narrow).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            let mut expected = bytes;
+            expected[2] = 9;
+            if map.bytes().unwrap() != expected {
+                return Err(js(format!("Pixel narrow Buffer UAV counted={counted}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            if counted && context.get_occlusion_query_data(&query).map_err(js)? != Some(1) {
+                return Err(js("Packed pixel Buffer UAV lost its passing sample"));
+            }
+        }
         context.set_pixel_shader(Some(&ps)).map_err(js)?;
         context.set_stage_buffer_resource(ResourceStage::Pixel, 7, None).map_err(js)?;
 

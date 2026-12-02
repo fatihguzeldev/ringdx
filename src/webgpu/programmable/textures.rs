@@ -455,14 +455,7 @@ impl Renderer {
                         mapped_at_creation: false,
                     })
                 });
-                image::copy_layer_via_buffer(
-                    enc,
-                    input.as_image_copy(),
-                    to,
-                    buffer,
-                    pitch,
-                    extent,
-                );
+                image::copy_layer_via_buffer(enc, input.as_image_copy(), to, buffer, pitch, extent);
             } else {
                 enc.copy_texture_to_texture(input.as_image_copy(), to, extent);
             }

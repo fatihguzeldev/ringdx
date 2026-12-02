@@ -8,7 +8,8 @@ pub(in crate::shaders) fn emit(
     strides: &[u32],
     remapped: bool,
 ) -> String {
-    let mut source = String::from(
+    let mut source = String::from(include_str!("../../../graphics/ia_vertex.wgsl"));
+    source.push_str(
         "@group(3) @binding(2) var<storage, read> dx_pull_vertex: array<u32>;\n\
          @group(3) @binding(3) var<storage, read> dx_pull_instance: array<u32>;\n\
          @vertex fn vertex_pulled(@builtin(vertex_index) vertex: u32, \
@@ -43,6 +44,20 @@ pub(in crate::shaders) fn emit(
                 .unwrap();
                 let word = |component: u32| format!("{buffer}[base{i} + {component}u]");
                 let format = attr.format;
+                if let VertexFormat::Packed(packed) = format {
+                    let high = if packed.bytes() > 4 {
+                        word(1)
+                    } else {
+                        "0u".into()
+                    };
+                    writeln!(
+                        source,
+                        "let packed{i} = dx_ia_convert_packed(vec2u({}, {high}), {}u);",
+                        word(0),
+                        packed.encoding(),
+                    )
+                    .unwrap();
+                }
                 let real = format.components();
                 let values = (0..element.mask.count_ones())
                     .map(|c| {
@@ -55,6 +70,14 @@ pub(in crate::shaders) fn emit(
                             };
                         }
                         match format {
+                            VertexFormat::Packed(_) => {
+                                let bits = format!("packed{i}.{}", lane(c as u8));
+                                match element.component_type {
+                                    super::ComponentType::Float => format!("bitcast<f32>({bits})"),
+                                    super::ComponentType::Uint => bits,
+                                    super::ComponentType::Sint => format!("bitcast<i32>({bits})"),
+                                }
+                            }
                             VertexFormat::Unorm8x4 => {
                                 format!("unpack4x8unorm({}).{}", word(0), lane(c as u8))
                             }

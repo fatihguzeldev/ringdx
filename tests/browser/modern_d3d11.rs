@@ -97,7 +97,7 @@ async fn verify_dxbc_draw(
         || device.check_format_support(55).map_err(js)? != depth_roles
         || device.check_multisample_quality_levels(55, 1).map_err(js)? != 1
         || device.check_format_support(49).map_err(js)?
-            != sampled_2d | color_target | FORMAT_TEXTURE1D
+            != sampled_2d | color_target | FORMAT_TEXTURE1D | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(65).map_err(js)?
             != sampled_2d | color_target | FORMAT_TEXTURE1D
         || device.check_format_support(61).map_err(js)?
@@ -107,8 +107,10 @@ async fn verify_dxbc_draw(
                 | FORMAT_TEXTURE3D
                 | FORMAT_TEXTURECUBE
                 | FORMAT_MIP
+                | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(71).map_err(js)? != bc_roles
-        || device.check_format_support(31).map_err(js)? != bc_roles | FORMAT_TEXTURE1D
+        || device.check_format_support(31).map_err(js)?
+            != bc_roles | FORMAT_TEXTURE1D | FORMAT_IA_VERTEX_BUFFER
     {
         return Err(js("D3D11 format queries differ from actual resource paths"));
     }

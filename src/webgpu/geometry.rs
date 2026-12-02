@@ -499,6 +499,7 @@ impl Renderer {
                 "Direct3D geometry input assembly",
                 concat!(
                     include_str!("../graphics/ia_index.wgsl"),
+                    include_str!("../graphics/ia_vertex.wgsl"),
                     include_str!("geometry/assemble.wgsl")
                 ),
                 "assemble",
@@ -557,6 +558,7 @@ impl Renderer {
                 ];
                 for (i, attribute) in attrs.enumerate() {
                     let format = match attribute.format {
+                        VertexFormat::Packed(format) => format.encoding(),
                         VertexFormat::Uint8x4 => 1,
                         VertexFormat::Unorm8x4 => 2,
                         VertexFormat::Sint16x2 | VertexFormat::Sint16x4 => 3,
@@ -570,7 +572,7 @@ impl Renderer {
                     params[5 + i] = [
                         attribute.location,
                         attribute.offset,
-                        attribute.format.bytes() / 4,
+                        attribute.format.bytes(),
                         format,
                     ];
                 }

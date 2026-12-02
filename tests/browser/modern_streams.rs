@@ -251,7 +251,7 @@ impl Probe {
             dxgi,
             graphics::{
                 Cull,
-                modern::{VertexFormat, Viewport},
+                modern::{PackedVertexFormat as P, VertexFormat, Viewport},
                 programmable::Assembly,
             },
         };
@@ -366,6 +366,56 @@ impl Probe {
                 if data.bytes().unwrap()[..4] != expected {
                     return Err(js(format!(
                         "instance step {step} with GPU buffer {gpu_resident}: {:?}",
+                        &data.bytes().unwrap()[..4]
+                    )));
+                }
+                data.unmap().map_err(js)?;
+            }
+        }
+        let half = [0.25f32, 0.5, 0.75, 1.]
+            .map(|value| half::f16::from_f32(value).to_bits().to_le_bytes())
+            .concat();
+        let packed = [
+            (P::Unorm8, 1, vec![128], [128, 0, 0, 255]),
+            (P::Bgrx8Unorm, 3, vec![51, 102, 204, 7], [204, 102, 51, 255]),
+            (P::Float16x4, 2, half, [64, 128, 191, 255]),
+        ];
+        for (format, offset, raw, expected) in packed {
+            let mut bytes = vec![0x77; offset as usize];
+            bytes.extend_from_slice(&raw.repeat(3));
+            let colors = make_buffer(&bytes)?;
+            let format = VertexFormat::Packed(format);
+            let layout = device
+                .create_input_layout(
+                    &[
+                        layout[0],
+                        InputElement {
+                            format,
+                            per_instance: false,
+                            ..layout[1]
+                        },
+                    ],
+                    &vertex,
+                )
+                .map_err(js)?;
+            ctx.set_input_layout(Some(&layout)).map_err(js)?;
+            ctx.set_vertex_buffer(1, Some(&colors), raw.len() as u32, offset)
+                .map_err(js)?;
+            for gpu in [false, true] {
+                if gpu {
+                    ctx.update_buffer_region(renderer, &colors, 0, &bytes)
+                        .map_err(js)?;
+                }
+                ctx.draw(renderer, 3, 0).map_err(js)?;
+                ctx.copy_texture_2d(renderer, &capture, &output)
+                    .map_err(js)?;
+                let data = ctx
+                    .map_texture_2d(renderer, &capture, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                if data.bytes().unwrap()[..4] != expected {
+                    return Err(js(format!(
+                        "packed IA {format:?} with GPU buffer {gpu}: {:?}",
                         &data.bytes().unwrap()[..4]
                     )));
                 }

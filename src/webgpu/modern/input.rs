@@ -40,7 +40,13 @@ pub(super) fn needs_vertex_pull(
     inputs
         .iter()
         .flat_map(|stream| &stream.attributes)
-        .any(|attribute| attribute.location >= limits.max_vertex_attributes)
+        .any(|attribute| {
+            attribute.location >= limits.max_vertex_attributes
+                || matches!(
+                    attribute.format,
+                    crate::graphics::modern::VertexFormat::Packed(_)
+                )
+        })
 }
 
 pub(super) struct Validated {
@@ -236,8 +242,6 @@ pub(super) fn validate(
         let stride = buffer.stride;
         if buffer.slot != input.slot
             || buffer.per_instance != input.per_instance
-            || !buffer.byte_offset.is_multiple_of(4)
-            || !stride.is_multiple_of(4)
             || stride > limits.max_vertex_buffer_array_stride
             || u64::from(buffer.data.size()).next_multiple_of(4) > limits.max_buffer_size
         {
@@ -246,7 +250,7 @@ pub(super) fn validate(
         let mut extent = 0;
         for a in &input.attributes {
             if a.location >= attribute_limit
-                || !a.offset.is_multiple_of(4)
+                || !a.offset.is_multiple_of(a.format.bytes().min(4))
                 || locations & (1 << a.location) != 0
             {
                 return Err(RenderError::InvalidCall);
@@ -276,7 +280,10 @@ pub(super) fn validate(
         };
         let first_end = u64::from(buffer.byte_offset) + u64::from(extent);
         let buffer_size = u64::from(buffer.data.size());
-        repair |= extent > max_extent || first_end + last * u64::from(stride) > buffer_size;
+        repair |= extent > max_extent
+            || !buffer.byte_offset.is_multiple_of(4)
+            || !stride.is_multiple_of(4)
+            || first_end + last * u64::from(stride) > buffer_size;
         if gpu_indices && !input.per_instance && stride != 0 {
             let capacity = buffer_size
                 .checked_sub(first_end)

@@ -17,10 +17,14 @@ fn copy_row(row: u32, source_row: u32) {
     for (var attr = 0u; attr < params.grid.x; attr += 1u) {
         let field = params.attributes[attr];
         let address = src + field.x;
-        let bytes = 4u * field.z;
+        let bytes = field.z;
         if address >= params.grid.z && bytes <= params.grid.w && address <= params.grid.w - bytes {
-            for (var word = 0u; word < field.z; word += 1u) {
-                dest[dst + field.y + word] = source[address / 4u + word];
+            let row = address / 4u;
+            let shift = (address % 4u) * 8u;
+            for (var word = 0u; word * 4u < bytes; word += 1u) {
+                let position = row + word;
+                let high = select(0u, source[position + 1u], shift != 0u && position + 1u < arrayLength(&source));
+                dest[dst + field.y + word] = dx_ia_join_words(source[position], high, shift);
             }
         }
     }

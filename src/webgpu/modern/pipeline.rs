@@ -198,21 +198,25 @@ impl State {
             label: Some("Direct3D modern shaders"),
             source: wgpu::ShaderSource::Wgsl(source),
         });
-        let attributes: Vec<Vec<_>> = program
-            .inputs
-            .iter()
-            .map(|input| {
-                input
-                    .attributes
-                    .iter()
-                    .map(|attribute| wgpu::VertexAttribute {
-                        format: vertex_format(attribute.format),
-                        offset: attribute.offset.into(),
-                        shader_location: attribute.location,
-                    })
-                    .collect()
-            })
-            .collect();
+        let attributes: Vec<Vec<_>> = if key.pulled {
+            Vec::new()
+        } else {
+            program
+                .inputs
+                .iter()
+                .map(|input| {
+                    input
+                        .attributes
+                        .iter()
+                        .map(|attribute| wgpu::VertexAttribute {
+                            format: vertex_format(attribute.format),
+                            offset: attribute.offset.into(),
+                            shader_location: attribute.location,
+                        })
+                        .collect()
+                })
+                .collect()
+        };
         let buffers: Vec<_> = program
             .inputs
             .iter()
@@ -381,6 +385,7 @@ fn vertex_format(format: VertexFormat) -> wgpu::VertexFormat {
     use VertexFormat as D;
     use wgpu::VertexFormat as W;
     match format {
+        D::Packed(_) => unreachable!("packed attributes are read through storage"),
         D::Float1 => W::Float32,
         D::Float2 => W::Float32x2,
         D::Float3 => W::Float32x3,

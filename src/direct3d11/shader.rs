@@ -156,14 +156,17 @@ impl Device {
                 instance_steps[slot] = step;
             }
             let offset = if element.offset == u32::MAX {
+                let alignment = element.format.bytes().min(4);
                 relative_end[slot]
+                    .checked_next_multiple_of(alignment)
+                    .ok_or(Error::INVALID_ARGUMENT)?
             } else {
                 element.offset
             };
             relative_end[slot] = offset
                 .checked_add(element.format.bytes())
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            if !offset.is_multiple_of(4) {
+            if !offset.is_multiple_of(element.format.bytes().min(4)) {
                 return Err(Error::UNSUPPORTED);
             }
 
@@ -174,7 +177,9 @@ impl Device {
             }) else {
                 continue;
             };
-            if input.component_type != component_type(element.format) {
+            if !vertex_format_supported(level, element.format)
+                || input.component_type != component_type(element.format)
+            {
                 return Err(Error::UNSUPPORTED);
             }
             let stream = slots[slot].get_or_insert_with(|| VertexInput {
@@ -264,11 +269,15 @@ pub(super) fn vertex_format_for_dxgi(format: u32) -> Option<VertexFormat> {
         41 => Float1,
         42 => Uint1,
         43 => Sint1,
-        _ => return None,
+        _ => return crate::graphics::modern::PackedVertexFormat::from_dxgi(format).map(Packed),
     })
 }
 
 pub(super) fn vertex_format_supported(level: Option<FeatureLevel>, format: VertexFormat) -> bool {
+    if matches!(format, VertexFormat::Packed(_)) {
+        return level.is_none_or(|level| level >= FeatureLevel::Level10_0);
+    }
+
     use VertexFormat::*;
     level != Some(FeatureLevel::Level9_1)
         || !matches!(
@@ -279,6 +288,7 @@ pub(super) fn vertex_format_supported(level: Option<FeatureLevel>, format: Verte
 
 pub(super) fn component_type(format: VertexFormat) -> dxbc::ComponentType {
     match format {
+        VertexFormat::Packed(format) => format.component_type(),
         VertexFormat::Float1
         | VertexFormat::Float2
         | VertexFormat::Float3

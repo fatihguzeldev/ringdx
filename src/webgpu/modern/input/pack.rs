@@ -321,12 +321,13 @@ impl Cache {
 impl Layout {
     fn new(original: &Rc<Pipeline>) -> Self {
         let mut packed: [Vec<_>; GROUPS] = Default::default();
-        let mut stride = [0; GROUPS];
+        let mut stride = [0u32; GROUPS];
         let mut copies = Vec::new();
         for input in &original.inputs {
             let group = usize::from(input.per_instance);
             for mut attribute in input.attributes.iter().copied() {
                 let bytes = attribute.format.bytes();
+                stride[group] = stride[group].next_multiple_of(4);
                 copies.push(AttributeCopy {
                     group,
                     slot: input.slot as usize,
@@ -344,6 +345,7 @@ impl Layout {
                 packed[group].push(attribute);
             }
         }
+        stride = stride.map(|width| width.next_multiple_of(4));
         let inputs = packed
             .into_iter()
             .enumerate()

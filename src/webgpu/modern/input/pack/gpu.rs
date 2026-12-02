@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 
 const SOURCE: &str = concat!(
     include_str!("../../../../graphics/ia_index.wgsl"),
+    include_str!("../../../../graphics/ia_vertex.wgsl"),
     include_str!("gpu.wgsl")
 );
 
@@ -143,12 +144,8 @@ impl Layout {
                     let mut params = [[0u32; 4]; 36];
                     let mut count_fields = 0;
                     for copy in copies.clone().filter(|copy| copy.slot == slot) {
-                        params[4 + count_fields] = [
-                            copy.src as u32,
-                            (copy.dst / 4) as u32,
-                            (copy.bytes / 4) as u32,
-                            0,
-                        ];
+                        params[4 + count_fields] =
+                            [copy.src as u32, (copy.dst / 4) as u32, copy.bytes as u32, 0];
                         count_fields += 1;
                     }
                     if count_fields == 0 {

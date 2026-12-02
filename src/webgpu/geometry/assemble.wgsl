@@ -23,28 +23,34 @@ fn index_at(corner: u32) -> vec2<u32> {
     return vec2<u32>(index + params.draw.y, index);
 }
 
-fn field_value(address: u32, words: u32, format: u32) -> vec4<u32> {
-    let one = select(1u, 0x3f800000u, format == 4u || format == 5u);
-    var components = words;
-    if format == 1u || format == 2u {
-        components = 4u;
-    } else if format == 3u || format == 4u {
-        components *= 2u;
-    }
-    var result = vec4<u32>(0u, 0u, 0u, select(one, 0u, components == 4u));
-    let size = words * 4u;
+fn source_word(address: u32) -> u32 {
+    let start = address / 4u;
+    let shift = (address % 4u) * 8u;
+    let high = select(0u, source[start + 1u], shift != 0u && start + 1u < arrayLength(&source));
+    return dx_ia_join_words(source[start], high, shift);
+}
+
+fn field_value(address: u32, size: u32, format: u32) -> vec4<u32> {
+    var result = vec4<u32>(0u);
     if address < params.stream.x || size > params.stream.w || address > params.stream.w - size {
         return result;
     }
-    let start = address / 4u;
+    if (format & 0x80000000u) != 0u {
+        var high = 0u;
+        if size > 4u { high = source_word(address + 4u); }
+        return dx_ia_convert_packed(vec2u(source_word(address), high), format);
+    }
+    let words = size / 4u;
+    if format == 0u { result.a = 1u; }
+    if format == 5u { result.a = 0x3f800000u; }
     if format == 0u || format == 5u {
         for (var i = 0u; i < words; i += 1u) {
-            result[i] = source[start + i];
+            result[i] = source_word(address + i * 4u);
         }
         return result;
     }
     if format <= 2u {
-        let packed = source[start];
+        let packed = source_word(address);
         for (var i = 0u; i < 4u; i += 1u) {
             let value = (packed >> (8u * i)) & 255u;
             result[i] = select(value, bitcast<u32>(f32(value) / 255.0), format == 2u);
@@ -52,7 +58,7 @@ fn field_value(address: u32, words: u32, format: u32) -> vec4<u32> {
         return result;
     }
     for (var i = 0u; i < words * 2u; i += 1u) {
-        let raw = (source[start + i / 2u] >> ((i % 2u) * 16u)) & 65535u;
+        let raw = (source_word(address + (i / 2u) * 4u) >> ((i % 2u) * 16u)) & 65535u;
         let value = (bitcast<i32>(raw << 16u) >> 16u);
         result[i] = select(bitcast<u32>(value), bitcast<u32>(max(f32(value) / 32767.0, -1.0)), format == 4u);
     }

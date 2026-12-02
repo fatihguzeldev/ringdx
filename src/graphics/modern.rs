@@ -10,7 +10,9 @@ use crate::shaders::{ShaderStage, dxbc::ComponentType};
 use std::{ops::Range, rc::Rc};
 
 mod buffers;
+mod vertex_format;
 pub use buffers::{BufferMemory, WeakBufferMemory};
+pub use vertex_format::PackedVertexFormat;
 
 #[derive(Clone, Debug)]
 pub enum BufferData {
@@ -186,11 +188,13 @@ pub enum VertexFormat {
     Sint16x4,
     Snorm16x2,
     Snorm16x4,
+    Packed(PackedVertexFormat),
 }
 
 impl VertexFormat {
     pub const fn components(self) -> u32 {
         match self {
+            Self::Packed(format) => format.components(),
             Self::Float1 | Self::Uint1 | Self::Sint1 => 1,
             Self::Float2 | Self::Uint2 | Self::Sint2 | Self::Sint16x2 | Self::Snorm16x2 => 2,
             Self::Float3 | Self::Uint3 | Self::Sint3 => 3,
@@ -206,6 +210,7 @@ impl VertexFormat {
 
     pub const fn bytes(self) -> u32 {
         match self {
+            Self::Packed(format) => format.bytes(),
             Self::Unorm8x4 | Self::Uint8x4 => 4,
             Self::Sint16x2 | Self::Sint16x4 | Self::Snorm16x2 | Self::Snorm16x4 => {
                 self.components() * 2

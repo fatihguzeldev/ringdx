@@ -4634,7 +4634,7 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         let hwnd = host.base + 128;
         let window_end = window_offset + pointer_size;
         let mut desc = [0; 72];
-        let words = [0u32, 0, 60000, 1001, 24, 2, 1, 1, 0, 0x20, 2];
+        let words = [0u32, 0, 60000, 1001, 24, 2, 1, 1, 0, 0x70, 2];
         for (bytes, word) in desc.chunks_exact_mut(4).zip(words) {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
@@ -4644,6 +4644,37 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         let input = host.store(64, &desc[..size]);
         let out_chain = host.base + 32;
         let owned = process.entries.len();
+        for usage in [0x21u32, 0x22, 0x23, 0x2f, 0xa0, 0x120, 0x220, 0x8000_0020] {
+            host.store(64 + 36, &usage.to_le_bytes());
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    factory,
+                    10,
+                    &[device, input, out_chain]
+                )),
+                Err(Error::INVALID_CALL),
+                "usage {usage:#x}"
+            );
+        }
+        for usage in [0u32, 0x10, 0x40, 0x420] {
+            host.store(64 + 36, &usage.to_le_bytes());
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    factory,
+                    10,
+                    &[device, input, out_chain]
+                )),
+                Err(Error::UNSUPPORTED),
+                "usage {usage:#x}"
+            );
+        }
+        assert_eq!(process.entries.len(), owned);
+        assert_eq!(memory::pointer(&host, out_chain).unwrap(), 0);
+        host.store(64 + 36, &desc[36..40]);
         let invalid = host.base + 1024;
         assert_eq!(
             ready(process.invoke(

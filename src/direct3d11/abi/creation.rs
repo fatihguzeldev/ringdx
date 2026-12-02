@@ -286,8 +286,17 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
     if word(28) != 1 || word(32) != 0 || word(tail + 8) != 0 {
         return Err(Error::UNSUPPORTED);
     }
-    if word(36) & 0x20 == 0 {
-        return Err(Error::INVALID_ARGUMENT);
+    const SHADER_INPUT: u32 = 0x10;
+    const RENDER_TARGET_OUTPUT: u32 = 0x20;
+    const BACK_BUFFER: u32 = 0x40;
+    const UNORDERED_ACCESS: u32 = 0x400;
+    const VALID_USAGE: u32 = SHADER_INPUT | RENDER_TARGET_OUTPUT | BACK_BUFFER | UNORDERED_ACCESS;
+    let usage = word(36);
+    if usage & !VALID_USAGE != 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    if usage & RENDER_TARGET_OUTPUT == 0 || usage & UNORDERED_ACCESS != 0 {
+        return Err(Error::UNSUPPORTED);
     }
     let effect = match word(tail + 4) {
         0 => SwapEffect::Discard,
@@ -311,7 +320,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
             refresh: [word(8), word(12)],
             scanline_ordering: word(20),
             scaling: word(24),
-            usage: word(36),
+            usage,
             flags: word(tail + 8),
         },
     })

@@ -10,9 +10,11 @@ mod context;
 pub mod creation;
 mod features;
 mod resources;
+mod shader;
 pub use command_list::{CommandList, DeferredContext};
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
+pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);

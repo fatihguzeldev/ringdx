@@ -8,6 +8,9 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[path = "support/dxbc.rs"]
+mod dxbc_fixtures;
+
 fn ready<T>(future: impl Future<Output = T>) -> T {
     let mut future = std::pin::pin!(future);
     match future
@@ -311,6 +314,82 @@ fn assembler_and_constant_slots_retain_current_objects_and_clear_to_defaults() {
     assert!(context.vertex_buffer(31).is_none());
     assert!(context.index_buffer().is_none());
     assert!(context.constant_buffer(ShaderStage::Pixel, 0).is_none());
+}
+
+#[test]
+fn shader_and_input_layout_objects_validate_stages_semantics_and_owners() {
+    use ringdx::{direct3d11::InputElement, graphics::modern::VertexFormat};
+
+    let queue = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let device = Device::new(adapter.clone(), &queue);
+    let other = Device::new(adapter, &queue);
+    let vertex_bytes = dxbc_fixtures::vertex_shader();
+    let pixel_bytes = dxbc_fixtures::pixel_shader();
+    let vertex = device.create_vertex_shader(&vertex_bytes).unwrap();
+    let pixel = device.create_pixel_shader(&pixel_bytes).unwrap();
+    assert!(vertex.device().same_object(&device));
+    assert!(pixel.device().same_object(&device));
+    assert!(vertex.same_object(&vertex.clone()));
+    assert!(pixel.same_object(&pixel.clone()));
+    assert!(matches!(
+        device.create_vertex_shader(&pixel_bytes),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    assert!(matches!(
+        device.create_pixel_shader(&vertex_bytes),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    assert!(matches!(
+        device.create_vertex_shader(b"DXBC"),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+
+    let position = InputElement {
+        semantic: "position",
+        semantic_index: 0,
+        format: VertexFormat::Float4,
+        slot: 0,
+        offset: 0,
+        per_instance: false,
+    };
+    let color = InputElement {
+        semantic: "COLOR",
+        offset: u32::MAX,
+        format: VertexFormat::Unorm8x4,
+        ..position
+    };
+    let layout = device
+        .create_input_layout(&[position, color], &vertex)
+        .unwrap();
+    assert!(layout.same_object(&layout.clone()));
+    assert!(layout.device().same_object(&device));
+    assert!(matches!(
+        device.create_input_layout(&[position], &vertex),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    assert!(matches!(
+        device.create_input_layout(&[position, color, color], &vertex),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    assert!(matches!(
+        device.create_input_layout(
+            &[
+                position,
+                InputElement {
+                    format: VertexFormat::Uint4,
+                    ..color
+                }
+            ],
+            &vertex
+        ),
+        Err(Error::UNSUPPORTED)
+    ));
+    assert!(matches!(
+        other.create_input_layout(&[position, color], &vertex),
+        Err(Error::INVALID_ARGUMENT)
+    ));
 }
 
 #[test]

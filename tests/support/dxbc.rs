@@ -1234,3 +1234,42 @@ pub fn compute_counter_shader(order_preserving: bool, consume: bool) -> Vec<u8> 
     instructions.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &instructions)
 }
+
+#[allow(dead_code)]
+pub fn tessellated_triangle_geometry_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x0100_185d, // dcl_input_primitive triangle
+        0x0100_285c, // dcl_output_topology trianglestrip
+        0x0200_005e, 3, // dcl_maxOutputVertexCount
+        0x0500_0061, 0x0020_10f2, 3, 0, 1, // dcl_input_siv v[3][0], position
+        0x0400_005f, 0x0020_10f2, 3, 1, // dcl_input v[3][1]
+        0x0200_005f, 0x0000_b001, // dcl_input vPrim
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+    ];
+    for vertex in 0..3 {
+        program.extend([
+            0x0600_0036,
+            0x0010_20f2,
+            0,
+            0x0020_1e46,
+            vertex,
+            0,
+            0x0600_0036,
+            0x0010_2072,
+            1,
+            0x0020_1e46,
+            vertex,
+            1,
+            0x0400_0056,
+            0x0010_2082,
+            1,
+            0x0000_b001,
+            0x0100_0013,
+        ]);
+    }
+    program.push(0x0100_003e);
+    let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    shader(0x0002_0050, &signature, &signature, &program)
+}

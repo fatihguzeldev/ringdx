@@ -146,18 +146,18 @@ impl ContextState {
                 };
                 (raster, None, None)
             }
-            (InputTopology::Patch(points), Some(hull), Some(domain), None) => {
-                let (raster, plan) = crate::direct3d11::tessellation::link(
+            (InputTopology::Patch(points), Some(hull), Some(domain), geometry) => {
+                let (raster, plan, geometry) = crate::direct3d11::tessellation::link(
                     vertex,
                     hull,
                     domain,
+                    geometry,
                     pixel.map(Rc::as_ref),
                     inputs,
                     points,
                 )?;
-                (raster, None, Some(Rc::new(plan)))
+                (raster, geometry.map(Rc::new), Some(Rc::new(plan)))
             }
-            (InputTopology::Patch(_), Some(_), Some(_), Some(_)) => return Err(Error::UNSUPPORTED),
             _ => return Err(Error::INVALID_CALL),
         };
         let program = Program {
@@ -227,9 +227,9 @@ impl ContextState {
             geometry,
             tessellation,
         } = self.program(&bindings, topology)?;
-        let inputs = if let Some(plan) = &geometry {
+        let inputs = if let Some(plan) = &tessellation {
             &plan.inputs
-        } else if let Some(plan) = &tessellation {
+        } else if let Some(plan) = &geometry {
             &plan.inputs
         } else {
             pipeline.inputs()

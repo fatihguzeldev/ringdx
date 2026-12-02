@@ -132,6 +132,71 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
 
+        let geometry = device
+            .create_geometry_shader(&modern_shader_bytes::tessellated_triangle_geometry_shader())
+            .map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await.map_err(js)?;
+        check_pixels(&map, true)?;
+        map.unmap().map_err(js)?;
+        context.set_geometry_shader(None).map_err(js)?;
+
+        let feedback_shader = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::tessellated_triangle_geometry_shader(),
+            &[StreamOutputElement {
+                semantic: Some("COLOR"), semantic_index: 0, first_component: 3,
+                components: 1, output_slot: 0,
+            }],
+            &[4],
+            false,
+        ).map_err(js)?;
+        let marker = 0x8123_4567u32;
+        let feedback_desc = BufferDesc {
+            byte_width: 80 * 4,
+            usage: BufferUsage::Default,
+            bind: BufferBind::STREAM_OUTPUT,
+        };
+        let feedback = device.create_buffer(feedback_desc, Some(bytemuck::bytes_of(&[marker; 80])))
+            .map_err(js)?;
+        let feedback_read = device.create_buffer(BufferDesc {
+            bind: BufferBind(0),
+            usage: BufferUsage::Staging(CpuAccess::Read),
+            ..feedback_desc
+        }, None).map_err(js)?;
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&predicate).map_err(js)?;
+        context.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+        context.set_render_target(None).map_err(js)?;
+        context.set_geometry_shader(Some(&feedback_shader)).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })])
+            .map_err(js)?;
+        for draw_enabled in [false, true] {
+            context.set_predication((!draw_enabled).then_some(&predicate), false).map_err(js)?;
+            context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &feedback_read, &feedback).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &feedback_read, MapMode::Read)
+                .await.map_err(js)?;
+            let expected = std::array::from_fn::<_, 80, _>(|vertex| {
+                if !draw_enabled || vertex >= 72 {
+                    marker
+                } else {
+                    f32::from(((vertex / 18) % 2) as u8).to_bits()
+                }
+            });
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("tessellated geometry feedback (enabled {draw_enabled}) bytes: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        context.set_geometry_shader(None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+
         let words = [99u32, 6, 2, 1, 1, 4];
         let arguments = device.create_indirect_buffer(
             BufferDesc {

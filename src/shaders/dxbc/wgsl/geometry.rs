@@ -12,10 +12,31 @@ pub(in crate::shaders::dxbc) fn emit_geometry(shader: &Shader) -> String {
     let instances = program.geometry.instances.unwrap_or(1);
     let inputs = input_register_count(program);
     let outputs = output_register_count(program);
-    let primitive_id = if program.geometry.read_ids[0] {
-        "\n    let geom_row = geom_primitive_row + geom_parameters.first_primitive;\n    let geom_primitive = select(geom_row, geom_row % max(geom_config.z, 1u), geom_config.z != 0u);"
+    let (primitive_id, patch_lookup) = if program.geometry.read_ids[0] {
+        (
+            "\n    let geom_primitive = geom_id(geom_primitive_row + geom_parameters.first_primitive);",
+            format!(
+                "@group(0) @binding(19) var<storage, read> geom_patch_counts: array<{BITS}>;
+fn geom_id(row: u32) -> u32 {{
+    if geom_parameters.patch_count == 0u {{
+        let instances = geom_parameters.dispatch.z;
+        return select(row, row % max(instances, 1u), instances != 0u);
+    }}
+    var lo = 0u;
+    var hi = geom_parameters.patch_count;
+    let vertex = row * {vertices_in}u;
+    while lo < hi {{
+        let middle = lo + (hi - lo) / 2u;
+        let patch_info = geom_patch_counts[middle];
+        if patch_info.w + patch_info.y <= vertex {{ lo = middle + 1u; }}
+        else {{ hi = middle; }}
+    }}
+    return geom_parameters.first_patch + lo;
+}}"
+            ),
+        )
     } else {
-        ""
+        ("", String::new())
     };
     let output_array = format!("array<{BITS}, {}>", outputs.max(1));
     let output_stride = 1 + outputs;
@@ -28,9 +49,12 @@ struct GeometryParameters {{
     dispatch: {BITS},
     first_primitive: u32,
     use_draw_count: u32,
+    patch_count: u32,
+    first_patch: u32,
 }}
 @group(0) @binding(3) var<uniform> geom_parameters: GeometryParameters;
 @group(0) @binding(4) var<storage, read> geom_draw_vertices: u32;
+{patch_lookup}
 const geom_input_registers = {inputs}u;
 const geom_max_vertices = {vertices_out}u;
 fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: ptr<function, {output_array}>) -> u32 {{
@@ -66,7 +90,8 @@ fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     }}{primitive_id}
     let geom_instance = geom_invocation % {instances}u;
     let geom_input_stride = select(geom_input_registers, geom_config.w, geom_config.w != 0u);
-    let geom_input_base = geom_primitive_row * {vertices_in}u * geom_input_stride;
+    let geom_capture_row = geom_primitive_row + select(0u, geom_parameters.first_primitive, geom_parameters.patch_count != 0u);
+    let geom_input_base = geom_capture_row * {vertices_in}u * geom_input_stride;
     var geom_registers: {output_array};
     var geom_restart = array<bool, 4>(true, true, true, true);
     var geom_count = 0u;"

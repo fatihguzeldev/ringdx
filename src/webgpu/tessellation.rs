@@ -1,6 +1,6 @@
 use super::{
     Renderer, Result, compute,
-    geometry::{AssemblyInput, Page, bind, encode, grid, kernel},
+    geometry::{AssemblyInput, CapturedGeometry, Page, bind, encode, grid, kernel},
     modern::IndirectRaster,
 };
 use crate::{
@@ -127,6 +127,7 @@ impl Renderer {
         pass: TessellationDraw<'_>,
         scopes: &[BufferMemory],
         draw_count: Option<&wgpu::Buffer>,
+        rasterize: bool,
     ) -> Result<()> {
         let plan = pass.pipeline;
         let corners = plan.hull.layout().input_control_points;
@@ -231,7 +232,7 @@ impl Renderer {
                         &domain,
                         [&uniforms[0], &uniforms[1]],
                         factors,
-                        draw_count,
+                        (draw_count, rasterize),
                     )?;
                 }
             }
@@ -253,7 +254,7 @@ impl Renderer {
         domain: &Stage,
         [hs_constants, ds_constants]: [&[Constant]; 2],
         [edges, inside]: [[u32; 4]; 2],
-        draw_count: Option<&wgpu::Buffer>,
+        (draw_count, rasterize): (Option<&wgpu::Buffer>, bool),
     ) -> Result<()> {
         let plan = pass.pipeline;
         let layout = plan.hull.layout();
@@ -369,26 +370,44 @@ impl Renderer {
             [count, 1],
         );
         self.queue.submit([encoder.finish()]);
-        self.render_modern_draw(
-            &Draw {
-                tessellation: None,
-                streams: &[Some(VertexStream {
-                    slot: 0,
-                    data: BufferData::Device(scratch.raster_stream.clone()),
-                    byte_offset: 0,
-                    stride: registers * 16,
-                    per_instance: false,
-                })],
-                indices: None,
-                base_vertex: 0,
-                range: 0..count * MAX_INDICES,
-                instances: 0..1,
-                raster: draw.raster.clone(),
-                ..*draw
-            },
-            scopes,
-            Some(&IndirectRaster::geometry(&scratch.raster_args)),
-        )
+        let streams = [Some(VertexStream {
+            slot: 0,
+            data: BufferData::Device(scratch.raster_stream.clone()),
+            byte_offset: 0,
+            stride: registers * 16,
+            per_instance: false,
+        })];
+        let packet = Draw {
+            tessellation: None,
+            streams: &streams,
+            indices: None,
+            base_vertex: 0,
+            range: 0..count * MAX_INDICES,
+            instances: 0..1,
+            raster: draw.raster.clone(),
+            ..*draw
+        };
+        if let Some(geometry) = packet.geometry {
+            self.run_geometry_captured(
+                &packet,
+                geometry,
+                scopes,
+                rasterize,
+                &scratch.raster_args,
+                CapturedGeometry {
+                    vertices: &scratch.raster,
+                    counts: &scratch.counts,
+                    first_patch: page.first_primitive,
+                    patch_count: count,
+                },
+            )
+        } else {
+            self.render_modern_draw(
+                &packet,
+                scopes,
+                Some(&IndirectRaster::geometry(&scratch.raster_args)),
+            )
+        }
     }
 
     fn subdivide_patches(

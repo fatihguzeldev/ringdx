@@ -34,6 +34,14 @@ pub(super) struct AssemblyInput<'a> {
     pub(super) registers: u32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CapturedGeometry<'a> {
+    pub(super) vertices: &'a wgpu::Buffer,
+    pub(super) counts: &'a wgpu::Buffer,
+    pub(super) first_patch: u32,
+    pub(super) patch_count: u32,
+}
+
 struct Scratch {
     vertex_input: wgpu::Buffer,
     vertex_output: wgpu::Buffer,
@@ -79,6 +87,37 @@ impl Renderer {
         rasterize: bool,
         bounds: Option<&wgpu::Buffer>,
     ) -> Result<()> {
+        self.run_geometry_source(draw, geometry, scopes, rasterize, bounds, None)
+    }
+
+    pub(super) fn run_geometry_captured(
+        &mut self,
+        draw: &Draw<'_>,
+        geometry: GeometryDraw<'_>,
+        scopes: &[BufferMemory],
+        rasterize: bool,
+        bounds: &wgpu::Buffer,
+        captured: CapturedGeometry<'_>,
+    ) -> Result<()> {
+        self.run_geometry_source(
+            draw,
+            geometry,
+            scopes,
+            rasterize,
+            Some(bounds),
+            Some(captured),
+        )
+    }
+
+    fn run_geometry_source(
+        &mut self,
+        draw: &Draw<'_>,
+        geometry: GeometryDraw<'_>,
+        scopes: &[BufferMemory],
+        rasterize: bool,
+        bounds: Option<&wgpu::Buffer>,
+        captured: Option<CapturedGeometry<'_>>,
+    ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
         let corners = shader.input_primitive().vertices();
@@ -101,8 +140,8 @@ impl Renderer {
             shader.instances() * shader.max_vertices() * factor,
         ];
         let bytes = [
-            records * (plan.input_register_count() + 1) * 16,
-            records * plan.capture_register_count() * 16,
+            u32::from(captured.is_none()) * records * (plan.input_register_count() + 1) * 16,
+            u32::from(captured.is_none()) * records * plan.capture_register_count() * 16,
             emitted * (registers + 1) * 16,
             invocations * 4,
             vertices * registers * 16,
@@ -172,13 +211,15 @@ impl Renderer {
                     primitives_per_instance: primitive_count,
                 },
                 scopes,
-                (rasterize, bounds),
+                (rasterize, bounds, captured),
             ) {
                 break Err(error);
             }
             first += count;
         };
-        self.release_compute_bindings(&plan.capture);
+        if captured.is_none() {
+            self.release_compute_bindings(&plan.capture);
+        }
         result
     }
 
@@ -189,7 +230,7 @@ impl Renderer {
         scratch: &Scratch,
         page: Page,
         scopes: &[BufferMemory],
-        (rasterize, bounds): (bool, Option<&wgpu::Buffer>),
+        (rasterize, bounds, captured): (bool, Option<&wgpu::Buffer>, Option<CapturedGeometry<'_>>),
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
@@ -206,35 +247,40 @@ impl Renderer {
         // Raster must consume the previous page before this page can reuse its buffers.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.assemble_capture(
-            &mut encoder,
-            draw,
-            AssemblyInput {
-                streams: &plan.inputs,
-                corners,
-                registers: plan.input_register_count(),
-            },
-            &page,
-            &scratch.vertex_input,
-        )?;
-        let view = |buffer: BufferMemory| {
-            Some(StorageView {
-                counter: None,
-                size: buffer.size(),
-                buffer,
-                offset: 0,
-            })
+        let source_vertices = if let Some(captured) = captured {
+            captured.vertices
+        } else {
+            self.assemble_capture(
+                &mut encoder,
+                draw,
+                AssemblyInput {
+                    streams: &plan.inputs,
+                    corners,
+                    registers: plan.input_register_count(),
+                },
+                &page,
+                &scratch.vertex_input,
+            )?;
+            let view = |buffer: BufferMemory| {
+                Some(StorageView {
+                    counter: None,
+                    size: buffer.size(),
+                    buffer,
+                    offset: 0,
+                })
+            };
+            let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
+            self.prepare_compute(&Dispatch {
+                predicate: draw.predicate,
+                shader: &plan.capture,
+                groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
+                constants: geometry.vertex_constants,
+                shader_resources: &[view(scratch.capture_input.clone())],
+                unordered_access: &[view(scratch.capture_output.clone())],
+            })?
+            .encode(&mut encoder);
+            &scratch.vertex_output
         };
-        let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
-        self.prepare_compute(&Dispatch {
-            predicate: draw.predicate,
-            shader: &plan.capture,
-            groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
-            constants: geometry.vertex_constants,
-            shader_resources: &[view(scratch.capture_input.clone())],
-            unordered_access: &[view(scratch.capture_output.clone())],
-        })?
-        .encode(&mut encoder);
         let valid_vertices = [draw.range.end - draw.range.start];
         let guarded_bounds = draw
             .predicate
@@ -252,15 +298,20 @@ impl Renderer {
             .transpose()?;
         let bounds = guarded_bounds.as_ref().or(bounds);
         let draw_bounds = bounds.or(self.geometry.empty.as_ref()).unwrap().clone();
+        let patches = captured.map_or_else(
+            || self.geometry.empty.as_ref().unwrap().clone(),
+            |source| source.counts.clone(),
+        );
         self.invoke_geometry(
             &mut encoder,
             shader,
             geometry.geometry_constants,
             [
-                &scratch.vertex_output,
+                source_vertices,
                 &scratch.geometry_output,
                 &scratch.counts,
                 &draw_bounds,
+                &patches,
             ],
             [
                 invocations,
@@ -268,6 +319,8 @@ impl Renderer {
                 plan.capture_register_count(),
                 page.first_primitive,
                 u32::from(bounds.is_some()),
+                captured.map_or(0, |source| source.patch_count),
+                captured.map_or(0, |source| source.first_patch),
             ],
         )?;
 
@@ -405,7 +458,7 @@ impl Renderer {
             .get_or_insert_with(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Direct3D unused geometry input"),
-                    size: 4,
+                    size: 16,
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 })
@@ -522,14 +575,16 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         shader: &Rc<GeometryShader>,
         constants: &[Option<BufferMemory>],
-        [vertex, output, counts, draw_bounds]: [&wgpu::Buffer; 4],
+        [vertex, output, counts, draw_bounds, patches]: [&wgpu::Buffer; 5],
         [
             invocations,
             primitives,
             stride,
             first_primitive,
             use_draw_count,
-        ]: [u32; 5],
+            patch_count,
+            first_patch,
+        ]: [u32; 7],
     ) -> Result<()> {
         let uniforms: Vec<_> = shader
             .constant_buffers()
@@ -558,8 +613,8 @@ impl Renderer {
                         stride,
                         first_primitive,
                         use_draw_count,
-                        0,
-                        0,
+                        patch_count,
+                        first_patch,
                     ]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
@@ -583,6 +638,12 @@ impl Renderer {
                         }),
                     }),
             );
+            if shader.uses_primitive_id() {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: patches.as_entire_binding(),
+                });
+            }
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Direct3D geometry shader resources"),
                 layout: &program.layout,
@@ -676,6 +737,9 @@ impl State {
                 compute::buffer_layout(3, Uniform, 32),
                 compute::buffer_layout(4, Storage { read_only: true }, 4),
             ];
+            if shader.uses_primitive_id() {
+                entries.push(compute::buffer_layout(19, Storage { read_only: true }, 16));
+            }
             entries.extend(shader.constant_buffers().iter().map(|constant| {
                 compute::buffer_layout(
                     constant.slot + GEOMETRY_CONSTANT_BINDING_BASE,

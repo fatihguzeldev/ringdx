@@ -161,12 +161,14 @@ pub(super) fn link(
     vertex: &dxbc::Shader,
     hull: &Rc<dxbc::HullShader>,
     domain: &Rc<dxbc::DomainShader>,
+    geometry: Option<&Rc<super::geometry::Program>>,
     pixel: Option<&dxbc::Shader>,
     inputs: Vec<crate::graphics::modern::VertexInput>,
     points: u8,
 ) -> Result<(
     crate::graphics::modern::Pipeline,
     crate::graphics::modern::TessellationPipeline,
+    Option<crate::graphics::modern::GeometryPipeline>,
 )> {
     use crate::graphics::{modern, programmable::Assembly};
     use dxbc::TessellationOutput;
@@ -178,13 +180,42 @@ pub(super) fn link(
     hull.link_vertex(vertex).map_err(shader_error)?;
     hull.link_domain(domain).map_err(shader_error)?;
     let capture = vertex.vertex_capture().map_err(shader_error)?;
+    let plan = modern::TessellationPipeline {
+        hull: hull.clone(),
+        domain: domain.clone(),
+        capture: Rc::new(capture.program),
+        input_registers: capture.input_registers,
+        capture_registers: capture.output_registers,
+        inputs,
+    };
+    let topology = match layout.output {
+        TessellationOutput::Points => Assembly::Points,
+        TessellationOutput::Lines => Assembly::Lines,
+        TessellationOutput::TrianglesClockwise | TessellationOutput::TrianglesCounterClockwise => {
+            Assembly::Triangles
+        }
+    };
+    if let Some(geometry) = geometry {
+        let raster =
+            super::geometry::link_raster(vertex, domain.outputs(), geometry, pixel, topology)?;
+        let geometry = modern::GeometryPipeline {
+            shader: geometry.shader.clone(),
+            capture: plan.capture.clone(),
+            input_registers: plan.input_register_count(),
+            capture_registers: domain.output_register_count(),
+            inputs: Vec::new(),
+            topology,
+            stream_output: geometry.stream_output.clone(),
+        };
+        return Ok((raster, plan, Some(geometry)));
+    }
+
     let linked =
         dxbc::Pipeline::link_captured_outputs(domain.outputs(), pixel).map_err(shader_error)?;
-
-    let mut registers = 0u32;
-    for output in domain.outputs() {
-        registers |= 1 << output.location;
-    }
+    let registers = domain
+        .outputs()
+        .iter()
+        .fold(0u32, |mask, output| mask | 1 << output.location);
     let attributes = (0..32)
         .filter(|location| registers & (1 << location) != 0)
         .map(|location| modern::VertexAttribute {
@@ -193,13 +224,6 @@ pub(super) fn link(
             format: modern::VertexFormat::Uint4,
         })
         .collect();
-    let topology = match layout.output {
-        TessellationOutput::Points => Assembly::Points,
-        TessellationOutput::Lines => Assembly::Lines,
-        TessellationOutput::TrianglesClockwise | TessellationOutput::TrianglesCounterClockwise => {
-            Assembly::Triangles
-        }
-    };
     Ok((
         modern::Pipeline::from_dxbc(
             &linked,
@@ -210,13 +234,7 @@ pub(super) fn link(
             }],
             topology,
         ),
-        modern::TessellationPipeline {
-            hull: hull.clone(),
-            domain: domain.clone(),
-            capture: Rc::new(capture.program),
-            input_registers: capture.input_registers,
-            capture_registers: capture.output_registers,
-            inputs,
-        },
+        plan,
+        None,
     ))
 }

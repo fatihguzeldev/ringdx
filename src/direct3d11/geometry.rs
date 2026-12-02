@@ -134,6 +134,29 @@ pub(super) fn link(
     inputs: Vec<modern::VertexInput>,
     topology: Assembly,
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
+    let capture = vertex.vertex_capture().map_err(shader_error)?;
+    let raster = link_raster(vertex, vertex.outputs(), program, pixel, topology)?;
+    Ok((
+        raster,
+        modern::GeometryPipeline {
+            shader: program.shader.clone(),
+            capture: Rc::new(capture.program),
+            input_registers: capture.input_registers,
+            capture_registers: capture.output_registers,
+            inputs,
+            topology,
+            stream_output: program.stream_output.clone(),
+        },
+    ))
+}
+
+pub(super) fn link_raster(
+    vertex: &dxbc::Shader,
+    producer: &[dxbc::Input],
+    program: &Program,
+    pixel: Option<&dxbc::Shader>,
+    topology: Assembly,
+) -> Result<modern::Pipeline> {
     let geometry = &program.shader;
     if !matches!(
         (topology, geometry.input_primitive()),
@@ -143,7 +166,6 @@ pub(super) fn link(
     ) {
         return Err(Error::UNSUPPORTED);
     }
-    let capture = vertex.vertex_capture().map_err(shader_error)?;
     for input in geometry.inputs() {
         if matches!(
             input.system_value,
@@ -160,7 +182,7 @@ pub(super) fn link(
         if used == 0 {
             continue;
         }
-        if !vertex.outputs().iter().any(|output| {
+        if !producer.iter().any(|output| {
             output.semantic.eq_ignore_ascii_case(&input.semantic)
                 && output.semantic_index == input.semantic_index
                 && output.component_type == input.component_type
@@ -199,24 +221,13 @@ pub(super) fn link(
         GeometryOutput::LineStrip => Assembly::Lines,
         GeometryOutput::TriangleStrip => Assembly::Triangles,
     };
-    Ok((
-        modern::Pipeline::from_dxbc(
-            &linked,
-            vec![modern::VertexInput {
-                slot: 0,
-                attributes,
-                per_instance: false,
-            }],
-            raster_topology,
-        ),
-        modern::GeometryPipeline {
-            shader: geometry.clone(),
-            capture: Rc::new(capture.program),
-            input_registers: capture.input_registers,
-            capture_registers: capture.output_registers,
-            inputs,
-            topology,
-            stream_output: program.stream_output.clone(),
-        },
+    Ok(modern::Pipeline::from_dxbc(
+        &linked,
+        vec![modern::VertexInput {
+            slot: 0,
+            attributes,
+            per_instance: false,
+        }],
+        raster_topology,
     ))
 }

@@ -548,6 +548,9 @@ impl Renderer {
                 ..*draw
             };
             input::validate(&capture, &self.limits, &mut self.modern.scanned, 32, false)?;
+            if let Some(pass) = capture.tessellation {
+                return self.run_tessellation(&capture, pass, scopes, geometry_bounds, false);
+            }
             return self.run_geometry(&capture, geometry, scopes, false, geometry_bounds);
         }
         if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
@@ -676,11 +679,11 @@ impl Renderer {
         } else {
             None
         };
+        let physical_streams = self.limits.max_vertex_buffers;
         if let Some(pass) = draw.tessellation {
             input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
-            return self.run_tessellation(draw, pass, scopes, geometry_bounds);
+            return self.run_tessellation(draw, pass, scopes, geometry_bounds, true);
         }
-        let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {
             input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
             return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);

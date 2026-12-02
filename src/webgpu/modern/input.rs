@@ -204,10 +204,10 @@ pub(super) fn validate(
         u64::from(draw.range.start)..u64::from(draw.range.end)
     };
 
-    let inputs = if let Some(geometry) = draw.geometry {
-        &geometry.pipeline.inputs
-    } else if let Some(tessellation) = draw.tessellation {
+    let inputs = if let Some(tessellation) = draw.tessellation {
         &tessellation.pipeline.inputs
+    } else if let Some(geometry) = draw.geometry {
+        &geometry.pipeline.inputs
     } else {
         draw.pipeline.inputs()
     };

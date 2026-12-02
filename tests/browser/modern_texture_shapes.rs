@@ -1074,6 +1074,56 @@ async fn verify_gather_sampler(
         map.unmap().map_err(js)?;
     }
 
+    let red = device
+        .create_texture_2d(
+            Texture2DDesc {
+                format: PixelFormat::R8Unorm,
+                mip_levels: 1,
+                ..source
+            },
+            Some(&[TextureData {
+                bytes: &[5, 12, 19, 37],
+                row_pitch: 2,
+            }]),
+        )
+        .map_err(js)?;
+    let red_view = device.create_shader_resource_view(&red, 0, 1).map_err(js)?;
+    let clamp = device
+        .create_sampler_state(SamplerDesc {
+            u: AddressMode::Clamp,
+            ..desc
+        })
+        .map_err(js)?;
+    let pixel = device
+        .create_pixel_shader(&shader::gather_pixel_shader(
+            3,
+            [0.5, 0.5, 0., 0.],
+            0,
+            None,
+            None,
+            false,
+        ))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+    context.set_sampler(ShaderStage::Pixel, 2, Some(&clamp)).map_err(js)?;
+    context.set_shader_resource(ShaderStage::Pixel, 4, Some(&color_view)).map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    let pipelines = renderer.statistics().cached_pipelines;
+    context.set_shader_resource(ShaderStage::Pixel, 4, Some(&red_view)).map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    if renderer.statistics().cached_pipelines != pipelines {
+        return Err(js("D3D11 clamp Gather4 recompiled for an unused format-specific border color"));
+    }
+    context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    if map.bytes().unwrap()[..4] != [19, 37, 12, 5] {
+        return Err(js("D3D11 Gather4 reused stale texture data"));
+    }
+    map.unmap().map_err(js)?;
+
     let words = [1u32, 17, 0x1234_5678, 0xdead_beef];
     let integers = device
         .create_texture_2d(

@@ -87,7 +87,8 @@ struct SamplerProgram {
 struct SamplerTexture {
     texture: u32,
     sampler: u32,
-    color: Option<[u32; 4]>,
+    bound: bool,
+    color: [u32; 4],
     unorm: u32,
 }
 
@@ -99,6 +100,7 @@ impl SamplerSettings {
     ) -> Self {
         let mut slots: Option<[SamplerProgram; SamplerUse::SLOTS]> = None;
         let mut texture_slots = 0u16;
+        let mut border_slots = 0u16;
         let mut extended = false;
         for sampler in samplers {
             let state = bindings
@@ -148,6 +150,7 @@ impl SamplerSettings {
                 }
                 if border {
                     texture_slots |= 1 << sampler.slot;
+                    border_slots |= 1 << sampler.slot;
                 }
             }
         }
@@ -159,14 +162,20 @@ impl SamplerSettings {
                         .textures
                         .get(pair.texture_slot as usize)
                         .and_then(Option::as_ref);
-                    let color = view.and_then(|view| view.levels.first()).map(|image| {
-                        let state = bindings.samplers[pair.sampler_slot as usize];
-                        let input = state.map_or([0.; 4], SamplerBinding::border_color);
-                        border::color(image.format(), input).map(f32::to_bits)
-                    });
+                    let image = view.and_then(|view| view.levels.first());
+                    let color = if border_slots & (1 << pair.sampler_slot) != 0 {
+                        image.map_or([0; 4], |image| {
+                            let state = bindings.samplers[pair.sampler_slot as usize];
+                            let input = state.map_or([0.; 4], SamplerBinding::border_color);
+                            border::color(image.format(), input).map(f32::to_bits)
+                        })
+                    } else {
+                        [0; 4]
+                    };
                     SamplerTexture {
                         texture: pair.texture_binding(),
                         sampler: SamplerUse::binding_for(pair.stage, pair.sampler_slot),
+                        bound: image.is_some(),
                         color,
                         unorm: if pair.comparison {
                             view.and_then(comparison_bits).unwrap_or(0)
@@ -258,12 +267,12 @@ impl SamplerSettings {
                 "const {name} = vec4<f32>(0.0);\nconst {name}_bound = true;\nconst {name}_unorm = 0u;"
             );
             if let Some(start) = source.find(&declaration) {
-                let [r, g, b, a] = border.color.unwrap_or([0; 4]).map(f32::from_bits);
+                let [r, g, b, a] = border.color.map(f32::from_bits);
                 source.to_mut().replace_range(
                     start..start + declaration.len(),
                     &format!(
                         "const {name} = vec4<f32>({r:?}f, {g:?}f, {b:?}f, {a:?}f);\nconst {name}_bound = {};\nconst {name}_unorm = {}u;",
-                        border.color.is_some(), border.unorm,
+                        border.bound, border.unorm,
                     ),
                 );
             }

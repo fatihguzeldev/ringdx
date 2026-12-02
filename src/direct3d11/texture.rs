@@ -206,8 +206,7 @@ impl Device {
         };
         if !available
             || wants_shader
-                && (sample_count == 8
-                    || roles & super::queries::FORMAT_MULTISAMPLE_LOAD == 0
+                && (roles & super::queries::FORMAT_MULTISAMPLE_LOAD == 0
                     || self
                         .feature_level()
                         .is_some_and(|level| level <= FeatureLevel::Level9_3))

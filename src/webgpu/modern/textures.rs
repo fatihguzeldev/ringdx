@@ -85,7 +85,7 @@ pub(super) fn validate(
             return Err(RenderError::Unsupported);
         }
         let multisampled = binding.dimension == TextureDimension::D2Ms;
-        if multisampled && !matches!(binding.samples, 0 | 4) {
+        if multisampled && !matches!(binding.samples, 0 | 4 | 8) {
             return Err(RenderError::Unsupported);
         }
         texture_counts[stage_index(binding.stage)] += 1;
@@ -118,8 +118,15 @@ pub(super) fn validate(
                 if draw.attachments().any(|target| level.id() == target.id()) {
                     return Err(RenderError::InvalidCall);
                 }
-                let samples = if multisampled { 4 } else { 1 };
+                let samples = if binding.uses_array_samples() {
+                    8
+                } else if multisampled {
+                    4
+                } else {
+                    1
+                };
                 if level.sample_count() != samples
+                    || samples == 8 && !super::super::software::color_format(level.format())
                     || !matches!(
                         level.format(),
                         PixelFormat::Compressed(_) | PixelFormat::Typed(_)
@@ -176,8 +183,13 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
                 TextureComponent::Uint => wgpu::TextureSampleType::Uint,
                 TextureComponent::Sint => wgpu::TextureSampleType::Sint,
             },
-            view_dimension: view_dimension(texture.dimension),
-            multisampled: texture.dimension == TextureDimension::D2Ms,
+            view_dimension: if texture.uses_array_samples() {
+                wgpu::TextureViewDimension::D2Array
+            } else {
+                view_dimension(texture.dimension)
+            },
+            multisampled: texture.dimension == TextureDimension::D2Ms
+                && !texture.uses_array_samples(),
         },
         count: None,
     }));
@@ -351,7 +363,9 @@ impl Renderer {
                     let slot = binding.slot as usize;
                     load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
                 }
-                if view.dimension == TextureDimension::D2Ms {
+                if binding.uses_array_samples() {
+                    self.software_sampled_planes(&view.levels[0])?
+                } else if view.dimension == TextureDimension::D2Ms {
                     let resident = self.realize(&view.levels[0], false)?;
                     resident
                         .multisampled_color
@@ -376,16 +390,21 @@ impl Renderer {
                     )?
                 }
             } else {
+                let dimension = if binding.uses_array_samples() {
+                    TextureDimension::D2Array
+                } else {
+                    binding.dimension
+                };
                 self.modern
                     .texture_cache
                     .zero
-                    .entry((binding.dimension, binding.component))
+                    .entry((dimension, binding.component))
                     .or_insert_with(|| {
                         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                             label: Some("Unbound Direct3D shader resource"),
                             size: wgpu::Extent3d {
                                 depth_or_array_layers: if matches!(
-                                    binding.dimension,
+                                    dimension,
                                     TextureDimension::Cube | TextureDimension::CubeArray
                                 ) {
                                     6
@@ -395,12 +414,12 @@ impl Renderer {
                                 ..image::extent(1, 1)
                             },
                             mip_level_count: 1,
-                            sample_count: if binding.dimension == TextureDimension::D2Ms {
+                            sample_count: if dimension == TextureDimension::D2Ms {
                                 4
                             } else {
                                 1
                             },
-                            dimension: if binding.dimension == TextureDimension::D3 {
+                            dimension: if dimension == TextureDimension::D3 {
                                 wgpu::TextureDimension::D3
                             } else {
                                 wgpu::TextureDimension::D2
@@ -410,7 +429,7 @@ impl Renderer {
                                 TextureComponent::Uint => wgpu::TextureFormat::Rgba8Uint,
                                 TextureComponent::Sint => wgpu::TextureFormat::Rgba8Sint,
                             },
-                            usage: if binding.dimension == TextureDimension::D2Ms {
+                            usage: if dimension == TextureDimension::D2Ms {
                                 wgpu::TextureUsages::TEXTURE_BINDING
                                     | wgpu::TextureUsages::RENDER_ATTACHMENT
                             } else {
@@ -419,7 +438,7 @@ impl Renderer {
                             view_formats: &[],
                         });
                         texture.create_view(&wgpu::TextureViewDescriptor {
-                            dimension: Some(view_dimension(binding.dimension)),
+                            dimension: Some(view_dimension(dimension)),
                             ..Default::default()
                         })
                     })

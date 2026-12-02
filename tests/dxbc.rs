@@ -818,6 +818,15 @@ fn loads_logical_array_layers_and_individual_msaa_samples() {
             ],
         ),
         (
+            fixtures::multisample_texture_load_shader(8, 7),
+            TextureDimension::D2Ms,
+            8,
+            [
+                "sample >= textureNumLayers(tex)",
+                "vec2<i32>(address.xy), i32(sample), 0",
+            ],
+        ),
+        (
             fixtures::multisample_texture_load_shader(0, 2),
             TextureDimension::D2Ms,
             0,

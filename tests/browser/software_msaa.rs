@@ -12,6 +12,7 @@ impl Probe {
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
+            shaders::ShaderStage,
         };
         let renderer = &mut self.renderer;
         let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).map_err(js)?;
@@ -36,6 +37,15 @@ impl Probe {
         };
         let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
         let copy = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+        let snapshot = device
+            .create_multisampled_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                8,
+            )
+            .map_err(js)?;
         let resolved = device.create_texture_2d(desc, None).map_err(js)?;
         let staging = device
             .create_texture_2d(
@@ -161,6 +171,10 @@ impl Probe {
                 .map_err(js)?;
             ctx.copy_texture_2d(renderer, &copy, &multisample)
                 .map_err(js)?;
+            if passed == 8 {
+                ctx.copy_texture_2d(renderer, &snapshot, &multisample)
+                    .map_err(js)?;
+            }
             ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&copy, 0, 0))
                 .map_err(js)?;
             ctx.copy_texture_2d(renderer, &staging, &resolved)
@@ -198,6 +212,47 @@ impl Probe {
             if ctx.get_occlusion_query_data(outer).map_err(js)? != Some(32) {
                 return Err(js("software 8x query did not accumulate in draw order"));
             }
+        }
+        let image = device
+            .create_shader_resource_view(&snapshot, 0, 1)
+            .map_err(js)?;
+        let output = device.create_render_target_view(&resolved).map_err(js)?;
+        ctx.set_render_targets(Some(&output), None).map_err(js)?;
+        ctx.set_depth_stencil_state(None, 0).map_err(js)?;
+        ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&image))
+            .map_err(js)?;
+        for (sample, expected) in [
+            (0, [0, 255, 0, 255]),
+            (1, [255, 0, 0, 255]),
+            (7, [0, 255, 0, 255]),
+            (8, [0; 4]),
+        ] {
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::multisample_texture_load_shader(
+                    8, sample,
+                ))
+                .map_err(js)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if read
+                .bytes()
+                .unwrap()
+                .chunks_exact(4)
+                .any(|pixel| pixel != expected)
+            {
+                return Err(js(format!(
+                    "D3D11 8x LoadMS sample {sample} produced {:?}, expected {expected:?}",
+                    read.bytes().unwrap()
+                )));
+            }
+            read.unmap().map_err(js)?;
         }
         Ok(())
     }

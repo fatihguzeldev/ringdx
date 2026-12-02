@@ -20,10 +20,11 @@ fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
     shader.program.textures[index]
 }
 
-fn binding_type(dimension: TextureDimension) -> &'static str {
-    match dimension {
+fn binding_type(texture: TextureUse) -> &'static str {
+    match texture.dimension {
         D1 | D2 => "texture_2d",
         D1Array | D2Array => "texture_2d_array",
+        D2Ms if texture.uses_array_samples() => "texture_2d_array",
         D2Ms => "texture_multisampled_2d",
         D3 => "texture_3d",
         Cube => "texture_cube",
@@ -61,12 +62,13 @@ fn layer(bits: &str, texture: TextureUse) -> String {
     )
 }
 
-fn load_helper_name(dimension: TextureDimension) -> &'static str {
-    match dimension {
+fn load_helper_name(texture: TextureUse) -> &'static str {
+    match texture.dimension {
         D1 => "x",
         D1Array => "x_array",
         D2 => "xy",
         D2Array => "xy_array",
+        D2Ms if texture.uses_array_samples() => "xy_ms8",
         D2Ms => "xy_ms",
         D3 => "xyz",
         Cube | CubeArray => unreachable!(),
@@ -99,7 +101,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
         let bit = texture.slot % u32::BITS;
         let (scalar, suffix) = texture_type(texture.component);
         let fallback = format!("{scalar}((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
-        let name = load_helper_name(texture.dimension);
+        let name = load_helper_name(texture);
         let sample = if texture.dimension == D2Ms {
             format!(", {}.x", source_bits(source[2], shader.stage))
         } else {
@@ -176,7 +178,7 @@ pub(super) fn emit(result: &mut String, shaders: &[&Shader], uses_texture_load: 
         for texture in &shader.program.textures {
             let binding = texture.binding();
             let (scalar, _) = texture_type(texture.component);
-            let ty = binding_type(texture.dimension);
+            let ty = binding_type(*texture);
             writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;").unwrap();
         }
         for sampler in &shader.program.samplers {
@@ -195,7 +197,11 @@ pub(super) fn emit(result: &mut String, shaders: &[&Shader], uses_texture_load: 
             if instruction.operation.loads_texture() {
                 offsets |= instruction.texture_offset.is_some();
                 let texture = sampled_texture(&instruction.sources, shader);
-                if helpers.insert((texture.dimension, texture.component)) {
+                if helpers.insert((
+                    texture.dimension,
+                    texture.component,
+                    texture.uses_array_samples(),
+                )) {
                     emit_load(result, texture);
                 }
             }
@@ -208,8 +214,8 @@ pub(super) fn emit(result: &mut String, shaders: &[&Shader], uses_texture_load: 
 
 fn emit_load(result: &mut String, texture: TextureUse) {
     let dimension = texture.dimension;
-    let name = load_helper_name(dimension);
-    let binding = binding_type(dimension);
+    let name = load_helper_name(texture);
+    let binding = binding_type(texture);
     let (scalar, suffix) = texture_type(texture.component);
     let (check, coords, layer) = match dimension {
         D1 => (
@@ -232,6 +238,11 @@ fn emit_load(result: &mut String, texture: TextureUse) {
             "vec2<i32>(address.xy)",
             ", i32(address.z)",
         ),
+        D2Ms if texture.uses_array_samples() => (
+            "any(address.xy >= textureDimensions(tex, 0)) || sample >= textureNumLayers(tex)",
+            "vec2<i32>(address.xy)",
+            "",
+        ),
         D2Ms => (
             "any(address.xy >= textureDimensions(tex)) || sample >= textureNumSamples(tex)",
             "vec2<i32>(address.xy)",
@@ -244,7 +255,9 @@ fn emit_load(result: &mut String, texture: TextureUse) {
         ),
         Cube | CubeArray => unreachable!(),
     };
-    let (sample, level, level_check) = if dimension == D2Ms {
+    let (sample, level, level_check) = if texture.uses_array_samples() {
+        (", sample: u32", "i32(sample), 0", "")
+    } else if dimension == D2Ms {
         (", sample: u32", "i32(sample)", "")
     } else {
         (

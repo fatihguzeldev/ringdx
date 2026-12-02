@@ -15,19 +15,21 @@ pub(super) struct State {
     surfaces: HashMap<u64, Surface>,
     clear: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
+    sampled: Option<wgpu::ComputePipeline>,
     draw: draw::State,
 }
 
 struct Surface {
     owner: WeakImage,
     words: wgpu::Buffer,
+    sampled: Option<(u64, wgpu::TextureView)>,
 }
 
 pub(super) fn format_supported(format: PixelFormat) -> bool {
     color_format(format) || matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
 }
 
-fn color_format(format: PixelFormat) -> bool {
+pub(super) fn color_format(format: PixelFormat) -> bool {
     matches!(
         format,
         PixelFormat::Abgr8888
@@ -131,9 +133,94 @@ impl Renderer {
             Surface {
                 owner: image.downgrade(),
                 words: words.clone(),
+                sampled: None,
             },
         );
         Ok(words)
+    }
+
+    pub(super) fn software_sampled_planes(&mut self, image: &Image) -> Result<wgpu::TextureView> {
+        if image.leased() || !color_format(image.format()) {
+            return Err(RenderError::InvalidCall);
+        }
+        if let Some((revision, view)) = self
+            .software
+            .surfaces
+            .get(&image.id())
+            .and_then(|surface| surface.sampled.as_ref())
+            && *revision == image.revision()
+        {
+            return Ok(view.clone());
+        }
+        let source = self.software_surface(image)?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let srgb = format.add_srgb_suffix();
+        let views = [srgb];
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Direct3D software multisample shader planes"),
+            size: wgpu::Extent3d {
+                depth_or_array_layers: SAMPLES,
+                ..super::image::extent(image.width(), image.height())
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: if image.format().is_srgb() {
+                &views
+            } else {
+                &[]
+            },
+        });
+        let read = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(if image.format().is_srgb() {
+                srgb
+            } else {
+                format
+            }),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        });
+        let write = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
+            ..Default::default()
+        });
+        let pipeline = self.software.sampled.get_or_insert_with(|| {
+            kernel(
+                &self.device,
+                "Direct3D software sample planes",
+                include_str!("software/sample_planes.wgsl"),
+                "write_planes",
+            )
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D software sample plane copy"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: source.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&write),
+                },
+            ],
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(image.width().div_ceil(8), image.height().div_ceil(8), 1);
+        }
+        self.queue.submit([enc.finish()]);
+        self.software.surfaces.get_mut(&image.id()).unwrap().sampled =
+            Some((image.revision(), read.clone()));
+        Ok(read)
     }
 
     pub(super) fn clear_software_color(&mut self, image: &Image, color: [f32; 4]) -> Result<()> {

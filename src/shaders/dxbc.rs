@@ -243,6 +243,10 @@ pub struct TextureUse {
 impl TextureUse {
     pub const SLOTS: usize = 128;
 
+    pub(crate) const fn uses_array_samples(self) -> bool {
+        matches!(self.dimension, TextureDimension::D2Ms) && self.samples == 8
+    }
+
     pub const fn binding(self) -> u32 {
         resource_binding_base(self.stage) + self.slot
     }

@@ -1,7 +1,10 @@
 use super::{
     ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, Stage,
     SystemValue, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
-    tokens::{Compare, Modifier, Op, Register, Source, Step},
+    tokens::{
+        Compare, Modifier, Op, Register, RegisterIndex, RelativeIndex, RelativeRegister, Source,
+        Step,
+    },
 };
 use std::fmt::Write;
 
@@ -44,9 +47,30 @@ fn scoped_constant(stage: Stage, slot: u32) -> String {
     format!("cb_{stage}_{slot}")
 }
 
+fn relative_index(index: RelativeIndex) -> String {
+    let component = lane(index.lane);
+    let register = match index.register {
+        RelativeRegister::Temp(register) => format!("r{register}.{component}"),
+        RelativeRegister::IndexableTemp { bank, index } => format!("x{bank}[{index}].{component}"),
+    };
+    if index.base == 0 {
+        register
+    } else {
+        format!("({register} + {}u)", index.base)
+    }
+}
+
 fn register(reg: Register, stage: Stage) -> String {
     match reg {
         Register::Temp(n) => format!("r{n}"),
+        Register::IndexableTemp {
+            bank,
+            index: RegisterIndex::Immediate(index),
+        } => format!("x{bank}[{index}]"),
+        Register::IndexableTemp {
+            index: RegisterIndex::Relative(_),
+            ..
+        } => unreachable!(),
         Register::Input(n) => format!("v{n}"),
         Register::Output(n) => format!("o{n}"),
         Register::OutputDepth => "o_depth".into(),
@@ -55,13 +79,7 @@ fn register(reg: Register, stage: Stage) -> String {
         }
         Register::RelativeConstantBuffer { slot, index } => {
             let name = scoped_constant(stage, slot);
-            let lane = lane(index.lane);
-            let temporary = index.temporary;
-            if index.base == 0 {
-                format!("dx_read_{name}(r{temporary}.{lane})")
-            } else {
-                format!("dx_read_{name}(r{temporary}.{lane} + {}u)", index.base)
-            }
+            format!("dx_read_{name}({})", relative_index(index))
         }
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
@@ -74,7 +92,18 @@ fn register(reg: Register, stage: Stage) -> String {
 }
 
 fn source_bits(src: Source, stage: Stage) -> String {
-    let value = register(src.register, stage);
+    let value = match src.register {
+        Register::IndexableTemp {
+            bank,
+            index: RegisterIndex::Relative(index),
+        } => {
+            let index = relative_index(index);
+            format!(
+                "select({BITS}(0u), x{bank}[min({index}, x{bank}_count - 1u)], {index} < x{bank}_count)"
+            )
+        }
+        register_value => register(register_value, stage),
+    };
     let value = if src.swizzle == [0, 1, 2, 3] {
         value
     } else {
@@ -249,6 +278,25 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize, mask: u8) -> S
     format!("dx_flush_denorm(bitcast<{BITS}>({value}))")
 }
 
+fn capture_destination(
+    result: &mut String,
+    register: Register,
+    i: usize,
+    suffix: &str,
+) -> Option<String> {
+    if let Register::IndexableTemp {
+        index: RegisterIndex::Relative(index),
+        ..
+    } = register
+    {
+        let name = format!("dx_write_index{i}{suffix}");
+        writeln!(result, "let {name} = {};", relative_index(index)).unwrap();
+        Some(name)
+    } else {
+        None
+    }
+}
+
 fn emit_write(
     result: &mut String,
     (destination, mask): (Register, u8),
@@ -256,26 +304,55 @@ fn emit_write(
     expression: String,
     saturate: bool,
     local: std::fmt::Arguments<'_>,
+    index: Option<&str>,
 ) {
     let expression = if saturate {
         format!("saturate({expression})")
     } else {
         expression
     };
-    let dest = register(destination, stage);
-    if mask == 15 {
-        writeln!(result, "{dest} = {expression};").unwrap();
+    let destination = if let Some(index) = index {
+        let Register::IndexableTemp { bank, .. } = destination else {
+            unreachable!()
+        };
+        writeln!(
+            result,
+            "let {local} = {expression};
+if {index} < x{bank}_count {{"
+        )
+        .unwrap();
+        format!("x{bank}[{index}]")
     } else {
-        writeln!(result, "let {local} = {expression};").unwrap();
-        for component in lanes(mask).map(lane) {
-            writeln!(result, "{dest}.{component} = {local}.{component};").unwrap();
+        register(destination, stage)
+    };
+    if mask == 15 {
+        if index.is_some() {
+            writeln!(result, "{destination} = {local};").unwrap();
+        } else {
+            writeln!(result, "{destination} = {expression};").unwrap();
         }
+    } else {
+        if index.is_none() {
+            writeln!(result, "let {local} = {expression};").unwrap();
+        }
+        for component in lanes(mask).map(lane) {
+            writeln!(result, "{destination}.{component} = {local}.{component};").unwrap();
+        }
+    }
+    if index.is_some() {
+        result.push_str("}\n");
     }
 }
 
 fn emit_program(result: &mut String, shader: &Shader) {
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
+    }
+    for array in &shader.program.temp_arrays {
+        let bank = array.bank;
+        let registers = array.registers;
+        writeln!(result, "var x{bank}: array<{BITS}, {registers}>;").unwrap();
+        writeln!(result, "let x{bank}_count = {registers}u;").unwrap();
     }
     // Inputs and statically addressed constants can be differentiated before a varying branch.
     for (i, step) in shader.program.instructions.iter().enumerate() {
@@ -305,7 +382,11 @@ fn emit_program(result: &mut String, shader: &Shader) {
             } => {
                 let angle = source_bits(*source, shader.stage);
                 writeln!(result, "let angle{i} = dx_float({angle});").unwrap();
-                for (builtin, target) in [("sin", sine), ("cos", cosine)] {
+                let outputs = [("sin", sine), ("cos", cosine)];
+                let indices = outputs.map(|(name, target)| {
+                    target.and_then(|(register, _)| capture_destination(result, register, i, name))
+                });
+                for ((builtin, target), index) in outputs.into_iter().zip(&indices) {
                     if let Some(target) = target {
                         let expression =
                             format!("dx_flush_denorm(bitcast<{BITS}>({builtin}(angle{i})))");
@@ -316,6 +397,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
                             expression,
                             *saturate,
                             format_args!("value{i}_{builtin}"),
+                            index.as_deref(),
                         );
                     }
                 }
@@ -330,6 +412,10 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 let a = source_bits(sources[0], shader.stage);
                 let b = source_bits(sources[1], shader.stage);
                 writeln!(result, "let dx_mul_a{i} = {a};\nlet dx_mul_b{i} = {b};").unwrap();
+                let high_index =
+                    high.and_then(|(register, _)| capture_destination(result, register, i, "_hi"));
+                let low_index =
+                    low.and_then(|(register, _)| capture_destination(result, register, i, "_lo"));
                 if let Some(target) = high {
                     let expression = format!("dx_mul_high(dx_mul_a{i}, dx_mul_b{i}, {signed})");
                     emit_write(
@@ -339,6 +425,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
                         expression,
                         false,
                         format_args!("value{i}_hi"),
+                        high_index.as_deref(),
                     );
                 }
                 if let Some(target) = low {
@@ -350,6 +437,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
                         expression,
                         false,
                         format_args!("value{i}_lo"),
+                        low_index.as_deref(),
                     );
                 }
                 continue;
@@ -405,6 +493,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
             i,
             instruction.mask,
         );
+        let index = capture_destination(result, instruction.destination, i, "");
         emit_write(
             result,
             (instruction.destination, instruction.mask),
@@ -412,6 +501,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
             expr,
             instruction.saturate,
             format_args!("value{i}"),
+            index.as_deref(),
         );
     }
 }

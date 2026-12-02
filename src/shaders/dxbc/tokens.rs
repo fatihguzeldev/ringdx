@@ -14,6 +14,7 @@ const MAX_STORAGE_BINDINGS: usize = 136;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Register {
     Temp(u32),
+    IndexableTemp { bank: u32, index: RegisterIndex },
     Input(u32),
     Output(u32),
     OutputDepth,
@@ -30,8 +31,27 @@ pub(super) enum Register {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelativeIndex {
     pub base: u32,
-    pub temporary: u32,
+    pub register: RelativeRegister,
     pub lane: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RelativeRegister {
+    Temp(u32),
+    IndexableTemp { bank: u32, index: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RegisterIndex {
+    Immediate(u32),
+    Relative(RelativeIndex),
+}
+
+#[derive(Debug)]
+pub(super) struct TempArray {
+    pub bank: u32,
+    pub registers: u32,
+    mask: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -287,6 +307,7 @@ pub(super) struct Program {
     pub declared_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub declared_depth: bool,
     pub temporaries: usize,
+    pub temp_arrays: Vec<TempArray>,
     pub constants: Vec<ComputeConstantBuffer>,
     pub dynamic_constants: [bool; MAX_CONSTANT_SLOTS],
     pub textures: Vec<TextureUse>,
@@ -436,8 +457,9 @@ impl Cursor<'_> {
         let file = (word >> 12) & 255;
         let dimensions = (word >> 20) & 3;
         let indices = (word >> 22) & 511;
-        let dynamic_cb = !relative && file == 8 && dimensions == 2 && matches!(indices, 16 | 24);
-        if indices != 0 && !dynamic_cb {
+        let dynamic_index =
+            !relative && matches!(file, 3 | 8) && dimensions == 2 && matches!(indices, 16 | 24);
+        if indices != 0 && !dynamic_index {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -473,37 +495,24 @@ impl Cursor<'_> {
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
             (6, 1) => Register::Sampler(self.take()?),
             (7, 1) => Register::Resource(self.take()?),
-            (8, 2) if dynamic_cb => {
+            (3 | 8, 2) => {
                 let slot = self.take()?;
-                let base = if indices == 24 { self.take()? } else { 0 };
-                let relative = self.decode_operand(true)?.source(at)?;
-                let Register::Temp(temporary) = relative.register else {
-                    return Err(ShaderError::unsupported(
-                        at,
-                        "unsupported DXBC relative index register",
-                    ));
+                let index = if dynamic_index {
+                    let base = if indices == 24 { self.take()? } else { 0 };
+                    RegisterIndex::Relative(self.relative_index(base)?)
+                } else {
+                    RegisterIndex::Immediate(self.take()?)
                 };
-                let lane = relative.swizzle[0];
-                if !matches!(relative.modifier, Modifier::Identity) || relative.swizzle != [lane; 4]
-                {
-                    return Err(ShaderError::invalid(
-                        at,
-                        "invalid DXBC relative index selection",
-                    ));
-                }
-                Register::RelativeConstantBuffer {
-                    slot,
-                    index: RelativeIndex {
-                        base,
-                        temporary,
-                        lane,
-                    },
+                match (file, index) {
+                    (3, index) => Register::IndexableTemp { bank: slot, index },
+                    (_, RegisterIndex::Immediate(register)) => {
+                        Register::ConstantBuffer { slot, register }
+                    }
+                    (_, RegisterIndex::Relative(index)) => {
+                        Register::RelativeConstantBuffer { slot, index }
+                    }
                 }
             }
-            (8, 2) => Register::ConstantBuffer {
-                slot: self.take()?,
-                register: self.take()?,
-            },
             (13, 0) if components == 0 => Register::Null,
             (12, 0) if components == 1 => Register::OutputDepth,
             (30, 1) => Register::Uav(self.take()?),
@@ -513,7 +522,7 @@ impl Cursor<'_> {
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=2 | 4 | 6..=8 | 12..=13 | 30 | 32..=34 | 36, _) => {
+            (0..=4 | 6..=8 | 12..=13 | 30 | 32..=34 | 36, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -525,6 +534,36 @@ impl Cursor<'_> {
             register,
             selection,
             modifier,
+        })
+    }
+
+    fn relative_index(&mut self, base: u32) -> Result<RelativeIndex, ShaderError> {
+        let at = self.at();
+        let source = self.decode_operand(true)?.source(at)?;
+        let register = match source.register {
+            Register::Temp(index) => RelativeRegister::Temp(index),
+            Register::IndexableTemp {
+                bank,
+                index: RegisterIndex::Immediate(index),
+            } => RelativeRegister::IndexableTemp { bank, index },
+            _ => {
+                return Err(ShaderError::unsupported(
+                    at,
+                    "unsupported DXBC relative index register",
+                ));
+            }
+        };
+        let lane = source.swizzle[0];
+        if !matches!(source.modifier, Modifier::Identity) || source.swizzle != [lane; 4] {
+            return Err(ShaderError::invalid(
+                at,
+                "invalid DXBC relative index selection",
+            ));
+        }
+        Ok(RelativeIndex {
+            base,
+            register,
+            lane,
         })
     }
 
@@ -584,6 +623,66 @@ impl Program {
             .find(|use_| use_.slot == slot && use_.access == access)
     }
 
+    fn relative_available(&self, index: RelativeIndex, defined: &Defined) -> bool {
+        let mask = match index.register {
+            RelativeRegister::Temp(register) => defined
+                .temps
+                .get(register as usize)
+                .copied()
+                .unwrap_or_default(),
+            RelativeRegister::IndexableTemp { bank, index } => self
+                .temp_arrays
+                .iter()
+                .find(|array| array.bank == bank && index < array.registers)
+                .map_or(0, |array| array.mask),
+        };
+        mask & (1 << index.lane) != 0
+    }
+
+    fn indexed_temp_mask(
+        &self,
+        bank: u32,
+        index: RegisterIndex,
+        defined: &Defined,
+        at: usize,
+    ) -> Result<u8, ShaderError> {
+        let array = self
+            .temp_arrays
+            .iter()
+            .find(|array| array.bank == bank)
+            .ok_or_else(|| ShaderError::invalid(at, "undeclared DXBC indexable temporary"))?;
+        let available = match index {
+            RegisterIndex::Immediate(index) => index < array.registers,
+            RegisterIndex::Relative(index) => self.relative_available(index, defined),
+        };
+        if !available {
+            return Err(ShaderError::invalid(
+                at,
+                "unavailable DXBC indexable temporary address",
+            ));
+        }
+        Ok(array.mask)
+    }
+
+    fn write_destination(
+        &self,
+        defined: &mut Defined,
+        target: (Register, u8),
+        output_masks: &[u8; MAX_SIGNATURE_REGISTERS],
+        at: usize,
+    ) -> Result<(), ShaderError> {
+        if let (Register::IndexableTemp { bank, index }, mask) = target {
+            if mask & !self.indexed_temp_mask(bank, index, defined, at)? != 0 {
+                return Err(ShaderError::invalid(
+                    at,
+                    "DXBC indexable temporary write mask",
+                ));
+            }
+            return Ok(());
+        }
+        defined.write(target, output_masks, self.declared_depth, at)
+    }
+
     fn read(
         &mut self,
         source: &Source,
@@ -614,6 +713,9 @@ impl Program {
                 .copied()
                 .unwrap_or_default(),
             Register::ComputeInput(input) => self.compute_inputs[input as usize],
+            Register::IndexableTemp { bank, index } => {
+                self.indexed_temp_mask(bank, index, defined, at)?
+            }
             Register::Immediate(_) => 15,
             Register::ConstantBuffer { slot, register }
                 if self
@@ -630,12 +732,7 @@ impl Program {
                     .get(slot as usize)
                     .is_some_and(|&dynamic| dynamic) =>
             {
-                let available = defined
-                    .temps
-                    .get(index.temporary as usize)
-                    .copied()
-                    .unwrap_or_default();
-                if available & (1 << index.lane) == 0 {
+                if !self.relative_available(index, defined) {
                     return Err(ShaderError::invalid(at, "unwritten DXBC relative index"));
                 }
                 constants[slot as usize] = true;
@@ -714,6 +811,7 @@ impl Program {
             declared_outputs: [0; MAX_SIGNATURE_REGISTERS],
             declared_depth: false,
             temporaries: 0,
+            temp_arrays: Vec::new(),
             constants: Vec::new(),
             dynamic_constants: [false; MAX_CONSTANT_SLOTS],
             textures: Vec::new(),
@@ -776,7 +874,7 @@ impl Program {
                 None
             };
             match code {
-                88..=90 | 95..=104 | 106 | 155 | 157..=158 | 161..=162 if !declarations => {
+                88..=90 | 95..=106 | 155 | 157..=158 | 161..=162 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
@@ -1070,6 +1168,28 @@ impl Program {
                     defined.temps.resize(len, 0);
                     program.temporaries = len;
                 }
+                105 => {
+                    let bank = operands.take()?;
+                    let registers = operands.take()?;
+                    let components = operands.take()?;
+                    if controls != 0
+                        || bank >= MAX_TEMPS as u32
+                        || registers == 0
+                        || registers > MAX_TEMPS as u32
+                        || !(1..=4).contains(&components)
+                        || program.temp_arrays.iter().any(|array| array.bank == bank)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC indexable temporary declaration",
+                        ));
+                    }
+                    program.temp_arrays.push(TempArray {
+                        bank,
+                        registers,
+                        mask: (1 << components) - 1,
+                    });
+                }
                 106 => {
                     if global_flags_declared {
                         return Err(ShaderError::invalid(
@@ -1160,7 +1280,7 @@ impl Program {
                     }
                     program.read(&source, mask, &defined, &mut read_constants, at)?;
                     for destination in [sine, cosine].into_iter().flatten() {
-                        defined.write(destination, &output_masks, program.declared_depth, at)?;
+                        program.write_destination(&mut defined, destination, &output_masks, at)?;
                     }
                     program.instructions.push(Step::SinCos {
                         sine,
@@ -1198,7 +1318,7 @@ impl Program {
                         program.read(source, mask, &defined, &mut read_constants, at)?;
                     }
                     for destination in [high, low].into_iter().flatten() {
-                        defined.write(destination, &output_masks, program.declared_depth, at)?;
+                        program.write_destination(&mut defined, destination, &output_masks, at)?;
                     }
                     program.instructions.push(Step::IntegerMultiply {
                         high,
@@ -1406,10 +1526,10 @@ impl Program {
                     for source in values {
                         program.read(source, read, &defined, &mut read_constants, at)?;
                     }
-                    defined.write(
+                    program.write_destination(
+                        &mut defined,
                         (destination.register, mask),
                         &output_masks,
-                        program.declared_depth,
                         at,
                     )?;
                     program.instructions.push(Step::Write(Instruction {
@@ -1439,6 +1559,17 @@ impl Program {
             return Err(ShaderError::invalid(
                 chunk.offset,
                 "missing DXBC thread group declaration",
+            ));
+        }
+        let temp_registers = program
+            .temp_arrays
+            .iter()
+            .map(|array| array.registers as usize)
+            .sum::<usize>();
+        if program.temporaries + temp_registers > MAX_TEMPS {
+            return Err(ShaderError::invalid(
+                chunk.offset,
+                "DXBC temporary register count exceeds limit",
             ));
         }
         program

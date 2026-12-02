@@ -49,3 +49,6 @@ pub const COMPUTE_RAW: &[u8] = include_bytes!("dxbc_fxc/compute_raw.dxbc");
 
 // Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/cbuffer3.50.dxbc.
 pub const RELATIVE_CONSTANTS: &[u8] = include_bytes!("dxbc_fxc/relative_constants.dxbc");
+
+// Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/indexabletemp1.dxbc.
+pub const INDEXABLE_TEMP: &[u8] = include_bytes!("dxbc_fxc/indexable_temp.dxbc");

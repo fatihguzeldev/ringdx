@@ -101,6 +101,31 @@ fn links_original_fxc_register_indexed_constant_buffers() {
 }
 
 #[test]
+fn validates_register_indexed_temporary_reads_and_writes() {
+    let vertex =
+        Shader::parse(&fixtures::packed_index_vertex_shader(), ShaderStage::Vertex).unwrap();
+    for code in [
+        fxc::INDEXABLE_TEMP,
+        &fixtures::indexable_write_pixel_shader(),
+    ] {
+        let pixel = Shader::parse(code, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        let source = pipeline.source();
+        assert!(source.contains("x0[min(r0.x, x0_count - 1u)]"));
+        if code != fxc::INDEXABLE_TEMP {
+            assert!(source.contains("if dx_write_index1 < x0_count"));
+        }
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

@@ -357,7 +357,12 @@ impl Probe {
                 .map_err(|error| js(format!("{format:?} compact atomic volume: {error:?}")))?;
             ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
             let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-            let expected = [[0xffff_fff0u32, 0xffff_fff3, 0xffff_fffd, 17], [23, 0, 0, 1]];
+            let expected = [
+                [0xffff_fff0u32, 0xffff_fff3, 0xffff_fffd, 17],
+                [23, 0, 0, 1],
+                [0x8000_0033, 0x8000_0011, 0x8000_0077, 0x8000_0072],
+                [0x2100_0000, 0x9000_0003, 0xffff_fff1, 0xffff_ffe0],
+            ];
             if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
                 return Err(js(format!("{format:?} compact atomic scratch differed: {:?}", map.bytes())));
             }

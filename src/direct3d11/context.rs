@@ -88,6 +88,7 @@ pub(super) struct Bindings {
     target: Option<Rc<AttachmentState>>,
     depth: Option<Rc<AttachmentState>>,
     resources: sampling::ResourceBindings,
+    pub(super) compute: super::compute::ComputeBindings,
     output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,

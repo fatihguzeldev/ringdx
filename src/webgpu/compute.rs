@@ -1,0 +1,406 @@
+use super::{Renderer, Result};
+use crate::{
+    graphics::{
+        RenderError,
+        modern::{BufferMemory, Dispatch, StorageView},
+    },
+    shaders::dxbc::{ComputeShader, STORAGE_BOUNDS_BINDING, StorageAccess, StorageUse},
+};
+use std::{
+    collections::HashMap,
+    num::NonZeroU64,
+    rc::{Rc, Weak},
+};
+use wgpu::util::DeviceExt;
+
+const BOUNDS_COUNT: usize = 136;
+const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
+
+#[derive(Default)]
+pub(super) struct State {
+    pipelines: HashMap<*const ComputeShader, Compiled>,
+    zero_uniform: Option<wgpu::Buffer>,
+    padded: Vec<PaddedUniform>,
+    null_storage: HashMap<u32, wgpu::Buffer>,
+}
+
+struct Compiled {
+    owner: Weak<ComputeShader>,
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+    last: Option<Bindings>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BoundBuffer {
+    binding: u32,
+    buffer: wgpu::Buffer,
+    offset: u64,
+    size: u64,
+}
+
+struct Bindings {
+    buffers: Vec<BoundBuffer>,
+    bounds: [[u32; 4]; BOUNDS_COUNT],
+    group: wgpu::BindGroup,
+}
+
+struct PaddedUniform {
+    memory: u64,
+    revision: u64,
+    size: u64,
+    buffer: wgpu::Buffer,
+}
+
+impl Renderer {
+    pub(super) fn run_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<()> {
+        self.live()?;
+        if dispatch.groups.contains(&0) {
+            return Ok(());
+        }
+        validate(dispatch, &self.limits)?;
+        self.flush()?;
+
+        let shader = dispatch.shader;
+        let mut buffers =
+            Vec::with_capacity(shader.constant_buffers().len() + shader.storage_buffers().len());
+        for constant in shader.constant_buffers() {
+            let size = u64::from(constant.registers) * 16;
+            let memory = dispatch
+                .constants
+                .get(constant.slot as usize)
+                .and_then(Option::as_ref);
+            let buffer = self.compute_uniform(memory, size)?;
+            buffers.push(BoundBuffer {
+                binding: constant.slot,
+                buffer,
+                offset: 0,
+                size,
+            });
+        }
+        let mut bounds = [[0; 4]; BOUNDS_COUNT];
+        for &storage in shader.storage_buffers() {
+            let view = storage_view(dispatch, storage);
+            let (buffer, offset, size) = if let Some(view) = view {
+                let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
+                let start = u64::from(view.offset);
+                let offset = start / alignment * alignment;
+                let base = start - offset;
+                bounds[storage.bounds_index() as usize] = [(base / 4) as u32, view.size / 4, 0, 0];
+                (
+                    self.realize_buffer_memory(&view.buffer)?,
+                    offset,
+                    base + u64::from(view.size),
+                )
+            } else {
+                let buffer = self
+                    .compute
+                    .null_storage
+                    .entry(storage.binding())
+                    .or_insert_with(|| {
+                        self.device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Direct3D unbound compute buffer"),
+                            size: 4,
+                            usage: wgpu::BufferUsages::STORAGE,
+                            mapped_at_creation: false,
+                        })
+                    });
+                (buffer.clone(), 0, 4)
+            };
+            buffers.push(BoundBuffer {
+                binding: storage.binding(),
+                buffer,
+                offset,
+                size,
+            });
+        }
+        let compiled = self.compute.pipeline(&self.device, shader)?;
+        let group = if let Some(last) = &compiled.last
+            && last.buffers == buffers
+            && last.bounds == bounds
+        {
+            last.group.clone()
+        } else {
+            let mut entries: Vec<_> = buffers
+                .iter()
+                .map(|buffer| wgpu::BindGroupEntry {
+                    binding: buffer.binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &buffer.buffer,
+                        offset: buffer.offset,
+                        size: NonZeroU64::new(buffer.size),
+                    }),
+                })
+                .collect();
+            let addresses;
+            if !shader.storage_buffers().is_empty() {
+                addresses = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Direct3D compute buffer view ranges"),
+                        contents: bytemuck::cast_slice(&bounds),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: STORAGE_BOUNDS_BINDING,
+                    resource: addresses.as_entire_binding(),
+                });
+            }
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D compute resources"),
+                layout: &compiled.layout,
+                entries: &entries,
+            });
+            compiled.last = Some(Bindings {
+                buffers,
+                bounds,
+                group: group.clone(),
+            });
+            group
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Direct3D compute dispatch"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&compiled.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let [x, y, z] = dispatch.groups;
+            pass.dispatch_workgroups(x, y, z);
+        }
+        self.queue.submit([encoder.finish()]);
+        for &storage in shader.storage_buffers() {
+            if storage.access == StorageAccess::ReadWrite
+                && let Some(view) = storage_view(dispatch, storage)
+            {
+                self.mark_buffer_memory_written(&view.buffer);
+            }
+        }
+        Ok(())
+    }
+
+    fn compute_uniform(
+        &mut self,
+        memory: Option<&BufferMemory>,
+        size: u64,
+    ) -> Result<wgpu::Buffer> {
+        let Some(memory) = memory else {
+            if self
+                .compute
+                .zero_uniform
+                .as_ref()
+                .is_none_or(|buffer| buffer.size() < size)
+            {
+                self.compute.zero_uniform =
+                    Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D unbound compute uniform"),
+                        size,
+                        usage: wgpu::BufferUsages::UNIFORM,
+                        mapped_at_creation: false,
+                    }));
+            }
+            return Ok(self.compute.zero_uniform.as_ref().unwrap().clone());
+        };
+        if u64::from(memory.size()) >= size {
+            return self.realize_buffer_memory(memory);
+        }
+        if let Some(padded) = self.compute.padded.iter().find(|item| {
+            item.memory == memory.id() && item.revision == memory.revision() && item.size == size
+        }) {
+            return Ok(padded.buffer.clone());
+        }
+        let source = self.realize_buffer_memory(memory)?;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D padded compute uniform"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, u64::from(memory.size()));
+        self.queue.submit([encoder.finish()]);
+        if self.compute.padded.len() >= 16 {
+            self.compute.padded.clear();
+        }
+        self.compute.padded.push(PaddedUniform {
+            memory: memory.id(),
+            revision: memory.revision(),
+            size,
+            buffer: buffer.clone(),
+        });
+        Ok(buffer)
+    }
+}
+
+impl State {
+    fn pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        shader: &Rc<ComputeShader>,
+    ) -> Result<&mut Compiled> {
+        let key = Rc::as_ptr(shader);
+        if !self.pipelines.contains_key(&key) {
+            if self.pipelines.len() >= 64 {
+                self.pipelines
+                    .retain(|_, item| item.owner.strong_count() != 0);
+                if self.pipelines.len() >= 64 {
+                    self.pipelines.clear();
+                }
+            }
+            self.pipelines
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            let mut entries = Vec::new();
+            for constant in shader.constant_buffers() {
+                entries.push(buffer_layout(
+                    constant.slot,
+                    wgpu::BufferBindingType::Uniform,
+                    u64::from(constant.registers) * 16,
+                ));
+            }
+            for &storage in shader.storage_buffers() {
+                entries.push(buffer_layout(
+                    storage.binding(),
+                    wgpu::BufferBindingType::Storage {
+                        read_only: storage.access == StorageAccess::ReadOnly,
+                    },
+                    4,
+                ));
+            }
+            if !shader.storage_buffers().is_empty() {
+                entries.push(buffer_layout(
+                    STORAGE_BOUNDS_BINDING,
+                    wgpu::BufferBindingType::Uniform,
+                    BOUNDS_BYTES,
+                ));
+            }
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Direct3D compute resource layout"),
+                entries: &entries,
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Direct3D compute pipeline layout"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Direct3D compute shader"),
+                source: wgpu::ShaderSource::Wgsl(shader.source().into()),
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Direct3D compute pipeline"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("compute_main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            self.pipelines.insert(
+                key,
+                Compiled {
+                    owner: Rc::downgrade(shader),
+                    pipeline,
+                    layout,
+                    last: None,
+                },
+            );
+        }
+        Ok(self.pipelines.get_mut(&key).unwrap())
+    }
+}
+
+fn buffer_layout(
+    binding: u32,
+    ty: wgpu::BufferBindingType,
+    size: u64,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: NonZeroU64::new(size),
+        },
+        count: None,
+    }
+}
+
+fn storage_view<'a>(dispatch: &'a Dispatch<'_>, storage: StorageUse) -> Option<&'a StorageView> {
+    let slots = match storage.access {
+        StorageAccess::ReadOnly => dispatch.shader_resources,
+        StorageAccess::ReadWrite => dispatch.unordered_access,
+    };
+    slots.get(storage.slot as usize)?.as_ref()
+}
+
+fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
+    let shader = dispatch.shader;
+    let group_limits = [
+        limits.max_compute_workgroup_size_x,
+        limits.max_compute_workgroup_size_y,
+        limits.max_compute_workgroup_size_z,
+    ];
+    let group = shader.workgroup_size();
+    let storage_count = shader.storage_buffers().len() as u32;
+    let bounds = u32::from(storage_count != 0);
+    if group
+        .into_iter()
+        .zip(group_limits)
+        .any(|(size, limit)| size > limit)
+        || group.into_iter().product::<u32>() > limits.max_compute_invocations_per_workgroup
+        || dispatch
+            .groups
+            .into_iter()
+            .any(|count| count > limits.max_compute_workgroups_per_dimension)
+        || storage_count > limits.max_storage_buffers_per_shader_stage
+        || shader.constant_buffers().len() as u32 + bounds
+            > limits.max_uniform_buffers_per_shader_stage
+        || storage_count != 0
+            && (BOUNDS_BYTES > limits.max_uniform_buffer_binding_size
+                || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group)
+    {
+        return Err(RenderError::Unsupported);
+    }
+    for constant in shader.constant_buffers() {
+        if u64::from(constant.registers) * 16 > limits.max_uniform_buffer_binding_size {
+            return Err(RenderError::Unsupported);
+        }
+        if let Some(memory) = dispatch
+            .constants
+            .get(constant.slot as usize)
+            .and_then(Option::as_ref)
+            && !memory.size().is_multiple_of(16)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+    }
+    let mut accesses = Vec::new();
+    for &storage in shader.storage_buffers() {
+        let Some(view) = storage_view(dispatch, storage) else {
+            continue;
+        };
+        let write = storage.access == StorageAccess::ReadWrite;
+        if view.size == 0
+            || !((view.offset | view.size).is_multiple_of(4))
+            || view
+                .offset
+                .checked_add(view.size)
+                .is_none_or(|end| end > view.buffer.size())
+            || accesses
+                .iter()
+                .any(|&(id, writable)| id == view.buffer.id() && (write || writable))
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
+        if u64::from(view.offset) % alignment + u64::from(view.size)
+            > limits.max_storage_buffer_binding_size
+        {
+            return Err(RenderError::Unsupported);
+        }
+        accesses.push((view.buffer.id(), write));
+    }
+    Ok(())
+}

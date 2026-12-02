@@ -6,6 +6,7 @@ use crate::{
 use std::rc::Rc;
 
 mod command_list;
+mod compute;
 mod context;
 pub mod creation;
 mod features;
@@ -16,6 +17,7 @@ mod shader;
 mod state_cache;
 mod texture;
 pub use command_list::{CommandList, DeferredContext};
+pub use compute::{BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader};
 pub use context::{
     BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
 };

@@ -546,6 +546,12 @@ pub trait Renderer {
     fn draw_modern(&mut self, _draw: &super::modern::Draw<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn dispatch_modern(
+        &mut self,
+        _dispatch: &super::modern::Dispatch<'_>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn copy_modern_buffer(
         &mut self,
         _source: &super::modern::BufferMemory,

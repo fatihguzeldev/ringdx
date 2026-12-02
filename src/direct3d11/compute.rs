@@ -1,0 +1,305 @@
+use super::{
+    Buffer, BufferBind, BufferLayout, Device, Error, FeatureLevel, ImmediateContext, Result,
+    resources::BufferStorage, shader::shader_error,
+};
+use crate::{
+    graphics::{
+        Renderer,
+        modern::{Dispatch, StorageView},
+    },
+    shaders::dxbc,
+};
+use std::{ops::Range, rc::Rc};
+
+const RESOURCES: usize = 128;
+const OUTPUTS: usize = 8;
+const CONSTANTS: usize = 14;
+
+#[derive(Clone)]
+pub struct ComputeShader(Device, Rc<dxbc::ComputeShader>);
+
+impl ComputeShader {
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+struct View {
+    storage: Rc<BufferStorage>,
+    elements: Range<u32>,
+    layout: BufferLayout,
+}
+
+#[derive(Clone)]
+pub struct BufferShaderResourceView(Device, Rc<View>);
+
+#[derive(Clone)]
+pub struct BufferUnorderedAccessView(Device, Rc<View>);
+
+impl BufferShaderResourceView {
+    pub fn resource(&self) -> Buffer {
+        Buffer(self.0.clone(), self.1.storage.clone())
+    }
+
+    pub fn elements(&self) -> Range<u32> {
+        self.1.elements.clone()
+    }
+}
+
+impl BufferUnorderedAccessView {
+    pub fn resource(&self) -> Buffer {
+        Buffer(self.0.clone(), self.1.storage.clone())
+    }
+
+    pub fn elements(&self) -> Range<u32> {
+        self.1.elements.clone()
+    }
+}
+
+impl View {
+    fn packet(&self, kind: dxbc::StorageKind) -> Result<StorageView> {
+        let matches = match (self.layout, kind) {
+            (BufferLayout::Raw, dxbc::StorageKind::Raw) => true,
+            (
+                BufferLayout::Structured { stride: a },
+                dxbc::StorageKind::Structured { stride: b },
+            ) => a == b,
+            _ => false,
+        };
+        if !matches || self.storage.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        let stride = self.layout.stride();
+        Ok(StorageView {
+            buffer: self.storage.memory.clone(),
+            offset: self.elements.start * stride,
+            size: (self.elements.end - self.elements.start) * stride,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ComputeBindings {
+    shader: Option<Rc<dxbc::ComputeShader>>,
+    constants: [Option<Rc<BufferStorage>>; CONSTANTS],
+    resources: Vec<Option<Rc<View>>>,
+    outputs: [Option<Rc<View>>; OUTPUTS],
+}
+
+impl Device {
+    pub fn create_compute_shader(&self, bytecode: &[u8]) -> Result<ComputeShader> {
+        self.check_compute()?;
+        let shader = dxbc::ComputeShader::parse(bytecode).map_err(shader_error)?;
+        Ok(ComputeShader(self.clone(), Rc::new(shader)))
+    }
+
+    fn check_compute(&self) -> Result<()> {
+        self.dxgi_device().check_live()?;
+        if self
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level11_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
+
+    pub fn create_buffer_shader_resource_view(
+        &self,
+        buffer: &Buffer,
+        elements: Range<u32>,
+    ) -> Result<BufferShaderResourceView> {
+        let view = self.create_buffer_view(buffer, elements, BufferBind::SHADER_RESOURCE)?;
+        Ok(BufferShaderResourceView(self.clone(), view))
+    }
+
+    pub fn create_buffer_unordered_access_view(
+        &self,
+        buffer: &Buffer,
+        elements: Range<u32>,
+    ) -> Result<BufferUnorderedAccessView> {
+        let view = self.create_buffer_view(buffer, elements, BufferBind::UNORDERED_ACCESS)?;
+        Ok(BufferUnorderedAccessView(self.clone(), view))
+    }
+
+    fn create_buffer_view(
+        &self,
+        buffer: &Buffer,
+        elements: Range<u32>,
+        bind: BufferBind,
+    ) -> Result<Rc<View>> {
+        self.dxgi_device().check_live()?;
+        let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
+        let stride = layout.stride();
+        if !self.same_object(&buffer.0)
+            || !buffer.desc().bind.contains(bind)
+            || elements.start >= elements.end
+            || elements.end > buffer.desc().byte_width / stride
+            || matches!(layout, BufferLayout::Raw) && !elements.start.is_multiple_of(4)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Rc::new(View {
+            storage: buffer.1.clone(),
+            elements,
+            layout,
+        }))
+    }
+}
+
+impl ImmediateContext {
+    pub fn set_compute_shader(&self, shader: Option<&ComputeShader>) -> Result<()> {
+        self.0.check_compute()?;
+        if shader.is_some_and(|shader| !self.0.same_object(&shader.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.context_state().bindings.borrow_mut().compute.shader =
+            shader.map(|shader| shader.1.clone());
+        Ok(())
+    }
+
+    pub fn compute_shader(&self) -> Option<ComputeShader> {
+        let bindings = self.context_state().bindings.borrow();
+        Some(ComputeShader(
+            self.0.clone(),
+            bindings.compute.shader.clone()?,
+        ))
+    }
+
+    pub fn set_compute_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
+        self.0.check_compute()?;
+        if buffer.is_some_and(|buffer| {
+            !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(BufferBind::CONSTANT)
+        }) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut bindings = self.context_state().bindings.borrow_mut();
+        let target = bindings
+            .compute
+            .constants
+            .get_mut(slot as usize)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        *target = buffer.map(|buffer| buffer.1.clone());
+        Ok(())
+    }
+
+    pub fn set_compute_shader_resource(
+        &self,
+        slot: u32,
+        view: Option<&BufferShaderResourceView>,
+    ) -> Result<()> {
+        self.0.check_compute()?;
+        let slot = slot as usize;
+        if slot >= RESOURCES || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut state = self.context_state().bindings.borrow_mut();
+        let compute = &mut state.compute;
+        let view = view.filter(|view| {
+            !compute
+                .outputs
+                .iter()
+                .flatten()
+                .any(|out| Rc::ptr_eq(&out.storage, &view.1.storage))
+        });
+        if slot >= compute.resources.len() {
+            if view.is_none() {
+                return Ok(());
+            }
+            compute
+                .resources
+                .try_reserve(slot + 1 - compute.resources.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            compute.resources.resize(slot + 1, None);
+        }
+        compute.resources[slot] = view.map(|view| view.1.clone());
+        Ok(())
+    }
+
+    pub fn set_compute_unordered_access_view(
+        &self,
+        slot: u32,
+        view: Option<&BufferUnorderedAccessView>,
+    ) -> Result<()> {
+        self.0.check_compute()?;
+        let slot = slot as usize;
+        if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut state = self.context_state().bindings.borrow_mut();
+        let compute = &mut state.compute;
+        if let Some(view) = view {
+            let overlaps = |other: &Rc<View>| Rc::ptr_eq(&view.1.storage, &other.storage);
+            for input in &mut compute.resources {
+                if input.as_ref().is_some_and(overlaps) {
+                    *input = None;
+                }
+            }
+            for (other_slot, out) in compute.outputs.iter_mut().enumerate() {
+                if other_slot != slot && out.as_ref().is_some_and(overlaps) {
+                    *out = None;
+                }
+            }
+        }
+        compute.outputs[slot] = view.map(|view| view.1.clone());
+        Ok(())
+    }
+
+    pub fn dispatch(&self, renderer: &mut impl Renderer, groups: [u32; 3]) -> Result<()> {
+        self.0.check_compute()?;
+        self.0.dxgi_device().check_renderer(renderer)?;
+        if groups.into_iter().any(|count| count > 65_535) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if groups.contains(&0) {
+            return Ok(());
+        }
+        let bindings = self.context_state().bindings.borrow();
+        let compute = &bindings.compute;
+        let shader = compute.shader.as_ref().ok_or(Error::INVALID_CALL)?;
+        let mut constants = std::array::from_fn::<_, CONSTANTS, _>(|_| None);
+        for reflected in shader.constant_buffers() {
+            let slot = reflected.slot as usize;
+            if let Some(buffer) = &compute.constants[slot] {
+                if buffer.is_mapped() {
+                    return Err(Error::INVALID_CALL);
+                }
+                constants[slot] = Some(buffer.memory.clone());
+            }
+        }
+        let mut shader_resources = std::array::from_fn::<_, RESOURCES, _>(|_| None);
+        let mut unordered_access = std::array::from_fn::<_, OUTPUTS, _>(|_| None);
+        for reflected in shader.storage_buffers() {
+            let slot = reflected.slot as usize;
+            let (view, target) = match reflected.access {
+                dxbc::StorageAccess::ReadOnly => (
+                    compute.resources.get(slot).and_then(Option::as_ref),
+                    &mut shader_resources[slot],
+                ),
+                dxbc::StorageAccess::ReadWrite => {
+                    (compute.outputs[slot].as_ref(), &mut unordered_access[slot])
+                }
+            };
+            *target = view.map(|view| view.packet(reflected.kind)).transpose()?;
+        }
+        renderer
+            .dispatch_modern(&Dispatch {
+                shader,
+                groups,
+                constants: &constants,
+                shader_resources: &shader_resources,
+                unordered_access: &unordered_access,
+            })
+            .map_err(|error| self.0.render_error(error))?;
+        let written = compute.outputs.clone();
+        drop(bindings);
+        for out in written.iter().flatten() {
+            self.context_state().buffer_updated(&out.storage);
+        }
+        Ok(())
+    }
+}

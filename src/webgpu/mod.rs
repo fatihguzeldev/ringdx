@@ -3,6 +3,7 @@ mod browser_errors;
 mod canvas;
 mod canvas_copy;
 mod composite;
+mod compute;
 mod mip;
 mod modern;
 mod modern_buffers;
@@ -124,6 +125,7 @@ pub struct Renderer {
     batch: Option<Batch>,
     program: programmable::State,
     modern: modern::State,
+    compute: compute::State,
     modern_buffers: modern_buffers::Buffers,
     commands: Vec<Command>,
     sampled: HashSet<u64>,
@@ -221,6 +223,7 @@ impl Renderer {
             batch: None,
             program: Default::default(),
             modern: Default::default(),
+            compute: Default::default(),
             modern_buffers: Default::default(),
             commands: Vec::new(),
             sampled: HashSet::new(),
@@ -691,6 +694,10 @@ impl Render for Renderer {
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> Result<()> {
         self.render_modern(draw)
+    }
+
+    fn dispatch_modern(&mut self, dispatch: &crate::graphics::modern::Dispatch<'_>) -> Result<()> {
+        self.run_compute(dispatch)
     }
 
     fn copy_modern_buffer(

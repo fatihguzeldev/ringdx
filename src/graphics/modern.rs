@@ -12,6 +12,21 @@ use std::{ops::Range, rc::Rc};
 mod buffers;
 pub use buffers::{BufferMemory, WeakBufferMemory};
 
+#[derive(Clone, Debug)]
+pub struct StorageView {
+    pub buffer: BufferMemory,
+    pub offset: u32,
+    pub size: u32,
+}
+
+pub struct Dispatch<'a> {
+    pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
+    pub groups: [u32; 3],
+    pub constants: &'a [Option<BufferMemory>],
+    pub shader_resources: &'a [Option<StorageView>],
+    pub unordered_access: &'a [Option<StorageView>],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VertexFormat {
     Float1,

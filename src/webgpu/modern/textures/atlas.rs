@@ -83,10 +83,10 @@ impl Mode {
                 let view = view(binding)?;
                 let mip = view.levels.first()?;
                 let texels = u64::from(mip.width())
-                    * u64::from(mip.height())
-                    * u64::from(view.depth_or_array_layers)
-                    * u64::from(mip.sample_count());
-                weight += texels;
+                    .saturating_mul(u64::from(mip.height()))
+                    .saturating_mul(u64::from(view.depth_or_array_layers))
+                    .saturating_mul(u64::from(mip.sample_count()));
+                weight = weight.saturating_add(texels);
                 Some((texels, binding.binding(), binding, view))
             })
             .collect::<Vec<_>>();
@@ -95,18 +95,36 @@ impl Mode {
             return mode;
         }
         let mut sources = sources;
-        let compressed = |view: &TextureView| {
+        let eligible = |view: &TextureView| {
             compressed_bank(&view.levels[0]).filter(|&bank| {
                 features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
                     && bank_binding(bank) < limits.max_bindings_per_bind_group
             })
         };
-        let available_banks = sources.iter().fold(0u16, |mask, source| {
-            compressed(source.3).map_or(mask, |bank| mask | 1 << bank)
-        });
+        let mut banks =
+            std::array::from_fn::<_, SAMPLED_ATLAS_COMPRESSED_COUNT, _>(|bank| (bank, 0u64));
+        for &(texels, _, _, view) in &sources {
+            if let Some(bank) = eligible(view) {
+                banks[bank].1 = banks[bank].1.saturating_add(texels);
+            }
+        }
+        banks.sort_unstable_by_key(|&(bank, texels)| (std::cmp::Reverse(texels), bank));
+        let atlas_slots = limits
+            .max_sampled_textures_per_shader_stage
+            .saturating_sub(2);
+        let available_banks = banks
+            .into_iter()
+            .take(atlas_slots as usize)
+            .take_while(|&(_, texels)| texels != 0)
+            .fold(0u16, |mask, (bank, _)| mask | 1 << bank);
+        let compressed =
+            |view: &TextureView| eligible(view).filter(|&bank| available_banks & (1 << bank) != 0);
         sources.sort_unstable_by_key(|&(texels, slot, _, view)| {
             let bpp = compressed(view).map_or(32, |bank| BANK_FORMATS[bank].block_bytes() / 8);
-            (std::cmp::Reverse(texels * u64::from(bpp)), slot)
+            (
+                std::cmp::Reverse(texels.saturating_mul(u64::from(bpp))),
+                slot,
+            )
         });
         let mut available = [limits
             .max_sampled_textures_per_shader_stage

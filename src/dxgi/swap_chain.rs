@@ -45,8 +45,16 @@ impl BackBuffer {
         &self.device
     }
 
-    pub fn image(&self) -> &Image {
+    pub(crate) fn image(&self) -> &Image {
         &self.lease
+    }
+
+    pub fn extent(&self) -> [u32; 2] {
+        [self.image().width(), self.image().height()]
+    }
+
+    pub fn storage_id(&self) -> u64 {
+        self.image().id()
     }
 
     pub fn is_writable(&self) -> bool {

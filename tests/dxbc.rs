@@ -126,6 +126,31 @@ fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
 }
 
 #[test]
+fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::sample_bias_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(
+        pipeline.sample_pairs(),
+        [SamplePair {
+            stage: ShaderStage::Pixel,
+            texture_slot: 4,
+            sampler_slot: 2,
+        }]
+    );
+    let source = pipeline.source();
+    assert!(source.contains("textureSampleBias(dx_tex4, dx_samp130"));
+    assert!(source.contains("0x3f800000u).xxxx).x"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn compares_float_lanes_and_selects_raw_register_bits() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::conditional_pixel_shader(), ShaderStage::Pixel).unwrap();

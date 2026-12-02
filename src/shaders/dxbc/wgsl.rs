@@ -73,7 +73,7 @@ fn source_bits(src: Source, stage: ShaderStage) -> String {
 
 fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
     let stage = shader.stage;
-    if matches!(op, Op::Load | Op::Sample) {
+    if matches!(op, Op::Load | Op::Sample | Op::SampleBias) {
         let Register::Resource(texture) = source[1].register else {
             unreachable!()
         };
@@ -104,8 +104,15 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader) -> String {
             slot: sampler,
         }
         .binding();
+        let coordinates = format!("bitcast<{FLOAT}>({coordinates}).{coordinate_lanes}");
+        if matches!(op, Op::SampleBias) {
+            let bias = source_bits(source[3], stage);
+            return format!(
+                "bitcast<{BITS}>(textureSampleBias(dx_tex{texture}, dx_samp{sampler}, {coordinates}, bitcast<{FLOAT}>({bias}).x).{swizzle})"
+            );
+        }
         return format!(
-            "bitcast<{BITS}>(textureSample(dx_tex{texture}, dx_samp{sampler}, bitcast<{FLOAT}>({coordinates}).{coordinate_lanes}).{swizzle})"
+            "bitcast<{BITS}>(textureSample(dx_tex{texture}, dx_samp{sampler}, {coordinates}).{swizzle})"
         );
     }
     let [a, b, c] = std::array::from_fn(|i| {

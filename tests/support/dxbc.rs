@@ -2159,6 +2159,36 @@ pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_typed_buffer_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_0858, 0x0010_7000, 4, 0x4444, // Buffer<uint> t4
+        0x0400_089c, 0x0011_e000, 0, 0x4444, // RWBuffer<uint> u0
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+        0x0a00_002d, 0x0010_00f2, 0, 0x0000_4002, 1, 0, 0, 0, 0x0010_7e46, 4,
+        0x0a00_00a4, 0x0011_e0f2, 0, 0x0000_4002, 1, 0, 0, 0, 0x0010_0e46, 0,
+        // Bound OOB u0 returns implicit alpha 1 in the missing lane.
+        0x0a00_00a3, 0x0010_00f2, 0, 0x0000_4002, 40, 0, 0, 0, 0x0011_eff6, 0,
+        0x0a00_00a4, 0x0011_e0f2, 0, 0x0000_4002, 0, 0, 0, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn pixel_typed_buffer_atomic_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_089c, 0x0011_e000, 1, 0x4444, // RWBuffer<uint> u1
+        0x0200_0068, 1,
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x0000_4002, 1, 0, 0, 0, 0x0000_4001, 7,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn pixel_typed_texture_uav_shader(array: bool) -> Vec<u8> {
     let dimension = if array { 8 } else { 3 };
     #[rustfmt::skip]

@@ -258,14 +258,13 @@ impl Device {
                 || !(4..=2048).contains(&stride)
                 || !desc.byte_width.is_multiple_of(stride)
                 || desc.bind.0 & shader.0 == 0
-                || desc.bind.contains(BufferBind::UNORDERED_ACCESS)
-                    && desc.usage != BufferUsage::Default
                 || matches!(layout, BufferLayout::Structured { .. })
                     && desc.bind.0 & (BufferBind::VERTEX | BufferBind::INDEX).0 != 0
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-        } else if desc.bind.0 & shader.0 != 0 {
+        }
+        if desc.bind.contains(BufferBind::UNORDERED_ACCESS) && desc.usage != BufferUsage::Default {
             return Err(Error::INVALID_ARGUMENT);
         }
         if !staging

@@ -296,6 +296,7 @@ pub(super) enum Op {
     Load,
     LoadMs,
     LoadTyped,
+    LoadTypedBuffer,
     LoadRaw,
     LoadStructured,
     Log2,
@@ -400,6 +401,7 @@ impl Op {
                 | Self::Load
                 | Self::LoadMs
                 | Self::LoadTyped
+                | Self::LoadTypedBuffer
                 | Self::LoadRaw
                 | Self::LoadStructured
                 | Self::Not
@@ -677,6 +679,30 @@ fn texture_component(token: u32, at: usize) -> Result<TextureComponent, ShaderEr
         0x4444 => TextureComponent::Uint,
         _ => return Err(ShaderError::unsupported(at, "DXBC texture type")),
     })
+}
+
+fn typed_buffer_extensions(
+    binding: Storage,
+    extensions: &ResourceExtensions,
+    at: usize,
+) -> Result<(), ShaderError> {
+    let StorageKind::Typed { component } = binding.kind() else {
+        return Err(ShaderError::invalid(
+            at,
+            "DXBC typed instruction needs a typed buffer",
+        ));
+    };
+    if extensions.offset.is_some()
+        || extensions.shape.is_some_and(|shape| shape != (1, 0))
+        || extensions
+            .format
+            .map(|format| texture_component(format, at))
+            .transpose()?
+            .is_some_and(|format| format != component)
+    {
+        return Err(ShaderError::invalid(at, "DXBC typed buffer extension"));
+    }
+    Ok(())
 }
 
 fn typed_storage_use(
@@ -1695,7 +1721,35 @@ impl Program {
                     let Register::Uav(slot) = operand.register else {
                         return Err(ShaderError::invalid(at, "invalid DXBC typed UAV register"));
                     };
-                    let dimension = texture_dimension((controls >> 11) & 31, at)?;
+                    let shape = (controls >> 11) & 31;
+                    if shape == 1 {
+                        if controls != 1 << 11
+                            || slot >= 8
+                            || !matches!(operand.selection, Selection::Empty)
+                            || !matches!(operand.modifier, Modifier::Identity)
+                            || program.storage_at(operand.register).is_some()
+                            || program
+                                .storage_textures
+                                .iter()
+                                .any(|view| view.slot == slot)
+                        {
+                            return Err(ShaderError::invalid(at, "invalid DXBC typed buffer UAV"));
+                        }
+                        let component = texture_component(operands.take()?, at)?;
+                        if operands.position != operands.words.len() {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC typed buffer declaration operands",
+                            ));
+                        }
+                        program.storage.push(StorageUse {
+                            slot,
+                            access: StorageAccess::ReadWrite,
+                            kind: StorageKind::Typed { component },
+                        });
+                        continue;
+                    }
+                    let dimension = texture_dimension(shape, at)?;
                     if controls & !(31 << 11) != 0
                         || !matches!(
                             dimension,
@@ -1835,6 +1889,30 @@ impl Program {
                         ));
                     }
                     let duplicate = match (code, operand.register) {
+                        (88, Register::Resource(slot)) if controls == 1 << 11 => {
+                            if stage != Stage::Compute {
+                                return Err(ShaderError::unsupported(
+                                    at,
+                                    "DXBC typed graphics buffer SRV",
+                                ));
+                            }
+                            let component = texture_component(operands.take()?, at)?;
+                            if slot >= 128
+                                || program.storage_at(operand.register).is_some()
+                                || declared_textures[slot as usize].is_some()
+                            {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "invalid DXBC typed buffer SRV",
+                                ));
+                            }
+                            program.storage.push(StorageUse {
+                                slot,
+                                access: StorageAccess::ReadOnly,
+                                kind: StorageKind::Typed { component },
+                            });
+                            false
+                        }
                         (88, Register::Resource(slot)) => {
                             let dimension = texture_dimension(controls >> 11 & 31, at)?;
                             let samples = controls >> 16;
@@ -2451,13 +2529,21 @@ impl Program {
                             "DXBC typed UAV store needs all channels",
                         ));
                     }
-                    let index = typed_storage_use(
-                        &program.storage_textures,
-                        slot,
-                        &resource_extensions,
-                        at,
-                    )?;
-                    let mask = program.storage_textures[index].dimension.coordinate_mask();
+                    let buffer = program.storage_at(destination.register);
+                    let image = if let Some(buffer) = buffer {
+                        typed_buffer_extensions(buffer, &resource_extensions, at)?;
+                        None
+                    } else {
+                        Some(typed_storage_use(
+                            &program.storage_textures,
+                            slot,
+                            &resource_extensions,
+                            at,
+                        )?)
+                    };
+                    let mask = image.map_or(1, |index| {
+                        program.storage_textures[index].dimension.coordinate_mask()
+                    });
                     let address = operands.operand()?.source(at)?;
                     let value = operands.operand()?.source(at)?;
                     for (source, mask) in [(&address, mask), (&value, 15)] {
@@ -2466,12 +2552,23 @@ impl Program {
                         }
                         program.read(source, mask, &defined, &mut read_constants, at)?;
                     }
-                    program.storage_textures[index].write = true;
-                    program.instructions.push(Step::StoreTyped {
-                        slot,
-                        address,
-                        value,
-                    });
+                    if let Some(buffer) = buffer {
+                        buffer.mark_use(&mut used_storage, &mut used_shared);
+                        program.instructions.push(Step::Store {
+                            storage: buffer,
+                            address,
+                            offset: None,
+                            value,
+                            mask: 15,
+                        });
+                    } else if let Some(index) = image {
+                        program.storage_textures[index].write = true;
+                        program.instructions.push(Step::StoreTyped {
+                            slot,
+                            address,
+                            value,
+                        });
+                    }
                 }
                 166 | 168
                     if controls == 0
@@ -2487,8 +2584,10 @@ impl Program {
                         .ok_or_else(|| {
                             ShaderError::invalid(at, "undeclared DXBC unordered access view")
                         })?;
-                    if (code == 166) != matches!(storage.kind(), StorageKind::Raw)
-                        || !matches!(mask, 1 | 3 | 7 | 15)
+                    if !matches!(
+                        (code, storage.kind()),
+                        (166, StorageKind::Raw) | (168, StorageKind::Structured { .. })
+                    ) || !matches!(mask, 1 | 3 | 7 | 15)
                     {
                         return Err(ShaderError::invalid(at, "invalid DXBC storage store"));
                     }
@@ -2613,19 +2712,26 @@ impl Program {
                     let value = operands.operand()?.source(at)?;
                     let (target, address_mask) =
                         if let Some(storage) = program.storage_at(resource.register) {
-                            if !storage.writable() {
+                            if !storage.writable()
+                                || matches!(
+                                    storage.kind(),
+                                    StorageKind::Typed {
+                                        component: TextureComponent::Float
+                                    }
+                                )
+                            {
                                 return Err(ShaderError::invalid(
                                     at,
-                                    "DXBC atomic storage is read-only",
+                                    "invalid DXBC atomic buffer storage",
                                 ));
                             }
                             storage.mark_use(&mut used_storage, &mut used_shared);
                             (
                                 AtomicTarget::Buffer(storage),
-                                if matches!(storage.kind(), StorageKind::Raw) {
-                                    1
-                                } else {
+                                if matches!(storage.kind(), StorageKind::Structured { .. }) {
                                     3
+                                } else {
+                                    1
                                 },
                             )
                         } else {
@@ -2768,17 +2874,17 @@ impl Program {
                             .ok_or_else(|| {
                                 ShaderError::invalid(at, "undeclared DXBC storage buffer")
                             })?;
-                        if matches!(operation, Op::LoadRaw)
-                            != matches!(binding.kind(), StorageKind::Raw)
-                        {
-                            return Err(ShaderError::invalid(
-                                at,
-                                "DXBC storage load kind mismatch",
-                            ));
-                        }
-                        let expected_shape = match binding.kind() {
-                            StorageKind::Raw => (11, 0),
-                            StorageKind::Structured { stride } => (12, stride),
+                        let expected_shape = match (operation, binding.kind()) {
+                            (Op::LoadRaw, StorageKind::Raw) => (11, 0),
+                            (Op::LoadStructured, StorageKind::Structured { stride }) => {
+                                (12, stride)
+                            }
+                            _ => {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC storage load kind mismatch",
+                                ));
+                            }
                         };
                         if resource_extensions
                             .shape
@@ -2792,6 +2898,20 @@ impl Program {
                         }
                         binding.mark_use(&mut used_storage, &mut used_shared);
                         (1, &sources[..source_count - 1])
+                    } else if matches!(operation, Op::Load | Op::LoadTyped)
+                        && let Some(buffer) = program.storage_at(sources[1].register)
+                    {
+                        if controls != 0 || buffer.writable() != matches!(operation, Op::LoadTyped)
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC typed buffer load controls",
+                            ));
+                        }
+                        typed_buffer_extensions(buffer, &resource_extensions, at)?;
+                        buffer.mark_use(&mut used_storage, &mut used_shared);
+                        operation = Op::LoadTypedBuffer;
+                        (1, &sources[..1])
                     } else if matches!(operation, Op::LoadTyped) {
                         if !(stage == Stage::Compute || stage == Stage::Pixel && version == (5, 0))
                             || controls != 0

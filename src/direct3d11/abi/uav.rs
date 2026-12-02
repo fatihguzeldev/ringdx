@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     direct3d11::{Buffer, BufferLayout, Device, UavCounter},
-    graphics::Renderer,
+    graphics::{Renderer, TypedFormat},
 };
 
 const UNKNOWN_FORMAT: u32 = 0;
@@ -25,25 +25,51 @@ impl Process {
         buffer: &Buffer,
         address: u64,
     ) -> Result<Object> {
-        let layout = buffer.layout().ok_or(Error::UNSUPPORTED)?;
-        let raw = layout == BufferLayout::Raw;
         let uav = method == DeviceMethod::CreateUnorderedAccessView;
+        let mut bytes = [0; 24];
+        if address != 0 {
+            if uav {
+                bytes[..20].copy_from_slice(&memory::read::<20>(host, address)?);
+            } else {
+                bytes = memory::read::<24>(host, address)?;
+            }
+        }
+        let word = |index: usize| memory::at_u32(&bytes, index * 4);
+        let explicit_elements = || -> Result<_> {
+            let first = word(2);
+            let end = first.checked_add(word(3)).ok_or(Error::INVALID_ARGUMENT)?;
+            Ok(first..end)
+        };
+        if address != 0 && !matches!(word(0), UNKNOWN_FORMAT | R32_TYPELESS) {
+            if word(1) != BUFFER || uav && word(4) != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let format = match word(0) {
+                41 => TypedFormat::R32Float,
+                42 => TypedFormat::R32Uint,
+                43 => TypedFormat::R32Sint,
+                _ => return Err(Error::UNSUPPORTED),
+            };
+            let elements = explicit_elements()?;
+            return if uav {
+                device
+                    .create_typed_buffer_unordered_access_view(buffer, format, elements)
+                    .map(Object::BufferUav)
+            } else {
+                device
+                    .create_typed_buffer_shader_resource_view(buffer, format, elements)
+                    .map(Object::BufferSrv)
+            };
+        }
+        let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
+        let raw = layout == BufferLayout::Raw;
         let format = if raw { R32_TYPELESS } else { UNKNOWN_FORMAT };
         let dimension = if raw && !uav { BUFFEREX } else { BUFFER };
         let flags = if raw { RAW } else { 0 };
-        let last = buffer.desc().byte_width / layout.stride();
         let mut counter = None;
         let elements = if address == 0 {
-            0..last
+            0..buffer.desc().byte_width / layout.stride()
         } else {
-            let descriptor;
-            let bytes: &[u8] = if uav {
-                descriptor = memory::read::<20>(host, address)?;
-                &descriptor
-            } else {
-                &memory::read::<24>(host, address)?
-            };
-            let word = |index: usize| memory::at_u32(bytes, index * 4);
             let actual_flags = if uav || raw { word(4) } else { 0 };
             if word(0) != format || word(1) != dimension {
                 return Err(Error::INVALID_ARGUMENT);
@@ -54,9 +80,7 @@ impl Process {
                 COUNTER if uav && !raw => Some(UavCounter::Counter),
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
-            let first = word(2);
-            let end = first.checked_add(word(3)).ok_or(Error::INVALID_ARGUMENT)?;
-            first..end
+            explicit_elements()?
         };
         if !uav {
             return Ok(Object::BufferSrv(
@@ -78,14 +102,20 @@ impl Process {
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
-        let (device, resource, elements, uav, counter) = match object {
-            Object::BufferSrv(view) => {
-                (view.device(), view.resource(), view.elements(), false, None)
-            }
+        let (device, resource, elements, format, uav, counter) = match object {
+            Object::BufferSrv(view) => (
+                view.device(),
+                view.resource(),
+                view.elements(),
+                view.typed_format(),
+                false,
+                None,
+            ),
             Object::BufferUav(view) => (
                 view.device(),
                 view.resource(),
                 view.elements(),
+                view.typed_format(),
                 true,
                 view.counter_mode(),
             ),
@@ -100,8 +130,11 @@ impl Process {
             }
             8 => {
                 args.count(1)?;
-                let raw = resource.layout() == Some(BufferLayout::Raw);
-                let format = if raw { R32_TYPELESS } else { UNKNOWN_FORMAT };
+                let raw = format.is_none() && resource.layout() == Some(BufferLayout::Raw);
+                let format = format
+                    .map_or(if raw { R32_TYPELESS } else { UNKNOWN_FORMAT }, |value| {
+                        value as u32
+                    });
                 let dimension = if raw && !uav { BUFFEREX } else { BUFFER };
                 let flags = match (raw, counter) {
                     (true, _) => RAW,
@@ -303,7 +336,9 @@ impl Process {
         else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        if method == ContextMethod::ClearUnorderedAccessViewFloat {
+        if method == ContextMethod::ClearUnorderedAccessViewFloat
+            && view.typed_format() != Some(TypedFormat::R32Float)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let bytes = memory::read::<16>(host, args[1])?;

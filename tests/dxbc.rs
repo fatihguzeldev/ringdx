@@ -1941,3 +1941,32 @@ fn reflects_pixel_typed_texture_access_and_atomic_mode() {
         naga::front::wgsl::parse_str(linked.source()).unwrap();
     }
 }
+
+#[test]
+fn typed_buffer_reads_and_writes_share_storage_with_buffer_atomics() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    let compute = ComputeShader::parse(&fixtures::compute_typed_buffer_shader()).unwrap();
+    assert_eq!(compute.storage_buffers().len(), 2);
+    let vertex = Shader::parse(
+        &fixtures::position_only_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let pixel = Shader::parse(
+        &fixtures::pixel_typed_buffer_atomic_shader(),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.pixel_unordered_access().len(), 1);
+    for source in [compute.source(), pipeline.source()] {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}

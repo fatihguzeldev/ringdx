@@ -136,6 +136,7 @@ pub struct CounterUse {
 pub enum StorageKind {
     Raw,
     Structured { stride: u32 },
+    Typed { component: TextureComponent },
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

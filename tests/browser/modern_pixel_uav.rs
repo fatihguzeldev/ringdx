@@ -290,6 +290,37 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let plain_desc = BufferDesc {
+            byte_width: 64,
+            bind: BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS,
+            usage: BufferUsage::Default,
+        };
+        let typed_src = device.create_buffer(
+            plain_desc, Some(bytemuck::bytes_of(&[11u32, 22, 33, 44, 55, 66, 77, 88, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ).map_err(js)?;
+        let typed_dst = device.create_buffer(plain_desc, Some(bytemuck::bytes_of(&[77u32; 16]))).map_err(js)?;
+        let srv = device.create_typed_buffer_shader_resource_view(&typed_src, TypedFormat::R32Uint, 1..3).map_err(js)?;
+        let uav = device.create_typed_buffer_unordered_access_view(&typed_dst, TypedFormat::R32Uint, 3..5).map_err(js)?;
+        let compute = device.create_compute_shader(&modern_shader_bytes::compute_typed_buffer_shader()).map_err(js)?;
+        context.set_compute_shader(Some(&compute)).map_err(js)?;
+        context.set_compute_shader_resource(4, Some(&srv)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&uav)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::pixel_typed_buffer_atomic_shader()).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_output_merger(
+            Some((&[Some(&rtv)], None)),
+            Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&uav)), initial_count: u32::MAX}])),
+        ).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &typed_dst).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        let mut words = [77u32; 16];
+        words[3..5].copy_from_slice(&[1, 40]);
+        if map.bytes().unwrap() != bytemuck::bytes_of(&words) {
+            return Err(js(format!("Typed buffer SRV load, UAV store or pixel atomic differed: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     graphics::{
-        Image, Renderer,
+        Image, Renderer, TypedFormat,
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageTexture, StorageView},
     },
     shaders::dxbc,
@@ -20,6 +20,15 @@ const RESOURCES: usize = 128;
 const OUTPUTS: usize = 8;
 const CONSTANTS: usize = 14;
 const SAMPLERS: usize = 16;
+
+fn typed_buffer_component(format: TypedFormat) -> Option<dxbc::TextureComponent> {
+    Some(match format {
+        TypedFormat::R32Float => dxbc::TextureComponent::Float,
+        TypedFormat::R32Uint => dxbc::TextureComponent::Uint,
+        TypedFormat::R32Sint => dxbc::TextureComponent::Sint,
+        _ => return None,
+    })
+}
 
 #[derive(Clone)]
 pub struct ComputeShader(Device, Rc<dxbc::ComputeShader>);
@@ -38,10 +47,25 @@ impl ComputeShader {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ViewLayout {
+    Storage(BufferLayout),
+    Typed(TypedFormat),
+}
+
+impl ViewLayout {
+    fn stride(self) -> u32 {
+        match self {
+            Self::Storage(layout) => layout.stride(),
+            Self::Typed(format) => format.bytes_per_pixel(),
+        }
+    }
+}
+
 pub(super) struct View {
     pub(super) storage: Rc<BufferStorage>,
     elements: Range<u32>,
-    layout: BufferLayout,
+    layout: ViewLayout,
     counter: Option<(dxbc::CounterMode, BufferMemory)>,
 }
 
@@ -71,6 +95,10 @@ impl BufferShaderResourceView {
     pub fn elements(&self) -> Range<u32> {
         self.1.elements.clone()
     }
+
+    pub fn typed_format(&self) -> Option<TypedFormat> {
+        self.1.format()
+    }
 }
 
 impl BufferUnorderedAccessView {
@@ -96,6 +124,10 @@ impl BufferUnorderedAccessView {
 
     pub fn elements(&self) -> Range<u32> {
         self.1.elements.clone()
+    }
+
+    pub fn typed_format(&self) -> Option<TypedFormat> {
+        self.1.format()
     }
 }
 
@@ -178,17 +210,27 @@ impl UavBinding {
 }
 
 impl View {
+    fn format(&self) -> Option<TypedFormat> {
+        match self.layout {
+            ViewLayout::Typed(format) => Some(format),
+            ViewLayout::Storage(_) => None,
+        }
+    }
+
     pub(super) fn packet(
         &self,
         kind: dxbc::StorageKind,
         counter: Option<dxbc::CounterUse>,
     ) -> Result<StorageView> {
         let matches = match (self.layout, kind) {
-            (BufferLayout::Raw, dxbc::StorageKind::Raw) => true,
+            (ViewLayout::Storage(BufferLayout::Raw), dxbc::StorageKind::Raw) => true,
             (
-                BufferLayout::Structured { stride: a },
+                ViewLayout::Storage(BufferLayout::Structured { stride: a }),
                 dxbc::StorageKind::Structured { stride: b },
             ) => a == b,
+            (ViewLayout::Typed(format), dxbc::StorageKind::Typed { component }) => {
+                typed_buffer_component(format) == Some(component)
+            }
             _ => false,
         };
         let mode = self.counter.as_ref().map(|(mode, _)| *mode);
@@ -337,7 +379,14 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
     ) -> Result<BufferShaderResourceView> {
-        let view = self.create_buffer_view(buffer, elements, BufferBind::SHADER_RESOURCE, None)?;
+        let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
+        let view = self.create_buffer_view(
+            buffer,
+            elements,
+            BufferBind::SHADER_RESOURCE,
+            ViewLayout::Storage(layout),
+            None,
+        )?;
         Ok(BufferShaderResourceView(self.clone(), view))
     }
 
@@ -346,7 +395,14 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
     ) -> Result<BufferUnorderedAccessView> {
-        let view = self.create_buffer_view(buffer, elements, BufferBind::UNORDERED_ACCESS, None)?;
+        let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
+        let view = self.create_buffer_view(
+            buffer,
+            elements,
+            BufferBind::UNORDERED_ACCESS,
+            ViewLayout::Storage(layout),
+            None,
+        )?;
         Ok(BufferUnorderedAccessView(self.clone(), view))
     }
 
@@ -357,13 +413,61 @@ impl Device {
         counter: dxbc::CounterMode,
     ) -> Result<BufferUnorderedAccessView> {
         self.check_compute()?;
+        let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
         let view = self.create_buffer_view(
             buffer,
             elements,
             BufferBind::UNORDERED_ACCESS,
+            ViewLayout::Storage(layout),
             Some(counter),
         )?;
         Ok(BufferUnorderedAccessView(self.clone(), view))
+    }
+
+    pub fn create_typed_buffer_shader_resource_view(
+        &self,
+        buffer: &Buffer,
+        format: TypedFormat,
+        elements: Range<u32>,
+    ) -> Result<BufferShaderResourceView> {
+        let view =
+            self.create_typed_buffer_view(buffer, format, elements, BufferBind::SHADER_RESOURCE)?;
+        Ok(BufferShaderResourceView(self.clone(), view))
+    }
+
+    pub fn create_typed_buffer_unordered_access_view(
+        &self,
+        buffer: &Buffer,
+        format: TypedFormat,
+        elements: Range<u32>,
+    ) -> Result<BufferUnorderedAccessView> {
+        self.check_compute()?;
+        let view =
+            self.create_typed_buffer_view(buffer, format, elements, BufferBind::UNORDERED_ACCESS)?;
+        Ok(BufferUnorderedAccessView(self.clone(), view))
+    }
+
+    fn create_typed_buffer_view(
+        &self,
+        buffer: &Buffer,
+        format: TypedFormat,
+        elements: Range<u32>,
+        bind: BufferBind,
+    ) -> Result<Rc<View>> {
+        if matches!(buffer.layout(), Some(BufferLayout::Structured { .. })) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let minimum = if bind == BufferBind::UNORDERED_ACCESS {
+            FeatureLevel::Level11_0
+        } else {
+            FeatureLevel::Level10_0
+        };
+        if self.feature_level().is_some_and(|level| level < minimum)
+            || typed_buffer_component(format).is_none()
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.create_buffer_view(buffer, elements, bind, ViewLayout::Typed(format), None)
     }
 
     fn create_buffer_view(
@@ -371,17 +475,19 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
         bind: BufferBind,
+        layout: ViewLayout,
         counter: Option<dxbc::CounterMode>,
     ) -> Result<Rc<View>> {
         self.dxgi_device().check_live()?;
-        let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
         let stride = layout.stride();
         if !self.same_object(&buffer.0)
             || !buffer.desc().bind.contains(bind)
-            || counter.is_some() && !matches!(layout, BufferLayout::Structured { .. })
+            || counter.is_some()
+                && !matches!(layout, ViewLayout::Storage(BufferLayout::Structured { .. }))
             || elements.start >= elements.end
             || elements.end > buffer.desc().byte_width / stride
-            || matches!(layout, BufferLayout::Raw) && !elements.start.is_multiple_of(4)
+            || matches!(layout, ViewLayout::Storage(BufferLayout::Raw))
+                && !elements.start.is_multiple_of(4)
         {
             return Err(Error::INVALID_ARGUMENT);
         }

@@ -173,6 +173,13 @@ fn emit_access(
 }}\n"
         )
         .unwrap(),
+        StorageKind::Typed { .. } => writeln!(
+            result,
+            "    if address >= bounds.y {{ return vec2<u32>(0u); }}
+    return vec2<u32>(bounds.x + address, 1u);
+}}"
+        )
+        .unwrap(),
         StorageKind::Structured { stride } => {
             let stride = stride / 4;
             writeln!(
@@ -185,6 +192,17 @@ fn emit_access(
             .unwrap();
         }
     }
+    let zero = match kind {
+        StorageKind::Typed { component } => {
+            let alpha = if component == TextureComponent::Float {
+                "0x3f800000u"
+            } else {
+                "1u"
+            };
+            format!("{BITS}(0u, 0u, 0u, select(0u, {alpha}, {bounds}.y != 0u))")
+        }
+        _ => format!("{BITS}(0u)"),
+    };
     let item = format!("{buffer}[span.x + lane]");
     let read = if atomic {
         format!("atomicLoad(&{item})")
@@ -195,7 +213,7 @@ fn emit_access(
         result,
         "fn cs_load{binding}(address: u32, offset: u32, mask: u32) -> {BITS} {{
     let span = cs_range{binding}(address, offset);
-    var value = {BITS}(0u);
+    var value = {zero};
     for (var lane = 0u; lane < min(4u, span.y); lane++) {{
         if ((1u << lane) & mask) != 0u {{ value[lane] = {read}; }}
     }}

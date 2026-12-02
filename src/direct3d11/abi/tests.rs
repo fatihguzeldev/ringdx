@@ -2075,3 +2075,67 @@ fn guest_geometry_stream_declarations_select_the_native_output_and_raster_stream
         );
     }
 }
+
+#[test]
+fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 32;
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let words = |values: &[u32]| -> Vec<u8> {
+            values.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        let desc = host.store(64, &words(&[32, 0, 0x88, 0, 0, 0]));
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateBuffer as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let resource = memory::pointer(&host, out).unwrap();
+
+        for (method, format, length) in [
+            (DeviceMethod::CreateShaderResourceView, 43, 24),
+            (DeviceMethod::CreateUnorderedAccessView, 42, 20),
+        ] {
+            let bytes = words(&[format, 1, 1, 3, 0, 0]);
+            let descriptor = host.store(96, &bytes[..length]);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                method as u32,
+                &[resource, descriptor, out],
+            ))
+            .unwrap();
+            let view = memory::pointer(&host, out).unwrap();
+            ready(process.invoke(&mut host, &mut backend, view, 7, &[out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), resource);
+            let decoded = host.store(128, &[0xff; 24]);
+            ready(process.invoke(&mut host, &mut backend, view, 8, &[decoded])).unwrap();
+            assert_eq!(
+                memory::read_vec(&host, decoded, length).unwrap(),
+                bytes[..length]
+            );
+            let invalid = host.store(160, &words(&[format, 1, 7, 2, 0, 0]));
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    method as u32,
+                    &[resource, invalid, out],
+                )),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
+    }
+}

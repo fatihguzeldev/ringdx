@@ -292,7 +292,7 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
     let op = instruction.operation;
     let source = &instruction.sources[..instruction.source_count];
     let mask = instruction.mask;
-    if matches!(op, Op::LoadRaw | Op::LoadStructured) {
+    if matches!(op, Op::LoadRaw | Op::LoadStructured | Op::LoadTypedBuffer) {
         return compute::storage_load(shader, source, mask, registers);
     }
     if matches!(op, Op::LoadTyped) {

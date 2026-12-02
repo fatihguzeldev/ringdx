@@ -351,6 +351,32 @@ impl Probe {
         }
         mapped.unmap().map_err(js)?;
         context.set_viewport(Some(viewport)).map_err(js)?;
+        let coverage = device
+            .create_blend_state_targets(BlendTargetsDesc {
+                alpha_to_coverage: true,
+                ..Default::default()
+            })
+            .map_err(js)?;
+        let alpha = device
+            .create_pixel_shader(&modern_shader_bytes::mrt_depth_pixel_shader_with_alpha(0.5))
+            .map_err(js)?;
+        let result = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+        let target = device.create_render_target_view(&result).map_err(js)?;
+        context
+            .set_render_target_slots(&[None, None, Some(&target)], None)
+            .map_err(js)?;
+        context
+            .set_blend_state(Some(&coverage), None, u32::MAX)
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&alpha)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 0.25, 1.])
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .resolve_texture_2d(renderer, (&textures[2], 0, 0), (&result, 0, 0))
+            .map_err(js)?;
+        read(renderer, &textures[2], [64, 64, 64, 255]).await?;
         context.set_pixel_shader(Some(&multi)).map_err(js)?;
         context.set_blend_state(None, None, 0x55).map_err(js)?;
         for samples in [4, 8] {

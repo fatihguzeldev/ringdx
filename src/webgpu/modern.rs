@@ -627,12 +627,17 @@ impl Renderer {
             || v.y < -headroom
             || right > headroom - 1.0
             || bottom > headroom - 1.0;
+        let unbound_coverage_target = draw.alpha_to_coverage
+            && samples > 1
+            && !draw.pipeline.writes_coverage()
+            && draw.targets[0].is_none();
         if first_attachment.is_none()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines
             || wireframe
             || software_viewport
+            || unbound_coverage_target
             || draw
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))

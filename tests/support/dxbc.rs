@@ -360,12 +360,17 @@ pub fn compute_float_to_integer_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn mrt_depth_pixel_shader() -> Vec<u8> {
+    mrt_depth_pixel_shader_with_alpha(1.0)
+}
+
+#[allow(dead_code)]
+pub fn mrt_depth_pixel_shader_with_alpha(alpha: f32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
         0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
         0x0300_0065, 0x0010_2032, 2, // dcl_output o2.xy
         0x0200_0065, 0x0000_c001, // dcl_output oDepth
-        0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, 0x3e80_0000, 0, 0, 0x3f80_0000,
+        0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, 0x3e80_0000, 0, 0, alpha.to_bits(),
         0x0500_0036, 0x0010_2032, 2, 0x0000_4001, 0x3f00_0000, // mov o2.xy, l(0.5)
         0x0400_0036, 0x0000_c001, 0x0000_4001, 0x3e80_0000, // mov oDepth, l(0.25)
         0x0100_003e,

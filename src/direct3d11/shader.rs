@@ -79,7 +79,10 @@ impl Device {
         let shader = dxbc::Shader::parse(bytecode, stage).map_err(shader_error)?;
         if self
             .feature_level()
-            .is_some_and(|level| !level.accepts_standard_shader_model(shader.version()))
+            .is_some_and(|level| !match shader.downlevel_profile() {
+                Some(profile) => level.accepts_downlevel_profile(profile),
+                None => level.accepts_standard_shader_model(shader.version()),
+            })
         {
             return Err(Error::UNSUPPORTED);
         }
@@ -96,6 +99,10 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
 
+        let level = self.feature_level();
+        let max_slots = level.map_or(VERTEX_SLOTS, |level| {
+            level.minimum_limits().streams as usize
+        });
         let mut slots: [Option<VertexInput>; VERTEX_SLOTS] = Default::default();
         let mut relative_end = [0u32; VERTEX_SLOTS];
         let mut classification = [None; VERTEX_SLOTS];
@@ -103,7 +110,7 @@ impl Device {
         let signature = vertex.1.inputs();
         for (i, element) in elements.iter().enumerate() {
             let slot = element.slot as usize;
-            if slot >= VERTEX_SLOTS
+            if slot >= max_slots
                 || element.semantic.is_empty()
                 || elements[..i].iter().any(|other| {
                     other.semantic.eq_ignore_ascii_case(element.semantic)
@@ -113,6 +120,11 @@ impl Device {
                     .is_some_and(|per_instance| per_instance != element.per_instance)
             {
                 return Err(Error::INVALID_ARGUMENT);
+            }
+            if element.per_instance
+                && level.is_some_and(|level| level < super::FeatureLevel::Level9_3)
+            {
+                return Err(Error::UNSUPPORTED);
             }
             classification[slot] = Some(element.per_instance);
             let offset = if element.offset == u32::MAX {

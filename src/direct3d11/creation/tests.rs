@@ -323,3 +323,85 @@ fn swap_chain_only_keeps_the_d3d11_owner_available() {
     let buffer = chain.dxgi().get_buffer(0).unwrap();
     assert!(device.texture_from_back_buffer(buffer).is_ok());
 }
+
+#[allow(dead_code)]
+#[path = "../../../tests/support/dxbc_level9.rs"]
+mod downlevel_fixtures;
+
+#[test]
+fn native_level_nine_uses_downlevel_shaders_and_ia_rules() {
+    use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage};
+    use crate::graphics::{modern::Viewport, programmable::IndexWidth};
+
+    let factory = factory();
+    let mut renderer = Backend::default();
+    let device = prepare(&factory, &renderer, DeviceRequest::default(), |_| {
+        Ok(FeatureLevel::Level9_1)
+    })
+    .unwrap()
+    .make_device(&renderer);
+    let context = device.immediate_context();
+
+    assert!(
+        device
+            .create_vertex_shader(downlevel_fixtures::VERTEX_9_1)
+            .is_ok()
+    );
+    assert!(
+        device
+            .create_pixel_shader(downlevel_fixtures::COLOR_9_1)
+            .is_ok()
+    );
+    assert!(matches!(
+        device.create_vertex_shader(&dxbc_fixtures::vertex_shader()),
+        Err(Error::UNSUPPORTED)
+    ));
+    assert_eq!(device.check_format_support(42), Ok(0));
+    assert!(context.set_vertex_buffer(15, None, 0, 0).is_ok());
+    assert_eq!(
+        context.set_vertex_buffer(16, None, 0, 0),
+        Err(Error::INVALID_ARGUMENT)
+    );
+
+    let buffer = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: 16,
+                bind: BufferBind::INDEX,
+                usage: BufferUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(
+        context
+            .set_index_buffer(Some(&buffer), IndexWidth::U16, 0)
+            .is_ok()
+    );
+    assert_eq!(
+        context.set_index_buffer(Some(&buffer), IndexWidth::U32, 0),
+        Err(Error::UNSUPPORTED)
+    );
+    assert_eq!(context.index_buffer().unwrap().1, IndexWidth::U16);
+    assert_eq!(
+        context.draw_instanced(&mut renderer, 0, 0, 0, 0),
+        Err(Error::UNSUPPORTED)
+    );
+    assert_eq!(
+        context.draw_indexed_instanced(&mut renderer, 0, 0, 0, 0, 0),
+        Err(Error::UNSUPPORTED)
+    );
+    assert!(context.draw(&mut renderer, 0, 0).is_ok());
+    assert!(context.draw_indexed(&mut renderer, 0, 0, 0).is_ok());
+    assert_eq!(
+        context.set_viewport(Some(Viewport {
+            x: -1.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            near: 0.0,
+            far: 1.0
+        })),
+        Err(Error::INVALID_ARGUMENT)
+    );
+}

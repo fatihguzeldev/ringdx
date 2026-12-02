@@ -1,5 +1,5 @@
 use super::{
-    Bindings, CONSTANT_SLOTS, ContextState, Error, ImmediateContext, LayoutState,
+    Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext, LayoutState,
     RenderTargetState, Result, stage_index,
 };
 use crate::{
@@ -157,7 +157,7 @@ impl ImmediateContext {
         vertex_count: u32,
         start_vertex: u32,
     ) -> Result<()> {
-        self.draw_instanced(renderer, vertex_count, 1, start_vertex, 0)
+        self.submit_draw(renderer, range(start_vertex, vertex_count)?, None, 0..1)
     }
 
     pub fn draw_indexed(
@@ -167,7 +167,12 @@ impl ImmediateContext {
         start_index: u32,
         base_vertex: i32,
     ) -> Result<()> {
-        self.draw_indexed_instanced(renderer, index_count, 1, start_index, base_vertex, 0)
+        self.submit_draw(
+            renderer,
+            range(start_index, index_count)?,
+            Some(base_vertex),
+            0..1,
+        )
     }
 
     pub fn draw_instanced(
@@ -178,6 +183,14 @@ impl ImmediateContext {
         start_vertex: u32,
         start_instance: u32,
     ) -> Result<()> {
+        if self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+        {
+            self.0.dxgi_device().check_renderer(renderer)?;
+            return Err(Error::UNSUPPORTED);
+        }
         self.submit_draw(
             renderer,
             range(start_vertex, vertex_count)?,
@@ -195,6 +208,14 @@ impl ImmediateContext {
         base_vertex: i32,
         start_instance: u32,
     ) -> Result<()> {
+        if self
+            .0
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level9_3)
+        {
+            self.0.dxgi_device().check_renderer(renderer)?;
+            return Err(Error::UNSUPPORTED);
+        }
         self.submit_draw(
             renderer,
             range(start_index, index_count)?,

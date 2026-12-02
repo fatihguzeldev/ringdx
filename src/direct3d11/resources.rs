@@ -1,4 +1,4 @@
-use super::{Device, Error, ImmediateContext, Result};
+use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use std::{cell::RefCell, ops::BitOr, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,13 @@ impl Device {
     pub fn create_buffer(&self, desc: BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
         self.dxgi_device().check_live()?;
         if desc.byte_width == 0 || desc.bind.0 == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+            && desc.bind.0.count_ones() != 1
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         if desc.bind.contains(BufferBind::CONSTANT) {

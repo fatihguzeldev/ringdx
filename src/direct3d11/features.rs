@@ -1,5 +1,8 @@
 use super::{Error, Result};
-use crate::graphics::{DeviceLimits, Renderer};
+use crate::{
+    graphics::{DeviceLimits, Renderer},
+    shaders::dxbc::DownlevelProfile,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(u32)]
@@ -58,6 +61,13 @@ impl FeatureLevel {
             texture_3d,
             streams,
             render_targets,
+        }
+    }
+
+    pub(super) fn accepts_downlevel_profile(self, profile: DownlevelProfile) -> bool {
+        match profile {
+            DownlevelProfile::Level9_1 => true,
+            DownlevelProfile::Level9_3 => self >= Self::Level9_3,
         }
     }
 

@@ -1,4 +1,4 @@
-use super::{Device, Error, ImmediateContext, Result};
+use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use crate::graphics::{BlitCompletion, Renderer};
 use std::{cell::RefCell, rc::Rc};
 
@@ -90,7 +90,11 @@ impl Device {
         check_format_enum(format)?;
         self.dxgi_device().check_live()?;
         Ok(if self.2.modern_draw {
-            format_support(format)
+            if self.feature_level() == Some(FeatureLevel::Level9_1) && format == 42 {
+                0
+            } else {
+                format_support(format)
+            }
         } else {
             0
         })

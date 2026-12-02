@@ -1,5 +1,5 @@
 use super::{
-    Buffer, BufferBind, Device, Error, ImmediateContext, InputLayout, PixelShader,
+    Buffer, BufferBind, Device, Error, FeatureLevel, ImmediateContext, InputLayout, PixelShader,
     RenderTargetState, RenderTargetView, Result, VertexShader, resources::BufferStorage,
     shader::LayoutState,
 };
@@ -132,7 +132,10 @@ impl ImmediateContext {
     ) -> Result<()> {
         let state = self.0.context_state();
         let resource = self.bind_buffer(buffer, BufferBind::VERTEX)?;
-        if slot as usize >= VERTEX_SLOTS
+        let slots = self.0.feature_level().map_or(VERTEX_SLOTS, |level| {
+            level.minimum_limits().streams as usize
+        });
+        if slot as usize >= slots
             || resource.as_ref().is_some_and(|resource| {
                 offset > resource.desc.byte_width || stride > state.limits.stride
             })
@@ -169,6 +172,12 @@ impl ImmediateContext {
         offset: u32,
     ) -> Result<()> {
         let resource = self.bind_buffer(buffer, BufferBind::INDEX)?;
+        if resource.is_some()
+            && format == IndexWidth::U32
+            && self.0.feature_level() == Some(FeatureLevel::Level9_1)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         let alignment = match format {
             IndexWidth::U16 => 2,
             IndexWidth::U32 => 4,
@@ -245,6 +254,10 @@ impl ImmediateContext {
 
     pub fn set_viewport(&self, viewport: Option<Viewport>) -> Result<()> {
         self.0.dxgi_device().check_live()?;
+        let downlevel = self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3);
         if viewport.is_some_and(|viewport| {
             ![
                 viewport.x,
@@ -258,6 +271,7 @@ impl ImmediateContext {
             .all(f32::is_finite)
                 || viewport.x < -32_768.0
                 || viewport.y < -32_768.0
+                || (downlevel && (viewport.x < 0.0 || viewport.y < 0.0))
                 || viewport.width < 0.0
                 || viewport.height < 0.0
                 || viewport.x + viewport.width > 32_767.0

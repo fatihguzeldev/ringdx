@@ -331,8 +331,10 @@ impl ImmediateContext {
             };
             *target = view.map(|view| view.packet(reflected.kind)).transpose()?;
         }
+        let predicate = self.active_predication()?;
         renderer
             .dispatch_modern(&Dispatch {
+                predicate: predicate.as_ref(),
                 shader,
                 groups,
                 constants: &constants,

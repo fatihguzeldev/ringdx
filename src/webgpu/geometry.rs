@@ -217,6 +217,7 @@ impl Renderer {
         };
         let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
         self.prepare_compute(&Dispatch {
+            predicate: draw.predicate,
             shader: &plan.capture,
             groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
             constants: geometry.vertex_constants,
@@ -224,6 +225,22 @@ impl Renderer {
             unordered_access: &[view(scratch.capture_output.clone())],
         })?
         .encode(&mut encoder);
+        let valid_vertices = [draw.range.end - draw.range.start];
+        let guarded_bounds = draw
+            .predicate
+            .map(|predicate| {
+                use super::predication::Arguments;
+                let bounds = bounds.map_or(Arguments::Direct(&valid_vertices), |buffer| {
+                    Arguments::Indirect {
+                        buffer,
+                        offset: 0,
+                        count: 1,
+                    }
+                });
+                self.guard_arguments(predicate, bounds)
+            })
+            .transpose()?;
+        let bounds = guarded_bounds.as_ref().or(bounds);
         let draw_bounds = bounds.or(self.geometry.empty.as_ref()).unwrap().clone();
         self.invoke_geometry(
             &mut encoder,
@@ -291,6 +308,7 @@ impl Renderer {
         }
         self.render_modern_draw(
             &Draw {
+                predicate: None,
                 geometry: None,
                 streams: &[Some(VertexStream {
                     slot: 0,

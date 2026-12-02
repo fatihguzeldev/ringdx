@@ -12,6 +12,7 @@ pub use counted::OcclusionQuery;
 mod order;
 mod timing;
 pub use occlusion::OcclusionPredicate;
+pub(super) use occlusion::Predication;
 pub use timing::{TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
 
 #[derive(Default)]

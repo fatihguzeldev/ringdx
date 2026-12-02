@@ -9,6 +9,7 @@ mod geometry;
 mod mip;
 mod modern;
 mod modern_buffers;
+mod predication;
 mod prepare;
 mod programmable;
 mod readback;
@@ -131,6 +132,7 @@ pub struct Renderer {
     modern: modern::State,
     software: software::State,
     compute: compute::State,
+    predicate_arguments: Option<wgpu::ComputePipeline>,
     geometry: geometry::State,
     modern_buffers: modern_buffers::Buffers,
     commands: Vec<Command>,
@@ -276,6 +278,7 @@ impl Renderer {
             modern: Default::default(),
             software: Default::default(),
             compute: Default::default(),
+            predicate_arguments: None,
             geometry: Default::default(),
             modern_buffers: Default::default(),
             commands: Vec::new(),

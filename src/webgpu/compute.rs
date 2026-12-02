@@ -1,4 +1,4 @@
-use super::{Renderer, Result};
+use super::{Renderer, Result, predication::Arguments};
 use crate::{
     graphics::{
         RenderError,
@@ -92,37 +92,29 @@ impl Renderer {
     }
 
     pub(super) fn prepare_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<Command> {
-        let groups = match dispatch.groups {
-            DispatchGroups::Direct(groups) => Workgroups::Direct(groups),
-            DispatchGroups::Indirect { buffer, offset } => {
-                let aliased = dispatch.shader.storage_buffers().iter().any(|&storage| {
-                    storage.access == StorageAccess::ReadWrite
-                        && storage_view(dispatch, storage)
-                            .is_some_and(|view| view.buffer.id() == buffer.id())
-                });
-                let source = self.realize_buffer_memory(buffer)?;
-                if aliased {
-                    self.flush()?;
-                    let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Direct3D indirect dispatch arguments"),
-                        size: 12,
-                        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    let mut encoder = self.device.create_command_encoder(&Default::default());
-                    encoder.copy_buffer_to_buffer(&source, u64::from(offset), &copy, 0, 12);
-                    self.queue.submit([encoder.finish()]);
-                    Workgroups::Indirect {
-                        buffer: copy,
-                        offset: 0,
-                    }
-                } else {
-                    Workgroups::Indirect {
-                        buffer: source,
-                        offset: u64::from(offset),
-                    }
+        let groups = if let Some(predicate) = dispatch.predicate {
+            let guarded = match dispatch.groups {
+                DispatchGroups::Direct(groups) => {
+                    self.guard_arguments(predicate, Arguments::Direct(&groups))?
                 }
+                DispatchGroups::Indirect { buffer, offset } => {
+                    let buffer = self.realize_buffer_memory(buffer)?;
+                    self.guard_arguments(
+                        predicate,
+                        Arguments::Indirect {
+                            buffer: &buffer,
+                            offset: u64::from(offset),
+                            count: 3,
+                        },
+                    )?
+                }
+            };
+            Workgroups::Indirect {
+                buffer: guarded,
+                offset: 0,
             }
+        } else {
+            self.compute_workgroups(dispatch)?
         };
         let shader = dispatch.shader;
         let mut buffers =
@@ -225,6 +217,41 @@ impl Renderer {
             pipeline: compiled.pipeline.clone(),
             group,
             groups,
+        })
+    }
+
+    fn compute_workgroups(&mut self, dispatch: &Dispatch<'_>) -> Result<Workgroups> {
+        Ok(match dispatch.groups {
+            DispatchGroups::Direct(groups) => Workgroups::Direct(groups),
+            DispatchGroups::Indirect { buffer, offset } => {
+                let aliased = dispatch.shader.storage_buffers().iter().any(|&storage| {
+                    storage.access == StorageAccess::ReadWrite
+                        && storage_view(dispatch, storage)
+                            .is_some_and(|view| view.buffer.id() == buffer.id())
+                });
+                let source = self.realize_buffer_memory(buffer)?;
+                if aliased {
+                    self.flush()?;
+                    let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D indirect dispatch arguments"),
+                        size: 12,
+                        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    encoder.copy_buffer_to_buffer(&source, u64::from(offset), &copy, 0, 12);
+                    self.queue.submit([encoder.finish()]);
+                    Workgroups::Indirect {
+                        buffer: copy,
+                        offset: 0,
+                    }
+                } else {
+                    Workgroups::Indirect {
+                        buffer: source,
+                        offset: u64::from(offset),
+                    }
+                }
+            }
         })
     }
 

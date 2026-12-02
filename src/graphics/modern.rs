@@ -68,6 +68,7 @@ pub enum DispatchGroups<'a> {
 
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
+    pub predicate: Option<&'a Predicate>,
     pub groups: DispatchGroups<'a>,
     pub constants: &'a [Option<BufferMemory>],
     pub shader_resources: &'a [Option<StorageView>],
@@ -404,7 +405,26 @@ impl Default for ColorOutput {
 
 pub const COLOR_TARGET_SLOTS: usize = 8;
 
+pub struct Predicate {
+    pub(crate) scope: BufferMemory,
+    pub(crate) value: bool,
+    pub(crate) result: super::GpuPredicate,
+}
+
+impl Predicate {
+    pub fn gpu_scope(&self) -> (&BufferMemory, bool) {
+        (&self.scope, self.value)
+    }
+
+    pub fn known_passes(&self) -> Option<Result<bool, super::RenderError>> {
+        self.result
+            .read()
+            .map(|result| result.map(|value| value != self.value))
+    }
+}
+
 pub struct Draw<'a> {
+    pub predicate: Option<&'a Predicate>,
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
     pub pipeline: &'a Rc<Pipeline>,

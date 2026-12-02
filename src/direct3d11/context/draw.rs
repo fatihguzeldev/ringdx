@@ -473,8 +473,12 @@ impl ImmediateContext {
             return Ok(());
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
-        let mut draw = prepared.packet(None, 0..0, 0, 0..0);
-        draw.occlusion_counts = &active_counts;
+        let predicate = self.active_predication()?;
+        let draw = modern::Draw {
+            occlusion_counts: &active_counts,
+            predicate: predicate.as_ref(),
+            ..prepared.packet(None, 0..0, 0, 0..0)
+        };
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
             .draw_modern_auto(&draw, &cursor, offset_stride_capacity, &scopes)
@@ -524,8 +528,12 @@ impl ImmediateContext {
             None
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
-        let mut draw = prepared.packet(indices, 0..0, 0, 0..0);
-        draw.occlusion_counts = &active_counts;
+        let predicate = self.active_predication()?;
+        let draw = modern::Draw {
+            occlusion_counts: &active_counts,
+            predicate: predicate.as_ref(),
+            ..prepared.packet(indices, 0..0, 0, 0..0)
+        };
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
             .draw_modern_indirect(&draw, &arguments.1.memory, offset, &scopes)
@@ -564,8 +572,12 @@ impl ImmediateContext {
             (None, range)
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
-        let mut draw = prepared.packet(indices, range, base_vertex.unwrap_or(0), instances);
-        draw.occlusion_counts = &active_counts;
+        let predicate = self.active_predication()?;
+        let draw = modern::Draw {
+            occlusion_counts: &active_counts,
+            predicate: predicate.as_ref(),
+            ..prepared.packet(indices, range, base_vertex.unwrap_or(0), instances)
+        };
         let scopes = {
             let active = self.context_state().occlusion.borrow();
             (!active.is_empty()).then(|| active.clone())
@@ -587,6 +599,7 @@ impl PreparedDraw {
         instances: Range<u32>,
     ) -> modern::Draw<'a> {
         modern::Draw {
+            predicate: None,
             targets: std::array::from_fn(|slot| {
                 self.targets[slot].as_ref().map(|view| view.image())
             }),

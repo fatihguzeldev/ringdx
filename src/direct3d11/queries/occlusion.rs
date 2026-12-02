@@ -1,7 +1,10 @@
 use super::{Device, Error, ImmediateContext, Renderer, Result, order::Issued};
 use crate::{
     direct3d11::context::ContextState,
-    graphics::{GpuPredicate, modern::BufferMemory},
+    graphics::{
+        GpuPredicate,
+        modern::{BufferMemory, Predicate},
+    },
 };
 use std::{
     cell::RefCell,
@@ -18,7 +21,7 @@ enum State {
         scope: BufferMemory,
     },
     Issued {
-        _scope: BufferMemory,
+        scope: BufferMemory,
         marker: Issued<GpuPredicate>,
     },
 }
@@ -28,8 +31,53 @@ impl OcclusionPredicate {
         self.0.clone()
     }
 
-    pub(in crate::direct3d11) fn same_object(&self, other: &Self) -> bool {
+    pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::direct3d11) struct Predication {
+    query: Option<Rc<RefCell<State>>>,
+    value: bool,
+}
+
+impl Predication {
+    pub(in crate::direct3d11) fn new(query: Option<&OcclusionPredicate>, value: bool) -> Self {
+        Self {
+            query: query.map(|query| query.1.clone()),
+            value,
+        }
+    }
+
+    pub(in crate::direct3d11) fn contains(&self, query: &OcclusionPredicate) -> bool {
+        self.query
+            .as_ref()
+            .is_some_and(|bound| Rc::ptr_eq(bound, &query.1))
+    }
+
+    pub(in crate::direct3d11) fn query_is_bound(&self) -> bool {
+        self.query.is_some()
+    }
+
+    pub(in crate::direct3d11) fn valid(&self) -> bool {
+        self.query
+            .as_ref()
+            .is_none_or(|query| matches!(*query.borrow(), State::Issued { .. }))
+    }
+
+    pub(in crate::direct3d11) fn resolve(&self) -> Result<Option<Predicate>> {
+        let Some(query) = &self.query else {
+            return Ok(None);
+        };
+        let State::Issued { scope, marker } = &*query.borrow() else {
+            return Err(Error::INVALID_CALL);
+        };
+        Ok(Some(Predicate {
+            scope: scope.clone(),
+            value: self.value,
+            result: marker.marker().clone(),
+        }))
     }
 }
 
@@ -64,9 +112,42 @@ impl Device {
 }
 
 impl ImmediateContext {
+    pub fn set_predication(&self, query: Option<&OcclusionPredicate>, value: bool) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if let Some(query) = query {
+            self.check_predicate_owner(query)?;
+        }
+        let predication = Predication::new(query, value);
+        if !predication.valid() {
+            return Err(Error::INVALID_CALL);
+        }
+        self.context_state().bindings.borrow_mut().predication = predication;
+        Ok(())
+    }
+
+    pub fn predication(&self) -> (Option<OcclusionPredicate>, bool) {
+        let binding = &self.context_state().bindings.borrow().predication;
+        let query = binding
+            .query
+            .as_ref()
+            .map(|query| OcclusionPredicate(self.0.clone(), query.clone()));
+        (query, binding.value)
+    }
+
+    pub(in crate::direct3d11) fn active_predication(&self) -> Result<Option<Predicate>> {
+        self.context_state().bindings.borrow().predication.resolve()
+    }
+
     pub fn begin_occlusion_predicate(&self, predicate: &OcclusionPredicate) -> Result<()> {
         self.check_predicate_owner(predicate)?;
-        if predicate.is_active() {
+        if predicate.is_active()
+            || self
+                .context_state()
+                .bindings
+                .borrow()
+                .predication
+                .contains(predicate)
+        {
             return Err(Error::INVALID_CALL);
         }
         let scope = BufferMemory::new(Rc::from([0; 4]));
@@ -89,6 +170,15 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.check_predicate_owner(predicate)?;
         self.0.dxgi_device().check_renderer(renderer)?;
+        if self
+            .context_state()
+            .bindings
+            .borrow()
+            .predication
+            .contains(predicate)
+        {
+            return Err(Error::INVALID_CALL);
+        }
         let scope = {
             let state = predicate.1.borrow();
             match &*state {
@@ -113,10 +203,7 @@ impl ImmediateContext {
             .borrow_mut()
             .occlusion
             .issue(marker);
-        *predicate.1.borrow_mut() = State::Issued {
-            _scope: scope,
-            marker,
-        };
+        *predicate.1.borrow_mut() = State::Issued { scope, marker };
         Ok(())
     }
 
@@ -162,6 +249,10 @@ impl ImmediateContext {
 }
 
 impl OcclusionPredicate {
+    pub(in crate::direct3d11) fn is_issued(&self) -> bool {
+        matches!(*self.1.borrow(), State::Issued { .. })
+    }
+
     pub(in crate::direct3d11) fn is_active(&self) -> bool {
         matches!(*self.1.borrow(), State::Active { .. })
     }

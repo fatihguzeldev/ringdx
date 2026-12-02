@@ -111,6 +111,7 @@ pub(super) struct Bindings {
     resources: sampling::ResourceBindings,
     pub(super) compute: super::compute::ComputeBindings,
     pub(super) geometry: super::geometry::GeometryBindings,
+    pub(super) predication: super::queries::Predication,
     pub(super) stream_outputs: [Option<Rc<BufferStorage>>; 4],
     output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],

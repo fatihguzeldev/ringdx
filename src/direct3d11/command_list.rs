@@ -5,6 +5,7 @@ use super::{
     RasterizerState, RenderTargetView, Result, SamplerState, ShaderResourceView, Texture2D,
     TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
+    queries::Predication,
     resources::BufferStorage,
     stream_output,
     texture::TextureUpdate,
@@ -31,6 +32,7 @@ enum Command {
     BeginCountedOcclusion(OcclusionQuery),
     EndCountedOcclusion(OcclusionQuery),
     StreamOutputs(stream_output::Targets),
+    Predication(Predication),
 }
 
 enum Work {
@@ -153,12 +155,73 @@ impl DeferredContext {
         self.record(Command::Timestamp(query.clone()))
     }
 
+    pub fn set_predication(
+        &mut self,
+        query: Option<&OcclusionPredicate>,
+        value: bool,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if let Some(query) = query {
+            self.context.check_predicate_owner(query)?;
+            let open = self
+                .open_predicates
+                .iter()
+                .any(|open| open.same_object(query));
+            let issued_here = self.commands.iter().rev().any(|command| {
+                matches!(command, Command::EndOcclusion(ended) if ended.same_object(query))
+            });
+            if open || (!issued_here && !query.is_issued()) {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        self.record_predication(Predication::new(query, value))
+    }
+
+    pub fn predication(&self) -> (Option<OcclusionPredicate>, bool) {
+        self.context.predication()
+    }
+
+    fn record_predication(&mut self, binding: Predication) -> Result<()> {
+        self.record(Command::Predication(binding.clone()))?;
+        self.context
+            .context_state()
+            .bindings
+            .borrow_mut()
+            .predication = binding;
+        self.snapshot = None;
+        Ok(())
+    }
+
+    pub fn clear_state(&mut self) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if self
+            .context
+            .context_state()
+            .bindings
+            .borrow()
+            .predication
+            .query_is_bound()
+        {
+            self.record_predication(Predication::default())?;
+        }
+        self.context.clear_state()?;
+        self.snapshot = None;
+        Ok(())
+    }
+
     pub fn begin_occlusion_predicate(&mut self, predicate: &OcclusionPredicate) -> Result<()> {
         self.context.check_predicate_owner(predicate)?;
         if self
-            .open_predicates
-            .iter()
-            .any(|open| open.same_object(predicate))
+            .context
+            .context_state()
+            .bindings
+            .borrow()
+            .predication
+            .contains(predicate)
+            || self
+                .open_predicates
+                .iter()
+                .any(|open| open.same_object(predicate))
         {
             return Err(Error::INVALID_CALL);
         }
@@ -177,6 +240,16 @@ impl DeferredContext {
 
     pub fn end_occlusion_predicate(&mut self, predicate: &OcclusionPredicate) -> Result<()> {
         self.context.check_predicate_owner(predicate)?;
+        if self
+            .context
+            .context_state()
+            .bindings
+            .borrow()
+            .predication
+            .contains(predicate)
+        {
+            return Err(Error::INVALID_CALL);
+        }
         let slot = self
             .open_predicates
             .iter()
@@ -438,7 +511,6 @@ deferred_bindings! {
     fn set_compute_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_compute_shader_resource(slot: u32, view: Option<&BufferShaderResourceView>);
     fn set_compute_unordered_access_view(slot: u32, view: Option<&BufferUnorderedAccessView>);
-    fn clear_state();
 }
 
 impl Recording {
@@ -523,6 +595,12 @@ impl ImmediateContext {
                 Command::Clear(view, color) => self.clear_view(renderer, view, *color)?,
                 Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
+                Command::Predication(binding) => {
+                    if !binding.valid() {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    self.context_state().bindings.borrow_mut().predication = binding.clone();
+                }
                 Command::Event(event) => self.end_event(renderer, event)?,
                 Command::Timestamp(query) => self.end_timestamp(renderer, query)?,
                 Command::BeginOcclusion(predicate) => self.begin_occlusion_predicate(predicate)?,

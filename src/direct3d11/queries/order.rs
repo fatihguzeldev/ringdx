@@ -11,6 +11,12 @@ pub(super) struct Issued<M> {
     marker: M,
 }
 
+impl<M> Issued<M> {
+    pub(super) fn marker(&self) -> &M {
+        &self.marker
+    }
+}
+
 pub(super) struct Order<M> {
     next: u64,
     pending: VecDeque<Issued<M>>,

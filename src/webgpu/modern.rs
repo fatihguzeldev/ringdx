@@ -700,6 +700,11 @@ impl Renderer {
             self.modern.recent[0] = Some(new.clone());
             new
         };
+        let guarded = draw
+            .predicate
+            .map(|predicate| self.guard_modern_draw(draw, indirect, predicate))
+            .transpose()?;
+        let indirect = guarded.as_ref().or(indirect);
         if (!scopes.is_empty() && self.modern.occlusion.full())
             || !self
                 .modern
@@ -782,6 +787,67 @@ impl Renderer {
             resident.revision.set(z.mark_gpu_write());
         }
         Ok(())
+    }
+
+    fn guard_modern_draw(
+        &mut self,
+        draw: &Draw<'_>,
+        indirect: Option<&IndirectRaster>,
+        predicate: &crate::graphics::modern::Predicate,
+    ) -> Result<IndirectRaster> {
+        use super::predication::Arguments;
+
+        let indexed = draw.indices.is_some();
+        let count = if indexed { 5 } else { 4 };
+        if let Some(indirect) = indirect {
+            let arguments = self.guard_arguments(
+                predicate,
+                Arguments::Indirect {
+                    buffer: &indirect.buffer,
+                    offset: indirect.offset,
+                    count,
+                },
+            )?;
+            return Ok(IndirectRaster {
+                buffer: arguments,
+                offset: 0,
+                ids: indirect.ids.clone(),
+                bounds_geometry: false,
+            });
+        }
+        if draw.instances.start != 0
+            && !self
+                .device
+                .features()
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let words = [
+            draw.range.end - draw.range.start,
+            draw.instances.end - draw.instances.start,
+            draw.range.start,
+            if indexed {
+                draw.base_vertex as u32
+            } else {
+                draw.instances.start
+            },
+            draw.instances.start,
+        ];
+        let buffer =
+            self.guard_arguments(predicate, Arguments::Direct(&words[..count as usize]))?;
+        let ids = self.modern.draw_ids.record(
+            &self.device,
+            &self.limits,
+            draw,
+            &mut self.stats.geometry_bytes_uploaded,
+        )?;
+        Ok(IndirectRaster {
+            buffer,
+            offset: 0,
+            ids,
+            bounds_geometry: false,
+        })
     }
 
     fn change_modern_target(&mut self, draw: &Draw<'_>) -> Result<()> {

@@ -73,7 +73,12 @@ impl ColorLayout {
                 F::R8Snorm => (Snorm, [8, 0, 0, 0]),
                 F::R8Uint => (Uint, [8, 0, 0, 0]),
                 F::R8Sint => (Sint, [8, 0, 0, 0]),
-                F::Rgb9E5Float => return None,
+                F::Rgb9E5Float
+                | F::Rgba8Unorm
+                | F::Rg8Unorm
+                | F::R8Unorm
+                | F::Bgra8Unorm
+                | F::Bgrx8Unorm => return None,
             },
             _ => return None,
         };

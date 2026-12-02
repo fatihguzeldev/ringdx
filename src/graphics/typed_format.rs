@@ -20,6 +20,7 @@ pub enum TypedFormat {
     Rgb10A2Unorm = 24,
     Rgb10A2Uint = 25,
     Rg11B10Float = 26,
+    Rgba8Unorm = 28,
     Rgba8Uint = 30,
     Rgba8Snorm = 31,
     Rgba8Sint = 32,
@@ -31,6 +32,7 @@ pub enum TypedFormat {
     R32Float = 41,
     R32Uint = 42,
     R32Sint = 43,
+    Rg8Unorm = 49,
     Rg8Uint = 50,
     Rg8Snorm = 51,
     Rg8Sint = 52,
@@ -39,58 +41,115 @@ pub enum TypedFormat {
     R16Uint = 57,
     R16Snorm = 58,
     R16Sint = 59,
+    R8Unorm = 61,
     R8Uint = 62,
     R8Snorm = 63,
     R8Sint = 64,
     Rgb9E5Float = 67,
     Bgr565Unorm = 85,
     Bgra5551Unorm = 86,
+    Bgra8Unorm = 87,
+    Bgrx8Unorm = 88,
     Bgra4444Unorm = 115,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum BufferEncoding {
+    Scalar = 0,
+    Unorm = 1,
+    Snorm = 2,
+    PackedUnorm = 3,
+    PackedUint = 4,
+    PackedFloat = 5,
+    BgraUnorm = 6,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BufferTexel {
+    pub(crate) component: ComponentType,
+    pub(crate) lane_bytes: u32,
+    pub(crate) lanes: u32,
+    pub(crate) encoding: BufferEncoding,
+}
+
+impl BufferTexel {
+    pub(crate) fn writable(self) -> bool {
+        self.encoding == BufferEncoding::Scalar && self.lane_bytes == 4 && self.lanes != 3
+    }
+}
+
 impl TypedFormat {
-    pub(crate) const BUFFER_VIEWS: &[(Self, ComponentType, u32)] = {
+    pub(crate) const BUFFER_VIEWS: &[(Self, ComponentType, u32, BufferEncoding)] = {
+        use BufferEncoding::*;
         use ComponentType::*;
         use TypedFormat::*;
         &[
-            (R32Float, Float, 4),
-            (Rg32Float, Float, 4),
-            (Rgb32Float, Float, 4),
-            (Rgba32Float, Float, 4),
-            (R32Uint, Uint, 4),
-            (Rg32Uint, Uint, 4),
-            (Rgb32Uint, Uint, 4),
-            (Rgba32Uint, Uint, 4),
-            (R32Sint, Sint, 4),
-            (Rg32Sint, Sint, 4),
-            (Rgb32Sint, Sint, 4),
-            (Rgba32Sint, Sint, 4),
-            (R16Float, Float, 2),
-            (Rg16Float, Float, 2),
-            (Rgba16Float, Float, 2),
-            (R16Uint, Uint, 2),
-            (Rg16Uint, Uint, 2),
-            (Rgba16Uint, Uint, 2),
-            (R16Sint, Sint, 2),
-            (Rg16Sint, Sint, 2),
-            (Rgba16Sint, Sint, 2),
-            (R8Uint, Uint, 1),
-            (Rg8Uint, Uint, 1),
-            (Rgba8Uint, Uint, 1),
-            (R8Sint, Sint, 1),
-            (Rg8Sint, Sint, 1),
-            (Rgba8Sint, Sint, 1),
+            (R32Float, Float, 4, Scalar),
+            (Rg32Float, Float, 4, Scalar),
+            (Rgb32Float, Float, 4, Scalar),
+            (Rgba32Float, Float, 4, Scalar),
+            (R32Uint, Uint, 4, Scalar),
+            (Rg32Uint, Uint, 4, Scalar),
+            (Rgb32Uint, Uint, 4, Scalar),
+            (Rgba32Uint, Uint, 4, Scalar),
+            (R32Sint, Sint, 4, Scalar),
+            (Rg32Sint, Sint, 4, Scalar),
+            (Rgb32Sint, Sint, 4, Scalar),
+            (Rgba32Sint, Sint, 4, Scalar),
+            (R16Float, Float, 2, Scalar),
+            (Rg16Float, Float, 2, Scalar),
+            (Rgba16Float, Float, 2, Scalar),
+            (R16Uint, Uint, 2, Scalar),
+            (Rg16Uint, Uint, 2, Scalar),
+            (Rgba16Uint, Uint, 2, Scalar),
+            (R16Sint, Sint, 2, Scalar),
+            (Rg16Sint, Sint, 2, Scalar),
+            (Rgba16Sint, Sint, 2, Scalar),
+            (R8Uint, Uint, 1, Scalar),
+            (Rg8Uint, Uint, 1, Scalar),
+            (Rgba8Uint, Uint, 1, Scalar),
+            (R8Sint, Sint, 1, Scalar),
+            (Rg8Sint, Sint, 1, Scalar),
+            (Rgba8Sint, Sint, 1, Scalar),
+            (R8Unorm, Float, 1, Unorm),
+            (Rg8Unorm, Float, 1, Unorm),
+            (Rgba8Unorm, Float, 1, Unorm),
+            (R8Snorm, Float, 1, Snorm),
+            (Rg8Snorm, Float, 1, Snorm),
+            (Rgba8Snorm, Float, 1, Snorm),
+            (R16Unorm, Float, 2, Unorm),
+            (Rg16Unorm, Float, 2, Unorm),
+            (Rgba16Unorm, Float, 2, Unorm),
+            (R16Snorm, Float, 2, Snorm),
+            (Rg16Snorm, Float, 2, Snorm),
+            (Rgba16Snorm, Float, 2, Snorm),
+            (Rgb10A2Unorm, Float, 0, PackedUnorm),
+            (Rgb10A2Uint, Uint, 0, PackedUint),
+            (Rg11B10Float, Float, 0, PackedFloat),
+            (Bgra8Unorm, Float, 1, BgraUnorm),
+            (Bgrx8Unorm, Float, 1, BgraUnorm),
         ]
     };
 
-    pub(crate) fn buffer_view(self) -> Option<(ComponentType, u32)> {
-        Self::BUFFER_VIEWS
+    pub(crate) fn buffer_view(self) -> Option<BufferTexel> {
+        let &(_, component, lane_bytes, encoding) = Self::BUFFER_VIEWS
             .iter()
-            .find_map(|&(format, component, lane_bytes)| {
-                (self == format).then_some((component, lane_bytes))
-            })
+            .find(|&&(format, ..)| format == self)?;
+        let lanes = match self {
+            Self::Rgb10A2Unorm | Self::Rgb10A2Uint => 4,
+            Self::Rg11B10Float | Self::Bgrx8Unorm => 3,
+            _ => self.bytes_per_pixel() / lane_bytes,
+        };
+        Some(BufferTexel {
+            component,
+            lane_bytes,
+            lanes,
+            encoding,
+        })
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub(crate) const fn is_rgb32(self) -> bool {
         matches!(self, Self::Rgb32Float | Self::Rgb32Uint | Self::Rgb32Sint)
     }
@@ -137,6 +196,9 @@ impl TypedFormat {
             Self::Rgb10A2Unorm
             | Self::Rgb10A2Uint
             | Self::Rg11B10Float
+            | Self::Rgba8Unorm
+            | Self::Bgra8Unorm
+            | Self::Bgrx8Unorm
             | Self::Rgba8Uint
             | Self::Rgba8Snorm
             | Self::Rgba8Sint
@@ -149,7 +211,8 @@ impl TypedFormat {
             | Self::R32Uint
             | Self::R32Sint
             | Self::Rgb9E5Float => 4,
-            Self::Rg8Uint
+            Self::Rg8Unorm
+            | Self::Rg8Uint
             | Self::Rg8Snorm
             | Self::Rg8Sint
             | Self::R16Float
@@ -160,7 +223,7 @@ impl TypedFormat {
             | Self::Bgr565Unorm
             | Self::Bgra5551Unorm
             | Self::Bgra4444Unorm => 2,
-            Self::R8Uint | Self::R8Snorm | Self::R8Sint => 1,
+            Self::R8Unorm | Self::R8Uint | Self::R8Snorm | Self::R8Sint => 1,
         }
     }
 
@@ -179,6 +242,8 @@ impl TypedFormat {
                 | Self::Rgb10A2Uint
                 | Self::Bgra5551Unorm
                 | Self::Bgra4444Unorm
+                | Self::Rgba8Unorm
+                | Self::Bgra8Unorm
                 | Self::Rgba8Uint
                 | Self::Rgba8Snorm
                 | Self::Rgba8Sint

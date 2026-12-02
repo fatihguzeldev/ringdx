@@ -214,6 +214,11 @@ fn raw_format(format: F) -> Option<W> {
         F::Rgb32Float
         | F::Rgb32Uint
         | F::Rgb32Sint
+        | F::Rgba8Unorm
+        | F::Rg8Unorm
+        | F::R8Unorm
+        | F::Bgra8Unorm
+        | F::Bgrx8Unorm
         | F::Bgr565Unorm
         | F::Bgra5551Unorm
         | F::Bgra4444Unorm => return None,

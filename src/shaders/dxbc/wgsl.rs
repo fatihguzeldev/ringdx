@@ -1248,6 +1248,12 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
 }
 
 fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
+    let packed_buffer_reads = shaders.iter().any(|shader| {
+        shader.program.storage.iter().any(|usage| {
+            usage.access == StorageAccess::ReadOnly
+                && matches!(usage.kind, StorageKind::Typed { .. })
+        })
+    });
     if shaders
         .iter()
         .flat_map(|shader| &shader.program.instructions)
@@ -1266,20 +1272,16 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
                 Op::BitExtract(_) | Op::BitInsert | Op::FloatToHalf | Op::HalfToFloat
             )
         })
-        || shaders.iter().any(|shader| {
-            shader.program.storage.iter().any(|usage| {
-                usage.access == StorageAccess::ReadOnly
-                    && matches!(
-                        usage.kind,
-                        StorageKind::Typed {
-                            component: ComponentType::Float,
-                            ..
-                        }
-                    )
-            })
-        })
+        || packed_buffer_reads
     {
         result.push_str(include_str!("wgsl/bit_conversions.wgsl"));
+    }
+    if packed_buffer_reads {
+        result.push_str(
+            &include_str!("../../graphics/normalized_color.wgsl")
+                .replace("normalized_color_ratio", "dx_buffer_normalized_ratio"),
+        );
+        result.push_str(include_str!("wgsl/buffer_texels.wgsl"));
     }
     if shaders.iter().any(|shader| {
         shader

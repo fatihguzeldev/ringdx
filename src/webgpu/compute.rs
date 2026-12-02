@@ -984,16 +984,16 @@ pub(super) fn storage_range(
     access: StorageAccess,
     limits: &wgpu::Limits,
 ) -> Result<(u64, u64, [u32; 4])> {
-    let (stride, lanes, lane_bytes) = if let Some(format) = view.typed_format {
-        let (_, lane_bytes) = format.buffer_view().ok_or(RenderError::InvalidCall)?;
-        let stride = format.bytes_per_pixel();
-        if access == StorageAccess::ReadWrite && (lane_bytes != 4 || stride == 12) {
+    let texel = if let Some(format) = view.typed_format {
+        let layout = format.buffer_view().ok_or(RenderError::InvalidCall)?;
+        if access == StorageAccess::ReadWrite && !layout.writable() {
             return Err(RenderError::InvalidCall);
         }
-        (stride, stride / lane_bytes, lane_bytes)
+        Some((format.bytes_per_pixel(), layout))
     } else {
-        (4, 0, 0)
+        None
     };
+    let stride = texel.map_or(4, |(stride, _)| stride);
     if view.size == 0
         || !view.offset.is_multiple_of(stride)
         || !view.size.is_multiple_of(stride)
@@ -1012,16 +1012,19 @@ pub(super) fn storage_range(
     if size > limits.max_storage_buffer_binding_size {
         return Err(RenderError::Unsupported);
     }
-    let bounds = if lanes == 0 {
-        [(base / 4) as u32, view.size / 4, 0, 0]
-    } else {
-        // Typed counts are bytes. Store the start's byte lane alongside the channel width.
+    let bounds = if let Some((stride, layout)) = texel {
+        // Typed bounds count bytes. The last word packs stride, byte start, scalar width and codec.
         [
             (base / 4) as u32,
             view.size,
-            lanes,
-            lane_bytes | ((base % 4) as u32) << 3,
+            layout.lanes,
+            stride
+                | ((base % 4) as u32) << 5
+                | layout.lane_bytes << 7
+                | (layout.encoding as u32) << 10,
         ]
+    } else {
+        [(base / 4) as u32, view.size / 4, 0, 0]
     };
     Ok((offset, size, bounds))
 }

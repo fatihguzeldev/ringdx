@@ -76,7 +76,7 @@ async fn verify_dxbc_draw(
         | FORMAT_TEXTURECUBE
         | FORMAT_MIP
         | FORMAT_MIP_AUTOGEN;
-    let rgba8_roles = rgba_roles | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
+    let rgba8_roles = rgba_roles | FORMAT_BUFFER | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
     let depth_roles = FORMAT_TEXTURE1D
         | FORMAT_TEXTURE2D
         | FORMAT_DEPTH_STENCIL
@@ -101,30 +101,39 @@ async fn verify_dxbc_draw(
         || device.check_multisample_quality_levels(55, 1).map_err(js)? != 1
         || device.check_format_support(49).map_err(js)?
             != sampled_2d
+                | FORMAT_BUFFER
                 | FORMAT_SHADER_GATHER
                 | color_target
                 | FORMAT_TEXTURE1D
+                | FORMAT_MIP
+                | FORMAT_MIP_AUTOGEN
                 | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(65).map_err(js)?
-            != sampled_2d | FORMAT_SHADER_GATHER | color_target | FORMAT_TEXTURE1D
+            != sampled_2d | FORMAT_SHADER_GATHER | color_target | FORMAT_TEXTURE1D | FORMAT_MIP | FORMAT_MIP_AUTOGEN
         || device.check_format_support(61).map_err(js)?
             != sampled_2d
+                | FORMAT_BUFFER
                 | FORMAT_SHADER_GATHER
                 | color_target
                 | FORMAT_TEXTURE1D
                 | FORMAT_TEXTURE3D
                 | FORMAT_TEXTURECUBE
                 | FORMAT_MIP
+                | FORMAT_MIP_AUTOGEN
                 | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(71).map_err(js)? != bc_roles
         || device.check_format_support(31).map_err(js)?
             != bc_roles
+                | FORMAT_BUFFER
                 | FORMAT_SHADER_GATHER
                 | FORMAT_TEXTURE1D
                 | FORMAT_IA_VERTEX_BUFFER
+                | FORMAT_MIP_AUTOGEN
                 | color_target
     {
-        return Err(js("D3D11 format queries differ from actual resource paths"));
+        let roles = [28, 93, 45, 55, 49, 65, 61, 71, 31]
+            .map(|format| (format, device.check_format_support(format)));
+        return Err(js(format!("D3D11 format queries differ from actual resource paths: {roles:x?}")));
     }
     let comparison_roles =
         FORMAT_SHADER_SAMPLE_COMPARISON | FORMAT_SHADER_GATHER | FORMAT_SHADER_GATHER_COMPARISON;

@@ -148,6 +148,7 @@ impl Probe {
         verify_compute_atomics(&mut self.renderer, &device).await?;
         verify_compute_buffer_dimensions(&mut self.renderer, &device).await?;
         verify_packed_buffer_reads(&mut self.renderer, &device).await?;
+        verify_normalized_buffer_reads(&mut self.renderer, &device).await?;
         verify_bit_operations(&mut self.renderer, &device).await?;
         verify_indirect_dispatch(&mut self.renderer, &device).await
     }
@@ -235,6 +236,81 @@ async fn verify_packed_buffer_reads(
         expected[1..11].copy_from_slice(if bound { &records } else { &[[0; 4]; 10] });
         if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
             return Err(js(format!("Packed buffer bytes differ with views bound={bound}: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+    }
+    Ok(())
+}
+
+async fn verify_normalized_buffer_reads(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, MapMode, queries::FORMAT_BUFFER},
+        graphics::TypedFormat as F,
+    };
+
+    let context = device.immediate_context();
+    let scalars = [0x5555, 0x4444].map(modern_shader_bytes::compute_buffer_texel_shader);
+    let formats = [
+        device.create_compute_shader(&scalars[0]).map_err(js)?,
+        device.create_compute_shader(&scalars[1]).map_err(js)?,
+    ];
+    let out_desc = BufferDesc {
+        byte_width: 48, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+    };
+    let output = device.create_buffer(out_desc, None).map_err(js)?;
+    let view = device.create_typed_buffer_unordered_access_view(&output, F::Rgba32Uint, 0..3).map_err(js)?;
+    let staging = device.create_buffer(BufferDesc {
+        bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..out_desc
+    }, None).map_err(js)?;
+    context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+
+    let bgra = [101, 137, 203, 239];
+    let packed10 = 33u32 | 1023 << 10 | 512 << 20 | 2 << 30;
+    let packed11 = (15u32 << 6) | ((15 << 6) + 32) << 11 | 1 << 22;
+    let to_float = |value: [f32; 4]| value.map(f32::to_bits);
+    let unit1 = 1.0f32.to_bits();
+    let cases: [(F, &[u8], [u32; 4]); 17] = [
+        (F::R16Unorm, &32768u16.to_le_bytes(), to_float([32768. / 65535., 0., 0., 1.])),
+        (F::Rg16Unorm, bytemuck::bytes_of(&[3u16, 65534]), to_float([3. / 65535., 65534. / 65535., 0., 1.])),
+        (F::Rgba16Unorm, bytemuck::bytes_of(&[1u16, 32767, 32768, 65535]), to_float([1. / 65535., 32767. / 65535., 32768. / 65535., 1.])),
+        (F::R16Snorm, &i16::MIN.to_le_bytes(), to_float([-1., 0., 0., 1.])),
+        (F::Rg16Snorm, bytemuck::bytes_of(&[-123i16, 123]), to_float([-123. / 32767., 123. / 32767., 0., 1.])),
+        (F::Rgba16Snorm, bytemuck::bytes_of(&[i16::MIN, -1, 123, i16::MAX]), to_float([-1., -1. / 32767., 123. / 32767., 1.])),
+        (F::R8Unorm, &[101], to_float([101. / 255., 0., 0., 1.])),
+        (F::Rg8Unorm, &[101, 137], to_float([101. / 255., 137. / 255., 0., 1.])),
+        (F::Rgba8Unorm, &bgra, to_float([101. / 255., 137. / 255., 203. / 255., 239. / 255.])),
+        (F::R8Snorm, &[128], to_float([-1., 0., 0., 1.])),
+        (F::Rg8Snorm, &[129, 252], to_float([-1., -4. / 127., 0., 1.])),
+        (F::Rgba8Snorm, &[128, 129, 252, 127], to_float([-1., -1., -4. / 127., 1.])),
+        (F::Bgra8Unorm, &bgra, to_float([203. / 255., 137. / 255., 101. / 255., 239. / 255.])),
+        (F::Bgrx8Unorm, &bgra, to_float([203. / 255., 137. / 255., 101. / 255., 1.])),
+        (F::Rgb10A2Unorm, &packed10.to_le_bytes(), to_float([33. / 1023., 1., 512. / 1023., 2. / 3.])),
+        (F::Rgb10A2Uint, &packed10.to_le_bytes(), [33, 1023, 512, 2]),
+        (F::Rg11B10Float, &packed11.to_le_bytes(), [1.0f32.to_bits(), 1.5f32.to_bits(), 0x3600_0000, unit1]),
+    ];
+    for (format, texel, expected) in cases {
+        let size = texel.len();
+        let mut memory = [0x99; 24];
+        memory[size..2 * size].copy_from_slice(texel);
+        let source = device.create_buffer(BufferDesc {
+            byte_width: (size * 3) as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+        }, Some(&memory[..size * 3])).map_err(js)?;
+        let view = device.create_typed_buffer_shader_resource_view(&source, format, 1..2).map_err(js)?;
+        if device.check_format_support(format as u32).map_err(js)? & FORMAT_BUFFER == 0 {
+            return Err(js(format!("Normalized buffer format missing: {format:?}")));
+        }
+        context.set_compute_shader_resource(4, Some(&view)).map_err(js)?;
+        context.set_compute_shader(Some(&formats[usize::from(format.is_integer())])).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let oob_alpha = if format.lacks_alpha() { unit1 } else { 0 };
+        let expected = [expected, [0, 0, 0, oob_alpha], [1; 4]];
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Normalized buffer {format:?}: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
     }

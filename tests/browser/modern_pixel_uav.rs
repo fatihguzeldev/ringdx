@@ -422,6 +422,7 @@ impl Probe {
         for (format, (vertex, pixel)) in [
             (Some(TypedFormat::R32Float), modern_shader_bytes::typed_buffer_raster_shaders()),
             (Some(TypedFormat::R16Float), modern_shader_bytes::typed_buffer_raster_shaders()),
+            (Some(TypedFormat::R8Unorm), modern_shader_bytes::typed_buffer_raster_shaders()),
             (None, modern_shader_bytes::raw_structured_raster_shaders()),
         ] {
             let raw_structured = format.is_none();
@@ -453,6 +454,7 @@ impl Probe {
                     bytemuck::cast_slice(&[0x3c00u16, 0, 0x3400, 0x4000]),
                     bytemuck::cast_slice(&[0x3c00u16, 0, 0x3800, 0x4000]),
                 ),
+                Some(TypedFormat::R8Unorm) => (&[147, 0, 64, 164][..], &[163, 0, 128, 156][..]),
                 _ => (
                     bytemuck::cast_slice(&[7f32, 0., 0.25, 9.]),
                     bytemuck::cast_slice(&[7f32, 0., 0.5, 9.]),
@@ -481,7 +483,7 @@ impl Probe {
                 }
                 map.unmap().map_err(js)?;
             }
-            if format == Some(TypedFormat::R16Float) {
+            if format.is_some_and(|format| format != TypedFormat::R32Float) {
                 continue;
             }
             let view = if raw_structured {

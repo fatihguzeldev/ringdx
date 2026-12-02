@@ -29,7 +29,7 @@ const SAMPLERS: usize = 16;
 pub(super) fn decode_typed_buffer_format(value: u32) -> Option<TypedFormat> {
     TypedFormat::BUFFER_VIEWS
         .iter()
-        .map(|&(format, _, _)| format)
+        .map(|&(format, ..)| format)
         .find(|&format| format as u32 == value)
 }
 
@@ -231,7 +231,7 @@ impl View {
             (ViewLayout::Typed(format), dxbc::StorageKind::Typed { component, atomic }) => {
                 format
                     .buffer_view()
-                    .is_some_and(|(kind, _)| kind == component)
+                    .is_some_and(|layout| layout.component == component)
                     && (!atomic || matches!(format, TypedFormat::R32Uint | TypedFormat::R32Sint))
             }
             _ => false,
@@ -474,11 +474,11 @@ impl Device {
         } else {
             FeatureLevel::Level10_0
         };
-        let Some((_, lane_bytes)) = format.buffer_view() else {
+        let Some(layout) = format.buffer_view() else {
             return Err(Error::UNSUPPORTED);
         };
         if self.feature_level().is_some_and(|level| level < minimum)
-            || bind == BufferBind::UNORDERED_ACCESS && (lane_bytes < 4 || format.is_rgb32())
+            || bind == BufferBind::UNORDERED_ACCESS && !layout.writable()
         {
             return Err(Error::UNSUPPORTED);
         }

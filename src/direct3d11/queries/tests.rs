@@ -133,15 +133,15 @@ fn shader_buffer_format_support_uses_the_same_view_formats_as_creation() {
         Ok(FORMAT_BUFFER | FORMAT_CPU_LOCKABLE)
     );
     for format in [
-        2, 3, 4, 6, 7, 8, 10, 12, 14, 16, 17, 18, 30, 32, 34, 36, 38, 41, 42, 43, 50, 52, 54, 57,
-        59, 62, 64,
+        2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 24, 25, 26, 28, 30, 31, 32, 34, 35, 36,
+        37, 38, 41, 42, 43, 49, 50, 51, 52, 54, 56, 57, 58, 59, 61, 62, 63, 64, 87, 88,
     ] {
         assert_eq!(
             dev.check_format_support(format).unwrap() & FORMAT_BUFFER,
             FORMAT_BUFFER
         );
     }
-    for format in [1, 5, 11, 28, 39, 56, 61] {
+    for format in [1, 5, 9, 27, 29, 39, 65, 89, 91] {
         assert_eq!(dev.check_format_support(format).unwrap() & FORMAT_BUFFER, 0);
     }
 }

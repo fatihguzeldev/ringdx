@@ -289,7 +289,7 @@ fn emit_access(
     let count = match kind {
         StorageKind::Raw => "range.y * 4u".into(),
         StorageKind::Structured { stride } => format!("range.y / {}u", stride / 4),
-        StorageKind::Typed { .. } => "range.y / max(1u, range.z * (range.w & 7u))".into(),
+        StorageKind::Typed { .. } => "range.y / max(1u, range.w & 31u)".into(),
     };
     writeln!(
         result,
@@ -310,11 +310,11 @@ fn emit_access(
             let start = if writable {
                 "bounds.x + address * bounds.z"
             } else {
-                "bounds.x * 4u + (bounds.w >> 3u) + address * stride"
+                "bounds.x * 4u + ((bounds.w >> 5u) & 3u) + address * stride"
             };
             writeln!(
                 result,
-                "    let stride = bounds.z * (bounds.w & 7u);
+                "    let stride = bounds.w & 31u;
     if stride == 0u || address >= bounds.y / stride {{ return vec2<u32>(0u); }}
     return vec2<u32>({start}, bounds.z);
 }}"
@@ -359,20 +359,21 @@ fn emit_access(
                 item
             };
             let expand = match component {
-                TextureComponent::Float => "dx_half_as_float(word >> shift)",
+                TextureComponent::Float => "dx_buffer_float(word, bits.x, bits.y, encoding)",
                 TextureComponent::Sint => {
-                    "bitcast<u32>(extractBits(bitcast<i32>(word), shift, lane_bytes * 8u))"
+                    "bitcast<u32>(extractBits(bitcast<i32>(word), bits.x, bits.y))"
                 }
-                TextureComponent::Uint => "extractBits(word, shift, lane_bytes * 8u)",
+                TextureComponent::Uint => "extractBits(word, bits.x, bits.y)",
             };
             format!(
-                "let lane_bytes = {bounds}.w & 7u;
-        let byte_index = span.x + lane * lane_bytes;
+                "let lane_bytes = ({bounds}.w >> 7u) & 7u;
+        let encoding = {bounds}.w >> 10u;
+        let byte_index = span.x + dx_buffer_lane(lane, encoding) * lane_bytes;
         let word = {word};
         if lane_bytes == 4u {{
             value[lane] = word;
         }} else {{
-            let shift = (byte_index & 3u) * 8u;
+            let bits = select(vec2u((byte_index & 3u) * 8u, lane_bytes * 8u), dx_buffer_packed_bits(lane, encoding), lane_bytes == 0u);
             value[lane] = {expand};
         }}"
             )

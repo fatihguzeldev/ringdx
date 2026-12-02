@@ -2738,6 +2738,7 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
             (DeviceMethod::CreateUnorderedAccessView, 3, 20, 1, 1),
             (DeviceMethod::CreateShaderResourceView, 64, 24, 3, 6),
             (DeviceMethod::CreateShaderResourceView, 54, 24, 1, 2),
+            (DeviceMethod::CreateShaderResourceView, 88, 24, 1, 3),
         ] {
             let bytes = words(&[format, 1, first, count, 0, 0]);
             let descriptor = host.store(96, &bytes[..length]);

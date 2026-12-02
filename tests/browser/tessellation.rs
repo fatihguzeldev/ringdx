@@ -31,12 +31,12 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                Texture2DDesc, TextureBind, TextureUsage,
+                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
             },
             graphics::{
                 Cull,
                 modern::{VertexFormat, Viewport},
-                programmable::IndexWidth,
+                programmable::{Assembly, IndexWidth},
             },
         };
 
@@ -132,6 +132,24 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
 
+        let words = [99u32, 6, 2, 1, 1, 4];
+        let arguments = device.create_indirect_buffer(
+            BufferDesc {
+                byte_width: size_of_val(&words) as u32,
+                usage: BufferUsage::Immutable,
+                bind: BufferBind(0),
+            },
+            None,
+            Some(bytemuck::bytes_of(&words)),
+        ).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        context.draw_indexed_instanced_indirect(renderer, &arguments, 4).map_err(js)?;
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await.map_err(js)?;
+        check_pixels(&map, true)?;
+        map.unmap().map_err(js)?;
+
         let mut deferred = device.create_deferred_context().map_err(js)?;
         deferred.set_render_target(Some(&target)).map_err(js)?;
         deferred.set_vertex_buffer(0, Some(&buffer), 28, 0).map_err(js)?;
@@ -155,6 +173,57 @@ impl Probe {
         let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
             .await.map_err(js)?;
         check_pixels(&map, false)?;
+        map.unmap().map_err(js)?;
+        let stream_geometry = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::geometry_point_to_quad_shader(4),
+            &[
+                StreamOutputElement {
+                    semantic: Some("SV_Position"), semantic_index: 0, first_component: 0,
+                    components: 3, output_slot: 0,
+                },
+                StreamOutputElement {
+                    semantic: Some("COLOR"), semantic_index: 0, first_component: 0,
+                    components: 4, output_slot: 0,
+                },
+            ],
+            &[28],
+            false,
+        ).map_err(js)?;
+        let mut stream_initial = [[0f32; 7]; 9];
+        stream_initial[6..].copy_from_slice(&positions[4..]);
+        let stream = device.create_buffer(
+            BufferDesc {
+                byte_width: size_of_val(&stream_initial) as u32,
+                usage: BufferUsage::Default,
+                bind: BufferBind::STREAM_OUTPUT | BufferBind::VERTEX,
+            },
+            Some(bytemuck::bytes_of(&stream_initial)),
+        ).map_err(js)?;
+        context.set_hull_shader(None).map_err(js)?;
+        context.set_domain_shader(None).map_err(js)?;
+        context.set_geometry_shader(Some(&stream_geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &stream, offset: 0 })])
+            .map_err(js)?;
+        context.draw(renderer, 1, 0).map_err(js)?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        context.set_geometry_shader(None).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&stream), 28, 0).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        context.draw_auto(renderer).map_err(js)?;
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await.map_err(js)?;
+        let pixel = |x: usize, y: usize| {
+            let offset = y * map.row_pitch() as usize + x * 4;
+            &map.bytes().unwrap()[offset..offset + 4]
+        };
+        if pixel(4, 4)[..3] != [128, 128, 255] || pixel(6, 1) != [0, 0, 255, 255] {
+            return Err(js(format!("DrawAuto tessellation real/unused patch pixels: {:?}, {:?}", pixel(4,4), pixel(6,1))));
+        }
         map.unmap().map_err(js)?;
         Ok(())
     }

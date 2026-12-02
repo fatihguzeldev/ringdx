@@ -126,6 +126,7 @@ impl Renderer {
         draw: &Draw<'_>,
         pass: TessellationDraw<'_>,
         scopes: &[BufferMemory],
+        draw_count: Option<&wgpu::Buffer>,
     ) -> Result<()> {
         let plan = pass.pipeline;
         let corners = plan.hull.layout().input_control_points;
@@ -230,6 +231,7 @@ impl Renderer {
                         &domain,
                         [&uniforms[0], &uniforms[1]],
                         factors,
+                        draw_count,
                     )?;
                 }
             }
@@ -251,6 +253,7 @@ impl Renderer {
         domain: &Stage,
         [hs_constants, ds_constants]: [&[Constant]; 2],
         [edges, inside]: [[u32; 4]; 2],
+        draw_count: Option<&wgpu::Buffer>,
     ) -> Result<()> {
         let plan = pass.pipeline;
         let layout = plan.hull.layout();
@@ -318,9 +321,21 @@ impl Renderer {
             [count, patch, control, registers],
             edges,
             inside,
-            [page.first_primitive, 0, 0, 0],
+            [
+                page.first_primitive,
+                corners,
+                u32::from(draw_count.is_some()),
+                0,
+            ],
         ]);
-        self.subdivide_patches(&mut encoder, layout.domain, scratch, &params, count);
+        self.subdivide_patches(
+            &mut encoder,
+            layout.domain,
+            scratch,
+            &params,
+            count,
+            draw_count,
+        );
         let binding = domain.resources(
             &self.device,
             [
@@ -382,6 +397,7 @@ impl Renderer {
         scratch: &Scratch,
         params: &wgpu::Buffer,
         count: u32,
+        draw_count: Option<&wgpu::Buffer>,
     ) {
         let device = &self.device;
         let mesh = self.tessellation.meshes.entry(domain).or_insert_with(|| {
@@ -423,18 +439,20 @@ impl Renderer {
                 expand: pipeline("expand_indices"),
             }
         });
-        let group = bind(
+        dispatch_slots(
             device,
-            &finish.offsets.get_bind_group_layout(0),
+            encoder,
+            &finish.offsets,
             [
-                &scratch.counts,
-                params,
-                &scratch.domain_args,
-                &scratch.raster_args,
-                &scratch.domain_config,
+                (0, &scratch.counts),
+                (1, params),
+                (2, &scratch.domain_args),
+                (3, &scratch.raster_args),
+                (4, &scratch.domain_config),
+                (10, draw_count.unwrap_or(&scratch.patch)),
             ],
+            [1, 1],
         );
-        encode(encoder, &finish.offsets, &group, [1, 1]);
         dispatch_slots(
             device,
             encoder,

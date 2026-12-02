@@ -247,16 +247,6 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         self.live()?;
-        if draw.geometry.is_some()
-            || draw.tessellation.is_some()
-            || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
-            || !self
-                .device
-                .features()
-                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-        {
-            return Err(RenderError::Unsupported);
-        }
         let indexed = draw.indices.is_some();
         let size = if indexed { 20 } else { 16 };
         if !offset.is_multiple_of(4)
@@ -265,6 +255,37 @@ impl Renderer {
                 .is_none_or(|end| end > arguments.size())
         {
             return Err(RenderError::InvalidCall);
+        }
+
+        if draw.tessellation.is_some() {
+            if arguments.is_initial_zero() {
+                return Ok(());
+            }
+            let data = arguments.cpu_contents().ok_or(RenderError::Unsupported)?;
+            let word = |index: usize| {
+                let start = offset as usize + index * 4;
+                u32::from_le_bytes(data[start..start + 4].try_into().unwrap())
+            };
+            let range = |first: u32, count: u32| {
+                Ok(first..first.checked_add(count).ok_or(RenderError::InvalidCall)?)
+            };
+            let packet = Draw {
+                range: range(word(2), word(0))?,
+                instances: range(word(if indexed { 4 } else { 3 }), word(1))?,
+                base_vertex: if indexed { word(3) as i32 } else { 0 },
+                raster: draw.raster.clone(),
+                ..*draw
+            };
+            return self.render_modern_draw(&packet, scopes, None);
+        }
+        if draw.geometry.is_some()
+            || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
+            || !self
+                .device
+                .features()
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        {
+            return Err(RenderError::Unsupported);
         }
 
         let buffer = self.realize_buffer_memory(arguments)?;
@@ -431,7 +452,7 @@ impl Renderer {
             raster: draw.raster.clone(),
             ..*draw
         };
-        let ids = if draw.geometry.is_some() {
+        let ids = if draw.geometry.is_some() || draw.tessellation.is_some() {
             None
         } else {
             self.modern.draw_ids.record(
@@ -647,7 +668,7 @@ impl Renderer {
         };
         if let Some(pass) = draw.tessellation {
             input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
-            return self.run_tessellation(draw, pass, scopes);
+            return self.run_tessellation(draw, pass, scopes, geometry_bounds);
         }
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {

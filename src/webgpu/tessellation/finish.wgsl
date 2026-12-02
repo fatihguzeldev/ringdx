@@ -10,12 +10,15 @@ struct FinishParams {
 @group(0) @binding(2) var<storage, read_write> domain_args: vec3<u32>;
 @group(0) @binding(3) var<storage, read_write> raster_args: vec4<u32>;
 @group(0) @binding(4) var<storage, read_write> domain_config: array<vec4<u32>, 2>;
+@group(0) @binding(10) var<storage, read> input_draw_count: u32;
 
 @compute @workgroup_size(1)
 fn offsets() {
     var total = vec2<u32>(0u);
     for (var row = 0u; row < params.strides.x; row += 1u) {
-        let count = counts[row].xy;
+        let within_draw = params.draw.z == 0u
+            || row + params.draw.x < input_draw_count / params.draw.y;
+        let count = select(vec2<u32>(0u), counts[row].xy, within_draw);
         counts[row] = vec4<u32>(count, total);
         total += count;
     }

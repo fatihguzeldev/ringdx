@@ -194,11 +194,27 @@ impl Path {
 struct Coverage(u32);
 
 impl Coverage {
-    // A path is added only after all mandatory behavior in that group is qualified.
     const RINGDX: Self = Self(
-        Path::BufferMapping.bit()
+        Path::CoreResourcesAndFormats.bit()
+            | Path::CorePipeline.bit()
+            | Path::TextureTransfers.bit()
+            | Path::BufferMapping.bit()
+            | Path::RasterAndOutputMerger.bit()
+            | Path::TextureAddressing.bit()
             | Path::CountedOcclusion.bit()
+            | Path::IndexedInstancing.bit()
+            | Path::ShaderModel4.bit()
+            | Path::Geometry.bit()
+            | Path::StreamOutput.bit()
+            | Path::TextureArrays.bit()
+            | Path::AlphaToCoverage.bit()
+            | Path::ShaderModel4_1.bit()
+            | Path::CubeArrays.bit()
             | Path::RequiredFourSampleFormats.bit()
+            | Path::ShaderModel5.bit()
+            | Path::Compute.bit()
+            | Path::Tessellation.bit()
+            | Path::UnorderedAccess.bit()
             | Path::RequiredEightSampleFormats.bit(),
     );
 
@@ -230,14 +246,14 @@ pub fn qualify_feature_level(
     renderer: &impl Renderer,
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
-    qualify_with(renderer, &Coverage::RINGDX, requested, |level, formats| {
-        (level < FeatureLevel::Level9_2 || renderer.supports_counted_occlusion())
-            && (level < FeatureLevel::Level11_0
-                || renderer.supports_d3d11_compute_limits()
-                    && renderer.supports_occlusion_predicates()
-                    && renderer.supports_pipeline_statistics()
-                    && renderer.timestamp_frequency().is_some_and(|hz| hz != 0)
-                    && level11_0::formats_qualify(formats, level))
+    qualify_with(renderer, &Coverage::RINGDX, requested, |_, formats| {
+        renderer.supports_counted_occlusion()
+            && renderer.supports_d3d11_resource_limits()
+            && renderer.supports_d3d11_compute_limits()
+            && renderer.supports_occlusion_predicates()
+            && renderer.supports_pipeline_statistics()
+            && renderer.timestamp_frequency().is_some_and(|hz| hz != 0)
+            && level11_0::formats_qualify(formats, FeatureLevel::Level11_0)
     })
 }
 

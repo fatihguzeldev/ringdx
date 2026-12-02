@@ -281,11 +281,7 @@ impl Renderer {
         let atomic_storage_binding_size = actual
             .max_storage_buffer_binding_size
             .min(actual.max_buffer_size);
-        let limits = wgpu::Limits {
-            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
-            max_buffer_size: limits.max_buffer_size,
-            ..actual
-        };
+        let limits = actual;
         let shaders = Shaders::new(&device);
         let white = GpuImage::new(&device, &shaders, 1, 1, COLOR);
         image::write(&queue, white.texture.as_image_copy(), &[255; 4], 4, 1, 1);
@@ -1045,6 +1041,20 @@ impl Render for Renderer {
             && self.limits.max_compute_workgroup_size_z >= 64
             && self.limits.max_compute_workgroups_per_dimension >= 65_535
             && self.limits.max_compute_workgroup_storage_size >= 32 << 10
+            && self.read_write_storage_textures
+    }
+
+    fn supports_d3d11_resource_limits(&self) -> bool {
+        use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING;
+        self.supports_shader_buffer_views()
+            && self.limits.max_texture_dimension_1d >= 16_384
+            && self.limits.max_bind_groups >= 4
+            && self.limits.max_bindings_per_bind_group > SAMPLED_ATLAS_ROWS_BINDING
+            && self.limits.max_storage_buffers_per_shader_stage >= 10
+            && self.limits.max_storage_textures_per_shader_stage >= 8
+            && self.limits.max_samplers_per_shader_stage >= 16
+            && self.limits.max_uniform_buffers_per_shader_stage >= 12
+            && self.limits.max_uniform_buffer_binding_size >= 64 << 10
     }
 
     fn draw_modern_with_occlusion(

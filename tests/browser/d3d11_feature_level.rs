@@ -4,18 +4,26 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 self, BufferBind, BufferDesc, BufferUsage, CpuAccess, FeatureLevel,
-                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+                InputElement, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage,
                 abi::{ContextMethod, DeviceMethod, Export, Frame, Interface, Process, ReturnValue},
                 creation::{DeviceOutputs, DeviceRequest, DRIVER_HARDWARE, SDK_VERSION},
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, PointerWidth, modern::{VertexFormat, Viewport}, programmable::Assembly},
+            shaders::ShaderStage,
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(284)]).map_err(js)?;
         let levels = [0xb100, 0xb000];
         let request = DeviceRequest { feature_levels: Some(&levels), ..Default::default() };
-        let created = direct3d11::creation::create_device(&factory, renderer, request, DeviceOutputs { device: true, immediate_context: true }).map_err(js)?;
+        let outputs = DeviceOutputs { device: true, immediate_context: true };
+        for request in [DeviceRequest::default(), DeviceRequest { feature_levels: Some(&[0xb000, 0xa100]), ..Default::default() }] {
+            let created = direct3d11::creation::create_device(&factory, renderer, request, DeviceOutputs::default()).map_err(js)?;
+            if created.feature_level != FeatureLevel::Level11_0 || created.device.is_some() || created.immediate_context.is_some() {
+                return Err(js("FL11_0 dry-run creation selected a different profile or published an object"));
+            }
+        }
+        let created = direct3d11::creation::create_device(&factory, renderer, request, outputs).map_err(js)?;
         let device = created.device.unwrap();
         let ctx = created.immediate_context.unwrap();
         if created.feature_level != FeatureLevel::Level11_0 || device.feature_level() != Some(FeatureLevel::Level11_0) || !ctx.device().same_object(&device) {
@@ -84,6 +92,23 @@ impl Probe {
         let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
         if map.bytes().unwrap()[..4] != [64, 128, 255, 255] {
             return Err(js(format!("FL11_0 shader output {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+
+        let mut pixels = vec![0; 16_384 * 4];
+        pixels[16_383 * 4..].copy_from_slice(&[11, 22, 33, 255]);
+        let wide = device.create_texture_2d(Texture2DDesc { width: 16_384, bind: TextureBind::SHADER_RESOURCE, ..desc }, Some(&[TextureData { bytes: &pixels, row_pitch: 16_384 * 4 }])).map_err(js)?;
+        let view = device.create_shader_resource_view(&wide, 0, 1).map_err(js)?;
+        let load = device.create_pixel_shader(&modern_shader_bytes::load_pixel_shader(3, [16_383, 0, 0, 0])).map_err(js)?;
+        ctx.set_pixel_shader(Some(&load)).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&view)).map_err(js)?;
+        ctx.set_render_target(Some(&target)).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.set_render_target(None).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+        let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap()[..4] != [11, 22, 33, 255] {
+            return Err(js(format!("FL11_0 boundary-sized texture returned {:?}", map.bytes())));
         }
         map.unmap().map_err(js)
     }

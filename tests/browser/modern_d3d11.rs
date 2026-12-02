@@ -314,7 +314,7 @@ async fn verify_dxbc_draw(
         create_device(
             &factory,
             renderer,
-            DeviceRequest::default(),
+            DeviceRequest { feature_levels: Some(&[0xb100]), ..DeviceRequest::default() },
             DeviceOutputs {
                 device: true,
                 immediate_context: true,
@@ -323,7 +323,7 @@ async fn verify_dxbc_draw(
         Err(direct3d11::Error::UNSUPPORTED)
     ) {
         return Err(js(
-            "the shader draw slice unexpectedly qualified a full feature level",
+            "the backend unexpectedly selected FL11_1",
         ));
     }
     let device = Device::new(adapter, renderer);

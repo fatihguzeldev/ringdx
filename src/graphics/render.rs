@@ -658,6 +658,9 @@ pub trait Renderer {
     fn supports_d3d11_compute_limits(&self) -> bool {
         false
     }
+    fn supports_d3d11_resource_limits(&self) -> bool {
+        false
+    }
     fn finish_pipeline_statistics(
         &mut self,
         _scope: &super::modern::BufferMemory,

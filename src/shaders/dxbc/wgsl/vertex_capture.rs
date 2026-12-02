@@ -2,7 +2,8 @@ use super::{
     BITS, compute, emit_constants, emit_numeric_helpers, emit_program, emit_registers, emit_unpack,
 };
 use crate::shaders::dxbc::{
-    STORAGE_BOUNDS_BINDING, Shader, StorageAccess, StorageKind, StorageUse, SystemValue,
+    COMPUTE_BOUNDS_COUNT, STORAGE_BOUNDS_BINDING, Shader, StorageAccess, StorageKind, StorageUse,
+    SystemValue,
 };
 use std::{fmt::Write, ops::Range};
 
@@ -29,7 +30,7 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
     emit_numeric_helpers(&mut result, &[vertex]);
     writeln!(
         result,
-        "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, 136>;"
+        "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, {COMPUTE_BOUNDS_COUNT}>;"
     )
     .unwrap();
     compute::emit_storage(&mut result, input);
@@ -42,10 +43,10 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
         "@compute @workgroup_size(64)
          fn compute_main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {{
            let record = id.x + grid.x * 64u * (id.y + grid.y * id.z);
-           if record >= cs_bounds[{}].y / {}u || record >= cs_bounds[128].y / {}u {{ return; }}
+           if record >= cs_bounds[{}].y / {}u || record >= cs_bounds[{}].y / {}u {{ return; }}
            let input = record * {in_stride}u;
            let output = record * {output_registers}u;",
-        input.slot, in_stride * 4, output_registers * 4).unwrap();
+        input.bounds_index(), in_stride * 4, OUTPUT.bounds_index(), output_registers * 4).unwrap();
     if vertex.reads_system_value(SystemValue::VertexId)
         || vertex.reads_system_value(SystemValue::InstanceId)
     {

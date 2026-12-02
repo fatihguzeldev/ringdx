@@ -9,8 +9,8 @@ use crate::{
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
     },
     shaders::dxbc::{
-        CAPTURE_SRV_ARENA_BINDING, ComputeShader, ResourceStage, STORAGE_BOUNDS_BINDING,
-        STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
+        CAPTURE_SRV_ARENA_BINDING, COMPUTE_BOUNDS_COUNT, ComputeShader, ResourceStage,
+        STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
     },
 };
 use std::{
@@ -24,7 +24,7 @@ mod capture_buffers;
 pub(super) mod stage_buffers;
 pub(super) mod typed;
 
-const BOUNDS_COUNT: usize = 136;
+const BOUNDS_COUNT: usize = COMPUTE_BOUNDS_COUNT;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
 pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;

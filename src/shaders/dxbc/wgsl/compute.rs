@@ -2,9 +2,9 @@ use super::{
     BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits,
 };
 use crate::shaders::dxbc::{
-    BUFFER_SRV_SLOTS, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
-    STORAGE_TEXTURE_ATOMIC_META_BASE, Shader, Stage, StorageAccess, StorageKind, StorageTextureUse,
-    StorageUse, TextureComponent, TextureDimension,
+    BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING,
+    STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_META_BASE, Shader, Stage, StorageAccess,
+    StorageKind, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
@@ -408,7 +408,7 @@ fn emit_storage_bindings_with_atomics(
                 8,
             )
         } else {
-            (0, STORAGE_BOUNDS_BINDING, 136)
+            (0, STORAGE_BOUNDS_BINDING, COMPUTE_BOUNDS_COUNT)
         };
         writeln!(
             result,

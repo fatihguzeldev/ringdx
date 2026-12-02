@@ -124,6 +124,11 @@ pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
+
+const CAPTURE_INPUT_SLOT: u32 = BUFFER_SRV_SLOTS as u32;
+const CAPTURE_INPUT_BOUNDS: u32 = BUFFER_SRV_SLOTS as u32 + 8;
+pub(crate) const COMPUTE_BOUNDS_COUNT: usize = CAPTURE_INPUT_BOUNDS as usize + 1;
+const CAPTURE_INPUT_BINDING: u32 = 153;
 #[cfg(target_arch = "wasm32")]
 pub(crate) const CAPTURE_SRV_ARENA_BINDING: u32 = 152;
 
@@ -168,13 +173,17 @@ pub struct StorageUse {
 impl StorageUse {
     pub const fn bounds_index(self) -> u32 {
         match self.access {
+            StorageAccess::ReadOnly if self.slot == CAPTURE_INPUT_SLOT => CAPTURE_INPUT_BOUNDS,
             StorageAccess::ReadOnly => self.slot,
-            StorageAccess::ReadWrite => 128 + self.slot,
+            StorageAccess::ReadWrite => BUFFER_SRV_SLOTS as u32 + self.slot,
         }
     }
 
     pub const fn binding(self) -> u32 {
-        14 + self.bounds_index()
+        match self.bounds_index() {
+            CAPTURE_INPUT_BOUNDS => CAPTURE_INPUT_BINDING,
+            index => 14 + index,
+        }
     }
 }
 
@@ -607,9 +616,7 @@ impl Shader {
                     .iter()
                     .any(|buffer| buffer.slot == *slot)
             })
-            .ok_or_else(|| {
-                ShaderError::unsupported(0, "vertex capture requires a spare SRV slot")
-            })?;
+            .unwrap_or(CAPTURE_INPUT_SLOT);
         let input = StorageUse {
             slot: input_slot,
             ..wgsl::CAPTURE_INPUT

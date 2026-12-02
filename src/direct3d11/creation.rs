@@ -65,6 +65,25 @@ pub struct CreatedDevice {
     pub immediate_context: Option<ImmediateContext>,
 }
 
+pub struct CreatedSwapChain {
+    device: Device,
+    chain: dxgi::SwapChain,
+}
+
+impl CreatedSwapChain {
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn dxgi(&self) -> &dxgi::SwapChain {
+        &self.chain
+    }
+
+    pub fn dxgi_mut(&mut self) -> &mut dxgi::SwapChain {
+        &mut self.chain
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Profile {
     level: Option<FeatureLevel>,
@@ -109,7 +128,7 @@ pub async fn create_device_and_swap_chain(
     request: DeviceRequest<'_>,
     outputs: DeviceOutputs,
     swap_chain: Option<dxgi::SwapChainDesc>,
-) -> Result<(CreatedDevice, Option<dxgi::SwapChain>)> {
+) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
     prepare(factory, renderer, request, |levels| {
         qualify_feature_level(renderer, levels)
     })?
@@ -194,7 +213,7 @@ impl Prepared {
         renderer: &mut impl Renderer,
         outputs: DeviceOutputs,
         swap_chain: Option<dxgi::SwapChainDesc>,
-    ) -> Result<(CreatedDevice, Option<dxgi::SwapChain>)> {
+    ) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
         let Some(desc) = swap_chain else {
             return Ok((self.finish(renderer, outputs), None));
         };
@@ -205,7 +224,8 @@ impl Prepared {
             .parent()
             .create_swap_chain(device.dxgi_device(), renderer, desc)
             .await?;
-        Ok((self.output(Some(device), outputs), Some(chain)))
+        let created = self.output(Some(device.clone()), outputs);
+        Ok((created, Some(CreatedSwapChain { device, chain })))
     }
 }
 

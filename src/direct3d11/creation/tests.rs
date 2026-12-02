@@ -237,9 +237,28 @@ fn combined_creation_publishes_a_single_device_only_after_swap_chain_success() {
     let device = created.device.unwrap();
     assert_eq!(device.feature_level(), Some(FeatureLevel::Level11_0));
     assert!(device.same_object(&created.immediate_context.unwrap().device()));
-    assert!(
-        device
-            .dxgi_device()
-            .same_device(swap_chain.unwrap().device())
-    );
+    assert!(device.same_object(swap_chain.unwrap().device()));
+}
+
+#[test]
+fn swap_chain_only_keeps_the_d3d11_owner_available() {
+    let factory = factory();
+    let mut renderer = Backend::default();
+    let desc = dxgi::SwapChainDesc {
+        width: 8,
+        height: 8,
+        format: PixelFormat::Abgr8888,
+        buffer_count: 1,
+        effect: dxgi::SwapEffect::Discard,
+        output: dxgi::Output::Headless,
+    };
+    let prepared = prepare_supported(&factory, &renderer);
+    let (created, chain) =
+        ready(prepared.finish_with_swap_chain(&mut renderer, DeviceOutputs::default(), Some(desc)))
+            .unwrap();
+    assert!(created.device.is_none() && created.immediate_context.is_none());
+    let chain = chain.unwrap();
+    let device = chain.device();
+    let buffer = chain.dxgi().get_buffer(0).unwrap();
+    assert!(device.texture_from_back_buffer(buffer).is_ok());
 }

@@ -14,6 +14,7 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 
 mod draw;
+mod sampling;
 
 pub(super) const VERTEX_SLOTS: usize = 32;
 const CONSTANT_SLOTS: usize = 14;
@@ -65,6 +66,7 @@ impl ContextState {
 pub(super) struct Bindings {
     // Only external child handles retain the device. The context keeps their storage alive.
     target: Option<Rc<RenderTargetState>>,
+    resources: sampling::ResourceBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
     constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
@@ -103,11 +105,13 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.0.context_state().update(|bindings| {
+            let removed =
+                target.is_some_and(|view| bindings.resources.unbind_overlapping(view.1.image()));
             replace(
                 &mut bindings.target,
                 target.map(|view| view.1.clone()),
                 Rc::ptr_eq,
-            )
+            ) || removed
         });
         Ok(())
     }

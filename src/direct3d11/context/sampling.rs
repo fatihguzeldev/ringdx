@@ -1,0 +1,81 @@
+use super::{Error, ImmediateContext, Result, replace, stage_index};
+use crate::{
+    direct3d11::{FeatureLevel, ShaderResourceView, texture::ViewState},
+    graphics::Image,
+    shaders::ShaderStage,
+};
+use std::rc::Rc;
+
+const SHADER_RESOURCE_SLOTS: usize = 128;
+
+#[derive(Default)]
+pub(super) struct ResourceBindings {
+    pub(super) textures: [Vec<Option<Rc<ViewState>>>; 2],
+}
+
+impl ResourceBindings {
+    pub(super) fn unbind_overlapping(&mut self, target: &Image) -> bool {
+        let mut changed = false;
+        for view in self.textures.iter_mut().flatten() {
+            if view.as_ref().is_some_and(|view| view.covers(target)) {
+                *view = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+impl ImmediateContext {
+    pub fn set_shader_resource(
+        &self,
+        stage: ShaderStage,
+        slot: u32,
+        view: Option<&ShaderResourceView>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        let downlevel = self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3);
+        if downlevel && stage == ShaderStage::Vertex {
+            return Err(Error::UNSUPPORTED);
+        }
+        let slot = slot as usize;
+        if slot >= SHADER_RESOURCE_SLOTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let state = self.0.context_state();
+        let mut bindings = state.bindings.borrow_mut();
+        let view = view
+            .filter(|view| {
+                bindings
+                    .target
+                    .as_ref()
+                    .is_none_or(|target| !view.1.covers(target.image()))
+            })
+            .map(|view| view.1.clone());
+        let slots = &mut bindings.resources.textures[stage_index(stage)];
+        if let Some(missing) = (slot + 1).checked_sub(slots.len()).filter(|&n| n != 0) {
+            if view.is_none() {
+                return Ok(());
+            }
+            slots
+                .try_reserve(missing)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            slots.resize(slot + 1, None);
+        }
+        if replace(&mut slots[slot], view, Rc::ptr_eq) {
+            bindings.prepared = None;
+        }
+        Ok(())
+    }
+
+    pub fn shader_resource(&self, stage: ShaderStage, slot: u32) -> Option<ShaderResourceView> {
+        let bindings = self.0.context_state().bindings.borrow();
+        let view = bindings.resources.textures[stage_index(stage)]
+            .get(slot as usize)?
+            .clone()?;
+        Some(ShaderResourceView(self.0.clone(), view))
+    }
+}

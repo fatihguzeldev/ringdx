@@ -18,7 +18,7 @@ pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use queries::EventQuery;
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
-pub use texture::{Texture2DDesc, TextureBind, TextureData, TextureUsage};
+pub use texture::{ShaderResourceView, Texture2DDesc, TextureBind, TextureData, TextureUsage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);

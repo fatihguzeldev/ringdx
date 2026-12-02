@@ -936,3 +936,92 @@ fn owned_texture_mip_levels_use_native_row_pitch_and_update_order() {
         Err(Error::INVALID_ARGUMENT)
     );
 }
+
+#[test]
+fn shader_resource_binding_resolves_output_hazards_per_mip() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::PixelFormat,
+        shaders::ShaderStage,
+    };
+
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let queue = TestRenderer::default();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let texture = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 8,
+                height: 4,
+                mip_levels: 0,
+                format: PixelFormat::Argb8888,
+                bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let first = device.create_shader_resource_view(&texture, 0, 1).unwrap();
+    let last = device
+        .create_shader_resource_view(&texture, 1, u32::MAX)
+        .unwrap();
+    assert_eq!(last.most_detailed_mip(), 1);
+    assert_eq!(last.mip_levels(), 3);
+    assert!(last.resource().same_object(&texture));
+    assert!(sibling.create_shader_resource_view(&texture, 0, 1).is_err());
+    assert!(device.create_shader_resource_view(&texture, 1, 0).is_err());
+    assert!(device.create_shader_resource_view(&texture, 1, 4).is_err());
+    let target = device.create_render_target_view(&texture).unwrap();
+    let context = device.immediate_context();
+    context
+        .set_shader_resource(ShaderStage::Pixel, 2, Some(&first))
+        .unwrap();
+    context
+        .set_shader_resource(ShaderStage::Pixel, 3, Some(&last))
+        .unwrap();
+    assert!(
+        context
+            .shader_resource(ShaderStage::Pixel, 2)
+            .unwrap()
+            .same_object(&first)
+    );
+
+    context.set_render_target(Some(&target)).unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 2).is_none());
+    assert!(
+        context
+            .shader_resource(ShaderStage::Pixel, 3)
+            .unwrap()
+            .same_object(&last)
+    );
+    context
+        .set_shader_resource(ShaderStage::Pixel, 2, Some(&first))
+        .unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 2).is_none());
+    context.set_render_target(None).unwrap();
+    context
+        .set_shader_resource(ShaderStage::Pixel, 2, Some(&first))
+        .unwrap();
+    assert!(
+        context
+            .shader_resource(ShaderStage::Pixel, 2)
+            .unwrap()
+            .same_object(&first)
+    );
+    assert!(
+        context
+            .set_shader_resource(ShaderStage::Pixel, 128, None)
+            .is_err()
+    );
+    assert!(
+        sibling
+            .immediate_context()
+            .set_shader_resource(ShaderStage::Pixel, 2, Some(&first))
+            .is_err()
+    );
+    context.clear_state().unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 2).is_none());
+    assert!(context.shader_resource(ShaderStage::Pixel, 3).is_none());
+}

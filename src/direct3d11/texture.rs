@@ -5,6 +5,10 @@ use crate::{
 };
 use std::{ops::BitOr, rc::Rc};
 
+mod view;
+pub use view::ShaderResourceView;
+pub(super) use view::ViewState;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureBind(pub u32);
 
@@ -98,8 +102,9 @@ impl Device {
         if let Some(level) = self.feature_level() {
             max_extent = max_extent.min(level.minimum_limits().texture_2d);
             if level <= FeatureLevel::Level9_3
-                && desc.mip_levels > 1
-                && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two())
+                && (desc.bind.0 == 0
+                    || desc.mip_levels > 1
+                        && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two()))
             {
                 return Err(Error::INVALID_ARGUMENT);
             }

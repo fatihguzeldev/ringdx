@@ -136,7 +136,8 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
             &mut self,
             draw: &crate::graphics::modern::Draw<'_>,
         ) -> std::result::Result<(), RenderError> {
-            self.0.push(draw.streams[3].as_ref().unwrap().data[0]);
+            self.0
+                .push(draw.streams[3].as_ref().unwrap().data.host().unwrap()[0]);
             Ok(())
         }
     }

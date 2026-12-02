@@ -1,6 +1,6 @@
 use super::{
     Buffer, BufferBind, Device, Error, ImmediateContext, InputLayout, PixelShader,
-    RenderTargetView, Result, TextureStorage, VertexShader, resources::BufferStorage,
+    RenderTargetState, RenderTargetView, Result, VertexShader, resources::BufferStorage,
     shader::LayoutState,
 };
 use crate::{
@@ -64,7 +64,7 @@ impl ContextState {
 #[derive(Default)]
 pub(super) struct Bindings {
     // Only external child handles retain the device. The context keeps their storage alive.
-    target: Option<Rc<TextureStorage>>,
+    target: Option<Rc<RenderTargetState>>,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
     constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],

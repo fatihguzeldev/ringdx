@@ -12,11 +12,13 @@ mod features;
 pub mod queries;
 mod resources;
 mod shader;
+mod texture;
 pub use command_list::{CommandList, DeferredContext};
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use queries::EventQuery;
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
+pub use texture::{Texture2DDesc, TextureBind, TextureData, TextureUsage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Error(pub u32);
@@ -112,13 +114,27 @@ impl Device {
     }
 
     pub fn create_render_target_view(&self, resource: &Texture2D) -> Result<RenderTargetView> {
+        self.create_render_target_view_at_mip(resource, 0)
+    }
+
+    pub fn create_render_target_view_at_mip(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+    ) -> Result<RenderTargetView> {
         self.0.check_live()?;
-        if !self.same_object(&resource.device) || !resource.is_writable() {
+        if !self.same_object(&resource.device)
+            || !resource.is_writable()
+            || mip >= resource.desc().mip_levels
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(RenderTargetView(
             self.clone(),
-            Rc::new(resource.storage.clone()),
+            Rc::new(RenderTargetState {
+                resource: resource.storage.clone(),
+                mip,
+            }),
         ))
     }
 }
@@ -133,6 +149,7 @@ pub struct Texture2D {
 enum TextureStorage {
     BackBuffer(dxgi::BackBuffer),
     Shared(Rc<SharedTextureLease>),
+    Owned(Rc<texture::Allocation>),
 }
 
 impl Texture2D {
@@ -144,6 +161,7 @@ impl Texture2D {
         match (&self.storage, &other.storage) {
             (TextureStorage::BackBuffer(a), TextureStorage::BackBuffer(b)) => a.same_object(b),
             (TextureStorage::Shared(a), TextureStorage::Shared(b)) => Rc::ptr_eq(a, b),
+            (TextureStorage::Owned(a), TextureStorage::Owned(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -160,6 +178,7 @@ impl Texture2D {
         match &self.storage {
             TextureStorage::BackBuffer(buffer) => buffer.is_writable(),
             TextureStorage::Shared(_) => true,
+            TextureStorage::Owned(owned) => owned.desc.bind.contains(TextureBind::RENDER_TARGET),
         }
     }
 
@@ -170,21 +189,37 @@ impl Texture2D {
 
 impl TextureStorage {
     fn image(&self) -> &Image {
+        &self.levels()[0]
+    }
+
+    fn levels(&self) -> &[Image] {
         match self {
-            Self::BackBuffer(buffer) => buffer.image(),
-            Self::Shared(shared) => shared.image(),
+            Self::BackBuffer(buffer) => std::slice::from_ref(buffer.image()),
+            Self::Shared(shared) => std::slice::from_ref(shared.image()),
+            Self::Owned(owned) => &owned.levels,
         }
     }
 }
 
+struct RenderTargetState {
+    resource: TextureStorage,
+    mip: u32,
+}
+
+impl RenderTargetState {
+    fn image(&self) -> &Image {
+        &self.resource.levels()[self.mip as usize]
+    }
+}
+
 #[derive(Clone)]
-pub struct RenderTargetView(Device, Rc<TextureStorage>);
+pub struct RenderTargetView(Device, Rc<RenderTargetState>);
 
 impl RenderTargetView {
     pub fn resource(&self) -> Texture2D {
         Texture2D {
             device: self.0.clone(),
-            storage: self.1.as_ref().clone(),
+            storage: self.1.resource.clone(),
         }
     }
 

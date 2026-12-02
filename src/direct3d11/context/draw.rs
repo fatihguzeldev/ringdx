@@ -1,6 +1,6 @@
 use super::{
-    Bindings, CONSTANT_SLOTS, ContextState, Error, ImmediateContext, LayoutState, Result,
-    TextureStorage, stage_index,
+    Bindings, CONSTANT_SLOTS, ContextState, Error, ImmediateContext, LayoutState,
+    RenderTargetState, Result, stage_index,
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, shader_error},
@@ -13,7 +13,7 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 pub(super) struct PreparedDraw {
-    target: Rc<TextureStorage>,
+    target: Rc<RenderTargetState>,
     pipeline: Rc<modern::Pipeline>,
     streams: Vec<Option<Stream>>,
     indices: Option<Elements>,

@@ -807,3 +807,132 @@ fn legacy_reopen_checks_the_renderer_even_for_matching_adapter_guids() {
         Err(d3d9::Error::INVALID_CALL)
     ));
 }
+
+#[test]
+fn owned_texture_mip_levels_use_native_row_pitch_and_update_order() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{PixelFormat, Rect},
+    };
+
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let desc = Texture2DDesc {
+        width: 3,
+        height: 2,
+        mip_levels: 0,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+        usage: TextureUsage::Default,
+    };
+    let levels = [
+        TextureData {
+            bytes: &[0; 28],
+            row_pitch: 16,
+        },
+        TextureData {
+            bytes: &[19, 23, 29, 31],
+            row_pitch: 8,
+        },
+    ];
+    let texture = device.create_texture_2d(desc, Some(&levels)).unwrap();
+    assert_eq!(texture.desc().mip_levels, 2);
+    assert_eq!(texture.desc().bind, desc.bind);
+    assert_eq!(texture.dimensions(), (3, 2));
+    assert!(texture.same_object(&texture.clone()));
+    assert!(sibling.create_render_target_view(&texture).is_err());
+    let mip_one = device
+        .create_render_target_view_at_mip(&texture, 1)
+        .unwrap();
+    let context = device.immediate_context();
+    context
+        .clear_render_target_view(&mut queue, &mip_one, [0.0; 4])
+        .unwrap();
+    let image = queue.clears[0].0.clone();
+    assert_eq!((image.width(), image.height()), (1, 1));
+    assert_eq!(image.try_read(|v| v.to_vec()).unwrap(), [19, 23, 29, 31]);
+    assert!(mip_one.resource().same_object(&texture));
+    assert!(
+        device
+            .create_render_target_view_at_mip(&texture, 2)
+            .is_err()
+    );
+    let contents = TextureData {
+        bytes: &[3, 5, 7, 11],
+        row_pitch: 4,
+    };
+    context
+        .update_texture_2d(&mut queue, &texture, 1, None, contents)
+        .unwrap();
+    assert_eq!(queue.submissions, 1);
+    assert_eq!(image.try_read(|v| v.to_vec()).unwrap(), [3, 5, 7, 11]);
+    assert_eq!(
+        context.update_texture_2d(
+            &mut queue,
+            &texture,
+            1,
+            Some(Rect {
+                left: 1,
+                top: 0,
+                right: 1,
+                bottom: 1
+            }),
+            TextureData {
+                bytes: &[],
+                row_pitch: 0
+            },
+        ),
+        Ok(())
+    );
+    assert_eq!(queue.submissions, 1);
+
+    let base = device.create_render_target_view(&texture).unwrap();
+    context
+        .clear_render_target_view(&mut queue, &base, [0.0; 4])
+        .unwrap();
+    context
+        .update_texture_2d(
+            &mut queue,
+            &texture,
+            0,
+            Some(Rect {
+                left: 1,
+                top: 0,
+                right: 2,
+                bottom: 2,
+            }),
+            TextureData {
+                bytes: &[1, 2, 3, 4, 99, 99, 99, 99, 5, 6, 7, 8],
+                row_pitch: 8,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        queue.clears[1].0.try_read(|v| v.to_vec()).unwrap(),
+        [
+            0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 7, 8, 0, 0, 0, 0
+        ]
+    );
+    assert_eq!(queue.submissions, 2);
+
+    let immutable = Texture2DDesc {
+        usage: TextureUsage::Immutable,
+        bind: TextureBind::SHADER_RESOURCE,
+        ..desc
+    };
+    assert!(device.create_texture_2d(immutable, None).is_err());
+    assert!(
+        device
+            .create_texture_2d(immutable, Some(&levels[..1]))
+            .is_err()
+    );
+    let immutable = device.create_texture_2d(immutable, Some(&levels)).unwrap();
+    assert!(device.create_render_target_view(&immutable).is_err());
+    assert_eq!(
+        context.update_texture_2d(&mut queue, &immutable, 1, None, contents),
+        Err(Error::INVALID_ARGUMENT)
+    );
+}

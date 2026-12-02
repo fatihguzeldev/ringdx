@@ -495,7 +495,7 @@ impl Renderer {
         let view = expanded.create_view(&Default::default());
         let pipeline = self.program.textures.normalized_uploads[index].get_or_insert_with(|| {
             let source = concat!(
-                include_str!("../normalized_color.wgsl"),
+                include_str!("../../graphics/normalized_color.wgsl"),
                 include_str!("normalized16.wgsl"),
             )
             .replace("EXPANDED_FORMAT", token);

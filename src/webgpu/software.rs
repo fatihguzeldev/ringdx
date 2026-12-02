@@ -19,7 +19,7 @@ const SAMPLES: u32 = 8;
 const RASTER: &str = include_str!("software_raster.wgsl");
 const OUTPUT: &str = include_str!("software_output.wgsl");
 const COLOR: &str = concat!(
-    include_str!("normalized_color.wgsl"),
+    include_str!("../graphics/normalized_color.wgsl"),
     include_str!("software_color.wgsl"),
 );
 

@@ -119,7 +119,7 @@ impl Renderer {
             };
             let pipeline =
                 self.software.depth_view.kernels[index][shape].get_or_insert_with(|| {
-                    let format = include_str!("../normalized_color.wgsl");
+                    let format = include_str!("../../graphics/normalized_color.wgsl");
                     let template = include_str!("depth_view.wgsl");
                     let source = if packed {
                         let read = include_str!("depth_view_words.wgsl");

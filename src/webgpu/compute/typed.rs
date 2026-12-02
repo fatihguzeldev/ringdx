@@ -14,7 +14,7 @@ mod atomic;
 use atomic::{AtomicPlanes, META_BINDING_BASE};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) struct Format(W, &'static str);
+pub(in crate::webgpu) struct Format(W, &'static str);
 
 impl Format {
     fn select(value: TypedFormat, features: wgpu::Features) -> Option<Self> {
@@ -59,7 +59,7 @@ impl Format {
         }
     }
 
-    pub(super) fn wgsl(self) -> &'static str {
+    pub(in crate::webgpu) fn wgsl(self) -> &'static str {
         self.1
     }
 }
@@ -68,17 +68,46 @@ pub(in crate::webgpu) fn support(value: TypedFormat, features: wgpu::Features, r
     Format::select(value, features).is_some_and(|format| format.supports(features, read))
 }
 
-pub(super) type Formats = [Option<Format>; 8];
+pub(in crate::webgpu) type Formats = [Option<Format>; 8];
 
 pub(super) struct Bindings {
     pub(super) group: wgpu::BindGroup,
-    images: [Vec<u64>; 8],
-    layers: Vec<Transfer>,
-    atomics: Vec<AtomicPlanes>,
+    pub(super) resources: Resources,
 }
 
-impl Bindings {
-    pub(super) fn uses_image(&self, id: u64) -> bool {
+pub(in crate::webgpu) struct Resources {
+    images: [Vec<u64>; 8],
+    views: Vec<(u32, wgpu::TextureView)>,
+    layers: Vec<Transfer>,
+    atomics: Vec<(u32, AtomicPlanes)>,
+}
+
+impl Resources {
+    pub(in crate::webgpu) fn entries(
+        &self,
+        base: u32,
+    ) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
+        self.views
+            .iter()
+            .map(move |(slot, gpu)| wgpu::BindGroupEntry {
+                binding: base + slot,
+                resource: wgpu::BindingResource::TextureView(gpu),
+            })
+            .chain(self.atomics.iter().flat_map(move |(slot, atomic)| {
+                [
+                    wgpu::BindGroupEntry {
+                        binding: base + slot,
+                        resource: atomic.data.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: base + META_BINDING_BASE + slot,
+                        resource: atomic.shape.as_entire_binding(),
+                    },
+                ]
+            }))
+    }
+
+    pub(in crate::webgpu) fn uses_image(&self, id: u64) -> bool {
         self.images.iter().any(|images| images.contains(&id))
     }
 
@@ -90,50 +119,91 @@ impl Bindings {
         self.layers
             .iter()
             .map(Transfer::scratch_bytes)
-            .chain(self.atomics.iter().map(AtomicPlanes::scratch_bytes))
+            .chain(self.atomics.iter().map(|(_, plane)| plane.scratch_bytes()))
             .sum()
     }
 
-    pub(super) fn copy_in(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub(in crate::webgpu) fn copy_in(&self, encoder: &mut wgpu::CommandEncoder) {
         for transfer in &self.layers {
             transfer.copy(encoder, true);
         }
-        for atomic in &self.atomics {
+        for (_, atomic) in &self.atomics {
             atomic.copy(encoder, true);
         }
     }
 
-    pub(super) fn copy_out(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub(in crate::webgpu) fn copy_out(&self, encoder: &mut wgpu::CommandEncoder) {
         for transfer in &self.layers {
             if transfer.write {
                 transfer.copy(encoder, false);
             }
         }
-        for atomic in &self.atomics {
+        for (_, atomic) in &self.atomics {
             atomic.copy(encoder, false);
         }
     }
 }
 
-pub(super) struct Inputs<'a> {
-    pub(super) formats: Formats,
+#[derive(Clone, Copy)]
+struct Slots {
+    group: u32,
+    binding_base: u32,
+}
+
+impl Slots {
+    const COMPUTE: Self = Self {
+        group: crate::shaders::dxbc::STORAGE_TEXTURE_GROUP,
+        binding_base: 0,
+    };
+}
+
+pub(in crate::webgpu) struct Inputs<'a> {
+    pub(in crate::webgpu) formats: Formats,
     views: [Option<StorageTexture<'a>>; 8],
+    textures: u32,
+    atomics: u32,
 }
 
 impl<'a> Inputs<'a> {
     pub(super) fn new(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
+        let inputs = Self::prepare(
+            renderer,
+            dispatch.shader.storage_textures(),
+            |slot| dispatch.storage_textures.get(slot).copied().flatten(),
+            dispatch
+                .textures
+                .iter()
+                .flatten()
+                .flat_map(|view| view.levels.iter()),
+            Slots::COMPUTE,
+        )?;
+        let storage = dispatch.shader.storage_buffers().len() as u32;
+        let counters = u32::from(super::uses_counters(dispatch.shader));
+        let uniforms = dispatch.shader.constant_buffers().len() as u32
+            + u32::from(storage != 0)
+            + u32::from(dispatch.shader.uses_texture_load());
+        inputs.validate_budget(renderer, storage + counters, uniforms)?;
+        Ok(inputs)
+    }
+
+    fn prepare(
+        renderer: &Renderer,
+        bindings: &[StorageTextureUse],
+        view_at: impl Fn(usize) -> Option<StorageTexture<'a>>,
+        read_images: impl Iterator<Item = &'a Image>,
+        slots: Slots,
+    ) -> Result<Self> {
         let mut inputs = Self {
             formats: [None; 8],
             views: [None; 8],
+            textures: 0,
+            atomics: 0,
         };
         let features = renderer.device.features();
-        let mut used = 0;
-        let mut textures = 0;
-        let mut atomic_buffers = 0;
         let mut ids = std::collections::HashSet::new();
-        for &binding in dispatch.shader.storage_textures() {
+        for &binding in bindings {
             let slot = binding.slot as usize;
-            let Some(view) = dispatch.storage_textures.get(slot).copied().flatten() else {
+            let Some(view) = view_at(slot) else {
                 continue;
             };
             let head = view.images.first().ok_or(RenderError::InvalidCall)?;
@@ -161,26 +231,26 @@ impl<'a> Inputs<'a> {
             if view.images.len() > layered_limit as usize
                 || view.dimension == TextureDimension::D3
                     && head.width().max(head.height()) > layered_limit
-                || binding.slot >= renderer.limits.max_bindings_per_bind_group
-                || renderer.limits.max_bind_groups <= crate::shaders::dxbc::STORAGE_TEXTURE_GROUP
+                || slots.binding_base + binding.slot >= renderer.limits.max_bindings_per_bind_group
+                || renderer.limits.max_bind_groups <= slots.group
             {
                 return Err(RenderError::Unsupported);
             }
             if binding.atomic() {
                 if !matches!(format.0, W::R32Uint | W::R32Sint)
-                    || META_BINDING_BASE + binding.slot
+                    || slots.binding_base + META_BINDING_BASE + binding.slot
                         >= renderer.limits.max_bindings_per_bind_group
                 {
                     return Err(RenderError::Unsupported);
                 }
-                atomic_buffers += 1;
+                inputs.atomics += 1;
             } else {
                 if binding.read && !renderer.read_write_storage_textures
                     || !format.supports(features, binding.read)
                 {
                     return Err(RenderError::Unsupported);
                 }
-                textures += 1;
+                inputs.textures += 1;
             }
             ids.try_reserve(view.images.len())
                 .map_err(|_| RenderError::OutOfMemory)?;
@@ -198,34 +268,33 @@ impl<'a> Inputs<'a> {
             }
             inputs.formats[slot] = Some(format);
             inputs.views[slot] = Some(view);
-            used += 1;
         }
-        if used != 0
-            && dispatch
-                .textures
-                .iter()
-                .flatten()
-                .flat_map(|view| view.levels.iter())
+        if !ids.is_empty()
+            && read_images
+                .into_iter()
                 .any(|image| ids.contains(&image.id()))
         {
             return Err(RenderError::InvalidCall);
         }
-        let storage = dispatch.shader.storage_buffers().len() as u32;
-        let counters = u32::from(super::uses_counters(dispatch.shader));
-        let uniforms = dispatch.shader.constant_buffers().len() as u32
-            + u32::from(storage != 0)
-            + u32::from(dispatch.shader.uses_texture_load());
-        if textures > renderer.limits.max_storage_textures_per_shader_stage
-            || storage + counters + atomic_buffers
-                > renderer.limits.max_storage_buffers_per_shader_stage
-            || uniforms + atomic_buffers > renderer.limits.max_uniform_buffers_per_shader_stage
-        {
-            return Err(RenderError::Unsupported);
-        }
         Ok(inputs)
     }
 
-    pub(super) fn images(&self) -> impl Iterator<Item = &'a Image> + '_ {
+    pub(in crate::webgpu) fn validate_budget(
+        &self,
+        renderer: &Renderer,
+        storage: u32,
+        uniforms: u32,
+    ) -> Result<()> {
+        if self.textures > renderer.limits.max_storage_textures_per_shader_stage
+            || storage + self.atomics > renderer.limits.max_storage_buffers_per_shader_stage
+            || uniforms + self.atomics > renderer.limits.max_uniform_buffers_per_shader_stage
+        {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(())
+    }
+
+    pub(in crate::webgpu) fn images(&self) -> impl Iterator<Item = &'a Image> + '_ {
         self.views
             .iter()
             .flatten()
@@ -233,16 +302,18 @@ impl<'a> Inputs<'a> {
     }
 
     pub(super) fn matches(&self, binding: &Bindings) -> bool {
+        self.matches_resources(&binding.resources)
+    }
+
+    pub(in crate::webgpu) fn matches_resources(&self, resources: &Resources) -> bool {
         self.views
             .iter()
-            .zip(&binding.images)
+            .zip(&resources.images)
             .all(|(view, previous)| {
-                view.as_ref().is_none_or(|view| {
-                    view.images
-                        .iter()
-                        .map(Image::id)
-                        .eq(previous.iter().copied())
-                })
+                view.iter()
+                    .flat_map(|view| view.images)
+                    .map(Image::id)
+                    .eq(previous.iter().copied())
             })
     }
 
@@ -252,10 +323,27 @@ impl<'a> Inputs<'a> {
         layout: &wgpu::BindGroupLayout,
         shader: &crate::shaders::dxbc::ComputeShader,
     ) -> Result<Bindings> {
+        let resources = self.resources(renderer, shader.storage_textures())?;
+        let entries: Vec<_> = resources.entries(Slots::COMPUTE.binding_base).collect();
+        let group = renderer
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D compute typed unordered access textures"),
+                layout,
+                entries: &entries,
+            });
+        Ok(Bindings { group, resources })
+    }
+
+    pub(in crate::webgpu) fn resources(
+        &self,
+        renderer: &Renderer,
+        bindings: &[StorageTextureUse],
+    ) -> Result<Resources> {
         let mut layers = Vec::new();
         let mut atomics = Vec::new();
         let mut views = Vec::new();
-        for binding in shader.storage_textures() {
+        for binding in bindings {
             let slot = binding.slot as usize;
             let Some(view) = self.views[slot] else {
                 continue;
@@ -281,34 +369,8 @@ impl<'a> Inputs<'a> {
             };
             views.push((binding.slot, gpu));
         }
-        let entries = views
-            .iter()
-            .map(|(slot, gpu)| wgpu::BindGroupEntry {
-                binding: *slot,
-                resource: wgpu::BindingResource::TextureView(gpu),
-            })
-            .chain(atomics.iter().flat_map(|(slot, atomic)| {
-                [
-                    wgpu::BindGroupEntry {
-                        binding: *slot,
-                        resource: atomic.data.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: META_BINDING_BASE + slot,
-                        resource: atomic.shape.as_entire_binding(),
-                    },
-                ]
-            }))
-            .collect::<Vec<_>>();
-        let group = renderer
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Direct3D compute typed unordered access textures"),
-                layout,
-                entries: &entries,
-            });
-        Ok(Bindings {
-            group,
+        Ok(Resources {
+            views,
             images: self.views.map(|view| {
                 view.into_iter()
                     .flat_map(|view| view.images)
@@ -316,7 +378,7 @@ impl<'a> Inputs<'a> {
                     .collect()
             }),
             layers,
-            atomics: atomics.into_iter().map(|(_, atomic)| atomic).collect(),
+            atomics,
         })
     }
 }
@@ -435,12 +497,37 @@ pub(super) fn layout(
     bindings: &[StorageTextureUse],
 ) -> Option<wgpu::BindGroupLayout> {
     let mut entries = Vec::new();
+    extend_layout(
+        &mut entries,
+        formats,
+        bindings,
+        0,
+        wgpu::ShaderStages::COMPUTE,
+    );
+    (!entries.is_empty()).then(|| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Direct3D compute typed unordered access layout"),
+            entries: &entries,
+        })
+    })
+}
+
+pub(in crate::webgpu) fn extend_layout(
+    entries: &mut Vec<wgpu::BindGroupLayoutEntry>,
+    formats: &Formats,
+    bindings: &[StorageTextureUse],
+    base: u32,
+    visibility: wgpu::ShaderStages,
+) {
     for binding in bindings {
         let Some(Format(format, _)) = formats[binding.slot as usize] else {
             continue;
         };
         if binding.atomic() {
-            entries.extend(AtomicPlanes::layout(binding.slot));
+            entries.extend(AtomicPlanes::layout(base + binding.slot).map(|mut entry| {
+                entry.visibility = visibility;
+                entry
+            }));
             continue;
         }
         let access = match (binding.read, binding.write) {
@@ -449,8 +536,8 @@ pub(super) fn layout(
             _ => Access::WriteOnly,
         };
         entries.push(wgpu::BindGroupLayoutEntry {
-            binding: binding.slot,
-            visibility: wgpu::ShaderStages::COMPUTE,
+            binding: base + binding.slot,
+            visibility,
             ty: wgpu::BindingType::StorageTexture {
                 access,
                 format,
@@ -459,10 +546,4 @@ pub(super) fn layout(
             count: None,
         });
     }
-    (!entries.is_empty()).then(|| {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Direct3D compute typed unordered access layout"),
-            entries: &entries,
-        })
-    })
 }

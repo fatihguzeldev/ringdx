@@ -505,12 +505,16 @@ impl Renderer {
 
 impl Command {
     fn requires_transfers(&self) -> bool {
-        self.counters.is_some() || self.typed.as_ref().is_some_and(|typed| typed.transfers())
+        self.counters.is_some()
+            || self
+                .typed
+                .as_ref()
+                .is_some_and(|typed| typed.resources.transfers())
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(typed) = &self.typed {
-            typed.copy_in(encoder);
+            typed.resources.copy_in(encoder);
         }
         if let Some(counters) = &self.counters {
             counters.transfer(encoder, true);
@@ -539,7 +543,7 @@ impl Command {
             counters.transfer(encoder, false);
         }
         if let Some(typed) = &self.typed {
-            typed.copy_out(encoder);
+            typed.resources.copy_out(encoder);
         }
     }
 
@@ -563,7 +567,7 @@ impl State {
                 || command
                     .typed
                     .as_ref()
-                    .is_some_and(|binding| binding.uses_image(id))
+                    .is_some_and(|binding| binding.resources.uses_image(id))
         })
     }
 
@@ -573,14 +577,14 @@ impl State {
         bindings: &Rc<typed::Bindings>,
     ) {
         const LAYERED_SCRATCH_CACHE_BYTES: u64 = 64 << 20;
-        let bytes = bindings.scratch_bytes();
+        let bytes = bindings.resources.scratch_bytes();
         if bytes != 0
             && bytes
                 + self
                     .pipelines
                     .values()
                     .filter_map(|pipeline| pipeline.last_typed.as_ref())
-                    .map(|bound| bound.scratch_bytes())
+                    .map(|bound| bound.resources.scratch_bytes())
                     .sum::<u64>()
                 > LAYERED_SCRATCH_CACHE_BYTES
         {
@@ -588,7 +592,7 @@ impl State {
                 if pipeline
                     .last_typed
                     .as_ref()
-                    .is_some_and(|bound| bound.transfers())
+                    .is_some_and(|bound| bound.resources.transfers())
                 {
                     pipeline.last_typed = None;
                 }

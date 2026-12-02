@@ -1,4 +1,7 @@
-use super::{ClassBinding, ClassLinkage, MAX_INTERFACES};
+use super::{
+    ClassBinding, ClassLinkage, MAX_INTERFACES,
+    program_resources::{KnownTemps, ResourceDecls, immediate_index},
+};
 use crate::shaders::{
     ShaderError,
     dxbc::container::{Chunk, Parts},
@@ -23,13 +26,13 @@ const FUNCTION_TABLE: u32 = 145;
 const INTERFACE: u32 = 146;
 
 #[derive(Clone, Copy)]
-struct Packet<'a> {
-    words: &'a [u32],
-    offset: usize,
+pub(super) struct Packet<'a> {
+    pub(super) words: &'a [u32],
+    pub(super) offset: usize,
 }
 
 impl Packet<'_> {
-    fn opcode(self) -> u32 {
+    pub(super) fn opcode(self) -> u32 {
         self.words[0] & 2047
     }
 
@@ -37,7 +40,7 @@ impl Packet<'_> {
         self.words[0] & 0x00ff_f800
     }
 
-    fn invalid(self, message: &'static str) -> ShaderError {
+    pub(super) fn invalid(self, message: &'static str) -> ShaderError {
         ShaderError::invalid(self.offset, message)
     }
 }
@@ -94,10 +97,16 @@ pub fn specialize_class_linkage(
         bindings,
         words: vec![version, 0],
         calls: Vec::new(),
+        resources: ResourceDecls::default(),
+        remaining_words: MAX_WORDS,
     };
     for packet in &program.main {
-        expansion.emit(*packet)?;
+        expansion
+            .resources
+            .declaration(*packet, expansion.words.len());
+        expansion.emit(*packet, &mut KnownTemps::default())?;
     }
+    expansion.resources.add_missing(&mut expansion.words);
     expansion.words[1] = expansion.words.len() as u32;
     parts.with_specialized_program(bytes, &expansion.words)
 }
@@ -360,46 +369,68 @@ struct Expansion<'a, 'b> {
     bindings: &'a [ClassBinding],
     words: Vec<u32>,
     calls: Vec<u32>,
+    resources: ResourceDecls,
+    remaining_words: usize,
 }
 
 impl<'a, 'b> Expansion<'a, 'b> {
     fn append(&mut self, words: &[u32], at: usize) -> Result<(), ShaderError> {
-        if self.words.len() + words.len() > MAX_WORDS {
-            return Err(ShaderError::unsupported(
-                at,
-                "specialized DXBC program exceeds word limit",
-            ));
-        }
+        self.remaining_words = self
+            .remaining_words
+            .checked_sub(words.len())
+            .ok_or_else(|| {
+                ShaderError::unsupported(at, "specialized DXBC program exceeds word limit")
+            })?;
         self.words.extend_from_slice(words);
         Ok(())
     }
 
-    fn emit(&mut self, packet: Packet<'b>) -> Result<(), ShaderError> {
+    fn emit(&mut self, packet: Packet<'b>, temps: &mut KnownTemps) -> Result<(), ShaderError> {
         if packet.opcode() != FCALL {
             return self.append(packet.words, packet.offset);
         }
         let call = self.program.call(packet)?;
         if call.relative.is_empty() {
-            return self.emit_case(&call, call.base, packet.offset);
+            return self.emit_case(&call, call.base, packet.offset, temps);
+        }
+        let mut cases = BTreeMap::<Vec<u32>, Vec<u32>>::new();
+        for slot in 0..call.interface.count {
+            let relative = slot.wrapping_sub(call.base);
+            let mut known = temps.clone();
+            known.assume(call.relative, relative);
+            let start = self.words.len();
+            self.emit_case(&call, slot, packet.offset, &mut known)?;
+            let words = self.words.split_off(start);
+            cases.entry(words).or_default().push(relative);
+        }
+        temps.clear();
+        if cases.len() == 1 {
+            return self.append(cases.first_key_value().unwrap().0, packet.offset);
         }
         let mut switch = vec![SWITCH | ((1 + call.relative.len()) as u32) << 24];
         switch.extend_from_slice(call.relative);
         self.append(&switch, packet.offset)?;
-        for slot in 0..call.interface.count {
-            self.append(
-                &[CASE | (3 << 24), 0x4001, slot.wrapping_sub(call.base)],
-                packet.offset,
-            )?;
-            self.emit_case(&call, slot, packet.offset)?;
+        for (words, labels) in cases {
+            for &index in &labels {
+                self.append(&[CASE | (3 << 24), 0x4001, index], packet.offset)?;
+            }
+            // Out-of-range selection is undefined. Use one existing method for the fallback.
+            if labels.contains(&0u32.wrapping_sub(call.base)) {
+                self.append(&[DEFAULT | (1 << 24)], packet.offset)?;
+            }
+            self.append(&words, packet.offset)?;
             self.append(&[BREAK | (1 << 24)], packet.offset)?;
         }
-        // Out-of-range selection is undefined. The fallback also keeps merged shader registers defined.
-        self.append(&[DEFAULT | (1 << 24)], packet.offset)?;
-        self.emit_case(&call, 0, packet.offset)?;
-        self.append(&[BREAK | (1 << 24), ENDSWITCH | (1 << 24)], packet.offset)
+        self.append(&[ENDSWITCH | (1 << 24)], packet.offset)
     }
 
-    fn emit_case(&mut self, call: &Call<'_, 'b>, slot: u32, at: usize) -> Result<(), ShaderError> {
+    fn emit_case(
+        &mut self,
+        call: &Call<'_, 'b>,
+        slot: u32,
+        at: usize,
+        temps: &mut KnownTemps,
+    ) -> Result<(), ShaderError> {
         let table = self.tables[(call.interface.location + slot) as usize];
         if call.interface.tables.binary_search(&table).is_err() {
             return Err(ShaderError::invalid(
@@ -418,9 +449,10 @@ impl<'a, 'b> Expansion<'a, 'b> {
         let packets = &self.program.functions[&body];
         for &packet in &packets[..packets.len() - 1] {
             if packet.opcode() == FCALL {
-                self.emit(packet)?;
+                self.emit(packet, temps)?;
             } else {
-                let rewritten = self.rewrite_this(packet)?;
+                let rewritten = self.rewrite(packet, temps)?;
+                temps.observe(&rewritten);
                 self.append(&rewritten, packet.offset)?;
             }
         }
@@ -428,7 +460,7 @@ impl<'a, 'b> Expansion<'a, 'b> {
         Ok(())
     }
 
-    fn rewrite_this(&self, packet: Packet<'b>) -> Result<Vec<u32>, ShaderError> {
+    fn rewrite(&mut self, packet: Packet<'b>, temps: &KnownTemps) -> Result<Vec<u32>, ShaderError> {
         let header = extended_end(packet.words, 0)
             .ok_or_else(|| packet.invalid("invalid DXBC extended class opcode"))?;
         let mut output = packet.words[..header].to_vec();
@@ -439,26 +471,21 @@ impl<'a, 'b> Expansion<'a, 'b> {
             let operand = &packet.words[offset..end];
             let token = operand[0];
             if (token >> 12) & 255 == 29 {
-                let index = extended_end(operand, 0).unwrap();
-                let &[index] = &operand[index..] else {
-                    return Err(ShaderError::unsupported(
-                        packet.offset,
-                        "relative DXBC this pointer",
-                    ));
-                };
-                if (token >> 20) & 2047 != 1 {
-                    return Err(ShaderError::unsupported(
-                        packet.offset,
-                        "relative DXBC this pointer",
-                    ));
+                let start = extended_end(operand, 0).unwrap();
+                if (token >> 20) & 3 != 1 || token & 3 != 2 {
+                    return Err(packet.invalid("invalid DXBC this pointer operand"));
                 }
+                let index = immediate_index(&operand[start..], (token >> 22) & 7, temps)
+                    .ok_or_else(|| {
+                        ShaderError::unsupported(packet.offset, "unresolved DXBC this pointer")
+                    })?;
                 let binding = self
                     .bindings
                     .get(index as usize)
                     .ok_or_else(|| packet.invalid("unknown DXBC this pointer"))?;
                 let offsets = binding.offsets;
                 output.push((token & 0x8000_0fff) | 0x4000);
-                output.extend_from_slice(&operand[1..operand.len() - 1]);
+                output.extend_from_slice(&operand[1..start]);
                 output.extend([
                     offsets.constant_buffer,
                     offsets.constant_vector,
@@ -466,7 +493,8 @@ impl<'a, 'b> Expansion<'a, 'b> {
                     offsets.sampler,
                 ]);
             } else {
-                output.extend_from_slice(operand);
+                self.resources
+                    .rewrite(packet, operand, temps, &mut output)?;
             }
             offset = end;
         }
@@ -481,7 +509,7 @@ impl<'a, 'b> Expansion<'a, 'b> {
     }
 }
 
-fn extended_end(words: &[u32], start: usize) -> Option<usize> {
+pub(super) fn extended_end(words: &[u32], start: usize) -> Option<usize> {
     let mut end = start;
     while words.get(end)? >> 31 != 0 {
         end += 1;
@@ -489,7 +517,7 @@ fn extended_end(words: &[u32], start: usize) -> Option<usize> {
     Some(end + 1)
 }
 
-fn operand_end(words: &[u32], start: usize) -> Option<usize> {
+pub(super) fn operand_end(words: &[u32], start: usize) -> Option<usize> {
     fn parse(words: &[u32], start: usize, depth: usize) -> Option<usize> {
         if depth > 1 {
             return None;

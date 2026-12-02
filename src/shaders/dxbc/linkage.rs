@@ -5,6 +5,7 @@ use super::{
 use std::collections::HashMap;
 
 mod program;
+mod program_resources;
 pub use program::specialize_class_linkage;
 
 pub(super) const MAX_INTERFACES: u32 = 253;

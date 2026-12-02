@@ -654,14 +654,25 @@ impl Probe {
             let depth_view = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
             ctx.set_render_targets(Some(&color), Some(&depth_view))
                 .map_err(js)?;
-            for (input, bias, clamp, clip, clear_depth, passes) in [
-                (&outside_depth, 0, 0., true, 0.75, false),
-                (&outside_depth, 0, 0., false, 0.75, true),
-                (&buffer, 8_388_608, 0., true, 0.75, false),
-                (&buffer, 8_388_608, 0.125, true, 0.75, true),
-                (&buffer, -8_388_608, 0., true, 0.25, true),
-                (&buffer, -8_388_608, -0.125, true, 0.25, false),
+            for (input, bias, clamp, clip, near, far, clear_depth, passes) in [
+                (&outside_depth, 0, 0., true, 0., 1., 0.75, false),
+                (&outside_depth, 0, 0., false, 0., 1., 0.75, true),
+                (&outside_depth, 0, 0., false, 0.25, 0.75, 0.125, false),
+                (&outside_depth, 0, 0., false, 0.25, 0.75, 0.75, true),
+                (&buffer, 8_388_608, 0., true, 0., 1., 0.75, false),
+                (&buffer, 8_388_608, 0.125, true, 0., 1., 0.75, true),
+                (&buffer, -8_388_608, 0., true, 0., 1., 0.25, true),
+                (&buffer, -8_388_608, -0.125, true, 0., 1., 0.25, false),
             ] {
+                ctx.set_viewport(Some(Viewport {
+                    x: 0.,
+                    y: 0.,
+                    width: 2.,
+                    height: 2.,
+                    near,
+                    far,
+                }))
+                .map_err(js)?;
                 let state = device
                     .create_rasterizer_state_with_options(
                         RasterizerDesc {
@@ -703,7 +714,7 @@ impl Probe {
                     .any(|pixel| pixel != expected)
                 {
                     return Err(js(format!(
-                        "{samples}x clip={clip}, bias={bias}, clamp={clamp}: expected {expected:?}"
+                        "{samples}x clip={clip}, bias={bias}, clamp={clamp}, viewport depth {near}..{far}: expected {expected:?}"
                     )));
                 }
                 read.unmap().map_err(js)?;

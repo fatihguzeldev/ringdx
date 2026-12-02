@@ -33,6 +33,13 @@ struct SoftwareParams {
 @group(0) @binding(6) var<storage, read> captured_vertex_count: u32;
 var<workgroup> tile_count: atomic<u32>;
 
+fn software_depth_range(depth: f32) -> f32 {
+    if draw_params.color_words.z == 0u {
+        return clamp(depth, draw_params.depth_range.x, draw_params.depth_range.y);
+    }
+    return depth;
+}
+
 fn triangle_count() -> u32 {
     if draw_params.assembly.y == 0u { return draw_params.geometry.x; }
     let first = draw_params.assembly.x;
@@ -217,7 +224,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                 incoming_depth[index] = pixel_result.depth;
             }
             if draw_params.depth_state.w == 0u {
-                incoming_depth[index] = raster_depth_at(triangle, location);
+                incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location));
             }
         }
         let visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);

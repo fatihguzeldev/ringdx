@@ -209,6 +209,8 @@ fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples
 fn software_pixel(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     if any(pixel >= draw_params.scissor.zw) { return 0u; }
+    let rows = primitive_count();
+    if rows == 0u { return 0u; }
     let center = vec2<i32>(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
     let full_mask = (1u << samples) - 1u;
@@ -243,7 +245,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     var passed = 0u;
     let wireframe = software_wireframe();
     let edges = select(1u, 3u, wireframe);
-    let count = primitive_count() * edges;
+    let count = rows * edges;
     for (var item = 0u; item < count; item++) {
         let primitive = primitives[item];
         let row = item / edges;

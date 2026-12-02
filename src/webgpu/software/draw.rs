@@ -4,7 +4,7 @@ use crate::{
         Cull, Image, Rect, RenderError, StencilState,
         modern::{
             BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, Pipeline, SoftwareStages,
-            StorageView,
+            SoftwareVertex, StorageView,
         },
         programmable::{Assembly, Blend, FillMode},
     },
@@ -27,13 +27,25 @@ const PRIMITIVE_BYTES: u32 = 320;
 pub(super) struct State {
     programs: HashMap<*const Pipeline, (Weak<Pipeline>, Rc<Program>)>,
     empty: Option<wgpu::Buffer>,
+    empty_count: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
 }
 
+struct Capture {
+    shader: Rc<ComputeShader>,
+    registers: u32,
+}
+
+struct CaptureBuffers {
+    input: wgpu::Buffer,
+    output: wgpu::Buffer,
+    input_memory: BufferMemory,
+    output_memory: BufferMemory,
+}
+
 struct Program {
-    capture: Rc<ComputeShader>,
-    input_registers: u32,
+    capture: Option<Capture>,
     output_registers: u32,
     position: u32,
     setup: wgpu::ComputePipeline,
@@ -42,12 +54,23 @@ struct Program {
 
 impl Program {
     fn new(device: &wgpu::Device, stages: &SoftwareStages) -> Result<Self> {
-        let vertex = &stages.vertex;
-        let capture = vertex
-            .vertex_capture()
-            .map_err(|_| RenderError::Unsupported)?;
-        let position = vertex
-            .outputs()
+        let (outputs, capture, output_registers) = match &stages.vertex {
+            SoftwareVertex::Guest(vertex) => {
+                let translated = vertex
+                    .vertex_capture()
+                    .map_err(|_| RenderError::Unsupported)?;
+                (
+                    vertex.outputs(),
+                    Some(Capture {
+                        shader: Rc::new(translated.program),
+                        registers: translated.input_registers,
+                    }),
+                    translated.output_registers,
+                )
+            }
+            SoftwareVertex::Captured { outputs, registers } => (outputs.as_ref(), None, *registers),
+        };
+        let position = outputs
             .iter()
             .find(|input| input.system_value == SystemValue::Position)
             .ok_or(RenderError::InvalidCall)?
@@ -81,8 +104,7 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
                     .unwrap();
                     continue;
                 }
-                let output = vertex
-                    .outputs()
+                let output = outputs
                     .iter()
                     .find(|output| {
                         input.semantic.eq_ignore_ascii_case(&output.semantic)
@@ -121,9 +143,8 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
         let source = [RASTER, OUTPUT, COLOR, &fragment, include_str!("draw.wgsl")].join("\n");
         let label = "Direct3D software raster";
         Ok(Self {
-            capture: Rc::new(capture.program),
-            input_registers: capture.input_registers,
-            output_registers: capture.output_registers,
+            capture,
+            output_registers,
             position,
             setup: kernel(device, label, &source, "software_setup"),
             draw: kernel(device, label, &source, "software_draw"),
@@ -137,6 +158,7 @@ impl Renderer {
         draw: &Draw<'_>,
         scissor: Rect,
         scopes: &[BufferMemory],
+        captured: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) -> Result<()> {
         if draw.geometry.is_some()
             || draw.pipeline.topology != Assembly::Triangles
@@ -195,6 +217,9 @@ impl Renderer {
                 .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
             program
         };
+        if program.capture.is_some() == captured.is_some() {
+            return Err(RenderError::InvalidCall);
+        }
         self.flush()?;
         let empty = self
             .software
@@ -239,14 +264,46 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let length = total.min(PAGE_TRIANGLES);
-        let input_bytes = (program.input_registers + 1) * 16;
+        // The post-stage draw is conservatively sized on the CPU. The kernel
+        // uses the produced GPU count and larger pages avoid one workgroup
+        // grid over the whole scissor for each 128 possible empty primitives.
+        let length = total.min(if captured.is_some() {
+            8192
+        } else {
+            PAGE_TRIANGLES
+        });
         let output_bytes = program.output_registers * 16;
-        let input = self.geometry_buffer(length * 3, input_bytes)?;
-        let output = self.geometry_buffer(length * 3, output_bytes)?;
         let primitives = self.geometry_buffer(length, PRIMITIVE_BYTES)?;
-        let capture_input = self.adopt_buffer_memory(input.clone(), input.size() as u32)?;
-        let capture_output = self.adopt_buffer_memory(output.clone(), output.size() as u32)?;
+        let capture_buffers = program
+            .capture
+            .as_ref()
+            .map(|capture| {
+                let input = self.geometry_buffer(length * 3, (capture.registers + 1) * 16)?;
+                let output = self.geometry_buffer(length * 3, output_bytes)?;
+                let input_memory = self.adopt_buffer_memory(input.clone(), input.size() as u32)?;
+                let output_memory =
+                    self.adopt_buffer_memory(output.clone(), output.size() as u32)?;
+                Ok(CaptureBuffers {
+                    input,
+                    output,
+                    input_memory,
+                    output_memory,
+                })
+            })
+            .transpose()?;
+        let empty_count = self
+            .software
+            .draw
+            .empty_count
+            .get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D unused software captured count"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone();
         let constants: Vec<_> = draw.constants[0]
             .iter()
             .map(|constant| {
@@ -298,31 +355,40 @@ impl Renderer {
         }
         for first in (0..total).step_by(length as usize) {
             let triangles = (total - first).min(length);
-            self.assemble_raster_vertices(
-                &mut encoder,
-                draw,
-                program.input_registers,
-                triangles,
-                first,
-                &input,
-            )?;
-            let view = |buffer: &BufferMemory, bytes| {
-                Some(StorageView {
-                    counter: None,
-                    buffer: buffer.clone(),
-                    offset: 0,
-                    size: triangles * 3 * bytes,
-                })
+            let (output, vertex_count, first_captured) = if let Some((output, vertex_count)) =
+                captured
+            {
+                (output, vertex_count, first)
+            } else {
+                let capture = program.capture.as_ref().unwrap();
+                let buffers = capture_buffers.as_ref().unwrap();
+                self.assemble_raster_vertices(
+                    &mut encoder,
+                    draw,
+                    capture.registers,
+                    triangles,
+                    first,
+                    &buffers.input,
+                )?;
+                let view = |buffer: &BufferMemory, bytes| {
+                    Some(StorageView {
+                        counter: None,
+                        buffer: buffer.clone(),
+                        offset: 0,
+                        size: triangles * 3 * bytes,
+                    })
+                };
+                self.prepare_compute(&Dispatch {
+                    predicate: None,
+                    shader: &capture.shader,
+                    groups: DispatchGroups::Direct([(triangles * 3).div_ceil(64), 1, 1]),
+                    constants: &constants,
+                    shader_resources: &[view(&buffers.input_memory, (capture.registers + 1) * 16)],
+                    unordered_access: &[view(&buffers.output_memory, output_bytes)],
+                })?
+                .encode(&mut encoder);
+                (&buffers.output, &empty_count, 0)
             };
-            self.prepare_compute(&Dispatch {
-                predicate: None,
-                shader: &program.capture,
-                groups: DispatchGroups::Direct([(triangles * 3).div_ceil(64), 1, 1]),
-                constants: &constants,
-                shader_resources: &[view(&capture_input, input_bytes)],
-                unordered_access: &[view(&capture_output, output_bytes)],
-            })?
-            .encode(&mut encoder);
             let words = params(
                 draw,
                 scissor,
@@ -330,6 +396,7 @@ impl Renderer {
                 triangles,
                 &program,
                 !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
+                [first_captured, u32::from(captured.is_some())],
             );
             let config = uniform(&self.device, &words);
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -337,7 +404,12 @@ impl Renderer {
                 &self.device,
                 &mut pass,
                 &program.setup,
-                &[(0, &output), (1, &primitives), (4, &config)],
+                &[
+                    (0, output),
+                    (1, &primitives),
+                    (4, &config),
+                    (6, vertex_count),
+                ],
                 &[],
             );
             pass.dispatch_workgroups(triangles.div_ceil(64), 1, 1);
@@ -348,12 +420,13 @@ impl Renderer {
                 &mut pass,
                 &program.draw,
                 &[
-                    (0, &output),
+                    (0, output),
                     (1, &primitives),
                     (2, &color),
                     (3, &depth),
                     (4, &config),
                     (5, &count),
+                    (6, vertex_count),
                 ],
                 &pixel_constants,
             );
@@ -411,7 +484,9 @@ impl Renderer {
         for scope in scopes.iter().chain(draw.occlusion_counts) {
             self.mark_buffer_memory_written(scope);
         }
-        self.release_compute_bindings(&program.capture);
+        if let Some(capture) = &program.capture {
+            self.release_compute_bindings(&capture.shader);
+        }
         for image in draw.attachments() {
             if samples == SAMPLES {
                 image.mark_gpu_write();
@@ -467,6 +542,7 @@ fn params(
     triangles: u32,
     program: &Program,
     count: bool,
+    [first, bounded]: [u32; 2],
 ) -> Vec<u32> {
     let viewport = draw.viewport;
     let color = draw.color_outputs[0];
@@ -498,7 +574,7 @@ fn params(
             ]
         })
     };
-    let mut words = Vec::with_capacity(56);
+    let mut words = Vec::with_capacity(60);
     words.extend(
         [
             viewport.x,
@@ -548,5 +624,6 @@ fn params(
     words.extend(blend(color.blend.map(|values| values[0])));
     words.extend(blend(color.blend.map(|values| values[1])));
     words.extend(draw.blend_constant.map(f32::to_bits));
+    words.extend([first, bounded, 0, 0]);
     words
 }

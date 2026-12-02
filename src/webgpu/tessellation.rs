@@ -405,7 +405,10 @@ impl Renderer {
             self.render_modern_draw(
                 &packet,
                 scopes,
-                Some(&IndirectRaster::geometry(&scratch.raster_args)),
+                Some(&IndirectRaster::captured(
+                    &scratch.raster_args,
+                    &scratch.raster,
+                )),
             )
         }
     }

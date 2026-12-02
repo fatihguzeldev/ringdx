@@ -388,7 +388,10 @@ impl Renderer {
                 ..*draw
             },
             scopes,
-            Some(&IndirectRaster::geometry(&scratch.arguments)),
+            Some(&IndirectRaster::captured(
+                &scratch.arguments,
+                &scratch.raster,
+            )),
         )
     }
 

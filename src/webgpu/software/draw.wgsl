@@ -19,6 +19,7 @@ struct SoftwareParams {
     rgb: vec4<u32>,
     alpha: vec4<u32>,
     constant_color: vec4<f32>,
+    assembly: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
@@ -27,16 +28,24 @@ struct SoftwareParams {
 @group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
 @group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
 @group(0) @binding(5) var<storage, read_write> sample_count: array<atomic<u32>, 2>;
+@group(0) @binding(6) var<storage, read> captured_vertex_count: u32;
 var<workgroup> tile_count: atomic<u32>;
 
+fn triangle_count() -> u32 {
+    if draw_params.assembly.y == 0u { return draw_params.geometry.x; }
+    let first = draw_params.assembly.x;
+    let total = captured_vertex_count / 3u;
+    return min(draw_params.geometry.x, max(total, first) - first);
+}
+
 fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
-    return captured[(primitive * 3u + corner) * draw_params.geometry.y + slot];
+    return captured[((primitive + draw_params.assembly.x) * 3u + corner) * draw_params.geometry.y + slot];
 }
 
 @compute @workgroup_size(64)
 fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let row = id.x + id.y * grid.x * 64u;
-    if row >= draw_params.geometry.x { return; }
+    if row >= triangle_count() { return; }
     let position_slot = draw_params.geometry.z;
     let clipped = raster_clip(array<vec4<f32>, 3>(
         bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
@@ -95,7 +104,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         }
     }
     var passed = 0u;
-    for (var row = 0u; row < draw_params.geometry.x; row++) {
+    let triangles = triangle_count();
+    for (var row = 0u; row < triangles; row++) {
         let primitive = primitives[row];
         if primitive.lengths.x < 3u
             || any(center + 128 < primitive.bounds.xy)

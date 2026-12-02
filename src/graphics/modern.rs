@@ -240,8 +240,18 @@ impl ConstantBuffer {
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Debug)]
 pub(crate) struct SoftwareStages {
-    pub vertex: Rc<crate::shaders::dxbc::Shader>,
+    pub vertex: SoftwareVertex,
     pub pixel: Option<Rc<crate::shaders::dxbc::Shader>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+pub(crate) enum SoftwareVertex {
+    Guest(Rc<crate::shaders::dxbc::Shader>),
+    Captured {
+        outputs: Rc<[crate::shaders::dxbc::Input]>,
+        registers: u32,
+    },
 }
 
 #[derive(Clone, Debug)]

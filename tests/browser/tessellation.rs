@@ -42,7 +42,7 @@ impl Probe {
 
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &CountedOcclusionProbe(renderer));
         let context = device.immediate_context();
         let desc = Texture2DDesc {
             width: 8,
@@ -144,6 +144,41 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
         context.set_geometry_shader(None).map_err(js)?;
+
+        let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+        let multisample_target = device.create_render_target_view(&multisample).map_err(js)?;
+        context.set_render_target(Some(&multisample_target)).map_err(js)?;
+        let direct_samples = device.create_occlusion_query().map_err(js)?;
+        context.set_hull_shader(None).map_err(js)?;
+        context.set_domain_shader(None).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.begin_occlusion_query(&direct_samples).map_err(js)?;
+        context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
+        context.end_occlusion_query(renderer, &direct_samples).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        for geometry_stage in [None, Some(&geometry)] {
+            context.set_geometry_shader(geometry_stage).map_err(js)?;
+            context.clear_render_target_view(renderer, &multisample_target, blue).map_err(js)?;
+            let samples = device.create_occlusion_query().map_err(js)?;
+            context.begin_occlusion_query(&samples).map_err(js)?;
+            context.draw_indexed_instanced(renderer, 6, 2, 1, 1, 4).map_err(js)?;
+            context.end_occlusion_query(renderer, &samples).map_err(js)?;
+            context.resolve_texture_2d(renderer, (&output, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await.map_err(js)?;
+            check_pixels(&map, true)?;
+            map.unmap().map_err(js)?;
+            let reference = context.get_occlusion_query_data(&direct_samples).map_err(js)?;
+            let captured = context.get_occlusion_query_data(&samples).map_err(js)?;
+            if reference.is_none_or(|count| count == 0) || reference != captured {
+                return Err(js(format!("software tessellation sample count {captured:?}, expected {reference:?}")));
+            }
+        }
+        context.set_geometry_shader(None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
 
         let feedback_shader = device.create_geometry_shader_with_stream_output(
             &modern_shader_bytes::tessellated_triangle_geometry_shader(),

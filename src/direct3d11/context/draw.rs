@@ -135,16 +135,11 @@ impl ContextState {
                     None => dxbc::Pipeline::link_without_pixel(vertex),
                 }
                 .map_err(shader_error)?;
-                let raster = modern::Pipeline::from_dxbc(&program, inputs, topology);
-                #[cfg(target_arch = "wasm32")]
-                let raster = modern::Pipeline {
-                    software: Some(modern::SoftwareStages {
-                        vertex: vertex.clone(),
-                        pixel: pixel.cloned(),
-                    }),
-                    ..raster
-                };
-                (raster, None, None)
+                (
+                    modern::Pipeline::from_dxbc(&program, inputs, topology),
+                    None,
+                    None,
+                )
             }
             (InputTopology::Patch(points), Some(hull), Some(domain), geometry) => {
                 let (raster, plan, geometry) = crate::direct3d11::tessellation::link(
@@ -159,6 +154,30 @@ impl ContextState {
                 (raster, geometry.map(Rc::new), Some(Rc::new(plan)))
             }
             _ => return Err(Error::INVALID_CALL),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let raster = {
+            let captured = if let Some(plan) = &geometry_plan {
+                Some((plan.shader.outputs(), plan.shader.output_register_count()))
+            } else {
+                tessellation
+                    .as_ref()
+                    .map(|plan| (plan.domain.outputs(), plan.domain.output_register_count()))
+            };
+            let vertex = match captured {
+                Some((outputs, registers)) => modern::SoftwareVertex::Captured {
+                    outputs: Rc::from(outputs),
+                    registers,
+                },
+                None => modern::SoftwareVertex::Guest(vertex.clone()),
+            };
+            modern::Pipeline {
+                software: Some(modern::SoftwareStages {
+                    vertex,
+                    pixel: pixel.cloned(),
+                }),
+                ..raster
+            }
         };
         let program = Program {
             raster: Rc::new(raster),

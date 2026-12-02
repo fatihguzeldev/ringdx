@@ -164,15 +164,17 @@ pub(super) struct IndirectRaster {
     offset: u64,
     ids: Option<Rc<draw_ids::Binding>>,
     bounds_geometry: bool,
+    captured: Option<wgpu::Buffer>,
 }
 
 impl IndirectRaster {
-    pub(super) fn geometry(buffer: &wgpu::Buffer) -> Self {
+    pub(super) fn captured(buffer: &wgpu::Buffer, captured: &wgpu::Buffer) -> Self {
         Self {
             buffer: buffer.clone(),
             offset: 0,
             ids: None,
             bounds_geometry: false,
+            captured: Some(captured.clone()),
         }
     }
 }
@@ -378,6 +380,7 @@ impl Renderer {
                 offset: u64::from(offset),
                 ids,
                 bounds_geometry: false,
+                captured: None,
             }),
         )
     }
@@ -479,6 +482,7 @@ impl Renderer {
                 offset: 0,
                 ids,
                 bounds_geometry: true,
+                captured: None,
             }),
         )
     }
@@ -562,7 +566,9 @@ impl Renderer {
         let bounds = first.bounds();
         let samples = first.sample_count();
         if samples == super::software::SAMPLES || !draw.occlusion_counts.is_empty() {
-            if indirect.is_some() || remap.is_some() {
+            if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
+                || remap.is_some()
+            {
                 return Err(RenderError::Unsupported);
             }
             for attachment in draw.attachments() {
@@ -576,7 +582,19 @@ impl Renderer {
             if empty_scissor || draw.viewport.width == 0.0 || draw.viewport.height == 0.0 {
                 return Ok(());
             }
-            return self.render_software(draw, scissor.unwrap(), scopes);
+            if let Some(pass) = draw.tessellation {
+                input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
+                return self.run_tessellation(draw, pass, scopes, geometry_bounds, true);
+            }
+            if let Some(geometry) = draw.geometry {
+                input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
+                return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
+            }
+            if indirect.is_some_and(|args| args.captured.is_none()) {
+                return Err(RenderError::Unsupported);
+            }
+            let captured = indirect.and_then(|args| Some((args.captured.as_ref()?, &args.buffer)));
+            return self.render_software(draw, scissor.unwrap(), scopes, captured);
         }
         if !matches!(samples, 1 | 4)
             || draw
@@ -858,6 +876,7 @@ impl Renderer {
                 offset: 0,
                 ids: indirect.ids.clone(),
                 bounds_geometry: false,
+                captured: None,
             });
         }
         if draw.instances.start != 0
@@ -892,6 +911,7 @@ impl Renderer {
             offset: 0,
             ids,
             bounds_geometry: false,
+            captured: None,
         })
     }
 

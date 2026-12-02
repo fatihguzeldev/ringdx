@@ -682,6 +682,25 @@ pub fn position_depth_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn derivative_pixel_shader(version: u32, x: u32, y: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_2064, 0x0010_1032, 0, 1, // dcl_input_ps_siv v0.xy, position
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0500_0000 | x, 0x0010_2012, 0, 0x0010_1006, 0,
+        0x0500_0000 | y, 0x0010_2022, 0, 0x0010_1556, 0,
+        0x0800_0036, 0x0010_20c2, 0, 0x0000_4002, 0, 0, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(
+        version,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn conservative_depth_pixel_shader(greater_equal: bool) -> Vec<u8> {
     let (reg, semantic, name, depth) = if greater_equal {
         (38, 67, "SV_DepthGreaterEqual", 0.75_f32)

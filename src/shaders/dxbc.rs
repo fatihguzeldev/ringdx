@@ -729,12 +729,13 @@ impl Shader {
                     tokens::Op::Sample
                         | tokens::Op::SampleBias
                         | tokens::Op::SampleWithHoistedGradient
+                        | tokens::Op::Derivative(_)
                 )
             })
         {
             return Err(ShaderError::unsupported(
                 0,
-                "implicit texture derivatives in software fragments",
+                "derivatives in software fragments",
             ));
         }
         Ok(wgsl::emit_software_fragment(self))

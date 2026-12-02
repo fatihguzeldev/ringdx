@@ -267,11 +267,22 @@ pub(super) enum Compare {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum Derivative {
+    X,
+    Y,
+    XCoarse,
+    XFine,
+    YCoarse,
+    YFine,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
     Add,
     And,
     CompareFloat(Compare),
     CompareInt(Compare, bool),
+    Derivative(Derivative),
     Div,
     Dot(u8),
     Exp2,
@@ -317,6 +328,8 @@ impl Op {
         Ok(match code {
             0 => (Self::Add, 2),
             1 => (Self::And, 2),
+            11 => (Self::Derivative(Derivative::X), 1),
+            12 => (Self::Derivative(Derivative::Y), 1),
             14 => (Self::Div, 2),
             15..=17 => (Self::Dot((code - 13) as u8), 2),
             24 => (Self::CompareFloat(Compare::Equal), 2),
@@ -362,6 +375,10 @@ impl Op {
             85 => (Self::ShiftRight(false), 2),
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
+            122 => (Self::Derivative(Derivative::XCoarse), 1),
+            123 => (Self::Derivative(Derivative::XFine), 1),
+            124 => (Self::Derivative(Derivative::YCoarse), 1),
+            125 => (Self::Derivative(Derivative::YFine), 1),
             129 => (Self::Reciprocal, 1),
             163 => (Self::LoadTyped, 2),
             165 => (Self::LoadRaw, 2),
@@ -2664,7 +2681,7 @@ impl Program {
                 _ => {
                     declarations = false;
                     let (mut operation, source_count) = Op::new(code, at)?;
-                    if matches!(operation, Op::Reciprocal) && version.0 < 5 {
+                    if matches!(code, 122..=125 | 129) && version.0 < 5 {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC opcode requires shader model 5",
@@ -2683,6 +2700,12 @@ impl Program {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC sample requires the pixel stage",
+                        ));
+                    }
+                    if matches!(operation, Op::Derivative(_)) && stage != Stage::Pixel {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC derivative requires the pixel stage",
                         ));
                     }
                     let saturate = controls & 0x2000 != 0;

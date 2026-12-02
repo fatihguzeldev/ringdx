@@ -1,8 +1,8 @@
 use super::{
     ComponentType, Input, Shader, ShaderError, Stage, SystemValue,
     tokens::{
-        AttributeRange, Compare, GeometryId, IndexedInputs, Instruction, Modifier, Op, Register,
-        RegisterIndex, RelativeIndex, RelativeRegister, Source, Step,
+        AttributeRange, Compare, Derivative, GeometryId, IndexedInputs, Instruction, Modifier, Op,
+        Register, RegisterIndex, RelativeIndex, RelativeRegister, Source, Step,
     },
 };
 use std::fmt::Write;
@@ -326,6 +326,17 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize) -> String {
     let (a, b, c) = (fp(a), fp(b), fp(c));
     let value = match op {
         Op::Add => format!("{a} + {b}"),
+        Op::Derivative(derivative) => {
+            let builtin = match derivative {
+                Derivative::X => "dpdx",
+                Derivative::Y => "dpdy",
+                Derivative::XCoarse => "dpdxCoarse",
+                Derivative::XFine => "dpdxFine",
+                Derivative::YCoarse => "dpdyCoarse",
+                Derivative::YFine => "dpdyFine",
+            };
+            format!("{builtin}({a})")
+        }
         Op::Div => format!("{a} / {b}"),
         Op::Dot(count) => {
             let suffix = &[".xy", ".xyz", ""][usize::from(count - 2)];

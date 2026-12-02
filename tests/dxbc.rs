@@ -1509,6 +1509,37 @@ fn rejects_shader_model_five_opcode_in_four_profile() {
 }
 
 #[test]
+fn lowers_pixel_derivative_opcodes_at_the_correct_shader_model() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (version, x, y, functions) in [
+        (0x40, 11, 12, ["dpdx", "dpdy"]),
+        (0x50, 122, 124, ["dpdxCoarse", "dpdyCoarse"]),
+        (0x50, 123, 125, ["dpdxFine", "dpdyFine"]),
+    ] {
+        let bytecode = fixtures::derivative_pixel_shader(version, x, y);
+        let pixel = Shader::parse(&bytecode, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        for name in functions {
+            assert!(pipeline.source().contains(&format!("{name}(dx_float(")));
+        }
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    let bytecode = fixtures::derivative_pixel_shader(0x41, 123, 125);
+    assert_eq!(
+        Shader::parse(&bytecode, ShaderStage::Pixel)
+            .unwrap_err()
+            .fault,
+        ShaderFault::Invalid
+    );
+}
+
+#[test]
 fn flushes_arithmetic_denormals_at_both_register_edges() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::denorm_pixel_shader(), ShaderStage::Pixel).unwrap();

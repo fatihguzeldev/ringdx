@@ -153,7 +153,7 @@ fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
             .output(&mut host, out, Object::Device(device), Interface::Device)
             .unwrap();
         let device = memory::pointer(&host, out).unwrap();
-        for (clip, clamp) in [(0, -0.125_f32), (1, 0.25)] {
+        for (clip, clamp, multisample, line_antialias) in [(0, -0.125_f32, 0, 1), (1, 0.25, 1, 0)] {
             let words = [
                 3u32,
                 3,
@@ -163,8 +163,8 @@ fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
                 1.0_f32.to_bits(),
                 clip,
                 0,
-                0,
-                0,
+                multisample,
+                line_antialias,
             ];
             let bytes = words.map(u32::to_le_bytes).concat();
             let input = host.store(0, &bytes);

@@ -532,6 +532,13 @@ impl Default for ColorOutput {
 
 pub const COLOR_TARGET_SLOTS: usize = 8;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LineRasterization {
+    Aliased,
+    Antialiased,
+    Quadrilateral,
+}
+
 pub struct Predicate {
     pub(crate) scope: BufferMemory,
     pub(crate) value: bool,
@@ -608,6 +615,7 @@ pub struct Draw<'a> {
     pub depth_bias_clamp: f32,
     pub depth_clip_enable: bool,
     pub front_counter_clockwise: bool,
+    pub line_rasterization: LineRasterization,
     pub stencil_reference: u32,
     pub blend_constant: [f32; 4],
     pub scissor: Option<Rect>,

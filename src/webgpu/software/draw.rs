@@ -145,7 +145,15 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
              const SOFTWARE_CORNERS = {corners}u;"
         )
         .unwrap();
-        let source = [RASTER, OUTPUT, COLOR, &fragment, include_str!("draw.wgsl")].join("\n");
+        let source = [
+            RASTER,
+            OUTPUT,
+            COLOR,
+            &fragment,
+            include_str!("line.wgsl"),
+            include_str!("draw.wgsl"),
+        ]
+        .join("\n");
         let label = "Direct3D software raster";
         Ok(Self {
             capture,
@@ -167,6 +175,7 @@ impl Renderer {
     ) -> Result<()> {
         let corners = match draw.pipeline.topology {
             Assembly::Points => 1,
+            Assembly::Lines => 2,
             Assembly::Triangles => 3,
             _ => return Err(RenderError::Unsupported),
         };
@@ -597,7 +606,7 @@ fn params(
         })
     };
     let color_layout = draw.targets[0].and_then(|image| ColorLayout::select(image.format()));
-    let mut words = Vec::with_capacity(68);
+    let mut words = Vec::with_capacity(72);
     words.extend(
         [
             viewport.x,
@@ -656,8 +665,14 @@ fn params(
     words.extend([
         color_layout.map_or(1, ColorLayout::words),
         u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
+        0,
+        0,
+    ]);
+    words.extend([
         u32::from(draw.depth_clip_enable),
         u32::from(draw.front_counter_clockwise),
+        draw.line_rasterization as u32,
+        0,
     ]);
     words
 }

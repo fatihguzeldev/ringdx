@@ -13,7 +13,7 @@ use crate::graphics::{
     modern::{
         BufferData, BufferMemory, COLOR_TARGET_SLOTS, Draw, Pipeline, Viewport, WeakBufferMemory,
     },
-    programmable::IndexWidth,
+    programmable::{Assembly, IndexWidth},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -590,8 +590,11 @@ impl Renderer {
                 .device
                 .features()
                 .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+        let software_lines = draw.pipeline.topology == Assembly::Lines
+            && draw.line_rasterization != crate::graphics::modern::LineRasterization::Aliased;
         if (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
+            || software_lines
             || draw
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))

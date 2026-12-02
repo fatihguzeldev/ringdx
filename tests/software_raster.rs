@@ -123,6 +123,7 @@ fn software_fragment(row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, 
     return result;
 }
 ",
+        include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
     );
     let module = naga::front::wgsl::parse_str(source).unwrap();

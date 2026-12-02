@@ -682,6 +682,7 @@ impl Probe {
                         RasterizerOptions {
                             depth_clip_enable: clip,
                             depth_bias_clamp: clamp,
+                            ..Default::default()
                         },
                     )
                     .map_err(js)?;
@@ -789,6 +790,82 @@ impl Probe {
                 || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(8)
             {
                 return Err(js("8x point sample coverage or front stencil differed"));
+            }
+            read.unmap().map_err(js)?;
+        }
+        let line: [[f32; 8]; 2] = [
+            [-0.75, 0.25, 0.5, 1., 0., 1., 0., 1.],
+            [0.75, 0.25, 0.5, 1., 0., 1., 0., 1.],
+        ];
+        let line = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&line) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&line)),
+            )
+            .map_err(js)?;
+        ctx.set_topology(Some(Assembly::Lines)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&line), 32, 0).map_err(js)?;
+        let red: [u8; 4] = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        for (multisample_enable, antialiased_line_enable, samples, expected) in [
+            (false, false, 8, [green, red, red, red]),
+            (
+                false,
+                true,
+                32,
+                [
+                    [0, 255, 0, 143],
+                    [0, 255, 0, 143],
+                    [0, 255, 0, 48],
+                    [0, 255, 0, 48],
+                ],
+            ),
+            (
+                true,
+                false,
+                18,
+                [
+                    [64, 191, 0, 255],
+                    [64, 191, 0, 255],
+                    [159, 96, 0, 255],
+                    [159, 96, 0, 255],
+                ],
+            ),
+        ] {
+            let state = device
+                .create_rasterizer_state_with_options(
+                    RasterizerDesc::default(),
+                    RasterizerOptions {
+                        multisample_enable,
+                        antialiased_line_enable,
+                        ..Default::default()
+                    },
+                )
+                .map_err(js)?;
+            ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw(renderer, 2, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = read.bytes().unwrap();
+            let count = ctx.get_occlusion_query_data(&query).map_err(js)?;
+            if actual != bytemuck::bytes_of(&expected) || count != Some(samples) {
+                return Err(js(format!(
+                    "8x line coverage: {actual:?}/{count:?}, expected {expected:?}/{samples}"
+                )));
             }
             read.unmap().map_err(js)?;
         }

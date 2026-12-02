@@ -22,6 +22,7 @@ struct SoftwareParams {
     assembly: vec4<u32>,
     color_widths: vec4<u32>,
     color_words: vec4<u32>,
+    raster_state: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
@@ -34,7 +35,7 @@ struct SoftwareParams {
 var<workgroup> tile_count: atomic<u32>;
 
 fn software_depth_range(depth: f32) -> f32 {
-    if draw_params.color_words.z == 0u {
+    if draw_params.raster_state.x == 0u {
         return clamp(depth, draw_params.depth_range.x, draw_params.depth_range.y);
     }
     return depth;
@@ -83,10 +84,17 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     let row = id.x + id.y * grid.x * 64u;
     if row >= primitive_count() { return; }
     let position_slot = draw_params.geometry.z;
-    let depth_clip = draw_params.color_words.z != 0u;
+    let depth_clip = draw_params.raster_state.x != 0u;
     if SOFTWARE_CORNERS == 1u {
         primitives[row] = software_point(
             bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip
+        );
+        return;
+    }
+    if SOFTWARE_CORNERS == 2u {
+        primitives[row] = raster_line(
+            bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
+            bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip
         );
         return;
     }
@@ -201,31 +209,48 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         var whole_coverage = 0u;
         var triangle_for_sample: array<u32, 8>;
         var representative: RasterTriangle;
-        for (var i = 2u; i < primitive.lengths.x; i++) {
-            let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
-            let cull = draw_params.draw_state.y;
-            if SOFTWARE_CORNERS == 3u
-                && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
-                continue;
+        var coverage_alpha = 1.0;
+        let line_mode = draw_params.raster_state.z;
+        let center_sampled_line = SOFTWARE_CORNERS == 2u && line_mode != LINE_QUADRILATERAL;
+        let alpha_line = center_sampled_line && line_mode == LINE_ANTIALIASED;
+        if center_sampled_line {
+            if line_mode == LINE_ALIASED {
+                let a = (primitive.polygon[0].xy + primitive.polygon[3].xy) / 2;
+                let b = (primitive.polygon[1].xy + primitive.polygon[2].xy) / 2;
+                if !line_exit_diamond(a, b, center) { continue; }
+            } else {
+                coverage_alpha = line_alpha(primitive.polygon, center);
+                if coverage_alpha == 0.0 { continue; }
             }
-            let covered = raster_coverage(triangle, vec2<i32>(pixel), samples);
-            if covered == 0u { continue; }
-            if whole_coverage == 0u { representative = triangle; }
-            whole_coverage |= covered;
-            var bits = covered;
-            while bits != 0u {
-                let index = firstTrailingBit(bits);
-                bits &= bits - 1u;
-                triangle_for_sample[index] = i;
+            whole_coverage = full_mask;
+            representative = raster_triangle(primitive.polygon[0], primitive.polygon[1], primitive.polygon[2]);
+        } else {
+            for (var i = 2u; i < primitive.lengths.x; i++) {
+                let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+                let cull = draw_params.draw_state.y;
+                if SOFTWARE_CORNERS == 3u
+                    && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
+                    continue;
+                }
+                let covered = raster_coverage(triangle, vec2<i32>(pixel), samples);
+                if covered == 0u { continue; }
+                if whole_coverage == 0u { representative = triangle; }
+                whole_coverage |= covered;
+                var bits = covered;
+                while bits != 0u {
+                    let index = firstTrailingBit(bits);
+                    bits &= bits - 1u;
+                    triangle_for_sample[index] = i;
+                }
             }
         }
         var covered = whole_coverage & draw_params.draw_state.z;
         if covered == 0u { continue; }
         let centroid = select(
             raster_sample(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
-            center, covered == full_mask
+            center, center_sampled_line || covered == full_mask
         );
-        let facing = select(draw_params.color_words.w == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
+        let facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
         let stencil = software_stencil(facing);
         let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
         var incoming_depth: array<f32, 8>;
@@ -236,6 +261,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             pixel_result = software_fragment(row, representative, original_w, center, centroid, center);
             if !pixel_result.survives { continue; }
             shader_colors[0] = pixel_result.colors[0];
+            if alpha_line { shader_colors[0] = line_color(shader_colors[0], coverage_alpha); }
             if alpha_to_coverage {
                 covered &= alpha_coverage(shader_colors[0].a, samples);
                 if covered == 0u { continue; }
@@ -246,17 +272,21 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             let index = firstTrailingBit(remaining);
             let bit = 1u << index;
             remaining &= remaining - 1u;
-            let i = triangle_for_sample[index];
-            let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
-            let location = raster_sample(vec2<i32>(pixel), samples, index);
+            var triangle = representative;
+            if !center_sampled_line {
+                let i = triangle_for_sample[index];
+                triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+            }
+            let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             if sample_frequency {
                 let result = software_fragment(row, triangle, original_w, center, centroid, location);
-                if !result.survives
-                    || (alpha_to_coverage && (alpha_coverage(result.colors[0].a, samples) & bit) == 0u) {
+                var color = result.colors[0];
+                if alpha_line { color = line_color(color, coverage_alpha); }
+                if !result.survives || (alpha_to_coverage && (alpha_coverage(color.a, samples) & bit) == 0u) {
                     covered &= ~bit;
                     continue;
                 }
-                shader_colors[index] = result.colors[0];
+                shader_colors[index] = color;
                 incoming_depth[index] = result.depth;
             } else {
                 incoming_depth[index] = pixel_result.depth;

@@ -61,6 +61,8 @@ impl Default for RasterizerDesc {
 pub struct RasterizerOptions {
     pub depth_clip_enable: bool,
     pub depth_bias_clamp: f32,
+    pub multisample_enable: bool,
+    pub antialiased_line_enable: bool,
 }
 
 impl Default for RasterizerOptions {
@@ -68,6 +70,8 @@ impl Default for RasterizerOptions {
         Self {
             depth_clip_enable: true,
             depth_bias_clamp: 0.0,
+            multisample_enable: false,
+            antialiased_line_enable: false,
         }
     }
 }
@@ -141,7 +145,7 @@ impl RasterizerState {
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
     blend: StateCache<BlendTargetsDesc, BlendTargetsDesc>,
-    rasterizer: StateCache<[u32; 7], RasterizerConfig>,
+    rasterizer: StateCache<[u32; 9], RasterizerConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -163,6 +167,7 @@ pub(super) struct DrawOutput {
     pub(super) depth_bias_clamp: f32,
     pub(super) depth_clip_enable: bool,
     pub(super) front_counter_clockwise: bool,
+    pub(super) line_rasterization: crate::graphics::modern::LineRasterization,
     pub(super) scissor: Option<Rect>,
     pub(super) stencil_reference: u32,
     pub(super) blend_constant: [f32; 4],
@@ -229,6 +234,13 @@ impl OutputBindings {
             },
             depth_clip_enable: options.depth_clip_enable,
             front_counter_clockwise: rasterizer.front_counter_clockwise,
+            line_rasterization: if options.multisample_enable {
+                crate::graphics::modern::LineRasterization::Quadrilateral
+            } else if options.antialiased_line_enable {
+                crate::graphics::modern::LineRasterization::Antialiased
+            } else {
+                crate::graphics::modern::LineRasterization::Aliased
+            },
             scissor: rasterizer.scissor_enable.then(|| {
                 let rect = self.scissor.unwrap_or(SignedRect::new(0, 0, 0, 0));
                 Rect {
@@ -346,6 +358,8 @@ impl Device {
             u32::from(desc.scissor_enable),
             u32::from(options.depth_clip_enable),
             depth_key(options.depth_bias_clamp),
+            u32::from(options.multisample_enable),
+            u32::from(options.antialiased_line_enable),
         ];
         let desc = self
             .context_state()

@@ -265,7 +265,7 @@ fn encode_depth(desc: DepthStencilDesc) -> Vec<u8> {
 fn raster_desc(host: &impl Host, address: u64) -> Result<(RasterizerDesc, RasterizerOptions)> {
     let desc = memory::read::<40>(host, address)?;
     let word = |offset| memory::at_u32(&desc, offset);
-    if word(0) != 3 || word(36) != 0 {
+    if word(0) != 3 {
         return Err(Error::UNSUPPORTED);
     }
     let ccw = word(8) != 0;
@@ -286,6 +286,8 @@ fn raster_desc(host: &impl Host, address: u64) -> Result<(RasterizerDesc, Raster
         RasterizerOptions {
             depth_clip_enable: word(24) != 0,
             depth_bias_clamp: f32::from_bits(word(16)),
+            multisample_enable: word(32) != 0,
+            antialiased_line_enable: word(36) != 0,
         },
     ))
 }
@@ -305,8 +307,8 @@ fn encode_raster(desc: RasterizerDesc, options: RasterizerOptions) -> Vec<u8> {
         desc.slope_scaled_depth_bias.to_bits(),
         u32::from(options.depth_clip_enable),
         u32::from(desc.scissor_enable),
-        0,
-        0,
+        u32::from(options.multisample_enable),
+        u32::from(options.antialiased_line_enable),
     ]
     .map(u32::to_le_bytes)
     .concat()

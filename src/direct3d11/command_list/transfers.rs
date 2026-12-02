@@ -109,11 +109,9 @@ impl DeferredContext {
         stencil: Option<u8>,
     ) -> Result<()> {
         self.context.0.dxgi_device().check_live()?;
-        if !self.context.0.same_object(&view.device())
-            || depth.is_some_and(f32::is_nan)
-            || stencil.is_some() && !view.resource().format().has_stencil()
-        {
-            return Err(Error::INVALID_ARGUMENT);
+        view.validate_clear(&self.context.0, depth, stencil)?;
+        if depth.is_none() && stencil.is_none() {
+            return Ok(());
         }
         self.record_work(Work::Transfer(Transfer::ClearDepth(
             view.clone(),

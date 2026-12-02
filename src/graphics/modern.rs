@@ -974,10 +974,53 @@ impl SamplePattern {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct RenderLayers<'a> {
+    targets: [Option<&'a [Image]>; COLOR_TARGET_SLOTS],
+    depth: Option<&'a [Image]>,
+}
+
+pub struct LayerAttachments<'a> {
+    pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
+    pub depth: Option<&'a Image>,
+}
+
+impl<'a> RenderLayers<'a> {
+    pub(crate) fn new(
+        targets: [Option<&'a [Image]>; COLOR_TARGET_SLOTS],
+        depth: Option<&'a [Image]>,
+    ) -> Self {
+        Self { targets, depth }
+    }
+
+    pub fn layer_count(self) -> u32 {
+        self.targets
+            .into_iter()
+            .flatten()
+            .next()
+            .or(self.depth)
+            .map_or(0, |layers| layers.len() as u32)
+    }
+
+    pub fn select(self, index: u32) -> LayerAttachments<'a> {
+        let index = if index == 0 || index < self.layer_count() {
+            index as usize
+        } else {
+            0
+        };
+        let select = |layers: Option<&'a [Image]>| layers.and_then(|layers| layers.get(index));
+        LayerAttachments {
+            targets: self.targets.map(select),
+            depth: select(self.depth),
+        }
+    }
+}
+
 pub struct Draw<'a> {
     pub predicate: Option<&'a Predicate>,
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
+    pub render_layers: RenderLayers<'a>,
     pub depth_read_only: DepthReadOnly,
     pub sample_pattern: SamplePattern,
     pub pipeline: &'a Rc<Pipeline>,

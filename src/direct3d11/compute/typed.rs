@@ -1,8 +1,8 @@
 use super::{Device, Error, ImmediateContext, OUTPUTS, Result};
 use crate::{
     direct3d11::{
-        Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage, queries,
-        texture::Allocation,
+        AttachmentState, Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage,
+        queries, texture::Allocation,
     },
     graphics::{
         Image,
@@ -27,7 +27,10 @@ impl TypedView {
         }
     }
 
-    pub(super) fn overlaps_resource(&self, view: &crate::direct3d11::texture::ViewState) -> bool {
+    pub(in crate::direct3d11) fn overlaps_resource(
+        &self,
+        view: &crate::direct3d11::texture::ViewState,
+    ) -> bool {
         view.overlaps_subresources(
             &self.allocation,
             self.mip,
@@ -41,6 +44,14 @@ impl TypedView {
             && (self.dimension == TextureDimension::D3
                 || self.first_layer < other.first_layer + other.images.len() as u32
                     && other.first_layer < self.first_layer + self.images.len() as u32)
+    }
+
+    pub(in crate::direct3d11) fn overlaps_attachment(&self, attachment: &AttachmentState) -> bool {
+        attachment.overlaps_allocation(
+            &self.allocation,
+            self.mip,
+            &(self.first_layer..self.first_layer + self.images.len() as u32),
+        )
     }
 }
 
@@ -216,9 +227,7 @@ impl ImmediateContext {
                     *previous = None;
                 }
             }
-            state.unbind_for_compute_write(&view.1.images, |resource| {
-                view.1.overlaps_resource(resource)
-            });
+            state.unbind_for_compute_write(&view.1);
         }
         state.compute.outputs[slot] = None;
         state.compute.texture_outputs[slot] = view.map(|view| view.1.clone());

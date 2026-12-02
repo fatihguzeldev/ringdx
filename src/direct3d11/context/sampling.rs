@@ -35,10 +35,6 @@ pub(super) struct ResourceBindings {
 }
 
 impl ResourceBindings {
-    pub(super) fn unbind_overlapping(&mut self, target: &Image) -> bool {
-        self.unbind_if(|view| view.covers(target))
-    }
-
     pub(super) fn unbind_if(&mut self, overlaps: impl Fn(&ViewState) -> bool) -> bool {
         self.unbind_matching(
             |resource| matches!(resource, ShaderResource::Texture(view) if overlaps(view)),

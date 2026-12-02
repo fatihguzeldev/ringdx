@@ -1772,14 +1772,32 @@ fn array_view_selects_layers_without_hiding_unrelated_render_targets() {
     context.set_render_target(Some(&unrelated)).unwrap();
     assert!(context.shader_resource(ShaderStage::Pixel, 4).is_some());
     let overlapping = device
-        .create_render_target_view_at_layer(&array, 1, 1)
+        .create_render_target_view_at_layers(&array, 1, 0..2)
         .unwrap();
     context.set_render_target(Some(&overlapping)).unwrap();
     assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
     context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&view))
+        .unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
+    assert_eq!(overlapping.array_layers(), 0..2);
+    context
         .clear_render_target_view(&mut queue, &overlapping, [0.; 4])
         .unwrap();
-    assert_eq!(queue.clears[0].0.try_read(|v| v[0]).unwrap(), 3);
+    let mut deferred = device.create_deferred_context().unwrap();
+    deferred
+        .clear_render_target_view(&overlapping, [1.; 4])
+        .unwrap();
+    let commands = deferred.finish_command_list().unwrap();
+    context.execute_command_list(&mut queue, &commands).unwrap();
+    assert_eq!(
+        queue
+            .clears
+            .iter()
+            .map(|(image, color)| (image.try_read(|v| v[0]).unwrap(), *color))
+            .collect::<Vec<_>>(),
+        [(1, [0.; 4]), (3, [0.; 4]), (1, [1.; 4]), (3, [1.; 4])]
+    );
 
     let cube_array = device.create_cube_texture_array(desc, 2, None).unwrap();
     assert_eq!(cube_array.array_size(), 12);
@@ -1802,7 +1820,7 @@ fn render_target_bindings_compare_view_dimensions_and_selected_layers() {
         graphics::PixelFormat,
     };
     let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
-    let queue = TestRenderer::default();
+    let mut queue = TestRenderer::default();
     let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
     let context = device.immediate_context();
     let desc = Texture2DDesc {
@@ -1813,10 +1831,87 @@ fn render_target_bindings_compare_view_dimensions_and_selected_layers() {
         bind: TextureBind::RENDER_TARGET,
         usage: TextureUsage::Default,
     };
-    let a = device.create_texture_2d_array(desc, 2, None).unwrap();
-    let b = device.create_texture_2d_array(desc, 3, None).unwrap();
-    let a = device.create_render_target_view_at_layer(&a, 0, 1).unwrap();
-    let b = device.create_render_target_view_at_layer(&b, 0, 2).unwrap();
+    let a_texture = device.create_texture_2d_array(desc, 4, None).unwrap();
+    let b_texture = device.create_texture_2d_array(desc, 5, None).unwrap();
+    let a = device
+        .create_render_target_view_at_layer(&a_texture, 0, 1)
+        .unwrap();
+    let b = device
+        .create_render_target_view_at_layer(&b_texture, 0, 2)
+        .unwrap();
+    context
+        .set_render_target_slots(&[Some(&a), Some(&b)], None)
+        .unwrap();
+
+    let layers = device
+        .create_render_target_view_at_layers(&a_texture, 0, 0..2)
+        .unwrap();
+    let shifted = device
+        .create_render_target_view_at_layers(&b_texture, 0, 2..4)
+        .unwrap();
+    let shared = device
+        .create_render_target_view_at_layers(&a_texture, 0, 1..3)
+        .unwrap();
+    let disjoint = device
+        .create_render_target_view_at_layers(&a_texture, 0, 2..4)
+        .unwrap();
+    let depth_texture = device
+        .create_texture_2d_array(
+            Texture2DDesc {
+                format: PixelFormat::Z24S8,
+                bind: TextureBind::DEPTH_STENCIL,
+                ..desc
+            },
+            5,
+            None,
+        )
+        .unwrap();
+    let depth = device
+        .create_depth_stencil_view_at_layers(&depth_texture, 0, 1..3, Default::default())
+        .unwrap();
+    let depth_single = device
+        .create_depth_stencil_view_at_layer(&depth_texture, 0, 1, Default::default())
+        .unwrap();
+    let depth_next = device
+        .create_depth_stencil_view_at_layer(&depth_texture, 0, 2, Default::default())
+        .unwrap();
+    context
+        .set_render_target_slots(&[Some(&layers), Some(&disjoint)], Some(&depth))
+        .unwrap();
+    context
+        .set_render_target_slots(&[Some(&layers), Some(&shifted)], Some(&depth))
+        .unwrap();
+    assert_eq!(
+        context.set_render_target_slots(&[Some(&layers), Some(&shared)], Some(&depth)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_render_targets(Some(&layers), Some(&depth_single)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_render_target_slots(&[Some(&layers), Some(&b)], Some(&depth)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(context.render_target().unwrap().same_object(&layers));
+    assert!(context.render_targets().1.unwrap().same_object(&depth));
+    assert_eq!(depth.array_layers(), 1..3);
+    for layer in [&depth_single, &depth_next] {
+        context
+            .clear_depth_stencil_view(&mut queue, layer, Some(0.25), Some(4))
+            .unwrap();
+    }
+    let expected = queue.depth_clears.clone();
+    context
+        .clear_depth_stencil_view(&mut queue, &depth, Some(0.25), Some(4))
+        .unwrap();
+    let mut deferred = device.create_deferred_context().unwrap();
+    deferred
+        .clear_depth_stencil_view(&depth, Some(0.25), Some(4))
+        .unwrap();
+    let commands = deferred.finish_command_list().unwrap();
+    context.execute_command_list(&mut queue, &commands).unwrap();
+    assert_eq!(queue.depth_clears, expected.repeat(3));
     context
         .set_render_target_slots(&[Some(&a), Some(&b)], None)
         .unwrap();
@@ -1842,6 +1937,119 @@ fn render_target_bindings_compare_view_dimensions_and_selected_layers() {
         Err(Error::INVALID_ARGUMENT)
     );
     assert!(context.render_target().unwrap().same_object(&a));
+}
+
+#[test]
+fn render_layers_in_a_draw_are_relative_to_each_view_and_fall_back_at_bounds() {
+    use ringdx::{
+        direct3d11::{InputElement, Texture2DDesc, TextureBind, TextureUsage},
+        graphics::{
+            PixelFormat,
+            modern::{VertexFormat, Viewport},
+            programmable::Assembly,
+        },
+    };
+
+    #[derive(Default)]
+    struct LayerProbe(Vec<Vec<(u64, u64)>>);
+    impl Renderer for LayerProbe {
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> Result<(), RenderError> {
+            let ids = |index| {
+                let selected = draw.render_layers.select(index);
+                (
+                    selected.targets[0].unwrap().id(),
+                    selected.depth.unwrap().id(),
+                )
+            };
+            assert_eq!(
+                ids(0),
+                (draw.targets[0].unwrap().id(), draw.depth.unwrap().id())
+            );
+            assert_eq!(ids(u32::MAX), ids(0));
+            self.0
+                .push((0..draw.render_layers.layer_count()).map(ids).collect());
+            Ok(())
+        }
+    }
+
+    let mut renderer = LayerProbe::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let context = device.immediate_context();
+    let color_desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        mip_levels: 2,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let color = device.create_texture_2d_array(color_desc, 4, None).unwrap();
+    let depth = device
+        .create_texture_2d_array(
+            Texture2DDesc {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                format: PixelFormat::Z16,
+                bind: TextureBind::DEPTH_STENCIL,
+                ..color_desc
+            },
+            5,
+            None,
+        )
+        .unwrap();
+    let vertex = device
+        .create_vertex_shader(&dxbc_fixtures::position_only_vertex_shader())
+        .unwrap();
+    let input = device
+        .create_input_layout(
+            &[InputElement {
+                semantic: "POSITION",
+                semantic_index: 0,
+                format: VertexFormat::Float4,
+                slot: 0,
+                offset: 0,
+                per_instance: false,
+            }],
+            &vertex,
+        )
+        .unwrap();
+    context.set_vertex_shader(Some(&vertex)).unwrap();
+    context.set_input_layout(Some(&input)).unwrap();
+    context.set_topology(Some(Assembly::Triangles)).unwrap();
+    context
+        .set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+            near: 0.,
+            far: 1.,
+        }))
+        .unwrap();
+
+    for (color_layers, depth_layers) in [(1..3, 2..4), (1..2, 2..3), (2..3, 3..4)] {
+        let color = device
+            .create_render_target_view_at_layers(&color, 1, color_layers)
+            .unwrap();
+        let depth = device
+            .create_depth_stencil_view_at_layers(&depth, 0, depth_layers, Default::default())
+            .unwrap();
+        context
+            .set_render_targets(Some(&color), Some(&depth))
+            .unwrap();
+        context.draw(&mut renderer, 3, 0).unwrap();
+    }
+    assert_eq!(renderer.0[0].len(), 2);
+    assert_eq!(renderer.0[0], [renderer.0[1][0], renderer.0[2][0]]);
+    assert_ne!(renderer.0[0][0], renderer.0[0][1]);
 }
 
 #[test]

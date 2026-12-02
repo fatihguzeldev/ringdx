@@ -165,9 +165,9 @@ impl ImmediateContext {
                         targets
                             .iter()
                             .flatten()
-                            .map(|target| target.1.image())
-                            .chain(depth.map(|depth| depth.1.image()))
-                            .any(|image| view.covers_image(image))
+                            .map(|target| &target.1)
+                            .chain(depth.map(|depth| &depth.1))
+                            .any(|attachment| view.covers_attachment(attachment))
                     })
                 {
                     return Err(Error::INVALID_ARGUMENT);
@@ -189,26 +189,28 @@ impl ImmediateContext {
                             targets
                                 .iter()
                                 .flatten()
-                                .any(|target| output.covers_image(target.1.image()))
+                                .map(|target| &target.1)
+                                .chain(depth.map(|depth| &depth.1))
+                                .any(|attachment| output.covers_attachment(attachment))
                         })
                     {
                         changed |= output.take().is_some();
                     }
                 }
             }
-            for target in targets.iter().flatten() {
-                let image = target.1.image();
-                changed |= bound.resources.unbind_overlapping(image);
-                bound.compute.unbind_texture(image);
-                bound.compute.unbind_texture_output(image);
-            }
-            if let Some(depth) = depth {
+            for attachment in targets
+                .iter()
+                .flatten()
+                .map(|target| &target.1)
+                .chain(depth.map(|depth| &depth.1))
+            {
                 changed |= bound
                     .resources
-                    .unbind_if(|input| depth.1.writes_view(input));
+                    .unbind_if(|input| attachment.writes_view(input));
                 bound
                     .compute
-                    .unbind_texture_if(|input| depth.1.writes_view(input));
+                    .unbind_texture_if(|input| attachment.writes_view(input));
+                bound.compute.unbind_attachment_output(attachment);
             }
             for (index, slot) in bound.targets.iter_mut().enumerate() {
                 let target = targets
@@ -232,11 +234,20 @@ impl ImmediateContext {
                             outputs
                                 .iter()
                                 .flatten()
-                                .any(|view| view.covers_image(target.image()))
+                                .any(|view| view.covers_attachment(target))
                         })
                     {
                         changed |= target.take().is_some();
                     }
+                }
+                if bound.depth.as_ref().is_some_and(|depth| {
+                    outputs
+                        .iter()
+                        .flatten()
+                        .any(|view| view.covers_attachment(depth))
+                }) {
+                    bound.depth = None;
+                    changed = true;
                 }
             }
             for output in outputs.iter().flatten() {

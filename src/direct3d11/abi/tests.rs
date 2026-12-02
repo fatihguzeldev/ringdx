@@ -423,7 +423,7 @@ fn guest_depth_arrays_keep_explicit_mip_and_slice_ranges() {
             assert_eq!(&host.memory[128..128 + resource_desc.len()], resource_desc);
             for (slot, words) in [
                 (7, [47, srv_kind, 1, 1, first, srv_count]),
-                (10, [45, dsv_kind, 0, 1, first + 1, 1]),
+                (10, [45, dsv_kind, 0, 1, first, 2]),
             ] {
                 let bytes = words.map(u32::to_le_bytes).concat();
                 let input = host.store(0, &bytes);
@@ -463,7 +463,7 @@ fn guest_msaa_depth_array_get_desc_preserves_slice_offset_and_count() {
         ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
         let texture = memory::pointer(&host, out).unwrap();
         let descriptor = host.base + 128;
-        for (slot, words) in [(7, [46, 7, 1, 2, 0, 0]), (10, [45, 6, 1, 2, 1, 0])] {
+        for (slot, words) in [(7, [46, 7, 1, 2, 0, 0]), (10, [45, 6, 1, 1, 2, 0])] {
             let bytes = words.map(u32::to_le_bytes).concat();
             let input = host.store(0, &bytes);
             ready(process.invoke(
@@ -501,12 +501,28 @@ fn guest_msaa_color_array_views_round_trip_explicit_slices() {
         ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
         let texture = memory::pointer(&host, out).unwrap();
         let descriptor = host.base + 128;
-        let rtv = [28, 7, 1, 1, 0].map(u32::to_le_bytes).concat();
+        let rtv = [28, 7, 1, 2, 0].map(u32::to_le_bytes).concat();
         let input = host.store(0, &rtv);
         ready(process.invoke(&mut host, &mut backend, device, 9, &[texture, input, out])).unwrap();
         let view = memory::pointer(&host, out).unwrap();
         ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
         assert_eq!(&host.memory[128..148], rtv);
+        ready(process.invoke(&mut host, &mut backend, device, 9, &[texture, 0, out])).unwrap();
+        let view = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
+        assert_eq!(
+            &host.memory[128..148],
+            [28, 7, 0, 3, 0].map(u32::to_le_bytes).concat()
+        );
+        for (first, count) in [(0, 0), (2, 2), (1, u32::MAX)] {
+            let bytes = [28, 7, first, count, 0].map(u32::to_le_bytes).concat();
+            let input = host.store(0, &bytes);
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, device, 9, &[texture, input, out])),
+                Err(Error::INVALID_ARGUMENT),
+            );
+            assert_eq!(memory::pointer(&host, out).unwrap(), view);
+        }
         let srv = [28, 7, 1, 2, 0, 0].map(u32::to_le_bytes).concat();
         let input = host.store(0, &srv);
         ready(process.invoke(&mut host, &mut backend, device, 7, &[texture, input, out])).unwrap();

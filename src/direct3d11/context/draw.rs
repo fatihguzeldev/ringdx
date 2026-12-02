@@ -898,12 +898,16 @@ impl PreparedDraw {
     ) -> modern::Draw<'a> {
         let raster_regions =
             modern::RasterRegions::new(&self.viewports, self.output.scissors.as_deref());
+        let render_layers = modern::RenderLayers::new(
+            std::array::from_fn(|slot| self.targets[slot].as_ref().map(|view| view.images())),
+            self.depth.as_ref().map(|view| view.images()),
+        );
+        let attachments = render_layers.select(0);
         modern::Draw {
             predicate: None,
-            targets: std::array::from_fn(|slot| {
-                self.targets[slot].as_ref().map(|view| view.image())
-            }),
-            depth: self.depth.as_ref().map(|depth| depth.image()),
+            targets: attachments.targets,
+            depth: attachments.depth,
+            render_layers,
             depth_read_only: self
                 .depth
                 .as_ref()

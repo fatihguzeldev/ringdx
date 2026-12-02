@@ -6,7 +6,7 @@ use crate::{
         modern::{DepthReadOnly, SamplePattern, TextureDimension},
     },
 };
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 #[cfg(test)]
 #[allow(dead_code)]
@@ -195,21 +195,44 @@ impl Device {
         mip: u32,
         layer: u32,
     ) -> Result<RenderTargetView> {
+        let end = layer.checked_add(1).ok_or(Error::INVALID_ARGUMENT)?;
+        self.create_render_target_view_at_layers(resource, mip, layer..end)
+    }
+
+    pub fn create_render_target_view_at_layers(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+        layers: Range<u32>,
+    ) -> Result<RenderTargetView> {
+        self.create_render_target_view_dimension(
+            resource,
+            mip,
+            layers,
+            resource.storage.attachment_dimension(),
+        )
+    }
+
+    fn create_render_target_view_dimension(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+        layers: Range<u32>,
+        dimension: TextureDimension,
+    ) -> Result<RenderTargetView> {
         self.0.check_live()?;
-        if !self.same_object(&resource.device)
-            || !resource.is_writable()
-            || resource.storage.subresource(mip, layer).is_none()
-        {
+        if !self.same_object(&resource.device) || !resource.is_writable() {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(RenderTargetView(
             self.clone(),
-            Rc::new(AttachmentState {
-                resource: resource.storage.clone(),
+            Rc::new(AttachmentState::new(
+                &resource.storage,
                 mip,
-                layer,
-                read_only: DepthReadOnly::default(),
-            }),
+                layers,
+                dimension,
+                DepthReadOnly::default(),
+            )?),
         ))
     }
 }
@@ -282,6 +305,22 @@ impl TextureStorage {
         }
     }
 
+    fn subresources(&self, mip: u32, layers: Range<u32>) -> Option<&[Image]> {
+        match self {
+            Self::Owned(owned) => owned.subresources(mip, layers),
+            _ if mip == 0 && layers == (0..1) => Some(self.levels()),
+            _ => None,
+        }
+    }
+
+    fn attachment_dimension(&self) -> TextureDimension {
+        use TextureDimension as D;
+        match self.dimension() {
+            D::Cube | D::CubeArray => D::D2Array,
+            dimension => dimension,
+        }
+    }
+
     fn levels(&self) -> &[Image] {
         match self {
             Self::BackBuffer(buffer) => std::slice::from_ref(buffer.image()),
@@ -294,27 +333,80 @@ impl TextureStorage {
 struct AttachmentState {
     resource: TextureStorage,
     mip: u32,
-    layer: u32,
+    layers: Range<u32>,
+    dimension: TextureDimension,
     read_only: DepthReadOnly,
 }
 
 impl AttachmentState {
+    fn new(
+        resource: &TextureStorage,
+        mip: u32,
+        layers: Range<u32>,
+        dimension: TextureDimension,
+        read_only: DepthReadOnly,
+    ) -> Result<Self> {
+        use TextureDimension as D;
+        let family = |dimension| match dimension {
+            D::D1 | D::D1Array => D::D1,
+            D::D2 | D::D2Array => D::D2,
+            D::D2Ms | D::D2MsArray => D::D2Ms,
+            _ => D::D3,
+        };
+        if family(dimension) != family(resource.attachment_dimension())
+            || matches!(dimension, D::D1 | D::D2 | D::D2Ms) && layers != (0..1)
+            || resource.subresources(mip, layers.clone()).is_none()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self {
+            resource: resource.clone(),
+            mip,
+            layers,
+            dimension,
+            read_only,
+        })
+    }
+
     fn image(&self) -> &Image {
+        &self.images()[0]
+    }
+
+    fn images(&self) -> &[Image] {
         self.resource
-            .subresource(self.mip, self.layer)
-            .expect("attachment subresource was validated")
+            .subresources(self.mip, self.layers.clone())
+            .expect("attachment subresources were validated")
     }
 
     fn writes_view(&self, view: &texture::ViewState) -> bool {
-        view.covers(self.image()) && !self.read_only.contains(view.aspect())
+        !self.read_only.contains(view.aspect())
+            && match &self.resource {
+                TextureStorage::Owned(allocation) => {
+                    view.overlaps_subresources(allocation, self.mip, self.layers.clone())
+                }
+                _ => view.covers(self.image()),
+            }
     }
 
-    fn dimension(&self) -> TextureDimension {
-        use TextureDimension as D;
-        match self.resource.dimension() {
-            D::Cube | D::CubeArray => D::D2Array,
-            dimension => dimension,
+    fn overlaps(&self, other: &Self) -> bool {
+        match &other.resource {
+            TextureStorage::Owned(allocation) => {
+                self.overlaps_allocation(allocation, other.mip, &other.layers)
+            }
+            _ => self.image().id() == other.image().id(),
         }
+    }
+
+    fn overlaps_allocation(
+        &self,
+        allocation: &Rc<texture::Allocation>,
+        mip: u32,
+        layers: &Range<u32>,
+    ) -> bool {
+        matches!(&self.resource, TextureStorage::Owned(owner) if Rc::ptr_eq(owner, allocation))
+            && self.mip == mip
+            && self.layers.start < layers.end
+            && layers.start < self.layers.end
     }
 }
 
@@ -335,6 +427,10 @@ impl RenderTargetView {
 
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
+    }
+
+    pub fn array_layers(&self) -> Range<u32> {
+        self.1.layers.clone()
     }
 }
 
@@ -373,24 +469,26 @@ impl ImmediateContext {
         target: &RenderTargetView,
         color: [f32; 4],
     ) -> Result<()> {
-        if let Some(predicate) = self.active_predication()? {
-            return renderer
-                .mutate_texture_predicated(
-                    crate::graphics::modern::TextureMutation::ClearColor(target.1.image(), color),
-                    &predicate,
+        let predicate = self.active_predication()?;
+        for image in target.1.images() {
+            let result = if let Some(predicate) = &predicate {
+                renderer.mutate_texture_predicated(
+                    crate::graphics::modern::TextureMutation::ClearColor(image, color),
+                    predicate,
                 )
-                .map_err(|error| self.0.render_error(error));
+            } else {
+                renderer.clear(Clear {
+                    target: image,
+                    depth: None,
+                    rects: &[],
+                    color: Some(color),
+                    z: None,
+                    stencil: None,
+                })
+            };
+            result.map_err(|error| self.0.render_error(error))?;
         }
-        renderer
-            .clear(Clear {
-                target: target.1.image(),
-                depth: None,
-                rects: &[],
-                color: Some(color),
-                z: None,
-                stencil: None,
-            })
-            .map_err(|error| self.0.render_error(error))
+        Ok(())
     }
 
     pub fn flush(&self, renderer: &mut impl Renderer) -> Result<()> {

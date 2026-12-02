@@ -9,7 +9,7 @@ use crate::{
         modern::{DepthReadOnly, SamplePattern, TextureAspect, TextureDimension},
     },
 };
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -104,6 +104,29 @@ impl DepthStencilView {
 
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
+    }
+
+    pub fn array_layers(&self) -> Range<u32> {
+        self.1.layers.clone()
+    }
+
+    pub(in crate::direct3d11) fn validate_clear(
+        &self,
+        device: &Device,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        if !device.same_object(&self.0)
+            || depth.is_some_and(|value| {
+                value.is_nan() || self.read_only().contains(TextureAspect::Depth)
+            })
+            || stencil.is_some()
+                && (!self.1.image().format().has_stencil()
+                    || self.read_only().contains(TextureAspect::Stencil))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
     }
 }
 
@@ -227,22 +250,50 @@ impl Device {
         layer: u32,
         read_only: DepthReadOnly,
     ) -> Result<DepthStencilView> {
+        let end = layer.checked_add(1).ok_or(Error::INVALID_ARGUMENT)?;
+        self.create_depth_stencil_view_at_layers(resource, mip, layer..end, read_only)
+    }
+
+    pub fn create_depth_stencil_view_at_layers(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+        layers: Range<u32>,
+        read_only: DepthReadOnly,
+    ) -> Result<DepthStencilView> {
+        self.create_depth_stencil_view_dimension(
+            resource,
+            mip,
+            layers,
+            read_only,
+            resource.storage.attachment_dimension(),
+        )
+    }
+
+    pub(in crate::direct3d11) fn create_depth_stencil_view_dimension(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+        layers: Range<u32>,
+        read_only: DepthReadOnly,
+        dimension: TextureDimension,
+    ) -> Result<DepthStencilView> {
         self.dxgi_device().check_live()?;
         if !self.same_object(&resource.device)
             || !resource.desc().bind.contains(TextureBind::DEPTH_STENCIL)
-            || resource.storage.subresource(mip, layer).is_none()
             || read_only.contains(TextureAspect::Stencil) && !resource.format().has_stencil()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(DepthStencilView(
             self.clone(),
-            Rc::new(AttachmentState {
-                resource: resource.storage.clone(),
+            Rc::new(AttachmentState::new(
+                &resource.storage,
                 mip,
-                layer,
+                layers,
+                dimension,
                 read_only,
-            }),
+            )?),
         ))
     }
 }
@@ -256,34 +307,25 @@ impl ImmediateContext {
         stencil: Option<u8>,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        if !self.0.same_object(&view.0)
-            || depth.is_some_and(|value| {
-                value.is_nan() || view.read_only().contains(TextureAspect::Depth)
-            })
-            || stencil.is_some()
-                && (!view.1.image().format().has_stencil()
-                    || view.read_only().contains(TextureAspect::Stencil))
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        view.validate_clear(&self.0, depth, stencil)?;
         if depth.is_none() && stencil.is_none() {
             return Ok(());
         }
         let depth = depth.map(|z| z.clamp(0.0, 1.0));
-        if let Some(predicate) = self.active_predication()? {
-            return renderer
-                .mutate_texture_predicated(
+        let predicate = self.active_predication()?;
+        for image in view.1.images() {
+            let result = if let Some(predicate) = &predicate {
+                renderer.mutate_texture_predicated(
                     crate::graphics::modern::TextureMutation::ClearDepthStencil(
-                        view.1.image(),
-                        depth,
-                        stencil,
+                        image, depth, stencil,
                     ),
-                    &predicate,
+                    predicate,
                 )
-                .map_err(|error| self.0.render_error(error));
+            } else {
+                renderer.clear_depth_stencil(image, depth, stencil)
+            };
+            result.map_err(|error| self.0.render_error(error))?;
         }
-        renderer
-            .clear_depth_stencil(view.1.image(), depth, stencil)
-            .map_err(|error| self.0.render_error(error))
+        Ok(())
     }
 }

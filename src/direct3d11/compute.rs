@@ -1,11 +1,11 @@
 use super::{
-    Buffer, BufferBind, BufferLayout, BufferUsage, Device, Error, FeatureLevel, ImmediateContext,
-    Result, SamplerState, ShaderResourceView, resources::BufferStorage, shader::shader_error,
-    texture::ViewState,
+    AttachmentState, Buffer, BufferBind, BufferLayout, BufferUsage, Device, Error, FeatureLevel,
+    ImmediateContext, Result, SamplerState, ShaderResourceView, resources::BufferStorage,
+    shader::shader_error, texture::ViewState,
 };
 use crate::{
     graphics::{
-        Image, Renderer, TypedFormat,
+        Renderer, TypedFormat,
         modern::{
             BufferMemory, Dispatch, DispatchGroups, SamplerBinding, StorageTexture, StorageView,
         },
@@ -219,11 +219,8 @@ impl UavBinding {
         }
     }
 
-    pub(super) fn covers_image(&self, image: &Image) -> bool {
-        let Self::Texture(view) = self else {
-            return false;
-        };
-        view.images.iter().any(|plane| plane.id() == image.id())
+    pub(super) fn covers_attachment(&self, attachment: &AttachmentState) -> bool {
+        matches!(self, Self::Texture(view) if view.overlaps_attachment(attachment))
     }
 
     pub(super) fn covers_srv(&self, resource: &ViewState) -> bool {
@@ -323,10 +320,6 @@ impl ComputeBindings {
         }
     }
 
-    pub(super) fn unbind_texture(&mut self, image: &Image) {
-        self.unbind_texture_if(|view| view.covers(image));
-    }
-
     pub(super) fn unbind_texture_if(&mut self, overlaps: impl Fn(&ViewState) -> bool) {
         for input in &mut self.resources {
             if matches!(input, Some(ShaderResource::Texture(view)) if overlaps(view)) {
@@ -335,11 +328,11 @@ impl ComputeBindings {
         }
     }
 
-    pub(super) fn unbind_texture_output(&mut self, image: &Image) {
+    pub(super) fn unbind_attachment_output(&mut self, attachment: &AttachmentState) {
         for output in &mut self.texture_outputs {
             if output
                 .as_ref()
-                .is_some_and(|view| view.images.iter().any(|plane| plane.id() == image.id()))
+                .is_some_and(|view| view.overlaps_attachment(attachment))
             {
                 *output = None;
             }

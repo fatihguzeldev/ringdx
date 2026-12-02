@@ -147,12 +147,9 @@ impl Bindings {
                 .any(|target| target.writes_view(view))
     }
 
-    pub(super) fn unbind_for_compute_write(
-        &mut self,
-        images: &[Image],
-        overlaps: impl Fn(&super::texture::ViewState) -> bool,
-    ) {
-        let mut changed = self.resources.unbind_if(&overlaps);
+    pub(super) fn unbind_for_compute_write(&mut self, view: &super::compute::TypedView) {
+        let overlaps = |resource: &super::texture::ViewState| view.overlaps_resource(resource);
+        let mut changed = self.resources.unbind_if(overlaps);
         for target in self
             .targets
             .iter_mut()
@@ -160,7 +157,7 @@ impl Bindings {
         {
             if target
                 .as_ref()
-                .is_some_and(|target| images.iter().any(|image| target.image().id() == image.id()))
+                .is_some_and(|target| view.overlaps_attachment(target))
             {
                 *target = None;
                 changed = true;
@@ -296,24 +293,10 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let depth_image = depth.map(|view| view.1.image());
         let first_target = targets.iter().flatten().next().copied();
-        let common = first_target.map(|view| view.1.image()).or(depth_image);
-        let pattern = first_target
+        let common = first_target
             .map(|view| &view.1)
-            .or_else(|| depth.map(|view| &view.1))
-            .map(|view| view.resource.sample_pattern())
-            .unwrap_or_default();
-        if common.is_some_and(|image| image.sample_count() > 1)
-            && targets
-                .iter()
-                .flatten()
-                .map(|view| &view.1)
-                .chain(depth.map(|view| &view.1))
-                .any(|view| view.resource.sample_pattern() != pattern)
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+            .or(depth.map(|view| &view.1));
         if depth.is_some()
             && first_target.is_some_and(|target| target.1.resource.array_size() != 1)
             && level.is_some_and(|level| level <= FeatureLevel::Level9_3)
@@ -321,27 +304,29 @@ impl ImmediateContext {
             return Err(Error::UNSUPPORTED);
         }
         for (index, view) in targets.iter().enumerate() {
-            if let Some(view) = view {
-                let image = view.1.image();
-                if targets[..index]
+            if let Some(view) = view
+                && (targets[..index]
                     .iter()
                     .flatten()
-                    .any(|earlier| earlier.1.image().id() == image.id())
-                    || first_target.is_some_and(|first| first.1.dimension() != view.1.dimension())
-                {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
+                    .any(|earlier| earlier.1.overlaps(&view.1))
+                    || first_target.is_some_and(|first| first.1.dimension != view.1.dimension))
+            {
+                return Err(Error::INVALID_ARGUMENT);
             }
         }
         if let Some(common) = common
             && targets
                 .iter()
                 .flatten()
-                .map(|view| view.1.image())
-                .chain(depth_image)
-                .any(|image| {
-                    image.bounds() != common.bounds()
-                        || image.sample_count() != common.sample_count()
+                .map(|view| &view.1)
+                .chain(depth.map(|view| &view.1))
+                .any(|view| {
+                    let image = view.image();
+                    image.bounds() != common.image().bounds()
+                        || image.sample_count() != common.image().sample_count()
+                        || view.images().len() != common.images().len()
+                        || image.sample_count() > 1
+                            && view.resource.sample_pattern() != common.resource.sample_pattern()
                 })
         {
             return Err(Error::INVALID_ARGUMENT);

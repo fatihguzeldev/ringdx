@@ -5,14 +5,16 @@ use super::{
 };
 use crate::{
     direct3d11::{
-        BufferUsage, DepthTextureFormat, Device, Texture1DDesc, Texture2DDesc, Texture3DDesc,
-        TextureBind, TextureData, TextureResource, TextureUsage, VolumeData, queries,
+        AttachmentState, BufferUsage, DepthTextureFormat, Device, Texture1DDesc, Texture2D,
+        Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource, TextureUsage,
+        VolumeData, queries,
     },
     graphics::{
         PixelFormat,
         modern::{DepthReadOnly, SamplePattern, TextureAspect, TextureDimension},
     },
 };
+use std::ops::Range;
 
 impl Process {
     pub(super) fn create_texture(
@@ -166,42 +168,17 @@ impl Process {
                 )
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
-                let dimension = resource.dimension();
-                let (mip, layer, _) = if desc == 0 {
-                    if dimension == TextureDimension::D2MsArray {
-                        return Err(Error::UNSUPPORTED);
-                    }
-                    (0, 0, DepthReadOnly::default())
-                } else {
-                    attachment(host, desc, resource.format(), false, dimension, false)?
-                };
+                let (mip, layers, dimension, _) = attachment(host, desc, &resource, false)?;
                 Object::RenderTarget(
-                    device.create_render_target_view_at_layer(&resource, mip, layer)?,
+                    device
+                        .create_render_target_view_dimension(&resource, mip, layers, dimension)?,
                 )
             }
             (DeviceMethod::CreateDepthStencilView, Object::Texture2D(resource)) => {
-                let typeless = resource.typeless_depth_format();
-                let (mip, layer, read_only) = if desc == 0 {
-                    if typeless.is_some() {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                    if resource.dimension() == TextureDimension::D2MsArray {
-                        return Err(Error::UNSUPPORTED);
-                    }
-                    (0, 0, DepthReadOnly::default())
-                } else {
-                    attachment(
-                        host,
-                        desc,
-                        resource.format(),
-                        true,
-                        resource.dimension(),
-                        typeless.is_some(),
-                    )?
-                };
-                Object::DepthStencil(
-                    device.create_depth_stencil_view_at_layer(&resource, mip, layer, read_only)?,
-                )
+                let (mip, layers, dimension, read_only) = attachment(host, desc, &resource, true)?;
+                Object::DepthStencil(device.create_depth_stencil_view_dimension(
+                    &resource, mip, layers, read_only, dimension,
+                )?)
             }
             (DeviceMethod::CreateShaderResourceView, Object::Texture2D(resource)) => {
                 if desc == 0 {
@@ -401,20 +378,8 @@ impl Process {
             }
             (Object::RenderTarget(view), 8) => {
                 args.count(1)?;
-                let texture = view.resource();
-                let (dimension, data) = match texture.dimension() {
-                    TextureDimension::D1 => (2, [view.1.mip, 0, 0]),
-                    TextureDimension::D1Array => (3, [view.1.mip, view.1.layer, 1]),
-                    TextureDimension::D2 => (4, [view.1.mip, 0, 0]),
-                    TextureDimension::D2Array
-                    | TextureDimension::Cube
-                    | TextureDimension::CubeArray => (5, [view.1.mip, view.1.layer, 1]),
-                    TextureDimension::D2Ms => (6, [0; 3]),
-                    TextureDimension::D2MsArray => (7, [view.1.layer, 1, 0]),
-                    TextureDimension::D3 => unreachable!("Texture2D RTV cannot reference a volume"),
-                };
-                let [a, b, c] = data;
-                let words = [raw_format(texture.format())?, dimension, a, b, c];
+                let (dimension, [a, b, c]) = attachment_words(&view.1, false);
+                let words = [raw_format(view.1.image().format())?, dimension, a, b, c];
                 memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
             }
             (Object::DepthStencil(view), 7) => {
@@ -422,20 +387,9 @@ impl Process {
             }
             (Object::DepthStencil(view), 8) => {
                 args.count(1)?;
-                let texture = view.resource();
-                let (dimension, data) = match texture.dimension() {
-                    TextureDimension::D1 => (1, [view.1.mip, 0, 0]),
-                    TextureDimension::D1Array => (2, [view.1.mip, view.1.layer, 1]),
-                    TextureDimension::D2Array
-                    | TextureDimension::Cube
-                    | TextureDimension::CubeArray => (4, [view.1.mip, view.1.layer, 1]),
-                    TextureDimension::D2Ms => (5, [0; 3]),
-                    TextureDimension::D2MsArray => (6, [view.1.layer, 1, 0]),
-                    _ => (3, [view.1.mip, 0, 0]),
-                };
-                let [a, b, c] = data;
+                let (dimension, [a, b, c]) = attachment_words(&view.1, true);
                 let words = [
-                    raw_format(texture.format())?,
+                    raw_format(view.1.image().format())?,
                     dimension,
                     view.read_only().bits(),
                     a,
@@ -690,11 +644,21 @@ fn read_3d(host: &impl Host, address: u64) -> Result<Texture3DDesc> {
 fn attachment(
     host: &impl Host,
     address: u64,
-    format: PixelFormat,
+    resource: &Texture2D,
     depth: bool,
-    dimension: TextureDimension,
-    typeless: bool,
-) -> Result<(u32, u32, DepthReadOnly)> {
+) -> Result<(u32, Range<u32>, TextureDimension, DepthReadOnly)> {
+    let typeless = depth && resource.typeless_depth_format().is_some();
+    if address == 0 {
+        if typeless {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        return Ok((
+            0,
+            0..resource.array_size(),
+            resource.storage.attachment_dimension(),
+            DepthReadOnly::default(),
+        ));
+    }
     let (flags, offset, bytes) = if depth {
         let bytes = memory::read::<24>(host, address)?;
         (memory::at_u32(&bytes, 8), 12, bytes)
@@ -704,41 +668,43 @@ fn attachment(
         (0, 8, bytes)
     };
     let word = |offset| memory::at_u32(&bytes, offset);
-    let kind = word(4);
-    if typeless
-        && (word(0) != raw_format(format)?
-            || !matches!(
-                (kind, dimension),
-                (1, TextureDimension::D1)
-                    | (2, TextureDimension::D1Array)
-                    | (3, TextureDimension::D2)
-                    | (
-                        4,
-                        TextureDimension::D2Array
-                            | TextureDimension::Cube
-                            | TextureDimension::CubeArray
-                    )
-                    | (5, TextureDimension::D2Ms)
-                    | (6, TextureDimension::D2MsArray)
-            ))
-    {
+    let format = raw_format(resource.format())?;
+    if typeless && word(0) != format {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if dimension == TextureDimension::D2MsArray && kind != if depth { 6 } else { 7 } {
-        return Err(Error::INVALID_ARGUMENT);
-    }
-    if word(0) != 0 && word(0) != raw_format(format)? {
+    if word(0) != 0 && word(0) != format {
         return Err(Error::UNSUPPORTED);
     }
     let flags = DepthReadOnly::from_bits(flags).ok_or(Error::INVALID_ARGUMENT)?;
-    let (mip, layer) = match (depth, kind) {
-        (true, 1 | 3) | (false, 2 | 4) => (word(offset), 0),
-        (true, 2 | 4) | (false, 3 | 5) if word(offset + 8) == 1 => (word(offset), word(offset + 4)),
-        (true, 5) | (false, 6) => (0, 0),
-        (true, 6) | (false, 7) if word(offset + 4) == 1 => (0, word(offset)),
-        _ => return Err(Error::UNSUPPORTED),
+    use TextureDimension as D;
+    let (dimension, mip, first, count) = match word(4).checked_sub(u32::from(!depth)) {
+        Some(1) => (D::D1, word(offset), 0, 1),
+        Some(2) => (D::D1Array, word(offset), word(offset + 4), word(offset + 8)),
+        Some(3) => (D::D2, word(offset), 0, 1),
+        Some(4) => (D::D2Array, word(offset), word(offset + 4), word(offset + 8)),
+        Some(5) => (D::D2Ms, 0, 0, 1),
+        Some(6) => (D::D2MsArray, 0, word(offset), word(offset + 4)),
+        _ => return Err(Error::INVALID_ARGUMENT),
     };
-    Ok((mip, layer, flags))
+    let end = first.checked_add(count).ok_or(Error::INVALID_ARGUMENT)?;
+    Ok((mip, first..end, dimension, flags))
+}
+
+fn attachment_words(view: &AttachmentState, depth: bool) -> (u32, [u32; 3]) {
+    let first = view.layers.start;
+    let count = view.layers.end - first;
+    let mip = view.mip;
+    use TextureDimension as D;
+    let (kind, data) = match view.dimension {
+        D::D1 => (1, [mip, 0, 0]),
+        D::D1Array => (2, [mip, first, count]),
+        D::D2 => (3, [mip, 0, 0]),
+        D::D2Array => (4, [mip, first, count]),
+        D::D2Ms => (5, [0; 3]),
+        D::D2MsArray => (6, [first, count, 0]),
+        _ => unreachable!("attachment dimension was normalized"),
+    };
+    (kind + u32::from(!depth), data)
 }
 
 struct Srv {

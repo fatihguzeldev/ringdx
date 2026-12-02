@@ -119,6 +119,15 @@ impl Allocation {
         }
         self.levels.get(self.mip_offset(mip) + layer as usize)
     }
+
+    pub(super) fn subresources(&self, mip: u32, layers: Range<u32>) -> Option<&[Image]> {
+        if mip >= self.desc.mip_levels || layers.is_empty() || layers.end > self.layers_at(mip) {
+            return None;
+        }
+        let start = self.mip_offset(mip);
+        self.levels
+            .get(start + layers.start as usize..start + layers.end as usize)
+    }
 }
 
 impl TextureStorage {

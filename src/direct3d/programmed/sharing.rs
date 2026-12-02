@@ -199,7 +199,7 @@ impl SharedResources {
             adapter: device
                 .factory()
                 .adapter_guid(device.creation_parameters().adapter)?,
-            backend: device.factory().backend_loss(),
+            backend: device.backend_loss(),
             creator: device.process_id(),
         });
         if self.tokens.len() == self.tokens.capacity() {

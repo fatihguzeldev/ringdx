@@ -317,6 +317,9 @@ impl Device {
     pub fn process_id(&self) -> u64 {
         self.process
     }
+    pub(super) fn backend_loss(&self) -> Option<crate::graphics::DeviceLoss> {
+        self.backend_loss.clone()
+    }
     pub fn generation(&self) -> u64 {
         self.generation
     }

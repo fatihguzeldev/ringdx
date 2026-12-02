@@ -235,3 +235,44 @@ fn a_deferred_list_holds_the_last_guest_view_and_replays_in_order() {
     assert_eq!(queue.clears[0].0.width(), 2);
     assert_eq!(queue.submissions, 0);
 }
+
+#[test]
+fn legacy_textures_exported_after_replacement_belong_to_the_new_backend() {
+    use ringdx::{direct3d::programmed as d3d9, graphics::PixelFormat};
+
+    let original = TestRenderer::default();
+    let replacement = TestRenderer::default();
+    let legacy = d3d9::Factory::for_renderer(d3d9::SdkProfile::D3d9, Default::default(), &original);
+    let params = d3d9::PresentationParameters::windowed(2, 2, PixelFormat::Xrgb8888);
+    let mut legacy_device = legacy.create_device(1, 1, params).unwrap();
+    original.loss.report();
+    legacy_device
+        .reset_on_replacement(&replacement, 1, params)
+        .unwrap();
+
+    let adapters = Factory::new(vec![
+        AdapterDesc::new(1).with_legacy_id(legacy.adapter_guid(0).unwrap()),
+    ])
+    .unwrap();
+    let compatible = Device::new(adapters.enum_adapter(0).unwrap(), &replacement);
+    let foreign_backend = TestRenderer::default();
+    let foreign = Device::new(adapters.enum_adapter(0).unwrap(), &foreign_backend);
+    let mut shared = d3d9::SharedResources::new();
+    let (_texture, token) = shared
+        .export_texture(
+            &mut legacy_device,
+            d3d9::SharedTextureDesc {
+                width: 2,
+                height: 2,
+                format: PixelFormat::Abgr8888,
+                usage: d3d9::Usage(d3d9::Usage::RENDER_TARGET),
+            },
+        )
+        .unwrap();
+
+    assert!(compatible.open_shared_resource(&shared, token).is_ok());
+    assert!(matches!(
+        foreign.open_shared_resource(&shared, token),
+        Err(Error::INVALID_CALL)
+    ));
+}

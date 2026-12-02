@@ -6,6 +6,7 @@ use super::{
     TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     resources::BufferStorage,
+    stream_output,
     texture::TextureUpdate,
 };
 use crate::{
@@ -27,6 +28,7 @@ enum Command {
     Timestamp(TimestampQuery),
     BeginOcclusion(OcclusionPredicate),
     EndOcclusion(OcclusionPredicate),
+    StreamOutputs(stream_output::Targets),
 }
 
 enum Work {
@@ -36,6 +38,7 @@ enum Work {
         instances: Range<u32>,
     },
     Dispatch([u32; 3]),
+    DrawAuto,
     DispatchIndirect(Rc<BufferStorage>, u32),
     DrawIndirect {
         arguments: Rc<BufferStorage>,
@@ -177,6 +180,20 @@ impl DeferredContext {
         Ok(())
     }
 
+    pub fn set_stream_output_targets(
+        &mut self,
+        requested: &[Option<super::StreamOutputTarget<'_>>],
+    ) -> Result<()> {
+        let targets = self.context.0.prepare_stream_output_targets(requested)?;
+        self.record(Command::StreamOutputs(targets.clone()))?;
+        stream_output::bind_targets(
+            &mut self.context.context_state().bindings.borrow_mut(),
+            &targets,
+        );
+        self.snapshot = None;
+        Ok(())
+    }
+
     pub fn draw(&mut self, vertex_count: u32, start_vertex: u32) -> Result<()> {
         self.record_draw(draw_range(start_vertex, vertex_count)?, None, 0..1)
     }
@@ -239,6 +256,11 @@ impl DeferredContext {
             Some(base_vertex),
             draw_range(start_instance, instance_count)?,
         )
+    }
+
+    pub fn draw_auto(&mut self) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        self.record_work(Work::DrawAuto)
     }
 
     pub fn draw_instanced_indirect(&mut self, arguments: &Buffer, offset: u32) -> Result<()> {
@@ -440,6 +462,7 @@ impl ImmediateContext {
         let mut previous_state: Option<&Rc<Bindings>> = None;
         for command in commands {
             match command {
+                Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
                 Command::Clear(view, color) => self.clear_view(renderer, view, *color)?,
                 Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
@@ -467,6 +490,7 @@ impl ImmediateContext {
                                 instances.clone(),
                             )?;
                         }
+                        Work::DrawAuto => self.draw_auto(renderer)?,
                         Work::DrawIndirect {
                             arguments,
                             offset,

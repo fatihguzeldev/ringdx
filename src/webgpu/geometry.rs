@@ -16,6 +16,8 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
+mod stream_output;
+
 const THREADS: u32 = 64;
 const SCRATCH_BYTES: u64 = 32 << 20;
 
@@ -44,6 +46,7 @@ struct Scratch {
 pub(super) struct State {
     assemble: Option<wgpu::ComputePipeline>,
     strips: Option<Strips>,
+    stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<*const GeometryShader, Compiled>,
 }
@@ -67,6 +70,7 @@ impl Renderer {
         draw: &Draw<'_>,
         geometry: GeometryDraw<'_>,
         scopes: &[BufferMemory],
+        rasterize: bool,
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
@@ -158,6 +162,7 @@ impl Renderer {
                     primitives_per_instance: primitive_count,
                 },
                 scopes,
+                rasterize,
             )?;
             first += count;
         }
@@ -171,6 +176,7 @@ impl Renderer {
         scratch: &Scratch,
         page: Page,
         scopes: &[BufferMemory],
+        rasterize: bool,
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
@@ -261,7 +267,11 @@ impl Renderer {
         encode(&mut encoder, &strips.scan_group, &group, groups);
         encode(&mut encoder, &strips.scan_draw, &group, [1, 1]);
         encode(&mut encoder, &strips.expand, &group, groups);
+        self.encode_stream_output(&mut encoder, geometry, scratch, factor, registers)?;
         self.queue.submit([encoder.finish()]);
+        if !rasterize {
+            return Ok(());
+        }
         self.render_modern_draw(
             &Draw {
                 geometry: None,

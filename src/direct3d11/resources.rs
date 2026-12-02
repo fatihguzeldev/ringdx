@@ -17,6 +17,7 @@ impl BufferBind {
     pub const INDEX: Self = Self(2);
     pub const CONSTANT: Self = Self(4);
     pub const SHADER_RESOURCE: Self = Self(8);
+    pub const STREAM_OUTPUT: Self = Self(0x10);
     pub const UNORDERED_ACCESS: Self = Self(0x80);
 
     pub fn contains(self, flags: Self) -> bool {
@@ -94,6 +95,7 @@ pub(super) struct BufferStorage {
     pub(super) layout: Option<BufferLayout>,
     pub(super) indirect: bool,
     pub(super) memory: BufferMemory,
+    pub(super) stream_cursor: Option<BufferMemory>,
     mapped: Cell<bool>,
 }
 
@@ -217,6 +219,15 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let stream_output = desc.bind.contains(BufferBind::STREAM_OUTPUT);
+        if stream_output
+            && (desc.usage != BufferUsage::Default
+                || self
+                    .feature_level()
+                    .is_some_and(|level| level < FeatureLevel::Level10_0))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let shader = BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS;
         if let Some(layout) = layout {
             let stride = layout.stride();
@@ -249,7 +260,9 @@ impl Device {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-        } else if !(BufferBind::VERTEX | BufferBind::INDEX | shader).contains(desc.bind) {
+        } else if !(BufferBind::VERTEX | BufferBind::INDEX | BufferBind::STREAM_OUTPUT | shader)
+            .contains(desc.bind)
+        {
             return Err(Error::UNSUPPORTED);
         }
         if u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes {
@@ -266,6 +279,7 @@ impl Device {
                 layout,
                 indirect,
                 memory: BufferMemory::new(bytes),
+                stream_cursor: stream_output.then(|| BufferMemory::new(Rc::from([0; 4]))),
                 mapped: Cell::new(false),
             }),
         ))

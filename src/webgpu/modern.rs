@@ -36,6 +36,7 @@ pub(super) struct State {
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     indirect_ids: Option<wgpu::ComputePipeline>,
+    draw_auto: Option<wgpu::ComputePipeline>,
     texture_cache: textures::Cache,
     occlusion: occlusion::State,
 }
@@ -345,6 +346,97 @@ impl Renderer {
         )
     }
 
+    pub(super) fn render_auto(
+        &mut self,
+        draw: &Draw<'_>,
+        cursor: &BufferMemory,
+        [offset, stride]: [u32; 2],
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        self.live()?;
+        if draw.geometry.is_some()
+            || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
+        {
+            return Err(RenderError::Unsupported);
+        }
+        if cursor.size() != 4 || stride == 0 {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let filled = self.realize_buffer_memory(cursor)?;
+        let arguments = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D DrawAuto arguments"),
+            size: 16,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D DrawAuto input layout"),
+                contents: bytemuck::bytes_of(&[offset, stride, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let pipeline = self.modern.draw_auto.get_or_insert_with(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Direct3D DrawAuto arguments"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("modern/draw_auto.wgsl").into()),
+                });
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Direct3D DrawAuto arguments"),
+                    module: &module,
+                    entry_point: Some("draw_auto"),
+                    cache: None,
+                    layout: None,
+                    compilation_options: Default::default(),
+                })
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D DrawAuto resources"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: filled.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: arguments.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        let ids = self.modern.draw_ids.record(
+            &self.device,
+            &self.limits,
+            draw,
+            &mut self.stats.geometry_bytes_uploaded,
+        )?;
+        self.render_modern_draw(
+            draw,
+            scopes,
+            Some(&IndirectRaster {
+                buffer: arguments,
+                offset: 0,
+                ids,
+            }),
+        )
+    }
+
     pub(super) fn render_modern_draw(
         &mut self,
         draw: &Draw<'_>,
@@ -363,6 +455,35 @@ impl Renderer {
         }
         if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
             return Err(RenderError::Unsupported);
+        }
+        if let Some(geometry) = draw.geometry
+            && geometry
+                .pipeline
+                .stream_output
+                .as_ref()
+                .is_some_and(|layout| {
+                    !layout.rasterized
+                        || draw.attachments().next().is_none()
+                        || draw.viewport.width == 0.0
+                        || draw.viewport.height == 0.0
+                })
+        {
+            let capture = Draw {
+                viewport: Viewport {
+                    x: 0.,
+                    y: 0.,
+                    width: 1.,
+                    height: 1.,
+                    near: 0.,
+                    far: 1.,
+                },
+                range: draw.range.clone(),
+                instances: draw.instances.clone(),
+                raster: draw.raster.clone(),
+                ..*draw
+            };
+            input::validate(&capture, &self.limits, &mut self.modern.scanned, 32)?;
+            return self.run_geometry(&capture, geometry, scopes, false);
         }
         let Some(first) = draw.attachments().next() else {
             return Ok(());
@@ -480,7 +601,7 @@ impl Renderer {
             if inputs.repair {
                 return Err(RenderError::Unsupported);
             }
-            return self.run_geometry(draw, geometry, scopes);
+            return self.run_geometry(draw, geometry, scopes, true);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
         let available_streams = if overflow {

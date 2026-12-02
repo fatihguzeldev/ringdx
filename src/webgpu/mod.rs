@@ -867,6 +867,16 @@ impl Render for Renderer {
         self.render_indirect(draw, arguments, offset, scopes)
     }
 
+    fn draw_modern_auto(
+        &mut self,
+        draw: &crate::graphics::modern::Draw<'_>,
+        cursor: &crate::graphics::modern::BufferMemory,
+        offset_stride: [u32; 2],
+        scopes: &[crate::graphics::modern::BufferMemory],
+    ) -> Result<()> {
+        self.render_auto(draw, cursor, offset_stride, scopes)
+    }
+
     fn finish_occlusion(
         &mut self,
         scope: &crate::graphics::modern::BufferMemory,

@@ -567,6 +567,15 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn draw_modern_auto(
+        &mut self,
+        _draw: &super::modern::Draw<'_>,
+        _cursor: &super::modern::BufferMemory,
+        _offset_stride: [u32; 2],
+        _scopes: &[super::modern::BufferMemory],
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn finish_occlusion(
         &mut self,
         _scope: &super::modern::BufferMemory,

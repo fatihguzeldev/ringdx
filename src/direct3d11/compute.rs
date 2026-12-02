@@ -91,6 +91,17 @@ pub(super) struct ComputeBindings {
 }
 
 impl ComputeBindings {
+    pub(super) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) {
+        for slot in self.resources.iter_mut().chain(self.outputs.iter_mut()) {
+            if slot
+                .as_ref()
+                .is_some_and(|view| Rc::ptr_eq(&view.storage, resource))
+            {
+                *slot = None;
+            }
+        }
+    }
+
     pub(super) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {
         self.outputs
             .iter()
@@ -207,6 +218,7 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut state = self.context_state().bindings.borrow_mut();
+        let view = view.filter(|view| !state.streams_to(&view.1.storage));
         let compute = &mut state.compute;
         let view = view.filter(|view| !compute.writes_buffer(&view.1.storage));
         if slot >= compute.resources.len() {
@@ -234,6 +246,7 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut state = self.context_state().bindings.borrow_mut();
+        let view = view.filter(|view| !state.streams_to(&view.1.storage));
         if let Some(view) = view {
             state.unbind_input_buffer(&view.1.storage);
         }

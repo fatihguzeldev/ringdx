@@ -33,6 +33,7 @@ struct PreparedGeometry {
     plan: Rc<modern::GeometryPipeline>,
     vertex_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
     geometry_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
+    stream_outputs: [Option<modern::StreamOutputBuffer>; 4],
 }
 
 #[derive(Clone)]
@@ -48,7 +49,7 @@ pub(super) struct ProgramVariant {
     program: Program,
     topology: Assembly,
     null_inputs: u32,
-    geometry: Option<Rc<dxbc::GeometryShader>>,
+    geometry: Option<Rc<super::super::geometry::Program>>,
 }
 
 impl ContextState {
@@ -154,12 +155,37 @@ impl ContextState {
         if let Some(prepared) = &bindings.prepared {
             return Ok(Some(prepared.clone()));
         }
-        let (Some(viewport), Some(topology)) = (bindings.viewport, bindings.topology) else {
+        let stream_output = bindings
+            .geometry
+            .shader
+            .as_ref()
+            .and_then(|geometry| geometry.stream_output.as_ref())
+            .is_some_and(|layout| {
+                layout
+                    .slots
+                    .iter()
+                    .zip(&bindings.stream_outputs)
+                    .any(|(slot, target)| slot.is_some() && target.is_some())
+            });
+        let Some(topology) = bindings.topology else {
             return Ok(None);
         };
-        if viewport.width == 0.0
-            || viewport.height == 0.0
-            || (bindings.targets.iter().all(Option::is_none) && bindings.depth.is_none())
+        let viewport = match bindings.viewport {
+            Some(viewport) => viewport,
+            None if stream_output => modern::Viewport {
+                x: 0.,
+                y: 0.,
+                width: 0.,
+                height: 0.,
+                near: 0.,
+                far: 1.,
+            },
+            None => return Ok(None),
+        };
+        if !stream_output
+            && (viewport.width == 0.0
+                || viewport.height == 0.0
+                || (bindings.targets.iter().all(Option::is_none) && bindings.depth.is_none()))
         {
             return Ok(None);
         }
@@ -259,6 +285,14 @@ impl ContextState {
                     }
                     Ok(result)
                 };
+                let stream_outputs = std::array::from_fn(|slot| {
+                    let resource = bindings.stream_outputs[slot].as_ref()?;
+                    let cursor = resource.stream_cursor.as_ref()?.clone();
+                    Some(modern::StreamOutputBuffer {
+                        memory: resource.memory.clone(),
+                        cursor,
+                    })
+                });
                 Ok(PreparedGeometry {
                     vertex_constants: capture(
                         &bindings.constants[0],
@@ -269,6 +303,7 @@ impl ContextState {
                         plan.shader.constant_buffers(),
                     )?,
                     plan,
+                    stream_outputs,
                 })
             })
             .transpose()?;
@@ -406,6 +441,31 @@ impl ImmediateContext {
         )
     }
 
+    pub fn draw_auto(&self, renderer: &mut impl Renderer) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        let (cursor, offset_stride) = {
+            let bindings = self.context_state().bindings.borrow();
+            let buffer = bindings.vertex[0].as_ref().ok_or(Error::INVALID_CALL)?;
+            if buffer.stride == 0 {
+                return Err(Error::INVALID_CALL);
+            }
+            let cursor = buffer
+                .resource
+                .stream_cursor
+                .clone()
+                .ok_or(Error::INVALID_CALL)?;
+            (cursor, [buffer.offset, buffer.stride])
+        };
+        let Some(prepared) = self.context_state().prepared(false)? else {
+            return Ok(());
+        };
+        let draw = prepared.packet(None, 0..0, 0, 0..0);
+        let scopes = self.context_state().occlusion.borrow().clone();
+        renderer
+            .draw_modern_auto(&draw, &cursor, offset_stride, &scopes)
+            .map_err(|error| self.0.render_error(error))
+    }
+
     pub fn draw_instanced_indirect(
         &self,
         renderer: &mut impl Renderer,
@@ -517,6 +577,7 @@ impl PreparedDraw {
                 pipeline: &pass.plan,
                 vertex_constants: &pass.vertex_constants,
                 geometry_constants: &pass.geometry_constants,
+                stream_outputs: &pass.stream_outputs,
             }),
             streams: &self.streams,
             indices,

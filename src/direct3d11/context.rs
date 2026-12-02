@@ -109,6 +109,7 @@ pub(super) struct Bindings {
     resources: sampling::ResourceBindings,
     pub(super) compute: super::compute::ComputeBindings,
     pub(super) geometry: super::geometry::GeometryBindings,
+    pub(super) stream_outputs: [Option<Rc<BufferStorage>>; 4],
     output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
@@ -123,6 +124,13 @@ pub(super) struct Bindings {
 }
 
 impl Bindings {
+    pub(super) fn streams_to(&self, resource: &Rc<BufferStorage>) -> bool {
+        self.stream_outputs
+            .iter()
+            .flatten()
+            .any(|target| Rc::ptr_eq(target, resource))
+    }
+
     pub(super) fn unbind_input_buffer(&mut self, resource: &Rc<BufferStorage>) {
         let mut changed = false;
         for vertex in &mut self.vertex {
@@ -319,7 +327,10 @@ impl ImmediateContext {
             offset,
         });
         state.update(|bindings| {
-            let binding = binding.filter(|item| !bindings.compute.writes_buffer(&item.resource));
+            let binding = binding.filter(|item| {
+                !bindings.compute.writes_buffer(&item.resource)
+                    && !bindings.streams_to(&item.resource)
+            });
             replace(&mut bindings.vertex[slot as usize], binding, |a, b| {
                 a.stride == b.stride && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })
@@ -365,7 +376,10 @@ impl ImmediateContext {
             offset,
         });
         self.context_state().update(|bindings| {
-            let binding = binding.filter(|item| !bindings.compute.writes_buffer(&item.resource));
+            let binding = binding.filter(|item| {
+                !bindings.compute.writes_buffer(&item.resource)
+                    && !bindings.streams_to(&item.resource)
+            });
             replace(&mut bindings.index, binding, |a, b| {
                 a.format == b.format && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })

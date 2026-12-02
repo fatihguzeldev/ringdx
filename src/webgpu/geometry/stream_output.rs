@@ -1,0 +1,134 @@
+use super::{Renderer, Result, Scratch, bind, encode, kernel};
+use crate::graphics::{RenderError, modern::GeometryDraw};
+use wgpu::util::DeviceExt;
+
+pub(super) struct State {
+    prepare: wgpu::ComputePipeline,
+    store: wgpu::ComputePipeline,
+    empty: wgpu::Buffer,
+    plan: wgpu::Buffer,
+}
+
+impl State {
+    fn new(device: &wgpu::Device) -> Self {
+        let compile = |source, entry| kernel(device, "Direct3D stream output", source, entry, None);
+        Self {
+            prepare: compile(include_str!("stream_output/prepare.wgsl"), "prepare"),
+            store: compile(include_str!("stream_output/write.wgsl"), "store"),
+            empty: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D unused stream output cursor"),
+                size: 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            plan: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D stream output write window"),
+                size: 32,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+                mapped_at_creation: false,
+            }),
+        }
+    }
+}
+
+impl Renderer {
+    pub(super) fn encode_stream_output(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        geometry: GeometryDraw<'_>,
+        scratch: &Scratch,
+        primitive_size: u32,
+        registers: u32,
+    ) -> Result<()> {
+        let Some(layout) = geometry.pipeline.stream_output() else {
+            return Ok(());
+        };
+        let mut resources = Vec::new();
+        for (index, (layout, bound)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
+        {
+            if let (Some(layout), Some(bound)) = (layout, bound) {
+                if u64::from(bound.memory.size()).next_multiple_of(4)
+                    > self.limits.max_storage_buffer_binding_size
+                {
+                    return Err(RenderError::Unsupported);
+                }
+                resources.push((
+                    index,
+                    layout,
+                    bound,
+                    self.realize_buffer_memory(&bound.memory)?,
+                    self.realize_buffer_memory(&bound.cursor)?,
+                ));
+            }
+        }
+        if resources.is_empty() {
+            return Ok(());
+        }
+        let state = self
+            .geometry
+            .stream_output
+            .get_or_insert_with(|| State::new(&self.device));
+        let mut params = [0u32; 12];
+        params[8] = primitive_size;
+        let mut cursors = [&state.empty; 4];
+        for (slot, layout, bound, _, cursor) in &resources {
+            params[*slot] = layout.stride;
+            params[4 + *slot] = bound.memory.size();
+            cursors[*slot] = cursor;
+        }
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D stream output capacities"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = bind(
+            &self.device,
+            &state.prepare.get_bind_group_layout(0),
+            [
+                &scratch.arguments,
+                cursors[0],
+                cursors[1],
+                cursors[2],
+                cursors[3],
+                &state.plan,
+                &params,
+            ],
+        );
+        encode(encoder, &state.prepare, &group, [1, 1]);
+        for (slot, layout, _, target, cursor) in &resources {
+            let mut declaration = [[0; 4]; 129];
+            declaration[0] = [
+                *slot as u32,
+                layout.stride / 4,
+                registers * 4,
+                layout.components.len() as u32,
+            ];
+            for (entry, &[source, offset]) in declaration[1..].iter_mut().zip(&layout.components) {
+                *entry = [source, offset, 0, 0];
+            }
+            let declaration = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D stream output declaration"),
+                    contents: bytemuck::cast_slice(&declaration),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let group = bind(
+                &self.device,
+                &state.store.get_bind_group_layout(0),
+                [&scratch.raster, &state.plan, target, cursor, &declaration],
+            );
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&state.store);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups_indirect(&state.plan, 20);
+        }
+        for (_, _, bound, _, _) in resources {
+            self.mark_buffer_memory_written(&bound.memory);
+            self.mark_buffer_memory_written(&bound.cursor);
+        }
+        Ok(())
+    }
+}

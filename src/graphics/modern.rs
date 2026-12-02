@@ -75,6 +75,24 @@ pub struct Dispatch<'a> {
 }
 
 #[derive(Debug)]
+pub struct StreamOutputLayout {
+    pub slots: [Option<StreamOutputSlot>; 4],
+    pub rasterized: bool,
+}
+
+#[derive(Debug)]
+pub struct StreamOutputSlot {
+    pub stride: u32,
+    pub components: Vec<[u32; 2]>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StreamOutputBuffer {
+    pub memory: BufferMemory,
+    pub cursor: BufferMemory,
+}
+
+#[derive(Debug)]
 pub struct GeometryPipeline {
     pub(crate) shader: Rc<crate::shaders::dxbc::GeometryShader>,
     pub(crate) capture: Rc<crate::shaders::dxbc::ComputeShader>,
@@ -82,6 +100,7 @@ pub struct GeometryPipeline {
     pub(crate) capture_registers: u32,
     pub(crate) inputs: Vec<VertexInput>,
     pub(crate) topology: Assembly,
+    pub(crate) stream_output: Option<Rc<StreamOutputLayout>>,
 }
 
 impl GeometryPipeline {
@@ -93,6 +112,10 @@ impl GeometryPipeline {
         self.capture_registers
     }
 
+    pub fn stream_output(&self) -> Option<&StreamOutputLayout> {
+        self.stream_output.as_deref()
+    }
+
     pub fn topology(&self) -> Assembly {
         self.topology
     }
@@ -102,6 +125,7 @@ pub struct GeometryDraw<'a> {
     pub pipeline: &'a GeometryPipeline,
     pub vertex_constants: &'a [Option<BufferMemory>],
     pub geometry_constants: &'a [Option<BufferMemory>],
+    pub stream_outputs: &'a [Option<StreamOutputBuffer>; 4],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

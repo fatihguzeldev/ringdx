@@ -1,6 +1,6 @@
 use super::{
     Buffer, BufferBind, Device, Error, ImmediateContext, Result, resources::BufferStorage,
-    shader::shader_error,
+    shader::shader_error, stream_output,
 };
 use crate::{
     graphics::{modern, programmable::Assembly},
@@ -9,7 +9,12 @@ use crate::{
 use std::rc::Rc;
 
 #[derive(Clone)]
-pub struct GeometryShader(pub(super) Device, pub(super) Rc<dxbc::GeometryShader>);
+pub struct GeometryShader(pub(super) Device, pub(super) Rc<Program>);
+
+pub(super) struct Program {
+    pub(super) shader: Rc<dxbc::GeometryShader>,
+    pub(super) stream_output: Option<Rc<modern::StreamOutputLayout>>,
+}
 
 impl GeometryShader {
     pub fn device(&self) -> Device {
@@ -23,12 +28,41 @@ impl GeometryShader {
 
 #[derive(Clone, Default)]
 pub(super) struct GeometryBindings {
-    pub(super) shader: Option<Rc<dxbc::GeometryShader>>,
+    pub(super) shader: Option<Rc<Program>>,
     pub(super) constants: [Option<Rc<BufferStorage>>; super::context::CONSTANT_SLOTS],
 }
 
 impl Device {
     pub fn create_geometry_shader(&self, bytecode: &[u8]) -> Result<GeometryShader> {
+        let shader = self.parse_geometry_shader(bytecode)?;
+        Ok(GeometryShader(
+            self.clone(),
+            Rc::new(Program {
+                shader: Rc::new(shader),
+                stream_output: None,
+            }),
+        ))
+    }
+
+    pub fn create_geometry_shader_with_stream_output(
+        &self,
+        bytecode: &[u8],
+        elements: &[super::StreamOutputElement<'_>],
+        strides: &[u32],
+        rasterized: bool,
+    ) -> Result<GeometryShader> {
+        let shader = self.parse_geometry_shader(bytecode)?;
+        let stream_output = stream_output::layout(&shader, elements, strides, rasterized)?;
+        Ok(GeometryShader(
+            self.clone(),
+            Rc::new(Program {
+                shader: Rc::new(shader),
+                stream_output: Some(Rc::new(stream_output)),
+            }),
+        ))
+    }
+
+    fn parse_geometry_shader(&self, bytecode: &[u8]) -> Result<dxbc::GeometryShader> {
         self.dxgi_device().check_live()?;
         let geometry = dxbc::GeometryShader::parse(bytecode).map_err(shader_error)?;
         if self
@@ -37,7 +71,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        Ok(GeometryShader(self.clone(), Rc::new(geometry)))
+        Ok(geometry)
     }
 }
 
@@ -95,11 +129,12 @@ impl ImmediateContext {
 
 pub(super) fn link(
     vertex: &dxbc::Shader,
-    geometry: &Rc<dxbc::GeometryShader>,
+    program: &Program,
     pixel: Option<&dxbc::Shader>,
     inputs: Vec<modern::VertexInput>,
     topology: Assembly,
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
+    let geometry = &program.shader;
     if !matches!(
         (topology, geometry.input_primitive()),
         (Assembly::Points, GeometryInput::Point)
@@ -137,8 +172,16 @@ pub(super) fn link(
         }
     }
 
-    let program =
-        dxbc::Pipeline::link_captured_outputs(geometry.outputs(), pixel).map_err(shader_error)?;
+    let rasterized = program
+        .stream_output
+        .as_ref()
+        .is_none_or(|stream| stream.rasterized);
+    let linked = if rasterized {
+        dxbc::Pipeline::link_captured_outputs(geometry.outputs(), pixel)
+    } else {
+        dxbc::Pipeline::link_without_pixel(vertex)
+    }
+    .map_err(shader_error)?;
     let mut registers = 0u32;
     for output in geometry.outputs() {
         registers |= 1u32 << output.location;
@@ -158,7 +201,7 @@ pub(super) fn link(
     };
     Ok((
         modern::Pipeline::from_dxbc(
-            &program,
+            &linked,
             vec![modern::VertexInput {
                 slot: 0,
                 attributes,
@@ -173,6 +216,7 @@ pub(super) fn link(
             capture_registers: capture.output_registers,
             inputs,
             topology,
+            stream_output: program.stream_output.clone(),
         },
     ))
 }

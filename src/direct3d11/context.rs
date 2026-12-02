@@ -7,7 +7,7 @@ use crate::{
     graphics::{
         Cull, DeviceLimits, Image,
         modern::InputTopology,
-        modern::{COLOR_TARGET_SLOTS, Viewport},
+        modern::{COLOR_TARGET_SLOTS, RASTER_REGION_SLOTS, Viewport},
         programmable::{Assembly, IndexWidth},
     },
     shaders::{ShaderStage, dxbc},
@@ -126,7 +126,7 @@ pub(super) struct Bindings {
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
     constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
-    viewport: Option<Viewport>,
+    viewports: Rc<[Viewport]>,
     pub(super) topology: Option<InputTopology>,
     cull: Option<Cull>,
     vertex_shader: Option<Rc<dxbc::Shader>>,
@@ -514,42 +514,81 @@ impl ImmediateContext {
     }
 
     pub fn set_viewport(&self, viewport: Option<Viewport>) -> Result<()> {
+        self.set_viewports(viewport.as_slice())
+    }
+
+    pub fn set_viewports(&self, viewports: &[Viewport]) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        let downlevel = self
-            .0
-            .feature_level()
-            .is_some_and(|level| level <= FeatureLevel::Level9_3);
-        if viewport.is_some_and(|viewport| {
-            ![
-                viewport.x,
-                viewport.y,
-                viewport.width,
-                viewport.height,
-                viewport.near,
-                viewport.far,
-            ]
-            .into_iter()
-            .all(f32::is_finite)
-                || viewport.x < -32_768.0
-                || viewport.y < -32_768.0
-                || (downlevel && (viewport.x < 0.0 || viewport.y < 0.0))
-                || viewport.width < 0.0
-                || viewport.height < 0.0
-                || viewport.x + viewport.width > 32_767.0
-                || viewport.y + viewport.height > 32_767.0
-                || viewport.near < 0.0
-                || viewport.far > 1.0
-                || viewport.near > viewport.far
-        }) {
+        let level = self.0.feature_level();
+        let (min, max) = match level {
+            Some(level) if level <= FeatureLevel::Level9_3 => (0.0, 16_383.0),
+            Some(level) if level <= FeatureLevel::Level10_1 => (-16_384.0, 16_383.0),
+            _ => (-32_768.0, 32_767.0),
+        };
+        if viewports.len() > self.raster_region_slots()
+            || viewports.iter().any(|viewport| {
+                ![
+                    viewport.x,
+                    viewport.y,
+                    viewport.width,
+                    viewport.height,
+                    viewport.near,
+                    viewport.far,
+                ]
+                .into_iter()
+                .all(f32::is_finite)
+                    || viewport.x < min
+                    || viewport.y < min
+                    || viewport.width < 0.0
+                    || viewport.height < 0.0
+                    || viewport.x + viewport.width > max
+                    || viewport.y + viewport.height > max
+                    || viewport.near < 0.0
+                    || viewport.far > 1.0
+                    || viewport.near > viewport.far
+            })
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.context_state()
-            .update(|bindings| replace(&mut bindings.viewport, viewport, PartialEq::eq));
+        self.context_state().update(|bindings| {
+            let bound = &mut bindings.viewports;
+            if bound.len() == viewports.len()
+                && bound
+                    .iter()
+                    .zip(viewports)
+                    .all(|(old, new)| old.bits() == new.bits())
+            {
+                return false;
+            }
+            *bound = Rc::from(viewports);
+            true
+        });
         Ok(())
     }
 
     pub fn viewport(&self) -> Option<Viewport> {
-        self.context_state().bindings.borrow().viewport
+        self.context_state()
+            .bindings
+            .borrow()
+            .viewports
+            .first()
+            .copied()
+    }
+
+    pub fn viewports(&self) -> Rc<[Viewport]> {
+        self.context_state().bindings.borrow().viewports.clone()
+    }
+
+    fn raster_region_slots(&self) -> usize {
+        if self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+        {
+            1
+        } else {
+            RASTER_REGION_SLOTS
+        }
     }
 
     pub fn set_topology(&self, topology: Option<Assembly>) -> Result<()> {

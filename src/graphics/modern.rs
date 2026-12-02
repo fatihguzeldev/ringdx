@@ -1,5 +1,5 @@
 use super::{
-    AddressMode, Image, Rect,
+    AddressMode, Image, Rect, SignedRect,
     programmable::{Assembly, Blend, IndexWidth, Raster},
 };
 pub use crate::shaders::dxbc::{
@@ -619,6 +619,57 @@ pub struct Viewport {
     pub far: f32,
 }
 
+impl Viewport {
+    pub(crate) fn bits(self) -> [u32; 6] {
+        [self.x, self.y, self.width, self.height, self.near, self.far].map(f32::to_bits)
+    }
+}
+
+pub const RASTER_REGION_SLOTS: usize = 16;
+
+#[derive(Clone, Copy, Default)]
+pub struct RasterRegions<'a> {
+    viewports: &'a [Viewport],
+    scissors: Option<&'a [SignedRect]>,
+}
+
+impl<'a> RasterRegions<'a> {
+    pub(crate) fn new(viewports: &'a [Viewport], scissors: Option<&'a [SignedRect]>) -> Self {
+        Self {
+            viewports,
+            scissors,
+        }
+    }
+
+    pub fn viewport_count(self) -> usize {
+        self.viewports.len()
+    }
+
+    pub fn select(self, index: u32) -> Option<(Viewport, Option<Rect>)> {
+        let slot = if index < RASTER_REGION_SLOTS as u32 {
+            index as usize
+        } else {
+            0
+        };
+        Some((*self.viewports.get(slot)?, self.scissor(slot)))
+    }
+
+    pub(crate) fn scissor(self, slot: usize) -> Option<Rect> {
+        self.scissors.map(|scissors| {
+            let rect = scissors
+                .get(slot)
+                .copied()
+                .unwrap_or(SignedRect::new(0, 0, 0, 0));
+            Rect {
+                left: rect.left.max(0) as u32,
+                top: rect.top.max(0) as u32,
+                right: rect.right.max(0) as u32,
+                bottom: rect.bottom.max(0) as u32,
+            }
+        })
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct TextureSupport {
     pub texture_1d: bool,
@@ -901,6 +952,7 @@ pub struct Draw<'a> {
     pub base_vertex: i32,
     pub instances: Range<u32>,
     pub viewport: Viewport,
+    pub raster_regions: RasterRegions<'a>,
     pub raster: Raster,
     pub color_outputs: [ColorOutput; COLOR_TARGET_SLOTS],
     pub alpha_to_coverage: bool,

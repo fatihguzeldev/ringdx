@@ -115,6 +115,14 @@ impl DeferredContext {
         self.context.device()
     }
 
+    pub fn viewports(&self) -> Rc<[Viewport]> {
+        self.context.viewports()
+    }
+
+    pub fn scissor_rects(&self) -> Rc<[SignedRect]> {
+        self.context.scissor_rects()
+    }
+
     pub fn clear_render_target_view(
         &mut self,
         target: &RenderTargetView,
@@ -648,6 +656,7 @@ deferred_bindings! {
     fn set_index_buffer(buffer: Option<&Buffer>, format: IndexWidth, offset: u32);
     fn set_constant_buffer(stage: ShaderStage, slot: u32, buffer: Option<&Buffer>);
     fn set_viewport(viewport: Option<Viewport>);
+    fn set_viewports(viewports: &[Viewport]);
     fn set_topology(topology: Option<Assembly>);
     fn set_adjacency_topology(topology: Option<Adjacency>);
     fn set_patch_topology(control_points: Option<u8>);
@@ -670,6 +679,7 @@ deferred_bindings! {
     fn set_blend_state(state: Option<&BlendState>, blend_factor: Option<[f32; 4]>, sample_mask: u32);
     fn set_rasterizer_state(state: Option<&RasterizerState>);
     fn set_scissor_rect(scissor: Option<SignedRect>);
+    fn set_scissor_rects(scissors: &[SignedRect]);
     fn set_compute_shader(shader: Option<&ComputeShader>);
     fn set_compute_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_compute_shader_resource(slot: u32, view: Option<&BufferShaderResourceView>);

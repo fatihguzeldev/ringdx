@@ -113,15 +113,20 @@ use crate::direct3d11::test_dxbc as fixtures;
 #[test]
 fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
     use crate::{
-        direct3d11::InputElement,
+        direct3d11::{InputElement, RasterizerDesc},
         graphics::{
             modern::{VertexFormat, Viewport},
             programmable::Assembly,
         },
     };
 
+    type Region = Option<(Viewport, Option<Rect>)>;
+
     #[derive(Default)]
-    struct Receiver(Vec<u8>);
+    struct Receiver {
+        vertices: Vec<u8>,
+        regions: Vec<[Region; 4]>,
+    }
 
     impl Renderer for Receiver {
         fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
@@ -134,8 +139,15 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
             &mut self,
             draw: &crate::graphics::modern::Draw<'_>,
         ) -> std::result::Result<(), RenderError> {
-            self.0
+            self.vertices
                 .push(draw.streams[3].as_ref().unwrap().data.host().unwrap()[0]);
+            assert_eq!(draw.raster_regions.viewport_count(), 2);
+            assert_eq!(
+                draw.raster_regions.select(0),
+                Some((draw.viewport, draw.scissor))
+            );
+            self.regions
+                .push([0, 1, 2, 16].map(|index| draw.raster_regions.select(index)));
             Ok(())
         }
     }
@@ -203,9 +215,28 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
         near: 0.,
         far: 1.,
     };
+    let secondary = Viewport { x: 2., ..viewport };
+    let moved = Viewport { x: 4., ..viewport };
+    let scissor = SignedRect::new(-2, 1, 4, 6);
+    let second_scissor = SignedRect::new(2, -1, 7, 8);
+    let rasterizer = device
+        .create_rasterizer_state(RasterizerDesc {
+            scissor_enable: true,
+            ..Default::default()
+        })
+        .unwrap();
     immediate.set_topology(Some(Assembly::Points)).unwrap();
+    immediate.set_viewports(&[secondary, viewport]).unwrap();
+    immediate
+        .set_scissor_rects(&[second_scissor, scissor])
+        .unwrap();
     deferred.set_render_target(Some(&target)).unwrap();
-    deferred.set_viewport(Some(viewport)).unwrap();
+    let mut viewports = [viewport, secondary];
+    let immediate_viewports = [secondary, viewport];
+    let immediate_scissors = [second_scissor, scissor];
+    deferred.set_viewports(&viewports).unwrap();
+    deferred.set_scissor_rects(&[scissor]).unwrap();
+    deferred.set_rasterizer_state(Some(&rasterizer)).unwrap();
     deferred.set_topology(Some(Assembly::Triangles)).unwrap();
     deferred.set_vertex_shader(Some(&vertex)).unwrap();
     deferred.set_pixel_shader(Some(&pixel)).unwrap();
@@ -214,16 +245,25 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
 
     deferred.update_buffer(&buffer, &[11; 96]).unwrap();
     deferred.draw(3, 0).unwrap();
+    viewports[1] = moved;
+    deferred.set_viewports(&viewports).unwrap();
+    deferred
+        .set_scissor_rects(&[scissor, second_scissor])
+        .unwrap();
     deferred.update_buffer(&buffer, &[22; 96]).unwrap();
     deferred.draw(3, 0).unwrap();
     let commands = deferred.finish_command_list_with_state(true).unwrap();
     assert_eq!(deferred.topology(), Some(Assembly::Triangles));
+    assert_eq!(&*deferred.viewports(), &viewports);
+    assert_eq!(&*deferred.scissor_rects(), &[scissor, second_scissor]);
     assert_eq!(immediate.topology(), Some(Assembly::Points));
     assert!(immediate.render_target().is_none());
 
     deferred.draw(3, 0).unwrap();
     let continuation = deferred.finish_command_list_with_state(false).unwrap();
     assert_eq!(deferred.topology(), None);
+    assert!(deferred.viewports().is_empty());
+    assert!(deferred.scissor_rects().is_empty());
 
     for restore in [true, false] {
         immediate
@@ -231,12 +271,59 @@ fn deferred_draws_use_replay_order_and_isolate_both_contexts() {
             .unwrap();
         assert_eq!(immediate.topology(), restore.then_some(Assembly::Points));
         assert!(immediate.render_target().is_none());
+        assert_eq!(
+            &*immediate.viewports(),
+            if restore {
+                &immediate_viewports[..]
+            } else {
+                &[]
+            }
+        );
+        assert_eq!(
+            &*immediate.scissor_rects(),
+            if restore {
+                &immediate_scissors[..]
+            } else {
+                &[]
+            }
+        );
     }
     immediate.update_buffer(&buffer, &[33; 96]).unwrap();
     immediate
         .execute_command_list(&mut backend, &continuation)
         .unwrap();
-    assert_eq!(backend.0, [11, 22, 11, 22, 33]);
+    assert_eq!(backend.vertices, [11, 22, 11, 22, 33]);
+    let clipped = Some(Rect {
+        left: 0,
+        top: 1,
+        right: 4,
+        bottom: 6,
+    });
+    let empty = Some(Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    });
+    let second_clipped = Some(Rect {
+        left: 2,
+        top: 0,
+        right: 7,
+        bottom: 8,
+    });
+    let first = [
+        Some((viewport, clipped)),
+        Some((secondary, empty)),
+        None,
+        Some((viewport, clipped)),
+    ];
+    let second = [
+        Some((viewport, clipped)),
+        Some((moved, second_clipped)),
+        None,
+        Some((viewport, clipped)),
+    ];
+    assert_eq!(backend.regions, [first, second, first, second, second]);
 }
 
 #[test]

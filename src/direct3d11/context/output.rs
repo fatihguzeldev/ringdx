@@ -3,7 +3,7 @@ use crate::{
     direct3d11::{FeatureLevel, state_cache::StateCache},
     graphics::{
         BlendFactor, Compare, Cull, Rect, SignedRect, StencilState,
-        modern::{COLOR_TARGET_SLOTS, DepthReadOnly, TextureAspect},
+        modern::{COLOR_TARGET_SLOTS, DepthReadOnly, RasterRegions, TextureAspect},
         programmable::{FillMode, Raster},
     },
 };
@@ -159,7 +159,7 @@ pub(super) struct OutputBindings {
     blend_factor: Option<[f32; 4]>,
     sample_mask: Option<u32>,
     pub(super) rasterizer: Option<Rc<RasterizerConfig>>,
-    scissor: Option<SignedRect>,
+    scissors: Rc<[SignedRect]>,
 }
 
 pub(super) struct DrawOutput {
@@ -172,6 +172,7 @@ pub(super) struct DrawOutput {
     pub(super) front_counter_clockwise: bool,
     pub(super) line_rasterization: crate::graphics::modern::LineRasterization,
     pub(super) scissor: Option<Rect>,
+    pub(super) scissors: Option<Rc<[SignedRect]>>,
     pub(super) stencil_reference: u32,
     pub(super) blend_constant: [f32; 4],
 }
@@ -224,6 +225,7 @@ impl OutputBindings {
             raster.stencil = Some(cw);
             raster.ccw_stencil = Some(ccw);
         }
+        let scissors = rasterizer.scissor_enable.then(|| self.scissors.clone());
         DrawOutput {
             raster,
             color_outputs: if blend.independent {
@@ -251,15 +253,8 @@ impl OutputBindings {
             } else {
                 crate::graphics::modern::LineRasterization::Aliased
             },
-            scissor: rasterizer.scissor_enable.then(|| {
-                let rect = self.scissor.unwrap_or(SignedRect::new(0, 0, 0, 0));
-                Rect {
-                    left: rect.left.max(0) as u32,
-                    top: rect.top.max(0) as u32,
-                    right: rect.right.max(0) as u32,
-                    bottom: rect.bottom.max(0) as u32,
-                }
-            }),
+            scissor: RasterRegions::new(&[], scissors.as_deref()).scissor(0),
+            scissors,
             stencil_reference: self.stencil_ref.into(),
             blend_constant: self.blend_factor.unwrap_or([1.0; 4]),
         }
@@ -489,16 +484,45 @@ impl ImmediateContext {
     }
 
     pub fn set_scissor_rect(&self, scissor: Option<SignedRect>) -> Result<()> {
+        self.set_scissor_rects(scissor.as_slice())
+    }
+
+    pub fn set_scissor_rects(&self, scissors: &[SignedRect]) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        if scissor.is_some_and(|rect| rect.left > rect.right || rect.top > rect.bottom) {
+        if scissors.len() > self.raster_region_slots()
+            || scissors
+                .iter()
+                .any(|rect| rect.left > rect.right || rect.top > rect.bottom)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.context_state()
-            .update(|bindings| replace(&mut bindings.output.scissor, scissor, PartialEq::eq));
+        self.context_state().update(|bindings| {
+            let bound = &mut bindings.output.scissors;
+            if bound.as_ref() == scissors {
+                return false;
+            }
+            *bound = Rc::from(scissors);
+            true
+        });
         Ok(())
     }
 
     pub fn scissor_rect(&self) -> Option<SignedRect> {
-        self.context_state().bindings.borrow().output.scissor
+        self.context_state()
+            .bindings
+            .borrow()
+            .output
+            .scissors
+            .first()
+            .copied()
+    }
+
+    pub fn scissor_rects(&self) -> Rc<[SignedRect]> {
+        self.context_state()
+            .bindings
+            .borrow()
+            .output
+            .scissors
+            .clone()
     }
 }

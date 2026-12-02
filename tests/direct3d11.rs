@@ -1563,6 +1563,71 @@ fn output_state_objects_retain_identity_and_dynamic_values() {
 }
 
 #[test]
+fn raster_region_setters_validate_the_entire_array_before_replacing_it() {
+    use ringdx::graphics::{
+        SignedRect,
+        modern::{RASTER_REGION_SLOTS, Viewport},
+    };
+
+    let renderer = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let context = device.immediate_context();
+    let viewport = Viewport {
+        x: 0.,
+        y: -2.,
+        width: 8.,
+        height: 6.,
+        near: 0.,
+        far: 1.,
+    };
+    let scissor = SignedRect::new(-1, 1, 8, 12);
+    let mut viewports = [viewport; RASTER_REGION_SLOTS];
+    let mut scissors = [scissor; RASTER_REGION_SLOTS];
+    context.set_viewports(&viewports).unwrap();
+    context.set_scissor_rects(&scissors).unwrap();
+    let previous_viewports = context.viewports();
+    let previous_scissors = context.scissor_rects();
+    viewports[15].near = f32::NAN;
+    scissors[15].right = -2;
+    assert_eq!(
+        context.set_viewports(&viewports),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_scissor_rects(&scissors),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_viewports(&[viewport; 17]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_scissor_rects(&[scissor; 17]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(Rc::ptr_eq(&context.viewports(), &previous_viewports));
+    assert!(Rc::ptr_eq(&context.scissor_rects(), &previous_scissors));
+
+    context.set_viewport(Some(viewport)).unwrap();
+    context
+        .set_viewport(Some(Viewport {
+            x: -0.0,
+            ..viewport
+        }))
+        .unwrap();
+    context.set_scissor_rect(Some(scissor)).unwrap();
+    assert_eq!(context.viewport().unwrap().x.to_bits(), (-0.0f32).to_bits());
+    assert_eq!(context.viewports().len(), 1);
+    assert_eq!(context.scissor_rect(), Some(scissor));
+    assert_eq!(&*context.scissor_rects(), &[scissor]);
+    context.set_viewport(None).unwrap();
+    context.set_scissor_rect(None).unwrap();
+    assert!(context.viewports().is_empty());
+    assert!(context.scissor_rects().is_empty());
+}
+
+#[test]
 fn cube_texture_faces_and_mips_are_distinct_subresources() {
     use ringdx::{
         direct3d11::{Texture2DDesc, TextureBind, TextureData, TextureUsage},

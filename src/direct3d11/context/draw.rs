@@ -64,6 +64,7 @@ pub(super) struct PreparedDraw {
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
     samplers: [[Option<modern::SamplerBinding>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
     viewport: modern::Viewport,
+    viewports: Rc<[modern::Viewport]>,
     output: DrawOutput,
 }
 
@@ -280,7 +281,7 @@ impl ContextState {
         let Some(topology) = bindings.topology else {
             return Ok(None);
         };
-        let viewport = match bindings.viewport {
+        let viewport = match bindings.viewports.first().copied() {
             Some(viewport) => viewport,
             None if stream_output => modern::Viewport {
                 x: 0.,
@@ -292,9 +293,15 @@ impl ContextState {
             },
             None => return Ok(None),
         };
+        let no_viewport_area = (viewport.width == 0.0 || viewport.height == 0.0)
+            && (bindings.geometry.shader.is_none()
+                || !bindings
+                    .viewports
+                    .iter()
+                    .skip(1)
+                    .any(|v| v.width > 0.0 && v.height > 0.0));
         if !stream_output
-            && (viewport.width == 0.0
-                || viewport.height == 0.0
+            && (no_viewport_area
                 || (bindings.targets.iter().all(Option::is_none)
                     && bindings.depth.is_none()
                     && !bindings
@@ -555,6 +562,7 @@ impl ContextState {
             pixel_storage_textures,
             samplers,
             viewport,
+            viewports: bindings.viewports.clone(),
             output: bindings.output.prepare(
                 bindings.cull,
                 bindings.depth.as_ref().map(|depth| depth.image().format()),
@@ -888,6 +896,8 @@ impl PreparedDraw {
         instances: Range<u32>,
         stream_queries: &'a [modern::StreamOutputQueryScope],
     ) -> modern::Draw<'a> {
+        let raster_regions =
+            modern::RasterRegions::new(&self.viewports, self.output.scissors.as_deref());
         modern::Draw {
             predicate: None,
             targets: std::array::from_fn(|slot| {
@@ -943,6 +953,7 @@ impl PreparedDraw {
             base_vertex,
             instances,
             viewport: self.viewport,
+            raster_regions,
             raster: self.output.raster.clone(),
             color_outputs: self.output.color_outputs,
             alpha_to_coverage: self.output.alpha_to_coverage,

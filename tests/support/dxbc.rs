@@ -2370,6 +2370,7 @@ pub fn class_runtime_texture_array_shader(dimension: u32, integer: bool) -> Vec<
         0x0100_003e,
         0x0300_002c, 0x0011_1000, 0,
         0x0500_0036, 0x0010_00c2, 0, 0x0011_de46, 0, // this[0].zw
+        0x0700_0001, 0x0010_0012, 1, 0x0010_000a, 1, 0x4001, 255, // and r1.x, r1.x, 255
         0x0700_001e, 0x0010_0042, 0, 0x0010_002a, 0, 0x0010_000a, 1, // iadd r0.z, this[0].z, index.x
     ];
     let shape = 0x8000_0002 | (dimension << 6);

@@ -387,6 +387,15 @@ pub(super) enum Op {
 }
 
 impl Op {
+    pub(super) fn destination_count(code: u32) -> Option<usize> {
+        match code {
+            38 | 77 | 78 | 81 | 132 | 133 => Some(2),
+            121 | 178..=189 => Some(1),
+            58 | 164 | 166 | 168..=177 | 190 => Some(0),
+            _ => Self::new(code, 0).ok().map(|_| 1),
+        }
+    }
+
     fn new(code: u32, at: usize) -> Result<(Self, usize), ShaderError> {
         Ok(match code {
             0 => (Self::Add, 2),

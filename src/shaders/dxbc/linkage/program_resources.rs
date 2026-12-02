@@ -1,7 +1,10 @@
 use super::program::Packet;
 use crate::shaders::{
     ShaderError,
-    dxbc::tokens::raw::{extended_end, operand_end},
+    dxbc::tokens::{
+        Op,
+        raw::{extended_end, operand_end},
+    },
 };
 use std::collections::BTreeMap;
 
@@ -43,26 +46,40 @@ impl KnownTemps {
 
     pub(super) fn observe(&mut self, words: &[u32], members: [Option<MemberRange>; 4]) {
         let opcode = words[0] & 2047;
-        if !matches!(opcode, 30 | 54 | 45 | 46 | 69..=74 | 109 | 126..=128) {
+        let Some(count) = Op::destination_count(opcode) else {
             self.clear();
             return;
+        };
+        let Some(mut start) = extended_end(words, 0) else {
+            return;
+        };
+        for _ in 0..count {
+            let Some(end) = operand_end(words, start) else {
+                self.clear();
+                return;
+            };
+            let token = words[start];
+            if token & 0x7fff_ff0f == 0x0010_0002 {
+                let slot = words[end - 1];
+                let values = if token >> 31 == 0 {
+                    self.result(words, opcode, end, members)
+                } else {
+                    [Fact::default(); 4]
+                };
+                self.record_write(slot, (token >> 4) & 15, values);
+            }
+            start = end;
         }
-        let Some(start) = extended_end(words, 0) else {
-            return;
-        };
-        let Some(end) = operand_end(words, start) else {
-            return;
-        };
-        let destination = &words[start..end];
-        let &[token, slot] = destination else {
-            self.clear();
-            return;
-        };
-        if token & !0xf0 != 0x0010_0002 {
-            self.clear();
-            return;
-        }
-        let values = match (opcode, words[0] & 0x00ff_f800) {
+    }
+
+    fn result(
+        &self,
+        words: &[u32],
+        opcode: u32,
+        end: usize,
+        members: [Option<MemberRange>; 4],
+    ) -> [Fact; 4] {
+        match (opcode, words[0] & 0x00ff_f800) {
             (54, 0) => self.values(&words[end..], members),
             (30, 0) if let Some(second) = operand_end(words, end) => {
                 let left = self.values(&words[end..second], [None; 4]);
@@ -79,17 +96,23 @@ impl KnownTemps {
                 })
             }
             _ => [Fact::default(); 4],
+        }
+    }
+
+    fn record_write(&mut self, slot: u32, mask: u32, values: [Fact; 4]) {
+        let target = if values.iter().any(|fact| fact.is_known()) {
+            self.0.entry(slot).or_default()
+        } else if let Some(target) = self.0.get_mut(&slot) {
+            target
+        } else {
+            return;
         };
-        let target = self.0.entry(slot).or_default();
         for (lane, value) in values.into_iter().enumerate() {
-            if token & (0x10 << lane) != 0 {
+            if mask & (1 << lane) != 0 {
                 target[lane] = value;
             }
         }
-        if target
-            .iter()
-            .all(|fact| fact.value.is_none() && fact.member.is_none())
-        {
+        if !target.iter().any(|fact| fact.is_known()) {
             self.0.remove(&slot);
         }
     }
@@ -127,6 +150,12 @@ impl KnownTemps {
             2 => [values[((token >> 4) & 3) as usize]; 4],
             _ => none,
         }
+    }
+}
+
+impl Fact {
+    fn is_known(self) -> bool {
+        self.value.is_some() || self.member.is_some()
     }
 }
 

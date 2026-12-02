@@ -403,6 +403,12 @@ impl Renderer {
                 && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target
             || self.exceeds_native_color_budget(draw)
+            || !captured
+                && super::compute::capture_buffers::requires_individual_paging(
+                    draw.pipeline.buffer_srvs[0].iter().copied(),
+                    draw.buffer_srvs[0],
+                    &self.limits,
+                )
             || uniforms::needs_buffer_packing(draw, self, wide_varyings && captured)
     }
 

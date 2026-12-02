@@ -59,7 +59,7 @@ pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-pub(super) fn requires_individual_paging(
+pub(in crate::webgpu) fn requires_individual_paging(
     declarations: impl Iterator<Item = StorageUse>,
     views: &[Option<StorageView>],
     limits: &wgpu::Limits,

@@ -2129,6 +2129,60 @@ pub fn class_linked_mixed_resource_shader() -> Vec<u8> {
     ])
 }
 
+#[allow(dead_code)]
+pub fn class_linked_large_shared_method_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_0059, 0x0020_8e46, 0, 1,
+        0x0200_0090, 0,
+        0x0400_0091, 0, 1, 0,
+        0x0500_0892, 0, 1, 0x00fd_0001, 0,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0600_0036, 0x0010_0012, 1, 0x0020_800a, 0, 0,
+        0x0600_0078, 0, 0x0421_3000, 0, 0x0010_000a, 1,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+        0x0300_002c, 0x0011_1000, 0,
+    ];
+    instructions.extend(std::iter::repeat_n(0x0100_003a, 4500));
+    instructions.extend([
+        0x0500_0036,
+        0x0010_00f2,
+        0,
+        0x4001,
+        0x3f80_0000,
+        0x0100_003e,
+    ]);
+    let metadata = words(&[
+        0,
+        1,
+        1,
+        253,
+        0,
+        44,
+        28,
+        253,
+        1,
+        56,
+        60,
+        64,
+        0,
+        0,
+        0,
+        0,
+        0x0065_6e4f,
+    ]);
+    let mut executable = vec![0x50, instructions.len() as u32 + 2];
+    executable.extend(instructions);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSGN", signature(&[("SV_Target", 64, 0)], false)),
+        (b"IFCE", metadata),
+        (b"SHEX", words(&executable)),
+    ])
+}
+
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];

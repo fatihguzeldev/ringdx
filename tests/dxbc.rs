@@ -2349,3 +2349,16 @@ fn validation_class_bindings_choose_distinct_resource_types_and_skip_static_slot
         [(1, TextureDimension::D2), (2, TextureDimension::D3)]
     );
 }
+
+#[test]
+fn linked_large_method_is_lowered_once_across_253_equivalent_slots() {
+    use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
+
+    let bytes = fixtures::class_linked_large_shared_method_shader();
+    let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+    assert_eq!(linkage.interface_slot_count(), 253);
+    let specialized =
+        specialize_class_linkage(&bytes, &linkage.default_bindings().unwrap()).unwrap();
+    assert!(specialized.len() < bytes.len());
+    Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+}

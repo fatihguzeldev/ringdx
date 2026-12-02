@@ -86,6 +86,30 @@ pub fn conditional_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn branching_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_1062, 0x0010_10f2, 1, // dcl_input_ps linear v1
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0200_0068, 1, // dcl_temps 1
+        0x0304_001f, 0x0010_100a, 1, // if_nz v1.x
+        0x0800_0036, 0x0010_00f2, 0, 0x0000_4002, 0x3e80_0000, 0, 0, 0x3f80_0000,
+        0x0100_0012, // else
+        0x0800_0036, 0x0010_00f2, 0, 0x0000_4002, 0, 0x3f00_0000, 0, 0x3f80_0000,
+        0x0100_0015, // endif
+        0x0300_000d, 0x0010_103a, 1, // discard_z v1.w
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0, // mov o0, r0
+        0x0100_003e,
+    ];
+    shader(
+        0x40,
+        &[("COLOR", 0, 1)],
+        &[("SV_Target", 0, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn constant_pixel_shader() -> Vec<u8> {
     pixel(true)
 }

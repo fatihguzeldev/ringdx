@@ -7,6 +7,7 @@ const MAX_SIGNATURE_REGISTERS: usize = 32;
 const MAX_TEMPS: usize = 4096;
 const MAX_CONSTANT_SLOTS: usize = 14;
 const MAX_INSTRUCTIONS: usize = 65_536;
+const MAX_BRANCH_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Register {
@@ -157,9 +158,28 @@ pub(super) struct Instruction {
 }
 
 #[derive(Debug)]
+pub(super) enum Step {
+    Write(Instruction),
+    If { condition: Source, nonzero: bool },
+    Else,
+    EndIf,
+    Discard { condition: Source, nonzero: bool },
+}
+
+impl Step {
+    pub(super) fn write(&self) -> Option<&Instruction> {
+        if let Self::Write(instruction) = self {
+            Some(instruction)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Program {
     pub version: (u8, u8),
-    pub instructions: Vec<Instruction>,
+    pub instructions: Vec<Step>,
     pub input_masks: [u8; MAX_SIGNATURE_REGISTERS],
     pub interpolation: [[u8; 4]; MAX_SIGNATURE_REGISTERS],
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
@@ -168,6 +188,28 @@ pub(super) struct Program {
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
+}
+
+#[derive(Clone, Default)]
+struct Defined {
+    temps: Vec<u8>,
+    outputs: [u8; MAX_SIGNATURE_REGISTERS],
+}
+
+impl Defined {
+    fn intersect(&mut self, other: Self) {
+        for (defined, other) in self.temps.iter_mut().zip(other.temps) {
+            *defined &= other;
+        }
+        for (defined, other) in self.outputs.iter_mut().zip(other.outputs) {
+            *defined &= other;
+        }
+    }
+}
+
+struct Branch {
+    incoming: Defined,
+    then_path: Option<Defined>,
 }
 
 #[derive(Clone, Copy)]
@@ -299,6 +341,56 @@ impl Operand {
 }
 
 impl Program {
+    fn read(
+        &mut self,
+        source: &Source,
+        mask: u8,
+        defined: &Defined,
+        constants: &mut [bool; MAX_CONSTANT_SLOTS],
+        at: usize,
+    ) -> Result<(), ShaderError> {
+        let required = source
+            .swizzle
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| mask & (1 << i) != 0)
+            .fold(0, |lanes, (_, lane)| lanes | (1 << lane));
+        let available = match source.register {
+            Register::Input(index) => {
+                if let Some(read) = self.input_read.get_mut(index as usize) {
+                    *read |= required;
+                }
+                self.input_masks
+                    .get(index as usize)
+                    .copied()
+                    .unwrap_or_default()
+            }
+            Register::Temp(index) => defined
+                .temps
+                .get(index as usize)
+                .copied()
+                .unwrap_or_default(),
+            Register::Immediate(_) => 15,
+            Register::ConstantBuffer { slot, register }
+                if self
+                    .constants
+                    .iter()
+                    .any(|entry| entry.slot == slot && register < entry.registers) =>
+            {
+                constants[slot as usize] = true;
+                15
+            }
+            _ => 0,
+        };
+        if required & !available != 0 {
+            return Err(ShaderError::invalid(
+                at,
+                "DXBC source is unavailable or unwritten",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn parse(
         chunk: Chunk<'_>,
         stage: ShaderStage,
@@ -366,7 +458,8 @@ impl Program {
         let mut declared_samplers = [false; SamplerUse::SLOTS];
         let mut read_textures = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
-        let mut written_temps = Vec::new();
+        let mut defined = Defined::default();
+        let mut branches: Vec<Branch> = Vec::new();
         let mut declarations = true;
         let mut finished = false;
         let mut global_flags_declared = false;
@@ -578,13 +671,13 @@ impl Program {
                 }
                 104 => {
                     let len = operands.take()? as usize;
-                    if controls != 0 || len > MAX_TEMPS || !written_temps.is_empty() || len == 0 {
+                    if controls != 0 || len > MAX_TEMPS || !defined.temps.is_empty() || len == 0 {
                         return Err(ShaderError::invalid(
                             at,
                             "invalid DXBC temporary declaration",
                         ));
                     }
-                    written_temps.resize(len, 0);
+                    defined.temps.resize(len, 0);
                     program.temporaries = len;
                 }
                 106 => {
@@ -599,9 +692,61 @@ impl Program {
                     }
                     global_flags_declared = true;
                 }
+                13 | 31 if controls & !0x0004_0000 == 0 => {
+                    declarations = false;
+                    let condition = operands.operand()?.source(at)?;
+                    if !matches!(condition.modifier, Modifier::Identity)
+                        || !condition
+                            .swizzle
+                            .iter()
+                            .all(|&lane| lane == condition.swizzle[0])
+                    {
+                        return Err(ShaderError::invalid(at, "invalid DXBC condition source"));
+                    }
+                    program.read(&condition, 1, &defined, &mut read_constants, at)?;
+                    let nonzero = controls != 0;
+                    let step = if code == 31 {
+                        if branches.len() == MAX_BRANCH_DEPTH {
+                            return Err(ShaderError::unsupported(at, "DXBC branch nesting limit"));
+                        }
+                        branches.push(Branch {
+                            incoming: defined.clone(),
+                            then_path: None,
+                        });
+                        Step::If { condition, nonzero }
+                    } else {
+                        if stage != ShaderStage::Pixel {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC discard requires the pixel stage",
+                            ));
+                        }
+                        Step::Discard { condition, nonzero }
+                    };
+                    program.instructions.push(step);
+                }
+                18 if controls == 0 => {
+                    let branch = branches
+                        .last_mut()
+                        .filter(|branch| branch.then_path.is_none())
+                        .ok_or_else(|| ShaderError::invalid(at, "unexpected DXBC else"))?;
+                    branch.then_path =
+                        Some(std::mem::replace(&mut defined, branch.incoming.clone()));
+                    program.instructions.push(Step::Else);
+                }
+                21 if controls == 0 => {
+                    let branch = branches
+                        .pop()
+                        .ok_or_else(|| ShaderError::invalid(at, "unexpected DXBC endif"))?;
+                    defined.intersect(branch.then_path.unwrap_or(branch.incoming));
+                    program.instructions.push(Step::EndIf);
+                }
                 58 | 62 if controls == 0 => {
                     declarations = false;
                     finished = code == 62;
+                    if finished && !branches.is_empty() {
+                        return Err(ShaderError::unsupported(at, "DXBC return inside a branch"));
+                    }
                 }
                 _ => {
                     declarations = false;
@@ -617,6 +762,9 @@ impl Program {
                             at,
                             "DXBC sample requires the pixel stage",
                         ));
+                    }
+                    if matches!(operation, Op::Sample) && !branches.is_empty() {
+                        return Err(ShaderError::unsupported(at, "DXBC sample inside a branch"));
                     }
                     let saturate = controls & 0x2000 != 0;
                     if controls & !0x2000 != 0
@@ -676,66 +824,29 @@ impl Program {
                         (operation.read_mask(mask), &sources[..source_count])
                     };
                     for source in values {
-                        let required = source
-                            .swizzle
-                            .iter()
-                            .enumerate()
-                            .filter(|&(i, _)| read & (1 << i) != 0)
-                            .fold(0, |lanes, (_, lane)| lanes | (1 << lane));
-                        let available = match source.register {
-                            Register::Input(index) => {
-                                if let Some(read) = program.input_read.get_mut(index as usize) {
-                                    *read |= required;
-                                }
-                                program
-                                    .input_masks
-                                    .get(index as usize)
-                                    .copied()
-                                    .unwrap_or_default()
-                            }
-                            Register::Temp(index) => written_temps
-                                .get(index as usize)
-                                .copied()
-                                .unwrap_or_default(),
-                            Register::Immediate(_) => 15,
-                            Register::ConstantBuffer { slot, register }
-                                if program.constants.iter().any(|entry| {
-                                    entry.slot == slot && register < entry.registers
-                                }) =>
-                            {
-                                read_constants[slot as usize] = true;
-                                15
-                            }
-                            _ => 0,
-                        };
-                        if required & !available != 0 {
-                            return Err(ShaderError::invalid(
-                                at,
-                                "DXBC source is unavailable or unwritten",
-                            ));
-                        }
+                        program.read(source, read, &defined, &mut read_constants, at)?;
                     }
                     let written = match destination.register {
-                        Register::Temp(index) => written_temps.get_mut(index as usize),
+                        Register::Temp(index) => defined.temps.get_mut(index as usize),
                         Register::Output(index)
                             if output_masks
                                 .get(index as usize)
                                 .is_some_and(|declared| mask & !declared == 0) =>
                         {
-                            program.written_outputs.get_mut(index as usize)
+                            defined.outputs.get_mut(index as usize)
                         }
                         _ => None,
                     }
                     .ok_or_else(|| ShaderError::invalid(at, "DXBC destination is not declared"))?;
                     *written |= mask;
-                    program.instructions.push(Instruction {
+                    program.instructions.push(Step::Write(Instruction {
                         operation,
                         destination: destination.register,
                         mask,
                         sources,
                         source_count,
                         saturate,
-                    });
+                    }));
                 }
             }
             if operands.position != operands.words.len() {
@@ -751,6 +862,7 @@ impl Program {
                 "DXBC shader has no return",
             ));
         }
+        program.written_outputs = defined.outputs;
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);

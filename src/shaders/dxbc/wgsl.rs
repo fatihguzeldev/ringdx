@@ -1,7 +1,7 @@
 use super::{
     ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, ShaderStage,
     SystemValue, TextureDimension,
-    tokens::{Compare, Modifier, Op, Register, Source},
+    tokens::{Compare, Modifier, Op, Register, Source, Step},
 };
 use std::fmt::Write;
 
@@ -178,7 +178,31 @@ fn emit_program(result: &mut String, shader: &Shader) {
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
     }
-    for (i, instruction) in shader.program.instructions.iter().enumerate() {
+    let test = |condition, nonzero| {
+        let bits = source_bits(condition, shader.stage);
+        let sign = if nonzero { "!=" } else { "==" };
+        format!("{bits}.x {sign} 0u")
+    };
+    for (i, step) in shader.program.instructions.iter().enumerate() {
+        let instruction = match step {
+            Step::Write(instruction) => instruction,
+            Step::If { condition, nonzero } => {
+                writeln!(result, "if {} {{", test(*condition, *nonzero)).unwrap();
+                continue;
+            }
+            Step::Else => {
+                result.push_str("} else {\n");
+                continue;
+            }
+            Step::EndIf => {
+                result.push_str("}\n");
+                continue;
+            }
+            Step::Discard { condition, nonzero } => {
+                writeln!(result, "if {} {{ discard; }}", test(*condition, *nonzero)).unwrap();
+                continue;
+            }
+        };
         let expr = evaluate(
             instruction.operation,
             &instruction.sources[..instruction.source_count],
@@ -451,6 +475,7 @@ pub(super) fn link(
             .program
             .instructions
             .iter()
+            .filter_map(Step::write)
             .any(|i| i.saturate || i.operation.floating_alu())
     }) {
         result.push_str(
@@ -464,10 +489,14 @@ pub(super) fn link(
         }\n",
         );
     }
-    if [vertex, pixel]
-        .iter()
-        .any(|shader| shader.program.instructions.iter().any(|i| i.saturate))
-    {
+    if [vertex, pixel].iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .filter_map(Step::write)
+            .any(|i| i.saturate)
+    }) {
         result.push_str("fn saturate(bits: vec4<u32>) -> vec4<u32> {
             let value = dx_float(bits);
             let nan = (bits & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
@@ -479,6 +508,7 @@ pub(super) fn link(
             .program
             .instructions
             .iter()
+            .filter_map(Step::write)
             .any(|inst| matches!(inst.operation, Op::Min | Op::Max))
     });
     let uses_float_comparison = [vertex, pixel].iter().any(|shader| {
@@ -486,6 +516,7 @@ pub(super) fn link(
             .program
             .instructions
             .iter()
+            .filter_map(Step::write)
             .any(|inst| matches!(inst.operation, Op::CompareFloat(_)))
     });
     if uses_extrema || uses_float_comparison {

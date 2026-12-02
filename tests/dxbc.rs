@@ -104,6 +104,38 @@ fn compares_float_lanes_and_selects_raw_register_bits() {
 }
 
 #[test]
+fn validates_if_else_writes_and_pixel_discard() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let bytes = fixtures::branching_pixel_shader();
+    let shader = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &shader).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert!(pipeline.source().contains("if v1.xxxx.x != 0u"));
+    assert!(
+        pipeline
+            .source()
+            .contains("if v1.wwww.x == 0u { discard; }")
+    );
+
+    let mut damaged = bytes;
+    let else_token = 0x0100_0012u32.to_le_bytes();
+    let offset = damaged
+        .windows(4)
+        .position(|word| word == else_token)
+        .unwrap();
+    damaged[offset..offset + 4].copy_from_slice(&0x0100_003au32.to_le_bytes());
+    let error = Shader::parse(&damaged, ShaderStage::Pixel).unwrap_err();
+    assert_eq!(error.fault, ShaderFault::Invalid);
+    assert_eq!(error.reason, "DXBC source is unavailable or unwritten");
+}
+
+#[test]
 fn links_original_fxc_level_nine_shaders() {
     use ringdx::shaders::dxbc::DownlevelProfile;
 

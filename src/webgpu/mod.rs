@@ -836,6 +836,7 @@ impl Render for Renderer {
             };
         }
         if let PixelFormat::Typed(format) = format {
+            use crate::graphics::TypedFormat;
             use wgpu::TextureFormatFeatureFlags as Flags;
             let features = self.device.features();
             let layout = typed::Layout::select(format, features);
@@ -860,6 +861,15 @@ impl Render for Renderer {
                 ),
                 typed_uav_load: self.read_write_storage_textures
                     && compute::typed::support(PixelFormat::Typed(format), features, true),
+                typed_uav_atomics: matches!(
+                    format,
+                    TypedFormat::R32Float | TypedFormat::R32Uint | TypedFormat::R32Sint
+                ) && self.atomic_storage_binding_size
+                    >= D3D11_MIN_ATOMIC_RESOURCE_BYTES
+                    && self.limits.max_storage_buffers_per_shader_stage >= 8
+                    && self.limits.max_bind_groups >= 3
+                    && self.limits.max_bindings_per_bind_group
+                        > crate::shaders::dxbc::STORAGE_TEXTURE_ATOMIC_METADATA,
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
                 mip_autogen: mip::generation_format(PixelFormat::Typed(format), features).is_some(),
@@ -957,6 +967,7 @@ impl Render for Renderer {
             texture_cube: self.limits.max_texture_array_layers >= 6,
             typed_uav_store: compute::typed::support(format, features, false),
             typed_uav_load: false,
+            typed_uav_atomics: false,
             shader_load: true,
             shader_sample: true,
             mip: true,

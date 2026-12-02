@@ -165,6 +165,12 @@ pub const FORMAT_SHADER_GATHER: u32 = 0x800000;
 pub const FORMAT_BACK_BUFFER_CAST: u32 = 0x1000000;
 pub const FORMAT_TYPED_UAV: u32 = 0x2000000;
 pub const FORMAT_SHADER_GATHER_COMPARISON: u32 = 0x4000000;
+pub const FORMAT2_UAV_ATOMIC_ADD: u32 = 0x1;
+pub const FORMAT2_UAV_ATOMIC_BITWISE_OPS: u32 = 0x2;
+pub const FORMAT2_UAV_ATOMIC_COMPARE_STORE_OR_COMPARE_EXCHANGE: u32 = 0x4;
+pub const FORMAT2_UAV_ATOMIC_EXCHANGE: u32 = 0x8;
+pub const FORMAT2_UAV_ATOMIC_SIGNED_MIN_OR_MAX: u32 = 0x10;
+pub const FORMAT2_UAV_ATOMIC_UNSIGNED_MIN_OR_MAX: u32 = 0x20;
 pub const FORMAT2_UAV_TYPED_LOAD: u32 = 0x40;
 pub const FORMAT2_UAV_TYPED_STORE: u32 = 0x80;
 
@@ -320,18 +326,36 @@ impl FormatSupport {
             gather: renderer.supports_texture_gather(),
             textures: TEXTURE_FORMATS.map(|(_, format)| {
                 let support = renderer.modern_texture_support(format);
+                let atomics = if support.typed_uav_atomics {
+                    match format {
+                        PixelFormat::Typed(Typed::R32Float) => FORMAT2_UAV_ATOMIC_EXCHANGE,
+                        PixelFormat::Typed(Typed::R32Uint | Typed::R32Sint) => {
+                            FORMAT2_UAV_ATOMIC_ADD
+                                | FORMAT2_UAV_ATOMIC_BITWISE_OPS
+                                | FORMAT2_UAV_ATOMIC_COMPARE_STORE_OR_COMPARE_EXCHANGE
+                                | FORMAT2_UAV_ATOMIC_EXCHANGE
+                                | FORMAT2_UAV_ATOMIC_SIGNED_MIN_OR_MAX
+                                | FORMAT2_UAV_ATOMIC_UNSIGNED_MIN_OR_MAX
+                        }
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
                 TextureCapabilities {
                     roles: texture_roles(support),
                     eight_samples: support.sample_count_eight,
-                    support2: (if support.typed_uav_load {
-                        FORMAT2_UAV_TYPED_LOAD
-                    } else {
-                        0
-                    }) | (if support.typed_uav_store {
-                        FORMAT2_UAV_TYPED_STORE
-                    } else {
-                        0
-                    }),
+                    support2: atomics
+                        | (if support.typed_uav_load {
+                            FORMAT2_UAV_TYPED_LOAD
+                        } else {
+                            0
+                        })
+                        | (if support.typed_uav_store {
+                            FORMAT2_UAV_TYPED_STORE
+                        } else {
+                            0
+                        }),
                 }
             }),
         }

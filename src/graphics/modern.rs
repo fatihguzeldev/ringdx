@@ -722,6 +722,7 @@ pub struct TextureSupport {
     pub shader_load: bool,
     pub typed_uav_store: bool,
     pub typed_uav_load: bool,
+    pub typed_uav_atomics: bool,
     pub shader_sample: bool,
     pub mip: bool,
     pub mip_autogen: bool,

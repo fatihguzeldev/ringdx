@@ -723,6 +723,27 @@ impl Probe {
                 map.unmap().map_err(js)?;
             }
         }
+        context.set_geometry_shader(None).map_err(js)?;
+        context.set_hull_shader(None).map_err(js)?;
+        context.set_domain_shader(None).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+        let target = device.create_render_target_view(&multisample).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.resolve_texture_2d(renderer, (&color, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+        let readback = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        context.copy_texture_2d(renderer, &readback, &color).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        let row = map.row_pitch() as usize;
+        let bytes = map.bytes().unwrap();
+        if bytes[row + 4..row + 8] != [255, 0, 255, 255] || bytes[row + 24..row + 28] != [0, 0, 255, 255] {
+            return Err(js("Software-rasterized VS capture lost the bound SRV or sampler"));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

@@ -406,8 +406,8 @@ impl Renderer {
                     })
                 };
                 self.prepare_compute(&Dispatch {
-                    textures: &[],
-                    samplers: &[],
+                    textures: draw.textures[0],
+                    samplers: draw.samplers[0],
                     predicate: None,
                     shader: &capture.shader,
                     groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),

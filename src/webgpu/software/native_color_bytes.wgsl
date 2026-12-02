@@ -29,9 +29,10 @@ fn export_texels(@builtin(global_invocation_id) id: vec3<u32>) {
     let words = max(1u, shape.w / 4u);
     let source = (x + id.y * shape.x) * words;
     if shape.w < 4u {
+        let mask = (1u << (shape.w * 8u)) - 1u;
         var bits = 0u;
         for (var pixel = 0u; pixel < group && x + pixel < shape.x; pixel++) {
-            bits |= packed[source + pixel] << (pixel * shape.w * 8u);
+            bits |= (packed[source + pixel] & mask) << (pixel * shape.w * 8u);
         }
         linear[texel] = bits;
     } else {

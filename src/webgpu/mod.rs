@@ -113,6 +113,7 @@ pub struct Statistics {
 
 pub struct Renderer {
     limits: wgpu::Limits,
+    atomic_storage_binding_size: u64,
     fallback_adapter: bool,
     read_write_storage_textures: bool,
     device: wgpu::Device,
@@ -224,6 +225,17 @@ impl Renderer {
             max_compute_workgroup_size_y: available!(max_compute_workgroup_size_y, 1_024),
             ..defaults
         };
+        let atomic_storage = adapter_limits
+            .max_storage_buffer_binding_size
+            .min(adapter_limits.max_buffer_size)
+            .min(8 * (128 << 20));
+        let requested = wgpu::Limits {
+            max_storage_buffer_binding_size: limits
+                .max_storage_buffer_binding_size
+                .max(atomic_storage),
+            max_buffer_size: limits.max_buffer_size.max(atomic_storage),
+            ..limits.clone()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
@@ -237,7 +249,7 @@ impl Renderer {
                         | wgpu::Features::DEPTH32FLOAT_STENCIL8
                         | wgpu::Features::INDIRECT_FIRST_INSTANCE
                         | wgpu::Features::DEPTH_CLIP_CONTROL),
-                required_limits: limits,
+                required_limits: requested,
                 ..Default::default()
             })
             .await
@@ -256,7 +268,15 @@ impl Renderer {
             fault.clone(),
             device_loss.clone(),
         );
-        let limits = device.limits();
+        let actual = device.limits();
+        let atomic_storage_binding_size = actual
+            .max_storage_buffer_binding_size
+            .min(actual.max_buffer_size);
+        let limits = wgpu::Limits {
+            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+            max_buffer_size: limits.max_buffer_size,
+            ..actual
+        };
         let shaders = Shaders::new(&device);
         let white = GpuImage::new(&device, &shaders, 1, 1, COLOR);
         image::write(&queue, white.texture.as_image_copy(), &[255; 4], 4, 1, 1);
@@ -269,6 +289,7 @@ impl Renderer {
         };
         Ok(Self {
             limits,
+            atomic_storage_binding_size,
             fallback_adapter,
             read_write_storage_textures: instance
                 .wgsl_language_features()

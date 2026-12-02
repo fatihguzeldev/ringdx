@@ -13,6 +13,7 @@ pub(in crate::webgpu::compute) use transfer::TransferCache;
 
 // Each shader slot gets a shape/pitch vector followed by its word offset and page row count.
 type Metadata = [[u32; 4]; 16];
+const DIRECT_COPY_BYTES: u64 = 128 << 20;
 
 #[derive(Default)]
 pub(super) struct Plan {
@@ -32,7 +33,7 @@ impl Plan {
             .height
             .checked_mul(layers)
             .ok_or(RenderError::Unsupported)?;
-        let pitch = if u64::from(rows) <= limit / u64::from(aligned) {
+        let pitch = if u64::from(rows) <= limit.min(DIRECT_COPY_BYTES) / u64::from(aligned) {
             aligned
         } else {
             tight

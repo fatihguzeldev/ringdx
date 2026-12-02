@@ -273,6 +273,41 @@ async function verifyCountedUavBindings(candidate) {
   }
 }
 
+async function verifyLimitedAtomicPaging(setup) {
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = function (options = {}) {
+    return requestDevice.call(this, {
+      ...options,
+      requiredLimits: {
+        ...options.requiredLimits,
+        maxBufferSize: 256 << 20,
+        maxStorageBufferBindingSize: 128 << 20,
+      },
+    });
+  };
+  let portable;
+  try {
+    portable = await setup(document.createElement("canvas"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  const pages = [];
+  GPUDevice.prototype.createBuffer = function (desc) {
+    if (desc.label === "Direct3D typed atomic UAV contents") pages.push(desc.size);
+    return createBuffer.call(this, desc);
+  };
+  try {
+    await verify(portable, "verify_d3d11_atomic_paging");
+  } finally {
+    GPUDevice.prototype.createBuffer = createBuffer;
+    portable.free();
+  }
+  if (JSON.stringify(pages) !== "[134217728,32768]") {
+    throw Error("D3D11 limited texture atomics page sizes: " + JSON.stringify(pages));
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
@@ -347,6 +382,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_typed_texture_uav");
   await verify(candidate, "verify_d3d11_layered_uav");
   await verify(candidate, "verify_d3d11_typed_uav_atomics");
+  await verifyLimitedAtomicPaging(setup);
   await verify(candidate, "verify_d3d11_pixel_uav");
 
 

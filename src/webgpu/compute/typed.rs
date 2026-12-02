@@ -293,7 +293,7 @@ impl<'a> Inputs<'a> {
                 }
                 inputs
                     .atomics
-                    .add(slot, view, atomic_limit(&renderer.limits))?;
+                    .add(slot, view, renderer.atomic_storage_binding_size)?;
             } else {
                 if binding.read && !renderer.read_write_storage_textures
                     || !format.supports(features, binding.read)
@@ -460,15 +460,9 @@ impl<'a> Inputs<'a> {
     }
 }
 
-fn atomic_limit(limits: &wgpu::Limits) -> u64 {
-    limits
-        .max_buffer_size
-        .min(limits.max_storage_buffer_binding_size)
-}
-
 pub(in crate::webgpu) fn pixel_buffer_budget(
     draw: &Draw<'_>,
-    limits: &wgpu::Limits,
+    atomic_storage_binding_size: u64,
 ) -> Result<[u32; 2]> {
     let mut atomics = atomic::Plan::default();
     let mut uniforms = 0;
@@ -482,7 +476,7 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
             continue;
         };
         if binding.atomic() {
-            atomics.add(slot, view.as_storage_texture(), atomic_limit(limits))?;
+            atomics.add(slot, view.as_storage_texture(), atomic_storage_binding_size)?;
         }
         uniforms += u32::from(binding.dimensions_only());
     }

@@ -382,6 +382,31 @@ impl Probe {
             map.unmap().map_err(js)?;
         }
 
+        Ok(())
+    }
+
+    pub async fn verify_d3d11_atomic_paging(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let descriptor = BufferDesc {
+            byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let out = device.create_storage_buffer(descriptor, BufferLayout::Structured { stride: 16 }, None).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&out, 0..2).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..descriptor
+        }, None).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
         let texture = device.create_texture_2d(Texture2DDesc {
             width: 8192, height: 4097, mip_levels: 1,
             format: PixelFormat::Typed(TypedFormat::R32Uint),

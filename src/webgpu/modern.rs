@@ -333,7 +333,12 @@ impl Renderer {
             || (draw.pipeline.forces_early_depth_stencil()
                 && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target
-            || uniforms::needs_buffer_packing(draw, &self.limits, wide_varyings && captured)
+            || uniforms::needs_buffer_packing(
+                draw,
+                &self.limits,
+                wide_varyings && captured,
+                self.atomic_storage_binding_size,
+            )
     }
 
     fn needs_cpu_indirect(&self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> bool {

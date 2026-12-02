@@ -36,6 +36,7 @@ pub(super) fn needs_buffer_packing(
     draw: &Draw<'_>,
     limits: &wgpu::Limits,
     pull_varyings: bool,
+    atomic_storage_binding_size: u64,
 ) -> bool {
     let pipeline = draw.pipeline;
     if pipeline.software.is_none()
@@ -43,7 +44,9 @@ pub(super) fn needs_buffer_packing(
     {
         return false;
     }
-    let Ok(pixel_textures) = super::super::compute::typed::pixel_buffer_budget(draw, limits) else {
+    let Ok(pixel_textures) =
+        super::super::compute::typed::pixel_buffer_budget(draw, atomic_storage_binding_size)
+    else {
         return false;
     };
     let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);

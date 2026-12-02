@@ -56,7 +56,7 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         let src = self.realize(source, false)?;
-        let dst = self.realize(dest, multisampled)?;
+        let dst = self.realize(dest, full_subresource)?;
         self.flush()?;
         let mut input = src.gpu.texture.as_image_copy();
         input.origin = wgpu::Origin3d {

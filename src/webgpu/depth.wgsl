@@ -6,6 +6,9 @@
 @fragment fn unpack(@builtin(position) p:vec4f)->@builtin(frag_depth) f32 {
     return dx_depth24_normalized(textureLoad(packed,vec2i(p.xy),0).x >> 8u);
 }
+@fragment fn unpack_float(@builtin(position) p:vec4f)->@builtin(frag_depth) f32 {
+    return bitcast<f32>(textureLoad(packed,vec2i(p.xy),0).x);
+}
 @group(0) @binding(1) var depth:texture_depth_2d;
 @group(0) @binding(2) var stencil:texture_2d<u32>;
 @fragment fn pack(@builtin(position) p:vec4f)->@location(0) u32 {

@@ -23,6 +23,7 @@ pub(super) fn native_clear_value(format: PixelFormat, depth: f32) -> f32 {
 pub(super) struct Transfer {
     pack: wgpu::RenderPipeline,
     unpack: wgpu::RenderPipeline,
+    unpack_float: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
     module: wgpu::ShaderModule,
     field: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
 }
@@ -38,46 +39,60 @@ impl Transfer {
                 .into(),
             ),
         });
-        let pipeline = |unpack: bool| {
-            let colors = [Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::R32Uint,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("D24S8 conversion"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("screen"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                primitive: Default::default(),
-                depth_stencil: unpack.then(|| wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth24PlusStencil8,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(if unpack { "unpack" } else { "pack" }),
-                    targets: if unpack { &[] } else { &colors },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         Self {
-            pack: pipeline(false),
-            unpack: pipeline(true),
+            pack: Self::pipeline(device, &module, None),
+            unpack: Self::pipeline(
+                device,
+                &module,
+                Some(wgpu::TextureFormat::Depth24PlusStencil8),
+            ),
+            unpack_float: Default::default(),
             module,
             field: Default::default(),
         }
+    }
+
+    fn pipeline(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        unpack: Option<wgpu::TextureFormat>,
+    ) -> wgpu::RenderPipeline {
+        let colors = [Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::R32Uint,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("packed depth conversion"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("screen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: Default::default(),
+            depth_stencil: unpack.map(|format| wgpu::DepthStencilState {
+                format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(match unpack {
+                    None => "pack",
+                    Some(wgpu::TextureFormat::Depth24PlusStencil8) => "unpack",
+                    Some(_) => "unpack_float",
+                }),
+                targets: if unpack.is_some() { &[] } else { &colors },
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
     }
     fn copy_field(
         &self,
@@ -165,6 +180,14 @@ impl Transfer {
         bytes: &[u8],
         pitch: u32,
     ) -> super::Result<()> {
+        let format = gpu.texture.format();
+        use wgpu::TextureFormat::{Depth24PlusStencil8, Depth32Float, Depth32FloatStencil8};
+        let (stride, stencil_at) = match format {
+            Depth24PlusStencil8 => (4, Some(0)),
+            Depth32Float => (4, None),
+            Depth32FloatStencil8 => (8, Some(4)),
+            _ => return Err(crate::graphics::RenderError::Unsupported),
+        };
         let (w, h) = (gpu.texture.width(), gpu.texture.height());
         let packed = Self::words(
             device,
@@ -172,26 +195,45 @@ impl Transfer {
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let mut words = Vec::new();
-        let mut stencil = Vec::new();
-        words
-            .try_reserve_exact((w * h * 4) as usize)
-            .map_err(|_| crate::graphics::RenderError::OutOfMemory)?;
-        stencil
-            .try_reserve_exact((w * h) as usize)
-            .map_err(|_| crate::graphics::RenderError::OutOfMemory)?;
-        for row in bytes.chunks(pitch as usize) {
-            let row = &row[..w as usize * 4];
-            words.extend_from_slice(row);
-            stencil.extend(row.iter().step_by(4));
+        if let Some(stencil_at) = stencil_at {
+            let mut stencil = Vec::new();
+            stencil
+                .try_reserve_exact((w * h) as usize)
+                .map_err(|_| crate::graphics::RenderError::OutOfMemory)?;
+            if stride == 8 {
+                words
+                    .try_reserve_exact((w * h * 4) as usize)
+                    .map_err(|_| crate::graphics::RenderError::OutOfMemory)?;
+            }
+            for row in bytes.chunks(pitch as usize) {
+                let row = &row[..w as usize * stride];
+                stencil.extend(row[stencil_at..].iter().step_by(stride));
+                if stride == 8 {
+                    for texel in row.chunks_exact(stride) {
+                        words.extend_from_slice(&texel[..4]);
+                    }
+                }
+            }
+            let mut dest = gpu.texture.as_image_copy();
+            dest.aspect = wgpu::TextureAspect::StencilOnly;
+            image::write(queue, dest, &stencil, w, w, h);
         }
-        image::write(queue, packed.as_image_copy(), &words, w * 4, w, h);
-        let mut dest = gpu.texture.as_image_copy();
-        dest.aspect = wgpu::TextureAspect::StencilOnly;
-        image::write(queue, dest, &stencil, w, w, h);
+        let (words, pitch) = if stride == 8 {
+            (words.as_slice(), w * 4)
+        } else {
+            (bytes, pitch)
+        };
+        image::write(queue, packed.as_image_copy(), words, pitch, w, h);
+        let unpack = if format == Depth24PlusStencil8 {
+            &self.unpack
+        } else {
+            self.unpack_float[usize::from(format == Depth32FloatStencil8)]
+                .get_or_init(|| Self::pipeline(device, &self.module, Some(format)))
+        };
         let view = packed.create_view(&Default::default());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.unpack.get_bind_group_layout(0),
+            layout: &unpack.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(&view),
@@ -207,7 +249,7 @@ impl Transfer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.unpack);
+            pass.set_pipeline(unpack);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }

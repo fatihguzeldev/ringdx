@@ -16,10 +16,9 @@ impl Renderer {
         let gpu = self.gpu(image)?;
         self.flush()?;
         let revision = image.revision();
-        if image.format() == PixelFormat::Z32FloatS8 {
-            return Err(RenderError::Unsupported);
-        }
-        let depth = matches!(image.format(), PixelFormat::Z16 | PixelFormat::Z32Float);
+        let separate_stencil = image.format() == PixelFormat::Z32FloatS8;
+        let depth =
+            matches!(image.format(), PixelFormat::Z16 | PixelFormat::Z32Float) || separate_stencil;
 
         let packed16 = match image.format() {
             PixelFormat::Typed(format) if format.packed16_channels().is_some() => Some(format),
@@ -28,6 +27,8 @@ impl Renderer {
         let rgb32 = matches!(image.format(), PixelFormat::Typed(format) if format.is_rgb32());
         let pixel_bytes = if packed16.is_some() || rgb32 {
             16
+        } else if separate_stencil {
+            4
         } else if depth || matches!(image.format(), PixelFormat::Typed(_)) {
             image.format().bytes_per_pixel()
         } else {
@@ -35,7 +36,12 @@ impl Renderer {
         };
         let row = image.width() * pixel_bytes;
         let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let size = u64::from(pitch) * u64::from(image.height());
+        let depth_size = u64::from(pitch) * u64::from(image.height());
+        let stencil_pitch = image
+            .width()
+            .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let stencil_size = u64::from(stencil_pitch) * u64::from(image.height());
+        let size = depth_size + if separate_stencil { stencil_size } else { 0 };
         if size > self.limits.max_buffer_size {
             return Err(RenderError::OutOfMemory);
         }
@@ -67,6 +73,21 @@ impl Renderer {
             },
             image::extent(image.width(), image.height()),
         );
+        if separate_stencil {
+            source.aspect = wgpu::TextureAspect::StencilOnly;
+            encoder.copy_texture_to_buffer(
+                source,
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: depth_size,
+                        bytes_per_row: Some(stencil_pitch),
+                        rows_per_image: None,
+                    },
+                },
+                image::extent(image.width(), image.height()),
+            );
+        }
         self.queue.submit([encoder.finish()]);
         let (done, wait) = futures_channel::oneshot::channel();
         buffer
@@ -87,12 +108,23 @@ impl Renderer {
             .try_reserve_exact(length)
             .map_err(|_| RenderError::OutOfMemory)?;
         native.resize(length, 0);
-        for (src, dst) in bytes
+        for (y, (src, dst)) in bytes[..depth_size as usize]
             .chunks_exact(pitch as usize)
             .zip(native.chunks_exact_mut(image.pitch() as usize))
+            .enumerate()
         {
             let green = image::green_bits(image.format());
-            if let Some(format) = packed16 {
+            if separate_stencil {
+                let stencil = depth_size as usize + y * stencil_pitch as usize;
+                for ((depth, dest), &stencil) in src
+                    .chunks_exact(4)
+                    .zip(dst.chunks_exact_mut(8))
+                    .zip(&bytes[stencil..stencil + image.width() as usize])
+                {
+                    dest[..4].copy_from_slice(depth);
+                    dest[4] = stencil;
+                }
+            } else if let Some(format) = packed16 {
                 for (raw, dest) in src.chunks_exact(16).zip(dst.chunks_exact_mut(2)) {
                     let color = std::array::from_fn(|lane| {
                         f32::from_le_bytes(raw[lane * 4..][..4].try_into().unwrap())

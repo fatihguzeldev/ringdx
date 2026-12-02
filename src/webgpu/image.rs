@@ -235,7 +235,13 @@ pub(super) fn upload(
                     }
                 }
                 PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => {
-                    return Err(RenderError::Unsupported);
+                    let UploadTarget::Surface(gpu, transfer) = destination else {
+                        return Err(RenderError::Unsupported);
+                    };
+                    transfer
+                        .get_or_init(|| super::depth::Transfer::new(device))
+                        .upload(device, queue, gpu, bytes, pitch as u32)?;
+                    (width * height * block) as u64
                 }
                 PixelFormat::Typed(format)
                     if format.packed16_channels().is_some() || format.is_rgb32() =>

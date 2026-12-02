@@ -56,13 +56,16 @@ fn image_desc(
                 usage,
                 pool,
                 bytes().ok_or(Error::INVALID_CALL)?,
-                0,
+                surface.multisample_type(),
                 w,
                 h,
             ],
         ),
         (_, Some(d)) => write(out, &[format, 2, usage, pool, w, h, d]),
-        (_, None) => write(out, &[format, 1, usage, pool, 0, 0, w, h]),
+        (_, None) => write(
+            out,
+            &[format, 1, usage, pool, surface.multisample_type(), 0, w, h],
+        ),
     }
 }
 fn level_desc(out: &mut [u8], version: Version, texture: &Texture, level: usize) -> Result<()> {

@@ -27,6 +27,26 @@ pub(super) fn target(format: PixelFormat) -> bool {
         PixelFormat::Argb8888 | PixelFormat::Abgr8888 | PixelFormat::Xrgb8888
     )
 }
+fn valid_attachment(format: PixelFormat, version: Version) -> bool {
+    (target(format) || format.attachment_depth())
+        && !(version == Version::D3d8 && format == PixelFormat::Abgr8888)
+}
+pub(super) fn check_multisample(
+    limits: DeviceLimits,
+    version: Version,
+    format: PixelFormat,
+    samples: u32,
+) -> Result<()> {
+    if samples > 16 {
+        return Err(Error::INVALID_CALL);
+    }
+    if !valid_attachment(format, version)
+        || !(samples == 0 || samples == 4 && limits.multisample_four)
+    {
+        return Err(Error::NOT_AVAILABLE);
+    }
+    Ok(())
+}
 impl Factory {
     pub(super) fn pixel_shader_version(&self) -> u32 {
         match self.sdk_profile() {
@@ -115,12 +135,7 @@ impl Factory {
         samples: u32,
     ) -> Result<u32> {
         self.check_adapter(adapter, devtype)?;
-        if samples > 16 {
-            return Err(Error::INVALID_CALL);
-        }
-        if samples != 0 || !(target(format) || format.attachment_depth()) {
-            return Err(Error::NOT_AVAILABLE);
-        }
+        check_multisample(self.limits(), self.version(), format, samples)?;
         Ok(1)
     }
     pub fn check_device_format(
@@ -309,6 +324,57 @@ impl Device {
 mod tests {
     use super::*;
     use crate::directdraw::DisplaySession;
+    #[test]
+    fn four_sample_capability_follows_the_backend_for_all_programmable_versions() {
+        use super::super::{PresentationParameters, SwapEffect};
+
+        let mut params = PresentationParameters::windowed(8, 8, PixelFormat::Argb8888);
+        params.auto_depth = Some(PixelFormat::Z24S8);
+        params.multisample = 4;
+        for profile in [SdkProfile::D3d8, SdkProfile::D3d9, SdkProfile::D3d9Ex] {
+            let factory = Factory::with_limits(
+                profile,
+                Default::default(),
+                DeviceLimits {
+                    multisample_four: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(factory.multisample_quality(0, 1, params.format, 4), Ok(1));
+            assert_eq!(
+                factory.multisample_quality(0, 1, PixelFormat::Z24S8, 4),
+                Ok(1)
+            );
+            assert_eq!(
+                factory.multisample_quality(0, 1, params.format, 2),
+                Err(Error::NOT_AVAILABLE)
+            );
+            let device = factory.create_device(1, 1, params).unwrap();
+            let back = device.back_buffer(0).unwrap();
+            assert_eq!(back.image().sample_count(), 4);
+            assert_eq!(device.depth_stencil().unwrap().image().sample_count(), 4);
+            assert!(matches!(
+                back.lock(None, super::super::LockFlags(0)),
+                Err(Error::INVALID_CALL)
+            ));
+            assert!(matches!(
+                factory.create_device(
+                    1,
+                    1,
+                    PresentationParameters {
+                        swap_effect: SwapEffect::Copy,
+                        ..params
+                    }
+                ),
+                Err(Error::INVALID_CALL)
+            ));
+            assert!(matches!(
+                Factory::new(profile.version()).create_device(1, 1, params),
+                Err(Error::NOT_AVAILABLE)
+            ));
+        }
+    }
+
     #[test]
     fn caps_and_resource_admission_use_the_same_adapter_limits() {
         let factory = Factory::with_limits(

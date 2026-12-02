@@ -341,7 +341,7 @@ impl Device {
             let desktop = self.factory().display_mode(adapter)?;
             let params = layout
                 .decode(bytes, client_size, desktop.format)?
-                .checked(self.version())?;
+                .checked(&self.factory())?;
             let mode = match entry {
                 ResetEntry::Base => None,
                 ResetEntry::Ex(mode)
@@ -459,6 +459,7 @@ mod tests {
         bytes[8] = 22;
         bytes[28] = 1;
         let eight = Version::D3d8;
+        let factory = Factory::new(eight);
         let layout = PresentLayout::new(eight, PointerWidth::Bits32);
         let mut p = layout
             .decode(&bytes, [20, 20], PixelFormat::Xrgb8888)
@@ -468,15 +469,18 @@ mod tests {
             (SwapEffect::CopyVsync, 1)
         );
         p.back_buffer_count = 2;
-        assert_eq!(p.checked(eight), Err(Error::INVALID_CALL));
+        assert_eq!(p.checked(&factory), Err(Error::INVALID_CALL));
         p.back_buffer_count = 1;
         p.interval = 0x8000_0000;
-        assert_eq!(p.checked(eight), Err(Error::INVALID_CALL));
+        assert_eq!(p.checked(&factory), Err(Error::INVALID_CALL));
         p.windowed = false;
-        assert_eq!(p.checked(eight).unwrap().refresh_periods(eight), 1);
+        assert_eq!(p.checked(&factory).unwrap().refresh_periods(eight), 1);
         p.interval = 4;
-        assert_eq!(p.checked(eight).unwrap().refresh_periods(eight), 3);
-        assert_eq!(p.checked(Version::D3d9), Err(Error::INVALID_CALL));
+        assert_eq!(p.checked(&factory).unwrap().refresh_periods(eight), 3);
+        assert_eq!(
+            p.checked(&Factory::new(Version::D3d9)),
+            Err(Error::INVALID_CALL)
+        );
     }
     #[test]
     fn guest_present_fields_preserve_handle_width_padding_and_writeback_bounds() {

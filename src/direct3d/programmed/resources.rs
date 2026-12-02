@@ -364,17 +364,20 @@ pub struct Surface {
 impl Surface {
     pub(super) fn new(
         handle: Handle,
-        width: u32,
-        height: u32,
+        [width, height]: [u32; 2],
         format: PixelFormat,
         kind: SurfaceKind,
         usage: Usage,
         lockable: bool,
+        samples: u32,
     ) -> Result<Self> {
-        let image = if handle.life.pool == Pool::Default {
-            Image::gpu_surface(width, height, format)?
-        } else {
-            Image::new(width, height, format)?
+        let image = match (handle.life.pool, samples) {
+            (Pool::Default, 1) => Image::gpu_surface(width, height, format)?,
+            (Pool::Default, samples) => {
+                Image::gpu_surface_with_samples(width, height, format, samples)?
+            }
+            (_, 1) => Image::new(width, height, format)?,
+            _ => return Err(Error::INVALID_CALL),
         };
         if handle.life.pool == Pool::Managed {
             let mut list = handle.life.managed_images.borrow_mut();
@@ -394,6 +397,12 @@ impl Surface {
     }
     pub fn image(&self) -> &Image {
         &self.image
+    }
+    pub(super) fn multisample_type(&self) -> u32 {
+        match self.image.sample_count() {
+            1 => 0,
+            samples => samples,
+        }
     }
     pub fn kind(&self) -> SurfaceKind {
         self.kind
@@ -528,12 +537,12 @@ impl Texture {
             for _ in 0..slices {
                 let mut s = Surface::new(
                     handle.reference(false),
-                    (width >> level).max(1),
-                    (height >> level).max(1),
+                    [(width >> level).max(1), (height >> level).max(1)],
                     format,
                     SurfaceKind::Texture,
                     usage,
                     lockable,
+                    1,
                 )?;
                 if level == 0 && matches!(handle.life.pool, Pool::SystemMemory | Pool::Managed) {
                     s.dirty = super::dirty::DirtyRegion::full(width, height);

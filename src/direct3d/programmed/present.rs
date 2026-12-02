@@ -176,7 +176,7 @@ impl Device {
         if !params.windowed {
             return Err(Error::INVALID_CALL);
         }
-        let params = params.checked(self.version)?;
+        let params = params.checked(&self.factory)?;
         self.factory.limits().check_extent(
             TextureKind::Texture2D,
             params.width,
@@ -653,8 +653,8 @@ mod tests {
         p.swap_effect = SwapEffect::FlipEx;
         let mut fullscreen = p;
         fullscreen.windowed = false;
-        assert!(fullscreen.checked(Version::D3d9Ex).is_ok());
         let f = Factory::new(Version::D3d9Ex);
+        assert!(fullscreen.checked(&f).is_ok());
         let mut d = f
             .create_device_on(
                 1,

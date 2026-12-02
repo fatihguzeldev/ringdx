@@ -64,7 +64,8 @@ impl PresentationParameters {
             _ => 1,
         }
     }
-    pub(super) fn checked(mut self, version: Version) -> Result<Self> {
+    pub(super) fn checked(mut self, factory: &Factory) -> Result<Self> {
+        let version = factory.version();
         self.back_buffer_count = self.back_buffer_count.max(1);
         if self.width == 0
             || self.height == 0
@@ -78,15 +79,18 @@ impl PresentationParameters {
             || !matches!(self.interval, 0 | 1 | 2 | 4 | 8 | 0x80000000)
             || self.windowed && matches!(self.interval, 2 | 4 | 8)
             || self.auto_depth.is_some_and(|f| !f.attachment_depth())
+            || self.multisample != 0
+                && (self.swap_effect != SwapEffect::Discard || self.flags & 1 != 0)
+            || self.multisample == 4 && self.quality != 0
         {
             return Err(Error::INVALID_CALL);
         }
-        if self.multisample != 0
-            || self.quality != 0
-            || !caps::target(self.format)
-            || version == Version::D3d8 && self.format == PixelFormat::Abgr8888
-        {
+        if self.quality != 0 || !caps::target(self.format) {
             return Err(Error::NOT_AVAILABLE);
+        }
+        caps::check_multisample(factory.limits(), version, self.format, self.multisample)?;
+        if let Some(depth) = self.auto_depth {
+            caps::check_multisample(factory.limits(), version, depth, self.multisample)?;
         }
         Ok(self)
     }
@@ -120,12 +124,12 @@ impl Chain {
         for _ in 0..p.back_buffer_count + u32::from(!p.swap_effect.copies()) {
             buffers.push(Surface::new(
                 Handle::new(id, generation, Pool::Default)?,
-                p.width,
-                p.height,
+                [p.width, p.height],
                 p.format,
                 SurfaceKind::RenderTarget,
                 Usage(Usage::RENDER_TARGET),
                 p.flags & 1 != 0,
+                p.multisample.max(1),
             )?);
         }
         let mut depth = p
@@ -133,12 +137,12 @@ impl Chain {
             .map(|f| {
                 Surface::new(
                     Handle::new(id, generation, Pool::Default)?,
-                    p.width,
-                    p.height,
+                    [p.width, p.height],
                     f,
                     SurfaceKind::Depth,
                     Usage(Usage::DEPTH_STENCIL),
                     false,
+                    p.multisample.max(1),
                 )
             })
             .transpose()?;
@@ -233,7 +237,7 @@ impl Device {
                 Error::DEVICE_LOST
             });
         }
-        let params = params.checked(version)?;
+        let params = params.checked(&factory)?;
         factory
             .limits()
             .check_extent(TextureKind::Texture2D, params.width, params.height, 1)?;
@@ -471,7 +475,7 @@ impl Device {
             return Err(Error::DEVICE_LOST);
         }
         let result = (|| {
-            let params = params.checked(self.version)?;
+            let params = params.checked(&self.factory)?;
             self.factory.limits().check_extent(
                 TextureKind::Texture2D,
                 params.width,
@@ -555,6 +559,7 @@ impl Device {
             || new.streams < old.streams
             || new.stride < old.stride
             || new.render_targets < old.render_targets
+            || old.multisample_four && !new.multisample_four
         {
             return Err(Error::NOT_AVAILABLE);
         }
@@ -636,6 +641,30 @@ impl Device {
         pool: Pool,
         lockable: bool,
     ) -> Result<Surface> {
+        self.create_surface_image(SurfaceCreate {
+            width,
+            height,
+            format,
+            kind,
+            pool,
+            lockable,
+            samples: 0,
+            quality: 0,
+            discard: false,
+            usage: Usage(0),
+        })
+    }
+    pub(super) fn create_surface_image(&mut self, d: SurfaceCreate) -> Result<Surface> {
+        let SurfaceCreate {
+            width,
+            height,
+            format,
+            kind,
+            pool,
+            lockable,
+            samples,
+            ..
+        } = d;
         self.factory
             .limits()
             .check_extent(TextureKind::Texture2D, width, height, 1)?;
@@ -658,15 +687,18 @@ impl Device {
         if self.version == Version::D3d8 && format == PixelFormat::Abgr8888 {
             return Err(Error::NOT_AVAILABLE);
         }
+        if samples != 0 {
+            caps::check_multisample(self.factory.limits(), self.version, format, samples)?;
+        }
         let h = self.new_handle(pool)?;
         Ok(Surface::new(
             h,
-            width,
-            height,
+            [width, height],
             format,
             kind,
             usage,
             lockable || kind == SurfaceKind::Plain,
+            samples.max(1),
         )?
         .reference(true))
     }

@@ -38,6 +38,8 @@ impl Device {
             || !bounds(from, rect)
             || from.image.leased()
             || to.image.leased()
+            || from.image.sample_count() != 1
+            || to.image.sample_count() != 1
         {
             return Err(Error::INVALID_CALL);
         }
@@ -261,6 +263,23 @@ impl Device {
         }
         let equal = from.right - from.left == to.right - to.left
             && from.bottom - from.top == to.bottom - to.top;
+        if source.image.sample_count() != 1 || dest.image.sample_count() != 1 {
+            if source.image.sample_count() == 1
+                || dest.image.sample_count() != 1
+                || !equal
+                || from != full(source)
+                || to != full(dest)
+                || source.image.format() != dest.image.format()
+                || !source.usage.contains(Usage::RENDER_TARGET)
+                || !dest.usage.contains(Usage::RENDER_TARGET)
+                || filter != 0
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            return renderer
+                .resolve_color(&source.image, &dest.image)
+                .map_err(Into::into);
+        }
         if source.image.format().is_depth() || dest.image.format().is_depth() {
             if self.scene
                 || source.kind() != SurfaceKind::Depth

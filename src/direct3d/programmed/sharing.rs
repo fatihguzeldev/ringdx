@@ -386,11 +386,11 @@ impl Device {
             || d.discard && d.kind != SurfaceKind::Depth
             || d.quality != 0
             || d.kind == SurfaceKind::Depth && d.lockable
-            || d.kind == SurfaceKind::Plain && d.samples != 0
+            || d.samples != 0 && (d.kind == SurfaceKind::Plain || handle.is_some() || d.lockable)
         {
             return Err(Error::INVALID_CALL);
         }
-        if d.samples != 0 || d.usage.0 & 0x3800 != 0 {
+        if d.usage.0 & 0x3800 != 0 {
             return Err(Error::NOT_AVAILABLE);
         }
         self.factory()
@@ -423,7 +423,7 @@ impl Device {
                 lockable: d.lockable || d.kind == SurfaceKind::Plain,
             });
         }
-        let mut s = self.create_surface(d.width, d.height, d.format, d.kind, d.pool, d.lockable)?;
+        let mut s = self.create_surface_image(d)?;
         s.usage.0 |= d.usage.0;
         s.discardable = d.discard;
         if let Some(handle) = handle {

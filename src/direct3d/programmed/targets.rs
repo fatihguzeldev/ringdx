@@ -1,5 +1,11 @@
 use super::{state::Member, *};
-use crate::graphics::{Clear, PixelFormat, Rect, Renderer};
+use crate::graphics::{Clear, Image, PixelFormat, Rect, Renderer};
+
+fn matching_samples(depth: &Image, target: &Image) -> bool {
+    let samples = target.sample_count();
+    depth.sample_count() == samples
+        && (samples == 1 || (depth.width(), depth.height()) == (target.width(), target.height()))
+}
 
 fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     let r = Rect {
@@ -141,6 +147,7 @@ impl Device {
                 && (s.image.leased()
                     || s.image.width() != first.image.width()
                     || s.image.height() != first.image.height()
+                    || s.image.sample_count() != first.image.sample_count()
                     || self.targets[..i]
                         .iter()
                         .flatten()
@@ -153,6 +160,7 @@ impl Device {
             s.image.leased()
                 || s.image.width() < first.image.width()
                 || s.image.height() < first.image.height()
+                || !matching_samples(&s.image, &first.image)
         }) {
             return Err(Error::INVALID_CALL);
         }
@@ -179,6 +187,7 @@ impl Device {
             if !z.usage.contains(Usage::DEPTH_STENCIL)
                 || z.image.width() < w
                 || z.image.height() < h
+                || !matching_samples(&z.image, &target.image)
             {
                 return Err(Error::INVALID_CALL);
             }

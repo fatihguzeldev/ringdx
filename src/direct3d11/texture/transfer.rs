@@ -23,6 +23,9 @@ impl ImmediateContext {
         {
             return Ok(());
         }
+        if view.mip_levels() == 1 {
+            return Ok(());
+        }
         if matches!(view.1.resource.desc.format, PixelFormat::Typed(_))
             && self.0.2.formats.texture_roles(view.1.resource.desc.format)
                 & crate::direct3d11::queries::FORMAT_MIP_AUTOGEN
@@ -30,7 +33,7 @@ impl ImmediateContext {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let layer_count = view.1.resource.layers as usize;
+        let layer_count = view.1.array_size() as usize;
         let levels = &view.1.levels;
         for (source, dest) in levels.iter().zip(levels.iter().skip(layer_count)) {
             renderer
@@ -183,6 +186,7 @@ impl ImmediateContext {
             || dest.desc().usage == TextureUsage::Immutable
             || !dest.is_writable() && !matches!(dest.storage, super::TextureStorage::Owned(_))
             || dest.format() != source.format()
+            || dest.is_one_dimensional() != source.is_one_dimensional()
         {
             return Err(Error::INVALID_ARGUMENT);
         }

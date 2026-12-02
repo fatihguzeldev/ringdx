@@ -297,6 +297,7 @@ pub enum RenderError {
 pub struct DeviceLimits {
     pub texture_2d: u32,
     pub texture_3d: u32,
+    pub texture_array_layers: u32,
     pub buffer_bytes: u64,
     pub streams: u32,
     pub stride: u32,
@@ -308,6 +309,7 @@ impl Default for DeviceLimits {
         Self {
             texture_2d: 8192,
             texture_3d: 256,
+            texture_array_layers: 256,
             buffer_bytes: 256 << 20,
             streams: 8,
             stride: 2048,

@@ -704,6 +704,7 @@ impl Render for Renderer {
         crate::graphics::DeviceLimits {
             texture_2d: self.limits.max_texture_dimension_2d,
             texture_3d: self.limits.max_texture_dimension_3d,
+            texture_array_layers: self.limits.max_texture_array_layers,
             streams: self.limits.max_vertex_buffers,
             stride: self.limits.max_vertex_buffer_array_stride,
             render_targets: self.limits.max_color_attachments.min(
@@ -736,6 +737,7 @@ impl Render for Renderer {
             let attachment = typed::Layout::color_attachment(format, features);
             let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
             return TextureSupport {
+                texture_1d: color,
                 texture_2d: color,
                 texture_3d: color && self.limits.max_texture_dimension_3d != 0,
                 texture_cube: color && self.limits.max_texture_array_layers >= 6,
@@ -747,6 +749,8 @@ impl Render for Renderer {
                 sample_count_four: flags
                     .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
                 multisample_resolve: flags
+                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+                multisample_load: flags
                     .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
                 cpu_lockable: true,
                 ..Default::default()
@@ -779,6 +783,7 @@ impl Render for Renderer {
         };
         if let Some(format) = depth_format {
             return TextureSupport {
+                texture_1d: true,
                 texture_2d: true,
                 depth_stencil: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
@@ -796,6 +801,7 @@ impl Render for Renderer {
         let color = multisample(color_format);
         let volume_or_cube = !matches!(format, PixelFormat::Rg8Unorm | PixelFormat::A8Unorm);
         TextureSupport {
+            texture_1d: true,
             texture_2d: true,
             texture_3d: volume_or_cube && self.limits.max_texture_dimension_3d > 0,
             texture_cube: volume_or_cube && self.limits.max_texture_array_layers >= 6,
@@ -808,6 +814,7 @@ impl Render for Renderer {
             depth_stencil: false,
             sample_count_four: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             multisample_resolve: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+            multisample_load: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             cpu_lockable: true,
             display: matches!(
                 format,

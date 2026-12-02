@@ -11,6 +11,8 @@ use std::{
     rc::Rc,
 };
 
+mod array;
+pub use array::{Texture1D, Texture1DDesc};
 mod depth;
 mod mapping;
 pub use mapping::TextureMapping;
@@ -113,6 +115,20 @@ impl TextureStorage {
 }
 
 impl Texture2D {
+    fn is_one_dimensional(&self) -> bool {
+        matches!(
+            self.dimension(),
+            TextureDimension::D1 | TextureDimension::D1Array
+        )
+    }
+
+    pub fn dimension(&self) -> TextureDimension {
+        match &self.storage {
+            TextureStorage::Owned(owned) => owned.dimension,
+            _ => TextureDimension::D2,
+        }
+    }
+
     pub fn sample_count(&self) -> u32 {
         self.image().sample_count()
     }
@@ -164,24 +180,28 @@ impl Device {
         sample_count: u32,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
+        let roles = self.2.formats.texture_roles(desc.format);
+        let wants_shader = desc.bind.contains(TextureBind::SHADER_RESOURCE);
+        let color = desc.bind.contains(TextureBind::RENDER_TARGET)
+            && (TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE).contains(desc.bind);
         if desc.mip_levels != 1
             || desc.usage != TextureUsage::Default
-            || !matches!(
-                desc.bind,
-                TextureBind::RENDER_TARGET | TextureBind::DEPTH_STENCIL
-            )
+            || !(color || desc.bind == TextureBind::DEPTH_STENCIL)
             || !(2..=32).contains(&sample_count)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
         if sample_count != 4
-            || self.2.formats.texture_roles(desc.format)
-                & super::queries::FORMAT_MULTISAMPLE_RENDERTARGET
-                == 0
+            || roles & super::queries::FORMAT_MULTISAMPLE_RENDERTARGET == 0
+            || wants_shader
+                && (roles & super::queries::FORMAT_MULTISAMPLE_LOAD == 0
+                    || self
+                        .feature_level()
+                        .is_some_and(|level| level <= FeatureLevel::Level9_3))
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, sample_count, None)
+        self.create_color_or_depth_2d(desc, TextureDimension::D2Ms, 1, sample_count, None)
     }
 
     fn create_color_or_depth_2d(
@@ -193,10 +213,12 @@ impl Device {
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
-        if desc.width == 0
-            || desc.height == 0
-            || dimension == TextureDimension::Cube && desc.width != desc.height
-        {
+        let cube = matches!(
+            dimension,
+            TextureDimension::Cube | TextureDimension::CubeArray
+        );
+        let one_dimensional = matches!(dimension, TextureDimension::D1 | TextureDimension::D1Array);
+        if desc.width == 0 || desc.height == 0 || cube && desc.width != desc.height {
             return Err(Error::INVALID_ARGUMENT);
         }
         let full_chain = u32::BITS - desc.width.max(desc.height).leading_zeros();
@@ -215,7 +237,7 @@ impl Device {
             || desc.usage == TextureUsage::Dynamic
                 && (desc.bind != TextureBind::SHADER_RESOURCE
                     || desc.mip_levels != 1
-                    || dimension != TextureDimension::D2)
+                    || !matches!(dimension, TextureDimension::D1 | TextureDimension::D2))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -223,7 +245,7 @@ impl Device {
         if let Some(level) = self.feature_level() {
             max_extent = max_extent.min(level.minimum_limits().texture_2d);
             if level <= FeatureLevel::Level9_3 {
-                if dimension == TextureDimension::Cube {
+                if cube {
                     max_extent = max_extent.min(if level <= FeatureLevel::Level9_2 {
                         512
                     } else {
@@ -231,7 +253,7 @@ impl Device {
                     });
                 }
                 if desc.bind.0 == 0 && !staging
-                    || (desc.mip_levels > 1 || dimension == TextureDimension::Cube)
+                    || (desc.mip_levels > 1 || cube)
                         && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two())
                 {
                     return Err(Error::INVALID_ARGUMENT);
@@ -244,13 +266,14 @@ impl Device {
         match desc.format {
             format
                 if format.rgba8_target()
-                    && (dimension != TextureDimension::Cube
+                    && (!cube
                         || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
                     && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
                         .contains(desc.bind) => {}
             PixelFormat::Typed(_) if staging || self.supports_typed_2d(desc, dimension) => {}
             PixelFormat::Compressed(format)
-                if compressed_available(self.feature_level(), format)
+                if !one_dimensional
+                    && compressed_available(self.feature_level(), format)
                     && desc.width.is_multiple_of(4)
                     && desc.height.is_multiple_of(4)
                     && TextureBind::SHADER_RESOURCE.contains(desc.bind)
@@ -258,7 +281,7 @@ impl Device {
             format
                 if format.attachment_depth()
                     && self.supports_depth_format(format)
-                    && dimension == TextureDimension::D2
+                    && !cube
                     && desc.bind == TextureBind::DEPTH_STENCIL
                     && desc.usage == TextureUsage::Default
                     && desc.mip_levels == 1
@@ -280,7 +303,13 @@ impl Device {
             let width = (desc.width >> mip).max(1);
             let height = (desc.height >> mip).max(1);
             for face in 0..layers {
-                let data = initial.map(|data| data[(face * desc.mip_levels + mip) as usize]);
+                let data = initial.map(|data| {
+                    let mut data = data[(face * desc.mip_levels + mip) as usize];
+                    if one_dimensional {
+                        data.row_pitch = desc.format.row_bytes(width).unwrap_or(0);
+                    }
+                    data
+                });
                 let image = if samples == 1 {
                     allocate_image(width, height, desc.format, data)?
                 } else {
@@ -321,7 +350,10 @@ impl Device {
                 || roles & (FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE) != 0)
             && (!desc.bind.contains(TextureBind::RENDER_TARGET)
                 || roles & FORMAT_RENDER_TARGET != 0)
-            && (dimension != TextureDimension::Cube || roles & FORMAT_TEXTURECUBE != 0)
+            && (!matches!(
+                dimension,
+                TextureDimension::Cube | TextureDimension::CubeArray
+            ) || roles & FORMAT_TEXTURECUBE != 0)
     }
 }
 
@@ -473,7 +505,7 @@ fn texture_update<'a, 'b>(
     mip: u32,
     layer: u32,
     region: Option<Rect>,
-    data: TextureData<'b>,
+    mut data: TextureData<'b>,
 ) -> Result<Option<(&'a Image, Rect, Rows<'b>)>> {
     if !device.same_object(&texture.device)
         || texture.desc().usage != TextureUsage::Default
@@ -500,6 +532,12 @@ fn texture_update<'a, 'b>(
     image.region_layout(region).map_err(image_error)?;
     let width = region.right - region.left;
     let height = region.bottom - region.top;
+    if texture.is_one_dimensional() {
+        data.row_pitch = image
+            .format()
+            .row_bytes(width)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+    }
     Ok(Some((
         image,
         region,

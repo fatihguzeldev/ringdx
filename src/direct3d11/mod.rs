@@ -39,8 +39,9 @@ pub use resources::{
 pub use sampler::{SamplerDesc, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
 pub use texture::{
-    DepthStencilView, ShaderResourceView, Texture2DDesc, Texture3D, Texture3DDesc, TextureBind,
-    TextureBox, TextureData, TextureMapping, TextureResource, TextureUsage, VolumeData,
+    DepthStencilView, ShaderResourceView, Texture1D, Texture1DDesc, Texture2DDesc, Texture3D,
+    Texture3DDesc, TextureBind, TextureBox, TextureData, TextureMapping, TextureResource,
+    TextureUsage, VolumeData,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

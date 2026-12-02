@@ -111,6 +111,7 @@ impl Renderer for TestRenderer {
     ) -> modern::TextureSupport {
         use ringdx::graphics::PixelFormat;
         modern::TextureSupport {
+            texture_1d: format == PixelFormat::Abgr8888,
             render_target: format == PixelFormat::Abgr8888,
             sample_count_four: format == PixelFormat::Abgr8888,
             multisample_resolve: format == PixelFormat::Abgr8888,
@@ -1595,6 +1596,157 @@ fn cube_texture_faces_and_mips_are_distinct_subresources() {
         .unwrap();
     context.generate_mips(&mut queue, &full).unwrap();
     assert_eq!(queue.texture_scales, [((2, 2), (1, 1)); 6]);
+}
+
+#[test]
+fn array_view_selects_layers_without_hiding_unrelated_render_targets() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{PixelFormat, modern::TextureDimension},
+        shaders::ShaderStage,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        mip_levels: 2,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let data: [[u8; 16]; 6] = std::array::from_fn(|i| [i as u8; 16]);
+    let initial: [TextureData<'_>; 6] = std::array::from_fn(|i| TextureData {
+        bytes: &data[i],
+        row_pitch: if i.is_multiple_of(2) { 8 } else { 4 },
+    });
+    let array = device
+        .create_texture_2d_array(desc, 3, Some(&initial))
+        .unwrap();
+    let view = device
+        .create_shader_resource_view_at_layers(&array, TextureDimension::D2Array, 0, 2, 1, 1)
+        .unwrap();
+    assert_eq!(view.dimension(), TextureDimension::D2Array);
+    assert_eq!((view.first_array_layer(), view.array_size()), (1, 1));
+    assert!(
+        device
+            .create_shader_resource_view_at_layers(&array, TextureDimension::D2, 0, 2, 1, 1)
+            .is_err()
+    );
+    assert!(
+        device
+            .create_shader_resource_view_at_layers(&array, TextureDimension::D2Array, 0, 2, 2, 2)
+            .is_err()
+    );
+
+    context.generate_mips(&mut queue, &view).unwrap();
+    assert_eq!(queue.texture_scales, [((2, 2), (1, 1))]);
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&view))
+        .unwrap();
+    let unrelated = device
+        .create_render_target_view_at_layer(&array, 0, 0)
+        .unwrap();
+    context.set_render_target(Some(&unrelated)).unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 4).is_some());
+    let overlapping = device
+        .create_render_target_view_at_layer(&array, 1, 1)
+        .unwrap();
+    context.set_render_target(Some(&overlapping)).unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
+    context
+        .clear_render_target_view(&mut queue, &overlapping, [0.; 4])
+        .unwrap();
+    assert_eq!(queue.clears[0].0.try_read(|v| v[0]).unwrap(), 3);
+
+    let cube_array = device.create_cube_texture_array(desc, 2, None).unwrap();
+    assert_eq!(cube_array.array_size(), 12);
+    assert!(
+        device
+            .create_shader_resource_view_at_layers(&cube_array, TextureDimension::Cube, 0, 1, 6, 6)
+            .is_ok()
+    );
+    assert!(
+        device
+            .create_shader_resource_view_at_layers(&cube_array, TextureDimension::Cube, 0, 1, 5, 6)
+            .is_err()
+    );
+}
+
+#[test]
+fn texture_1d_uses_byte_extents_and_rejects_cross_type_copies() {
+    use ringdx::{
+        direct3d11::{Texture1DDesc, TextureBind, TextureData, TextureResource, TextureUsage},
+        graphics::{PixelFormat, Rect, modern::TextureDimension},
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let bytes = TextureData {
+        bytes: &[19; 8],
+        row_pitch: 0,
+    };
+    let line = device
+        .create_texture_1d(
+            Texture1DDesc {
+                width: 2,
+                mip_levels: 1,
+                array_size: 2,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            Some(&[bytes; 2]),
+        )
+        .unwrap();
+    let view = device.create_shader_resource_view(&line, 0, 1).unwrap();
+    assert_eq!(view.dimension(), TextureDimension::D1Array);
+    assert!(
+        matches!(view.resource(), TextureResource::Texture1D(resource) if resource.same_object(&line))
+    );
+
+    context
+        .update_texture_2d_at_layer(
+            &mut queue,
+            &line,
+            0,
+            1,
+            Some(Rect {
+                left: 1,
+                top: 0,
+                right: 2,
+                bottom: 1,
+            }),
+            TextureData {
+                bytes: &[37; 4],
+                row_pitch: 0,
+            },
+        )
+        .unwrap();
+    let target = device
+        .create_render_target_view_at_layer(&line, 0, 1)
+        .unwrap();
+    context
+        .clear_render_target_view(&mut queue, &target, [0.; 4])
+        .unwrap();
+    assert_eq!(
+        queue.clears[0].0.try_read(|v| [v[0], v[4]]).unwrap(),
+        [19, 37]
+    );
+
+    let plane = device.create_texture_2d(line.desc(), None).unwrap();
+    assert_eq!(
+        context.copy_texture_region_at_layer(
+            &mut queue,
+            (&plane, 0, 0, [0, 0]),
+            (&line, 0, 1, None)
+        ),
+        Err(Error::INVALID_ARGUMENT),
+    );
+    assert!(queue.texture_copies.is_empty());
 }
 
 #[test]

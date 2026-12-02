@@ -199,33 +199,41 @@ impl Renderer {
         dimension: SamplerDimension,
         samples: &Samples,
     ) -> Result<wgpu::TextureView> {
-        self.sampled_planes(dimension, &samples.images, samples.layers, samples.srgb)
+        let view = match dimension {
+            SamplerDimension::D2 => wgpu::TextureViewDimension::D2,
+            SamplerDimension::Cube => wgpu::TextureViewDimension::Cube,
+            SamplerDimension::Volume => wgpu::TextureViewDimension::D3,
+        };
+        self.sampled_planes(view, &samples.images, samples.layers, samples.srgb)
     }
 
     pub(in crate::webgpu) fn sampled_planes(
         &mut self,
-        dimension: SamplerDimension,
+        view_dimension: wgpu::TextureViewDimension,
         images: &[Image],
         depth: u32,
         srgb: bool,
     ) -> Result<wgpu::TextureView> {
+        use wgpu::TextureViewDimension as View;
         let head = images.first().ok_or(RenderError::InvalidCall)?;
         if images.iter().any(Image::leased) {
             return Err(RenderError::WouldBlock);
         }
-        let (native, view_dimension) = match dimension {
-            SamplerDimension::D2 if depth == 1 => {
-                (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2)
+        let cube = head.width() == head.height();
+        let layers = self.limits.max_texture_array_layers;
+        let native = match view_dimension {
+            View::D2 if depth == 1 => wgpu::TextureDimension::D2,
+            View::D2Array if (1..=layers).contains(&depth) => wgpu::TextureDimension::D2,
+            View::Cube if depth == 6 && cube => wgpu::TextureDimension::D2,
+            View::CubeArray if (6..=layers).contains(&depth) && depth.is_multiple_of(6) && cube => {
+                wgpu::TextureDimension::D2
             }
-            SamplerDimension::Cube if depth == 6 && head.width() == head.height() => {
-                (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::Cube)
-            }
-            SamplerDimension::Volume
+            View::D3
                 if depth > 0
                     && depth.max(head.width()).max(head.height())
                         <= self.limits.max_texture_dimension_3d =>
             {
-                (wgpu::TextureDimension::D3, wgpu::TextureViewDimension::D3)
+                wgpu::TextureDimension::D3
             }
             _ => return Err(RenderError::InvalidCall),
         };
@@ -247,14 +255,14 @@ impl Renderer {
             _ if image::format(head)? == COLOR => None,
             _ => return Err(RenderError::Unsupported),
         };
-        if dimension == SamplerDimension::D2
+        if view_dimension == View::D2
             && images.len() == 1
             && matches!(upload, Some(DirectUpload::Typed(_)))
             && self.images.contains_key(&head.id())
         {
             return Ok(self.gpu(head)?.view);
         }
-        let standalone = dimension == SamplerDimension::D2 && images.len() == 1 && upload.is_none();
+        let standalone = view_dimension == View::D2 && images.len() == 1 && upload.is_none();
         if standalone && !srgb {
             return Ok(self.gpu(head)?.view);
         }

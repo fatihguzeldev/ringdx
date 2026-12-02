@@ -4,6 +4,7 @@ use crate::graphics::{Clear, Draw, RenderError};
 const LIMITS: DeviceLimits = DeviceLimits {
     texture_2d: 16_384,
     texture_3d: 2048,
+    texture_array_layers: 2048,
     buffer_bytes: 1 << 30,
     streams: 32,
     stride: 2048,

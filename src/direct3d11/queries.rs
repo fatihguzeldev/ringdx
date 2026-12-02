@@ -65,6 +65,7 @@ impl ImmediateContext {
 
 pub const FORMAT_IA_VERTEX_BUFFER: u32 = 0x2;
 pub const FORMAT_IA_INDEX_BUFFER: u32 = 0x4;
+pub const FORMAT_TEXTURE1D: u32 = 0x10;
 pub const FORMAT_TEXTURE2D: u32 = 0x20;
 pub const FORMAT_TEXTURE3D: u32 = 0x40;
 pub const FORMAT_TEXTURECUBE: u32 = 0x80;
@@ -79,6 +80,7 @@ pub const FORMAT_CPU_LOCKABLE: u32 = 0x20000;
 pub const FORMAT_MULTISAMPLE_RESOLVE: u32 = 0x40000;
 pub const FORMAT_DISPLAY: u32 = 0x80000;
 pub const FORMAT_MULTISAMPLE_RENDERTARGET: u32 = 0x200000;
+pub const FORMAT_MULTISAMPLE_LOAD: u32 = 0x400000;
 
 pub const FEATURE_THREADING: u32 = 0;
 pub const FEATURE_DOUBLES: u32 = 1;
@@ -220,7 +222,10 @@ impl FormatSupport {
             .enumerate()
             .find(|(_, (id, _))| *id == format)
             .map_or(0, |(index, (_, format))| {
-                let roles = self.textures[index];
+                let mut roles = self.textures[index];
+                if level.is_some_and(|level| level <= FeatureLevel::Level9_3) {
+                    roles &= !(FORMAT_TEXTURE1D | FORMAT_MULTISAMPLE_LOAD);
+                }
                 if matches!(format, PixelFormat::Z32Float | PixelFormat::Z32FloatS8)
                     && level.is_some_and(|level| level <= FeatureLevel::Level9_3)
                 {
@@ -259,6 +264,7 @@ impl FormatSupport {
 
 fn texture_roles(roles: TextureSupport) -> u32 {
     [
+        (roles.texture_1d, FORMAT_TEXTURE1D),
         (roles.texture_2d, FORMAT_TEXTURE2D),
         (roles.texture_3d, FORMAT_TEXTURE3D),
         (roles.texture_cube, FORMAT_TEXTURECUBE),
@@ -271,6 +277,7 @@ fn texture_roles(roles: TextureSupport) -> u32 {
         (roles.depth_stencil, FORMAT_DEPTH_STENCIL),
         (roles.sample_count_four, FORMAT_MULTISAMPLE_RENDERTARGET),
         (roles.multisample_resolve, FORMAT_MULTISAMPLE_RESOLVE),
+        (roles.multisample_load, FORMAT_MULTISAMPLE_LOAD),
         (roles.cpu_lockable, FORMAT_CPU_LOCKABLE),
         (roles.display, FORMAT_DISPLAY),
     ]

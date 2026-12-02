@@ -287,6 +287,7 @@ pub struct Viewport {
 
 #[derive(Clone, Copy, Default)]
 pub struct TextureSupport {
+    pub texture_1d: bool,
     pub texture_2d: bool,
     pub texture_3d: bool,
     pub texture_cube: bool,
@@ -299,6 +300,7 @@ pub struct TextureSupport {
     pub depth_stencil: bool,
     pub sample_count_four: bool,
     pub multisample_resolve: bool,
+    pub multisample_load: bool,
     pub cpu_lockable: bool,
     pub display: bool,
 }

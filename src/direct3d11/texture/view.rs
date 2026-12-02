@@ -1,5 +1,5 @@
 use super::{
-    Allocation, Device, Error, FeatureLevel, Result, Texture2D, Texture3D, TextureBind,
+    Allocation, Device, Error, FeatureLevel, Result, Texture1D, Texture2D, Texture3D, TextureBind,
     TextureStorage,
 };
 use crate::graphics::{
@@ -11,6 +11,8 @@ use std::{ops::Range, rc::Rc};
 pub(in crate::direct3d11) struct ViewState {
     pub(super) resource: Rc<Allocation>,
     mips: Range<u32>,
+    layers: Range<u32>,
+    dimension: TextureDimension,
     pub(in crate::direct3d11) levels: Rc<[Image]>,
 }
 
@@ -18,10 +20,14 @@ impl ViewState {
     pub(in crate::direct3d11) fn texture_view(&self) -> TextureView {
         TextureView {
             levels: self.levels.clone(),
-            dimension: self.resource.dimension,
-            depth_or_array_layers: self.resource.layers_at(self.mips.start),
+            dimension: self.dimension,
+            depth_or_array_layers: self.array_size(),
             srgb: self.levels[0].format().is_srgb(),
         }
+    }
+
+    pub(super) fn array_size(&self) -> u32 {
+        self.layers.end - self.layers.start
     }
 
     pub(in crate::direct3d11) fn covers(&self, image: &Image) -> bool {
@@ -31,6 +37,7 @@ impl ViewState {
 
 #[derive(Clone)]
 pub enum TextureResource {
+    Texture1D(Texture1D),
     Texture2D(Texture2D),
     Texture3D(Texture3D),
 }
@@ -51,10 +58,15 @@ impl ShaderResourceView {
         if allocation.dimension == TextureDimension::D3 {
             TextureResource::Texture3D(Texture3D(self.0.clone(), allocation))
         } else {
-            TextureResource::Texture2D(Texture2D {
+            let resource = Texture2D {
                 device: self.0.clone(),
                 storage: TextureStorage::Owned(allocation),
-            })
+            };
+            if resource.is_one_dimensional() {
+                TextureResource::Texture1D(resource)
+            } else {
+                TextureResource::Texture2D(resource)
+            }
         }
     }
 
@@ -63,7 +75,15 @@ impl ShaderResourceView {
     }
 
     pub fn dimension(&self) -> TextureDimension {
-        self.1.resource.dimension
+        self.1.dimension
+    }
+
+    pub fn first_array_layer(&self) -> u32 {
+        self.1.layers.start
+    }
+
+    pub fn array_size(&self) -> u32 {
+        self.1.array_size()
     }
 
     pub fn most_detailed_mip(&self) -> u32 {
@@ -89,7 +109,35 @@ impl Device {
         let TextureStorage::Owned(owned) = &resource.storage else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        self.create_resource_view(owned, most_detailed_mip, mip_levels)
+        self.create_resource_view(owned, owned.dimension, most_detailed_mip, mip_levels, None)
+    }
+
+    pub fn create_shader_resource_view_at_layers(
+        &self,
+        resource: &Texture2D,
+        dimension: TextureDimension,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+        first_array_layer: u32,
+        array_size: u32,
+    ) -> Result<ShaderResourceView> {
+        self.dxgi_device().check_live()?;
+        if !self.same_object(&resource.device) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let TextureStorage::Owned(owned) = &resource.storage else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let end = first_array_layer
+            .checked_add(array_size)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        self.create_resource_view(
+            owned,
+            dimension,
+            most_detailed_mip,
+            mip_levels,
+            Some(first_array_layer..end),
+        )
     }
 
     pub fn create_volume_shader_resource_view(
@@ -102,14 +150,22 @@ impl Device {
         if !self.same_object(&texture.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.create_resource_view(&texture.1, most_detailed_mip, mip_levels)
+        self.create_resource_view(
+            &texture.1,
+            TextureDimension::D3,
+            most_detailed_mip,
+            mip_levels,
+            None,
+        )
     }
 
     fn create_resource_view(
         &self,
         owned: &Rc<Allocation>,
+        dimension: TextureDimension,
         most_detailed_mip: u32,
         mip_levels: u32,
+        array_layers: Option<Range<u32>>,
     ) -> Result<ShaderResourceView> {
         let end = if mip_levels == u32::MAX {
             owned.desc.mip_levels
@@ -127,14 +183,73 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let levels = Rc::from(&owned.levels[owned.mip_range(most_detailed_mip..end)]);
+        if dimension == TextureDimension::CubeArray
+            && self
+                .feature_level()
+                .is_some_and(|level| level < FeatureLevel::Level10_1)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        let layers_at_base = owned.layers_at(most_detailed_mip);
+        let layers = array_layers.unwrap_or(0..layers_at_base);
+        let count = layers.end - layers.start;
+        let downlevel = self
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3);
+        if count == 0
+            || layers.end > layers_at_base
+            || downlevel && (layers.start != 0 || count != layers_at_base)
+            || !compatible_view(owned.dimension, dimension, &layers)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let levels = if count == layers_at_base {
+            Rc::from(&owned.levels[owned.mip_range(most_detailed_mip..end)])
+        } else {
+            let mut selected = Vec::new();
+            selected
+                .try_reserve_exact(((end - most_detailed_mip) * count) as usize)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for level in most_detailed_mip..end {
+                let offset = owned.mip_offset(level);
+                selected.extend_from_slice(
+                    &owned.levels[offset + layers.start as usize..offset + layers.end as usize],
+                );
+            }
+            selected.into()
+        };
         Ok(ShaderResourceView(
             self.clone(),
             Rc::new(ViewState {
                 resource: owned.clone(),
                 mips: most_detailed_mip..end,
+                layers,
+                dimension,
                 levels,
             }),
         ))
+    }
+}
+
+fn compatible_view(
+    resource: TextureDimension,
+    view: TextureDimension,
+    layers: &Range<u32>,
+) -> bool {
+    use TextureDimension as D;
+    match (resource, view) {
+        (D::D1, D::D1 | D::D1Array)
+        | (D::D1Array, D::D1Array)
+        | (D::D2, D::D2 | D::D2Array)
+        | (D::D2Array | D::Cube | D::CubeArray, D::D2Array)
+        | (D::D3, D::D3)
+        | (D::D2Ms, D::D2Ms) => true,
+        (D::Cube | D::CubeArray, D::Cube) => {
+            layers.start.is_multiple_of(6) && layers.end - layers.start == 6
+        }
+        (D::Cube | D::CubeArray, D::CubeArray) => {
+            layers.start.is_multiple_of(6) && layers.end.is_multiple_of(6)
+        }
+        _ => false,
     }
 }

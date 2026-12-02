@@ -7,6 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 
 mod command_list;
 mod context;
+pub mod creation;
 mod features;
 mod resources;
 pub use command_list::{CommandList, DeferredContext};
@@ -24,6 +25,7 @@ impl Error {
     pub const UNSUPPORTED: Self = Self(0x887a0004);
     pub const DEVICE_REMOVED: Self = Self(0x887a0005);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
+    pub const SDK_COMPONENT_MISSING: Self = Self(0x887a002d);
 }
 
 impl From<dxgi::Error> for Error {
@@ -33,7 +35,7 @@ impl From<dxgi::Error> for Error {
 }
 
 #[derive(Clone)]
-pub struct Device(dxgi::Device, Rc<context::ContextState>);
+pub struct Device(dxgi::Device, Rc<context::ContextState>, creation::Profile);
 
 impl Device {
     pub fn new(adapter: dxgi::Adapter, renderer: &impl Renderer) -> Self {
@@ -43,6 +45,7 @@ impl Device {
                 bindings: RefCell::default(),
                 limits: renderer.device_limits(),
             }),
+            creation::Profile::default(),
         )
     }
 

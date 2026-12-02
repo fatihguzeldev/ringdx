@@ -1,0 +1,205 @@
+use super::{Device, Error, FeatureLevel, ImmediateContext, Result, qualify_feature_level};
+use crate::{dxgi, graphics::Renderer};
+
+pub const SDK_VERSION: u32 = 7;
+
+pub const DRIVER_UNKNOWN: u32 = 0;
+pub const DRIVER_HARDWARE: u32 = 1;
+pub const DRIVER_REFERENCE: u32 = 2;
+pub const DRIVER_NULL: u32 = 3;
+pub const DRIVER_SOFTWARE: u32 = 4;
+pub const DRIVER_WARP: u32 = 5;
+
+pub const CREATE_DEVICE_SINGLETHREADED: u32 = 0x1;
+pub const CREATE_DEVICE_DEBUG: u32 = 0x2;
+pub const CREATE_DEVICE_SWITCH_TO_REF: u32 = 0x4;
+pub const CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS: u32 = 0x8;
+pub const CREATE_DEVICE_BGRA_SUPPORT: u32 = 0x20;
+pub const CREATE_DEVICE_DEBUGGABLE: u32 = 0x40;
+pub const CREATE_DEVICE_PREVENT_ALTERING_LAYER_SETTINGS_FROM_REGISTRY: u32 = 0x80;
+pub const CREATE_DEVICE_DISABLE_GPU_TIMEOUT: u32 = 0x100;
+pub const CREATE_DEVICE_VIDEO_SUPPORT: u32 = 0x800;
+
+const DEBUG_FLAGS: u32 = CREATE_DEVICE_DEBUG | CREATE_DEVICE_DEBUGGABLE;
+const UNAVAILABLE_FLAGS: u32 =
+    CREATE_DEVICE_SWITCH_TO_REF | CREATE_DEVICE_DISABLE_GPU_TIMEOUT | CREATE_DEVICE_VIDEO_SUPPORT;
+const KNOWN_FLAGS: u32 = DEBUG_FLAGS
+    | UNAVAILABLE_FLAGS
+    | CREATE_DEVICE_SINGLETHREADED
+    | CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS
+    | CREATE_DEVICE_BGRA_SUPPORT
+    | CREATE_DEVICE_PREVENT_ALTERING_LAYER_SETTINGS_FROM_REGISTRY;
+
+#[derive(Clone, Copy)]
+pub struct DeviceRequest<'a> {
+    pub adapter: Option<&'a dxgi::Adapter>,
+    pub driver_type: u32,
+    pub software: u64,
+    pub flags: u32,
+    pub feature_levels: Option<&'a [u32]>,
+    pub sdk_version: u32,
+}
+
+impl Default for DeviceRequest<'_> {
+    fn default() -> Self {
+        Self {
+            adapter: None,
+            driver_type: DRIVER_HARDWARE,
+            software: 0,
+            flags: 0,
+            feature_levels: None,
+            sdk_version: SDK_VERSION,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct DeviceOutputs {
+    pub device: bool,
+    pub immediate_context: bool,
+}
+
+pub struct CreatedDevice {
+    pub feature_level: FeatureLevel,
+    pub device: Option<Device>,
+    pub immediate_context: Option<ImmediateContext>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Profile {
+    level: Option<FeatureLevel>,
+    flags: u32,
+}
+
+impl Device {
+    pub fn feature_level(&self) -> Option<FeatureLevel> {
+        self.2.level
+    }
+
+    pub fn creation_flags(&self) -> u32 {
+        self.2.flags
+    }
+}
+
+pub fn create_device(
+    factory: &dxgi::Factory,
+    renderer: &impl Renderer,
+    request: DeviceRequest<'_>,
+    outputs: DeviceOutputs,
+) -> Result<CreatedDevice> {
+    let prepared = prepare(factory, renderer, request, |levels| {
+        qualify_feature_level(renderer, levels)
+    })?;
+    Ok(prepared.finish(renderer, outputs))
+}
+
+pub async fn create_device_and_swap_chain(
+    factory: &dxgi::Factory,
+    renderer: &mut impl Renderer,
+    request: DeviceRequest<'_>,
+    outputs: DeviceOutputs,
+    swap_chain: Option<dxgi::SwapChainDesc>,
+) -> Result<(CreatedDevice, Option<dxgi::SwapChain>)> {
+    prepare(factory, renderer, request, |levels| {
+        qualify_feature_level(renderer, levels)
+    })?
+    .finish_with_swap_chain(renderer, outputs, swap_chain)
+    .await
+}
+
+struct Prepared {
+    adapter: dxgi::Adapter,
+    level: FeatureLevel,
+    flags: u32,
+}
+
+fn prepare(
+    factory: &dxgi::Factory,
+    renderer: &impl Renderer,
+    request: DeviceRequest<'_>,
+    qualify: impl FnOnce(Option<&[u32]>) -> Result<FeatureLevel>,
+) -> Result<Prepared> {
+    if request.sdk_version != SDK_VERSION
+        || request.flags & !KNOWN_FLAGS != 0
+        || request.driver_type > DRIVER_WARP
+        || (request.adapter.is_some() != (request.driver_type == DRIVER_UNKNOWN))
+        || ((request.software != 0) != (request.driver_type == DRIVER_SOFTWARE))
+        || request
+            .adapter
+            .is_some_and(|adapter| !factory.same_object(adapter.parent()))
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if request.flags & DEBUG_FLAGS != 0 {
+        return Err(Error::SDK_COMPONENT_MISSING);
+    }
+    if request.flags & UNAVAILABLE_FLAGS != 0
+        || !matches!(request.driver_type, DRIVER_HARDWARE | DRIVER_UNKNOWN)
+    {
+        return Err(Error::UNSUPPORTED);
+    }
+    if renderer.device_loss().is_some_and(|loss| loss.is_lost()) {
+        return Err(Error::DEVICE_REMOVED);
+    }
+    let level = qualify(request.feature_levels)?;
+    let adapter = match request.adapter {
+        Some(adapter) => adapter.clone(),
+        None => factory.enum_adapter(0).map_err(|_| Error::UNSUPPORTED)?,
+    };
+    Ok(Prepared {
+        adapter,
+        level,
+        flags: request.flags,
+    })
+}
+
+impl Prepared {
+    fn make_device(&self, renderer: &impl Renderer) -> Device {
+        let mut device = Device::new(self.adapter.clone(), renderer);
+        device.2 = Profile {
+            level: Some(self.level),
+            flags: self.flags,
+        };
+        device
+    }
+
+    fn output(&self, device: Option<Device>, outputs: DeviceOutputs) -> CreatedDevice {
+        let immediate_context = device
+            .as_ref()
+            .filter(|_| outputs.immediate_context)
+            .map(Device::immediate_context);
+        CreatedDevice {
+            feature_level: self.level,
+            device: device.filter(|_| outputs.device),
+            immediate_context,
+        }
+    }
+
+    fn finish(self, renderer: &impl Renderer, outputs: DeviceOutputs) -> CreatedDevice {
+        let device =
+            (outputs.device || outputs.immediate_context).then(|| self.make_device(renderer));
+        self.output(device, outputs)
+    }
+
+    async fn finish_with_swap_chain(
+        self,
+        renderer: &mut impl Renderer,
+        outputs: DeviceOutputs,
+        swap_chain: Option<dxgi::SwapChainDesc>,
+    ) -> Result<(CreatedDevice, Option<dxgi::SwapChain>)> {
+        let Some(desc) = swap_chain else {
+            return Ok((self.finish(renderer, outputs), None));
+        };
+
+        let device = self.make_device(renderer);
+        let chain = self
+            .adapter
+            .parent()
+            .create_swap_chain(device.dxgi_device(), renderer, desc)
+            .await?;
+        Ok((self.output(Some(device), outputs), Some(chain)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

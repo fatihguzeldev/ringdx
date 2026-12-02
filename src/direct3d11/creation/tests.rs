@@ -1,0 +1,245 @@
+use super::*;
+use crate::graphics::{Clear, DeviceLimits, DeviceLoss, Draw, Image, PixelFormat, RenderError};
+use std::{
+    cell::Cell,
+    future::Future,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+
+#[derive(Default)]
+struct Backend {
+    device_inspections: Cell<u8>,
+    prepared: usize,
+    allocation_error: bool,
+}
+
+impl Renderer for Backend {
+    fn draw(&mut self, _draw: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+
+    fn clear(&mut self, _clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+
+    fn device_loss(&self) -> Option<DeviceLoss> {
+        self.device_inspections
+            .set(self.device_inspections.get() + 1);
+        None
+    }
+
+    fn is_fallback_adapter(&self) -> Option<bool> {
+        Some(false)
+    }
+
+    fn device_limits(&self) -> DeviceLimits {
+        DeviceLimits {
+            texture_2d: 16_384,
+            texture_3d: 2048,
+            streams: 32,
+            render_targets: 8,
+            multisample_four: true,
+            ..DeviceLimits::default()
+        }
+    }
+
+    async fn prepare_images(&mut self, images: &[Image]) -> std::result::Result<(), RenderError> {
+        self.prepared += images.len();
+        if self.allocation_error {
+            Err(RenderError::OutOfMemory)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn factory() -> dxgi::Factory {
+    dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap()
+}
+
+fn prepare_supported(factory: &dxgi::Factory, renderer: &impl Renderer) -> Prepared {
+    prepare(factory, renderer, DeviceRequest::default(), |_| {
+        Ok(FeatureLevel::Level11_0)
+    })
+    .unwrap()
+}
+
+fn ready<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("CPU backend should complete without an asynchronous wait"),
+    }
+}
+
+#[test]
+fn bad_adapter_driver_software_sdk_and_flag_requests_are_invalid() {
+    let own = factory();
+    let foreign = factory();
+    let local = own.enum_adapter(0).unwrap();
+    let remote = foreign.enum_adapter(0).unwrap();
+    let renderer = Backend::default();
+    for options in [
+        DeviceRequest {
+            sdk_version: 0,
+            ..Default::default()
+        },
+        DeviceRequest {
+            flags: 0x4000_0000,
+            ..Default::default()
+        },
+        DeviceRequest {
+            software: 1,
+            ..Default::default()
+        },
+        DeviceRequest {
+            adapter: Some(&local),
+            ..Default::default()
+        },
+        DeviceRequest {
+            adapter: Some(&remote),
+            driver_type: DRIVER_UNKNOWN,
+            ..Default::default()
+        },
+        DeviceRequest {
+            driver_type: DRIVER_SOFTWARE,
+            ..Default::default()
+        },
+        DeviceRequest {
+            driver_type: DRIVER_UNKNOWN,
+            ..Default::default()
+        },
+        DeviceRequest {
+            driver_type: 6,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            prepare(&own, &renderer, options, |_| panic!(
+                "invalid input reached qualification"
+            ))
+            .err(),
+            Some(Error::INVALID_ARGUMENT)
+        );
+    }
+}
+
+#[test]
+fn debug_and_recognized_unavailable_driver_requests_are_distinguished() {
+    let factory = factory();
+    let renderer = Backend::default();
+    for options in [
+        DeviceRequest {
+            flags: CREATE_DEVICE_DEBUG,
+            ..Default::default()
+        },
+        DeviceRequest {
+            flags: CREATE_DEVICE_DEBUGGABLE,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            create_device(&factory, &renderer, options, DeviceOutputs::default()).err(),
+            Some(Error::SDK_COMPONENT_MISSING)
+        );
+    }
+    for options in [
+        DeviceRequest {
+            driver_type: DRIVER_WARP,
+            ..Default::default()
+        },
+        DeviceRequest {
+            driver_type: DRIVER_SOFTWARE,
+            software: 1,
+            ..Default::default()
+        },
+        DeviceRequest {
+            flags: CREATE_DEVICE_VIDEO_SUPPORT,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            create_device(&factory, &renderer, options, DeviceOutputs::default()).err(),
+            Some(Error::UNSUPPORTED)
+        );
+    }
+}
+
+#[test]
+fn real_qualification_rejects_partial_draw_coverage_even_with_sufficient_gpu_limits() {
+    let factory = factory();
+    let renderer = Backend::default();
+    assert_eq!(
+        create_device(
+            &factory,
+            &renderer,
+            DeviceRequest::default(),
+            DeviceOutputs::default()
+        )
+        .err(),
+        Some(Error::UNSUPPORTED)
+    );
+    assert_eq!(
+        create_device(
+            &factory,
+            &renderer,
+            DeviceRequest {
+                feature_levels: Some(&[0xb000, 0x6]),
+                ..Default::default()
+            },
+            DeviceOutputs::default()
+        )
+        .err(),
+        Some(Error::INVALID_ARGUMENT)
+    );
+}
+
+#[test]
+fn query_only_leaves_device_and_context_unallocated() {
+    let factory = factory();
+    let renderer = Backend::default();
+    let prepared = prepare_supported(&factory, &renderer);
+    let before = renderer.device_inspections.get();
+    let creation = prepared.finish(&renderer, DeviceOutputs::default());
+    assert_eq!(creation.feature_level, FeatureLevel::Level11_0);
+    assert!(creation.device.is_none() && creation.immediate_context.is_none());
+    assert_eq!(renderer.device_inspections.get(), before);
+}
+
+#[test]
+fn combined_creation_publishes_a_single_device_only_after_swap_chain_success() {
+    let factory = factory();
+    let mut renderer = Backend::default();
+    let chain = dxgi::SwapChainDesc {
+        width: 8,
+        height: 8,
+        format: PixelFormat::Abgr8888,
+        buffer_count: 1,
+        effect: dxgi::SwapEffect::Discard,
+        output: dxgi::Output::Headless,
+    };
+    let flags = DeviceOutputs {
+        device: true,
+        immediate_context: true,
+    };
+    renderer.allocation_error = true;
+    let prepared = prepare_supported(&factory, &renderer);
+    assert_eq!(
+        ready(prepared.finish_with_swap_chain(&mut renderer, flags, Some(chain))).err(),
+        Some(Error::OUT_OF_MEMORY)
+    );
+    assert_eq!(renderer.prepared, 1);
+
+    renderer.allocation_error = false;
+    let prepared = prepare_supported(&factory, &renderer);
+    let (created, swap_chain) =
+        ready(prepared.finish_with_swap_chain(&mut renderer, flags, Some(chain))).unwrap();
+    let device = created.device.unwrap();
+    assert_eq!(device.feature_level(), Some(FeatureLevel::Level11_0));
+    assert!(device.same_object(&created.immediate_context.unwrap().device()));
+    assert!(
+        device
+            .dxgi_device()
+            .same_device(swap_chain.unwrap().device())
+    );
+}

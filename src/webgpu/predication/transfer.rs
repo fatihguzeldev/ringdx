@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
+use crate::graphics::{Image, Rect, RenderError, modern::Predicate};
 
 impl Renderer {
     pub(in crate::webgpu) fn copy_texture_predicated(
@@ -8,6 +8,12 @@ impl Renderer {
         dest: (&Image, [u32; 2]),
         predicate: &Predicate,
     ) -> Result<()> {
+        if source.0.sample_count() != 1 || source.0.format().is_depth() {
+            if source.1 != source.0.bounds() || dest.1 != [0, 0] {
+                return Err(RenderError::InvalidCall);
+            }
+            return self.copy_texture_samples_predicated(source.0, dest.0, predicate);
+        }
         self.gated_texture_bytes(source, dest, predicate, false)
     }
 
@@ -49,11 +55,7 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let aspect = match source.format() {
-            PixelFormat::Z16 | PixelFormat::Z32Float => wgpu::TextureAspect::DepthOnly,
-            format if format.is_depth() => return Err(RenderError::Unsupported),
-            _ => wgpu::TextureAspect::All,
-        };
+        let aspect = wgpu::TextureAspect::All;
         let format = src.gpu.texture.format();
         let bpp = format
             .block_copy_size(Some(aspect))
@@ -73,7 +75,7 @@ impl Renderer {
             .min(self.limits.max_storage_buffer_binding_size)
             .min(16 << 20);
         let tile_rows = rows.min((limit / u64::from(pitch)) as u32);
-        if tile_rows == 0 || aspect == wgpu::TextureAspect::DepthOnly && tile_rows < rows {
+        if tile_rows == 0 {
             return Err(RenderError::Unsupported);
         }
         self.flush()?;

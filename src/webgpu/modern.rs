@@ -271,6 +271,7 @@ impl Renderer {
         }
 
         if draw.tessellation.is_some()
+            || draw.geometry.is_some()
             || draw.pipeline.has_stepped_instances()
             || (arguments.cpu_contents().is_some()
                 && (draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
@@ -296,8 +297,7 @@ impl Renderer {
             };
             return self.render_modern_draw(&packet, scopes, None);
         }
-        if draw.geometry.is_some()
-            || draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
+        if draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
             || !self
                 .device
                 .features()

@@ -160,6 +160,40 @@ impl Probe {
         verify_pixels(&map)?;
         map.unmap().map_err(js)?;
 
+        let words = [1u32, 1, 1, 0, 1, 1, 1, 1, 0];
+        let arguments = device.create_indirect_buffer(
+            BufferDesc {
+                byte_width: size_of_val(&words) as u32,
+                usage: BufferUsage::Default,
+                bind: BufferBind(0),
+            },
+            None,
+            Some(bytemuck::bytes_of(&words)),
+        ).map_err(js)?;
+        let indices = device.create_buffer(
+            BufferDesc { byte_width: 4, usage: BufferUsage::Immutable, bind: BufferBind::INDEX },
+            Some(bytemuck::bytes_of(&[99u16, 0])),
+        ).map_err(js)?;
+        for indexed in [false, true] {
+            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+            if indexed {
+                context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
+                context.draw_indexed_instanced_indirect(renderer, &arguments, 16)
+            } else {
+                context.draw_instanced_indirect(renderer, &arguments, 0)
+            }.map_err(|err| js(format!("geometry indirect draw (indexed={indexed}): {err:?}")))?;
+            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+            for (x, expected) in [(1, [0, 0, 255, 255]), (5, [0, 255, 0, 255])] {
+                let offset = 5 * map.row_pitch() as usize + x * 4;
+                if map.bytes().unwrap()[offset..offset + 4] != expected {
+                    return Err(js(format!("geometry indirect draw (indexed={indexed}) pixel {x}: {:?}, expected {expected:?}", &map.bytes().unwrap()[offset..offset + 4])));
+                }
+            }
+            map.unmap().map_err(js)?;
+        }
+        context.set_index_buffer(None, IndexWidth::U16, 0).map_err(js)?;
+
         let mut deferred = device.create_deferred_context().map_err(js)?;
         deferred.set_render_target(Some(&target)).map_err(js)?;
         deferred

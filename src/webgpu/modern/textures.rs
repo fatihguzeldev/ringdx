@@ -17,7 +17,7 @@ use crate::{
     shaders::dxbc::{
         ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
         SamplerUse, Shader, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
-        TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TextureUse,
+        TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_RASTER_OFFSET, TextureUse,
     },
 };
 use std::{
@@ -31,6 +31,13 @@ use wgpu::util::DeviceExt;
 mod border;
 
 pub(in crate::webgpu) const GROUP: u32 = SAMPLED_RESOURCE_GROUP;
+
+pub(in crate::webgpu) fn raster_samples(draw: &Draw<'_>) -> [u32; 2] {
+    [
+        draw.attachments().next().map_or(1, Image::sample_count),
+        u32::from(draw.sample_pattern == crate::graphics::modern::SamplePattern::Center),
+    ]
+}
 
 fn stage_index(stage: ResourceStage) -> usize {
     match stage {
@@ -304,6 +311,7 @@ struct Resources<'a> {
     samplers: &'a [SamplerUse],
     pairs: &'a [SamplePair],
     defaults: Option<wgpu::ShaderStages>,
+    raster_samples: [u32; 2],
     pixel_uavs: &'a [StorageUse],
     pixel_counters: bool,
     pixel_storage: &'a [StorageTextureUse],
@@ -338,8 +346,10 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
             pixel_counters: program.pixel_uav_counter_mask() != 0,
             pixel_storage: &program.pixel_storage_textures,
             buffer_srvs: [&program.buffer_srvs[0], &program.buffer_srvs[1]],
-            defaults: (!program.textures().is_empty())
+            defaults: program
+                .uses_texture_metadata()
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
+            raster_samples: [0; 2],
         }
     }
 }
@@ -354,7 +364,10 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             pixel_counters: false,
             pixel_storage: &[],
             buffer_srvs: [&[], &[]],
-            defaults: (!program.textures().is_empty()).then_some(wgpu::ShaderStages::COMPUTE),
+            defaults: program
+                .uses_texture_metadata()
+                .then_some(wgpu::ShaderStages::COMPUTE),
+            raster_samples: [0; 2],
         }
     }
 }
@@ -369,7 +382,10 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
             pixel_counters: false,
             pixel_storage: &[],
             buffer_srvs: [&[], &[]],
-            defaults: (!resources.textures.is_empty()).then_some(wgpu::ShaderStages::COMPUTE),
+            defaults: resources
+                .uses_texture_metadata()
+                .then_some(wgpu::ShaderStages::COMPUTE),
+            raster_samples: [0; 2],
         }
     }
 }
@@ -403,13 +419,13 @@ pub(super) fn validate(
 ) -> Result<()> {
     let textures = draw.pipeline.textures();
     let samplers = draw.pipeline.samplers();
-    if textures.is_empty() && samplers.is_empty() {
+    if !draw.pipeline.uses_texture_metadata() && samplers.is_empty() {
         return Ok(());
     }
     if limits.max_bind_groups <= GROUP {
         return Err(RenderError::Unsupported);
     }
-    if !draw.pipeline.textures().is_empty()
+    if draw.pipeline.uses_texture_metadata()
         && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
     {
         return Err(RenderError::Unsupported);
@@ -649,9 +665,9 @@ pub(in crate::webgpu) fn validate_stage_layout(
     resources: SampledResources<'_>,
     uniforms: u32,
 ) -> Result<()> {
-    if uniforms + u32::from(!resources.textures.is_empty())
+    if uniforms + u32::from(resources.uses_texture_metadata())
         > limits.max_uniform_buffers_per_shader_stage
-        || !resources.textures.is_empty() && limits.max_bind_groups <= SAMPLED_RESOURCE_GROUP
+        || resources.uses_texture_metadata() && limits.max_bind_groups <= SAMPLED_RESOURCE_GROUP
         || resources.textures.len() as u32 > limits.max_sampled_textures_per_shader_stage
         || resources.samplers.len() as u32 > limits.max_samplers_per_shader_stage
         || resources
@@ -662,7 +678,7 @@ pub(in crate::webgpu) fn validate_stage_layout(
             .samplers
             .iter()
             .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
-        || !resources.textures.is_empty()
+        || resources.uses_texture_metadata()
             && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
     {
         return Err(RenderError::Unsupported);
@@ -687,7 +703,8 @@ fn resource_entries(
 ) -> Option<Vec<wgpu::BindGroupLayoutEntry>> {
     let textures = program.textures;
     let samplers = program.samplers;
-    if textures.is_empty()
+    if program.defaults.is_none()
+        && textures.is_empty()
         && samplers.is_empty()
         && program.pixel_uavs.is_empty()
         && formats.is_none_or(|layout| layout.formats.iter().all(Option::is_none))
@@ -779,11 +796,13 @@ pub(in crate::webgpu) struct Bindings {
     storage: [Option<uav::Key>; 8],
     srvs: [Vec<Option<srv::View>>; 2],
     samplers: Vec<Option<SamplerBinding>>,
+    raster_samples: [u32; 2],
 }
 
 impl Bindings {
     pub(super) fn matches(&self, draw: &Draw<'_>, typed: Option<&typed::Inputs<'_>>) -> bool {
-        self.matches_typed(typed)
+        (!draw.pipeline.uses_texture_metadata() || self.raster_samples == raster_samples(draw))
+            && self.matches_typed(typed)
             && self.matches_srvs(
                 [&draw.pipeline.buffer_srvs[0], &draw.pipeline.buffer_srvs[1]],
                 draw.buffer_srvs,
@@ -1039,7 +1058,10 @@ impl Renderer {
         typed: Option<&typed::Inputs<'_>>,
     ) -> Result<Rc<Bindings>> {
         self.resource_bindings(
-            draw.pipeline.as_ref().into(),
+            Resources {
+                raster_samples: raster_samples(draw),
+                ..draw.pipeline.as_ref().into()
+            },
             layout,
             |binding| view(draw, binding.stage, binding.slot),
             |binding| sampler(draw, binding.stage, binding.slot),
@@ -1051,9 +1073,13 @@ impl Renderer {
         &mut self,
         dispatch: &crate::graphics::modern::Dispatch<'_>,
         layout: &wgpu::BindGroupLayout,
+        raster_samples: [u32; 2],
     ) -> Result<Rc<Bindings>> {
         self.compute_resource_bindings(
-            dispatch.shader.as_ref().into(),
+            Resources {
+                raster_samples,
+                ..dispatch.shader.as_ref().into()
+            },
             layout,
             TextureBindings {
                 textures: dispatch.textures,
@@ -1067,8 +1093,16 @@ impl Renderer {
         program: SampledResources<'_>,
         layout: &wgpu::BindGroupLayout,
         bindings: TextureBindings<'_>,
+        raster_samples: [u32; 2],
     ) -> Result<Rc<Bindings>> {
-        self.compute_resource_bindings(program.into(), layout, bindings)
+        self.compute_resource_bindings(
+            Resources {
+                raster_samples,
+                ..program.into()
+            },
+            layout,
+            bindings,
+        )
     }
 
     fn compute_resource_bindings(
@@ -1119,6 +1153,7 @@ impl Renderer {
             samplers,
             pairs,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
+            raster_samples: raster_samples(draw),
             pixel_uavs: if arena.is_none() {
                 &draw.pipeline.pixel_uavs
             } else {
@@ -1209,6 +1244,8 @@ impl Renderer {
                     .flatten()
                     .find(|(previous, bound)| {
                         previous == layout
+                            && (program.defaults.is_none()
+                                || bound.raster_samples == program.raster_samples)
                             && bound.matches_typed(typed)
                             && bound.matches_srvs(program.buffer_srvs, buffer_srvs)
                             && bound.matches_resources(program, &view, &sampler, &storage)
@@ -1220,6 +1257,7 @@ impl Renderer {
         let mut textures = Vec::with_capacity(views.capacity());
         let mut load_defaults = [[0u32; 4]; TEXTURE_METADATA_VECTORS];
         let loads = program.defaults.is_some();
+        load_defaults[TEXTURE_RASTER_OFFSET][..2].copy_from_slice(&program.raster_samples);
         for &binding in program.textures {
             let view = view(binding);
             views.push(view.map(|view| {
@@ -1445,6 +1483,7 @@ impl Renderer {
                 srv::snapshot(program.buffer_srvs[stage], buffer_srvs[stage])
             }),
             samplers,
+            raster_samples: program.raster_samples,
         });
         if arena.is_none() {
             self.modern.texture_cache.groups.rotate_right(1);

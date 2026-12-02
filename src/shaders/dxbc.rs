@@ -272,6 +272,11 @@ pub struct ComputeShader {
 }
 
 impl ComputeShader {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn uses_texture_metadata(&self) -> bool {
+        self.uses_texture_load || !self.textures.is_empty()
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
         let container::Container {
             program,
@@ -525,7 +530,8 @@ impl TextureUse {
 // Resource MinLOD follows as 128 f32 slots per lane, packed into vec4 rows.
 pub(crate) const TEXTURE_CENTER_OFFSET: usize = 6;
 pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + 2;
-pub(crate) const TEXTURE_METADATA_VECTORS: usize = TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS / 2;
+pub(crate) const TEXTURE_RASTER_OFFSET: usize = TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS / 2;
+pub(crate) const TEXTURE_METADATA_VECTORS: usize = TEXTURE_RASTER_OFFSET + 1;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerUse {
@@ -582,6 +588,13 @@ pub struct SampledResources<'a> {
     pub samplers: &'a [SamplerUse],
     pub pairs: &'a [SamplePair],
     pub uses_texture_load: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SampledResources<'_> {
+    pub(crate) fn uses_texture_metadata(self) -> bool {
+        self.uses_texture_load || !self.textures.is_empty()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -759,8 +772,8 @@ impl Shader {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn has_sampled_textures(&self) -> bool {
-        !self.program.textures.is_empty()
+    pub(crate) fn uses_texture_metadata(&self) -> bool {
+        self.sampled_resources().uses_texture_metadata()
     }
 
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {

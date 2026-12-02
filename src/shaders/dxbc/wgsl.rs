@@ -283,6 +283,7 @@ fn register(reg: Register, registers: Registers) -> String {
         Register::ComputeInput(input) => compute::input_vector(input),
         Register::Sampler(_)
         | Register::Resource(_)
+        | Register::Rasterizer
         | Register::Uav(_)
         | Register::GroupShared(_)
         | Register::Stream(_)

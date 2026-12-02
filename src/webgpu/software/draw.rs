@@ -20,7 +20,10 @@ use crate::{
         Renderer, Result,
         compute::typed,
         geometry::{Page, PrimitiveAssembly},
-        modern::{textures::SamplerSettings, uniforms},
+        modern::{
+            textures::{SamplerSettings, raster_samples},
+            uniforms,
+        },
     },
 };
 use std::{
@@ -328,15 +331,15 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
         let draw_pipeline = draw.pipeline;
         let draw = kernel(device, label, &source, "software_draw");
         let fragment_resources = stages.pixel.as_ref().and_then(|pixel| {
-            let (textures, samplers, _) = pixel.texture_resources();
-            (!textures.is_empty()
+            let (_, samplers, _) = pixel.texture_resources();
+            (pixel.uses_texture_metadata()
                 || !samplers.is_empty()
                 || !draw_pipeline.pixel_uavs.is_empty()
                 || !draw_pipeline.buffer_srvs[1].is_empty()
                 || key
                     .storage_layout
                     .is_some_and(|layout| layout.formats.iter().any(Option::is_some)))
-            .then(|| (draw.get_bind_group_layout(1), pixel.has_sampled_textures()))
+            .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_metadata()))
         });
         Ok(Self {
             capture,
@@ -677,7 +680,7 @@ impl Renderer {
                 stages
                     .pixel
                     .as_ref()
-                    .is_some_and(|shader| shader.has_sampled_textures()),
+                    .is_some_and(|shader| shader.uses_texture_metadata()),
             );
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
@@ -1050,18 +1053,21 @@ impl Renderer {
                         draw.buffer_srvs[0],
                         &input,
                     );
-                    self.prepare_compute(&Dispatch {
-                        pipeline_statistics: &[],
-                        textures: draw.textures[0],
-                        samplers: draw.samplers[0],
-                        predicate: None,
-                        shader: &capture.shader,
-                        groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
-                        constants: &constants,
-                        shader_resources: &shader_resources,
-                        unordered_access: &[view(&buffers.output_memory, output_bytes)],
-                        storage_textures: &[],
-                    })?
+                    self.prepare_compute(
+                        raster_samples(draw),
+                        &Dispatch {
+                            pipeline_statistics: &[],
+                            textures: draw.textures[0],
+                            samplers: draw.samplers[0],
+                            predicate: None,
+                            shader: &capture.shader,
+                            groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
+                            constants: &constants,
+                            shader_resources: &shader_resources,
+                            unordered_access: &[view(&buffers.output_memory, output_bytes)],
+                            storage_textures: &[],
+                        },
+                    )?
                     .encode(&mut encoder);
                     (&buffers.output, vertex_count, 0)
                 };

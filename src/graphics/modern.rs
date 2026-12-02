@@ -568,6 +568,11 @@ impl Pipeline {
         self.uses_texture_load
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn uses_texture_metadata(&self) -> bool {
+        self.uses_texture_load || !self.textures.is_empty()
+    }
+
     pub fn pixel_target_mask(&self) -> u8 {
         self.pixel_target_mask
     }

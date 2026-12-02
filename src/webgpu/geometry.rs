@@ -221,7 +221,14 @@ impl Renderer {
         let sampled = program
             .sampled
             .as_ref()
-            .map(|layout| self.stage_shader_resources(reflection, layout, geometry.resources))
+            .map(|layout| {
+                self.stage_shader_resources(
+                    reflection,
+                    layout,
+                    geometry.resources,
+                    textures::raster_samples(draw),
+                )
+            })
             .transpose()?
             .map(|resources| resources.group.clone());
         let scratch_primitives = max_primitives as u32 + extra_primitives;
@@ -619,18 +626,21 @@ impl Renderer {
         let input = [view(capture_input.clone())];
         let shader_resources =
             crate::webgpu::compute::capture_inputs(&plan.capture, draw.buffer_srvs[0], &input);
-        self.prepare_compute(&Dispatch {
-            pipeline_statistics: &[],
-            textures: draw.textures[0],
-            samplers: draw.samplers[0],
-            predicate: draw.predicate,
-            shader: &plan.capture,
-            groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
-            constants: geometry.vertex_constants,
-            shader_resources: &shader_resources,
-            unordered_access: &[view(capture_output.clone())],
-            storage_textures: &[],
-        })?
+        self.prepare_compute(
+            textures::raster_samples(draw),
+            &Dispatch {
+                pipeline_statistics: &[],
+                textures: draw.textures[0],
+                samplers: draw.samplers[0],
+                predicate: draw.predicate,
+                shader: &plan.capture,
+                groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
+                constants: geometry.vertex_constants,
+                shader_resources: &shader_resources,
+                unordered_access: &[view(capture_output.clone())],
+                storage_textures: &[],
+            },
+        )?
         .encode(encoder);
         Ok(())
     }

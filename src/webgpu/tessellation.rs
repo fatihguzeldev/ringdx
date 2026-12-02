@@ -253,13 +253,25 @@ impl Renderer {
         let hull_sampled = hull
             .sampled
             .as_ref()
-            .map(|layout| self.stage_shader_resources(reflections[0], layout, pass.hull_resources))
+            .map(|layout| {
+                self.stage_shader_resources(
+                    reflections[0],
+                    layout,
+                    pass.hull_resources,
+                    textures::raster_samples(draw),
+                )
+            })
             .transpose()?;
         let domain_sampled = domain
             .sampled
             .as_ref()
             .map(|layout| {
-                self.stage_shader_resources(reflections[1], layout, pass.domain_resources)
+                self.stage_shader_resources(
+                    reflections[1],
+                    layout,
+                    pass.domain_resources,
+                    textures::raster_samples(draw),
+                )
             })
             .transpose()?;
         let hull_buffers = hull
@@ -364,18 +376,21 @@ impl Renderer {
         let input = [view(&scratch.capture_input)];
         let shader_resources =
             crate::webgpu::compute::capture_inputs(&plan.capture, draw.buffer_srvs[0], &input);
-        self.prepare_compute(&Dispatch {
-            pipeline_statistics: &[],
-            textures: draw.textures[0],
-            samplers: draw.samplers[0],
-            predicate: None,
-            shader: &plan.capture,
-            groups: DispatchGroups::Direct([groups[0], groups[1], 1]),
-            constants: pass.vertex_constants,
-            shader_resources: &shader_resources,
-            unordered_access: &[view(&scratch.capture_output)],
-            storage_textures: &[],
-        })?
+        self.prepare_compute(
+            textures::raster_samples(draw),
+            &Dispatch {
+                pipeline_statistics: &[],
+                textures: draw.textures[0],
+                samplers: draw.samplers[0],
+                predicate: None,
+                shader: &plan.capture,
+                groups: DispatchGroups::Direct([groups[0], groups[1], 1]),
+                constants: pass.vertex_constants,
+                shader_resources: &shader_resources,
+                unordered_access: &[view(&scratch.capture_output)],
+                storage_textures: &[],
+            },
+        )?
         .encode(&mut encoder);
 
         let hull_config = self.tessellation_uniform(&[

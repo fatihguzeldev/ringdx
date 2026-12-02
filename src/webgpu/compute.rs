@@ -129,7 +129,7 @@ impl Renderer {
             self.flush()?;
         }
 
-        let command = self.prepare_compute(dispatch)?;
+        let command = self.prepare_compute([0; 2], dispatch)?;
         self.compute
             .commands
             .try_reserve(1)
@@ -166,7 +166,11 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn prepare_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<Command> {
+    pub(super) fn prepare_compute(
+        &mut self,
+        raster_samples: [u32; 2],
+        dispatch: &Dispatch<'_>,
+    ) -> Result<Command> {
         let typed = typed::Inputs::new(self, dispatch)?;
         typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
@@ -177,7 +181,7 @@ impl Renderer {
             .iter()
             .map(|cb| (cb.slot, u64::from(cb.registers) * 16));
         let uniforms = u32::from(storage != 0)
-            + u32::from(!shader.textures().is_empty())
+            + u32::from(shader.uses_texture_metadata())
             + typed.uniform_count();
         let fixed_storage = u32::from(uses_counters(shader)) + atomics;
         let capture_srvs = shader.capture_srvs();
@@ -368,7 +372,7 @@ impl Renderer {
             image_group = Some(group);
         }
         let sampled = sampled_layout
-            .map(|layout| self.compute_shader_resources(dispatch, &layout))
+            .map(|layout| self.compute_shader_resources(dispatch, &layout, raster_samples))
             .transpose()?;
         let statistics = statistics::Command::prepare(
             self,
@@ -946,7 +950,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     {
         return Err(RenderError::Unsupported);
     }
-    if (!shader.textures().is_empty() || !shader.samplers().is_empty())
+    if (shader.uses_texture_metadata() || !shader.samplers().is_empty())
         && (limits.max_bind_groups <= crate::graphics::modern::SAMPLED_RESOURCE_GROUP
             || shader.textures().len() as u32 > limits.max_sampled_textures_per_shader_stage
             || shader.samplers().len() as u32 > limits.max_samplers_per_shader_stage
@@ -958,7 +962,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
                 .samplers()
                 .iter()
                 .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
-            || !shader.textures().is_empty()
+            || shader.uses_texture_metadata()
                 && crate::graphics::modern::TEXTURE_LOAD_DEFAULTS_BINDING
                     >= limits.max_bindings_per_bind_group)
     {

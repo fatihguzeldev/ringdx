@@ -102,6 +102,7 @@ pub(super) enum Register {
         index: RegisterIndex,
     },
     Resource(u32),
+    Rasterizer,
     Sampler(u32),
     Uav(u32),
     GroupShared(u32),
@@ -1112,6 +1113,7 @@ impl Cursor<'_> {
             },
             (6, 1) => Register::Sampler(self.take()?),
             (7, 1) => Register::Resource(self.take()?),
+            (14, 0) => Register::Rasterizer,
             (8, 2) if uniform_constant_slot => {
                 let RegisterIndex::Relative(slot) = self.index(indices & 7)? else {
                     unreachable!()
@@ -1148,7 +1150,7 @@ impl Cursor<'_> {
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=4 | 6..=8 | 11..=13 | 15..=16 | 30..=39, _) => {
+            (0..=4 | 6..=8 | 11..=16 | 30..=39, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -3422,50 +3424,42 @@ impl Program {
                         binding.read = true;
                         (binding.dimension.coordinate_mask(), &sources[..1])
                     } else if matches!(operation, Op::SampleInfo { .. } | Op::SamplePosition) {
-                        let Register::Resource(slot) = sources[0].register else {
-                            return Err(ShaderError::invalid(
-                                at,
-                                "DXBC sample query requires a multisampled resource",
-                            ));
-                        };
-                        if !declared_textures
-                            .get(slot as usize)
-                            .copied()
-                            .flatten()
-                            .is_some_and(|(dimension, component, _)| {
-                                dimension.is_multisampled()
-                                    && resource_extensions.shape.is_none_or(|shape| {
-                                        shape
-                                            == (
-                                                if dimension == TextureDimension::D2Ms {
-                                                    4
-                                                } else {
-                                                    9
-                                                },
-                                                0,
-                                            )
-                                    })
-                                    && resource_extensions.format.is_none_or(|ext| {
-                                        texture_component(ext, at).ok() == Some(component)
-                                    })
-                            })
-                            || resource_extensions.offset.is_some()
+                        let query_error = || ShaderError::invalid(at, "invalid DXBC sample query");
+                        if resource_extensions.offset.is_some()
                             || !matches!(sources[0].modifier, Modifier::Identity)
+                            || matches!(operation, Op::SamplePosition)
+                                && sources[1].swizzle != [sources[1].swizzle[0]; 4]
                         {
-                            return Err(ShaderError::invalid(
-                                at,
-                                "DXBC sample query requires a multisampled resource",
-                            ));
+                            return Err(query_error());
                         }
-                        if matches!(operation, Op::SamplePosition)
-                            && sources[1].swizzle != [sources[1].swizzle[0]; 4]
-                        {
-                            return Err(ShaderError::invalid(
-                                at,
-                                "invalid DXBC sample index operand",
-                            ));
+                        match sources[0].register {
+                            Register::Resource(slot) => {
+                                let (dimension, component, _) = declared_textures
+                                    .get(slot as usize)
+                                    .copied()
+                                    .flatten()
+                                    .ok_or_else(query_error)?;
+                                let shape = match dimension {
+                                    TextureDimension::D2Ms => 4,
+                                    TextureDimension::D2MsArray => 9,
+                                    _ => return Err(query_error()),
+                                };
+                                if resource_extensions
+                                    .shape
+                                    .is_some_and(|ext| ext != (shape, 0))
+                                    || resource_extensions.format.is_some_and(|ext| {
+                                        texture_component(ext, at).ok() != Some(component)
+                                    })
+                                {
+                                    return Err(query_error());
+                                }
+                                read_textures[slot as usize] = true;
+                            }
+                            Register::Rasterizer
+                                if resource_extensions.shape.is_none()
+                                    && resource_extensions.format.is_none() => {}
+                            _ => return Err(query_error()),
                         }
-                        read_textures[slot as usize] = true;
                         program.uses_texture_load = true;
                         (1, &sources[1..source_count])
                     } else if let Op::ResourceInfo(_) = operation {

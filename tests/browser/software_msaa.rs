@@ -42,9 +42,9 @@ impl Probe {
     pub async fn verify_software_msaa(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device,
-                InputElement, MapMode, RasterizerDesc, RasterizerOptions, Texture2DDesc,
-                TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
+                Device, InputElement, MapMode, RasterizerDesc, RasterizerOptions, StreamOutputElement,
+                StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
             graphics::{
@@ -159,6 +159,70 @@ impl Probe {
             far: 1.,
         }))
         .map_err(js)?;
+        let arguments = device.create_indirect_buffer(
+            BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 0, 1, 0, 0])),
+        ).map_err(js)?;
+        let counts = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+        let compute = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(3)).map_err(js)?;
+        ctx.set_compute_shader(Some(&compute)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&counts)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+
+        let one_sample = device.create_render_target_view(&resolved).map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        for (target, expected) in [(&one_sample, 4), (&rtv, 32)] {
+            ctx.set_render_target(Some(target)).map_err(js)?;
+            ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await
+                .map_err(|err| js(format!("Numeric indirect samples {expected}: {err:?}")))?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let actual = ctx.get_occlusion_query_data(&query).map_err(js)?;
+            if actual != Some(expected) {
+                return Err(js(format!("Numeric indirect samples: {actual:?}, expected {expected}")));
+            }
+        }
+
+        let bytes = bytemuck::bytes_of(&vertices).repeat(129);
+        let feedback = device.create_buffer(
+            BufferDesc {
+                byte_width: bytes.len() as u32, bind: BufferBind::VERTEX | BufferBind::STREAM_OUTPUT,
+                usage: BufferUsage::Default,
+            },
+            Some(&bytes),
+        ).map_err(js)?;
+        let fields = ["SV_Position", "COLOR"].map(|semantic| StreamOutputElement {
+            semantic: Some(semantic), semantic_index: 0, first_component: 0, components: 4, output_slot: 0,
+        });
+        let stream = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::vertex_shader(), &fields, &[32], false,
+        ).map_err(js)?;
+        ctx.set_render_target(None).map_err(js)?;
+        ctx.set_geometry_shader(Some(&stream)).map_err(js)?;
+        ctx.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.set_stream_output_targets(&[]).map_err(js)?;
+        ctx.set_geometry_shader(None).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&feedback), 32, 0).map_err(js)?;
+        ctx.set_render_target(Some(&rtv)).map_err(js)?;
+        ctx.begin_occlusion_query(&query).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        ctx.draw_auto(renderer).map_err(|err| js(format!("Software DrawAuto: {err:?}")))?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Software DrawAuto read its stream cursor on the host"));
+        }
+        ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        let actual = ctx.get_occlusion_query_data(&query).map_err(js)?;
+        if actual != Some(32) {
+            return Err(js(format!("Software DrawAuto consumed records after its cursor: {actual:?}")));
+        }
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+
         ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
         ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
             .map_err(js)?;

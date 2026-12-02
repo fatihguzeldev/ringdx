@@ -221,9 +221,9 @@ impl Renderer {
         });
         let storage_declarations = [plan.hull.storage_buffers(), plan.domain.storage_buffers()];
         let mut uniforms = Vec::with_capacity(2);
-        let mut spills = [0; 2];
+        let mut buffer_budgets = [(0, false); 2];
         for (i, (bound, declarations, first, storage)) in constants.into_iter().enumerate() {
-            spills[i] = stage_buffers::constant_spill(
+            buffer_budgets[i] = stage_buffers::constant_spill(
                 &self.limits,
                 declarations,
                 first,
@@ -318,11 +318,10 @@ impl Renderer {
         {
             self.tessellation.programs.clear();
         }
-        let program = self
-            .tessellation
-            .programs
-            .entry(key)
-            .or_insert_with(|| Compiled::new(&self.device, owner, &biases, spills, atlas));
+        let program =
+            self.tessellation.programs.entry(key).or_insert_with(|| {
+                Compiled::new(&self.device, owner, &biases, buffer_budgets, atlas)
+            });
         let (hull, domain) = (program.hull.clone(), program.domain.clone());
         if hull.sampled.is_some()
             || domain.sampled.is_some()
@@ -361,14 +360,24 @@ impl Renderer {
             .storage
             .as_ref()
             .map(|layout| {
-                self.stage_buffer_srvs(layout, storage_declarations[0], pass.hull_buffers)
+                self.stage_buffer_srvs(
+                    layout,
+                    storage_declarations[0],
+                    pass.hull_buffers,
+                    buffer_budgets[0].1.then_some(ResourceStage::Hull),
+                )
             })
             .transpose()?;
         let domain_buffers = domain
             .storage
             .as_ref()
             .map(|layout| {
-                self.stage_buffer_srvs(layout, storage_declarations[1], pass.domain_buffers)
+                self.stage_buffer_srvs(
+                    layout,
+                    storage_declarations[1],
+                    pass.domain_buffers,
+                    buffer_budgets[1].1.then_some(ResourceStage::Domain),
+                )
             })
             .transpose()?;
         let result = (|| {
@@ -745,7 +754,7 @@ impl Compiled {
         device: &wgpu::Device,
         plan: &Rc<TessellationPipeline>,
         biases: &[textures::SamplerSettings; 2],
-        spills: [u32; 2],
+        buffer_budgets: [(u32, bool); 2],
         atlas: [textures::atlas::Mode; 2],
     ) -> Self {
         Self {
@@ -755,7 +764,7 @@ impl Compiled {
                 &biases[0].specialize(plan.hull.source().into(), ResourceStage::Hull),
                 "hull_main",
                 &[true, false, false],
-                (plan.hull.constant_buffers(), spills[0]),
+                (plan.hull.constant_buffers(), buffer_budgets[0]),
                 (
                     plan.hull.sampled_resources(),
                     plan.hull.storage_buffers(),
@@ -768,7 +777,7 @@ impl Compiled {
                 &biases[1].specialize(plan.domain.source().into(), ResourceStage::Domain),
                 "domain_main",
                 &[true, true, true, false],
-                (plan.domain.constant_buffers(), spills[1]),
+                (plan.domain.constant_buffers(), buffer_budgets[1]),
                 (
                     plan.domain.sampled_resources(),
                     plan.domain.storage_buffers(),
@@ -798,7 +807,7 @@ impl Stage {
         source: &str,
         entry: &str,
         storage: &[bool],
-        (constants, spilled): (&[ComputeConstantBuffer], u32),
+        (constants, (spilled, packed)): (&[ComputeConstantBuffer], (u32, bool)),
         (resources, buffers, atlas): (SampledResources<'_>, &[StorageUse], textures::atlas::Mode),
         config_bytes: u64,
     ) -> Self {
@@ -821,7 +830,7 @@ impl Stage {
             entries: &entries,
         });
         let sampled = textures::stage_layout_atlas(device, resources, atlas);
-        let storage = stage_buffers::layout(device, buffers);
+        let storage = stage_buffers::layout(device, buffers, packed);
         let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
         let group_count = if sampled.is_some() {
             3
@@ -835,10 +844,15 @@ impl Stage {
             bind_group_layouts: &groups[..group_count],
             immediate_size: 0,
         });
-        let source = if spilled == 0 {
-            std::borrow::Cow::Borrowed(source)
+        let source = if packed {
+            crate::shaders::dxbc::pack_stage_buffer_srvs(source).into()
         } else {
-            uniforms::storage_source(source, spilled).into()
+            std::borrow::Cow::Borrowed(source)
+        };
+        let source = if spilled == 0 {
+            source
+        } else {
+            uniforms::storage_source(&source, spilled).into()
         };
         let source = atlas.source(source);
         let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));

@@ -1,7 +1,7 @@
 use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, storage_copy_range, storage_range};
 use crate::{
     graphics::{RenderError, modern::StorageView},
-    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, StorageUse},
+    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ResourceStage, StorageUse},
 };
 use std::collections::HashMap;
 
@@ -44,6 +44,7 @@ impl Arena {
 impl Renderer {
     pub(super) fn compute_buffer_arena(
         &mut self,
+        stage: ResourceStage,
         declarations: impl Iterator<Item = StorageUse>,
         views: &[Option<StorageView>],
         constants: Vec<(wgpu::Buffer, u64)>,
@@ -97,7 +98,14 @@ impl Renderer {
         if bytes > limit || CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
-        let scratch = &mut self.compute.buffer_srvs;
+        let lane = match stage {
+            ResourceStage::Compute => 0,
+            ResourceStage::Geometry => 1,
+            ResourceStage::Hull => 2,
+            ResourceStage::Domain => 3,
+            _ => unreachable!("buffer arena for a compute pipeline"),
+        };
+        let scratch = &mut self.compute.buffer_srvs[lane];
         if scratch.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
             *scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D compute buffer SRV arena"),

@@ -1,9 +1,10 @@
-use super::{BoundBuffer, Renderer, Result, buffer_layout, storage_range};
+use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, buffer_layout, storage_range};
 use crate::{
     graphics::{RenderError, modern::StorageView},
     shaders::dxbc::{
-        BUFFER_SRV_SLOTS, ComputeConstantBuffer, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING,
-        SampledResources, StorageUse,
+        BUFFER_SRV_SLOTS, ComputeConstantBuffer, EXTENDED_STAGE_SRV_ARENA,
+        EXTENDED_STAGE_SRV_GROUP, ResourceStage, STORAGE_BOUNDS_BINDING, SampledResources,
+        StorageUse,
     },
     webgpu::modern::{textures, uniforms},
 };
@@ -13,9 +14,9 @@ use wgpu::{BufferBindingType, util::DeviceExt};
 pub(in crate::webgpu) const GROUP: u32 = EXTENDED_STAGE_SRV_GROUP;
 const BOUNDS_BYTES: u64 = BUFFER_SRV_SLOTS as u64 * 16;
 
-fn validate(limits: &wgpu::Limits, declarations: &[StorageUse], other_storage: u32) -> Result<()> {
-    if other_storage + declarations.len() as u32 > limits.max_storage_buffers_per_shader_stage
-        || !declarations.is_empty()
+fn validate(limits: &wgpu::Limits, srv_bindings: u32, other_storage: u32) -> Result<()> {
+    if other_storage + srv_bindings > limits.max_storage_buffers_per_shader_stage
+        || srv_bindings != 0
             && (limits.max_bind_groups <= GROUP
                 || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group
                 || BOUNDS_BYTES > limits.max_uniform_buffer_binding_size)
@@ -32,11 +33,10 @@ pub(in crate::webgpu) fn constant_spill(
     fixed_storage: u32,
     srvs: &[StorageUse],
     sampled: SampledResources<'_>,
-) -> Result<u32> {
+) -> Result<(u32, bool)> {
     let atlas = textures::needs_atlas(sampled.textures, limits);
-    validate(limits, srvs, fixed_storage)?;
     let uniforms = 1 + u32::from(!srvs.is_empty());
-    let spilled = uniforms::spill(
+    let spilled = uniforms::spill_bindings(
         limits,
         declarations.iter().map(|constant| {
             (
@@ -45,15 +45,22 @@ pub(in crate::webgpu) fn constant_spill(
             )
         }),
         uniforms + u32::from(!sampled.textures.is_empty()),
-        fixed_storage + srvs.len() as u32,
-    )?;
+    )?
+    .bindings;
+    let fixed = fixed_storage + spilled.count_ones();
+    let packed =
+        fixed + srvs.len() as u32 > limits.max_storage_buffers_per_shader_stage && !srvs.is_empty();
+    if packed && EXTENDED_STAGE_SRV_ARENA >= limits.max_bindings_per_bind_group {
+        return Err(RenderError::Unsupported);
+    }
+    validate(limits, if packed { 1 } else { srvs.len() as u32 }, fixed)?;
     textures::validate_stage_layout_atlas(
         limits,
         sampled,
         uniforms + declarations.len() as u32 - spilled.count_ones(),
         atlas,
     )?;
-    Ok(spilled)
+    Ok((spilled, packed))
 }
 
 pub(in crate::webgpu) fn constant_layout(
@@ -72,17 +79,33 @@ pub(in crate::webgpu) fn constant_layout(
 pub(in crate::webgpu) fn layout(
     device: &wgpu::Device,
     declarations: &[StorageUse],
+    packed: bool,
 ) -> Option<wgpu::BindGroupLayout> {
     if declarations.is_empty() {
         return None;
     }
     let mut entries = Vec::new();
-    extend_layout(
-        &mut entries,
-        declarations,
-        [14, STORAGE_BOUNDS_BINDING],
-        wgpu::ShaderStages::COMPUTE,
-    );
+    if packed {
+        entries.extend([
+            buffer_layout(
+                EXTENDED_STAGE_SRV_ARENA,
+                BufferBindingType::Storage { read_only: true },
+                4,
+            ),
+            buffer_layout(
+                STORAGE_BOUNDS_BINDING,
+                BufferBindingType::Uniform,
+                BOUNDS_BYTES,
+            ),
+        ]);
+    } else {
+        extend_layout(
+            &mut entries,
+            declarations,
+            [14, STORAGE_BOUNDS_BINDING],
+            wgpu::ShaderStages::COMPUTE,
+        );
+    }
     Some(
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D graphics buffer SRVs"),
@@ -145,7 +168,41 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         declarations: &[StorageUse],
         views: &[Option<StorageView>],
+        packed_stage: Option<ResourceStage>,
     ) -> Result<wgpu::BindGroup> {
+        if let Some(stage) = packed_stage {
+            let mut bounds = [[0; 4]; BOUNDS_COUNT];
+            let arena = self.compute_buffer_arena(
+                stage,
+                declarations.iter().copied(),
+                views,
+                Vec::new(),
+                &mut bounds,
+            )?;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            arena.gather(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+            let mut bound = arena.binding();
+            bound.binding = EXTENDED_STAGE_SRV_ARENA;
+            let bounds = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D packed graphics buffer SRV ranges"),
+                    contents: bytemuck::cast_slice(&bounds[..BUFFER_SRV_SLOTS]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let bindings = BufferSrvs {
+                buffers: vec![bound],
+                bounds,
+                bounds_binding: STORAGE_BOUNDS_BINDING,
+            };
+            let entries: Vec<_> = bindings.entries().collect();
+            return Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D packed graphics buffer SRVs"),
+                layout,
+                entries: &entries,
+            }));
+        }
         let bindings =
             self.buffer_srv_resources(declarations, views, [14, STORAGE_BOUNDS_BINDING])?;
         let entries: Vec<_> = bindings.entries().collect();

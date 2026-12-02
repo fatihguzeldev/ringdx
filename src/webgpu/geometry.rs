@@ -214,7 +214,7 @@ impl Renderer {
             self.features,
         );
         let declarations = shader.storage_buffers();
-        let spilled = stage_buffers::constant_spill(
+        let buffer_budget = stage_buffers::constant_spill(
             &self.limits,
             shader.constant_buffers(),
             GEOMETRY_CONSTANT_BINDING_BASE,
@@ -229,7 +229,7 @@ impl Renderer {
                 atlas.enabled(),
             );
             self.geometry
-                .program(&self.device, shader, bias, spilled, atlas)
+                .program(&self.device, shader, bias, buffer_budget, atlas)
                 .clone()
         };
         if program.storage.is_some() || program.sampled.is_some() {
@@ -238,7 +238,14 @@ impl Renderer {
         let buffers = program
             .storage
             .as_ref()
-            .map(|layout| self.stage_buffer_srvs(layout, declarations, geometry.shader_resources))
+            .map(|layout| {
+                self.stage_buffer_srvs(
+                    layout,
+                    declarations,
+                    geometry.shader_resources,
+                    buffer_budget.1.then_some(ResourceStage::Geometry),
+                )
+            })
             .transpose()?;
         let sampled = program
             .sampled
@@ -1032,7 +1039,7 @@ impl State {
         device: &wgpu::Device,
         shader: &Rc<GeometryShader>,
         bias: textures::SamplerSettings,
-        spilled: u32,
+        (spilled, packed): (u32, bool),
         atlas: textures::atlas::Mode,
     ) -> &Compiled {
         let key = (Rc::as_ptr(shader), bias.clone(), atlas);
@@ -1067,7 +1074,7 @@ impl State {
                 entries: &entries,
             });
             let sampled = textures::stage_layout_atlas(device, shader.sampled_resources(), atlas);
-            let storage = stage_buffers::layout(device, shader.storage_buffers());
+            let storage = stage_buffers::layout(device, shader.storage_buffers(), packed);
             let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
             let group_count = if sampled.is_some() {
                 3
@@ -1081,10 +1088,15 @@ impl State {
                 bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
-            let source = if spilled == 0 {
-                shader.source().into()
+            let source = if packed {
+                crate::shaders::dxbc::pack_stage_buffer_srvs(shader.source()).into()
             } else {
-                uniforms::storage_source(shader.source(), spilled).into()
+                std::borrow::Cow::Borrowed(shader.source())
+            };
+            let source = if spilled == 0 {
+                source
+            } else {
+                uniforms::storage_source(&source, spilled).into()
             };
             let source = bias.specialize(source, ResourceStage::Geometry);
             let source = atlas.source(source);

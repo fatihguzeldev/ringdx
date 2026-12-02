@@ -47,7 +47,7 @@ pub(super) struct State {
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
-    buffer_srvs: Option<wgpu::Buffer>,
+    buffer_srvs: [Option<wgpu::Buffer>; 4],
     commands: Vec<Command>,
     statistics: Option<wgpu::ComputePipeline>,
 }
@@ -335,6 +335,7 @@ impl Renderer {
         }
         let buffer_srvs = if packed_srvs || packed_constants != 0 {
             let arena = self.compute_buffer_arena(
+                ResourceStage::Compute,
                 shader.buffer_srvs().filter(|_| packed_srvs),
                 dispatch.shader_resources,
                 arena_constants,

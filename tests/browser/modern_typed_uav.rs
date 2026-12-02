@@ -224,3 +224,112 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_typed_uav_atomics(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureData, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let out = device.create_storage_buffer(
+            BufferDesc {byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Structured {stride: 16},
+            None,
+        ).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&out, 0..2).map_err(js)?;
+        let staging = device.create_buffer(
+            BufferDesc {byte_width: 32, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read) },
+            None,
+        ).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+        fn data(bytes: &[u8]) -> TextureData<'_> {
+            TextureData { bytes, row_pitch: 8 }
+        }
+        for (format, component) in [(TypedFormat::R32Uint, 0x4444), (TypedFormat::R32Sint, 0x3333)] {
+            let zero = [0u32; 4];
+            let initial2 = [0xffff_fff0u32; 4];
+            let initial1 = [40u32; 4];
+            let resource = device.create_texture_2d_array(
+                Texture2DDesc {
+                    width: 2,
+                    height: 2,
+                    mip_levels: 1,
+                    format: PixelFormat::Typed(format),
+                    bind: TextureBind::UNORDERED_ACCESS | TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Default,
+                },
+                4,
+                Some(&[data(bytemuck::bytes_of(&zero)), data(bytemuck::bytes_of(&initial1)),
+                       data(bytemuck::bytes_of(&initial2)), data(bytemuck::bytes_of(&zero))]),
+            ).map_err(js)?;
+            let atomic = device.create_compute_shader(&modern_shader_bytes::compute_typed_texture_atomics(component)).map_err(js)?;
+            let srv = device.create_shader_resource_view(&resource, 0, 1).map_err(js)?;
+            let main = device.create_texture_unordered_access_view_at_layers(&resource, 0, 1..3).map_err(js)?;
+            let shifted = device.create_texture_unordered_access_view_at_layers(&resource, 0, 0..2).map_err(js)?;
+            for (view, layer, old) in [
+                (&main, 2, [0xffff_fff0u32, 0xffff_fff3, 0xffff_fffd, 17]),
+                (&main, 2, [23, 26, 26, 17]),
+                (&shifted, 1, [40, 43, 43, 17]),
+                (&main, 2, [6, 9, 9, 9]),
+            ] {
+                if old[0] == 6 {
+                    let refresh = [6u32; 4];
+                    ctx.update_texture_2d_at_layer(renderer, &resource, 0, 2, None, data(bytemuck::bytes_of(&refresh))).map_err(js)?;
+                }
+                let expected = if old[0] == 6 { 9 } else { 23 };
+                ctx.set_compute_shader(Some(&atomic)).map_err(js)?;
+                ctx.set_compute_texture_unordered_access_view(3, Some(view)).map_err(js)?;
+                ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
+                ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap() != bytemuck::bytes_of(&[old, [expected,0,0,1]]) {
+                    return Err(js(format!("{format:?} atomic previous values or shared typed load differed at {layer}: {:?}",map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+
+                let read = device.create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(8, [1,0,layer], component)).map_err(js)?;
+                ctx.set_compute_texture_unordered_access_view(3, None).map_err(js)?;
+                ctx.set_compute_shader(Some(&read)).map_err(js)?;
+                ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+                ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
+                ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&[expected,0,0,1]) {
+                    return Err(js(format!("{format:?} ordinary SRV saw stale atomic writes at {layer}: {:?}",map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+            }
+
+            // Queue two dispatches on the same cached GPU scratch and then read
+            // the ordinary SRV before a CPU map can force submission.
+            ctx.set_compute_shader(Some(&atomic)).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(3, Some(&main)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            let read = device.create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(
+                8, [1, 0, 2], component,
+            )).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(3, None).map_err(js)?;
+            ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+            ctx.set_compute_shader(Some(&read)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&[[15u32, 0, 0, 1]; 2]) {
+                return Err(js(format!("{format:?} queued scratch updates differed: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+
+        }
+        Ok(())
+    }
+}

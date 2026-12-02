@@ -10,6 +10,9 @@ use wgpu::{
     StorageTextureAccess as Access, TextureFormat as W, TextureFormatFeatureFlags as Flags,
 };
 
+mod atomic;
+use atomic::{AtomicPlanes, META_BINDING_BASE};
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Format(W, &'static str);
 
@@ -71,6 +74,7 @@ pub(super) struct Bindings {
     pub(super) group: wgpu::BindGroup,
     images: [Vec<u64>; 8],
     layers: Vec<Transfer>,
+    atomics: Vec<AtomicPlanes>,
 }
 
 impl Bindings {
@@ -79,16 +83,23 @@ impl Bindings {
     }
 
     pub(super) fn transfers(&self) -> bool {
-        !self.layers.is_empty()
+        !self.layers.is_empty() || !self.atomics.is_empty()
     }
 
     pub(super) fn scratch_bytes(&self) -> u64 {
-        self.layers.iter().map(Transfer::scratch_bytes).sum()
+        self.layers
+            .iter()
+            .map(Transfer::scratch_bytes)
+            .chain(self.atomics.iter().map(AtomicPlanes::scratch_bytes))
+            .sum()
     }
 
     pub(super) fn copy_in(&self, encoder: &mut wgpu::CommandEncoder) {
         for transfer in &self.layers {
             transfer.copy(encoder, true);
+        }
+        for atomic in &self.atomics {
+            atomic.copy(encoder, true);
         }
     }
 
@@ -97,6 +108,9 @@ impl Bindings {
             if transfer.write {
                 transfer.copy(encoder, false);
             }
+        }
+        for atomic in &self.atomics {
+            atomic.copy(encoder, false);
         }
     }
 }
@@ -114,6 +128,8 @@ impl<'a> Inputs<'a> {
         };
         let features = renderer.device.features();
         let mut used = 0;
+        let mut textures = 0;
+        let mut atomic_buffers = 0;
         let mut ids = std::collections::HashSet::new();
         for &binding in dispatch.shader.storage_textures() {
             let slot = binding.slot as usize;
@@ -145,12 +161,26 @@ impl<'a> Inputs<'a> {
             if view.images.len() > layered_limit as usize
                 || view.dimension == TextureDimension::D3
                     && head.width().max(head.height()) > layered_limit
-                || binding.read && !renderer.read_write_storage_textures
-                || !format.supports(features, binding.read)
                 || binding.slot >= renderer.limits.max_bindings_per_bind_group
                 || renderer.limits.max_bind_groups <= crate::shaders::dxbc::STORAGE_TEXTURE_GROUP
             {
                 return Err(RenderError::Unsupported);
+            }
+            if binding.atomic() {
+                if !matches!(format.0, W::R32Uint | W::R32Sint)
+                    || META_BINDING_BASE + binding.slot
+                        >= renderer.limits.max_bindings_per_bind_group
+                {
+                    return Err(RenderError::Unsupported);
+                }
+                atomic_buffers += 1;
+            } else {
+                if binding.read && !renderer.read_write_storage_textures
+                    || !format.supports(features, binding.read)
+                {
+                    return Err(RenderError::Unsupported);
+                }
+                textures += 1;
             }
             ids.try_reserve(view.images.len())
                 .map_err(|_| RenderError::OutOfMemory)?;
@@ -180,7 +210,16 @@ impl<'a> Inputs<'a> {
         {
             return Err(RenderError::InvalidCall);
         }
-        if used > renderer.limits.max_storage_textures_per_shader_stage {
+        let storage = dispatch.shader.storage_buffers().len() as u32;
+        let counters = u32::from(super::uses_counters(dispatch.shader));
+        let uniforms = dispatch.shader.constant_buffers().len() as u32
+            + u32::from(storage != 0)
+            + u32::from(dispatch.shader.uses_texture_load());
+        if textures > renderer.limits.max_storage_textures_per_shader_stage
+            || storage + counters + atomic_buffers
+                > renderer.limits.max_storage_buffers_per_shader_stage
+            || uniforms + atomic_buffers > renderer.limits.max_uniform_buffers_per_shader_stage
+        {
             return Err(RenderError::Unsupported);
         }
         Ok(inputs)
@@ -214,12 +253,17 @@ impl<'a> Inputs<'a> {
         shader: &crate::shaders::dxbc::ComputeShader,
     ) -> Result<Bindings> {
         let mut layers = Vec::new();
+        let mut atomics = Vec::new();
         let mut views = Vec::new();
         for binding in shader.storage_textures() {
             let slot = binding.slot as usize;
             let Some(view) = self.views[slot] else {
                 continue;
             };
+            if binding.atomic() {
+                atomics.push((binding.slot, AtomicPlanes::new(renderer, view)?));
+                continue;
+            }
             let gpu = match view.dimension {
                 TextureDimension::D1 | TextureDimension::D2 => {
                     renderer.images[&view.images[0].id()].gpu.view.clone()
@@ -243,15 +287,28 @@ impl<'a> Inputs<'a> {
                 binding: *slot,
                 resource: wgpu::BindingResource::TextureView(gpu),
             })
+            .chain(atomics.iter().flat_map(|(slot, atomic)| {
+                [
+                    wgpu::BindGroupEntry {
+                        binding: *slot,
+                        resource: atomic.data.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: META_BINDING_BASE + slot,
+                        resource: atomic.shape.as_entire_binding(),
+                    },
+                ]
+            }))
             .collect::<Vec<_>>();
+        let group = renderer
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D compute typed unordered access textures"),
+                layout,
+                entries: &entries,
+            });
         Ok(Bindings {
-            group: renderer
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Direct3D compute typed unordered access textures"),
-                    layout,
-                    entries: &entries,
-                }),
+            group,
             images: self.views.map(|view| {
                 view.into_iter()
                     .flat_map(|view| view.images)
@@ -259,6 +316,7 @@ impl<'a> Inputs<'a> {
                     .collect()
             }),
             layers,
+            atomics: atomics.into_iter().map(|(_, atomic)| atomic).collect(),
         })
     }
 }
@@ -376,27 +434,31 @@ pub(super) fn layout(
     formats: &Formats,
     bindings: &[StorageTextureUse],
 ) -> Option<wgpu::BindGroupLayout> {
-    let entries = bindings
-        .iter()
-        .filter_map(|binding| {
-            let Format(format, _) = formats[binding.slot as usize]?;
-            let access = match (binding.read, binding.write) {
-                (true, true) => Access::ReadWrite,
-                (true, false) => Access::ReadOnly,
-                _ => Access::WriteOnly,
-            };
-            Some(wgpu::BindGroupLayoutEntry {
-                binding: binding.slot,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access,
-                    format,
-                    view_dimension: view_dimension(binding.dimension),
-                },
-                count: None,
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut entries = Vec::new();
+    for binding in bindings {
+        let Some(Format(format, _)) = formats[binding.slot as usize] else {
+            continue;
+        };
+        if binding.atomic() {
+            entries.extend(AtomicPlanes::layout(binding.slot));
+            continue;
+        }
+        let access = match (binding.read, binding.write) {
+            (true, true) => Access::ReadWrite,
+            (true, false) => Access::ReadOnly,
+            _ => Access::WriteOnly,
+        };
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: binding.slot,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access,
+                format,
+                view_dimension: view_dimension(binding.dimension),
+            },
+            count: None,
+        });
+    }
     (!entries.is_empty()).then(|| {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D compute typed unordered access layout"),

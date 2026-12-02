@@ -9,6 +9,7 @@ use std::fmt::Write;
 
 mod compute;
 mod geometry;
+mod software_fragment;
 mod tessellation;
 mod textures;
 mod vertex_capture;
@@ -18,6 +19,7 @@ pub(super) use vertex_capture::{
 
 pub(super) use compute::emit_compute;
 pub(super) use geometry::emit_geometry;
+pub(super) use software_fragment::emit_software_fragment;
 pub(super) use tessellation::emit_domain;
 
 const LANES: &[u8; 4] = b"xyzw";
@@ -376,6 +378,10 @@ if {index} < x{bank}_count {{"
 }
 
 fn emit_program(result: &mut String, shader: &Shader) {
+    emit_program_with_discard(result, shader, "discard;");
+}
+
+fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str) {
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: {BITS};").unwrap();
     }
@@ -498,7 +504,7 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 continue;
             }
             Step::Discard { condition, nonzero } => {
-                writeln!(result, "if {} {{ discard; }}", test(*condition, *nonzero)).unwrap();
+                writeln!(result, "if {} {{ {discard} }}", test(*condition, *nonzero)).unwrap();
                 continue;
             }
             Step::GeometryOutput { emit, cut, stream } => {

@@ -481,6 +481,35 @@ fn emits_original_fxc_domain_shader_with_indexed_patch_data() {
 }
 
 #[test]
+fn executes_pixel_shader_with_raw_inputs_and_outputs_in_compute() {
+    let raw_pixel = Shader::parse(&fixtures::mrt_depth_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let mut source = raw_pixel.software_fragment_source().unwrap();
+    assert!(source.contains("out.colors[0] = o0"));
+    assert!(source.contains("out.colors[2] = o2"));
+    assert!(source.contains("out.depth = bitcast<f32>(o_depth.x)"));
+    source.push_str(
+        r#"
+        @group(1) @binding(0) var<storage, read_write> results: array<vec4<u32>>;
+        @compute @workgroup_size(1) fn probe() {
+            var values: array<vec4<u32>, 32>;
+            let result = dx_software_fragment(values, 0.75);
+            if result.survives {
+                results[0] = result.colors[2];
+                results[1].x = bitcast<u32>(result.depth);
+            }
+        }
+        "#,
+    );
+    let module = naga::front::wgsl::parse_str(&source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

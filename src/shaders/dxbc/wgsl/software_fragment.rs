@@ -1,0 +1,45 @@
+use super::{
+    BITS, emit_constants, emit_numeric_helpers, emit_program_with_discard, emit_registers,
+};
+use crate::shaders::dxbc::Shader;
+use std::fmt::Write;
+
+pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> String {
+    let mut source = String::new();
+    emit_constants(&mut source, shader);
+    emit_numeric_helpers(&mut source, &[shader]);
+    writeln!(
+        source,
+        "struct DxSoftwareFragment {{
+    survives: bool,
+    colors: array<{BITS}, 8>,
+    depth: f32,
+}}
+fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32) -> DxSoftwareFragment {{"
+    )
+    .unwrap();
+    emit_registers(&mut source, shader);
+    for (slot, &read) in shader.program.input_read.iter().enumerate() {
+        if read != 0 {
+            writeln!(source, "v{slot} = inputs[{slot}];").unwrap();
+        }
+    }
+    emit_program_with_discard(
+        &mut source,
+        shader,
+        "var discarded: DxSoftwareFragment; return discarded;",
+    );
+    source.push_str("var out: DxSoftwareFragment;\nout.survives = true;\n");
+    for (slot, &mask) in shader.program.declared_outputs.iter().enumerate() {
+        if mask != 0 {
+            writeln!(source, "out.colors[{slot}] = o{slot};").unwrap();
+        }
+    }
+    source.push_str(if shader.program.declared_depth {
+        "out.depth = bitcast<f32>(o_depth.x);\n"
+    } else {
+        "out.depth = interpolated_depth;\n"
+    });
+    source.push_str("return out;\n}\n");
+    source
+}

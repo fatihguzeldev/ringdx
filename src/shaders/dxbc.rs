@@ -443,6 +443,22 @@ impl Shader {
         &self.input
     }
 
+    pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
+        if self.stage != Stage::Pixel {
+            return Err(ShaderError::invalid(
+                0,
+                "software fragment lowering requires a pixel shader",
+            ));
+        }
+        if !self.program.textures.is_empty() {
+            return Err(ShaderError::unsupported(
+                0,
+                "software fragment texture access",
+            ));
+        }
+        Ok(wgsl::emit_software_fragment(self))
+    }
+
     pub fn outputs(&self) -> &[Input] {
         &self.output
     }

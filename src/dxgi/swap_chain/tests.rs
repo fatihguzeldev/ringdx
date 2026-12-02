@@ -1,5 +1,7 @@
 use super::*;
-use crate::dxgi::AdapterDesc;
+use crate::dxgi::{
+    AdapterDesc, PRESENT_DO_NOT_SEQUENCE, PRESENT_RESTART, PRESENT_TEST, PresentStatus,
+};
 use crate::graphics::{BlitCompletion, Clear, DeviceLoss, Draw, RenderError};
 use std::{
     future::Future,
@@ -11,6 +13,9 @@ struct Cpu {
     loss: DeviceLoss,
     preparation: Option<BlitCompletion>,
     failure: Option<RenderError>,
+    shown: Vec<u64>,
+    receipt: Option<BlitCompletion>,
+    hidden: Option<BlitCompletion>,
 }
 
 impl Renderer for Cpu {
@@ -31,6 +36,19 @@ impl Renderer for Cpu {
 
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
         panic!("unexpected clear")
+    }
+
+    fn present_image(&mut self, image: &Image) -> std::result::Result<(), RenderError> {
+        self.shown.push(image.id());
+        Ok(())
+    }
+
+    fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+        Ok(self.receipt.clone())
+    }
+
+    fn output_hidden(&self, _: u64, _: u64) -> Option<BlitCompletion> {
+        self.hidden.clone()
     }
 
     fn with_present_window<T>(
@@ -181,4 +199,107 @@ fn window_extent_is_used_for_zero_dimensions_and_discard_exposes_only_zero() {
     assert_eq!((chain.desc().width, chain.desc().height), (8, 9));
     assert_eq!(chain.desc().format, PixelFormat::Argb8888);
     assert_eq!(chain.desc().buffer_count, 1);
+}
+
+#[test]
+fn present_rotates_storage_without_changing_the_identity_of_held_sequential_views() {
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::Sequential,
+        Output::Window {
+            handle: 19,
+            extent: [2, 2],
+        },
+    );
+    let zero = chain.get_buffer(0).unwrap();
+    let one = chain.get_buffer(1).unwrap();
+    let first = zero.storage_id();
+    let second = one.storage_id();
+
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_DO_NOT_SEQUENCE)),
+        Ok(PresentStatus::Ignored),
+    );
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_TEST)),
+        Ok(PresentStatus::Tested)
+    );
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_RESTART)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(chain.present_count(), 0);
+    assert!(renderer.shown.is_empty());
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    assert_eq!(renderer.shown, [first]);
+    assert_eq!(chain.present_count(), 1);
+    assert!(zero.same_object(&chain.get_buffer(0).unwrap()));
+    assert!(one.same_object(&chain.get_buffer(1).unwrap()));
+    assert_eq!(zero.storage_id(), second);
+    assert_eq!(one.storage_id(), first);
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_DO_NOT_SEQUENCE)),
+        Ok(PresentStatus::Presented)
+    );
+    assert_eq!(zero.storage_id(), second);
+    assert_eq!(renderer.shown, [first, second]);
+    assert_eq!(chain.present_count(), 2);
+}
+
+#[test]
+fn full_chain_drops_no_frames_and_wakes_on_visibility_or_device_loss() {
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::Sequential,
+        Output::Window {
+            handle: 19,
+            extent: [2, 2],
+        },
+    );
+    let receipt = BlitCompletion::default();
+    let hidden = BlitCompletion::default();
+    renderer.receipt = Some(receipt.clone());
+    renderer.hidden = Some(hidden.clone());
+
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    {
+        let mut more = std::pin::pin!(chain.present(&mut renderer, 0, 0));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(more.as_mut().poll(&mut context).is_pending());
+        hidden.complete();
+        assert_eq!(
+            more.as_mut().poll(&mut context),
+            Poll::Ready(Ok(PresentStatus::Occluded))
+        );
+    }
+    assert_eq!(chain.present_count(), 2);
+    assert_eq!(renderer.shown.len(), 2);
+    renderer.hidden = None;
+
+    let loss = renderer.loss.clone();
+    {
+        let mut more = std::pin::pin!(chain.present(&mut renderer, 0, 0));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(more.as_mut().poll(&mut context).is_pending());
+        loss.report();
+        assert_eq!(
+            more.as_mut().poll(&mut context),
+            Poll::Ready(Err(Error::DEVICE_REMOVED))
+        );
+    }
+    receipt.complete();
+    assert_eq!(chain.present_count(), 2);
+    assert_eq!(renderer.shown.len(), 2);
 }

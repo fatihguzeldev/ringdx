@@ -1,6 +1,9 @@
 use super::{Device, Error, Factory, Result};
 use crate::graphics::{Image, PixelFormat, Renderer};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
+
+pub(super) mod present;
+use present::PresentState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapEffect {
@@ -35,9 +38,9 @@ pub struct ResizeBuffers {
 #[derive(Clone)]
 pub struct BackBuffer {
     // Only guest-visible views clone this lease. The renderer retains Image alone.
-    lease: Rc<Image>,
+    lease: Rc<BufferGeneration>,
     device: Device,
-    writable: bool,
+    index: usize,
 }
 
 impl BackBuffer {
@@ -46,7 +49,7 @@ impl BackBuffer {
     }
 
     pub(crate) fn image(&self) -> &Image {
-        &self.lease
+        self.lease.image(self.index)
     }
 
     pub fn extent(&self) -> [u32; 2] {
@@ -58,11 +61,30 @@ impl BackBuffer {
     }
 
     pub fn is_writable(&self) -> bool {
-        self.writable
+        self.index == 0
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.lease, &other.lease)
+        self.index == other.index && Rc::ptr_eq(&self.lease, &other.lease)
+    }
+}
+
+struct BufferGeneration {
+    physical: Vec<Image>,
+    first: Cell<usize>,
+}
+
+impl BufferGeneration {
+    fn image(&self, index: usize) -> &Image {
+        let index = self.first.get() + index;
+        let len = self.physical.len();
+        &self.physical[if index < len { index } else { index - len }]
+    }
+
+    fn rotate(&self) {
+        let next = self.first.get() + 1;
+        self.first
+            .set(if next == self.physical.len() { 0 } else { next });
     }
 }
 
@@ -71,7 +93,8 @@ pub struct SwapChain {
     desc: SwapChainDesc,
     output: Output,
     generation: u64,
-    buffers: Vec<Rc<Image>>,
+    buffers: Rc<BufferGeneration>,
+    presentation: PresentState,
 }
 
 impl Factory {
@@ -84,7 +107,8 @@ impl Factory {
         if !self.same_object(device.adapter().parent()) {
             return Err(Error::INVALID_CALL);
         }
-        let desc = checked_desc(device, renderer, desc)?;
+        device.check_renderer(renderer)?;
+        let desc = checked_desc(renderer, desc)?;
         if let Output::Window { handle, .. } = desc.output {
             renderer
                 .with_present_window(handle, 0, |_| Ok(()))
@@ -97,6 +121,7 @@ impl Factory {
             output: desc.output,
             generation: 1,
             buffers,
+            presentation: PresentState::default(),
         })
     }
 }
@@ -116,14 +141,14 @@ impl SwapChain {
 
     pub fn get_buffer(&self, index: u32) -> Result<BackBuffer> {
         self.device.check_live()?;
-        let lease = self
-            .buffers
-            .get(index as usize)
-            .ok_or(Error::INVALID_CALL)?;
+        let index = index as usize;
+        if index >= self.buffers.physical.len() {
+            return Err(Error::INVALID_CALL);
+        }
         Ok(BackBuffer {
-            lease: lease.clone(),
+            lease: self.buffers.clone(),
             device: self.device.clone(),
-            writable: index == 0,
+            index,
         })
     }
 
@@ -144,7 +169,6 @@ impl SwapChain {
         self.check_replaceable()?;
         let generation = self.generation.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
         let desc = checked_desc(
-            &self.device,
             renderer,
             SwapChainDesc {
                 width: request.width,
@@ -164,15 +188,12 @@ impl SwapChain {
         self.buffers = buffers;
         self.desc = desc;
         self.generation = generation;
+        self.presentation.has_current = false;
         Ok(())
     }
 
     fn check_replaceable(&self) -> Result<()> {
-        if self
-            .buffers
-            .iter()
-            .any(|slot| Rc::strong_count(slot) > 1 || slot.leased())
-        {
+        if Rc::strong_count(&self.buffers) > 1 || self.buffers.physical.iter().any(Image::leased) {
             Err(Error::INVALID_CALL)
         } else {
             Ok(())
@@ -180,12 +201,7 @@ impl SwapChain {
     }
 }
 
-fn checked_desc(
-    device: &Device,
-    renderer: &impl Renderer,
-    mut desc: SwapChainDesc,
-) -> Result<SwapChainDesc> {
-    device.check_renderer(renderer)?;
+fn checked_desc(renderer: &impl Renderer, mut desc: SwapChainDesc) -> Result<SwapChainDesc> {
     if let Output::Window { handle, extent } = desc.output {
         if handle == 0 {
             return Err(Error::INVALID_CALL);
@@ -214,7 +230,7 @@ async fn prepare(
     device: &Device,
     renderer: &mut impl Renderer,
     desc: SwapChainDesc,
-) -> Result<Vec<Rc<Image>>> {
+) -> Result<Rc<BufferGeneration>> {
     let count = match desc.effect {
         SwapEffect::Discard => 1,
         SwapEffect::Sequential => desc.buffer_count as usize,
@@ -231,7 +247,10 @@ async fn prepare(
         .while_live(renderer.prepare_images(&images))
         .await?
         .map_err(|error| device.render_error(error))?;
-    Ok(images.into_iter().map(Rc::new).collect())
+    Ok(Rc::new(BufferGeneration {
+        physical: images,
+        first: Cell::new(0),
+    }))
 }
 
 #[cfg(test)]

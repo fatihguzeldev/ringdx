@@ -1,6 +1,7 @@
+use super::swap_chain::present::PendingPresents;
 use super::{Error, Result};
 use crate::graphics::{DeviceLoss, Renderer};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdapterDesc {
@@ -82,6 +83,7 @@ struct DeviceState {
     adapter: Adapter,
     has_backend: bool,
     loss: DeviceLoss,
+    presents: RefCell<PendingPresents>,
 }
 
 #[derive(Clone)]
@@ -94,6 +96,7 @@ impl Device {
             adapter,
             has_backend: backend.is_some(),
             loss: backend.unwrap_or_default(),
+            presents: RefCell::default(),
         }))
     }
 
@@ -107,6 +110,7 @@ impl Device {
 
     pub(crate) fn check_live(&self) -> Result<()> {
         if self.0.loss.is_lost() {
+            self.presents().clear();
             Err(Error::DEVICE_REMOVED)
         } else {
             Ok(())
@@ -126,6 +130,10 @@ impl Device {
         }
     }
 
+    pub(super) fn presents(&self) -> std::cell::RefMut<'_, PendingPresents> {
+        self.0.presents.borrow_mut()
+    }
+
     pub(super) fn loss(&self) -> &DeviceLoss {
         &self.0.loss
     }
@@ -134,6 +142,7 @@ impl Device {
         let error = Error::from(error);
         if error == Error::DEVICE_REMOVED {
             self.0.loss.report();
+            self.presents().clear();
         }
         error
     }

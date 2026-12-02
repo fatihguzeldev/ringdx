@@ -144,11 +144,17 @@ fn software_fragment(item:u32, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:v
         "/* SOFTWARE_STATISTIC_FIELDS */",
         "padding: u32, statistics: array<atomic<u32>, 22>,",
     );
-    let module = naga::front::wgsl::parse_str(&source).unwrap();
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .unwrap();
+    for count in [0, 8] {
+        let variant = source.replace(
+            "const RASTER_EXTRA_CLIP_PLANES = 0u;",
+            &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
+        );
+        let module = naga::front::wgsl::parse_str(&variant).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }

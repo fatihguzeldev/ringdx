@@ -410,6 +410,7 @@ impl ConstantBuffer {
 pub(crate) struct SoftwareStages {
     pub vertex: SoftwareVertex,
     pub pixel: Option<Rc<crate::shaders::dxbc::Shader>>,
+    pub clips_or_culls: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -468,13 +469,9 @@ pub struct Pipeline {
 impl Pipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn clips_or_culls(&self) -> bool {
-        self.software.as_ref().is_some_and(|stages| {
-            stages
-                .vertex
-                .outputs()
-                .iter()
-                .any(|output| output.system_value.is_clip_or_cull())
-        })
+        self.software
+            .as_ref()
+            .is_some_and(|stages| stages.clips_or_culls)
     }
 
     #[cfg(target_arch = "wasm32")]

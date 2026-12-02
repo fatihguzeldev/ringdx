@@ -255,8 +255,10 @@ impl Device {
                     && desc.height.is_multiple_of(4)
                     && TextureBind::SHADER_RESOURCE.contains(desc.bind)
                     && desc.usage != TextureUsage::Dynamic => {}
-            PixelFormat::Z16 | PixelFormat::Z24S8
-                if dimension == TextureDimension::D2
+            format
+                if format.attachment_depth()
+                    && self.supports_depth_format(format)
+                    && dimension == TextureDimension::D2
                     && desc.bind == TextureBind::DEPTH_STENCIL
                     && desc.usage == TextureUsage::Default
                     && desc.mip_levels == 1
@@ -292,6 +294,14 @@ impl Device {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(allocation)),
         })
+    }
+
+    fn supports_depth_format(&self, format: PixelFormat) -> bool {
+        matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
+            || self
+                .feature_level()
+                .is_none_or(|level| level >= FeatureLevel::Level10_0)
+                && self.2.formats.texture_roles(format) & super::queries::FORMAT_DEPTH_STENCIL != 0
     }
 
     fn supports_typed_2d(&self, desc: Texture2DDesc, dimension: TextureDimension) -> bool {

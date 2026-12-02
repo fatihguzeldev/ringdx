@@ -214,7 +214,8 @@ impl Renderer {
                         | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
                         | wgpu::Features::FLOAT32_FILTERABLE
                         | wgpu::Features::FLOAT32_BLENDABLE
-                        | wgpu::Features::RG11B10UFLOAT_RENDERABLE),
+                        | wgpu::Features::RG11B10UFLOAT_RENDERABLE
+                        | wgpu::Features::DEPTH32FLOAT_STENCIL8),
                 required_limits: limits,
                 ..Default::default()
             })
@@ -384,6 +385,9 @@ impl Renderer {
         } else {
             image::format(img)?
         };
+        if !self.device.features().contains(format.required_features()) {
+            return Err(RenderError::Unsupported);
+        }
         let multisampled = img.sample_count() != 1;
         if multisampled && !overwrite && img.revision() != 0 {
             // Sample contents cannot be restored from resolved CPU bytes.
@@ -765,12 +769,19 @@ impl Render for Renderer {
         let multisample =
             |format: wgpu::TextureFormat| format.guaranteed_format_features(features).flags;
         // WebGPU may compare depth24plus-stencil8 values at float32 precision.
-        if format == PixelFormat::Z16 {
+        let depth_format = match format {
+            PixelFormat::Z16 => Some(wgpu::TextureFormat::Depth16Unorm),
+            PixelFormat::Z32Float => Some(wgpu::TextureFormat::Depth32Float),
+            PixelFormat::Z32FloatS8 if features.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) => {
+                Some(wgpu::TextureFormat::Depth32FloatStencil8)
+            }
+            _ => None,
+        };
+        if let Some(format) = depth_format {
             return TextureSupport {
                 texture_2d: true,
                 depth_stencil: true,
-                sample_count_four: multisample(wgpu::TextureFormat::Depth16Unorm)
-                    .contains(Flags::MULTISAMPLE_X4),
+                sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
                 ..Default::default()
             };
         }
@@ -1090,7 +1101,7 @@ impl Render for Renderer {
         stencil: Option<u8>,
     ) -> Result<()> {
         if !depth.format().attachment_depth()
-            || stencil.is_some() && depth.format() != PixelFormat::Z24S8
+            || stencil.is_some() && !depth.format().has_stencil()
             || z.is_some_and(|z| !(0.0..=1.0).contains(&z))
         {
             return Err(RenderError::InvalidCall);
@@ -1099,7 +1110,7 @@ impl Render for Renderer {
             return Ok(());
         }
         self.flush()?;
-        let overwrite = z.is_some() && (stencil.is_some() || depth.format() == PixelFormat::Z16);
+        let overwrite = z.is_some() && (stencil.is_some() || !depth.format().has_stencil());
         let resource = self.realize(depth, overwrite)?;
         let z = if depth.format() == PixelFormat::Z24S8 && depth.sample_count() == 1 {
             z.map(|z| {

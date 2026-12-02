@@ -521,6 +521,8 @@ async fn verify_dxbc_texture(
         .set_shader_resource(ShaderStage::Pixel, 0, Some(&last_level))
         .map_err(js)?;
 
+    verify_float_dsv(renderer, device, target).await?;
+
     let (width, height) = target.resource().dimensions();
     let depth_texture = device
         .create_texture_2d(
@@ -1072,4 +1074,116 @@ async fn verify_multisample_resolve(
         }
     }
     mapped.unmap().map_err(js)
+}
+
+async fn verify_float_dsv(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    restore_target: &ringdx::direct3d11::RenderTargetView,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            CpuAccess, DepthStencilDesc, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+        },
+        graphics::{Compare, StencilOp, StencilState},
+    };
+    let context = device.immediate_context();
+    let (width, height) = restore_target.resource().dimensions();
+    let desc = Texture2DDesc {
+        width,
+        height,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let color = device.create_texture_2d(desc, None).map_err(js)?;
+    let target = device.create_render_target_view(&color).map_err(js)?;
+    let readback = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    for (native, format) in [(40, PixelFormat::Z32Float), (20, PixelFormat::Z32FloatS8)] {
+        if native == 20 && device.check_format_support(native).map_err(js)? == 0 {
+            continue;
+        }
+        let depth = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    format,
+                    bind: TextureBind::DEPTH_STENCIL,
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        let stencil_face = StencilState {
+            test: Compare::Equal,
+            fail: StencilOp::Keep,
+            depth_fail: StencilOp::Keep,
+            pass: StencilOp::Keep,
+            read_mask: 0xff,
+            write_mask: 0,
+        };
+        let state = device
+            .create_depth_stencil_state(DepthStencilDesc {
+                stencil: format.has_stencil().then_some([stencil_face; 2]),
+                ..Default::default()
+            })
+            .map_err(js)?;
+        context
+            .set_render_targets(Some(&target), Some(&depth))
+            .map_err(js)?;
+        context
+            .set_depth_stencil_state(Some(&state), 12)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        context
+            .clear_depth_stencil_view(
+                renderer,
+                &depth,
+                Some(f32::from_bits(0.5f32.to_bits() + 1)),
+                format.has_stencil().then_some(12),
+            )
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .clear_depth_stencil_view(
+                renderer,
+                &depth,
+                Some(0.5),
+                format.has_stencil().then_some(12),
+            )
+            .map_err(js)?;
+        context.draw(renderer, 3, 3).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &readback, &color)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let offset = |x| ((height * 3 / 4) * map.row_pitch() + x * 4) as usize;
+        let left = &map.bytes().unwrap()[offset(width / 8)..][..4];
+        let right = &map.bytes().unwrap()[offset(width * 7 / 8)..][..4];
+        if left != [255, 255, 0, 255] || right != [0, 0, 255, 255] {
+            return Err(js(format!(
+                "Float depth and stencil tests differed: {format:?} {left:?} {right:?}"
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+    context
+        .set_render_target(Some(restore_target))
+        .map_err(js)?;
+    context.set_depth_stencil_state(None, 0).map_err(js)
 }

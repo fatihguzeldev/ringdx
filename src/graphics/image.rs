@@ -39,6 +39,8 @@ pub enum PixelFormat {
     Stencil8Lockable,
     Z16,
     Z24S8,
+    Z32Float,
+    Z32FloatS8,
 }
 
 impl PixelFormat {
@@ -46,6 +48,7 @@ impl PixelFormat {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Compressed(_) => 0,
+            Self::Z32FloatS8 => 8,
             Self::Typed(format) => format.bytes_per_pixel(),
             Self::Index8 | Self::Stencil8Lockable | Self::R8Unorm | Self::A8Unorm => 1,
             Self::Rgb555
@@ -63,6 +66,7 @@ impl PixelFormat {
             | Self::Argb8888Srgb
             | Self::Abgr8888Srgb
             | Self::Z24S8
+            | Self::Z32Float
             | Self::Z32FloatLockable
             | Self::Z32Lockable => 4,
         }
@@ -183,8 +187,15 @@ impl PixelFormat {
             Self::Z16Lockable | Self::Z32FloatLockable | Self::Z32Lockable | Self::Stencil8Lockable
         )
     }
+    pub const fn has_stencil(self) -> bool {
+        matches!(self, Self::Z24S8 | Self::Z32FloatS8)
+    }
+
     pub const fn attachment_depth(self) -> bool {
-        matches!(self, Self::Z16 | Self::Z24S8)
+        matches!(
+            self,
+            Self::Z16 | Self::Z24S8 | Self::Z32Float | Self::Z32FloatS8
+        )
     }
 }
 
@@ -441,6 +452,8 @@ impl Image {
                     | PixelFormat::Typed(_)
                     | PixelFormat::Z16
                     | PixelFormat::Z24S8
+                    | PixelFormat::Z32Float
+                    | PixelFormat::Z32FloatS8
             )
     }
 

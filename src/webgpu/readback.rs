@@ -16,7 +16,10 @@ impl Renderer {
         let gpu = self.gpu(image)?;
         self.flush()?;
         let revision = image.revision();
-        let depth = image.format() == PixelFormat::Z16;
+        if image.format() == PixelFormat::Z32FloatS8 {
+            return Err(RenderError::Unsupported);
+        }
+        let depth = matches!(image.format(), PixelFormat::Z16 | PixelFormat::Z32Float);
 
         let pixel_bytes = if depth || matches!(image.format(), PixelFormat::Typed(_)) {
             image.format().bytes_per_pixel()

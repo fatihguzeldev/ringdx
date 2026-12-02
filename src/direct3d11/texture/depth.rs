@@ -1,8 +1,5 @@
 use super::{Device, Error, ImmediateContext, Result, Texture2D, TextureBind};
-use crate::{
-    direct3d11::AttachmentState,
-    graphics::{PixelFormat, Renderer},
-};
+use crate::{direct3d11::AttachmentState, graphics::Renderer};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -63,7 +60,7 @@ impl ImmediateContext {
         self.0.dxgi_device().check_renderer(renderer)?;
         if !self.0.same_object(&view.0)
             || depth.is_some_and(f32::is_nan)
-            || stencil.is_some() && view.1.image().format() != PixelFormat::Z24S8
+            || stencil.is_some() && !view.1.image().format().has_stencil()
         {
             return Err(Error::INVALID_ARGUMENT);
         }

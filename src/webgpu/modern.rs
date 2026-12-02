@@ -306,7 +306,7 @@ impl Renderer {
         }
         let depth_format = if let Some(depth) = draw.depth {
             if !depth.format().attachment_depth()
-                || draw.raster.stencil.is_some() && depth.format() != PixelFormat::Z24S8
+                || draw.raster.stencil.is_some() && !depth.format().has_stencil()
             {
                 return Err(RenderError::InvalidCall);
             }

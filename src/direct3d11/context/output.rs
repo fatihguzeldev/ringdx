@@ -167,7 +167,7 @@ impl OutputBindings {
             raster.depth_test = depth_state.depth_compare;
             raster.depth_write = depth_state.depth_write;
         }
-        if depth == Some(crate::graphics::PixelFormat::Z24S8)
+        if depth.is_some_and(crate::graphics::PixelFormat::has_stencil)
             && let Some([front, back]) = depth_state.stencil
         {
             let (cw, ccw) = if rasterizer.front_counter_clockwise {

@@ -92,6 +92,8 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
     Ok(match image.format() {
         PixelFormat::Z16 => wgpu::TextureFormat::Depth16Unorm,
         PixelFormat::Z24S8 => wgpu::TextureFormat::Depth24PlusStencil8,
+        PixelFormat::Z32Float => wgpu::TextureFormat::Depth32Float,
+        PixelFormat::Z32FloatS8 => wgpu::TextureFormat::Depth32FloatStencil8,
         f if matches!(
             f,
             PixelFormat::Index8 | PixelFormat::Compressed(_) | PixelFormat::Typed(_)
@@ -204,6 +206,9 @@ pub(super) fn upload(
                         );
                         packed.len() as u64
                     }
+                }
+                PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => {
+                    return Err(RenderError::Unsupported);
                 }
                 PixelFormat::Typed(_) => {
                     write(

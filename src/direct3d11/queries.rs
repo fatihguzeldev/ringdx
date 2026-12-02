@@ -99,8 +99,10 @@ const fn typed(format: Typed) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Typed(format))
 }
 
-const TEXTURE_FORMATS: [(u32, PixelFormat); 65] = [
+const TEXTURE_FORMATS: [(u32, PixelFormat); 67] = [
+    (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
+    (40, PixelFormat::Z32Float),
     (29, PixelFormat::Abgr8888Srgb),
     (45, PixelFormat::Z24S8),
     (49, PixelFormat::Rg8Unorm),
@@ -217,6 +219,11 @@ impl FormatSupport {
             .find(|(_, (id, _))| *id == format)
             .map_or(0, |(index, (_, format))| {
                 let roles = self.textures[index];
+                if matches!(format, PixelFormat::Z32Float | PixelFormat::Z32FloatS8)
+                    && level.is_some_and(|level| level <= FeatureLevel::Level9_3)
+                {
+                    return 0;
+                }
                 if let PixelFormat::Typed(typed) = format
                     && !super::texture::typed_available(level, *typed)
                 {

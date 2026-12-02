@@ -93,7 +93,9 @@ fn format_words(format: PixelFormat) -> [u32; 6] {
         | PixelFormat::R8Unorm
         | PixelFormat::A8Unorm
         | PixelFormat::Compressed(_)
-        | PixelFormat::Typed(_) => [0; 6],
+        | PixelFormat::Typed(_)
+        | PixelFormat::Z32Float
+        | PixelFormat::Z32FloatS8 => [0; 6],
     }
 }
 pub(super) fn write_format(data: &mut [u8], at: usize, format: PixelFormat) {

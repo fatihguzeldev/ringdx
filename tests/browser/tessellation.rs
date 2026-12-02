@@ -619,6 +619,7 @@ impl Probe {
         let source = device.create_buffer(BufferDesc {
             byte_width: size_of_val(&vertices) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
+        let mut full_paged = None;
         if resource == StageResources::Constants {
             let constant = |data: [f32; 4]| {
                 device.create_buffer(
@@ -662,6 +663,7 @@ impl Probe {
                     context.set_stage_buffer_resource(stage, slot, Some(&view)).map_err(js)?;
                 }
             }
+            full_paged = Some((buffer, 9 * words));
         } else if resource == StageResources::WideBuffers {
             for (stage, value) in [(ResourceStage::Hull, 1f32/128.), (ResourceStage::Domain, 1./256.), (ResourceStage::Geometry, 1./512.)] {
                 let data = [[value, 0., 0., 0.]; 128];
@@ -785,6 +787,24 @@ impl Probe {
             let offset = map.row_pitch() as usize + 4;
             if map.bytes().unwrap()[offset..offset+4] != expected {
                 return Err(js(format!("Extended-stage resource commands ({resource:?}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        if let Some((buffer, words)) = full_paged {
+            for (offset, stage) in [(0, ResourceStage::Hull), (4, ResourceStage::Domain), (8, ResourceStage::Geometry)] {
+                let view = device.create_buffer_shader_resource_view(&buffer, offset..words).map_err(js)?;
+                context.set_stage_buffer_resource(stage, 0, Some(&view)).map_err(js)?;
+                for slot in 1..9 {
+                    context.set_stage_buffer_resource(stage, slot, None).map_err(js)?;
+                }
+            }
+            context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(|error| js(format!("Individual 144 MiB graphics SRVs: {error:?}")))?;
+            context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let offset = map.row_pitch() as usize + 4;
+            if map.bytes().unwrap()[offset..offset + 4] != [8, 16, 4, 0] {
+                return Err(js(format!("Individual 144 MiB graphics SRVs returned {:?}", &map.bytes().unwrap()[offset..offset + 4])));
             }
             map.unmap().map_err(js)?;
         }

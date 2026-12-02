@@ -1,4 +1,7 @@
-use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, storage_copy_range, storage_range};
+use super::{
+    BOUNDS_COUNT, BoundBuffer, Renderer, Result, aligned_storage_copy_range, storage_copy_range,
+    storage_range_at_alignment,
+};
 use crate::{
     graphics::{RenderError, modern::StorageView},
     shaders::dxbc::{
@@ -50,8 +53,21 @@ pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+pub(super) fn requires_individual_paging(
+    declarations: impl Iterator<Item = StorageUse>,
+    views: &[Option<StorageView>],
+    limits: &wgpu::Limits,
+) -> bool {
+    let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
+    declarations
+        .filter_map(|entry| views.get(entry.slot as usize)?.as_ref())
+        .any(|view| {
+            aligned_storage_copy_range(view, alignment).1 > limits.max_storage_buffer_binding_size
+        })
+}
+
 pub(super) fn requires_paging(
-    declarations: &[StorageUse],
+    declarations: impl Iterator<Item = StorageUse>,
     views: &[Option<StorageView>],
     limits: &wgpu::Limits,
 ) -> bool {
@@ -60,10 +76,7 @@ pub(super) fn requires_paging(
     let limit = limits
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
-    for view in declarations
-        .iter()
-        .filter_map(|entry| views.get(entry.slot as usize)?.as_ref())
-    {
+    for view in declarations.filter_map(|entry| views.get(entry.slot as usize)?.as_ref()) {
         let (offset, bytes) = storage_copy_range(view);
         if seen.insert((view.buffer.id(), offset, bytes)) {
             size += bytes;
@@ -73,6 +86,13 @@ pub(super) fn requires_paging(
         }
     }
     false
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Paging {
+    Disabled,
+    WhenNeeded,
+    Required,
 }
 
 struct Copy {
@@ -172,7 +192,7 @@ impl Renderer {
         views: &[Option<StorageView>],
         constants: Vec<(wgpu::Buffer, u64)>,
         bounds: &mut [[u32; 4]; BOUNDS_COUNT],
-        allow_paging: bool,
+        paging: Paging,
     ) -> Result<Arena> {
         let mut copies = Vec::with_capacity(constants.len());
         let mut packed = HashMap::new();
@@ -195,8 +215,8 @@ impl Renderer {
             let Some(view) = views.get(slot).and_then(Option::as_ref) else {
                 continue;
             };
-            let (_, _, mut range) = storage_range(view, declaration.access, &self.limits)?;
-            let (offset, size) = storage_copy_range(view);
+            let (offset, size, mut range) =
+                storage_range_at_alignment(view, declaration.access, 4)?;
             let key = (view.buffer.id(), offset, size);
             if let Some(&existing) = packed.get(&key) {
                 range[0] = existing;
@@ -222,9 +242,9 @@ impl Renderer {
         if CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
-        if bytes > limit {
+        if bytes > limit || paging == Paging::Required {
             let layers = (bytes / 4).div_ceil(PAGE_WORDS) as u32;
-            if !allow_paging
+            if paging == Paging::Disabled
                 || self.limits.max_texture_dimension_2d < PAGE_EDGE
                 || layers > self.limits.max_texture_array_layers
             {

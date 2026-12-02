@@ -57,9 +57,14 @@ pub(in crate::webgpu) fn budget(
     )?
     .bindings;
     let fixed = fixed_storage + spilled.count_ones();
-    let packed =
-        fixed + srvs.len() as u32 > limits.max_storage_buffers_per_shader_stage && !srvs.is_empty();
-    let paged = packed && capture_buffers::requires_paging(srvs, bound, limits);
+    let individual_paging =
+        capture_buffers::requires_individual_paging(srvs.iter().copied(), bound, limits);
+    let packed = individual_paging
+        || fixed + srvs.len() as u32 > limits.max_storage_buffers_per_shader_stage
+            && !srvs.is_empty();
+    let paged = packed
+        && (individual_paging
+            || capture_buffers::requires_paging(srvs.iter().copied(), bound, limits));
     if packed && EXTENDED_STAGE_SRV_ARENA >= limits.max_bindings_per_bind_group {
         return Err(RenderError::Unsupported);
     }
@@ -203,7 +208,11 @@ impl Renderer {
                 views,
                 Vec::new(),
                 &mut bounds,
-                paged,
+                if paged {
+                    capture_buffers::Paging::Required
+                } else {
+                    capture_buffers::Paging::Disabled
+                },
             )?;
             let mut encoder = self.device.create_command_encoder(&Default::default());
             arena.gather(&mut encoder);

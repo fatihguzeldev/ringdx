@@ -39,7 +39,34 @@ impl Probe {
         if map.bytes().unwrap() != 315u32.to_le_bytes() {
             return Err(js(format!("144 MiB paged resource file returned {:?}", map.bytes())));
         }
-        map.unmap().map_err(js)
+        map.unmap().map_err(js)?;
+
+        let full = device.create_buffer_shader_resource_view(&buffer, 0..9 * words).map_err(js)?;
+        ctx.set_compute_shader_resource(0, Some(&full)).map_err(js)?;
+        for slot in 1..9 {
+            ctx.set_compute_shader_resource(slot, None).map_err(js)?;
+        }
+        let one = device.create_compute_shader(&modern_shader_bytes::compute_buffer_srv_file(1)).map_err(js)?;
+        for (name, program) in [("wide", &shader), ("one", &one)] {
+            ctx.set_compute_shader(Some(program)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1])
+                .map_err(|error| js(format!("144 MiB individual {name}-register compute SRV: {error:?}")))?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != 7u32.to_le_bytes() {
+                return Err(js(format!("144 MiB individual {name}-register compute SRV returned {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        ctx.update_buffer_region(renderer, &buffer, 0, &19u32.to_le_bytes()).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != 19u32.to_le_bytes() {
+            return Err(js(format!("144 MiB repeated SRV after update returned {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        Ok(())
     }
 
     pub async fn verify_d3d11_compute_combined_bindings(&mut self) -> Result<(), JsValue> {

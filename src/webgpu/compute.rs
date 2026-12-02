@@ -221,10 +221,23 @@ impl Renderer {
         let buffer_srvs = shader.buffer_srv_count() as u32;
         let spill = uniforms::spill_bindings(&self.limits, constants, uniforms)?;
         let max_storage = self.limits.max_storage_buffers_per_shader_stage;
-        let packed_srvs =
-            buffer_srvs > 1 && storage + fixed_storage + spill.bindings.count_ones() > max_storage;
+        let individual_paging = capture_buffers::requires_individual_paging(
+            shader.buffer_srvs(),
+            dispatch.shader_resources,
+            &self.limits,
+        );
+        let packed_srvs = individual_paging
+            || buffer_srvs > 1
+                && storage + fixed_storage + spill.bindings.count_ones() > max_storage;
+        let paged_srvs = packed_srvs
+            && (individual_paging
+                || capture_buffers::requires_paging(
+                    shader.buffer_srvs(),
+                    dispatch.shader_resources,
+                    &self.limits,
+                ));
         let physical_storage_count = if packed_srvs {
-            storage - buffer_srvs + 1
+            storage - buffer_srvs + u32::from(!paged_srvs)
         } else {
             storage
         };
@@ -331,7 +344,11 @@ impl Renderer {
                 dispatch.shader_resources,
                 arena_constants,
                 &mut bounds,
-                true,
+                if paged_srvs {
+                    capture_buffers::Paging::Required
+                } else {
+                    capture_buffers::Paging::WhenNeeded
+                },
             )?;
             buffers.extend(arena.binding());
             Some(arena)
@@ -1059,6 +1076,19 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     let srvs = shader.buffer_srv_count() as u32;
     let minimum_storage = storage_count - srvs + u32::from(srvs != 0);
     let counters = uses_counters(shader);
+    let storage = minimum_storage + u32::from(counters);
+    let fits_storage = storage <= limits.max_storage_buffers_per_shader_stage
+        || srvs != 0
+            && storage - 1 <= limits.max_storage_buffers_per_shader_stage
+            && (capture_buffers::requires_individual_paging(
+                shader.buffer_srvs(),
+                dispatch.shader_resources,
+                limits,
+            ) || capture_buffers::requires_paging(
+                shader.buffer_srvs(),
+                dispatch.shader_resources,
+                limits,
+            ));
     if group
         .into_iter()
         .zip(group_limits)
@@ -1067,7 +1097,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         || shader.workgroup_storage_bytes() > limits.max_compute_workgroup_storage_size
         || matches!(dispatch.groups, DispatchGroups::Direct(groups)
             if groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension))
-        || minimum_storage + u32::from(counters) > limits.max_storage_buffers_per_shader_stage
+        || !fits_storage
         || counters
             && (STORAGE_COUNTERS_BINDING >= limits.max_bindings_per_bind_group
                 || COUNTER_BYTES > limits.max_storage_buffer_binding_size)
@@ -1125,7 +1155,11 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         {
             return Err(RenderError::InvalidCall);
         }
-        storage_range(view, storage.access, limits)?;
+        if write {
+            storage_range(view, storage.access, limits)?;
+        } else {
+            storage_range_at_alignment(view, storage.access, 4)?;
+        }
         accesses.push((view.buffer.id(), write));
     }
     Ok(())
@@ -1135,6 +1169,19 @@ pub(super) fn storage_range(
     view: &StorageView,
     access: StorageAccess,
     limits: &wgpu::Limits,
+) -> Result<(u64, u64, [u32; 4])> {
+    let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
+    let (offset, size, bounds) = storage_range_at_alignment(view, access, alignment)?;
+    if size > limits.max_storage_buffer_binding_size {
+        return Err(RenderError::Unsupported);
+    }
+    Ok((offset, size, bounds))
+}
+
+fn storage_range_at_alignment(
+    view: &StorageView,
+    access: StorageAccess,
+    alignment: u64,
 ) -> Result<(u64, u64, [u32; 4])> {
     let texel = if let Some(format) = view.typed_format {
         let layout = format.buffer_view().ok_or(RenderError::InvalidCall)?;
@@ -1156,14 +1203,8 @@ pub(super) fn storage_range(
     {
         return Err(RenderError::InvalidCall);
     }
-    let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
-    let start = u64::from(view.offset);
-    let offset = start / alignment * alignment;
-    let base = start - offset;
-    let size = (base + u64::from(view.size)).next_multiple_of(4);
-    if size > limits.max_storage_buffer_binding_size {
-        return Err(RenderError::Unsupported);
-    }
+    let (offset, size) = aligned_storage_copy_range(view, alignment);
+    let base = u64::from(view.offset) - offset;
     let bounds = if let Some((stride, layout)) = texel {
         // Typed bounds count bytes. The last word packs stride, byte start, scalar width and codec.
         [
@@ -1182,8 +1223,12 @@ pub(super) fn storage_range(
 }
 
 pub(super) fn storage_copy_range(view: &StorageView) -> (u64, u64) {
+    aligned_storage_copy_range(view, 4)
+}
+
+fn aligned_storage_copy_range(view: &StorageView, alignment: u64) -> (u64, u64) {
     let start = u64::from(view.offset);
-    let offset = start & !3;
+    let offset = start / alignment * alignment;
     (
         offset,
         (start - offset + u64::from(view.size)).next_multiple_of(4),

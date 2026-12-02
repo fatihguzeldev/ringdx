@@ -429,8 +429,13 @@ pub fn compute_group_statistics_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn compute_all_buffer_srvs_shader() -> Vec<u8> {
+    compute_buffer_srv_file(128)
+}
+
+#[allow(dead_code)]
+pub fn compute_buffer_srv_file(count: u32) -> Vec<u8> {
     let mut code = Vec::new();
-    for slot in 0..128 {
+    for slot in 0..count {
         code.extend([0x0300_00a1, 0x0010_7000, slot]);
     }
     #[rustfmt::skip]
@@ -440,7 +445,7 @@ pub fn compute_all_buffer_srvs_shader() -> Vec<u8> {
         0x0200_0068, 1, 0x0400_009b, 1, 1, 1,
         0x0500_0036, 0x0010_0012, 0, 0x4001, 0,
     ]);
-    for slot in 0..128 {
+    for slot in 0..count {
         #[rustfmt::skip]
         code.extend([
             0x0700_00a5, 0x0010_0022, 0, 0x4001, 0, 0x0010_7006, slot,

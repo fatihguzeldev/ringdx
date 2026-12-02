@@ -521,7 +521,95 @@ async fn verify_modern_texture_shapes(
     verify_comparison_sampler(renderer, device, target).await?;
     verify_gather_sampler(renderer, device, target).await?;
     verify_integer_render_targets(renderer, device, target).await?;
-    verify_volume_transfers(renderer, device).await
+    verify_volume_transfers(renderer, device).await?;
+    verify_typeless_color_staging(renderer, device).await
+}
+
+async fn verify_typeless_color_staging(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{
+        CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage, queries::FORMAT_CPU_LOCKABLE,
+    };
+
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 4,
+        height: 4,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind(0),
+        usage: TextureUsage::Staging(CpuAccess::ReadWrite),
+    };
+    for format in [
+        1, 5, 9, 15, 23, 27, 33, 39, 48, 53, 60, 70, 73, 76, 79, 82, 90, 92, 94, 97,
+    ] {
+        assert_ne!(
+            device.check_format_support(format).map_err(js)? & FORMAT_CPU_LOCKABLE,
+            0,
+            "{format}"
+        );
+        let texture = device
+            .create_typeless_color_texture_2d(desc, format, 1, 1, None)
+            .map_err(js)?;
+        let mut mapping = context
+            .map_texture_2d(renderer, &texture, 0, 0, MapMode::ReadWrite)
+            .await
+            .map_err(js)?;
+        let row_bytes = texture.format().block_bytes() * 4 / texture.format().block_extent();
+        let block_rows = 4 / texture.format().block_extent();
+        let expected: Vec<u8> = (0..row_bytes * block_rows)
+            .map(|i| (i as u8).wrapping_mul(19).wrapping_add(5))
+            .collect();
+        assert_eq!(mapping.row_pitch(), row_bytes, "{format}");
+        mapping.bytes_mut().unwrap().copy_from_slice(&expected);
+        mapping.unmap().map_err(js)?;
+        let mapping = context
+            .map_texture_2d(renderer, &texture, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        assert_eq!(mapping.bytes(), Some(expected.as_slice()), "{format}");
+        mapping.unmap().map_err(js)?;
+    }
+
+    let source = device
+        .create_typeless_color_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+                ..desc
+            },
+            27,
+            1,
+            1,
+            None,
+        )
+        .map_err(js)?;
+    let target = device
+        .create_color_render_target_view(&source, 28, 0, 0..1)
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &target, [1., 0., 1., 0.])
+        .map_err(js)?;
+    let staging = device
+        .create_typeless_color_texture_2d(desc, 27, 1, 1, None)
+        .map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &staging, &source)
+        .map_err(js)?;
+    let mapping = context
+        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    assert!(
+        mapping
+            .bytes()
+            .unwrap()
+            .chunks_exact(4)
+            .all(|pixel| pixel == [255, 0, 255, 0])
+    );
+    mapping.unmap().map_err(js)
 }
 
 async fn verify_volume_transfers(

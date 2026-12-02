@@ -361,7 +361,21 @@ impl FormatSupport {
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
         use crate::graphics::modern::TextureAspect;
 
-        use super::DepthTextureFormat as Depth;
+        use super::{DepthTextureFormat as Depth, texture::ColorFamily};
+        let typeless_cpu_lock = ColorFamily::from_dxgi(format)
+            .map(ColorFamily::storage_format)
+            .filter(|&storage| {
+                level.is_none_or(|level| level >= FeatureLevel::Level10_0)
+                    && match storage {
+                        PixelFormat::Compressed(blocks) => {
+                            super::texture::compressed_available(level, blocks)
+                        }
+                        _ => true,
+                    }
+            })
+            .map_or(0, |storage| {
+                self.texture_roles(storage) & FORMAT_CPU_LOCKABLE
+            });
         if let Some(family) = Depth::from_shader_or_resource_dxgi(format) {
             let physical = family.pixel_format();
             let roles = self.texture_roles(physical);
@@ -369,7 +383,7 @@ impl FormatSupport {
                 || roles & FORMAT_DEPTH_STENCIL == 0
                 || level.is_some_and(|level| level < FeatureLevel::Level10_0)
             {
-                return 0;
+                return typeless_cpu_lock;
             }
             let mut support = FORMAT_TEXTURE1D
                 | FORMAT_TEXTURE2D
@@ -385,20 +399,21 @@ impl FormatSupport {
                     support |= FORMAT_MULTISAMPLE_LOAD;
                 }
             }
-            return support | self.sampler_roles(level, format, support);
+            return support | typeless_cpu_lock | self.sampler_roles(level, format, support);
         }
-        use super::texture::ColorFamily;
         let supports_cast = |family: ColorFamily| {
             family
                 .views()
                 .all(|view| self.texture_roles(view) & FORMAT_TEXTURE2D != 0)
         };
         if let Some(family) = ColorFamily::from_dxgi(format) {
-            let roles = self.texture_roles(family.storage_format());
+            let storage = family.storage_format();
+            let roles = self.texture_roles(storage);
             if roles & FORMAT_TEXTURE2D == 0
                 || level.is_some_and(|level| level < FeatureLevel::Level10_0)
+                || matches!(storage, PixelFormat::Compressed(blocks) if !super::texture::compressed_available(level, blocks))
             {
-                return 0;
+                return typeless_cpu_lock;
             }
             return (roles
                 & (FORMAT_TEXTURE1D
@@ -406,6 +421,7 @@ impl FormatSupport {
                     | FORMAT_TEXTURE3D
                     | FORMAT_TEXTURECUBE
                     | FORMAT_MIP))
+                | typeless_cpu_lock
                 | if supports_cast(family) {
                     FORMAT_CAST_WITHIN_BIT_LAYOUT
                 } else {

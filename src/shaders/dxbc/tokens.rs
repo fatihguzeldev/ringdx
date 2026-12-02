@@ -15,6 +15,7 @@ pub(super) enum Register {
     Temp(u32),
     Input(u32),
     Output(u32),
+    OutputDepth,
     ConstantBuffer { slot: u32, register: u32 },
     Resource(u32),
     Sampler(u32),
@@ -247,13 +248,15 @@ impl Step {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Program {
     pub version: (u8, u8),
     pub instructions: Vec<Step>,
     pub input_masks: [u8; MAX_SIGNATURE_REGISTERS],
     pub interpolation: [[u8; 4]; MAX_SIGNATURE_REGISTERS],
     pub written_outputs: [u8; MAX_SIGNATURE_REGISTERS],
+    pub declared_outputs: [u8; MAX_SIGNATURE_REGISTERS],
+    pub declared_depth: bool,
     pub temporaries: usize,
     pub constants: Vec<ComputeConstantBuffer>,
     pub textures: Vec<TextureUse>,
@@ -285,9 +288,13 @@ impl Defined {
         &mut self,
         target: (Register, u8),
         output_masks: &[u8; MAX_SIGNATURE_REGISTERS],
+        depth_declared: bool,
         at: usize,
     ) -> Result<(), ShaderError> {
         let (register, mask) = target;
+        if register == Register::OutputDepth && depth_declared {
+            return Ok(());
+        }
         let defined = match register {
             Register::Temp(index) => self.temps.get_mut(index as usize),
             Register::Output(index)
@@ -373,7 +380,7 @@ impl Cursor<'_> {
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
             (0, 0) if matches!(file, 6 | 7 | 13 | 30 | 36) && word & 0xff0 == 0 => Selection::Empty,
-            (1, 0) if matches!(file, 1 | 4 | 36) => Selection::Swizzle([0; 4]),
+            (1, 0) if matches!(file, 1 | 4 | 12 | 36) => Selection::Swizzle([0; 4]),
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
             (2, 1) => {
                 Selection::Swizzle(std::array::from_fn(|i| ((word >> (4 + i * 2)) & 3) as u8))
@@ -394,6 +401,7 @@ impl Cursor<'_> {
                 register: self.take()?,
             },
             (13, 0) if components == 0 => Register::Null,
+            (12, 0) if components == 1 => Register::OutputDepth,
             (30, 1) => Register::Uav(self.take()?),
             (32..=34 | 36, 0) => Register::ComputeInput(match file {
                 32 => ComputeInput::Dispatch,
@@ -401,7 +409,7 @@ impl Cursor<'_> {
                 34 => ComputeInput::Local,
                 _ => ComputeInput::Index,
             }),
-            (0..=2 | 4 | 6..=8 | 13 | 30 | 32..=34 | 36, _) => {
+            (0..=2 | 4 | 6..=8 | 12..=13 | 30 | 32..=34 | 36, _) => {
                 return Err(ShaderError::invalid(
                     at,
                     "invalid DXBC operand index dimensions",
@@ -429,6 +437,9 @@ impl Cursor<'_> {
 
 impl Operand {
     fn write_mask(&self, at: usize) -> Result<u8, ShaderError> {
+        if self.register == Register::OutputDepth && matches!(self.modifier, Modifier::Identity) {
+            return Ok(1);
+        }
         if let Selection::Mask(mask @ 1..=15) = self.selection
             && matches!(self.modifier, Modifier::Identity)
         {
@@ -579,6 +590,8 @@ impl Program {
             input_masks: [0; MAX_SIGNATURE_REGISTERS],
             interpolation: [[0; 4]; MAX_SIGNATURE_REGISTERS],
             written_outputs: [0; MAX_SIGNATURE_REGISTERS],
+            declared_outputs: [0; MAX_SIGNATURE_REGISTERS],
+            declared_depth: false,
             temporaries: 0,
             constants: Vec::new(),
             textures: Vec::new(),
@@ -826,6 +839,27 @@ impl Program {
                         File::Output
                     };
                     let operand = operands.operand()?;
+                    if operand.register == Register::OutputDepth {
+                        if code != 101
+                            || stage != Stage::Pixel
+                            || controls != 0
+                            || program.declared_depth
+                            || !output
+                                .iter()
+                                .any(|param| param.system_value == SystemValue::Depth)
+                        {
+                            return Err(ShaderError::invalid(at, "invalid DXBC depth declaration"));
+                        }
+                        operand.write_mask(at)?;
+                        program.declared_depth = true;
+                        if operands.position != operands.words.len() {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "unexpected trailing DXBC instruction operand",
+                            ));
+                        }
+                        continue;
+                    }
                     let mask = operand.write_mask(at)?;
                     let (signature, masks, register) = match (file, operand.register) {
                         (File::Input, Register::Input(index))
@@ -994,7 +1028,7 @@ impl Program {
                     }
                     program.read(&source, mask, &defined, &mut read_constants, at)?;
                     for destination in [sine, cosine].into_iter().flatten() {
-                        defined.write(destination, &output_masks, at)?;
+                        defined.write(destination, &output_masks, program.declared_depth, at)?;
                     }
                     program.instructions.push(Step::SinCos {
                         sine,
@@ -1179,7 +1213,12 @@ impl Program {
                     for source in values {
                         program.read(source, read, &defined, &mut read_constants, at)?;
                     }
-                    defined.write((destination.register, mask), &output_masks, at)?;
+                    defined.write(
+                        (destination.register, mask),
+                        &output_masks,
+                        program.declared_depth,
+                        at,
+                    )?;
                     program.instructions.push(Step::Write(Instruction {
                         operation,
                         destination: destination.register,
@@ -1213,6 +1252,7 @@ impl Program {
             .storage
             .retain(|binding| used_storage[binding.bounds_index() as usize]);
         program.written_outputs = defined.outputs;
+        program.declared_outputs = output_masks;
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);

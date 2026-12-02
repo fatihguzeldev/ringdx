@@ -18,6 +18,30 @@ pub fn compute_fill_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn mrt_depth_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0300_0065, 0x0010_2032, 2, // dcl_output o2.xy
+        0x0200_0065, 0x0000_c001, // dcl_output oDepth
+        0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, 0x3e80_0000, 0, 0, 0x3f80_0000,
+        0x0500_0036, 0x0010_2032, 2, 0x0000_4001, 0x3f00_0000, // mov o2.xy, l(0.5)
+        0x0400_0036, 0x0000_c001, 0x0000_4001, 0x3e80_0000, // mov oDepth, l(0.25)
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[],
+        &[
+            ("SV_Target", 64, 0),
+            ("SV_Target", 64, 2),
+            ("SV_Depth", 65, u32::MAX),
+        ],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn constant_vertex_shader() -> Vec<u8> {
     vertex(true, "POSITION")
 }
@@ -510,15 +534,17 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
     for (index, (name, system_value, register)) in elements.iter().enumerate() {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
-        let (component, mask) = if matches!(system_value, 6 | 8) {
-            (1, 1)
-        } else {
-            (3, 15)
+        let (semantic_index, component, mask) = match (*system_value, *register) {
+            (6 | 8, _) => (0, 1, 1),
+            (65, _) => (0, 3, 1),
+            (64, 2) => (2, 3, 3),
+            (64, target) => (target, 3, 15),
+            _ => (0, 3, 15),
         };
         let used = if is_input { mask << 8 } else { 0 };
         data[entry..entry + 24].copy_from_slice(&words(&[
             name_offset,
-            0,
+            semantic_index,
             *system_value,
             component,
             *register,

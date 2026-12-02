@@ -236,11 +236,13 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         let semantic_index = part.word(entry + 4)?;
         let system_value = match part.word(entry + 8)? {
             0 if semantic.eq_ignore_ascii_case("SV_Target") => SystemValue::Target,
+            0 if semantic.eq_ignore_ascii_case("SV_Depth") => SystemValue::Depth,
             0 => SystemValue::Arbitrary,
             1 => SystemValue::Position,
             6 => SystemValue::VertexId,
             8 => SystemValue::InstanceId,
             64 => SystemValue::Target,
+            65 => SystemValue::Depth,
             _ => return Err(ShaderError::unsupported(at + 8, "DXBC system semantic")),
         };
         let component_type = match part.word(entry + 12)? {
@@ -256,7 +258,12 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         };
         let location = part.word(entry + 16)?;
         let mask = part.word(entry + 20)? as u8;
-        if location >= 32 || !(1..=15).contains(&mask) {
+        let valid_location = if system_value == SystemValue::Depth {
+            tag.starts_with(b"OS") && location == u32::MAX
+        } else {
+            location < 32
+        };
+        if !valid_location || !(1..=15).contains(&mask) {
             return Err(ShaderError::invalid(
                 at + 16,
                 "invalid DXBC signature register or mask",

@@ -116,6 +116,9 @@ pub struct Pipeline {
     pub(crate) samplers: Vec<SamplerUse>,
     pub(crate) sample_pairs: Vec<SamplePair>,
     pub(crate) uses_texture_load: bool,
+    pub(crate) pixel_target_mask: u8,
+    pub(crate) pixel_target_write_masks: [u8; 8],
+    pub(crate) writes_depth: bool,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
@@ -148,6 +151,18 @@ impl Pipeline {
 
     pub fn uses_texture_load(&self) -> bool {
         self.uses_texture_load
+    }
+
+    pub fn pixel_target_mask(&self) -> u8 {
+        self.pixel_target_mask
+    }
+
+    pub fn pixel_target_write_masks(&self) -> [u8; 8] {
+        self.pixel_target_write_masks
+    }
+
+    pub fn writes_depth(&self) -> bool {
+        self.writes_depth
     }
 
     pub fn topology(&self) -> Assembly {

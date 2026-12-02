@@ -48,6 +48,38 @@ fn compute_uses_dispatch_thread_and_structured_uav_bounds() {
 }
 
 #[test]
+fn links_sparse_partial_color_targets_and_fragment_depth() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let code = fixtures::mrt_depth_pixel_shader();
+    let pixel = Shader::parse(&code, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.pixel_target_mask(), 0b0000_0101);
+    assert_eq!(
+        pipeline.pixel_target_write_masks(),
+        [15, 0, 3, 0, 0, 0, 0, 0]
+    );
+    assert!(pipeline.writes_depth());
+    let source = pipeline.source();
+    assert!(source.contains("@location(0) color0"));
+    assert!(!source.contains("@location(1) color1"));
+    assert!(source.contains("@location(2) color2"));
+    assert!(source.contains("@builtin(frag_depth) depth: f32"));
+    assert!(source.contains("o_depth.x ="));
+    let no_pixel = Pipeline::link_without_pixel(&vertex).unwrap();
+    assert_eq!(no_pixel.pixel_target_mask(), 0);
+    assert!(!no_pixel.writes_depth());
+    for pipeline in [&pipeline, &no_pixel] {
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn links_fxc_level_nine_texture_sample_with_live_bindings() {
     let vertex = Shader::parse(level9::VERTEX_9_1, ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(level9::TEXTURE_9_1, ShaderStage::Pixel).unwrap();

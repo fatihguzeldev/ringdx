@@ -77,6 +77,9 @@ impl ContextState {
             samplers: program.samplers().to_vec(),
             sample_pairs: program.sample_pairs().to_vec(),
             uses_texture_load: program.uses_texture_load(),
+            pixel_target_mask: program.pixel_target_mask(),
+            pixel_target_write_masks: program.pixel_target_write_masks(),
+            writes_depth: program.writes_depth(),
             constants: program
                 .constant_buffers()
                 .iter()

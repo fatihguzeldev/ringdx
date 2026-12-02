@@ -48,6 +48,7 @@ pub enum SystemValue {
     Arbitrary,
     Position,
     Target,
+    Depth,
     VertexId,
     InstanceId,
 }
@@ -305,7 +306,12 @@ impl Shader {
                 }
                 (ShaderStage::Pixel, SystemValue::Target) => {
                     param.component_type == ComponentType::Float
-                        && param.location == 0
+                        && param.location < 8
+                        && param.semantic_index == param.location
+                }
+                (ShaderStage::Pixel, SystemValue::Depth) => {
+                    param.component_type == ComponentType::Float
+                        && param.mask == 1
                         && param.semantic_index == 0
                 }
                 _ => false,
@@ -357,9 +363,22 @@ pub struct Pipeline {
     vertex_id: bool,
     instance_id: bool,
     uses_texture_load: bool,
+    pixel_target_write_masks: [u8; 8],
+    writes_depth: bool,
 }
 
 impl Pipeline {
+    pub fn link_without_pixel(vertex: &Shader) -> Result<Self, ShaderError> {
+        let pixel = Shader {
+            stage: Stage::Pixel,
+            downlevel: None,
+            input: Vec::new(),
+            output: Vec::new(),
+            program: tokens::Program::default(),
+        };
+        Self::link(vertex, &pixel)
+    }
+
     pub fn link(vertex: &Shader, pixel: &Shader) -> Result<Self, ShaderError> {
         if vertex.stage != Stage::Vertex || pixel.stage != Stage::Pixel {
             return Err(ShaderError::invalid(0, "incorrect DXBC pipeline stages"));
@@ -375,6 +394,7 @@ impl Pipeline {
             .any(|instruction| matches!(instruction.operation, tokens::Op::Load));
         let (source, varying_count) =
             wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
+        let pixel_target_write_masks = pixel.program.declared_outputs[..8].try_into().unwrap();
         let constants = [vertex, pixel]
             .into_iter()
             .flat_map(|shader| {
@@ -420,6 +440,8 @@ impl Pipeline {
             vertex_id,
             instance_id,
             uses_texture_load,
+            pixel_target_write_masks,
+            writes_depth: pixel.program.declared_depth,
         })
     }
 
@@ -457,5 +479,22 @@ impl Pipeline {
 
     pub fn uses_texture_load(&self) -> bool {
         self.uses_texture_load
+    }
+
+    pub fn pixel_target_mask(&self) -> u8 {
+        self.pixel_target_write_masks
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (slot, &mask)| {
+                bits | (u8::from(mask != 0) << slot)
+            })
+    }
+
+    pub fn pixel_target_write_masks(&self) -> [u8; 8] {
+        self.pixel_target_write_masks
+    }
+
+    pub fn writes_depth(&self) -> bool {
+        self.writes_depth
     }
 }

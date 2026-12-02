@@ -49,6 +49,7 @@ fn register(reg: Register, stage: Stage) -> String {
         Register::Temp(n) => format!("r{n}"),
         Register::Input(n) => format!("v{n}"),
         Register::Output(n) => format!("o{n}"),
+        Register::OutputDepth => "o_depth".into(),
         Register::ConstantBuffer { slot, register } => {
             format!("{}[{register}]", scoped_constant(stage, slot))
         }
@@ -376,12 +377,15 @@ fn emit_registers(result: &mut String, shader: &Shader) {
     }
     for (index, _) in shader
         .program
-        .written_outputs
+        .declared_outputs
         .iter()
         .enumerate()
         .filter(|(_, mask)| **mask != 0)
     {
         writeln!(result, "var o{index}: {BITS};").unwrap();
+    }
+    if shader.program.declared_depth {
+        writeln!(result, "var o_depth: {BITS};").unwrap();
     }
 }
 
@@ -437,10 +441,29 @@ fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings:
     writeln!(result, "return out;\n}}").unwrap();
 }
 
-fn emit_pixel(result: &mut String, shader: &Shader, target: &Input, varyings: &[Varying<'_>]) {
+fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
+    let targets = shader
+        .program
+        .declared_outputs
+        .iter()
+        .enumerate()
+        .filter(|&(_, &mask)| mask != 0);
+    let depth = shader.program.declared_depth;
+    let outputs = depth || targets.clone().next().is_some();
+    if outputs {
+        result.push_str("struct PixelOutputs {\n");
+        for (slot, _) in targets.clone() {
+            writeln!(result, "@location({slot}) color{slot}: {FLOAT},").unwrap();
+        }
+        if depth {
+            result.push_str("@builtin(frag_depth) depth: f32,\n");
+        }
+        result.push_str("}\n");
+    }
+    let return_type = if outputs { " -> PixelOutputs" } else { "" };
     writeln!(
         result,
-        "@fragment fn pixel_main(input: LinkedVaryings) -> @location(0) {FLOAT} {{"
+        "@fragment fn pixel_main(input: LinkedVaryings){return_type} {{"
     )
     .unwrap();
     emit_registers(result, shader);
@@ -462,7 +485,17 @@ fn emit_pixel(result: &mut String, shader: &Shader, target: &Input, varyings: &[
         );
     }
     emit_program(result, shader);
-    writeln!(result, "return bitcast<{FLOAT}>(o{});\n}}", target.location).unwrap();
+    if outputs {
+        result.push_str("var out: PixelOutputs;\n");
+        for (slot, _) in targets {
+            writeln!(result, "out.color{slot} = bitcast<{FLOAT}>(o{slot});").unwrap();
+        }
+        if depth {
+            result.push_str("out.depth = bitcast<f32>(o_depth.x);\n");
+        }
+        result.push_str("return out;\n");
+    }
+    result.push_str("}\n");
 }
 
 struct Varying<'a> {
@@ -632,18 +665,6 @@ pub(super) fn link(
             "DXBC vertex shader has invalid SV_Position",
         ));
     }
-    let [target] = pixel.output.as_slice() else {
-        return Err(ShaderError::unsupported(
-            0,
-            "DXBC draw requires a single color target",
-        ));
-    };
-    if pixel.program.written_outputs[target.location as usize] != 15 {
-        return Err(ShaderError::unsupported(
-            0,
-            "DXBC color target must write all channels",
-        ));
-    }
     let varyings = link_varyings(vertex, pixel)?;
     let mut result = String::new();
     if draw_offsets {
@@ -710,6 +731,6 @@ pub(super) fn link(
     }
     result.push_str("}\n");
     emit_vertex(&mut result, vertex, position, &varyings);
-    emit_pixel(&mut result, pixel, target, &varyings);
+    emit_pixel(&mut result, pixel, &varyings);
     Ok((result, varyings.len() as u32))
 }

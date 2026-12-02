@@ -489,15 +489,18 @@ impl HullShader {
         for phase in &compiled {
             let resources = phase.shader.sampled_resources();
             for &texture in resources.textures {
-                if textures
-                    .insert(texture.slot, texture)
-                    .is_some_and(|previous| previous != texture)
-                {
+                let previous = textures.entry(texture.slot).or_insert(texture);
+                let comparable = super::TextureUse {
+                    dimensions: previous.dimensions,
+                    ..texture
+                };
+                if *previous != comparable {
                     return Err(ShaderError::invalid(
                         program.offset,
                         "inconsistent DXBC hull phase resource",
                     ));
                 }
+                previous.dimensions |= texture.dimensions;
             }
             for &buffer in &phase.shader.program.storage {
                 if storage

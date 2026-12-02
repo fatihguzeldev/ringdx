@@ -317,6 +317,7 @@ pub(super) enum Op {
     Mul,
     Not,
     Or,
+    ResourceInfo(u32),
     Select,
     Round,
     Floor,
@@ -379,6 +380,7 @@ impl Op {
             57 => (Self::CompareFloat(Compare::NotEqual), 2),
             59 => (Self::Not, 1),
             60 => (Self::Or, 2),
+            61 => (Self::ResourceInfo(0), 2),
             64 => (Self::Round, 1),
             65 => (Self::Floor, 1),
             66 => (Self::Ceil, 1),
@@ -441,6 +443,7 @@ impl Op {
                 | Self::LoadStructured
                 | Self::Not
                 | Self::Or
+                | Self::ResourceInfo(_)
                 | Self::Sample
                 | Self::SampleBias
                 | Self::SampleLevel
@@ -1487,6 +1490,7 @@ impl Program {
         let mut declared_textures = [None; TextureUse::SLOTS];
         let mut declared_samplers = [false; SamplerUse::SLOTS];
         let mut read_textures = [false; TextureUse::SLOTS];
+        let mut read_dimensions = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
@@ -1839,6 +1843,7 @@ impl Program {
                         component,
                         read: false,
                         write: false,
+                        dimensions: false,
                         atomic_ops: 0,
                     });
                 }
@@ -2919,6 +2924,19 @@ impl Program {
                 _ => {
                     declarations = false;
                     let (mut operation, source_count) = Op::new(code, at)?;
+                    let arithmetic_controls = if matches!(operation, Op::ResourceInfo(_)) {
+                        let output_type = controls >> 11;
+                        if output_type > 2 {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC resinfo return type",
+                            ));
+                        }
+                        operation = Op::ResourceInfo(output_type);
+                        0
+                    } else {
+                        controls
+                    };
                     if matches!(code, 122..=125 | 129..=131 | 134..=141) && version.0 < 5 {
                         return Err(ShaderError::invalid(
                             at,
@@ -2946,8 +2964,8 @@ impl Program {
                             "DXBC derivative requires the pixel stage",
                         ));
                     }
-                    let saturate = controls & 0x2000 != 0;
-                    if controls & !0x2000 != 0
+                    let saturate = arithmetic_controls & 0x2000 != 0;
+                    if arithmetic_controls & !0x2000 != 0
                         || saturate
                             && (!operation.floating_modifiers()
                                 || matches!(
@@ -3059,6 +3077,40 @@ impl Program {
                         let binding = &mut program.storage_textures[index];
                         binding.read = true;
                         (binding.dimension.coordinate_mask(), &sources[..1])
+                    } else if let Op::ResourceInfo(_) = operation {
+                        if sources[0].swizzle != [sources[0].swizzle[0]; 4] {
+                            return Err(ShaderError::invalid(at, "invalid DXBC resinfo operands"));
+                        }
+                        match sources[1].register {
+                            Register::Resource(slot)
+                                if declared_textures
+                                    .get(slot as usize)
+                                    .is_some_and(Option::is_some) =>
+                            {
+                                read_textures[slot as usize] = true;
+                                read_dimensions[slot as usize] = true;
+                                program.uses_texture_load = true;
+                            }
+                            Register::Uav(slot)
+                                if version.0 == 5
+                                    && matches!(stage, Stage::Compute | Stage::Pixel) =>
+                            {
+                                let index = typed_storage_use(
+                                    &program.storage_textures,
+                                    slot,
+                                    &resource_extensions,
+                                    at,
+                                )?;
+                                program.storage_textures[index].dimensions = true;
+                            }
+                            _ => {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC resinfo requires a texture view",
+                                ));
+                            }
+                        }
+                        (1, &sources[..1])
                     } else if operation.loads_texture() || operation.samples() {
                         let Register::Resource(texture) = sources[1].register else {
                             return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
@@ -3322,7 +3374,7 @@ impl Program {
             .retain(|slot, _| used_shared.contains(slot));
         program
             .storage_textures
-            .retain(|binding| binding.read || binding.write);
+            .retain(|binding| binding.read || binding.write || binding.dimensions);
         program.written_outputs = flow.returned().outputs;
         program.declared_outputs = output_masks;
         program
@@ -3341,6 +3393,7 @@ impl Program {
                         dimension,
                         component,
                         samples,
+                        dimensions: read_dimensions[slot],
                         array_samples: false,
                     })
             })

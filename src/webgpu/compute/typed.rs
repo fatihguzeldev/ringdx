@@ -10,6 +10,7 @@ use crate::{
 };
 use wgpu::{
     StorageTextureAccess as Access, TextureFormat as W, TextureFormatFeatureFlags as Flags,
+    util::DeviceExt,
 };
 
 mod atomic;
@@ -80,6 +81,7 @@ pub(super) struct Bindings {
 pub(in crate::webgpu) struct Resources {
     images: [Vec<u64>; 8],
     views: Vec<(u32, wgpu::TextureView)>,
+    dimensions: Vec<(u32, wgpu::Buffer)>,
     layers: Vec<Transfer>,
     atomics: Vec<(u32, AtomicPlanes)>,
 }
@@ -95,6 +97,14 @@ impl Resources {
                 binding: base + slot,
                 resource: wgpu::BindingResource::TextureView(gpu),
             })
+            .chain(
+                self.dimensions
+                    .iter()
+                    .map(move |(slot, buffer)| wgpu::BindGroupEntry {
+                        binding: base + slot,
+                        resource: buffer.as_entire_binding(),
+                    }),
+            )
             .chain(self.atomics.iter().flat_map(move |(slot, atomic)| {
                 [
                     wgpu::BindGroupEntry {
@@ -164,6 +174,7 @@ pub(in crate::webgpu) struct Inputs<'a> {
     views: [Option<StorageTexture<'a>>; 8],
     textures: u32,
     atomics: u32,
+    dimensions: u8,
 }
 
 impl<'a> Inputs<'a> {
@@ -232,6 +243,7 @@ impl<'a> Inputs<'a> {
             views: [None; 8],
             textures: 0,
             atomics: 0,
+            dimensions: 0,
         };
         let features = renderer.device.features();
         let mut ids = std::collections::HashSet::new();
@@ -270,7 +282,9 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::Unsupported);
             }
-            if binding.atomic() {
+            if binding.dimensions_only() {
+                inputs.dimensions |= 1 << slot;
+            } else if binding.atomic() {
                 if !matches!(format.0, W::R32Uint | W::R32Sint)
                     || slots.binding_base + META_BINDING_BASE + binding.slot
                         >= renderer.limits.max_bindings_per_bind_group
@@ -321,7 +335,8 @@ impl<'a> Inputs<'a> {
     ) -> Result<()> {
         if self.textures > renderer.limits.max_storage_textures_per_shader_stage
             || storage + self.atomics > renderer.limits.max_storage_buffers_per_shader_stage
-            || uniforms + self.atomics > renderer.limits.max_uniform_buffers_per_shader_stage
+            || uniforms + self.atomics + self.dimensions.count_ones()
+                > renderer.limits.max_uniform_buffers_per_shader_stage
         {
             return Err(RenderError::Unsupported);
         }
@@ -331,7 +346,12 @@ impl<'a> Inputs<'a> {
     pub(in crate::webgpu) fn images(&self) -> impl Iterator<Item = &'a Image> + '_ {
         self.views
             .iter()
-            .flatten()
+            .enumerate()
+            .filter_map(|(slot, view)| {
+                (self.dimensions & (1 << slot) == 0)
+                    .then_some(view.as_ref())
+                    .flatten()
+            })
             .flat_map(|view| view.images.iter())
     }
 
@@ -377,11 +397,30 @@ impl<'a> Inputs<'a> {
         let mut layers = Vec::new();
         let mut atomics = Vec::new();
         let mut views = Vec::new();
+        let mut dimensions = Vec::new();
         for binding in bindings {
             let slot = binding.slot as usize;
             let Some(view) = self.views[slot] else {
                 continue;
             };
+            if binding.dimensions_only() {
+                let image = &view.images[0];
+                let buffer =
+                    renderer
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Direct3D UAV view dimensions"),
+                            contents: bytemuck::bytes_of(&[
+                                image.width(),
+                                image.height(),
+                                view.images.len() as u32,
+                                0,
+                            ]),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                dimensions.push((binding.slot, buffer));
+                continue;
+            }
             if binding.atomic() {
                 atomics.push((binding.slot, AtomicPlanes::new(renderer, view)?));
                 continue;
@@ -405,6 +444,7 @@ impl<'a> Inputs<'a> {
         }
         Ok(Resources {
             views,
+            dimensions,
             images: self.views.map(|view| {
                 view.into_iter()
                     .flat_map(|view| view.images)
@@ -557,6 +597,19 @@ pub(in crate::webgpu) fn extend_layout(
         let Some(Format(format, _)) = formats[binding.slot as usize] else {
             continue;
         };
+        if binding.dimensions_only() {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: base + binding.slot,
+                visibility,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(16),
+                },
+                count: None,
+            });
+            continue;
+        }
         if binding.atomic() {
             entries.extend(AtomicPlanes::layout(base + binding.slot).map(|mut entry| {
                 entry.visibility = visibility;

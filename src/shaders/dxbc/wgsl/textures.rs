@@ -248,6 +248,12 @@ pub(super) fn emit_group(
             .flat_map(|shader| shader.program.textures.iter().copied()),
     );
     writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {vectors}>;").unwrap();
+    super::resource_info::emit(
+        result,
+        shaders
+            .iter()
+            .flat_map(|shader| shader.program.textures.iter().copied()),
+    );
     let mut helpers = HashSet::new();
     let mut offsets = false;
     for shader in shaders {

@@ -278,6 +278,25 @@ fn validates_dxbc_bit_operations_in_compute() {
 }
 
 #[test]
+fn validates_resinfo_without_a_sampler_for_each_texture_shape() {
+    for dimension in 2..=10 {
+        let shader = ringdx::shaders::dxbc::ComputeShader::parse(
+            &fixtures::compute_texture_dimensions_shader(dimension, false),
+        )
+        .unwrap();
+        assert_eq!(shader.textures().len(), 1);
+        assert!(shader.samplers().is_empty());
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn links_original_fxc_register_indexed_constant_buffers() {
     let vertex = Shader::parse(
         &fixtures::constant_index_vertex_shader(1),

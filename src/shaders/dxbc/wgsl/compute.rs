@@ -470,6 +470,17 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
 ) {
     for &binding in bindings {
         let slot = binding.slot;
+        if binding.dimensions {
+            super::resource_info::emit_uav(
+                result,
+                binding,
+                formats[slot as usize].is_some(),
+                [group, base + slot],
+            );
+            if binding.dimensions_only() {
+                continue;
+            }
+        }
         if binding.atomic() {
             emit_atomic_image(
                 result,
@@ -533,8 +544,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
         let access = match (binding.read, binding.write) {
             (true, true) => "read_write",
             (true, false) => "read",
-            (false, true) => "write",
-            (false, false) => unreachable!("only live typed UAVs are emitted"),
+            (false, _) => "write",
         };
         let scalar = match binding.component {
             TextureComponent::Float => "f32",

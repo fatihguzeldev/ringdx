@@ -11,6 +11,7 @@ use std::fmt::Write;
 mod captured_interpolation;
 mod compute;
 mod geometry;
+mod resource_info;
 mod software_fragment;
 mod tessellation;
 mod textures;
@@ -301,6 +302,9 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
     }
     if matches!(op, Op::LoadTyped) {
         return compute::load_image(source, registers);
+    }
+    if let Op::ResourceInfo(result_type) = op {
+        return resource_info::evaluate(shader, source, registers, result_type);
     }
     if op.loads_texture() || op.samples() {
         return textures::evaluate(instruction, shader, i, registers);
@@ -1211,6 +1215,14 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
 }
 
 fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
+    if shaders
+        .iter()
+        .flat_map(|shader| &shader.program.instructions)
+        .filter_map(Step::write)
+        .any(|inst| matches!(inst.operation, Op::ResourceInfo(_)))
+    {
+        resource_info::emit_conversion(result);
+    }
     if shaders
         .iter()
         .flat_map(|shader| &shader.program.instructions)

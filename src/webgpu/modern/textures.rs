@@ -902,7 +902,7 @@ impl Renderer {
         }
         let mut views = Vec::with_capacity(program.textures.len());
         let mut textures = Vec::with_capacity(views.capacity());
-        let mut load_defaults = [[0u32; 4]; 4];
+        let mut load_defaults = [[0u32; 4]; 6];
         let loads = program.defaults.is_some();
         for &binding in program.textures {
             let view = view(binding);
@@ -921,6 +921,10 @@ impl Renderer {
             }));
             let texture = if let Some(view) = view {
                 let format = view.levels[0].format();
+                if binding.dimensions {
+                    let slot = binding.slot as usize;
+                    load_defaults[stage_index(binding.stage) + 4][slot / 32] |= 1 << (slot % 32);
+                }
                 if loads
                     && (view.aspect != TextureAspect::Color
                         || matches!(

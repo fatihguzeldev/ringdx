@@ -190,12 +190,17 @@ pub struct StorageTextureUse {
     pub component: TextureComponent,
     pub read: bool,
     pub write: bool,
+    pub(crate) dimensions: bool,
     atomic_ops: u16,
 }
 
 impl StorageTextureUse {
     pub fn atomic(self) -> bool {
         self.atomic_ops != 0
+    }
+
+    pub(crate) fn dimensions_only(self) -> bool {
+        self.dimensions && !self.read && !self.write && !self.atomic()
     }
 }
 
@@ -397,6 +402,7 @@ pub struct TextureUse {
     pub dimension: TextureDimension,
     pub component: TextureComponent,
     pub samples: u32,
+    pub(crate) dimensions: bool,
     pub(crate) array_samples: bool,
 }
 
@@ -425,14 +431,15 @@ impl TextureUse {
 pub(crate) fn texture_load_vectors(textures: impl IntoIterator<Item = TextureUse>) -> usize {
     // Each stage has one 128-slot absent-alpha bitset. MS arrays need one
     // additional bitset per stage to distinguish the bound sample counts.
-    if textures
-        .into_iter()
-        .any(|texture| texture.dimension == TextureDimension::D2MsArray)
-    {
-        4
-    } else {
-        2
-    }
+    textures.into_iter().fold(2, |vectors, texture| {
+        vectors.max(if texture.dimensions {
+            6
+        } else if texture.dimension == TextureDimension::D2MsArray {
+            4
+        } else {
+            2
+        })
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

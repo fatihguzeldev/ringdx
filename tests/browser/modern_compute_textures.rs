@@ -117,8 +117,74 @@ impl Probe {
         if ctx.compute_texture_resource(4).is_some() {
             return Err(js("Compute SRV rebound while overlapping RTV was active"));
         }
-        Ok(())
+        verify_resource_dimensions(renderer, &device).await
     }
+}
+
+async fn verify_resource_dimensions(renderer: &mut Renderer, device: &ringdx::direct3d11::Device) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{
+        BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode, Texture2DDesc,
+        TextureBind, TextureUsage,
+    };
+    let texture = device.create_texture_2d(Texture2DDesc {
+        width: 16, height: 8, mip_levels: 3, format: PixelFormat::Abgr8888,
+        bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+    }, None).map_err(js)?;
+    let mip_view = device.create_shader_resource_view(&texture, 1, 2).map_err(js)?;
+    let desc = BufferDesc { byte_width: 96, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default };
+    let output = device.create_storage_buffer(desc, BufferLayout::Structured { stride: 16 }, None).map_err(js)?;
+    let uav = device.create_buffer_unordered_access_view(&output, 0..6).map_err(js)?;
+    let staging = device.create_buffer(BufferDesc { bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+    let shader = device.create_compute_shader(&modern_shader_bytes::compute_texture_dimensions_shader(3, false)).map_err(js)?;
+    let ctx = device.immediate_context();
+    ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+    ctx.set_compute_unordered_access_view(0, Some(&uav)).map_err(js)?;
+    let inf = f32::INFINITY.to_bits();
+    let check = async |renderer: &mut Renderer, expected: [[u32; 4]; 6]| {
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let read = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let actual = read.bytes().unwrap();
+        if actual != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Texture resinfo: {actual:?}, expected {expected:?}")));
+        }
+        read.unmap().map_err(js)
+    };
+    let unbound = [[0; 4], [0; 4], [0; 4], [inf, inf, 0, 0], [inf, inf, 0, 0], [0; 4]];
+    for (view, expected) in [
+        (Some(&mip_view), [
+            [8, 4, 0, 2],
+            [4, 2, 0, 2],
+            [0, 0, 0, 2],
+            [0.25f32.to_bits(), 0.5f32.to_bits(), 0, 2f32.to_bits()],
+            [inf, inf, 0, 2f32.to_bits()],
+            [8f32.to_bits(), 4f32.to_bits(), 0, 2f32.to_bits()],
+        ]),
+        (None, unbound),
+    ] {
+        ctx.set_compute_texture_resource(4, view).map_err(js)?;
+        check(renderer, expected).await?;
+    }
+    let array = device.create_texture_2d_array(
+        Texture2DDesc { width: 8, height: 4, mip_levels: 2,
+            format: PixelFormat::Typed(ringdx::graphics::TypedFormat::R32Float),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default },
+        4, None,
+    ).map_err(js)?;
+    let view = device.create_texture_unordered_access_view_at_layers(&array, 1, 1..3).map_err(js)?;
+    let shader = device.create_compute_shader(&modern_shader_bytes::compute_texture_dimensions_shader(8, true)).map_err(js)?;
+    ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+    ctx.set_compute_texture_unordered_access_view(4, Some(&view)).map_err(js)?;
+    check(renderer, [
+        [4, 2, 2, 1],
+        [0, 0, 0, 1],
+        [0, 0, 0, 1],
+        [inf, inf, 0, 1f32.to_bits()],
+        [inf, inf, 0, 1f32.to_bits()],
+        [4f32.to_bits(), 2f32.to_bits(), 2f32.to_bits(), 1f32.to_bits()],
+    ]).await?;
+    ctx.set_compute_texture_unordered_access_view(4, None).map_err(js)?;
+    check(renderer, unbound).await
 }
 
 #[wasm_bindgen]

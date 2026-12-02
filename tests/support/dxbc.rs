@@ -433,6 +433,35 @@ pub fn compute_bit_operations_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_texture_dimensions_shader(dimension: u32, unordered: bool) -> Vec<u8> {
+    let (declaration, register) = if unordered {
+        (0x9c, 0x0011_e000)
+    } else {
+        (0x58, 0x0010_7000)
+    };
+    #[rustfmt::skip]
+    let mut words = vec![
+        0x0400_009e, 0x0011_e000, 0, 16,
+        0x0400_0000 | declaration | dimension << 11, register, 4, 0x5555,
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+    ];
+    for (row, (mip, mode)) in [(0, 2), (1, 2), (99, 2), (1, 1), (99, 1), (0, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        #[rustfmt::skip]
+        let query = [
+            0x0700_003d | mode << 11, 0x0010_00f2, 0, 0x4001, mip, register | 0xe46, 4,
+            0x0900_00a8, 0x0011_e0f2, 0, 0x4001, row as u32, 0x4001, 0, 0x0010_0e46, 0,
+        ];
+        words.extend(query);
+    }
+    words.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &words)
+}
+
+#[allow(dead_code)]
 pub fn mrt_depth_pixel_shader() -> Vec<u8> {
     mrt_depth_pixel_shader_with_alpha(1.0)
 }
@@ -2384,7 +2413,18 @@ fn raster_buffer_shaders(raw_structured: bool) -> (Vec<u8>, Vec<u8>) {
     if raw_structured {
         vs.extend([0x0700_00a5, 0x0010_2012, 1, 0x4001, 4, 0x0010_7006, 0]);
     } else {
-        vs.extend([0x0a00_002d, 0x0010_2012, 1, 0x4002, 1, 0, 0, 0, 0x0010_7006, 0]);
+        vs.extend([
+            0x0a00_002d,
+            0x0010_2012,
+            1,
+            0x4002,
+            1,
+            0,
+            0,
+            0,
+            0x0010_7006,
+            0,
+        ]);
     }
     vs.push(0x0100_003e);
     let mut ps = if raw_structured {
@@ -2399,9 +2439,30 @@ fn raster_buffer_shaders(raw_structured: bool) -> (Vec<u8>, Vec<u8>) {
         0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 1,
     ]);
     if raw_structured {
-        ps.extend([0x0900_00a7, 0x0010_2022, 0, 0x4001, 1, 0x4001, 4, 0x0010_7006, 0]);
+        ps.extend([
+            0x0900_00a7,
+            0x0010_2022,
+            0,
+            0x4001,
+            1,
+            0x4001,
+            4,
+            0x0010_7006,
+            0,
+        ]);
     } else {
-        ps.extend([0x0a00_002d, 0x0010_2022, 0, 0x4002, 1, 0, 0, 0, 0x0010_7006, 0]);
+        ps.extend([
+            0x0a00_002d,
+            0x0010_2022,
+            0,
+            0x4002,
+            1,
+            0,
+            0,
+            0,
+            0x0010_7006,
+            0,
+        ]);
     }
     ps.push(0x0100_003e);
     let varyings = [("SV_Position", 1, 0), ("COLOR", 0, 1)];

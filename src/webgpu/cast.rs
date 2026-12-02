@@ -28,6 +28,24 @@ impl Renderer {
         };
         let source_encoding = encoding(source, format);
         let dest_encoding = encoding(dest, dest_format);
+        if let PixelFormat::Typed(typed) = dest.format()
+            && typed.is_rgb32()
+        {
+            if block != 16 || dest_format.block_copy_size(None) != Some(16) {
+                return Err(RenderError::Unsupported);
+            }
+            let alpha = if typed.is_integer() {
+                1
+            } else {
+                1.0f32.to_bits()
+            };
+            return self.copy_cast_words(
+                [source_gpu, dest_gpu],
+                [dest.width(), dest.height()],
+                [16, 16],
+                [0, alpha],
+            );
+        }
         if source_encoding != 0 || dest_encoding != 0 {
             let dest_bytes = dest_format
                 .block_copy_size(None)
@@ -77,7 +95,7 @@ impl Renderer {
         bytes: [u32; 2],
         encodings: [u32; 2],
     ) -> Result<()> {
-        if bytes.into_iter().any(|count| !matches!(count, 1 | 2 | 4)) {
+        if bytes != [16, 16] && bytes.into_iter().any(|count| !matches!(count, 1 | 2 | 4)) {
             return Err(RenderError::Unsupported);
         }
         let pitches =
@@ -162,7 +180,12 @@ impl Renderer {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[]);
-                pass.dispatch_workgroups(width.div_ceil(8 * (4 / bytes[1])), count.div_ceil(8), 1);
+                let pixels_per_invocation = (4 / bytes[1]).max(1);
+                pass.dispatch_workgroups(
+                    width.div_ceil(8 * pixels_per_invocation),
+                    count.div_ceil(8),
+                    1,
+                );
             }
             let mut to = dest.texture.as_image_copy();
             to.origin.y = top;

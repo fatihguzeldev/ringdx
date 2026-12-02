@@ -4,7 +4,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, ComputeShader, CpuAccess,
-                Device, MapMode, ShaderResourceView, Texture2DDesc, TextureBind, TextureUsage,
+                Device, MapMode, ShaderResourceView, Texture2DDesc, TextureBind, TextureData,
+                TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
         };
@@ -213,6 +214,81 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+
+        let typed_desc = Texture2DDesc {
+            width: 3,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Typed(ringdx::graphics::TypedFormat::Rgb32Uint),
+            bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        let rgb32 = device
+            .create_typeless_color_texture_2d(typed_desc, 5, 1, None)
+            .map_err(js)?;
+        let target = device
+            .create_color_render_target_view(&rgb32, 6, 0, 0..1)
+            .map_err(js)?;
+        let source = device
+            .create_color_shader_resource_view(&rgb32, 7, 0, 1)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, initial)
+            .map_err(js)?;
+        read(renderer, &source, &uint_shader, 0)?;
+        let copy = device.create_texture_2d(typed_desc, None).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &copy, &rgb32)
+            .map_err(js)?;
+        let copied = device
+            .create_shader_resource_view(&copy, 0, 1)
+            .map_err(js)?;
+        read(renderer, &copied, &uint_shader, 1)?;
+
+        let bc1 = device
+            .create_typeless_color_texture_2d(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Immutable,
+                    ..typed_desc
+                },
+                70,
+                1,
+                Some(&[TextureData {
+                    bytes: &[0, 128, 0, 128, 0, 0, 0, 0],
+                    row_pitch: 8,
+                }]),
+            )
+            .map_err(js)?;
+        let srgb = device
+            .create_color_shader_resource_view(&bc1, 72, 0, 1)
+            .map_err(js)?;
+        read(renderer, &srgb, &float_shader, 2)?;
+        context
+            .copy_buffer_with_renderer(renderer, &staging, &results)
+            .map_err(js)?;
+        let map = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let words = bytemuck::cast_slice::<u8, u32>(map.bytes().unwrap());
+        let mut rgb32 = initial.map(f32::to_bits);
+        rgb32[3] = 1;
+        if words[..8] != [rgb32, rgb32].as_flattened()[..] {
+            return Err(js(format!(
+                "RGB32 typeless and copy read: {:?}",
+                &words[..8]
+            )));
+        }
+        let red = f32::from_bits(words[8]);
+        if (red - f32::powf((132. / 255. + 0.055) / 1.055, 2.4)).abs() > 0.004
+            || words[9..12] != [0, 0, 1.0f32.to_bits()]
+        {
+            return Err(js(format!("BC1 sRGB alias decoded {:?}", &words[8..12])));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

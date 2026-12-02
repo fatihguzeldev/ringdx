@@ -30,6 +30,17 @@ fn encode(word: u32) -> u32 {
 
 @compute @workgroup_size(8, 8)
 fn cast_pixels(@builtin(global_invocation_id) id: vec3u) {
+    if params.layouts.y == 16u {
+        if id.x < params.shape.x && id.y < params.shape.y {
+            let src_index = id.y * params.shape.z + id.x * 4u;
+            let dst_index = id.y * params.shape.w + id.x * 4u;
+            dest[dst_index] = source[src_index];
+            dest[dst_index + 1u] = source[src_index + 1u];
+            dest[dst_index + 2u] = source[src_index + 2u];
+            dest[dst_index + 3u] = params.layouts.w;
+        }
+        return;
+    }
     let group = 4u / params.layouts.y;
     let first = id.x * group;
     if first >= params.shape.x || id.y >= params.shape.y {

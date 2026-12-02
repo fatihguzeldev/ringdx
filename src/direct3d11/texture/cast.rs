@@ -3,11 +3,13 @@ use super::{
     TextureStorage, TypedFormat, image_error,
 };
 use crate::direct3d11::{RenderTargetView, ShaderResourceView};
+use crate::graphics::CompressedFormat as Bc;
 use TypedFormat::*;
 use std::{ops::Range, rc::Rc};
 
 const FAMILIES: &[(u32, &[TypedFormat])] = &[
     (1, &[Rgba32Float, Rgba32Uint, Rgba32Sint]),
+    (5, &[Rgb32Float, Rgb32Uint, Rgb32Sint]),
     (
         9,
         &[
@@ -26,19 +28,40 @@ const FAMILIES: &[(u32, &[TypedFormat])] = &[
     (48, &[Rg8Uint, Rg8Snorm, Rg8Sint]),
     (53, &[R16Float, R16Unorm, R16Uint, R16Snorm, R16Sint]),
     (60, &[R8Uint, R8Snorm, R8Sint]),
+    (70, &[]),
+    (73, &[]),
+    (76, &[]),
+    (79, &[]),
+    (82, &[]),
     (90, &[]),
     (92, &[]),
+    (94, &[]),
+    (97, &[]),
 ];
 
-const LEGACY_MEMBERS: &[(u32, u32, PixelFormat)] = &[
+const NON_TYPED_MEMBERS: &[(u32, u32, PixelFormat)] = &[
     (27, 28, PixelFormat::Abgr8888),
     (27, 29, PixelFormat::Abgr8888Srgb),
     (48, 49, PixelFormat::Rg8Unorm),
     (60, 61, PixelFormat::R8Unorm),
+    (70, 71, PixelFormat::Compressed(Bc::Bc1Unorm)),
+    (70, 72, PixelFormat::Compressed(Bc::Bc1UnormSrgb)),
+    (73, 74, PixelFormat::Compressed(Bc::Bc2Unorm)),
+    (73, 75, PixelFormat::Compressed(Bc::Bc2UnormSrgb)),
+    (76, 77, PixelFormat::Compressed(Bc::Bc3Unorm)),
+    (76, 78, PixelFormat::Compressed(Bc::Bc3UnormSrgb)),
+    (79, 80, PixelFormat::Compressed(Bc::Bc4Unorm)),
+    (79, 81, PixelFormat::Compressed(Bc::Bc4Snorm)),
+    (82, 83, PixelFormat::Compressed(Bc::Bc5Unorm)),
+    (82, 84, PixelFormat::Compressed(Bc::Bc5Snorm)),
     (90, 87, PixelFormat::Argb8888),
     (90, 91, PixelFormat::Argb8888Srgb),
     (92, 88, PixelFormat::Xrgb8888),
     (92, 93, PixelFormat::Xrgb8888Srgb),
+    (94, 95, PixelFormat::Compressed(Bc::Bc6hUf16)),
+    (94, 96, PixelFormat::Compressed(Bc::Bc6hSf16)),
+    (97, 98, PixelFormat::Compressed(Bc::Bc7Unorm)),
+    (97, 99, PixelFormat::Compressed(Bc::Bc7UnormSrgb)),
 ];
 
 #[derive(Clone, Copy)]
@@ -55,16 +78,19 @@ impl ColorFamily {
     }
 
     pub(in crate::direct3d11) fn storage_format(self) -> PixelFormat {
-        LEGACY_MEMBERS
+        NON_TYPED_MEMBERS
             .iter()
             .find_map(|&(family, _, format)| (family == self.id).then_some(format))
             .unwrap_or_else(|| PixelFormat::Typed(self.members[0]))
     }
 
     pub(in crate::direct3d11) fn view_format(self, id: u32) -> Result<PixelFormat> {
-        if let Some(format) = LEGACY_MEMBERS.iter().find_map(|&(family, member, format)| {
-            (family == self.id && member == id).then_some(format)
-        }) {
+        if let Some(format) = NON_TYPED_MEMBERS
+            .iter()
+            .find_map(|&(family, member, format)| {
+                (family == self.id && member == id).then_some(format)
+            })
+        {
             return Ok(format);
         }
         self.members
@@ -73,6 +99,21 @@ impl ColorFamily {
             .copied()
             .map(PixelFormat::Typed)
             .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub(in crate::direct3d11) fn copy_compatible(source: PixelFormat, dest: PixelFormat) -> bool {
+        fn family(format: PixelFormat) -> Option<u32> {
+            if let PixelFormat::Typed(typed) = format {
+                FAMILIES
+                    .iter()
+                    .find_map(|(id, members)| members.contains(&typed).then_some(*id))
+            } else {
+                NON_TYPED_MEMBERS
+                    .iter()
+                    .find_map(|&(id, _, member)| (format == member).then_some(id))
+            }
+        }
+        source == dest || family(source).is_some_and(|id| family(dest) == Some(id))
     }
 
     pub(in crate::direct3d11) fn view_images(

@@ -1,6 +1,6 @@
 use super::{
-    Error, FeatureLevel, ImmediateContext, Result, ShaderResourceView, Texture2D, TextureBind,
-    TextureUsage, image_error,
+    ColorFamily, Error, FeatureLevel, ImmediateContext, Result, ShaderResourceView, Texture2D,
+    TextureBind, TextureUsage, image_error,
 };
 use crate::graphics::{Image, PixelFormat, Rect, Renderer, modern::TextureMutation};
 
@@ -23,8 +23,9 @@ impl ImmediateContext {
         if view.mip_levels() == 1 {
             return Ok(());
         }
-        if matches!(resource.desc.format, PixelFormat::Typed(_))
-            && self.0.2.formats.texture_roles(resource.desc.format)
+        let format = view.1.levels[0].format();
+        if matches!(format, PixelFormat::Typed(_))
+            && self.0.2.formats.texture_roles(format)
                 & crate::direct3d11::queries::FORMAT_MIP_AUTOGEN
                 == 0
         {
@@ -154,6 +155,7 @@ impl ImmediateContext {
             || dest.sample_count() != 1
             || source.sample_count() == 1
             || source.format().is_depth()
+            || dest.format() != source.format()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -192,6 +194,10 @@ impl ImmediateContext {
         region: Rect,
         [x, y]: [u32; 2],
     ) -> Result<()> {
+        let alias = (source.format() != dest.format())
+            .then(|| source.reinterpret(dest.format()).map_err(image_error))
+            .transpose()?;
+        let source = alias.as_ref().unwrap_or(source);
         if let Some(predicate) = self.active_predication()? {
             return renderer
                 .mutate_texture_predicated(
@@ -244,7 +250,7 @@ impl ImmediateContext {
             || !self.0.same_object(&source.device)
             || dest.desc().usage == TextureUsage::Immutable
             || !dest.is_writable() && !matches!(dest.storage, super::TextureStorage::Owned(_))
-            || dest.format() != source.format()
+            || !ColorFamily::copy_compatible(source.format(), dest.format())
             || dest.is_one_dimensional() != source.is_one_dimensional()
         {
             return Err(Error::INVALID_ARGUMENT);

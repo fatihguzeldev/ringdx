@@ -437,23 +437,8 @@ impl<'a> Plan<'a> {
             let Some(view) = view(binding) else { continue };
             let first = view.levels.first().ok_or(RenderError::InvalidCall)?;
             let depth = view.depth_or_array_layers;
-            if depth == 0 {
-                return Err(RenderError::InvalidCall);
-            }
+            let mips = mip_count(first, view, limits.max_texture_dimension_2d)?;
             let first_row = rows.len() as u32;
-            let mips = if view.dimension == TextureDimension::D3 {
-                let mut mips = 0;
-                let mut remaining = view.levels.len() as u32;
-                while remaining > 0 {
-                    remaining = remaining
-                        .checked_sub((depth >> mips).max(1))
-                        .ok_or(RenderError::InvalidCall)?;
-                    mips += 1;
-                }
-                mips
-            } else {
-                view.levels.len() as u32 / depth
-            };
             let slot = 2 * binding.binding() as usize;
             let samples = first.sample_count();
             rows[slot] = [first_row, first.width(), first.height(), depth];
@@ -503,6 +488,59 @@ impl<'a> Plan<'a> {
             extents,
         })
     }
+}
+
+fn mip_count(first: &Image, view: &TextureView, max_size: u32) -> Result<u32> {
+    use TextureDimension::*;
+    let depth = view.depth_or_array_layers;
+    let shape = match view.dimension {
+        D1 => depth == 1 && first.height() == 1,
+        D1Array => depth != 0 && first.height() == 1,
+        D2 | D2Ms => depth == 1,
+        Cube => depth == 6 && first.width() == first.height(),
+        CubeArray => depth != 0 && depth.is_multiple_of(6) && first.width() == first.height(),
+        D2Array | D2MsArray | D3 => depth != 0,
+    };
+    if !shape || first.width() > max_size || first.height() > max_size {
+        return Err(RenderError::InvalidCall);
+    }
+    let spatial = first.width().max(first.height());
+    let largest = if view.dimension == D3 {
+        spatial.max(depth)
+    } else {
+        spatial
+    };
+    let maximum = if view.dimension.is_multisampled() {
+        1
+    } else {
+        u32::BITS - largest.leading_zeros()
+    };
+    let mut offset = 0;
+    for mip in 0..maximum {
+        let layers = if view.dimension == D3 {
+            (depth >> mip).max(1)
+        } else {
+            depth
+        };
+        let end = offset + layers as usize;
+        let images = view
+            .levels
+            .get(offset..end)
+            .ok_or(RenderError::InvalidCall)?;
+        if images.iter().any(|image| {
+            image.width() != (first.width() >> mip).max(1)
+                || image.height() != (first.height() >> mip).max(1)
+                || image.sample_count() != first.sample_count()
+                || image.format() != first.format()
+        }) {
+            return Err(RenderError::InvalidCall);
+        }
+        if end == view.levels.len() {
+            return Ok(mip + 1);
+        }
+        offset = end;
+    }
+    Err(RenderError::InvalidCall)
 }
 
 fn place(

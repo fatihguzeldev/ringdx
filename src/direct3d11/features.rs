@@ -195,7 +195,12 @@ struct Coverage(u32);
 
 impl Coverage {
     // A path is added only after all mandatory behavior in that group is qualified.
-    const RINGDX: Self = Self(Path::BufferMapping.bit());
+    const RINGDX: Self = Self(
+        Path::BufferMapping.bit()
+            | Path::CountedOcclusion.bit()
+            | Path::RequiredFourSampleFormats.bit()
+            | Path::RequiredEightSampleFormats.bit(),
+    );
 
     fn qualifies(&self, level: FeatureLevel, available: DeviceLimits) -> bool {
         let required = level.minimum_limits();
@@ -226,7 +231,8 @@ pub fn qualify_feature_level(
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
     qualify_with(renderer, &Coverage::RINGDX, requested, |level, formats| {
-        level < FeatureLevel::Level11_0 || level11_0::formats_qualify(formats, level)
+        (level < FeatureLevel::Level9_2 || renderer.supports_counted_occlusion())
+            && (level < FeatureLevel::Level11_0 || level11_0::formats_qualify(formats, level))
     })
 }
 

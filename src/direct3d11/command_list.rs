@@ -593,6 +593,10 @@ impl Recording {
 }
 
 impl CommandList {
+    pub(super) fn weak_native(&self) -> super::WeakNative {
+        super::weak_native(&self.0)
+    }
+
     pub fn device(&self) -> Device {
         self.0.device.clone()
     }

@@ -39,14 +39,13 @@ impl Query {
         }
     }
 
-    pub(super) fn same_object(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Event(a), Self::Event(b)) => a.same_object(b),
-            (Self::Occlusion(a), Self::Occlusion(b)) => a.same_object(b),
-            (Self::Timestamp(a), Self::Timestamp(b)) => a.same_object(b),
-            (Self::TimestampDisjoint(a), Self::TimestampDisjoint(b)) => a.same_object(b),
-            (Self::Predicate(a), Self::Predicate(b)) => a.same_object(b),
-            _ => false,
+    pub(super) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        match self {
+            Self::Event(query) => query.weak_native(),
+            Self::Occlusion(query) => query.weak_native(),
+            Self::Timestamp(query) => query.weak_native(),
+            Self::TimestampDisjoint(query) => query.weak_native(),
+            Self::Predicate(query) => query.weak_native(),
         }
     }
 

@@ -52,8 +52,8 @@ impl order::Marker for GpuOcclusionCount {
 pub struct EventQuery(Device, Rc<RefCell<Option<order::Issued<BlitCompletion>>>>);
 
 impl EventQuery {
-    pub(super) fn same_object(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.1, &other.1)
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
     }
 
     pub fn device(&self) -> Device {

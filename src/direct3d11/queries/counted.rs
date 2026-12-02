@@ -21,6 +21,10 @@ enum State {
 }
 
 impl OcclusionQuery {
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }

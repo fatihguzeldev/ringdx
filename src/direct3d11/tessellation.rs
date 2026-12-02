@@ -16,6 +16,10 @@ pub struct DomainShader(pub(super) Device, Rc<dxbc::DomainShader>);
 macro_rules! shader_handles {
     ($(($handle:ident, $create:ident, $set:ident, $get:ident, $field:ident)),+ $(,)?) => {
         $(impl $handle {
+            pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+                crate::direct3d11::weak_native(&self.1)
+            }
+
             pub fn device(&self) -> Device {
                 self.0.clone()
             }

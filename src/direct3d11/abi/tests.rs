@@ -654,3 +654,67 @@ fn guest_buffer_views_bind_and_copy_independent_uav_counts() {
         );
     }
 }
+
+#[test]
+fn bound_guest_objects_keep_their_pointer_until_native_ownership_ends() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 24;
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, device, 40, &[out])).unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let bytecode = crate::direct3d11::test_dxbc::vertex_shader();
+        let size = bytecode.len() as u64;
+        let bytecode = host.store(192, &bytecode);
+        let create = DeviceMethod::CreateVertexShader as u32;
+        let bind = ContextMethod::VSSetShader as u32;
+        let get = ContextMethod::VSGetShader as u32;
+        let clear = ContextMethod::ClearState as u32;
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            create,
+            &[bytecode, size, 0, out],
+        ))
+        .unwrap();
+        let original = memory::pointer(&host, out).unwrap();
+        let reference = host.interface(original).unwrap();
+        let identity = process.entries[&reference.id].identity;
+        ready(process.invoke(&mut host, &mut backend, context, bind, &[original, 0, 0])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, original, 2, &[])),
+            Ok(0)
+        );
+        assert!(!process.entries.contains_key(&reference.id));
+        assert_eq!(process.identities[&identity].id, reference.id);
+        ready(process.invoke(&mut host, &mut backend, context, get, &[out, 0, 0])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), original);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, original, 2, &[])),
+            Ok(0)
+        );
+        ready(process.invoke(&mut host, &mut backend, context, clear, &[])).unwrap();
+        assert!(!process.identities.contains_key(&identity));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, original, 1, &[])),
+            Err(POINTER)
+        );
+
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            create,
+            &[bytecode, size, 0, out],
+        ))
+        .unwrap();
+        assert_ne!(memory::pointer(&host, out).unwrap(), original);
+    }
+}

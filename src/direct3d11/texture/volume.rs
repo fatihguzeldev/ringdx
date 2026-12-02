@@ -34,6 +34,10 @@ pub struct TextureBox {
 pub struct Texture3D(pub(in crate::direct3d11) Device, pub(super) Rc<Allocation>);
 
 impl Texture3D {
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
+    }
+
     pub fn desc(&self) -> Texture3DDesc {
         let allocation = &self.1;
         let desc = allocation.desc;

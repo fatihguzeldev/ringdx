@@ -67,6 +67,11 @@ impl BackBuffer {
     pub fn same_object(&self, other: &Self) -> bool {
         self.index == other.index && Rc::ptr_eq(&self.lease, &other.lease)
     }
+
+    pub(crate) fn native_owner(&self) -> (usize, std::rc::Weak<dyn std::any::Any>) {
+        let owner = Rc::downgrade(&self.lease);
+        (self.index, owner)
+    }
 }
 
 struct BufferGeneration {

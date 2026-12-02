@@ -1,5 +1,6 @@
 use super::{
     Buffer, CommandList, DeferredContext, Device, Error, ImmediateContext, Result, Texture2D,
+    TextureStorage, WeakNative, weak_native,
 };
 use crate::{
     dxgi,
@@ -91,10 +92,15 @@ enum Object {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Identity {
-    Device(usize),
-    Immediate(usize),
-    Buffer(usize),
+struct Identity {
+    interface: Interface,
+    allocation: usize,
+    ordinal: usize,
+}
+
+struct IdentityRecord {
+    id: u64,
+    owner: Option<WeakNative>,
 }
 
 impl Object {
@@ -139,47 +145,66 @@ impl Object {
         }
     }
 
-    fn identity(&self) -> Option<Identity> {
-        match self {
-            Self::Device(device) => Some(Identity::Device(Rc::as_ptr(&device.1) as usize)),
-            Self::Immediate(context) => Some(Identity::Immediate(Rc::as_ptr(&context.1) as usize)),
-            Self::Buffer(buffer) => Some(Identity::Buffer(Rc::as_ptr(&buffer.1) as usize)),
-            _ => None,
-        }
-    }
-
-    fn same_object(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Factory(a), Self::Factory(b)) => a.same_object(b),
-            (Self::Adapter(a), Self::Adapter(b)) => a.same_object(b),
-            (Self::Deferred(a), Self::Deferred(b)) => Rc::ptr_eq(a, b),
-            (Self::SwapChain(a), Self::SwapChain(b)) => Rc::ptr_eq(a, b),
-            (Self::Texture2D(a), Self::Texture2D(b)) => a.same_object(b),
-            (Self::Texture3D(a), Self::Texture3D(b)) => a.same_object(b),
-            (Self::RenderTarget(a), Self::RenderTarget(b)) => a.same_object(b),
-            (Self::DepthStencil(a), Self::DepthStencil(b)) => a.same_object(b),
-            (Self::TextureSrv(a), Self::TextureSrv(b)) => a.same_object(b),
-            (Self::BufferSrv(a), Self::BufferSrv(b)) => a.same_object(b),
-            (Self::BufferUav(a), Self::BufferUav(b)) => a.same_object(b),
-            (Self::CommandList(a), Self::CommandList(b)) => a.same_object(b),
-            (Self::Query(a), Self::Query(b)) => a.same_object(b),
-            (Self::Shader(a), Self::Shader(b)) => a.same_object(b),
-            (Self::InputLayout(a), Self::InputLayout(b)) => a.same_object(b),
-            _ => false,
-        }
+    fn identity(&self) -> (Identity, Option<WeakNative>) {
+        let interface = self.primary();
+        let (ordinal, owner) = match self {
+            Self::Factory(value) => (0, value.weak_native()),
+            Self::Adapter(value) => value.native_owner(),
+            Self::Device(value) => (0, weak_native(&value.1)),
+            Self::Immediate(value) => (0, weak_native(&value.1)),
+            Self::Deferred(value) => (0, weak_native(value)),
+            Self::SwapChain(value) => {
+                // Present and resize require unique Rc access while borrowing across await.
+                return (
+                    Identity {
+                        interface,
+                        allocation: Rc::as_ptr(value) as usize,
+                        ordinal: 0,
+                    },
+                    None,
+                );
+            }
+            Self::Buffer(value) => (0, weak_native(&value.1)),
+            Self::Texture2D(value) => match &value.storage {
+                TextureStorage::Owned(value) => (0, weak_native(value)),
+                TextureStorage::Shared(value) => (0, weak_native(value)),
+                TextureStorage::BackBuffer(value) => value.native_owner(),
+            },
+            Self::Texture3D(value) => (0, value.weak_native()),
+            Self::RenderTarget(value) => (0, weak_native(&value.1)),
+            Self::DepthStencil(value) => (0, weak_native(&value.1)),
+            Self::TextureSrv(value) => (0, weak_native(&value.1)),
+            Self::BufferSrv(value) => (0, value.weak_native()),
+            Self::BufferUav(value) => (0, value.weak_native()),
+            Self::CommandList(value) => (0, value.weak_native()),
+            Self::Query(value) => (0, value.weak_native()),
+            Self::Shader(value) => (0, value.weak_native()),
+            Self::InputLayout(value) => (0, weak_native(&value.1)),
+        };
+        // A Weak keeps its control block address unique even after its payload drops.
+        let allocation = owner.as_ptr() as *const () as usize;
+        (
+            Identity {
+                interface,
+                allocation,
+                ordinal,
+            },
+            Some(owner),
+        )
     }
 }
 
 struct Entry {
     object: Object,
+    identity: Identity,
     refs: u32,
 }
 
 pub struct Process {
     factory: dxgi::Factory,
     entries: HashMap<u64, Entry>,
-    identities: HashMap<Identity, u64>,
-    unindexed: Vec<u64>,
+    identities: HashMap<Identity, IdentityRecord>,
+    retired: usize,
     mappings: HashMap<mapping::Key, mapping::Mapping>,
 }
 
@@ -189,57 +214,74 @@ impl Process {
             factory,
             entries: HashMap::new(),
             identities: HashMap::new(),
-            unindexed: Vec::new(),
+            retired: 0,
             mappings: HashMap::new(),
         }
     }
 
     fn export(&mut self, object: Object, interface: Interface) -> Result<InterfaceRef> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static LAST_ID: AtomicU64 = AtomicU64::new(0);
         let vtable = object.vtable(interface).ok_or(NO_INTERFACE)?;
-        let identity = object.identity();
-        let existing = match identity {
-            Some(key) => self.identities.get(&key).copied(),
-            None => self
-                .unindexed
-                .iter()
-                .copied()
-                .find(|id| object.same_object(&self.entries[id].object)),
-        };
-        let id = match existing {
-            Some(id) => {
-                let entry = self.entries.get_mut(&id).ok_or(NO_INTERFACE)?;
-                entry.refs = entry.refs.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
-                id
+        let (identity, owner) = object.identity();
+        let existing = self.identities.get(&identity).map(|record| record.id);
+        let id = if let Some(id) = existing {
+            id
+        } else {
+            if self.identities.len() == self.identities.capacity() {
+                self.prune_identities();
             }
-            None => {
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static LAST_ID: AtomicU64 = AtomicU64::new(0);
-                let id = LAST_ID
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                    .map_err(|_| Error::OUT_OF_MEMORY)?
-                    + 1;
-                self.entries
-                    .try_reserve(1)
-                    .map_err(|_| Error::OUT_OF_MEMORY)?;
-                if let Some(key) = identity {
-                    self.identities
-                        .try_reserve(1)
-                        .map_err(|_| Error::OUT_OF_MEMORY)?;
-                    self.identities.insert(key, id);
-                } else {
-                    self.unindexed
-                        .try_reserve(1)
-                        .map_err(|_| Error::OUT_OF_MEMORY)?;
-                    self.unindexed.push(id);
-                }
-                self.entries.insert(id, Entry { object, refs: 1 });
-                id
-            }
+            self.identities
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            self.entries
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            let id = LAST_ID
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .map_err(|_| Error::OUT_OF_MEMORY)?
+                + 1;
+            self.identities
+                .insert(identity, IdentityRecord { id, owner });
+            id
         };
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.refs = entry.refs.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
+        } else {
+            self.entries
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            if existing.is_some() {
+                self.retired -= 1;
+            }
+            self.entries.insert(
+                id,
+                Entry {
+                    object,
+                    identity,
+                    refs: 1,
+                },
+            );
+        }
         Ok(InterfaceRef {
             id,
             interface: vtable,
         })
+    }
+
+    fn prune_identities(&mut self) {
+        if self.retired == 0 {
+            return;
+        }
+        let previous = self.identities.len();
+        self.identities.retain(|_, record| {
+            record
+                .owner
+                .as_ref()
+                .is_none_or(|owner| owner.strong_count() != 0)
+        });
+        self.retired -= previous - self.identities.len();
     }
 
     fn object(&self, reference: InterfaceRef) -> Result<&Object> {
@@ -258,12 +300,23 @@ impl Process {
         if entry.refs != 0 {
             return Ok(entry.refs);
         }
-        if let Some(identity) = entry.object.identity() {
-            self.identities.remove(&identity);
-        } else if let Some(index) = self.unindexed.iter().position(|id| *id == reference.id) {
-            self.unindexed.swap_remove(index);
-        }
+        let identity = entry.identity;
         self.entries.remove(&reference.id);
+        if self.identities[&identity]
+            .owner
+            .as_ref()
+            .is_none_or(|owner| owner.strong_count() == 0)
+        {
+            self.identities.remove(&identity);
+        } else {
+            self.retired += 1;
+        }
+        if matches!(
+            identity.interface,
+            Interface::Device | Interface::DeviceContext | Interface::CommandList
+        ) {
+            self.prune_identities();
+        }
         Ok(0)
     }
 
@@ -371,6 +424,7 @@ impl Process {
             }
             2 => {
                 args.count(0)?;
+                drop(object);
                 let remaining = self.release(reference)?;
                 if remaining == 0 && !self.mappings.is_empty() {
                     self.release_mappings(host, reference.id);
@@ -378,8 +432,15 @@ impl Process {
                 Ok(u64::from(remaining))
             }
             _ => {
-                self.invoke_method(host, renderer, reference, object, slot, args)
-                    .await
+                let result = self
+                    .invoke_method(host, renderer, reference, object, slot, args)
+                    .await;
+                if reference.interface == Interface::DeviceContext
+                    && slot == ContextMethod::ClearState as u32
+                {
+                    self.prune_identities();
+                }
+                result
             }
         }
     }

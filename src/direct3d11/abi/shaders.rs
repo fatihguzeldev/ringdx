@@ -26,10 +26,14 @@ macro_rules! shader_handles {
                 match self { $(Self::$stage(_) => Interface::$handle,)+ }
             }
 
-            pub(super) fn same_object(&self, other: &Self) -> bool {
-                match (self, other) {
-                    $((Self::$stage(left), Self::$stage(right)) => left.same_object(right),)+
-                    _ => false,
+            pub(super) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+                match self {
+                    Self::Vertex(shader) => crate::direct3d11::weak_native(&shader.1),
+                    Self::Pixel(shader) => crate::direct3d11::weak_native(&shader.1),
+                    Self::Geometry(shader) => crate::direct3d11::weak_native(&shader.1),
+                    Self::Hull(shader) => shader.weak_native(),
+                    Self::Domain(shader) => shader.weak_native(),
+                    Self::Compute(shader) => shader.weak_native(),
                 }
             }
         }

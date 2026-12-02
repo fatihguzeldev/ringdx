@@ -10,6 +10,12 @@ use std::rc::Rc;
 #[path = "../../tests/support/dxbc.rs"]
 mod test_dxbc;
 
+type WeakNative = std::rc::Weak<dyn std::any::Any>;
+
+fn weak_native<T: 'static>(owner: &Rc<T>) -> WeakNative {
+    Rc::<T>::downgrade(owner)
+}
+
 pub mod abi;
 mod command_list;
 mod compute;

@@ -57,6 +57,10 @@ impl Factory {
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::<Vec<AdapterDesc>>::downgrade(&self.0)
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +80,10 @@ impl Adapter {
 
     pub fn same_object(&self, other: &Self) -> bool {
         self.index == other.index && self.factory.same_object(&other.factory)
+    }
+
+    pub(crate) fn native_owner(&self) -> (usize, std::rc::Weak<dyn std::any::Any>) {
+        (self.index, self.factory.weak_native())
     }
 }
 

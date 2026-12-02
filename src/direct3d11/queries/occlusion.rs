@@ -27,6 +27,10 @@ enum State {
 }
 
 impl OcclusionPredicate {
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
+    }
+
     pub(in crate::direct3d11) fn predicate_hint(&self) -> bool {
         self.2
     }

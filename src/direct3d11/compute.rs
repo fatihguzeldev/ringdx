@@ -19,6 +19,10 @@ const CONSTANTS: usize = 14;
 pub struct ComputeShader(Device, Rc<dxbc::ComputeShader>);
 
 impl ComputeShader {
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -42,6 +46,10 @@ pub struct BufferShaderResourceView(Device, Rc<View>);
 pub struct BufferUnorderedAccessView(Device, Rc<View>);
 
 impl BufferShaderResourceView {
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -60,6 +68,10 @@ impl BufferShaderResourceView {
 }
 
 impl BufferUnorderedAccessView {
+    pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
+        crate::direct3d11::weak_native(&self.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }

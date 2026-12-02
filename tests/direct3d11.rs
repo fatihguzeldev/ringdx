@@ -51,6 +51,7 @@ struct CapturedDraw {
     range: Range<u32>,
     instances: Range<u32>,
     index_offset: Option<u32>,
+    zero_indices: bool,
     base_vertex: i32,
 }
 
@@ -87,6 +88,9 @@ impl Renderer for TestRenderer {
             range: draw.range.clone(),
             instances: draw.instances.clone(),
             index_offset: draw.indices.map(|index| index.byte_offset),
+            zero_indices: draw.indices.is_some_and(|index| {
+                matches!(&index.data, modern::BufferData::Device(memory) if memory.is_initial_zero())
+            }),
             base_vertex: draw.base_vertex,
         });
         Ok(())
@@ -747,11 +751,13 @@ fn shader_draws_keep_buffer_versions_and_resolve_the_rotating_target_at_submissi
     assert!(!first.pipeline.uses_instance_id());
 
     context.set_index_buffer(None, IndexWidth::U16, 0).unwrap();
-    assert_eq!(
-        context.draw_indexed(&mut queue, 3, 0, 0),
-        Err(Error::INVALID_ARGUMENT)
-    );
-    assert_eq!(queue.modern_draws.len(), 2);
+    context.draw_indexed(&mut queue, 3, 17, 1).unwrap();
+    assert_eq!(queue.modern_draws.len(), 3);
+    let null = &queue.modern_draws[2];
+    assert!(null.zero_indices);
+    assert_eq!(null.range, 0..3);
+    assert_eq!(null.index_offset, Some(0));
+    assert_eq!(null.base_vertex, 1);
 }
 
 #[test]

@@ -48,8 +48,7 @@ pub(super) fn storage_bindings(
         return Err(RenderError::Unsupported);
     }
     let load_defaults = u32::from(pipeline.uses_texture_load());
-    let max_uniform = limits.max_uniform_buffers_per_shader_stage;
-    let mut uniforms = [
+    let uniforms = [
         load_defaults
             + u32::from(ids)
             + u32::from(pulled || remapped)
@@ -59,7 +58,7 @@ pub(super) fn storage_bindings(
             + pixel_atomics
             + u32::from(!pipeline.buffer_srvs[1].is_empty()),
     ];
-    let mut storage = [
+    let storage = [
         pipeline.buffer_srvs[0].len() as u32 + if pulled { 3 } else { u32::from(remapped) },
         pipeline.buffer_srvs[1].len() as u32
             + u32::from(pull_varyings)
@@ -67,40 +66,69 @@ pub(super) fn storage_bindings(
             + u32::from(pipeline.pixel_uav_counter_mask() != 0)
             + pixel_atomics,
     ];
+    if pipeline
+        .constants
+        .iter()
+        .any(|buffer| buffer.slot >= 14 || !(1..=4096).contains(&buffer.registers))
+    {
+        return Err(RenderError::Unsupported);
+    }
+    let constants = |stage| {
+        pipeline
+            .constants
+            .iter()
+            .copied()
+            .filter(move |buffer| buffer.stage == stage)
+            .map(|buffer| (buffer.binding(), bytes(buffer)))
+    };
+    let vertex = spill(
+        limits,
+        constants(ShaderStage::Vertex),
+        uniforms[0],
+        storage[0],
+    )?;
+    let pixel = spill(
+        limits,
+        constants(ShaderStage::Pixel),
+        uniforms[1],
+        storage[1],
+    )?;
+    Ok(vertex | pixel)
+}
+
+pub(in crate::webgpu) fn spill(
+    limits: &wgpu::Limits,
+    constants: impl IntoIterator<Item = (u32, u64)>,
+    mut uniforms: u32,
+    mut storage: u32,
+) -> Result<u32> {
+    let max_uniform = limits.max_uniform_buffers_per_shader_stage;
+    let max_storage = limits.max_storage_buffers_per_shader_stage;
+    if uniforms > max_uniform || storage > max_storage {
+        return Err(RenderError::Unsupported);
+    }
     let mut bindings = 0u32;
     let mut slots = 0u32;
-    for &buffer in &pipeline.constants {
-        if buffer.slot >= 14 || !(1..=4096).contains(&buffer.registers) {
-            return Err(RenderError::Unsupported);
-        }
-        let bit = 1 << buffer.binding();
+    for (binding, bytes) in constants {
+        let bit = 1u32.checked_shl(binding).ok_or(RenderError::InvalidCall)?;
         if slots & bit != 0 {
             return Err(RenderError::InvalidCall);
         }
         slots |= bit;
-        let stage = stage(buffer.stage);
-        if uniforms[stage] < max_uniform && bytes(buffer) <= limits.max_uniform_buffer_binding_size
-        {
-            uniforms[stage] += 1;
+        if uniforms < max_uniform && bytes <= limits.max_uniform_buffer_binding_size {
+            uniforms += 1;
         } else {
-            if bytes(buffer) > limits.max_storage_buffer_binding_size {
+            if storage == max_storage || bytes > limits.max_storage_buffer_binding_size {
                 return Err(RenderError::Unsupported);
             }
-            storage[stage] += 1;
+            storage += 1;
             bindings |= bit;
         }
-    }
-    if uniforms.into_iter().any(|count| count > max_uniform)
-        || storage
-            .into_iter()
-            .any(|count| count > limits.max_storage_buffers_per_shader_stage)
-    {
-        return Err(RenderError::Unsupported);
     }
     Ok(bindings)
 }
 
-pub(super) fn storage_source(source: &str, mut mask: u32) -> String {
+pub(in crate::webgpu) fn storage_source(source: &str, mut mask: u32) -> String {
     let mut generated = source.to_owned();
     while mask != 0 {
         let binding = mask.trailing_zeros();

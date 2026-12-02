@@ -5,7 +5,7 @@ mod pipeline;
 mod srv;
 pub(super) mod textures;
 mod uav;
-mod uniforms;
+pub(in crate::webgpu) mod uniforms;
 
 pub(super) use input::guest_streams;
 

@@ -1,4 +1,8 @@
-use super::{Renderer, Result, modern::textures as sampled, predication::Arguments};
+use super::{
+    Renderer, Result,
+    modern::{textures as sampled, uniforms},
+    predication::Arguments,
+};
 use crate::{
     graphics::{
         RenderError,
@@ -146,6 +150,19 @@ impl Renderer {
 
     pub(super) fn prepare_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<Command> {
         let typed = typed::Inputs::new(self, dispatch)?;
+        typed.validate_budget(self, 0, 0)?;
+        let shader = dispatch.shader;
+        let storage = shader.storage_buffers().len() as u32;
+        let atomics = typed.atomic_count();
+        let spilled = uniforms::spill(
+            &self.limits,
+            shader
+                .constant_buffers()
+                .iter()
+                .map(|cb| (cb.slot, u64::from(cb.registers) * 16)),
+            u32::from(storage != 0) + u32::from(shader.uses_texture_load()) + atomics,
+            storage + u32::from(uses_counters(shader)) + atomics,
+        )?;
         let groups = if let Some(predicate) = dispatch.predicate {
             let guarded = match dispatch.groups {
                 DispatchGroups::Direct(groups) => {
@@ -170,7 +187,6 @@ impl Renderer {
         } else {
             self.compute_workgroups(dispatch)?
         };
-        let shader = dispatch.shader;
         let mut buffers =
             Vec::with_capacity(shader.constant_buffers().len() + shader.storage_buffers().len());
         for constant in shader.constant_buffers() {
@@ -228,7 +244,9 @@ impl Renderer {
         for image in typed.images() {
             self.realize(image, false)?;
         }
-        let compiled = self.compute.pipeline(&self.device, shader, typed.formats)?;
+        let compiled = self
+            .compute
+            .pipeline(&self.device, shader, typed.formats, spilled)?;
         let group = if let Some(last) = &compiled.last
             && last.buffers == buffers
             && last.bounds == bounds
@@ -602,6 +620,7 @@ impl State {
         device: &wgpu::Device,
         shader: &Rc<ComputeShader>,
         formats: typed::Formats,
+        spilled: u32,
     ) -> Result<&mut Compiled> {
         let key = (Rc::as_ptr(shader), formats);
         if !self.pipelines.contains_key(&key) {
@@ -619,7 +638,11 @@ impl State {
             for constant in shader.constant_buffers() {
                 entries.push(buffer_layout(
                     constant.slot,
-                    wgpu::BufferBindingType::Uniform,
+                    if spilled & (1 << constant.slot) != 0 {
+                        wgpu::BufferBindingType::Storage { read_only: true }
+                    } else {
+                        wgpu::BufferBindingType::Uniform
+                    },
                     u64::from(constant.registers) * 16,
                 ));
             }
@@ -665,17 +688,21 @@ impl State {
                 bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
+            let mut source = if typed.is_some() {
+                shader
+                    .source_with_storage_textures(
+                        &formats.map(|value| value.map(typed::Format::wgsl)),
+                    )
+                    .into()
+            } else {
+                std::borrow::Cow::Borrowed(shader.source())
+            };
+            if spilled != 0 {
+                source = uniforms::storage_source(&source, spilled).into();
+            }
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Direct3D compute shader"),
-                source: wgpu::ShaderSource::Wgsl(if typed.is_some() {
-                    shader
-                        .source_with_storage_textures(
-                            &formats.map(|value| value.map(typed::Format::wgsl)),
-                        )
-                        .into()
-                } else {
-                    shader.source().into()
-                }),
+                source: wgpu::ShaderSource::Wgsl(source),
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("Direct3D compute pipeline"),
@@ -782,8 +809,6 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     let group = shader.workgroup_size();
     let storage_count = shader.storage_buffers().len() as u32;
     let counters = uses_counters(shader);
-    let bounds = u32::from(storage_count != 0);
-    let texture_defaults = u32::from(shader.uses_texture_load());
     if group
         .into_iter()
         .zip(group_limits)
@@ -796,8 +821,6 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         || counters
             && (STORAGE_COUNTERS_BINDING >= limits.max_bindings_per_bind_group
                 || COUNTER_BYTES > limits.max_storage_buffer_binding_size)
-        || shader.constant_buffers().len() as u32 + bounds + texture_defaults
-            > limits.max_uniform_buffers_per_shader_stage
         || storage_count != 0
             && (BOUNDS_BYTES > limits.max_uniform_buffer_binding_size
                 || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group)
@@ -838,9 +861,6 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         return Err(RenderError::InvalidCall);
     }
     for constant in shader.constant_buffers() {
-        if u64::from(constant.registers) * 16 > limits.max_uniform_buffer_binding_size {
-            return Err(RenderError::Unsupported);
-        }
         if let Some(memory) = dispatch
             .constants
             .get(constant.slot as usize)

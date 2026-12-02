@@ -179,7 +179,7 @@ pub(in crate::webgpu) struct Inputs<'a> {
 
 impl<'a> Inputs<'a> {
     pub(super) fn new(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
-        let inputs = Self::prepare(
+        Self::prepare(
             renderer,
             dispatch.shader.storage_textures(),
             |slot| dispatch.storage_textures.get(slot).copied().flatten(),
@@ -189,14 +189,7 @@ impl<'a> Inputs<'a> {
                 .flatten()
                 .flat_map(|view| view.levels.iter()),
             Slots::COMPUTE,
-        )?;
-        let storage = dispatch.shader.storage_buffers().len() as u32;
-        let counters = u32::from(super::uses_counters(dispatch.shader));
-        let uniforms = dispatch.shader.constant_buffers().len() as u32
-            + u32::from(storage != 0)
-            + u32::from(dispatch.shader.uses_texture_load());
-        inputs.validate_budget(renderer, storage + counters, uniforms)?;
-        Ok(inputs)
+        )
     }
 
     pub(in crate::webgpu) fn for_pixel(

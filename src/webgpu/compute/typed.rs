@@ -1,6 +1,9 @@
-use super::super::{Renderer, Result, typed};
+use super::super::{Renderer, Result, image, typed};
 use crate::{
-    graphics::{Image, PixelFormat, RenderError, TypedFormat, modern::Dispatch},
+    graphics::{
+        Image, PixelFormat, RenderError, TypedFormat,
+        modern::{Dispatch, StorageTexture},
+    },
     shaders::dxbc::{StorageTextureUse, TextureComponent, TextureDimension},
 };
 use wgpu::{
@@ -66,41 +69,82 @@ pub(super) type Formats = [Option<Format>; 8];
 
 pub(super) struct Bindings {
     pub(super) group: wgpu::BindGroup,
-    pub(super) images: [Option<u64>; 8],
+    images: [Vec<u64>; 8],
+    layers: Vec<Transfer>,
+}
+
+impl Bindings {
+    pub(super) fn uses_image(&self, id: u64) -> bool {
+        self.images.iter().any(|images| images.contains(&id))
+    }
+
+    pub(super) fn transfers(&self) -> bool {
+        !self.layers.is_empty()
+    }
+
+    pub(super) fn scratch_bytes(&self) -> u64 {
+        self.layers.iter().map(Transfer::scratch_bytes).sum()
+    }
+
+    pub(super) fn copy_in(&self, encoder: &mut wgpu::CommandEncoder) {
+        for transfer in &self.layers {
+            transfer.copy(encoder, true);
+        }
+    }
+
+    pub(super) fn copy_out(&self, encoder: &mut wgpu::CommandEncoder) {
+        for transfer in &self.layers {
+            if transfer.write {
+                transfer.copy(encoder, false);
+            }
+        }
+    }
 }
 
 pub(super) struct Inputs<'a> {
     pub(super) formats: Formats,
-    pub(super) images: [Option<&'a Image>; 8],
+    views: [Option<StorageTexture<'a>>; 8],
 }
 
 impl<'a> Inputs<'a> {
     pub(super) fn new(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
         let mut inputs = Self {
             formats: [None; 8],
-            images: [None; 8],
+            views: [None; 8],
         };
         let features = renderer.device.features();
         let mut used = 0;
+        let mut ids = std::collections::HashSet::new();
         for &binding in dispatch.shader.storage_textures() {
             let slot = binding.slot as usize;
             let Some(view) = dispatch.storage_textures.get(slot).copied().flatten() else {
                 continue;
             };
-            let PixelFormat::Typed(format) = view.image.format() else {
+            let head = view.images.first().ok_or(RenderError::InvalidCall)?;
+            let PixelFormat::Typed(format) = head.format() else {
                 return Err(RenderError::InvalidCall);
             };
-            if binding.dimension != view.dimension || view.image.sample_count() != 1 {
+            if binding.dimension != view.dimension
+                || view.images.is_empty()
+                || matches!(view.dimension, TextureDimension::D1 | TextureDimension::D2)
+                    && view.images.len() != 1
+            {
                 return Err(RenderError::InvalidCall);
-            }
-            if view.image.leased() {
-                return Err(RenderError::WouldBlock);
             }
             let format = Format::select(format, features).ok_or(RenderError::Unsupported)?;
             if format.component(features) != binding.component {
                 return Err(RenderError::InvalidCall);
             }
-            if !matches!(view.dimension, TextureDimension::D1 | TextureDimension::D2)
+            let layered_limit = match view.dimension {
+                TextureDimension::D1Array | TextureDimension::D2Array => {
+                    renderer.limits.max_texture_array_layers
+                }
+                TextureDimension::D3 => renderer.limits.max_texture_dimension_3d,
+                _ => 1,
+            };
+            if view.images.len() > layered_limit as usize
+                || view.dimension == TextureDimension::D3
+                    && head.width().max(head.height()) > layered_limit
                 || binding.read && !renderer.read_write_storage_textures
                 || !format.supports(features, binding.read)
                 || binding.slot >= renderer.limits.max_bindings_per_bind_group
@@ -108,23 +152,33 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::Unsupported);
             }
-            if inputs
-                .images
-                .into_iter()
-                .flatten()
-                .any(|image| image.id() == view.image.id())
-                || dispatch
-                    .textures
-                    .iter()
-                    .flatten()
-                    .flat_map(|view| view.levels.iter())
-                    .any(|image| image.id() == view.image.id())
-            {
-                return Err(RenderError::InvalidCall);
+            ids.try_reserve(view.images.len())
+                .map_err(|_| RenderError::OutOfMemory)?;
+            for image in view.images {
+                if image.sample_count() != 1
+                    || image.format() != head.format()
+                    || image.bounds() != head.bounds()
+                    || !ids.insert(image.id())
+                {
+                    return Err(RenderError::InvalidCall);
+                }
+                if image.leased() {
+                    return Err(RenderError::WouldBlock);
+                }
             }
             inputs.formats[slot] = Some(format);
-            inputs.images[slot] = Some(view.image);
+            inputs.views[slot] = Some(view);
             used += 1;
+        }
+        if used != 0
+            && dispatch
+                .textures
+                .iter()
+                .flatten()
+                .flat_map(|view| view.levels.iter())
+                .any(|image| ids.contains(&image.id()))
+        {
+            return Err(RenderError::InvalidCall);
         }
         if used > renderer.limits.max_storage_textures_per_shader_stage {
             return Err(RenderError::Unsupported);
@@ -132,22 +186,65 @@ impl<'a> Inputs<'a> {
         Ok(inputs)
     }
 
-    pub(super) fn bind(&self, renderer: &Renderer, layout: &wgpu::BindGroupLayout) -> Bindings {
-        let entries = self
-            .images
-            .into_iter()
-            .enumerate()
-            .filter_map(|(slot, image)| {
-                let image = image?;
-                Some(wgpu::BindGroupEntry {
-                    binding: slot as u32,
-                    resource: wgpu::BindingResource::TextureView(
-                        &renderer.images[&image.id()].gpu.view,
-                    ),
+    pub(super) fn images(&self) -> impl Iterator<Item = &'a Image> + '_ {
+        self.views
+            .iter()
+            .flatten()
+            .flat_map(|view| view.images.iter())
+    }
+
+    pub(super) fn matches(&self, binding: &Bindings) -> bool {
+        self.views
+            .iter()
+            .zip(&binding.images)
+            .all(|(view, previous)| {
+                view.as_ref().is_none_or(|view| {
+                    view.images
+                        .iter()
+                        .map(Image::id)
+                        .eq(previous.iter().copied())
                 })
             })
+    }
+
+    pub(super) fn bind(
+        &self,
+        renderer: &Renderer,
+        layout: &wgpu::BindGroupLayout,
+        shader: &crate::shaders::dxbc::ComputeShader,
+    ) -> Result<Bindings> {
+        let mut layers = Vec::new();
+        let mut views = Vec::new();
+        for binding in shader.storage_textures() {
+            let slot = binding.slot as usize;
+            let Some(view) = self.views[slot] else {
+                continue;
+            };
+            let gpu = match view.dimension {
+                TextureDimension::D1 | TextureDimension::D2 => {
+                    renderer.images[&view.images[0].id()].gpu.view.clone()
+                }
+                _ => {
+                    let format = self.formats[slot].unwrap().0;
+                    let transfer = Transfer::new(renderer, view, format, binding.write)?;
+                    let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(view_dimension(view.dimension)),
+                        ..Default::default()
+                    });
+                    layers.push(transfer);
+                    gpu
+                }
+            };
+            views.push((binding.slot, gpu));
+        }
+        let entries = views
+            .iter()
+            .map(|(slot, gpu)| wgpu::BindGroupEntry {
+                binding: *slot,
+                resource: wgpu::BindingResource::TextureView(gpu),
+            })
             .collect::<Vec<_>>();
-        Bindings {
+        Ok(Bindings {
             group: renderer
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
@@ -155,7 +252,121 @@ impl<'a> Inputs<'a> {
                     layout,
                     entries: &entries,
                 }),
-            images: self.images.map(|image| image.map(Image::id)),
+            images: self.views.map(|view| {
+                view.into_iter()
+                    .flat_map(|view| view.images)
+                    .map(Image::id)
+                    .collect()
+            }),
+            layers,
+        })
+    }
+}
+
+fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {
+    match dimension {
+        TextureDimension::D1 | TextureDimension::D2 => wgpu::TextureViewDimension::D2,
+        TextureDimension::D1Array | TextureDimension::D2Array => {
+            wgpu::TextureViewDimension::D2Array
+        }
+        TextureDimension::D3 => wgpu::TextureViewDimension::D3,
+        _ => unreachable!("valid typed UAV shape"),
+    }
+}
+
+struct Transfer {
+    combined: wgpu::Texture,
+    planes: Vec<wgpu::Texture>,
+    extent: wgpu::Extent3d,
+    volume_bridge: Option<(wgpu::Buffer, u32)>,
+    write: bool,
+}
+
+impl Transfer {
+    fn new(renderer: &Renderer, view: StorageTexture<'_>, format: W, write: bool) -> Result<Self> {
+        let size = image::extent(view.images[0].width(), view.images[0].height());
+        let volume = view.dimension == TextureDimension::D3;
+        let volume_bridge = if volume {
+            let texel_bytes = format
+                .block_copy_size(None)
+                .ok_or(RenderError::Unsupported)?;
+            let pitch =
+                (size.width * texel_bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let bytes = u64::from(pitch) * u64::from(size.height);
+            if bytes > renderer.limits.max_buffer_size {
+                return Err(RenderError::OutOfMemory);
+            }
+            Some((
+                renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D typed UAV volume layer transfer"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                pitch,
+            ))
+        } else {
+            None
+        };
+        let combined = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Direct3D layered typed UAV"),
+            size: wgpu::Extent3d {
+                depth_or_array_layers: view.images.len() as u32,
+                ..size
+            },
+            format,
+            dimension: if volume {
+                wgpu::TextureDimension::D3
+            } else {
+                wgpu::TextureDimension::D2
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Ok(Self {
+            combined,
+            planes: view
+                .images
+                .iter()
+                .map(|image| renderer.images[&image.id()].gpu.texture.clone())
+                .collect(),
+            extent: size,
+            volume_bridge,
+            write,
+        })
+    }
+
+    fn scratch_bytes(&self) -> u64 {
+        let bytes = self.combined.format().block_copy_size(None).unwrap();
+        u64::from(self.extent.width)
+            * u64::from(self.extent.height)
+            * self.planes.len() as u64
+            * u64::from(bytes)
+            + self
+                .volume_bridge
+                .as_ref()
+                .map_or(0, |(buffer, _)| buffer.size())
+    }
+
+    fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
+        for (layer, plane) in self.planes.iter().enumerate() {
+            let planar_copy = plane.as_image_copy();
+            let mut array_copy = self.combined.as_image_copy();
+            array_copy.origin.z = layer as u32;
+            let (from, to) = if copy_in {
+                (planar_copy, array_copy)
+            } else {
+                (array_copy, planar_copy)
+            };
+            if let Some((buffer, pitch)) = &self.volume_bridge {
+                image::copy_layer_via_buffer(encoder, from, to, buffer, *pitch, self.extent);
+            } else {
+                encoder.copy_texture_to_texture(from, to, self.extent);
+            }
         }
     }
 }
@@ -180,7 +391,7 @@ pub(super) fn layout(
                 ty: wgpu::BindingType::StorageTexture {
                     access,
                     format,
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: view_dimension(binding.dimension),
                 },
                 count: None,
             })

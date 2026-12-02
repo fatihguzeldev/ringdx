@@ -364,10 +364,9 @@ impl Device {
                 | TextureBind::UNORDERED_ACCESS)
                 .contains(desc.bind)
             && (!desc.bind.contains(TextureBind::UNORDERED_ACCESS)
-                || matches!(dimension, TextureDimension::D1 | TextureDimension::D2)
-                    && self
-                        .feature_level()
-                        .is_none_or(|level| level >= FeatureLevel::Level11_0)
+                || self
+                    .feature_level()
+                    .is_none_or(|level| level >= FeatureLevel::Level11_0)
                     && roles & FORMAT_TYPED_UAV != 0)
             && roles & FORMAT_TEXTURE2D != 0
             && (!desc.bind.contains(TextureBind::SHADER_RESOURCE)

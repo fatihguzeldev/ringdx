@@ -84,6 +84,26 @@ fn surface_texture(
     })
 }
 
+pub(super) fn copy_layer_via_buffer(
+    encoder: &mut wgpu::CommandEncoder,
+    source: wgpu::TexelCopyTextureInfo<'_>,
+    target: wgpu::TexelCopyTextureInfo<'_>,
+    buffer: &wgpu::Buffer,
+    pitch: u32,
+    extent: wgpu::Extent3d,
+) {
+    let bridge = wgpu::TexelCopyBufferInfo {
+        buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(pitch),
+            rows_per_image: None,
+        },
+    };
+    encoder.copy_texture_to_buffer(source, bridge, extent);
+    encoder.copy_buffer_to_texture(bridge, target, extent);
+}
+
 pub(super) fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width,

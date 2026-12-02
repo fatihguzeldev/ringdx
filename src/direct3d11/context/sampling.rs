@@ -20,9 +20,13 @@ pub(super) struct ResourceBindings {
 
 impl ResourceBindings {
     pub(super) fn unbind_overlapping(&mut self, target: &Image) -> bool {
+        self.unbind_if(|view| view.covers(target))
+    }
+
+    pub(super) fn unbind_if(&mut self, overlaps: impl Fn(&ViewState) -> bool) -> bool {
         let mut changed = false;
         for view in self.textures.iter_mut().flatten() {
-            if view.as_ref().is_some_and(|view| view.covers(target)) {
+            if view.as_ref().is_some_and(|view| overlaps(view)) {
                 *view = None;
                 changed = true;
             }

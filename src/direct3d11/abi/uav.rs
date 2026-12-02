@@ -230,10 +230,7 @@ impl Process {
                             (Object::BufferUav(a), Object::BufferUav(b)) => {
                                 a.resource().same_object(&b.resource())
                             }
-                            (Object::TextureUav(a), Object::TextureUav(b)) => {
-                                a.mip_slice() == b.mip_slice()
-                                    && a.resource().same_object(&b.resource())
-                            }
+                            (Object::TextureUav(a), Object::TextureUav(b)) => a.overlaps(b),
                             _ => false,
                         })
                 })

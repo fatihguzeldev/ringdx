@@ -30,6 +30,18 @@ impl ViewState {
         self.layers.end - self.layers.start
     }
 
+    pub(in crate::direct3d11) fn overlaps_subresources(
+        &self,
+        allocation: &Rc<Allocation>,
+        mip: u32,
+        layers: Range<u32>,
+    ) -> bool {
+        Rc::ptr_eq(&self.resource, allocation)
+            && self.mips.contains(&mip)
+            && (self.dimension == TextureDimension::D3
+                || self.layers.start < layers.end && layers.start < self.layers.end)
+    }
+
     pub(in crate::direct3d11) fn covers(&self, image: &Image) -> bool {
         self.levels.iter().any(|level| level.id() == image.id())
     }

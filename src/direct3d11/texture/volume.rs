@@ -31,7 +31,10 @@ pub struct TextureBox {
 }
 
 #[derive(Clone)]
-pub struct Texture3D(pub(in crate::direct3d11) Device, pub(super) Rc<Allocation>);
+pub struct Texture3D(
+    pub(in crate::direct3d11) Device,
+    pub(in crate::direct3d11) Rc<Allocation>,
+);
 
 impl Texture3D {
     pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
@@ -97,8 +100,24 @@ impl Device {
         let typed_format = matches!(desc.format, PixelFormat::Typed(format)
             if super::typed_available(self.feature_level(), format)
                 && self.2.formats.texture_roles(desc.format) & crate::direct3d11::queries::FORMAT_TEXTURE3D != 0);
+        let uav = desc.bind.contains(TextureBind::UNORDERED_ACCESS);
+        let uav_supported = typed_format
+            && desc.usage == TextureUsage::Default
+            && self
+                .feature_level()
+                .is_none_or(|level| level >= FeatureLevel::Level11_0)
+            && self.2.formats.texture_roles(desc.format)
+                & crate::direct3d11::queries::FORMAT_TYPED_UAV
+                != 0;
+        let bind_supported = if uav {
+            uav_supported
+                && (TextureBind::SHADER_RESOURCE | TextureBind::UNORDERED_ACCESS)
+                    .contains(desc.bind)
+        } else {
+            desc.bind == TextureBind::SHADER_RESOURCE
+        };
         if extent > limit
-            || desc.bind != TextureBind::SHADER_RESOURCE
+            || !bind_supported
             || !desc.format.rgba8_target() && !block_format && !typed_format
             || matches!(desc.format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
         {

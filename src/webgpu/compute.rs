@@ -130,7 +130,9 @@ impl Renderer {
                     .copied()
                     .flatten()
             {
-                self.mark(view.image);
+                for image in view.images {
+                    self.mark(image);
+                }
             }
         }
         for (_, counter) in active_counters(dispatch) {
@@ -229,7 +231,7 @@ impl Renderer {
                 size: COUNTER_BYTES,
             });
         }
-        for image in typed.images.into_iter().flatten() {
+        for image in typed.images() {
             self.realize(image, false)?;
         }
         let compiled = self.compute.pipeline(&self.device, shader, typed.formats)?;
@@ -279,24 +281,16 @@ impl Renderer {
         let pipeline = compiled.pipeline.clone();
         let sampled_layout = compiled.sampled.clone();
         let typed_layout = compiled.typed.clone();
-        let ids = typed
-            .images
-            .map(|image| image.map(crate::graphics::Image::id));
         let mut image_group = compiled
             .last_typed
             .clone()
-            .filter(|cached| cached.images == ids);
+            .filter(|cached| typed.matches(cached));
         if let Some(layout) = typed_layout
             && image_group.is_none()
         {
-            let group = Rc::new(typed.bind(self, &layout));
-            if let Some(compiled) = self
-                .compute
-                .pipelines
-                .get_mut(&(Rc::as_ptr(shader), typed.formats))
-            {
-                compiled.last_typed = Some(group.clone());
-            }
+            let group = Rc::new(typed.bind(self, &layout, shader)?);
+            self.compute
+                .cache_typed_bindings((Rc::as_ptr(shader), typed.formats), &group);
             image_group = Some(group);
         }
         let sampled = sampled_layout
@@ -392,7 +386,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut queued = self.compute.commands.iter().peekable();
         while let Some(command) = queued.peek() {
-            if command.counters.is_some() {
+            if command.requires_transfers() {
                 queued.next().unwrap().encode(&mut encoder);
                 continue;
             }
@@ -404,7 +398,7 @@ impl Renderer {
             let mut group = None;
             let mut resources = None;
             let mut typed_group = None;
-            while let Some(command) = queued.next_if(|command| command.counters.is_none()) {
+            while let Some(command) = queued.next_if(|command| !command.requires_transfers()) {
                 if pipeline != Some(&command.pipeline) {
                     pass.set_pipeline(&command.pipeline);
                     pipeline = Some(&command.pipeline);
@@ -500,7 +494,14 @@ impl Renderer {
 }
 
 impl Command {
+    fn requires_transfers(&self) -> bool {
+        self.counters.is_some() || self.typed.as_ref().is_some_and(|typed| typed.transfers())
+    }
+
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(typed) = &self.typed {
+            typed.copy_in(encoder);
+        }
         if let Some(counters) = &self.counters {
             counters.transfer(encoder, true);
         }
@@ -527,6 +528,9 @@ impl Command {
         if let Some(counters) = &self.counters {
             counters.transfer(encoder, false);
         }
+        if let Some(typed) = &self.typed {
+            typed.copy_out(encoder);
+        }
     }
 
     fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
@@ -549,8 +553,40 @@ impl State {
                 || command
                     .typed
                     .as_ref()
-                    .is_some_and(|binding| binding.images.contains(&Some(id)))
+                    .is_some_and(|binding| binding.uses_image(id))
         })
+    }
+
+    fn cache_typed_bindings(
+        &mut self,
+        key: (*const ComputeShader, typed::Formats),
+        bindings: &Rc<typed::Bindings>,
+    ) {
+        const LAYERED_SCRATCH_CACHE_BYTES: u64 = 64 << 20;
+        let bytes = bindings.scratch_bytes();
+        if bytes != 0
+            && bytes
+                + self
+                    .pipelines
+                    .values()
+                    .filter_map(|pipeline| pipeline.last_typed.as_ref())
+                    .map(|bound| bound.scratch_bytes())
+                    .sum::<u64>()
+                > LAYERED_SCRATCH_CACHE_BYTES
+        {
+            for pipeline in self.pipelines.values_mut() {
+                if pipeline
+                    .last_typed
+                    .as_ref()
+                    .is_some_and(|bound| bound.transfers())
+                {
+                    pipeline.last_typed = None;
+                }
+            }
+        }
+        if let Some(compiled) = self.pipelines.get_mut(&key) {
+            compiled.last_typed = Some(bindings.clone());
+        }
     }
 
     fn pipeline(

@@ -146,8 +146,12 @@ impl Bindings {
                 .any(|target| view.covers(target.image()))
     }
 
-    pub(super) fn unbind_for_compute_write(&mut self, image: &Image) {
-        let mut changed = self.resources.unbind_overlapping(image);
+    pub(super) fn unbind_for_compute_write(
+        &mut self,
+        images: &[Image],
+        overlaps: impl Fn(&super::texture::ViewState) -> bool,
+    ) {
+        let mut changed = self.resources.unbind_if(&overlaps);
         for target in self
             .targets
             .iter_mut()
@@ -155,7 +159,7 @@ impl Bindings {
         {
             if target
                 .as_ref()
-                .is_some_and(|target| target.image().id() == image.id())
+                .is_some_and(|target| images.iter().any(|image| target.image().id() == image.id()))
             {
                 *target = None;
                 changed = true;
@@ -164,7 +168,7 @@ impl Bindings {
         if changed {
             self.prepared = None;
         }
-        self.compute.unbind_texture_output(image);
+        self.compute.unbind_texture_if(overlaps);
     }
 
     pub(super) fn streams_to(&self, resource: &Rc<BufferStorage>) -> bool {

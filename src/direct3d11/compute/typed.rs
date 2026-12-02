@@ -1,15 +1,37 @@
 use super::{Device, Error, ImmediateContext, OUTPUTS, Result};
 use crate::{
-    direct3d11::{Texture2D, TextureBind, TextureStorage, queries},
-    graphics::{Image, PixelFormat, modern::TextureDimension},
+    direct3d11::{
+        Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage, queries,
+        texture::Allocation,
+    },
+    graphics::{Image, modern::TextureDimension},
 };
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 pub(super) struct TypedView {
-    texture: TextureStorage,
-    pub(super) image: Image,
+    allocation: Rc<Allocation>,
+    pub(super) images: Vec<Image>,
     pub(super) dimension: TextureDimension,
     mip: u32,
+    first_layer: u32,
+}
+
+impl TypedView {
+    pub(super) fn overlaps_resource(&self, view: &crate::direct3d11::texture::ViewState) -> bool {
+        view.overlaps_subresources(
+            &self.allocation,
+            self.mip,
+            self.first_layer..self.first_layer + self.images.len() as u32,
+        )
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.allocation, &other.allocation)
+            && self.mip == other.mip
+            && (self.dimension == TextureDimension::D3
+                || self.first_layer < other.first_layer + other.images.len() as u32
+                    && other.first_layer < self.first_layer + self.images.len() as u32)
+    }
 }
 
 #[derive(Clone)]
@@ -28,15 +50,40 @@ impl TextureUnorderedAccessView {
         Rc::ptr_eq(&self.1, &other.1)
     }
 
-    pub fn resource(&self) -> Texture2D {
-        Texture2D {
-            device: self.0.clone(),
-            storage: self.1.texture.clone(),
+    pub fn resource(&self) -> TextureResource {
+        let allocation = self.1.allocation.clone();
+        if self.dimension() == TextureDimension::D3 {
+            return TextureResource::Texture3D(Texture3D(self.0.clone(), allocation));
         }
+        let texture = Texture2D {
+            device: self.0.clone(),
+            storage: TextureStorage::Owned(allocation),
+        };
+        if texture.is_one_dimensional() {
+            TextureResource::Texture1D(texture)
+        } else {
+            TextureResource::Texture2D(texture)
+        }
+    }
+
+    pub fn dimension(&self) -> TextureDimension {
+        self.1.dimension
     }
 
     pub fn mip_slice(&self) -> u32 {
         self.1.mip
+    }
+
+    pub fn first_layer(&self) -> u32 {
+        self.1.first_layer
+    }
+
+    pub fn layers(&self) -> u32 {
+        self.1.images.len() as u32
+    }
+
+    pub(in crate::direct3d11) fn overlaps(&self, other: &Self) -> bool {
+        self.1.overlaps(&other.1)
     }
 }
 
@@ -46,32 +93,90 @@ impl Device {
         texture: &Texture2D,
         mip: u32,
     ) -> Result<TextureUnorderedAccessView> {
-        self.check_compute()?;
-        if !self.same_object(&texture.device)
-            || !texture.desc().bind.contains(TextureBind::UNORDERED_ACCESS)
-        {
+        self.create_texture_unordered_access_view_at_layers(texture, mip, 0..texture.array_size())
+    }
+
+    pub fn create_texture_unordered_access_view_at_layers(
+        &self,
+        texture: &Texture2D,
+        mip: u32,
+        layers: Range<u32>,
+    ) -> Result<TextureUnorderedAccessView> {
+        if !self.same_object(&texture.device) || layers.end > texture.array_size() {
             return Err(Error::INVALID_ARGUMENT);
         }
         let TextureStorage::Owned(allocation) = &texture.storage else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        let dimension = texture.dimension();
-        let image = allocation
-            .subresource(mip, 0)
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        if !matches!(dimension, TextureDimension::D1 | TextureDimension::D2)
-            || !matches!(image.format(), PixelFormat::Typed(_))
-            || self.2.formats.texture_roles(image.format()) & queries::FORMAT_TYPED_UAV == 0
+        let dimension = match texture.dimension() {
+            TextureDimension::D1
+            | TextureDimension::D1Array
+            | TextureDimension::D2
+            | TextureDimension::D2Array => texture.dimension(),
+            TextureDimension::Cube | TextureDimension::CubeArray => TextureDimension::D2Array,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        self.create_texture_uav(allocation, dimension, mip, layers)
+    }
+
+    pub fn create_volume_unordered_access_view(
+        &self,
+        texture: &Texture3D,
+        mip: u32,
+        first_slice: u32,
+        slices: u32,
+    ) -> Result<TextureUnorderedAccessView> {
+        if !self.same_object(&texture.0) || mip >= texture.desc().mip_levels {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let depth = (texture.desc().depth >> mip).max(1);
+        let end = if slices == u32::MAX {
+            depth
+        } else {
+            first_slice
+                .checked_add(slices)
+                .filter(|&end| end <= depth)
+                .ok_or(Error::INVALID_ARGUMENT)?
+        };
+        self.create_texture_uav(&texture.1, TextureDimension::D3, mip, first_slice..end)
+    }
+
+    fn create_texture_uav(
+        &self,
+        allocation: &Rc<Allocation>,
+        dimension: TextureDimension,
+        mip: u32,
+        layers: Range<u32>,
+    ) -> Result<TextureUnorderedAccessView> {
+        self.check_compute()?;
+        if !allocation.desc.bind.contains(TextureBind::UNORDERED_ACCESS)
+            || layers.is_empty()
+            || mip >= allocation.desc.mip_levels
         {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.2.formats.texture_roles(allocation.desc.format) & queries::FORMAT_TYPED_UAV == 0 {
             return Err(Error::UNSUPPORTED);
+        }
+        let first_layer = layers.start;
+        let mut images = Vec::new();
+        images
+            .try_reserve_exact(layers.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for layer in layers {
+            let image = allocation
+                .subresource(mip, layer)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            images.push(image.clone());
         }
         Ok(TextureUnorderedAccessView(
             self.clone(),
             Rc::new(TypedView {
-                texture: texture.storage.clone(),
-                image: image.clone(),
+                allocation: allocation.clone(),
+                images,
                 dimension,
                 mip,
+                first_layer,
             }),
         ))
     }
@@ -90,9 +195,17 @@ impl ImmediateContext {
         }
         let mut state = self.context_state().bindings.borrow_mut();
         if let Some(view) = view {
-            let image = &view.1.image;
-            state.unbind_for_compute_write(image);
-            state.compute.unbind_texture(image);
+            for previous in &mut state.compute.texture_outputs {
+                if previous
+                    .as_ref()
+                    .is_some_and(|previous| previous.overlaps(&view.1))
+                {
+                    *previous = None;
+                }
+            }
+            state.unbind_for_compute_write(&view.1.images, |resource| {
+                view.1.overlaps_resource(resource)
+            });
         }
         state.compute.outputs[slot] = None;
         state.compute.texture_outputs[slot] = view.map(|view| view.1.clone());

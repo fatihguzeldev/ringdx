@@ -455,16 +455,14 @@ impl Renderer {
                         mapped_at_creation: false,
                     })
                 });
-                let transfer = wgpu::TexelCopyBufferInfo {
-                    buffer: &*buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(pitch),
-                        rows_per_image: None,
-                    },
-                };
-                enc.copy_texture_to_buffer(input.as_image_copy(), transfer, extent);
-                enc.copy_buffer_to_texture(transfer, to, extent);
+                image::copy_layer_via_buffer(
+                    enc,
+                    input.as_image_copy(),
+                    to,
+                    buffer,
+                    pitch,
+                    extent,
+                );
             } else {
                 enc.copy_texture_to_texture(input.as_image_copy(), to, extent);
             }

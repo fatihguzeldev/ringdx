@@ -166,8 +166,12 @@ impl ComputeBindings {
     }
 
     pub(super) fn unbind_texture(&mut self, image: &Image) {
+        self.unbind_texture_if(|view| view.covers(image));
+    }
+
+    pub(super) fn unbind_texture_if(&mut self, overlaps: impl Fn(&ViewState) -> bool) {
         for input in &mut self.resources {
-            if matches!(input, Some(ShaderResource::Texture(view)) if view.covers(image)) {
+            if matches!(input, Some(ShaderResource::Texture(view)) if overlaps(view)) {
                 *input = None;
             }
         }
@@ -177,7 +181,7 @@ impl ComputeBindings {
         for output in &mut self.texture_outputs {
             if output
                 .as_ref()
-                .is_some_and(|view| view.image.id() == image.id())
+                .is_some_and(|view| view.images.iter().any(|plane| plane.id() == image.id()))
             {
                 *output = None;
             }
@@ -188,7 +192,7 @@ impl ComputeBindings {
         self.texture_outputs
             .iter()
             .flatten()
-            .any(|view| resource.covers(&view.image))
+            .any(|view| view.overlaps_resource(resource))
     }
 
     fn set_resource(&mut self, slot: usize, resource: Option<ShaderResource>) -> Result<()> {
@@ -653,7 +657,7 @@ impl ImmediateContext {
             }
             if let Some(view) = &compute.texture_outputs[slot] {
                 storage_textures[slot] = Some(StorageTexture {
-                    image: &view.image,
+                    images: &view.images,
                     dimension: view.dimension,
                 });
             }

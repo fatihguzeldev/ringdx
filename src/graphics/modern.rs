@@ -71,7 +71,7 @@ pub enum DispatchGroups<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct StorageTexture<'a> {
-    pub image: &'a Image,
+    pub images: &'a [Image],
     pub dimension: TextureDimension,
 }
 

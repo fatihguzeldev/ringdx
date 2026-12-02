@@ -90,19 +90,33 @@ impl Process {
                 Object::Buffer(buffer),
             ) => self.create_buffer_view(host, device, method, &buffer, desc)?,
             (DeviceMethod::CreateUnorderedAccessView, Object::Texture2D(resource)) => {
-                let mip = if desc == 0 {
-                    0
+                if desc == 0 {
+                    Object::TextureUav(device.create_texture_unordered_access_view(&resource, 0)?)
                 } else {
-                    let bytes = memory::read::<20>(host, desc)?;
-                    let word = |offset| memory::at_u32(&bytes, offset);
-                    if word(0) != raw_format(resource.format())?
-                        || word(4) != uav_dimension(resource.dimension())?
-                    {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                    word(8)
+                    let dimension = uav_texture_dimension(resource.dimension());
+                    let (mip, base, count) =
+                        read_uav_desc(host, desc, resource.format(), dimension)?;
+                    let end = if count == u32::MAX {
+                        resource.array_size()
+                    } else {
+                        base.checked_add(count).ok_or(Error::INVALID_ARGUMENT)?
+                    };
+                    Object::TextureUav(device.create_texture_unordered_access_view_at_layers(
+                        &resource,
+                        mip,
+                        base..end,
+                    )?)
+                }
+            }
+            (DeviceMethod::CreateUnorderedAccessView, Object::Texture3D(resource)) => {
+                let (mip, base, count) = if desc == 0 {
+                    (0, 0, u32::MAX)
+                } else {
+                    read_uav_desc(host, desc, resource.desc().format, TextureDimension::D3)?
                 };
-                Object::TextureUav(device.create_texture_unordered_access_view(&resource, mip)?)
+                Object::TextureUav(
+                    device.create_volume_unordered_access_view(&resource, mip, base, count)?,
+                )
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
                 let (mip, layer) = if desc == 0 {
@@ -177,23 +191,36 @@ impl Process {
             (Object::TextureUav(view), 3) => self.child_device(host, args, view.device()),
             (Object::TextureUav(view), 7) => {
                 args.count(1)?;
-                self.output(
-                    host,
-                    args[0],
-                    Object::Texture2D(view.resource()),
-                    Interface::Resource,
-                )?;
+                let object = match view.resource() {
+                    TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture) => {
+                        Object::Texture2D(texture)
+                    }
+                    TextureResource::Texture3D(texture) => Object::Texture3D(texture),
+                };
+                self.output(host, args[0], object, Interface::Resource)?;
                 Ok(0)
             }
             (Object::TextureUav(view), 8) => {
                 args.count(1)?;
-                let texture = view.resource();
+                let format = match view.resource() {
+                    TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture) => {
+                        texture.format()
+                    }
+                    TextureResource::Texture3D(texture) => texture.desc().format,
+                };
+                let dimension = view.dimension();
+                let (base, count) =
+                    if matches!(dimension, TextureDimension::D1 | TextureDimension::D2) {
+                        (0, 0)
+                    } else {
+                        (view.first_layer(), view.layers())
+                    };
                 let words = [
-                    raw_format(texture.format())?,
-                    uav_dimension(texture.dimension())?,
+                    raw_format(format)?,
+                    uav_dimension(dimension)?,
                     view.mip_slice(),
-                    0,
-                    0,
+                    base,
+                    count,
                 ];
                 memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
             }
@@ -700,10 +727,37 @@ fn raw_format(value: PixelFormat) -> Result<u32> {
         .ok_or(Error::UNSUPPORTED)
 }
 
+fn uav_texture_dimension(dimension: TextureDimension) -> TextureDimension {
+    match dimension {
+        TextureDimension::Cube | TextureDimension::CubeArray => TextureDimension::D2Array,
+        dimension => dimension,
+    }
+}
+
 fn uav_dimension(dimension: TextureDimension) -> Result<u32> {
     match dimension {
         TextureDimension::D1 => Ok(2),
+        TextureDimension::D1Array => Ok(3),
         TextureDimension::D2 => Ok(4),
+        TextureDimension::D2Array => Ok(5),
+        TextureDimension::D3 => Ok(8),
         _ => Err(Error::UNSUPPORTED),
+    }
+}
+
+fn read_uav_desc(
+    host: &impl Host,
+    address: u64,
+    format: PixelFormat,
+    dimension: TextureDimension,
+) -> Result<(u32, u32, u32)> {
+    let bytes = memory::read::<20>(host, address)?;
+    let word = |offset| memory::at_u32(&bytes, offset);
+    if word(0) != raw_format(format)? || word(4) != uav_dimension(dimension)? {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    match dimension {
+        TextureDimension::D1 | TextureDimension::D2 => Ok((word(8), 0, 1)),
+        _ => Ok((word(8), word(12), word(16))),
     }
 }

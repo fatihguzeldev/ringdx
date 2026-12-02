@@ -592,10 +592,10 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     [group, base]: [u32; 2],
 ) {
     if let Some(max) = atomic_groups.iter().flatten().max() {
-        let metadata = base + STORAGE_TEXTURE_ATOMIC_METADATA;
+        let metadata = STORAGE_TEXTURE_ATOMIC_METADATA;
         writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_atomic_image_metadata: array<{BITS}, 16>;").unwrap();
         for arena in 0..=*max {
-            let binding = base + STORAGE_TEXTURE_ATOMIC_DATA_BASE + u32::from(arena);
+            let binding = STORAGE_TEXTURE_ATOMIC_DATA_BASE + u32::from(arena);
             writeln!(result, "@group({group}) @binding({binding}) var<storage, read_write> cs_atomic_image_data{arena}: array<atomic<u32>>;").unwrap();
         }
     }

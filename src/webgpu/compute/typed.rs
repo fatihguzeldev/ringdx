@@ -111,11 +111,7 @@ impl Resources {
                         resource: buffer.as_entire_binding(),
                     }),
             )
-            .chain(
-                self.atomics
-                    .iter()
-                    .flat_map(move |arena| arena.entries(base)),
-            )
+            .chain(self.atomics.iter().flat_map(atomic::Arena::entries))
     }
 
     pub(in crate::webgpu) fn uses_image(&self, id: u64) -> bool {
@@ -289,7 +285,7 @@ impl<'a> Inputs<'a> {
                 inputs.dimensions |= 1 << slot;
             } else if binding.atomic() {
                 if !matches!(format.0, W::R32Uint | W::R32Sint)
-                    || slots.binding_base + STORAGE_TEXTURE_ATOMIC_METADATA
+                    || STORAGE_TEXTURE_ATOMIC_METADATA
                         >= renderer.limits.max_bindings_per_bind_group
                 {
                     return Err(RenderError::Unsupported);
@@ -630,7 +626,7 @@ pub(in crate::webgpu) fn extend_layout(
     visibility: wgpu::ShaderStages,
 ) {
     entries.extend(
-        atomic::Arena::layout(base, &layout.atomic_groups).map(|mut entry| {
+        atomic::Arena::layout(&layout.atomic_groups).map(|mut entry| {
             entry.visibility = visibility;
             entry
         }),

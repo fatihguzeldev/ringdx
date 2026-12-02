@@ -2195,6 +2195,35 @@ impl Probe {
                 return Err(js("Typed texture atomics skipped numeric occlusion query samples"));
             }
         }
+        let mixed_vertex = device
+            .create_vertex_shader(&modern_shader_bytes::vertex_capture_resource_shader(&[0]))
+            .map_err(js)?;
+        let raw = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 4,
+                    bind: BufferBind::SHADER_RESOURCE,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Raw,
+                Some(bytemuck::bytes_of(&0.125f32)),
+            )
+            .map_err(js)?;
+        let raw_view = device.create_buffer_shader_resource_view(&raw, 0..1).map_err(js)?;
+        ctx.set_vertex_shader(Some(&mixed_vertex)).map_err(js)?;
+        ctx.set_stage_buffer_resource(ResourceStage::Vertex, 0, Some(&raw_view)).map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_atomics(1, 1))
+            .map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_output_merger(Some((&targets, None)), Some((1, &slots[1..2]))).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(|err| js(format!("Native mixed typed atomic UAV and VS t0: {err:?}")))?;
+        ctx.copy_texture_2d(renderer, &readback, &typed_textures[1]).map_err(js)?;
+        let map = ctx.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        if &map.bytes().unwrap()[..8] != bytemuck::bytes_of(&[40u32, 257]) {
+            return Err(js("Native typed atomic write conflicted with vertex t0"));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 }

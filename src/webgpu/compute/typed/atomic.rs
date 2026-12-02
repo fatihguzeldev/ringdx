@@ -124,16 +124,16 @@ impl Arena {
         }
     }
 
-    pub(super) fn entries(&self, base: u32) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
+    pub(super) fn entries(&self) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
         self.data
             .iter()
             .enumerate()
             .map(move |(group, data)| wgpu::BindGroupEntry {
-                binding: base + STORAGE_TEXTURE_ATOMIC_DATA_BASE + group as u32,
+                binding: STORAGE_TEXTURE_ATOMIC_DATA_BASE + group as u32,
                 resource: data.as_entire_binding(),
             })
             .chain(std::iter::once(wgpu::BindGroupEntry {
-                binding: base + STORAGE_TEXTURE_ATOMIC_METADATA,
+                binding: STORAGE_TEXTURE_ATOMIC_METADATA,
                 resource: self.metadata.as_entire_binding(),
             }))
     }
@@ -163,10 +163,7 @@ impl Arena {
         }
     }
 
-    pub(super) fn layout(
-        base: u32,
-        groups: &Groups,
-    ) -> impl Iterator<Item = wgpu::BindGroupLayoutEntry> {
+    pub(super) fn layout(groups: &Groups) -> impl Iterator<Item = wgpu::BindGroupLayoutEntry> {
         let count = groups
             .iter()
             .flatten()
@@ -175,14 +172,14 @@ impl Arena {
         (0..count)
             .map(move |group| {
                 compute::buffer_layout(
-                    base + STORAGE_TEXTURE_ATOMIC_DATA_BASE + group,
+                    STORAGE_TEXTURE_ATOMIC_DATA_BASE + group,
                     wgpu::BufferBindingType::Storage { read_only: false },
                     4,
                 )
             })
             .chain((count != 0).then(|| {
                 compute::buffer_layout(
-                    base + STORAGE_TEXTURE_ATOMIC_METADATA,
+                    STORAGE_TEXTURE_ATOMIC_METADATA,
                     wgpu::BufferBindingType::Uniform,
                     size_of::<Metadata>() as u64,
                 )

@@ -200,8 +200,9 @@ pub struct ComputeConstantBuffer {
 }
 
 pub(crate) const STORAGE_TEXTURE_GROUP: u32 = 1;
-pub(crate) const STORAGE_TEXTURE_ATOMIC_DATA_BASE: u32 = 8;
-pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 = 16;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_DATA_BASE: u32 =
+    raster_srv_binding(1, BUFFER_SRV_SLOTS as u32) + 1;
+pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 = STORAGE_TEXTURE_ATOMIC_DATA_BASE + 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StorageTextureUse {

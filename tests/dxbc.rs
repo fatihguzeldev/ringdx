@@ -2194,3 +2194,54 @@ fn resolves_dx11_class_tables_and_interface_object_offsets() {
     bindings[1].offsets.constant_vector = 4096;
     assert!(specialize_class_linkage(&bytes, &bindings).is_err());
 }
+
+#[test]
+fn reads_actual_fxc_class_resource_offsets() {
+    use ringdx::shaders::dxbc::{
+        ClassBinding, ClassOffsets, read_class_linkage, specialize_class_linkage,
+    };
+
+    let bytes = fxc::INTERFACE_ARRAY;
+    let reflection = read_class_linkage(bytes).unwrap().unwrap();
+    let mut bindings = reflection.default_bindings().unwrap();
+    for binding in &mut bindings {
+        binding.offsets = ClassOffsets {
+            constant_buffer: 2,
+            constant_vector: 0,
+            texture: 4,
+            sampler: 2,
+        };
+    }
+    bindings[0] = ClassBinding {
+        type_id: 1,
+        offsets: ClassOffsets {
+            constant_buffer: 1,
+            constant_vector: 1,
+            texture: 5,
+            sampler: 6,
+        },
+    };
+    let specialized = specialize_class_linkage(bytes, &bindings).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let textures: Vec<_> = pipeline
+        .textures()
+        .iter()
+        .map(|texture| texture.slot)
+        .collect();
+    assert_eq!(textures, [4, 5]);
+    let samplers: Vec<_> = pipeline
+        .samplers()
+        .iter()
+        .map(|sampler| sampler.slot)
+        .collect();
+    assert_eq!(samplers, [2, 6]);
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

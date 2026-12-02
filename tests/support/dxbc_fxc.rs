@@ -73,3 +73,6 @@ pub const DOMAIN: &[u8] = include_bytes!("dxbc_fxc/domain.dxbc");
 
 // Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/hs2.dxbc.
 pub const HULL: &[u8] = include_bytes!("dxbc_fxc/hull.dxbc");
+
+// Microsoft DirectXShaderCompiler, projects/dxilconv/test/dxbc2dxil/interface1.dxbc.
+pub const INTERFACE_ARRAY: &[u8] = include_bytes!("dxbc_fxc/interface1.dxbc");

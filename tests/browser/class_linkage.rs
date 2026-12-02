@@ -4,15 +4,18 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                Texture2DDesc, TextureBind, TextureUsage,
+                SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull,
-                modern::{VertexFormat, Viewport},
+                AddressMode, Cull,
+                modern::{Filter, VertexFormat, Viewport},
                 programmable::Assembly,
             },
-            shaders::{ShaderStage, dxbc::ResourceStage},
+            shaders::{
+                ShaderStage,
+                dxbc::{ClassBinding, ClassOffsets, ResourceStage, read_class_linkage, specialize_class_linkage},
+            },
         };
 
         let renderer = &mut self.renderer;
@@ -152,6 +155,123 @@ impl Probe {
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
         if context.pixel_shader().is_some() || !context.shader_classes(ResourceStage::Pixel).is_empty() {
             return Err(js("A shader with missing class instances remained enabled"));
+        }
+        let bytes = include_bytes!("../support/dxbc_fxc/interface1.dxbc");
+        let linkage = read_class_linkage(bytes).map_err(js)?.unwrap();
+        let mut bindings = linkage.default_bindings().unwrap();
+        for binding in &mut bindings {
+            binding.offsets = ClassOffsets {
+                constant_buffer: 2,
+                constant_vector: 0,
+                texture: 4,
+                sampler: 2,
+            };
+        }
+        bindings[0] = ClassBinding {
+            type_id: 1,
+            offsets: ClassOffsets {
+                constant_buffer: 1,
+                constant_vector: 1,
+                texture: 5,
+                sampler: 6,
+            },
+        };
+        let pixel = specialize_class_linkage(bytes, &bindings).map_err(js)?;
+        let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+
+        let constant = |values: &[[f32; 4]]| {
+            let data = bytemuck::cast_slice(values);
+            device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: data.len() as u32,
+                        usage: BufferUsage::Immutable,
+                        bind: BufferBind::CONSTANT,
+                    },
+                    Some(data),
+                )
+                .map_err(js)
+        };
+        let first = constant(&[[0.9, 0., 0., 0.], [0.5, 0., 0., 0.]])?;
+        let second = constant(&[[0.25, 0., 0., 0.]])?;
+        context
+            .set_constant_buffer(ShaderStage::Pixel, 1, Some(&first))
+            .map_err(js)?;
+        context
+            .set_constant_buffer(ShaderStage::Pixel, 2, Some(&second))
+            .map_err(js)?;
+
+        let second_texels = [16u8, 0, 0, 255].repeat(16);
+        let mut first_texels = [0u8, 0, 0, 255].repeat(16);
+        // At (0.25, 0.75), linear filtering averages these four texels. Point would return 255.
+        for (pixel, red) in [(9, 128), (12, 128), (13, 255)] {
+            first_texels[pixel * 4] = red;
+        }
+        for (slot, sampler_slot, filter, texels) in [
+            (4, 2, Filter::Point, second_texels),
+            (5, 6, Filter::Linear, first_texels),
+        ] {
+            let sampler = device
+                .create_sampler_state(SamplerDesc {
+                    min: filter,
+                    mag: filter,
+                    mip: Filter::Point,
+                    u: AddressMode::Clamp,
+                    v: AddressMode::Clamp,
+                    w: AddressMode::Clamp,
+                    lod_min: 0.,
+                    lod_max: f32::MAX,
+                })
+                .map_err(js)?;
+            let texture = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        width: 4,
+                        height: 4,
+                        bind: TextureBind::SHADER_RESOURCE,
+                        ..desc
+                    },
+                    Some(&[TextureData {
+                        bytes: &texels,
+                        row_pitch: 16,
+                    }]),
+                )
+                .map_err(js)?;
+            let srv = device
+                .create_shader_resource_view(&texture, 0, 1)
+                .map_err(js)?;
+            context
+                .set_shader_resource(ShaderStage::Pixel, slot, Some(&srv))
+                .map_err(js)?;
+            context
+                .set_sampler(ShaderStage::Pixel, sampler_slot, Some(&sampler))
+                .map_err(js)?;
+        }
+
+        for (selector, expected) in [(0u32, 64), (252, 80)] {
+            let selection = constant(&[[f32::from_bits(selector), 0., 0., 0.]])?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                .map_err(js)?;
+            context
+                .clear_render_target_view(renderer, &view, [0., 0., 0., 1.])
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &target)
+                .map_err(js)?;
+            let read = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = &read.bytes().unwrap()[..4];
+            if actual != [expected, 0, 0, 255] {
+                return Err(js(format!(
+                    "FXC class resource linkage object {selector} rendered {actual:?}"
+                )));
+            }
+            read.unmap().map_err(js)?;
         }
         Ok(())
     }

@@ -2313,3 +2313,34 @@ fn class_return_exits_only_the_callee_across_nested_loop_and_switch() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn validation_class_bindings_choose_distinct_resource_types_and_skip_static_slots() {
+    use ringdx::shaders::dxbc::{TextureDimension, read_class_linkage, specialize_class_linkage};
+
+    let bytes = fixtures::class_linked_mixed_resource_shader();
+    let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+    let lower = |bindings| {
+        let specialized = specialize_class_linkage(&bytes, bindings)?;
+        let pixel = Shader::parse(&specialized, ShaderStage::Pixel)?;
+        let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex)?;
+        Pipeline::link(&vertex, &pixel)
+    };
+
+    let mut explicit = linkage.default_bindings().unwrap();
+    explicit[0].offsets.texture = 4;
+    explicit[1].offsets.texture = 5;
+    assert!(lower(&explicit).is_ok());
+
+    let defaults = linkage.default_bindings().unwrap();
+    let pipeline = lower(&defaults).unwrap();
+    let textures: Vec<_> = pipeline
+        .textures()
+        .iter()
+        .map(|binding| (binding.slot, binding.dimension))
+        .collect();
+    assert_eq!(
+        textures,
+        [(1, TextureDimension::D2), (2, TextureDimension::D3)]
+    );
+}

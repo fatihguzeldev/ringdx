@@ -1998,6 +1998,75 @@ fn class_pixel_shader(early_return: bool) -> Vec<u8> {
     ])
 }
 
+#[allow(dead_code)]
+pub fn class_linked_mixed_resource_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_1858, 0x0010_7000, 0, 0x5555, // unrelated static Texture2D t0
+        0x0200_0090, 0, 0x0200_0090, 1,
+        0x0400_0091, 0, 1, 0, 0x0400_0091, 1, 1, 1,
+        0x0500_0092, 0, 1, 0x0001_0001, 0, // interface 0 only accepts table 0
+        0x0500_0092, 1, 1, 0x0001_0001, 1, // interface 1 only accepts table 1
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0500_0036, 0x0010_00f2, 0, 0x4001, 0,
+        0x0500_0078, 0, 0x0021_3000, 0, 0,
+        0x0500_0078, 0, 0x0021_3000, 1, 0,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0500_0036, 0x0010_20c2, 0, 0x4001, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    for (id, dims) in [(0, 3), (1, 5)] {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0300_002c, 0x0011_1000, id, // label fb0/fb1
+            0x0500_0036, 0x0010_00c2, 0, 0x0011_de46, id, // mov r0.zw, this[id].zw
+            // sample r0.(x/y), l(0.5,0.5,0.5,0), t[r0.z].x, s[r0.w]
+            0x9000_0045, 0x8000_0002 | (dims << 6), 0x0015_5543,
+            0x0010_0002 | (0x10 << id), 0,
+            0x4002, 0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0,
+            0x0090_7006, 0x0010_002a, 0, 0x0090_6000, 0x0010_003a, 0,
+            0x0100_003e,
+        ]);
+    }
+    let metadata = words(&[
+        0,
+        2,
+        2,
+        2,
+        0,
+        60,
+        28,
+        1,
+        1,
+        84,
+        88,
+        1,
+        1,
+        86,
+        92,
+        96,
+        0,
+        0x0001_0001,
+        100,
+        0,
+        0x0001_0001,
+        0x0001_0000,
+        0,
+        1,
+        0x0070_614d,
+        0x006c_6f56,
+    ]);
+    let mut executable = vec![0x50, instructions.len() as u32 + 2];
+    executable.extend(instructions);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSGN", signature(&[("SV_Target", 64, 0)], false)),
+        (b"IFCE", metadata),
+        (b"SHEX", words(&executable)),
+    ])
+}
+
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];

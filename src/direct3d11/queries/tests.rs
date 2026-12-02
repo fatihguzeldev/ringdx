@@ -9,6 +9,7 @@ use crate::{
 #[derive(Default)]
 struct Cpu {
     modern: bool,
+    buffers: bool,
     loss: DeviceLoss,
     texture_roles: bool,
 }
@@ -20,6 +21,10 @@ impl Renderer for Cpu {
 
     fn supports_modern_draw(&self) -> bool {
         self.modern
+    }
+
+    fn supports_shader_buffer_views(&self) -> bool {
+        self.buffers
     }
 
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
@@ -82,6 +87,24 @@ fn enabling_modern_draw_does_not_imply_texture_or_display_support() {
         dev.check_multisample_quality_levels(28, 0),
         Err(Error::INVALID_ARGUMENT)
     );
+}
+
+#[test]
+fn shader_buffer_format_support_uses_the_same_view_formats_as_creation() {
+    let dev = device(&Cpu {
+        buffers: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        dev.check_format_support(0),
+        Ok(FORMAT_BUFFER | FORMAT_CPU_LOCKABLE)
+    );
+    for format in [2, 3, 4, 6, 7, 8, 16, 17, 18, 41, 42, 43] {
+        assert_eq!(dev.check_format_support(format), Ok(FORMAT_BUFFER));
+    }
+    for format in [1, 5, 10, 28, 39, 57, 61] {
+        assert_eq!(dev.check_format_support(format).unwrap() & FORMAT_BUFFER, 0);
+    }
 }
 
 #[test]

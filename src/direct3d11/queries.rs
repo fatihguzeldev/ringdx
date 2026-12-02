@@ -129,6 +129,7 @@ impl ImmediateContext {
     }
 }
 
+pub const FORMAT_BUFFER: u32 = 0x1;
 pub const FORMAT_IA_VERTEX_BUFFER: u32 = 0x2;
 pub const FORMAT_IA_INDEX_BUFFER: u32 = 0x4;
 pub const FORMAT_TEXTURE1D: u32 = 0x10;
@@ -260,6 +261,7 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 70] = [
 #[derive(Clone, Copy)]
 pub(super) struct FormatSupport {
     modern_draw: bool,
+    shader_buffer_views: bool,
     depth_shader_views: bool,
     textures: [TextureCapabilities; TEXTURE_FORMATS.len()],
 }
@@ -275,6 +277,7 @@ impl Default for FormatSupport {
     fn default() -> Self {
         Self {
             modern_draw: false,
+            shader_buffer_views: false,
             depth_shader_views: false,
             textures: [TextureCapabilities::default(); TEXTURE_FORMATS.len()],
         }
@@ -285,6 +288,7 @@ impl FormatSupport {
     pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
         Self {
             modern_draw: renderer.supports_modern_draw(),
+            shader_buffer_views: renderer.supports_shader_buffer_views(),
             depth_shader_views: renderer.supports_depth_shader_views(),
             textures: TEXTURE_FORMATS.map(|(_, format)| {
                 let support = renderer.modern_texture_support(format);
@@ -397,13 +401,30 @@ impl FormatSupport {
                 }
                 roles
             });
+        let buffer = if self.shader_buffer_views {
+            match format {
+                0 if level.is_none_or(|level| level >= FeatureLevel::Level11_0) => {
+                    FORMAT_BUFFER | FORMAT_CPU_LOCKABLE
+                }
+                format
+                    if level.is_none_or(|level| level >= FeatureLevel::Level10_0)
+                        && super::compute::decode_typed_buffer_format(format).is_some() =>
+                {
+                    FORMAT_BUFFER
+                }
+                _ => 0,
+            }
+        } else {
+            0
+        };
         if !self.modern_draw {
-            return texture;
+            return texture | buffer;
         }
         let vertex = super::shader::vertex_format_for_dxgi(format)
             .filter(|&vertex| super::shader::vertex_format_supported(level, vertex))
             .map_or(0, |_| FORMAT_IA_VERTEX_BUFFER);
         texture
+            | buffer
             | vertex
             | match format {
                 42 if level != Some(FeatureLevel::Level9_1) => FORMAT_IA_INDEX_BUFFER,

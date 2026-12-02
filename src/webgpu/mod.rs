@@ -908,6 +908,16 @@ impl Render for Renderer {
         true
     }
 
+    fn supports_shader_buffer_views(&self) -> bool {
+        use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, raster_srv_binding};
+        self.limits.max_bind_groups >= 3
+            && self.limits.max_storage_buffers_per_shader_stage > 0
+            && self.limits.max_storage_buffer_binding_size >= 4
+            && self.limits.max_uniform_buffer_binding_size >= (BUFFER_SRV_SLOTS + 8) as u64 * 16
+            && self.limits.max_bindings_per_bind_group
+                > raster_srv_binding(1, BUFFER_SRV_SLOTS as u32)
+    }
+
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> Result<()> {
         self.render_modern(draw, &[])
     }

@@ -157,9 +157,20 @@ async fn verify_compute_buffer_dimensions(
     device: &ringdx::direct3d11::Device,
 ) -> Result<(), JsValue> {
     use ringdx::{
-        direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode},
+        direct3d11::{
+            BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode,
+            queries::FORMAT_BUFFER,
+        },
         graphics::TypedFormat,
     };
+
+    for format in [0, TypedFormat::Rgba32Uint as u32] {
+        if device.check_format_support(format).map_err(js)? & FORMAT_BUFFER == 0 {
+            return Err(js(format!(
+                "Executing buffer format {format} was missing its query role"
+            )));
+        }
+    }
 
     let desc = BufferDesc {
         byte_width: 96,

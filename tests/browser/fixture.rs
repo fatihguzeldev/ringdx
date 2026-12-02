@@ -39,6 +39,7 @@ mod browser {
     include!("draw_uploads.rs");
     include!("dxgi_d3d11.rs");
     include!("modern_d3d11.rs");
+    include!("modern_streams.rs");
     include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");

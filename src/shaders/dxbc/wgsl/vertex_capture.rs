@@ -1,4 +1,6 @@
-use super::{BITS, compute, emit_constants, emit_numeric_helpers, emit_program, emit_registers};
+use super::{
+    BITS, compute, emit_constants, emit_numeric_helpers, emit_program, emit_registers, emit_unpack,
+};
 use crate::shaders::dxbc::{
     STORAGE_BOUNDS_BINDING, Shader, StorageAccess, StorageKind, StorageUse, SystemValue,
 };
@@ -37,29 +39,37 @@ pub(in crate::shaders::dxbc) fn emit_vertex_capture(
            let record = id.x + grid.x * 64u * (id.y + grid.y * id.z);
            if record >= cs_bounds[0].y / {}u || record >= cs_bounds[128].y / {}u {{ return; }}
            let input = record * {in_stride}u;
-           let output = record * {output_registers}u;
-           let system = cs_load{}(input + {input_registers}u, 0u, 3u);",
-        in_stride * 4, output_registers * 4, INPUT.binding()).unwrap();
+           let output = record * {output_registers}u;",
+        in_stride * 4, output_registers * 4).unwrap();
+    if vertex.reads_system_value(SystemValue::VertexId)
+        || vertex.reads_system_value(SystemValue::InstanceId)
+    {
+        writeln!(
+            result,
+            "let system = cs_load{}(input + {input_registers}u, 0u, 3u);",
+            INPUT.binding()
+        )
+        .unwrap();
+    }
     emit_registers(&mut result, vertex);
-    for (slot, read) in vertex.program.input_read.iter().copied().enumerate() {
-        if read != 0 {
-            writeln!(
+    for input in &vertex.input {
+        let slot = input.location;
+        let read = vertex.program.input_read[slot as usize] & input.mask;
+        if read == 0 {
+            continue;
+        }
+        match input.system_value {
+            SystemValue::VertexId => emit_unpack(&mut result, input, "system.x", read, input.mask),
+            SystemValue::InstanceId => {
+                emit_unpack(&mut result, input, "system.y", read, input.mask)
+            }
+            SystemValue::Arbitrary => writeln!(
                 result,
                 "v{slot} = cs_load{}(input + {slot}u, 0u, {read}u);",
                 INPUT.binding()
             )
-            .unwrap();
-        }
-    }
-    for input in &vertex.input {
-        let location = input.location;
-        let id = match input.system_value {
-            SystemValue::VertexId => 'x',
-            SystemValue::InstanceId => 'y',
-            _ => continue,
-        };
-        if vertex.program.input_read[location as usize] != 0 {
-            writeln!(result, "v{location}.x = system.{id};").unwrap();
+            .unwrap(),
+            _ => unreachable!(),
         }
     }
 

@@ -974,6 +974,39 @@ fn applies_offsets_only_to_accessed_vertex_and_instance_ids() {
 }
 
 #[test]
+fn geometry_vertex_capture_preserves_the_builtin_input_lanes() {
+    let vertex = Shader::parse(
+        &fixtures::id_vertex_shader_in_lanes([2, 3]),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let pixel = Shader::parse(&fixtures::flat_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert!(
+        pipeline
+            .source()
+            .contains("v1.z = bitcast<u32>((a1 - dx_draw_offsets.x));")
+    );
+    assert!(
+        pipeline
+            .source()
+            .contains("v2.w = bitcast<u32>((a2 - dx_draw_offsets.y));")
+    );
+
+    let capture = vertex.vertex_capture().unwrap();
+    let source = capture.program.source();
+    assert!(source.contains("v1.z = bitcast<u32>(system.x);"));
+    assert!(source.contains("v2.w = bitcast<u32>(system.y);"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_same_slot_constant_buffers_as_distinct_uniforms() {
     let vertex = Shader::parse(&fixtures::constant_vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::constant_pixel_shader(), ShaderStage::Pixel).unwrap();

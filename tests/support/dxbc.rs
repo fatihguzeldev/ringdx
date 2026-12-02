@@ -715,22 +715,30 @@ pub fn extrema_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn id_vertex_shader() -> Vec<u8> {
+    id_vertex_shader_in_lanes([0, 0])
+}
+
+pub fn id_vertex_shader_in_lanes([vertex, instance]: [u32; 2]) -> Vec<u8> {
+    let vertex_decl = 0x0010_1002 | 1 << (4 + vertex);
+    let instance_decl = 0x0010_1002 | 1 << (4 + instance);
+    let vertex_read = 0x0010_100a | vertex << 4;
+    let instance_read = 0x0010_100a | instance << 4;
     #[rustfmt::skip]
     let instructions = [
         0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
-        0x0400_0060, 0x0010_1012, 1, 6, // dcl_input_sgv v1.x, vertex_id
-        0x0400_0060, 0x0010_1012, 2, 8, // dcl_input_sgv v2.x, instance_id
+        0x0400_0060, vertex_decl, 1, 6, // dcl_input_sgv v1, vertex_id
+        0x0400_0060, instance_decl, 2, 8, // dcl_input_sgv v2, instance_id
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
         0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
         0x0200_0068, 1, // dcl_temps 1
         0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, // mov o0, v0
-        0x0500_0056, 0x0010_0012, 0, 0x0010_100a, 1, // utof r0.x, v1.x
-        0x0500_0056, 0x0010_0022, 0, 0x0010_100a, 2, // utof r0.y, v2.x
+        0x0500_0056, 0x0010_0012, 0, vertex_read, 1, // utof r0.x, v1
+        0x0500_0056, 0x0010_0022, 0, instance_read, 2, // utof r0.y, v2
         0x0700_0038, 0x0010_2032, 1, 0x0010_0e46, 0, 0x0000_4001, 0x3e00_0000, // mul o1.xy, r0, l(0.125)
         0x0800_0036, 0x0010_20c2, 1, 0x0000_4002, 0, 0, 0x3f00_0000, 0x3f80_0000, // mov o1.zw, l(0,0,0.5,1)
         0x0100_003e,
     ];
-    shader(
+    let mut bytes = shader(
         0x0001_0040,
         &[
             ("POSITION", 0, 0),
@@ -739,7 +747,13 @@ pub fn id_vertex_shader() -> Vec<u8> {
         ],
         &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
         &instructions,
-    )
+    );
+    let input = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+    for (entry, lane) in [vertex, instance].into_iter().enumerate() {
+        let mask = input + 16 + (entry + 1) * 24 + 20;
+        bytes[mask..mask + 4].copy_from_slice(&(0x101u32 << lane).to_le_bytes());
+    }
+    bytes
 }
 
 #[allow(dead_code)]

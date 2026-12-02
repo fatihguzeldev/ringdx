@@ -1221,6 +1221,14 @@ fn guest_depth_arrays_keep_explicit_mip_and_slice_ranges() {
             (4, vec![4, 2, 3, 44, 0, 0x48, 0, 0], 3, 2, 2, 1),
             (5, vec![4, 4, 2, 3, 44, 1, 0, 0, 0x48, 0, 0], 5, 4, 2, 1),
             (5, vec![4, 4, 2, 12, 44, 1, 0, 0, 0x48, 0, 4], 10, 4, 1, 6),
+            (
+                5,
+                vec![4, 4, 2, 12, 44, 1, 0, 0, 0x48, 0, 0x84],
+                10,
+                4,
+                1,
+                6,
+            ),
         ] {
             let resource_desc: Vec<u8> = resource_desc
                 .into_iter()

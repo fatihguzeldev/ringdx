@@ -69,7 +69,7 @@ impl Process {
                         desc,
                         samples,
                         layers,
-                        misc == 4,
+                        misc & 4 != 0,
                         pattern,
                     )?;
                     if let TextureStorage::Owned(allocation) = &mut texture.storage {

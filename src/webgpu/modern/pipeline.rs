@@ -19,6 +19,7 @@ pub(super) struct Key {
     depth_bias_clamp: u32,
     depth_clip_enable: bool,
     front_counter_clockwise: bool,
+    viewport_depth: [u32; 2],
     depth: Option<wgpu::TextureFormat>,
     colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
     pub(super) write_masks: [u8; COLOR_TARGET_SLOTS],
@@ -74,6 +75,14 @@ impl Key {
             },
             depth_clip_enable: draw.depth_clip_enable,
             front_counter_clockwise: draw.front_counter_clockwise,
+            viewport_depth: if depth.is_some()
+                && (draw.pipeline.writes_depth()
+                    || (samples == 1 && depth == Some(wgpu::TextureFormat::Depth24PlusStencil8)))
+            {
+                [draw.viewport.near, draw.viewport.far].map(f32::to_bits)
+            } else {
+                [0.0_f32.to_bits(), 1.0_f32.to_bits()]
+            },
             depth,
             colors,
             write_masks,
@@ -281,6 +290,14 @@ impl State {
             key.depth == Some(wgpu::TextureFormat::Depth24PlusStencil8) && key.samples == 1;
         let depth_constants = [
             (
+                "dx_viewport_near",
+                f64::from(f32::from_bits(key.viewport_depth[0])),
+            ),
+            (
+                "dx_viewport_far",
+                f64::from(f32::from_bits(key.viewport_depth[1])),
+            ),
+            (
                 "dx_depth_bias",
                 f64::from(key.raster.depth_bias as f32 / 16_777_215.0),
             ),
@@ -372,6 +389,8 @@ impl State {
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: if quantize_depth {
                         &depth_constants
+                    } else if key.depth.is_some() && program.writes_depth() {
+                        &depth_constants[..2]
                     } else {
                         &[]
                     },

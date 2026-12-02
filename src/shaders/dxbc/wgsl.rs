@@ -867,7 +867,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
             writeln!(result, "out.color{slot} = bitcast<{ty}>(o{slot});").unwrap();
         }
         if depth {
-            result.push_str("out.depth = bitcast<f32>(o_depth.x);\n");
+            result.push_str("out.depth = dx_depth_range(bitcast<f32>(o_depth.x));\n");
         }
         result.push_str("return out;\n");
     }
@@ -909,7 +909,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         } else {
             writeln!(result, "dx_pixel_body(biased{builtin_args});").unwrap();
         }
-        result.push_str("out.depth = dx_depth24(biased.position.z);\n");
+        result.push_str("out.depth = dx_depth24(dx_depth_range(biased.position.z));\n");
     }
     result.push_str("return out;\n}\n");
 }

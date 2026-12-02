@@ -39,10 +39,8 @@ var<workgroup> tile_count: atomic<u32>;
 const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
 
 fn software_depth_range(depth: f32) -> f32 {
-    if draw_params.raster_state.x == 0u {
-        return clamp(depth, draw_params.depth_range.x, draw_params.depth_range.y);
-    }
-    return depth;
+    let value = select(depth, draw_params.depth_range.x, raster_float_nan(depth));
+    return clamp(value, draw_params.depth_range.x, draw_params.depth_range.y);
 }
 
 fn primitive_count() -> u32 {
@@ -325,8 +323,9 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                 incoming_depth[index] = pixel_result.depth;
             }
             if draw_params.depth_state.w == 0u {
-                incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location));
+                incoming_depth[index] = raster_depth_at(triangle, location);
             }
+            incoming_depth[index] = software_depth_range(incoming_depth[index]);
         }
         let visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
         passed += countOneBits(visible);

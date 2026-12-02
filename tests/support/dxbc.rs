@@ -592,6 +592,24 @@ pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: 
 }
 
 #[allow(dead_code)]
+pub fn position_depth_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_2064, 0x0010_1042, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, 0, 0, 0, 0x3f80_0000,
+        0x0500_0036, 0x0010_2012, 0, 0x0010_102a, 0,
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

@@ -102,8 +102,7 @@ impl Program {
 fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32) -> DxSoftwareFragment {
     let center = raster_interpolate(triangle, pixel, reciprocal);
     let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
-    var at_sample = raster_interpolate(triangle, sample, reciprocal);
-    at_sample.position.z = software_depth_range(at_sample.position.z);
+    let at_sample = raster_interpolate(triangle, sample, reciprocal);
     var values:array<vec4<u32>,32>;
 ");
         let mut sample_frequency = false;

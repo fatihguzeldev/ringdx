@@ -721,6 +721,90 @@ impl Probe {
                 read.unmap().map_err(js)?;
             }
         }
+        let position_depth = device
+            .create_pixel_shader(&modern_shader_bytes::position_depth_pixel_shader())
+            .map_err(js)?;
+        let output_depth = device
+            .create_pixel_shader(&modern_shader_bytes::mrt_depth_pixel_shader())
+            .map_err(js)?;
+        let unclipped = device
+            .create_rasterizer_state_with_options(
+                RasterizerDesc::default(),
+                RasterizerOptions {
+                    depth_clip_enable: false,
+                    ..Default::default()
+                },
+            )
+            .map_err(js)?;
+        ctx.set_rasterizer_state(Some(&unclipped)).map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&outside_depth), 32, 0)
+            .map_err(js)?;
+        ctx.set_pixel_shader(Some(&position_depth)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.25,
+            far: 0.75,
+        }))
+        .map_err(js)?;
+        ctx.clear_render_target_view(renderer, &rtv, [0., 1., 0., 1.])
+            .map_err(js)?;
+        ctx.clear_depth_stencil_view(renderer, &dsv, Some(0.75), None)
+            .map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+            .map_err(js)?;
+        ctx.copy_texture_2d(renderer, &staging, &resolved)
+            .map_err(js)?;
+        let read = ctx
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if read
+            .bytes()
+            .unwrap()
+            .chunks_exact(4)
+            .any(|pixel| pixel != [0, 0, 0, 255])
+        {
+            return Err(js(
+                "8x pixel position Z was clamped when depth clipping was disabled",
+            ));
+        }
+        read.unmap().map_err(js)?;
+        ctx.set_pixel_shader(Some(&output_depth)).map_err(js)?;
+        ctx.set_rasterizer_state(None).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.5,
+            far: 0.75,
+        }))
+        .map_err(js)?;
+        ctx.clear_depth_stencil_view(renderer, &dsv, Some(0.375), None)
+            .map_err(js)?;
+        ctx.begin_occlusion_query(&query).map_err(js)?;
+        ctx.draw(renderer, 3, 0).map_err(js)?;
+        ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(0) {
+            return Err(js("8x pixel output Z bypassed the viewport depth clamp"));
+        }
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         let points: [[f32; 8]; 2] = [
             [0., 0., 0.5, 1., 0., 1., 0., 1.],
             [0., 0., 0.5, -1., 0., 0., 1., 1.],

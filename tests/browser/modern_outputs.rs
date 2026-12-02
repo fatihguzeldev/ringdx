@@ -287,6 +287,36 @@ impl Probe {
         read(renderer, &textures[1], [0, 255, 64, 255]).await?;
         context.set_rasterizer_state(None).map_err(js)?;
         context.set_depth_stencil_state(None, 0).map_err(js)?;
+        let viewport = Viewport {
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 4.,
+            near: 0.,
+            far: 1.,
+        };
+        context
+            .set_viewport(Some(Viewport {
+                near: 0.5,
+                far: 0.75,
+                ..viewport
+            }))
+            .map_err(js)?;
+        context
+            .set_render_targets(Some(&views[0]), Some(&depth))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&sparse)).map_err(js)?;
+        context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &views[0], [0., 0., 1., 1.])
+            .map_err(js)?;
+        context
+            .clear_depth_stencil_view(renderer, &depth, Some(0.375), None)
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        read(renderer, &textures[0], [0, 0, 255, 255]).await?;
+        context.set_viewport(Some(viewport)).map_err(js)?;
+        context.set_pixel_shader(Some(&multi)).map_err(js)?;
         context.set_blend_state(None, None, 0x55).map_err(js)?;
         for samples in [4, 8] {
             let mut colors = Vec::new();

@@ -2,7 +2,7 @@ use super::{DeferredContext, Work};
 use crate::{
     direct3d11::{
         Buffer, DepthStencilView, Error, ImmediateContext, Result, ShaderResourceView, Texture2D,
-        Texture3D, TextureBox, VolumeData,
+        Texture3D, TextureBox, VolumeData, texture::DeferredVolumeMapping,
     },
     graphics::{Rect, Renderer},
 };
@@ -25,9 +25,17 @@ pub(super) enum Transfer {
     ClearDepth(DepthStencilView, Option<f32>, Option<u8>),
     UpdateBufferRegion(Buffer, u32, Rc<[u8]>),
     UpdateVolume(Texture3D, u32, Option<TextureBox>, Rc<[u8]>, u32, u32),
+    DiscardVolume(DeferredVolumeMapping),
 }
 
 impl DeferredContext {
+    pub(in crate::direct3d11) fn record_volume_discard(
+        &mut self,
+        mapping: DeferredVolumeMapping,
+    ) -> Result<()> {
+        self.record_work(Work::Transfer(Transfer::DiscardVolume(mapping)))
+    }
+
     pub fn copy_buffer(&mut self, destination: &Buffer, source: &Buffer) -> Result<()> {
         let size = source.desc().byte_width;
         if size != destination.desc().byte_width {
@@ -258,6 +266,7 @@ impl Transfer {
                         slice_pitch: *slice_pitch,
                     },
                 ),
+            Self::DiscardVolume(mapping) => mapping.execute(context, renderer),
         }
     }
 }

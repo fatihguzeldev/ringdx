@@ -1197,6 +1197,126 @@ fn guest_volume_maps_and_copies_preserve_depth_pitch_and_regions() {
 }
 
 #[test]
+fn guest_deferred_volume_discard_replays_its_snapshot() {
+    use crate::{
+        direct3d11::{CpuAccess, Texture3DDesc, TextureBind, TextureUsage},
+        graphics::{PixelFormat, TypedFormat},
+    };
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let mapped = host.base + 128;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let desc = Texture3DDesc {
+            width: 1,
+            height: 1,
+            depth: 2,
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Dynamic,
+        };
+        let source = device.create_texture_3d(desc, None).unwrap();
+        let staging = device
+            .create_texture_3d(
+                Texture3DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .unwrap();
+        let mut publish = |object, interface| {
+            process.output(&mut host, out, object, interface).unwrap();
+            memory::pointer(&host, out).unwrap()
+        };
+        let immediate = publish(
+            Object::Immediate(device.immediate_context()),
+            Interface::DeviceContext,
+        );
+        let deferred = publish(
+            Object::Deferred(Rc::new(RefCell::new(
+                device.create_deferred_context().unwrap(),
+            ))),
+            Interface::DeviceContext,
+        );
+        let source = publish(Object::Texture3D(source), Interface::Texture3D);
+        let staging = publish(Object::Texture3D(staging), Interface::Texture3D);
+        let mut invoke = |host: &mut Guest, context, method, args: &[u64]| {
+            ready(process.invoke(host, &mut backend, context, method as u32, args))
+        };
+        assert_eq!(
+            invoke(
+                &mut host,
+                deferred,
+                ContextMethod::Map,
+                &[source, 0, 5, 0, mapped]
+            ),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        invoke(
+            &mut host,
+            deferred,
+            ContextMethod::Map,
+            &[source, 0, 4, 0, mapped],
+        )
+        .unwrap();
+        let pointer = memory::pointer_bytes(&host);
+        assert_eq!(
+            &host.memory[128 + pointer..136 + pointer],
+            [4u32, 4].map(u32::to_le_bytes).concat()
+        );
+        let map = memory::pointer(&host, mapped).unwrap();
+        let expected: [u8; 8] = [0xaabb_ccdd_u32, 0xff12_3456]
+            .map(u32::to_le_bytes)
+            .concat()
+            .try_into()
+            .unwrap();
+        assert_eq!(map, host.store(896, &expected));
+        invoke(&mut host, deferred, ContextMethod::Unmap, &[source, 0]).unwrap();
+        host.store(896, &[0xff; 8]);
+        invoke(
+            &mut host,
+            deferred,
+            ContextMethod::FinishCommandList,
+            &[0, out],
+        )
+        .unwrap();
+        let list = memory::pointer(&host, out).unwrap();
+        for expected in [[0; 8], expected, expected] {
+            invoke(
+                &mut host,
+                immediate,
+                ContextMethod::CopyResource,
+                &[staging, source],
+            )
+            .unwrap();
+            invoke(
+                &mut host,
+                immediate,
+                ContextMethod::Map,
+                &[staging, 0, 1, 0, mapped],
+            )
+            .unwrap();
+            let map = memory::pointer(&host, mapped).unwrap();
+            assert_eq!(memory::read_vec(&host, map, 8).unwrap(), expected);
+            invoke(&mut host, immediate, ContextMethod::Unmap, &[staging, 0]).unwrap();
+            invoke(
+                &mut host,
+                immediate,
+                ContextMethod::ExecuteCommandList,
+                &[list, 0],
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn guest_fixed_sample_quality_round_trips_for_color_and_typeless_depth() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

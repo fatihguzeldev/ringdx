@@ -3,9 +3,13 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::{BufferMapping, MapMode, TextureMapping, VolumeMapping},
+    direct3d11::{
+        BufferMapping, DeferredContext, MapMode, TextureMapping, VolumeMapping,
+        texture::DeferredVolumeMapping,
+    },
     graphics::Renderer,
 };
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct Key {
@@ -23,6 +27,7 @@ enum Native {
     Buffer(BufferMapping, u32),
     Texture(TextureMapping, u32),
     Volume(VolumeMapping),
+    DeferredVolume(Rc<RefCell<DeferredContext>>, DeferredVolumeMapping),
 }
 
 impl Native {
@@ -49,6 +54,7 @@ impl Native {
                     mapping.bytes_mut().unwrap()
                 }
             }
+            Self::DeferredVolume(_, mapping) => &mapping.bytes,
         }
     }
 
@@ -57,6 +63,7 @@ impl Native {
             Self::Buffer(_, pitch) => [*pitch; 2],
             Self::Texture(mapping, depth_pitch) => [mapping.row_pitch(), *depth_pitch],
             Self::Volume(mapping) => [mapping.row_pitch(), mapping.slice_pitch()],
+            Self::DeferredVolume(_, mapping) => mapping.pitches,
         }
     }
 
@@ -80,6 +87,10 @@ impl Native {
                 }
                 mapping.unmap()
             }
+            Self::DeferredVolume(context, mut mapping) => {
+                host.read(address, &mut mapping.bytes)?;
+                context.borrow_mut().record_volume_discard(mapping)
+            }
         }
     }
 }
@@ -94,9 +105,6 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(5)?;
-        let Object::Immediate(context) = context else {
-            return Err(super::NOT_IMPLEMENTED);
-        };
         let resource = host.interface(args[0])?;
         let key = Key {
             resource: resource.id,
@@ -127,8 +135,8 @@ impl Process {
         self.mappings
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let mut native = match self.object(resource)? {
-            Object::Buffer(buffer) => {
+        let mut native = match (context, self.object(resource)?) {
+            (Object::Immediate(context), Object::Buffer(buffer)) => {
                 if key.subresource != 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -142,7 +150,7 @@ impl Process {
                 };
                 Native::Buffer(mapping, buffer.desc().byte_width)
             }
-            Object::Texture2D(texture) => {
+            (Object::Immediate(context), Object::Texture2D(texture)) => {
                 let desc = texture.desc();
                 let mip = key.subresource % desc.mip_levels;
                 let layer = key.subresource / desc.mip_levels;
@@ -159,11 +167,17 @@ impl Process {
                     u32::try_from(len).map_err(|_| Error::OUT_OF_MEMORY)?,
                 )
             }
-            Object::Texture3D(texture) => Native::Volume(
+            (Object::Immediate(context), Object::Texture3D(texture)) => Native::Volume(
                 context
                     .map_texture_3d_with_flags(renderer, texture, key.subresource, mode, nonblock)
                     .await?,
             ),
+            (Object::Deferred(context), Object::Texture3D(texture)) => {
+                let device = context.borrow().device();
+                device.dxgi_device().check_renderer(renderer)?;
+                let mapping = DeferredVolumeMapping::new(&device, texture, key.subresource, mode)?;
+                Native::DeferredVolume(context, mapping)
+            }
             _ => return Err(super::NOT_IMPLEMENTED),
         };
         let bytes = native.bytes();

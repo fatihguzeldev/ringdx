@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     direct3d11::MapMode,
-    graphics::{ImageMapping, Renderer},
+    graphics::{Image, ImageMapping, Renderer},
 };
 
 pub struct TextureMapping {
@@ -42,17 +42,103 @@ impl VolumeMapping {
     pub fn unmap(self) -> Result<()> {
         self.device.dxgi_device().check_live()?;
         if self.mode != MapMode::Read {
-            for (mut plane, bytes) in self
-                .planes
-                .into_iter()
-                .zip(self.bytes.chunks_exact(self.slice_pitch as usize))
-            {
-                plane.bytes_mut().copy_from_slice(bytes);
-                plane.commit().map_err(image_error)?;
-            }
+            publish_volume_map(self.planes, &self.bytes, self.slice_pitch)?;
         }
         Ok(())
     }
+}
+
+pub(in crate::direct3d11) struct DeferredVolumeMapping {
+    texture: Texture3D,
+    pub(in crate::direct3d11) bytes: Vec<u8>,
+    pub(in crate::direct3d11) pitches: [u32; 2],
+}
+
+impl DeferredVolumeMapping {
+    pub(in crate::direct3d11) fn new(
+        device: &Device,
+        texture: &Texture3D,
+        mip: u32,
+        mode: MapMode,
+    ) -> Result<Self> {
+        device.dxgi_device().check_live()?;
+        if !device.same_object(&texture.0)
+            || texture.desc().usage != TextureUsage::Dynamic
+            || mip != 0
+            || mode != MapMode::WriteDiscard
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (pitches, length) = volume_layout(texture.mip_images(0)?)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        bytes.resize(length, 0);
+        Ok(Self {
+            texture: texture.clone(),
+            bytes,
+            pitches,
+        })
+    }
+
+    pub(in crate::direct3d11) fn execute(
+        &self,
+        context: &ImmediateContext,
+        renderer: &mut impl Renderer,
+    ) -> Result<()> {
+        context.0.dxgi_device().check_renderer(renderer)?;
+        let images = self.texture.mip_images(0)?;
+        if images.iter().any(Image::leased) {
+            return Err(Error::INVALID_CALL);
+        }
+        context.flush(renderer)?;
+        publish_volume_map(
+            lock_volume_planes(images, true)?,
+            &self.bytes,
+            self.pitches[1],
+        )?;
+        context.context_state().texture_mapped(&images[0]);
+        Ok(())
+    }
+}
+
+fn volume_layout(images: &[Image]) -> Result<([u32; 2], usize)> {
+    let first = &images[0];
+    let row = first.pitch();
+    let slice = row
+        .checked_mul(first.format().rows(first.height()))
+        .ok_or(Error::OUT_OF_MEMORY)?;
+    let length = (slice as usize)
+        .checked_mul(images.len())
+        .ok_or(Error::OUT_OF_MEMORY)?;
+    Ok(([row, slice], length))
+}
+
+fn lock_volume_planes(images: &[Image], discard: bool) -> Result<Vec<ImageMapping>> {
+    let mut planes = Vec::new();
+    planes
+        .try_reserve_exact(images.len())
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    for image in images {
+        planes.push(
+            image
+                .lock_region(image.bounds(), discard)
+                .map_err(image_error)?,
+        );
+    }
+    Ok(planes)
+}
+
+fn publish_volume_map(planes: Vec<ImageMapping>, bytes: &[u8], slice_pitch: u32) -> Result<()> {
+    for (mut plane, bytes) in planes
+        .into_iter()
+        .zip(bytes.chunks_exact(slice_pitch as usize))
+    {
+        plane.bytes_mut().copy_from_slice(bytes);
+        plane.commit().map_err(image_error)?;
+    }
+    Ok(())
 }
 
 impl TextureMapping {
@@ -125,30 +211,16 @@ impl ImmediateContext {
                 self.0.dxgi_device().check_live()?;
             }
         }
-        let first = &images[0];
-        let row_pitch = first.pitch();
-        let slice_pitch = row_pitch
-            .checked_mul(first.format().rows(first.height()))
-            .ok_or(Error::OUT_OF_MEMORY)?;
-        let length = (slice_pitch as usize)
-            .checked_mul(images.len())
-            .ok_or(Error::OUT_OF_MEMORY)?;
-        let mut planes = Vec::new();
-        planes
-            .try_reserve_exact(images.len())
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let ([row_pitch, slice_pitch], length) = volume_layout(images)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(length)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for image in images {
-            let plane = image
-                .lock_region(image.bounds(), discard)
-                .map_err(image_error)?;
+        let planes = lock_volume_planes(images, discard)?;
+        for plane in &planes {
             bytes.extend_from_slice(plane.bytes());
-            planes.push(plane);
         }
-        self.context_state().texture_mapped(first);
+        self.context_state().texture_mapped(&images[0]);
         Ok(VolumeMapping {
             device: self.0.clone(),
             planes,

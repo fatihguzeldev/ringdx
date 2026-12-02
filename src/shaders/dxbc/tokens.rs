@@ -539,6 +539,7 @@ pub(super) enum Step {
         exits: bool,
         condition: Option<(Source, bool)>,
     },
+    Return(Option<(Source, bool)>),
     Discard {
         condition: Source,
         nonzero: bool,
@@ -1529,7 +1530,7 @@ impl Program {
             position += length;
             let controls = token & 0x00ff_f800;
             let code = token & 2047;
-            if !flow.reachable && !matches!(code, 6 | 10 | 18 | 21..=23 | 58) {
+            if !flow.reachable && !matches!(code, 6 | 10 | 18 | 21..=23 | 58 | 62) {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
@@ -2514,11 +2515,29 @@ impl Program {
                     flow.jump(&defined, exits, condition.is_some(), at)?;
                     program.instructions.push(Step::Jump { exits, condition });
                 }
-                58 | 62 if controls == 0 => {
+                58 if controls == 0 => {
                     declarations = false;
-                    finished = code == 62;
-                    if finished && flow.active() {
-                        return Err(ShaderError::unsupported(at, "DXBC return inside a branch"));
+                }
+                62 | 63
+                    if if code == 62 {
+                        controls == 0
+                    } else {
+                        controls & !0x0004_0000 == 0
+                    } =>
+                {
+                    declarations = false;
+                    let condition = if code == 63 {
+                        let source = operands.condition(at)?;
+                        program.read(&source, 1, &defined, &mut read_constants, at)?;
+                        Some((source, controls != 0))
+                    } else {
+                        None
+                    };
+                    flow.record_return(&defined, condition.is_some());
+                    if condition.is_none() && !flow.active() {
+                        finished = true;
+                    } else {
+                        program.instructions.push(Step::Return(condition));
                     }
                 }
                 77 if controls & !0x2000 == 0 => {
@@ -3309,7 +3328,7 @@ impl Program {
         program
             .storage_textures
             .retain(|binding| binding.read || binding.write);
-        program.written_outputs = defined.outputs;
+        program.written_outputs = flow.returned().outputs;
         program.declared_outputs = output_masks;
         program
             .constants

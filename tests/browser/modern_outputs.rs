@@ -581,43 +581,56 @@ impl Probe {
         context
             .set_sampler(ShaderStage::Pixel, 2, None)
             .map_err(js)?;
-        let branching = device
-            .create_pixel_shader(&modern_shader_bytes::switch_derivative_pixel_shader())
-            .map_err(js)?;
-        context.set_pixel_shader(Some(&branching)).map_err(js)?;
-        for samples in [4, 8] {
-            let texture = device
-                .create_multisampled_texture_2d(desc, samples)
-                .map_err(js)?;
-            let target = device.create_render_target_view(&texture).map_err(js)?;
-            context
-                .set_render_targets(Some(&target), None)
-                .map_err(js)?;
-            context.draw(renderer, 3, 0).map_err(js)?;
-            context
-                .resolve_texture_2d(renderer, (&textures[0], 0, 0), (&texture, 0, 0))
-                .map_err(js)?;
-            context
-                .copy_texture_2d(renderer, &staging, &textures[0])
-                .map_err(js)?;
-            let mapping = context
-                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
-                .await
-                .map_err(js)?;
-            let row = [
-                [32, 0, 32, 255],
-                [64, 0, 32, 255],
-                [191, 0, 0, 255],
-                [191, 0, 0, 255],
-            ];
-            for (index, actual) in mapping.bytes().unwrap().chunks_exact(4).enumerate() {
-                if actual != row[index % 4] {
-                    return Err(js(format!(
-                        "{samples}x derivatives after switch case at pixel {index}: {actual:?}"
-                    )));
+        for (bytecode, row) in [
+            (
+                modern_shader_bytes::switch_derivative_pixel_shader(),
+                [
+                    [32, 0, 32, 255],
+                    [64, 0, 32, 255],
+                    [191, 0, 0, 255],
+                    [191, 0, 0, 255],
+                ],
+            ),
+            (
+                modern_shader_bytes::early_return_pixel_shader(),
+                [
+                    [64, 0, 255, 255],
+                    [64, 0, 255, 255],
+                    [191, 0, 255, 255],
+                    [191, 0, 255, 255],
+                ],
+            ),
+        ] {
+            let branching = device.create_pixel_shader(&bytecode).map_err(js)?;
+            context.set_pixel_shader(Some(&branching)).map_err(js)?;
+            for samples in [4, 8] {
+                let texture = device
+                    .create_multisampled_texture_2d(desc, samples)
+                    .map_err(js)?;
+                let target = device.create_render_target_view(&texture).map_err(js)?;
+                context
+                    .set_render_targets(Some(&target), None)
+                    .map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                context
+                    .resolve_texture_2d(renderer, (&textures[0], 0, 0), (&texture, 0, 0))
+                    .map_err(js)?;
+                context
+                    .copy_texture_2d(renderer, &staging, &textures[0])
+                    .map_err(js)?;
+                let mapping = context
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                for (index, actual) in mapping.bytes().unwrap().chunks_exact(4).enumerate() {
+                    if actual != row[index % 4] {
+                        return Err(js(format!(
+                            "{samples}x control flow output at pixel {index}: {actual:?}"
+                        )));
+                    }
                 }
+                mapping.unmap().map_err(js)?;
             }
-            mapping.unmap().map_err(js)?;
         }
         context.set_pixel_shader(Some(&multi)).map_err(js)?;
         let large = Texture2DDesc {

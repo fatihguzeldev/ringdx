@@ -21,6 +21,7 @@ enum Block {
 
 pub(super) struct Flow {
     stack: Vec<Block>,
+    returns: Option<Defined>,
     pub reachable: bool,
 }
 
@@ -28,6 +29,7 @@ impl Default for Flow {
     fn default() -> Self {
         Self {
             stack: Vec::new(),
+            returns: None,
             reachable: true,
         }
     }
@@ -44,6 +46,17 @@ fn merge(target: &mut Option<Defined>, state: Defined) {
 impl Flow {
     pub fn active(&self) -> bool {
         !self.stack.is_empty()
+    }
+
+    pub fn record_return(&mut self, defined: &Defined, conditional: bool) {
+        if self.reachable {
+            merge(&mut self.returns, defined.clone());
+            self.reachable = conditional;
+        }
+    }
+
+    pub fn returned(self) -> Defined {
+        self.returns.unwrap_or_default()
     }
 
     fn push(&mut self, block: Block, at: usize) -> Result<(), ShaderError> {
@@ -114,8 +127,10 @@ impl Flow {
         let Some(Block::Loop { exit }) = self.stack.pop() else {
             return Err(ShaderError::invalid(at, "unexpected DXBC endloop"));
         };
-        *defined = exit.ok_or_else(|| ShaderError::unsupported(at, "DXBC loop has no exit"))?;
-        self.reachable = true;
+        self.reachable = exit.is_some();
+        if let Some(state) = exit {
+            *defined = state;
+        }
         Ok(())
     }
 

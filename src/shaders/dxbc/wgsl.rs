@@ -554,6 +554,15 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
         let sign = if nonzero { "!=" } else { "==" };
         format!("{bits}.x {sign} 0u")
     };
+    let early_return = shader
+        .program
+        .instructions
+        .iter()
+        .any(|step| matches!(step, Step::Return(_)));
+    if early_return {
+        // The surrounding entry point still runs its stage-specific export.
+        result.push_str("var dx_return = false;\nloop {\n");
+    }
     let mut switches = Vec::new();
     for (i, step) in shader.program.instructions.iter().enumerate() {
         match step {
@@ -565,9 +574,15 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 result.push_str("} else {\n");
                 continue;
             }
-            Step::EndIf | Step::EndLoop => {
+            Step::EndIf => {
                 result.push_str("}\n");
                 continue;
+            }
+            Step::EndLoop => {
+                result.push_str("}\n");
+                if early_return {
+                    result.push_str("if dx_return { break; }\n");
+                }
             }
             Step::Loop => {
                 result.push_str("loop {\n");
@@ -596,6 +611,9 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                     result.push_str("default: {}\n");
                 }
                 result.push_str("}\n");
+                if early_return {
+                    result.push_str("if dx_return { break; }\n");
+                }
             }
             Step::Jump { exits, condition } => {
                 let jump = if *exits { "break" } else { "continue" };
@@ -610,8 +628,23 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 writeln!(result, "if {} {{ {discard} }}", test(*condition, *nonzero)).unwrap();
                 continue;
             }
+            Step::Return(condition) => {
+                if let Some((condition, nonzero)) = condition {
+                    writeln!(
+                        result,
+                        "if {} {{ dx_return = true; break; }}",
+                        test(*condition, *nonzero)
+                    )
+                    .unwrap();
+                } else {
+                    result.push_str("dx_return = true;\nbreak;\n");
+                }
+            }
             _ => emit_action(result, shader, i, step, shader.stage.into()),
         }
+    }
+    if early_return {
+        result.push_str("break;\n}\n");
     }
 }
 
@@ -808,6 +841,7 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         | Step::SwitchCases(_)
         | Step::EndSwitch
         | Step::Jump { .. }
+        | Step::Return(_)
         | Step::Discard { .. } => unreachable!(),
     };
     let expr = evaluate(instruction, shader, i, registers);

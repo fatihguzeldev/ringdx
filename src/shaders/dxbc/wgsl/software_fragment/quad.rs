@@ -50,7 +50,7 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
         writeln!(result, "var x{bank}: array<array<{BITS}, {registers}>, 4>;").unwrap();
         writeln!(result, "let x{bank}_count = {registers}u;").unwrap();
     }
-    result.push_str("var dx_mask = 15u;\nvar dx_survives = 15u;\n");
+    result.push_str("var dx_mask = 15u;\nvar dx_survives = 15u;\nvar dx_executing = 15u;\n");
     let registers = Registers::pixel_lane("dx_lane");
     let mut branches = Vec::new();
     let mut blocks = Vec::new();
@@ -93,7 +93,12 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
             }
             Step::EndLoop => {
                 let index = blocks.pop().unwrap().index;
-                writeln!(result, "}}\ndx_mask = dx_before{index};\n}}").unwrap();
+                writeln!(
+                    result,
+                    "}}\ndx_mask = dx_before{index} & {};\n}}",
+                    live(&blocks)
+                )
+                .unwrap();
             }
             Step::Switch(source) => {
                 emit_case_selection(result, shader, i, *source, registers);
@@ -139,6 +144,21 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
                 condition_mask(result, i, *condition, *nonzero, registers);
                 writeln!(result, "dx_survives &= ~dx_condition{i};").unwrap();
             }
+            Step::Return(condition) => {
+                if let Some((condition, nonzero)) = condition {
+                    condition_mask(result, i, *condition, *nonzero, registers);
+                } else {
+                    writeln!(result, "let dx_condition{i} = dx_mask;").unwrap();
+                }
+                writeln!(
+                    result,
+                    "dx_executing &= ~dx_condition{i};\ndx_mask &= ~dx_condition{i};"
+                )
+                .unwrap();
+                for Block { index, .. } in blocks.iter().filter(|block| block.iteration) {
+                    writeln!(result, "dx_pending{index} &= ~dx_condition{i};\ndx_current{index} &= ~dx_condition{i};").unwrap();
+                }
+            }
             Step::Atomic(_)
             | Step::Counter { .. }
             | Step::Store { .. }
@@ -169,7 +189,7 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
 }
 
 fn live(blocks: &[Block]) -> String {
-    let mut expression = "15u".to_owned();
+    let mut expression = "dx_executing".to_owned();
     for block in blocks {
         write!(expression, " & dx_current{}", block.index).unwrap();
     }

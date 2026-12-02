@@ -1680,6 +1680,26 @@ fn grouped_dxbc_switch_cases_reconverge_before_derivatives() {
 }
 
 #[test]
+fn returns_from_nested_dxbc_control_flow_keep_pixel_outputs() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::early_return_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.pixel_target_write_masks()[0], 15);
+    for source in [
+        pipeline.source(),
+        &pixel.software_fragment_source().unwrap(),
+    ] {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn flushes_arithmetic_denormals_at_both_register_edges() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::denorm_pixel_shader(), ShaderStage::Pixel).unwrap();

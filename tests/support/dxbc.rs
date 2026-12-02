@@ -808,6 +808,39 @@ pub fn switch_derivative_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn early_return_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0200_0068, 1,
+        0x0400_2064, 0x0010_1032, 0, 1, // dcl_input_ps_siv v0.xy, position
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_1006, 0, // ftou r0.x, v0.x
+        0x0500_007d, 0x0010_2042, 0, 0x0010_1556, 0, // deriv_rty_fine o0.z, v0.y
+        0x0800_0036, 0x0010_20b2, 0, 0x4002, 0x3e80_0000, 0, 0, 0x3f80_0000,
+        0x0100_0030, // loop
+        0x0300_004c, 0x0010_0006, 0, // switch r0.x
+        0x0300_0006, 0x4001, 0,
+        0x0300_003f, 0x4001, 0, // retc_z l(0)
+        0x0100_0002,
+        0x0300_0006, 0x4001, 1,
+        0x0100_003e, // ret
+        0x0100_000a, // default
+        0x0100_0002,
+        0x0100_0017,
+        0x0100_0002,
+        0x0100_0016, // endloop
+        0x0500_0036, 0x0010_2012, 0, 0x4001, 0x3f40_0000,
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn centroid_derivative_pixel_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let code = [

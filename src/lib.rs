@@ -1,5 +1,6 @@
 //! DirectX graphics behavior on shared image storage.
 pub mod direct3d;
+pub mod direct3d11;
 pub mod directdraw;
 pub mod dxgi;
 pub mod graphics;

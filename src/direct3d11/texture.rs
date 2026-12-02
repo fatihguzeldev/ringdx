@@ -100,12 +100,18 @@ impl Allocation {
     }
 }
 
-impl Texture2D {
-    pub fn array_size(&self) -> u32 {
-        match &self.storage {
-            TextureStorage::Owned(owned) => owned.layers,
+impl TextureStorage {
+    pub(super) fn array_size(&self) -> u32 {
+        match self {
+            Self::Owned(owned) => owned.layers,
             _ => 1,
         }
+    }
+}
+
+impl Texture2D {
+    pub fn array_size(&self) -> u32 {
+        self.storage.array_size()
     }
 
     pub fn desc(&self) -> Texture2DDesc {

@@ -1,5 +1,6 @@
 use super::{
-    Error, ImmediateContext, Result, ShaderResourceView, Texture2D, TextureBind, TextureUsage,
+    Error, FeatureLevel, ImmediateContext, Result, ShaderResourceView, Texture2D, TextureBind,
+    TextureUsage,
 };
 use crate::graphics::{Image, Rect, Renderer};
 
@@ -63,23 +64,35 @@ impl ImmediateContext {
         (dest, dest_mip, origin): (&Texture2D, u32, [u32; 2]),
         (source, source_mip, region): (&Texture2D, u32, Option<Rect>),
     ) -> Result<()> {
+        self.copy_texture_region_at_layer(
+            renderer,
+            (dest, dest_mip, 0, origin),
+            (source, source_mip, 0, region),
+        )
+    }
+
+    pub fn copy_texture_region_at_layer(
+        &self,
+        renderer: &mut impl Renderer,
+        (dest, dest_mip, dest_layer, origin): (&Texture2D, u32, u32, [u32; 2]),
+        (source, source_mip, source_layer, region): (&Texture2D, u32, u32, Option<Rect>),
+    ) -> Result<()> {
         self.check_copy(renderer, dest, source)?;
-        let subresource = |texture: &Texture2D, mip: u32| {
-            texture
-                .storage
-                .subresource(mip, 0)
-                .cloned()
-                .ok_or(Error::INVALID_ARGUMENT)
-        };
-        let source = subresource(source, source_mip)?;
-        let dest = subresource(dest, dest_mip)?;
+        let source = source
+            .storage
+            .subresource(source_mip, source_layer)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let dest = dest
+            .storage
+            .subresource(dest_mip, dest_layer)
+            .ok_or(Error::INVALID_ARGUMENT)?;
         let region = region.unwrap_or_else(|| source.bounds());
         if region.left >= region.right || region.top >= region.bottom {
             return Ok(());
         }
-        validate_copy(&dest, &source, region, origin)?;
+        validate_copy(dest, source, region, origin)?;
         renderer
-            .copy_rect(&source, region, &dest, origin[0], origin[1])
+            .copy_rect(source, region, dest, origin[0], origin[1])
             .map_err(|error| self.0.render_error(error))
     }
 
@@ -97,6 +110,15 @@ impl ImmediateContext {
             || dest.format() != source.format()
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+            && matches!(dest.desc().usage, TextureUsage::Staging(_))
+            && source.desc().bind == TextureBind::SHADER_RESOURCE
+        {
+            return Err(Error::UNSUPPORTED);
         }
         Ok(())
     }

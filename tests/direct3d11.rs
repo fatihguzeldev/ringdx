@@ -1548,6 +1548,17 @@ fn cube_texture_faces_and_mips_are_distinct_subresources() {
         )
         .unwrap();
     assert_eq!(queue.clears[1].0.try_read(|v| v[0]).unwrap(), 37);
+    // Scene rendering with a regular depth texture can be copied to a specific cube face.
+    let source = device.create_texture_2d(desc, None).unwrap();
+    context
+        .copy_texture_region_at_layer(&mut queue, (&cube, 1, 5, [0, 0]), (&source, 1, 0, None))
+        .unwrap();
+    assert_eq!(queue.texture_copies[0].1, queue.clears[1].0.id());
+    assert!(
+        context
+            .copy_texture_region_at_layer(&mut queue, (&cube, 1, 6, [0, 0]), (&source, 1, 0, None))
+            .is_err()
+    );
     let full = device
         .create_shader_resource_view(&cube, 0, u32::MAX)
         .unwrap();

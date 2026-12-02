@@ -137,6 +137,14 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         if let Some((target, depth)) = target.zip(depth) {
+            if target.1.resource.array_size() != 1
+                && self
+                    .0
+                    .feature_level()
+                    .is_some_and(|level| level <= FeatureLevel::Level9_3)
+            {
+                return Err(Error::UNSUPPORTED);
+            }
             let target = target.1.image();
             let depth = depth.1.image();
             if target.width() != depth.width()

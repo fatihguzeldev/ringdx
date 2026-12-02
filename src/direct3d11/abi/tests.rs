@@ -466,6 +466,20 @@ fn guest_buffer_views_bind_and_copy_independent_uav_counts() {
             target.replace_cpu_contents(data.into());
             Ok(())
         }
+        fn clear_modern_buffer(
+            &mut self,
+            memory: &BufferMemory,
+            range: std::ops::Range<u32>,
+            value: u32,
+            _: Option<&crate::graphics::modern::Predicate>,
+        ) -> std::result::Result<(), RenderError> {
+            let mut bytes = memory.cpu_contents().unwrap().to_vec();
+            for word in bytes[range.start as usize..range.end as usize].chunks_exact_mut(4) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+            memory.replace_cpu_contents(bytes.into());
+            Ok(())
+        }
     }
 
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
@@ -647,10 +661,37 @@ fn guest_buffer_views_bind_and_copy_independent_uav_counts() {
         ))
         .unwrap();
         let raw_view = memory::pointer(&host, out).unwrap();
+        let data = host.store(144, &words(&[0xabcd_u32, 2, 3, 4]));
         ready(process.invoke(&mut host, &mut backend, raw_view, 8, &[descriptor])).unwrap();
         assert_eq!(
             memory::read::<24>(&host, descriptor).unwrap().as_slice(),
             words(&[39, 11, 4, 4, 1, 0])
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::ClearUnorderedAccessViewFloat as u32,
+                &[uav, data]
+            )),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            context,
+            ContextMethod::ClearUnorderedAccessViewUint as u32,
+            &[uav, data],
+        ))
+        .unwrap();
+        let Object::Buffer(resource) = process.get(&host, resource, Interface::Buffer).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            resource.1.memory.cpu_contents().unwrap().as_ref(),
+            words(&[0, 0xabcd, 0xabcd, 0xabcd, 0xabcd, 0xabcd, 0xabcd, 0])
         );
     }
 }

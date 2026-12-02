@@ -141,6 +141,47 @@ impl Probe {
             context.execute_command_list(renderer, &list).map_err(js)?;
         }
 
+        let structured = device
+            .create_storage_buffer(
+                desc,
+                BufferLayout::Structured { stride: 8 },
+                Some(bytemuck::bytes_of(&[55u32; 8])),
+            )
+            .map_err(js)?;
+        let structured_view = device
+            .create_buffer_unordered_access_view_with_counter(
+                &structured,
+                1..3,
+                UavCounter::Counter,
+            )
+            .map_err(js)?;
+        let raw = device
+            .create_storage_buffer(
+                desc,
+                BufferLayout::Raw,
+                Some(bytemuck::bytes_of(&[66u32; 8])),
+            )
+            .map_err(js)?;
+        let raw_view = device
+            .create_buffer_unordered_access_view(&raw, 4..7)
+            .map_err(js)?;
+        let cleared = staging()?;
+        let raw_result = staging()?;
+        let preserved_count = staging()?;
+        let marker = 0x7fc0dead;
+        context
+            .set_compute_unordered_access_view_with_initial_count(1, Some(&structured_view), 19)
+            .map_err(js)?;
+        context
+            .clear_unordered_access_view_uint(renderer, &structured_view, [marker, 1, 2, 3])
+            .map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred
+            .clear_unordered_access_view_uint(&raw_view, [12, 13, 14, 15])
+            .map_err(js)?;
+        let list = deferred.finish_command_list().map_err(js)?;
+        context.execute_command_list(renderer, &list).map_err(js)?;
+
         let no_pixels = device.create_occlusion_predicate().map_err(js)?;
         context.begin_occlusion_predicate(&no_pixels).map_err(js)?;
         context
@@ -162,10 +203,23 @@ impl Probe {
             .copy_structure_count(renderer, &counters, 28, &primary)
             .map_err(js)?;
 
+        context
+            .copy_buffer_with_renderer(renderer, &cleared, &structured)
+            .map_err(js)?;
+        context
+            .copy_buffer_with_renderer(renderer, &raw_result, &raw)
+            .map_err(js)?;
+        context
+            .copy_structure_count(renderer, &preserved_count, 0, &structured_view)
+            .map_err(js)?;
+
         for (buffer, expected) in [
             (&counters, [99u32, 4, 0, 3, 0, 1, 3, 5]),
             (&contents, [77, 77, 77, 42, 42, 77, 77, 77]),
             (&consumed, [42, 0, 0, 0, 0, 0, 0, 0]),
+            (&cleared, [55, 55, marker, marker, marker, marker, 55, 55]),
+            (&raw_result, [66, 66, 66, 66, 12, 12, 12, 66]),
+            (&preserved_count, [19, 99, 99, 99, 99, 99, 99, 99]),
         ] {
             let mapping = context
                 .map_buffer_with_renderer(renderer, buffer, MapMode::Read)

@@ -14,6 +14,10 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 
 mod draw;
+mod output;
+pub use output::{
+    BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
+};
 mod sampling;
 
 pub(super) const VERTEX_SLOTS: usize = 32;
@@ -22,6 +26,7 @@ const CONSTANT_SLOTS: usize = 14;
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
     pub(super) samplers: super::sampler::SamplerCache,
+    output_states: output::StateObjects,
     pub(super) limits: DeviceLimits,
     programs: RefCell<Vec<draw::ProgramVariant>>,
 }
@@ -31,6 +36,7 @@ impl ContextState {
         Self {
             bindings: RefCell::default(),
             samplers: Default::default(),
+            output_states: Default::default(),
             limits,
             programs: RefCell::default(),
         }
@@ -70,6 +76,7 @@ pub(super) struct Bindings {
     target: Option<Rc<AttachmentState>>,
     depth: Option<Rc<AttachmentState>>,
     resources: sampling::ResourceBindings,
+    output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
     constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
@@ -353,12 +360,14 @@ impl ImmediateContext {
     }
 
     pub fn cull_mode(&self) -> Cull {
-        self.0
-            .context_state()
-            .bindings
-            .borrow()
-            .cull
-            .unwrap_or(Cull::CounterClockwise)
+        let bindings = self.0.context_state().bindings.borrow();
+        bindings.cull.unwrap_or_else(|| {
+            bindings
+                .output
+                .rasterizer
+                .as_ref()
+                .map_or(Cull::CounterClockwise, |state| state.cull)
+        })
     }
 
     pub fn set_vertex_shader(&self, shader: Option<&VertexShader>) -> Result<()> {

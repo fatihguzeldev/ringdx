@@ -1,0 +1,328 @@
+use super::{Device, Error, ImmediateContext, Result, replace};
+use crate::{
+    direct3d11::{FeatureLevel, state_cache::StateCache},
+    graphics::{BlendFactor, Compare, Cull, SignedRect, StencilState, programmable::Blend},
+};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DepthStencilDesc {
+    pub depth_enable: bool,
+    pub depth_write: bool,
+    pub depth_compare: Compare,
+    pub stencil: Option<[StencilState; 2]>,
+}
+
+impl Default for DepthStencilDesc {
+    fn default() -> Self {
+        Self {
+            depth_enable: true,
+            depth_write: true,
+            depth_compare: Compare::Less,
+            stencil: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BlendDesc {
+    pub blend: Option<[Blend; 2]>,
+    pub write_mask: u8,
+}
+
+impl Default for BlendDesc {
+    fn default() -> Self {
+        Self {
+            blend: None,
+            write_mask: 0xf,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RasterizerDesc {
+    pub cull: Cull,
+    pub front_counter_clockwise: bool,
+    pub depth_bias: i32,
+    pub slope_scaled_depth_bias: f32,
+    pub scissor_enable: bool,
+}
+
+impl Default for RasterizerDesc {
+    fn default() -> Self {
+        Self {
+            cull: Cull::CounterClockwise,
+            front_counter_clockwise: false,
+            depth_bias: 0,
+            slope_scaled_depth_bias: 0.0,
+            scissor_enable: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DepthStencilState(Device, Rc<DepthStencilDesc>);
+
+impl DepthStencilState {
+    pub fn desc(&self) -> DepthStencilDesc {
+        *self.1
+    }
+
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Clone)]
+pub struct BlendState(Device, Rc<BlendDesc>);
+
+impl BlendState {
+    pub fn desc(&self) -> BlendDesc {
+        *self.1
+    }
+
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Clone)]
+pub struct RasterizerState(Device, Rc<RasterizerDesc>);
+
+impl RasterizerState {
+    pub fn desc(&self) -> RasterizerDesc {
+        *self.1
+    }
+
+    pub fn device(&self) -> Device {
+        self.0.clone()
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StateObjects {
+    depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
+    blend: StateCache<BlendDesc, BlendDesc>,
+    rasterizer: StateCache<[u32; 5], RasterizerDesc>,
+}
+
+#[derive(Default)]
+pub(super) struct OutputBindings {
+    depth: Option<Rc<DepthStencilDesc>>,
+    stencil_ref: u8,
+    blend: Option<Rc<BlendDesc>>,
+    blend_factor: Option<[f32; 4]>,
+    sample_mask: Option<u32>,
+    pub(super) rasterizer: Option<Rc<RasterizerDesc>>,
+    scissor: Option<SignedRect>,
+}
+
+impl Device {
+    pub fn create_depth_stencil_state(&self, desc: DepthStencilDesc) -> Result<DepthStencilState> {
+        self.dxgi_device().check_live()?;
+        if let Some([front, back]) = desc.stencil {
+            if front.read_mask != back.read_mask || front.write_mask != back.write_mask {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if front != back && self.is_downlevel() {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        let desc = self
+            .context_state()
+            .output_states
+            .depth
+            .intern(desc, desc)?;
+        Ok(DepthStencilState(self.clone(), desc))
+    }
+
+    pub fn create_blend_state(&self, desc: BlendDesc) -> Result<BlendState> {
+        self.dxgi_device().check_live()?;
+        if desc.write_mask & !0xf != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if let Some([rgb, alpha]) = desc.blend {
+            let is_color = |factor| {
+                matches!(
+                    factor,
+                    BlendFactor::SrcColor
+                        | BlendFactor::InvSrcColor
+                        | BlendFactor::DstColor
+                        | BlendFactor::InvDstColor
+                )
+            };
+            if is_color(alpha.source)
+                || is_color(alpha.destination)
+                || [alpha.source, alpha.destination, rgb.destination]
+                    .contains(&BlendFactor::SrcAlphaSat)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if self.is_downlevel() && rgb.source == BlendFactor::SrcAlphaSat {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        let desc = self
+            .context_state()
+            .output_states
+            .blend
+            .intern(desc, desc)?;
+        Ok(BlendState(self.clone(), desc))
+    }
+
+    pub fn create_rasterizer_state(&self, desc: RasterizerDesc) -> Result<RasterizerState> {
+        self.dxgi_device().check_live()?;
+        if !desc.slope_scaled_depth_bias.is_finite() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let key = [
+            desc.cull as u32,
+            u32::from(desc.front_counter_clockwise),
+            desc.depth_bias as u32,
+            if desc.slope_scaled_depth_bias == 0.0 {
+                0
+            } else {
+                desc.slope_scaled_depth_bias.to_bits()
+            },
+            u32::from(desc.scissor_enable),
+        ];
+        let desc = self
+            .context_state()
+            .output_states
+            .rasterizer
+            .intern(key, desc)?;
+        Ok(RasterizerState(self.clone(), desc))
+    }
+
+    fn is_downlevel(&self) -> bool {
+        self.feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+    }
+}
+
+impl ImmediateContext {
+    pub fn set_depth_stencil_state(
+        &self,
+        state: Option<&DepthStencilState>,
+        stencil_reference: u32,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if state.is_some_and(|state| !self.0.same_object(&state.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.context_state().update(|bindings| {
+            let output = &mut bindings.output;
+            let changed = replace(
+                &mut output.depth,
+                state.map(|state| state.1.clone()),
+                Rc::ptr_eq,
+            );
+            let previous = std::mem::replace(&mut output.stencil_ref, stencil_reference as u8);
+            changed || previous != output.stencil_ref
+        });
+        Ok(())
+    }
+
+    pub fn depth_stencil_state(&self) -> (Option<DepthStencilState>, u32) {
+        let bindings = self.0.context_state().bindings.borrow();
+        let output = &bindings.output;
+        (
+            output
+                .depth
+                .as_ref()
+                .map(|state| DepthStencilState(self.0.clone(), state.clone())),
+            output.stencil_ref.into(),
+        )
+    }
+
+    pub fn set_blend_state(
+        &self,
+        state: Option<&BlendState>,
+        blend_factor: Option<[f32; 4]>,
+        sample_mask: u32,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if state.is_some_and(|state| !self.0.same_object(&state.0))
+            || blend_factor.is_some_and(|factor| !factor.into_iter().all(f32::is_finite))
+            || sample_mask == 0 && self.0.is_downlevel()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.context_state().update(|bindings| {
+            let output = &mut bindings.output;
+            let changed = replace(
+                &mut output.blend,
+                state.map(|state| state.1.clone()),
+                Rc::ptr_eq,
+            );
+            let constant_changed = replace(&mut output.blend_factor, blend_factor, PartialEq::eq);
+            let mask_changed = replace(&mut output.sample_mask, Some(sample_mask), PartialEq::eq);
+            changed || constant_changed || mask_changed
+        });
+        Ok(())
+    }
+
+    pub fn blend_state(&self) -> (Option<BlendState>, [f32; 4], u32) {
+        let bindings = self.0.context_state().bindings.borrow();
+        let output = &bindings.output;
+        (
+            output
+                .blend
+                .as_ref()
+                .map(|state| BlendState(self.0.clone(), state.clone())),
+            output.blend_factor.unwrap_or([1.0; 4]),
+            output.sample_mask.unwrap_or(u32::MAX),
+        )
+    }
+
+    pub fn set_rasterizer_state(&self, state: Option<&RasterizerState>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if state.is_some_and(|state| !self.0.same_object(&state.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.context_state().update(|bindings| {
+            let previous_cull_override = bindings.cull.take();
+            replace(
+                &mut bindings.output.rasterizer,
+                state.map(|state| state.1.clone()),
+                Rc::ptr_eq,
+            ) || previous_cull_override.is_some()
+        });
+        Ok(())
+    }
+
+    pub fn rasterizer_state(&self) -> Option<RasterizerState> {
+        let bindings = self.0.context_state().bindings.borrow();
+        Some(RasterizerState(
+            self.0.clone(),
+            bindings.output.rasterizer.clone()?,
+        ))
+    }
+
+    pub fn set_scissor_rect(&self, scissor: Option<SignedRect>) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if scissor.is_some_and(|rect| rect.left > rect.right || rect.top > rect.bottom) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0
+            .context_state()
+            .update(|bindings| replace(&mut bindings.output.scissor, scissor, PartialEq::eq));
+        Ok(())
+    }
+
+    pub fn scissor_rect(&self) -> Option<SignedRect> {
+        self.0.context_state().bindings.borrow().output.scissor
+    }
+}

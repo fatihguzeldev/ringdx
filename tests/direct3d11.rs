@@ -1286,3 +1286,106 @@ fn texture_generation_and_copy_follow_the_selected_subresources() {
     );
     assert_eq!(queue.texture_copies.len(), 5);
 }
+
+#[test]
+fn output_state_objects_retain_identity_and_dynamic_values() {
+    use ringdx::{
+        direct3d11::{BlendDesc, DepthStencilDesc, RasterizerDesc},
+        graphics::{Compare, Cull, SignedRect, StencilOp, StencilState},
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let queue = TestRenderer::default();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let context = device.immediate_context();
+    let front = StencilState {
+        test: Compare::Equal,
+        fail: StencilOp::Keep,
+        depth_fail: StencilOp::Zero,
+        pass: StencilOp::Replace,
+        read_mask: 0x19,
+        write_mask: 0x36,
+    };
+    let desc = DepthStencilDesc {
+        stencil: Some([front, front]),
+        ..Default::default()
+    };
+    let depth = device.create_depth_stencil_state(desc).unwrap();
+    assert!(depth.same_object(&device.create_depth_stencil_state(desc).unwrap()));
+    assert_eq!(depth.desc(), desc);
+    assert_eq!(
+        device
+            .create_depth_stencil_state(DepthStencilDesc {
+                stencil: Some([
+                    front,
+                    StencilState {
+                        write_mask: 0xff,
+                        ..front
+                    }
+                ]),
+                ..desc
+            })
+            .err(),
+        Some(Error::INVALID_ARGUMENT)
+    );
+    assert!(
+        sibling
+            .immediate_context()
+            .set_depth_stencil_state(Some(&depth), 0)
+            .is_err()
+    );
+    context
+        .set_depth_stencil_state(Some(&depth), 0x109)
+        .unwrap();
+    let (current_depth, stencil_ref) = context.depth_stencil_state();
+    assert!(current_depth.unwrap().same_object(&depth));
+    assert_eq!(stencil_ref, 9);
+    assert!(
+        device
+            .create_blend_state(BlendDesc {
+                write_mask: 0x10,
+                ..Default::default()
+            })
+            .is_err()
+    );
+    let blend = device
+        .create_blend_state(BlendDesc {
+            write_mask: 0x05,
+            ..Default::default()
+        })
+        .unwrap();
+    context
+        .set_blend_state(Some(&blend), Some([0.5; 4]), 1)
+        .unwrap();
+    let (current_blend, factor, mask) = context.blend_state();
+    assert!(current_blend.unwrap().same_object(&blend));
+    assert_eq!(factor, [0.5; 4]);
+    assert_eq!(mask, 1);
+    let rasterizer = device
+        .create_rasterizer_state(RasterizerDesc {
+            cull: Cull::None,
+            front_counter_clockwise: true,
+            depth_bias: 1,
+            slope_scaled_depth_bias: 0.63,
+            scissor_enable: true,
+        })
+        .unwrap();
+    context.set_rasterizer_state(Some(&rasterizer)).unwrap();
+    assert!(context.rasterizer_state().unwrap().same_object(&rasterizer));
+    assert_eq!(context.cull_mode(), Cull::None);
+    let scissor = SignedRect::new(-1, 1, 8, 12);
+    context.set_scissor_rect(Some(scissor)).unwrap();
+    assert_eq!(context.scissor_rect(), Some(scissor));
+    context.clear_state().unwrap();
+    assert_eq!(context.cull_mode(), Cull::CounterClockwise);
+    assert!(context.rasterizer_state().is_none());
+    assert!(context.scissor_rect().is_none());
+    let (depth, stencil_ref) = context.depth_stencil_state();
+    assert!(depth.is_none());
+    assert_eq!(stencil_ref, 0);
+    let (blend, factor, mask) = context.blend_state();
+    assert!(blend.is_none());
+    assert_eq!(factor, [1.0; 4]);
+    assert_eq!(mask, u32::MAX);
+}

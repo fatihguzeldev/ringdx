@@ -16,6 +16,9 @@ mod shader;
 mod state_cache;
 mod texture;
 pub use command_list::{CommandList, DeferredContext};
+pub use context::{
+    BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
+};
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use queries::EventQuery;
 pub use resources::{

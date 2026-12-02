@@ -48,6 +48,13 @@ pub(super) fn needs_buffer_packing(
         return false;
     };
     let limits = &renderer.limits;
+    if crate::webgpu::compute::capture_buffers::requires_individual_paging(
+        pipeline.buffer_srvs[1].iter().copied(),
+        draw.buffer_srvs[1],
+        limits,
+    ) {
+        return true;
+    }
     let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);
     matches!(
         storage_bindings(

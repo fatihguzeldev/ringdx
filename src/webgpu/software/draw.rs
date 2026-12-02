@@ -14,11 +14,14 @@ use crate::{
     },
     shaders::{
         ShaderStage,
-        dxbc::{ComputeShader, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING, SystemValue},
+        dxbc::{
+            ComputeShader, PixelBufferArena, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING,
+            SystemValue,
+        },
     },
     webgpu::{
         Renderer, Result,
-        compute::typed,
+        compute::{capture_buffers, typed},
         geometry::{Page, PrimitiveAssembly},
         modern::{
             CapturedPrimitiveIds,
@@ -49,7 +52,7 @@ const STATISTIC_BYTES: u32 =
 struct ProgramKey {
     pipeline: *const Pipeline,
     storage_layout: Option<typed::Layout>,
-    buffer_arena: bool,
+    buffer_arena: PixelBufferArena,
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: SamplerSettings,
@@ -762,19 +765,6 @@ impl Renderer {
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-        let sampled_atlas = stages
-            .pixel
-            .as_ref()
-            .map_or_else(Default::default, |pixel| {
-                let (textures, _, pairs) = pixel.texture_resources();
-                crate::webgpu::modern::textures::draw_atlas(
-                    draw,
-                    textures,
-                    pairs,
-                    &self.limits,
-                    self.features,
-                )
-            });
         let choose_constants = |extra_storage, extra_uniforms| {
             let spill = uniforms::spill_bindings(
                 &self.limits,
@@ -812,16 +802,48 @@ impl Renderer {
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let (constant_storage, arena) = match direct {
-            Ok(constants) => (constants, None),
-            Err(_) if uavs + srvs != 0 => (
-                choose_constants(1, 1)?,
-                Some(self.software_buffer_arena(draw)?),
-            ),
+        let force_pages = capture_buffers::requires_individual_paging(
+            draw.pipeline.buffer_srvs[1].iter().copied(),
+            draw.buffer_srvs[1],
+            &self.limits,
+        );
+        let (constant_storage, arena, buffer_arena) = match direct {
+            Ok(constants) if !force_pages => (constants, None, PixelBufferArena::Direct),
+            _ if uavs + srvs != 0 => {
+                let paged = force_pages
+                    || srvs != 0 && super::buffers::exceeds_linear_binding(draw, &self.limits);
+                let storage = u32::from(!paged || uavs != 0);
+                let arena_mode = if paged {
+                    PixelBufferArena::Paged
+                } else {
+                    PixelBufferArena::Linear
+                };
+                (
+                    choose_constants(storage, 1)?,
+                    Some(self.software_buffer_arena(draw, paged)?),
+                    arena_mode,
+                )
+            }
             Err(error) => return Err(error),
+            Ok(_) => unreachable!("paging requires a buffer binding"),
         };
-        let counters =
-            self.prepare_pixel_uavs_in(draw, arena.as_ref().map(|arena| &arena.words))?;
+        let available =
+            capture_buffers::sampled_limits(&self.limits, buffer_arena == PixelBufferArena::Paged);
+        let sampled_atlas = stages
+            .pixel
+            .as_ref()
+            .map_or_else(Default::default, |pixel| {
+                let (textures, _, pairs) = pixel.texture_resources();
+                crate::webgpu::modern::textures::draw_atlas(
+                    draw,
+                    textures,
+                    pairs,
+                    &available,
+                    self.features,
+                )
+            });
+        let counters = self
+            .prepare_pixel_uavs_in(draw, arena.as_ref().and_then(|arena| arena.words.as_ref()))?;
         if arena.is_none() {
             self.prepare_raster_buffer_srvs(draw, 1..2)?;
         }
@@ -829,7 +851,7 @@ impl Renderer {
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
             storage_layout,
-            buffer_arena: arena.is_some(),
+            buffer_arena,
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
             sampler_biases: SamplerSettings::draw(

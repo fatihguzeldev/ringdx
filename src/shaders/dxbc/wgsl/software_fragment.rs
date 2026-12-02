@@ -2,24 +2,29 @@ use super::{
     BITS, Registers, emit_constants, emit_numeric_helpers, emit_program_with_discard,
     emit_registers, scoped_constant,
 };
-use crate::shaders::dxbc::{SOFTWARE_CONSTANT_ARENA_BINDING, Shader};
+use crate::shaders::dxbc::{PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, Shader};
 use std::fmt::Write;
 
 mod quad;
 
 pub(in crate::shaders::dxbc) fn emit_software_fragment(
     shader: &Shader,
-    buffer_arena: bool,
+    buffer_arena: PixelBufferArena,
     coalesced_constants: u32,
 ) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
     emit_numeric_helpers(&mut source, &[shader]);
-    if buffer_arena {
-        super::compute::emit_pixel_buffer_arena(&mut source, shader, 1);
-    } else {
+    if buffer_arena == PixelBufferArena::Direct {
         super::compute::emit_storage_bindings(&mut source, shader, 1);
         super::compute::emit_raster_buffer_srvs(&mut source, shader, 1);
+    } else {
+        super::compute::emit_pixel_buffer_arena(
+            &mut source,
+            shader,
+            1,
+            buffer_arena == PixelBufferArena::Paged,
+        );
     }
     super::textures::emit_group(&mut source, &[shader], shader.uses_texture_load(), 1);
     writeln!(

@@ -295,29 +295,59 @@ fn dx_arena_read(planes: texture_2d_array<u32>, word: u32) -> u32 {{
     }
 }
 
-pub(super) fn emit_pixel_buffer_arena(result: &mut String, shader: &Shader, group: u32) {
-    use crate::shaders::dxbc::{PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING};
+pub(super) fn emit_pixel_buffer_arena(
+    result: &mut String,
+    shader: &Shader,
+    group: u32,
+    paged: bool,
+) {
+    use crate::shaders::dxbc::{
+        PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING,
+    };
 
+    if paged {
+        emit_read_only_arena(
+            result,
+            group,
+            PIXEL_BUFFER_PAGES_BINDING,
+            "ps_srv_pages",
+            true,
+        );
+    }
+    if !paged
+        || shader
+            .program
+            .storage
+            .iter()
+            .any(|usage| usage.access == StorageAccess::ReadWrite)
+    {
+        writeln!(result, "@group({group}) @binding({PIXEL_UAV_BINDING_BASE}) var<storage, read_write> cs_arena: array<atomic<u32>>;").unwrap();
+    }
     writeln!(
         result,
-        "@group({group}) @binding({PIXEL_UAV_BINDING_BASE}) var<storage, read_write> cs_arena: array<atomic<u32>>;
-@group({group}) @binding({PIXEL_UAV_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, {}>;",
+        "@group({group}) @binding({PIXEL_UAV_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, {}>;",
         BUFFER_SRV_SLOTS + 8
-    )
-    .unwrap();
+    ).unwrap();
     let atomics = atomic::uses(shader);
     for &storage in &shader.program.storage {
         let binding = storage.binding();
         let index = storage.bounds_index();
         let label = binding.to_string();
+        let writable = storage.access == StorageAccess::ReadWrite;
+        let read_pages = paged && !writable;
+        let carrier = if read_pages {
+            "ps_srv_pages"
+        } else {
+            "cs_arena"
+        };
         emit_access(
             result,
             &label,
-            ("cs_arena", false),
+            (carrier, read_pages),
             &format!("cs_bounds[{index}]"),
             storage.kind,
-            storage.access == StorageAccess::ReadWrite,
-            true,
+            writable,
+            !read_pages,
         );
         if let Some(operations) = atomics.get(&Some(binding)) {
             atomic::emit(result, &label, "cs_arena", operations.iter().copied());

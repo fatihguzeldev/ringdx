@@ -1,5 +1,5 @@
 use super::{
-    BOUNDS_COUNT, BoundBuffer, Renderer, Result, aligned_storage_copy_range, storage_copy_range,
+    BoundBuffer, Renderer, Result, aligned_storage_copy_range, storage_copy_range,
     storage_range_at_alignment,
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-pub(super) struct Arena {
+pub(in crate::webgpu) struct Arena {
     backing: Backing,
     size: u64,
     copies: Vec<Copy>,
@@ -95,7 +95,7 @@ pub(super) fn requires_paging(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Paging {
+pub(in crate::webgpu) enum Paging {
     Disabled,
     WhenNeeded,
     Required,
@@ -121,14 +121,14 @@ impl Arena {
         })
     }
 
-    pub(super) fn texture(&self) -> Option<&wgpu::TextureView> {
+    pub(in crate::webgpu) fn texture(&self) -> Option<&wgpu::TextureView> {
         match &self.backing {
             Backing::Buffer(_) => None,
             Backing::Texture(paged) => Some(&paged.view),
         }
     }
 
-    pub(super) fn gather(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub(in crate::webgpu) fn gather(&self, encoder: &mut wgpu::CommandEncoder) {
         for copy in &self.copies {
             match &self.backing {
                 Backing::Buffer(buffer) => encoder.copy_buffer_to_buffer(
@@ -191,13 +191,13 @@ impl Copy {
 }
 
 impl Renderer {
-    pub(super) fn compute_buffer_arena(
+    pub(in crate::webgpu) fn compute_buffer_arena(
         &mut self,
         stage: ResourceStage,
         declarations: impl Iterator<Item = StorageUse>,
         views: &[Option<StorageView>],
         constants: Vec<(wgpu::Buffer, u64)>,
-        bounds: &mut [[u32; 4]; BOUNDS_COUNT],
+        bounds: &mut [[u32; 4]],
         paging: Paging,
     ) -> Result<Arena> {
         let mut copies = Vec::with_capacity(constants.len());
@@ -253,6 +253,7 @@ impl Renderer {
             ResourceStage::Geometry => 1,
             ResourceStage::Hull => 2,
             ResourceStage::Domain => 3,
+            ResourceStage::Pixel => 4,
             _ => unreachable!("buffer arena for a compute pipeline"),
         };
         if bytes > limit || paging == Paging::Required {

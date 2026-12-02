@@ -48,8 +48,8 @@ pub(super) struct State {
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
-    buffer_srvs: [Option<wgpu::Buffer>; 4],
-    paged_buffer_srvs: [Option<capture_buffers::Paged>; 4],
+    buffer_srvs: [Option<wgpu::Buffer>; 5],
+    paged_buffer_srvs: [Option<capture_buffers::Paged>; 5],
     commands: Vec<Command>,
     statistics: Option<wgpu::ComputePipeline>,
 }
@@ -1166,7 +1166,7 @@ pub(super) fn storage_range(
     Ok((offset, size, bounds))
 }
 
-fn storage_range_at_alignment(
+pub(super) fn storage_range_at_alignment(
     view: &StorageView,
     access: StorageAccess,
     alignment: u64,

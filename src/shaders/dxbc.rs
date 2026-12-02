@@ -123,6 +123,15 @@ pub struct ConstantBuffer {
     pub registers: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum PixelBufferArena {
+    Direct,
+    #[cfg(target_arch = "wasm32")]
+    Linear,
+    Paged,
+}
+
+pub(crate) const PIXEL_BUFFER_PAGES_BINDING: u32 = 589;
 pub(crate) const SOFTWARE_CONSTANT_ARENA_BINDING: u32 = 7;
 pub(crate) const PIXEL_UAV_BINDING_BASE: u32 = TEXTURE_LOAD_DEFAULTS_BINDING + 1;
 pub(crate) const PIXEL_UAV_BOUNDS_BINDING: u32 = PIXEL_UAV_BINDING_BASE + 8;
@@ -1077,12 +1086,12 @@ impl Shader {
     }
 
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
-        self.software_fragment_source_with_arena(false, 0)
+        self.software_fragment_source_with_arena(PixelBufferArena::Direct, 0)
     }
 
     pub(crate) fn software_fragment_source_with_arena(
         &self,
-        buffer_arena: bool,
+        buffer_arena: PixelBufferArena,
         coalesced_constants: u32,
     ) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {

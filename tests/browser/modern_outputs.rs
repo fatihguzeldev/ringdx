@@ -554,6 +554,102 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
         }
+
+        context.set_render_targets(None, None).map_err(js)?;
+        drop((targets, colors, staging, resolved));
+        let large = Texture2DDesc {
+            width: 2049,
+            height: 2048,
+            ..large
+        };
+        let texture = device
+            .create_multisampled_texture_2d(large, 8)
+            .map_err(js)?;
+        let target = device.create_render_target_view(&texture).map_err(js)?;
+        let depth = device
+            .create_multisampled_texture_2d(
+                Texture2DDesc {
+                    format: PixelFormat::Z32FloatS8,
+                    bind: TextureBind::DEPTH_STENCIL,
+                    ..large
+                },
+                8,
+            )
+            .map_err(js)?;
+        let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 0.25, 1.])
+            .map_err(js)?;
+        context
+            .clear_depth_stencil_view(renderer, &depth, Some(1.), Some(0))
+            .map_err(js)?;
+        context
+            .set_render_targets(Some(&target), Some(&depth))
+            .map_err(js)?;
+        context
+            .set_scissor_rect(Some(SignedRect::new(2048, 1022, 2049, 2048)))
+            .map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                width: 2049.,
+                height: 2048.,
+                ..viewport
+            }))
+            .map_err(js)?;
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&predicate).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&near), 32, 0)
+            .map_err(js)?;
+        context.set_blend_state(None, None, 0x55).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .end_occlusion_predicate(renderer, &predicate)
+            .map_err(js)?;
+        context
+            .set_predication(Some(&predicate), false)
+            .map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&far), 32, 0)
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&color)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.set_predication(None, false).map_err(js)?;
+        let resolved = device.create_texture_2d(large, None).map_err(js)?;
+        context
+            .resolve_texture_2d(renderer, (&resolved, 0, 0), (&texture, 0, 0))
+            .map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..large
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &resolved)
+            .map_err(js)?;
+        let read = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let stride = read.row_pitch() as usize;
+        for (x, y, expected) in [(2048, 1021, [0, 0, 64, 255]), (2047, 2047, [0, 0, 64, 255])]
+            .into_iter()
+            .chain([1022, 1023, 2045, 2046, 2047].map(|y| (2048, y, [16, 64, 32, 255])))
+        {
+            let start = y * stride + x * 4;
+            let actual = &read.bytes().unwrap()[start..start + 4];
+            if actual != expected {
+                return Err(js(format!(
+                    "8x independent color/depth slabs at ({x},{y}): {actual:?}"
+                )));
+            }
+        }
+        read.unmap().map_err(js)?;
         Ok(())
     }
 }

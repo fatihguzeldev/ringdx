@@ -226,13 +226,6 @@ impl Renderer {
             .transpose()
     }
 
-    fn software_surface(&mut self, image: &Image) -> Result<wgpu::Buffer> {
-        if packed_row_size(image) * u64::from(image.height()) > self.packed_storage_limit() {
-            return Err(RenderError::OutOfMemory);
-        }
-        Ok(self.packed_surface(image)?.slab_at(0).words.clone())
-    }
-
     pub(super) fn packed_surface(&mut self, image: &Image) -> Result<Rc<PackedSurface>> {
         if !self.uses_packed_samples(image) || !format_supported(image.format()) {
             return Err(RenderError::Unsupported);

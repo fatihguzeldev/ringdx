@@ -25,7 +25,7 @@ struct SoftwareParams {
     constant_color: vec4<f32>,
     assembly: vec4<u32>,
     raster_state: vec4<u32>,
-    color_origin: vec4<u32>,
+    attachment_origin: vec4<u32>,
     targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,
 }
 
@@ -198,8 +198,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let center = vec2<i32>(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
     let full_mask = (1u << samples) - 1u;
-    let base = (pixel.x + (pixel.y - draw_params.color_origin.y) * draw_params.draw_state.x) * samples;
-    let color_base = (pixel.x + (pixel.y - draw_params.color_origin.x) * draw_params.draw_state.x) * samples;
+    let base = (pixel.x + (pixel.y - draw_params.attachment_origin.y) * draw_params.draw_state.x) * samples;
+    let color_base = (pixel.x + (pixel.y - draw_params.attachment_origin.x) * draw_params.draw_state.x) * samples;
     let first_target = draw_params.targets[0];
     let single_color = SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
     let alpha_to_coverage = draw_params.raster_state.w != 0u;

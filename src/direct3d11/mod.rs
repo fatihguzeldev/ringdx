@@ -3,9 +3,10 @@ use crate::{
     dxgi,
     graphics::{Clear, Image, PixelFormat, RenderError, Renderer},
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 mod command_list;
+mod context;
 pub use command_list::{CommandList, DeferredContext};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,11 +29,16 @@ impl From<dxgi::Error> for Error {
 }
 
 #[derive(Clone)]
-pub struct Device(dxgi::Device);
+pub struct Device(dxgi::Device, Rc<context::ContextState>);
 
 impl Device {
     pub fn new(adapter: dxgi::Adapter, renderer: &impl Renderer) -> Self {
-        Self(dxgi::Device::new(adapter, renderer))
+        Self(
+            dxgi::Device::new(adapter, renderer),
+            Rc::new(context::ContextState {
+                bindings: RefCell::default(),
+            }),
+        )
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
@@ -45,6 +51,10 @@ impl Device {
 
     pub fn immediate_context(&self) -> ImmediateContext {
         ImmediateContext(self.clone())
+    }
+
+    fn context_state(&self) -> &context::ContextState {
+        &self.1
     }
 
     fn render_error(&self, error: RenderError) -> Error {
@@ -97,7 +107,10 @@ impl Device {
         if !self.same_object(&resource.device) || !resource.is_writable() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(RenderTargetView(Rc::new(resource.clone())))
+        Ok(RenderTargetView(
+            self.clone(),
+            Rc::new(resource.storage.clone()),
+        ))
     }
 }
 
@@ -142,27 +155,36 @@ impl Texture2D {
     }
 
     fn image(&self) -> &Image {
-        match &self.storage {
-            TextureStorage::BackBuffer(buffer) => buffer.image(),
-            TextureStorage::Shared(shared) => shared.image(),
+        self.storage.image()
+    }
+}
+
+impl TextureStorage {
+    fn image(&self) -> &Image {
+        match self {
+            Self::BackBuffer(buffer) => buffer.image(),
+            Self::Shared(shared) => shared.image(),
         }
     }
 }
 
 #[derive(Clone)]
-pub struct RenderTargetView(Rc<Texture2D>);
+pub struct RenderTargetView(Device, Rc<TextureStorage>);
 
 impl RenderTargetView {
     pub fn resource(&self) -> Texture2D {
-        self.0.as_ref().clone()
+        Texture2D {
+            device: self.0.clone(),
+            storage: self.1.as_ref().clone(),
+        }
     }
 
     pub fn device(&self) -> Device {
-        self.0.device()
+        self.0.clone()
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.1, &other.1)
     }
 }
 
@@ -185,7 +207,7 @@ impl ImmediateContext {
         color: [f32; 4],
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        if !self.0.same_object(&target.0.device) {
+        if !self.0.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.clear_view(renderer, target, color)
@@ -199,7 +221,7 @@ impl ImmediateContext {
     ) -> Result<()> {
         renderer
             .clear(Clear {
-                target: target.0.image(),
+                target: target.1.image(),
                 depth: None,
                 rects: &[],
                 color: Some(color),

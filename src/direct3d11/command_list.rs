@@ -41,7 +41,7 @@ impl DeferredContext {
         color: [f32; 4],
     ) -> Result<()> {
         self.device.dxgi_device().check_live()?;
-        if !self.device.same_object(&target.0.device) {
+        if !self.device.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.clears

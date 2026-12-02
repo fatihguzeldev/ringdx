@@ -3,6 +3,21 @@ use ringdx::{
     dxgi::{AdapterDesc, Factory},
     graphics::{Clear, DeviceLoss, Draw, Image, RenderError, Renderer},
 };
+use std::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
+
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("test renderer should complete synchronously"),
+    }
+}
 
 #[derive(Default)]
 struct TestRenderer {
@@ -86,6 +101,64 @@ fn a_backend_removal_result_stays_visible_on_the_device() {
 }
 
 #[test]
+fn immediate_bindings_survive_context_reacquisition_and_release_with_the_device() {
+    use ringdx::{dxgi, graphics::PixelFormat};
+
+    let mut queue = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let mut chain = ready(factory.create_swap_chain(
+        device.dxgi_device(),
+        &mut queue,
+        dxgi::SwapChainDesc {
+            width: 2,
+            height: 2,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 1,
+            effect: dxgi::SwapEffect::Sequential,
+            output: dxgi::Output::Headless,
+        },
+    ))
+    .unwrap();
+    let resize = dxgi::ResizeBuffers {
+        width: 3,
+        height: 3,
+        format: None,
+        buffer_count: 0,
+    };
+    let texture = device
+        .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+        .unwrap();
+    let view = device.create_render_target_view(&texture).unwrap();
+    let context = device.immediate_context();
+    context.set_render_target(Some(&view)).unwrap();
+    assert!(context.clone().render_target().unwrap().same_object(&view));
+    drop((context, view, texture));
+    assert_eq!(
+        ready(chain.resize_buffers(&mut queue, resize)),
+        Err(dxgi::Error::INVALID_CALL)
+    );
+
+    let context = device.immediate_context();
+    assert_eq!(
+        context.render_target().unwrap().resource().dimensions(),
+        (2, 2)
+    );
+    context.clear_state().unwrap();
+    assert!(context.render_target().is_none());
+    ready(chain.resize_buffers(&mut queue, resize)).unwrap();
+
+    let texture = device
+        .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+        .unwrap();
+    let view = device.create_render_target_view(&texture).unwrap();
+    context.set_render_target(Some(&view)).unwrap();
+    drop((device, context, texture, view));
+    // A binding's guest lease may not keep the device and its state alive in a cycle.
+    ready(chain.resize_buffers(&mut queue, resize)).unwrap();
+}
+
+#[test]
 fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
     use ringdx::{direct3d::programmed as d3d9, graphics::PixelFormat};
 
@@ -142,21 +215,6 @@ fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
 #[test]
 fn a_deferred_list_holds_the_last_guest_view_and_replays_in_order() {
     use ringdx::{dxgi, graphics::PixelFormat};
-    use std::{
-        future::Future,
-        task::{Context, Poll, Waker},
-    };
-
-    fn ready<T>(future: impl Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        match future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(value) => value,
-            Poll::Pending => panic!("test renderer should complete synchronously"),
-        }
-    }
 
     let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
     let mut queue = TestRenderer::default();

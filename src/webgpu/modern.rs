@@ -33,6 +33,7 @@ pub(super) struct State {
     recent: [Option<Rc<Bindings>>; 2],
     scanned: input::IndexBounds,
     packed: input::pack::Cache,
+    pull: input::pull::State,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     indirect_ids: Option<wgpu::ComputePipeline>,
@@ -118,11 +119,19 @@ struct Bindings {
     index: Option<(Binding, IndexWidth)>,
     uniforms: Option<Rc<uniforms::Bindings>>,
     textures: Option<Rc<textures::Bindings>>,
+    pulled: Option<wgpu::BindGroup>,
+    pulled_indices: Option<wgpu::BindGroup>,
 }
 
 impl Bindings {
-    fn matches(&self, key: &pipeline::Key, draw: &Draw<'_>) -> bool {
+    fn matches(
+        &self,
+        key: &pipeline::Key,
+        draw: &Draw<'_>,
+        original_ids: Option<&input::pack::OriginalIds>,
+    ) -> bool {
         &self.key == key
+            && (!key.pulled || self.pulled_indices.as_ref() == original_ids.map(|ids| &ids.group))
             && self
                 .streams
                 .iter()
@@ -480,7 +489,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
-        self.render_with_index_remap(draw, scopes, indirect, None)
+        self.render_with_index_remap(draw, scopes, indirect, None, false)
     }
 
     fn render_with_index_remap(
@@ -489,6 +498,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
         remap: Option<&input::pack::Remapped>,
+        already_packed: bool,
     ) -> Result<()> {
         self.live()?;
         if draw.range.start > draw.range.end
@@ -676,6 +686,7 @@ impl Renderer {
             return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
+        let pulled = input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
         let available_streams = if overflow {
             guest_streams(&self.limits)
         } else {
@@ -688,7 +699,7 @@ impl Renderer {
             available_streams,
             indirect.is_none() && remap.is_none(),
         )?;
-        if overflow || validated.repair || validated.gather {
+        if overflow || validated.repair || validated.gather || (pulled && !already_packed) {
             let mut cache = std::mem::take(&mut self.modern.packed);
             let packed = cache.prepare(self, draw, validated.vertices, validated.gather);
             self.modern.packed = cache;
@@ -698,6 +709,7 @@ impl Renderer {
                 scopes,
                 indirect,
                 packed.remapped().or(remap),
+                true,
             );
         }
         uniforms::validate(draw, &self.limits)?;
@@ -709,7 +721,7 @@ impl Renderer {
             depth_format,
             samples,
             colors,
-            remap_ids.is_some(),
+            [remap_ids.is_some(), pulled],
         );
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
@@ -717,11 +729,11 @@ impl Renderer {
             .recent
             .iter()
             .flatten()
-            .find(|entry| entry.matches(&key, draw))
+            .find(|entry| entry.matches(&key, draw, remap_ids))
         {
             recent.clone()
         } else {
-            let new = Rc::new(self.modern_bindings(key, draw)?);
+            let new = Rc::new(self.modern_bindings(key, draw, remap_ids)?);
             self.modern.recent.rotate_right(1);
             self.modern.recent[0] = Some(new.clone());
             new
@@ -767,10 +779,14 @@ impl Renderer {
         {
             pass.sampled.extend(textures.images());
         }
+        let auxiliary = bindings
+            .pulled
+            .clone()
+            .or_else(|| remap_ids.map(|ids| ids.group.clone()));
         self.modern.commands.push(Command {
             bindings,
             occlusion_run,
-            index_remap: remap_ids.cloned(),
+            index_remap: auxiliary,
             viewport: draw.viewport,
             range: draw.range.clone(),
             indirect: indirect.cloned(),
@@ -932,7 +948,12 @@ impl Renderer {
         Ok(())
     }
 
-    fn modern_bindings(&mut self, key: pipeline::Key, draw: &Draw<'_>) -> Result<Bindings> {
+    fn modern_bindings(
+        &mut self,
+        key: pipeline::Key,
+        draw: &Draw<'_>,
+        remap: Option<&input::pack::OriginalIds>,
+    ) -> Result<Bindings> {
         let (pipeline, [constants, textures]) =
             self.modern.pipeline(&key, draw.pipeline, &self.device)?;
         // Sampling a pending write may submit the earlier pass before this draw is recorded.
@@ -970,10 +991,15 @@ impl Renderer {
             .indices
             .map(|indices| Ok((buffer(&indices.data, indices.byte_offset)?, indices.format)))
             .transpose()?;
+        let pulled = key
+            .pulled
+            .then(|| self.bind_pulled_inputs(draw, remap))
+            .transpose()?;
         let uniforms = constants
             .as_ref()
             .map(|layout| self.bind_draw_uniforms(layout, draw))
             .transpose()?;
+        let pulled_indices = remap.filter(|_| key.pulled).map(|ids| ids.group.clone());
         Ok(Bindings {
             key,
             owner: Rc::downgrade(draw.pipeline),
@@ -982,6 +1008,8 @@ impl Renderer {
             index,
             uniforms,
             textures,
+            pulled,
+            pulled_indices,
         })
     }
 
@@ -1067,8 +1095,12 @@ impl Renderer {
                         ids = None;
                         index_remap = None;
                     }
-                    for (slot, (stream, bound)) in
-                        current.streams.iter().zip(&mut streams).enumerate()
+                    for (slot, (stream, bound)) in current
+                        .streams
+                        .iter()
+                        .filter(|_| current.pulled.is_none())
+                        .zip(&mut streams)
+                        .enumerate()
                     {
                         let buffer = Some((&stream.buffer, stream.offset));
                         if *bound != buffer {

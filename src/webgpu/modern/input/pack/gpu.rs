@@ -1,6 +1,6 @@
 use super::{
-    BufferData, GROUPS, IndexSource, Layout, PackedData, Remapped, RenderError, Renderer, Result,
-    VertexStream,
+    BufferData, GROUPS, IndexSource, Layout, OriginalIds, PackedData, Remapped, RenderError,
+    Renderer, Result, VertexStream,
 };
 use crate::graphics::{
     modern::{Draw, IndexBuffer},
@@ -195,8 +195,9 @@ impl Layout {
                     }
                     let uniforms = uniforms(&renderer.device, bytemuck::bytes_of(&input.bounds));
                     let layout = renderer.modern.index_remap_layout(&renderer.device);
-                    Some(
-                        renderer
+                    Some(OriginalIds {
+                        indices: index.clone(),
+                        group: renderer
                             .device
                             .create_bind_group(&wgpu::BindGroupDescriptor {
                                 label: Some("Direct3D original vertex indices"),
@@ -212,7 +213,8 @@ impl Layout {
                                     },
                                 ],
                             }),
-                    )
+                        bounds: uniforms,
+                    })
                 } else {
                     None
                 };

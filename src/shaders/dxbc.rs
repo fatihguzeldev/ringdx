@@ -317,6 +317,16 @@ pub struct VertexCapture {
 }
 
 impl Shader {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn vertex_pull_source(
+        &self,
+        inputs: &[crate::graphics::modern::VertexInput],
+        strides: &[u32],
+        remapped: bool,
+    ) -> String {
+        wgsl::vertex_pull::emit(self, inputs, strides, remapped)
+    }
+
     pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {
         if self.stage != Stage::Vertex {
             return Err(ShaderError::invalid(

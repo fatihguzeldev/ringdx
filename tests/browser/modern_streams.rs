@@ -10,8 +10,13 @@ impl Probe {
             .register_present_window(window, canvas)
             .map_err(js)?;
         let result = async {
-            verify_vertex_streams(&mut self.renderer, window, capture, false).await?;
-            verify_vertex_streams(&mut self.renderer, window, capture, true).await
+            for streams in [16, 32] {
+                for gpu in [false, true] {
+                    verify_vertex_streams(&mut self.renderer, window, capture, gpu, streams)
+                        .await?;
+                }
+            }
+            Ok(())
         }
         .await;
         let cleanup = self.renderer.unregister_present_window(window).map_err(js);
@@ -24,6 +29,7 @@ async fn verify_vertex_streams(
     window: u64,
     capture: &js_sys::Function,
     via_compute: bool,
+    streams: usize,
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device, InputElement},
@@ -35,12 +41,13 @@ async fn verify_vertex_streams(
         },
     };
 
-    const SEMANTICS: [&str; 16] = [
+    const SEMANTICS: [&str; 32] = [
         "POSITION", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12",
-        "C13", "C14", "C15",
+        "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C21", "C22", "C23", "C24", "C25",
+        "C26", "C27", "C28", "C29", "C30", "C31",
     ];
-    if renderer.modern_vertex_streams() < SEMANTICS.len() as u32 {
-        return Err(js("D3D11 cannot consume 16 logical input streams"));
+    if renderer.modern_vertex_streams() < streams as u32 {
+        return Err(js("D3D11 cannot consume 32 logical input streams"));
     }
     let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).map_err(js)?;
     let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
@@ -83,7 +90,9 @@ async fn verify_vertex_streams(
         }))
         .map_err(js)?;
     let vertex_shader = device
-        .create_vertex_shader(&modern_shader_bytes::wide_vertex_shader(&SEMANTICS))
+        .create_vertex_shader(&modern_shader_bytes::wide_vertex_shader(
+            &SEMANTICS[..streams],
+        ))
         .map_err(js)?;
     let pixel_shader = device
         .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
@@ -167,6 +176,13 @@ async fn verify_vertex_streams(
             .set_vertex_buffer(slot, Some(&buffer), 0, 4)
             .map_err(js)?;
     }
+    let zero = make(BufferBind::VERTEX, &[0; 16])?;
+    let last = streams - 1;
+    for slot in 15..last {
+        context
+            .set_vertex_buffer(slot as u32, Some(&zero), 0, 0)
+            .map_err(js)?;
+    }
     let rows: [[f32; 5]; 5] = [
         [0.; 5],
         [0.; 5],
@@ -176,10 +192,10 @@ async fn verify_vertex_streams(
     ];
     let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&rows))?;
     context
-        .set_vertex_buffer(15, Some(&buffer), 20, 4)
+        .set_vertex_buffer(last as u32, Some(&buffer), 20, 4)
         .map_err(js)?;
 
-    let mut elements = SEMANTICS
+    let mut elements = SEMANTICS[..streams]
         .iter()
         .enumerate()
         .map(|(slot, semantic)| InputElement {
@@ -192,7 +208,7 @@ async fn verify_vertex_streams(
         })
         .collect::<Vec<_>>();
     for indexed_instanced in [false, true] {
-        elements[15].per_instance = indexed_instanced;
+        elements[last].per_instance = indexed_instanced;
         let layout = device
             .create_input_layout(&elements, &vertex_shader)
             .map_err(js)?;
@@ -216,7 +232,7 @@ async fn verify_vertex_streams(
         if after.geometry_bytes_uploaded != before.geometry_bytes_uploaded
             || after.cached_pipelines != before.cached_pipelines
         {
-            return Err(js("D3D11 16-stream redraw repeated uploads or pipelines"));
+            return Err(js("D3D11 32-stream redraw repeated uploads or pipelines"));
         }
         chain.present(renderer, 0, 0).await.map_err(js)?;
         capture.call0(&JsValue::NULL)?;

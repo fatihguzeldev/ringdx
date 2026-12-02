@@ -268,12 +268,12 @@ async function run() {
     const context = new OffscreenCanvas(4, 4).getContext("2d");
     context.drawImage(wide, 0, 0);
     const data = context.getImageData(0, 0, 4, 4).data;
-    const expected = [wideFrames % 2 === 0 ? 128 : 223, 128, 64, 255];
+    const expected = [wideFrames >= 4 || wideFrames % 2 === 0 ? 128 : 223, 128, 64, 255];
     if (data.some((value, i) => value !== expected[i % 4]))
-      throw Error("D3D11 16-stream pixels differ: " + data);
+      throw Error("D3D11 32-stream pixels differ: " + data);
     wideFrames++;
   });
-  if (wideFrames !== 4) throw Error("D3D11 16-stream draws missed a frame");
+  if (wideFrames !== 8) throw Error("D3D11 32-stream draws missed a frame");
   const drawUploads = await measureDrawUploads(candidate);
   const keyedFlipBlitGpuMs = await timeGpu(
     () => candidate.verify_flips(),

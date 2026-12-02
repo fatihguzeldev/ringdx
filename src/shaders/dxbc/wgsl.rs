@@ -13,6 +13,8 @@ mod software_fragment;
 mod tessellation;
 mod textures;
 mod vertex_capture;
+#[cfg(target_arch = "wasm32")]
+pub(super) mod vertex_pull;
 pub(super) use vertex_capture::{
     INPUT as CAPTURE_INPUT, OUTPUT as CAPTURE_OUTPUT, emit_vertex_capture,
 };

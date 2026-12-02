@@ -9,6 +9,7 @@ use std::{
 };
 
 pub(super) mod pack;
+pub(super) mod pull;
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -16,11 +17,30 @@ pub(super) const INPUT_SLOTS: usize = 32;
 
 pub(in crate::webgpu) fn guest_streams(limits: &wgpu::Limits) -> u32 {
     let physical = limits.max_vertex_buffers;
-    if physical >= 2 && limits.max_vertex_buffer_array_stride >= 16 * 16 {
-        physical.max(limits.max_vertex_attributes.min(16))
+    if can_pull_vertices(limits) {
+        INPUT_SLOTS as u32
+    } else if physical >= 2 && limits.max_vertex_buffer_array_stride >= 16 * 16 {
+        physical.max(limits.max_vertex_attributes.min(32))
     } else {
         physical
     }
+}
+
+fn can_pull_vertices(limits: &wgpu::Limits) -> bool {
+    limits.max_vertex_buffers >= 2
+        && limits.max_vertex_buffer_array_stride >= 32 * 16
+        && limits.max_bind_groups >= 4
+        && limits.max_storage_buffers_per_shader_stage >= 3
+}
+
+pub(super) fn needs_vertex_pull(
+    inputs: &[crate::graphics::modern::VertexInput],
+    limits: &wgpu::Limits,
+) -> bool {
+    inputs
+        .iter()
+        .flat_map(|stream| &stream.attributes)
+        .any(|attribute| attribute.location >= limits.max_vertex_attributes)
 }
 
 pub(super) struct Validated {
@@ -191,7 +211,7 @@ pub(super) fn validate(
     } else {
         draw.pipeline.inputs()
     };
-    let attribute_limit = if pulls_attributes {
+    let attribute_limit = if pulls_attributes || can_pull_vertices(limits) {
         32
     } else {
         limits.max_vertex_attributes.min(32)

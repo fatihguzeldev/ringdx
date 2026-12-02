@@ -24,6 +24,7 @@ pub(super) struct Key {
     samples: u32,
     strip_index: Option<IndexWidth>,
     remap_vertex_id: bool,
+    pub(super) pulled: bool,
 }
 
 impl Key {
@@ -33,7 +34,7 @@ impl Key {
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
         colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
-        remap_vertex_id: bool,
+        [remap_vertex_id, pulled]: [bool; 2],
     ) -> Self {
         let mut raster = draw.raster.clone();
         let triangle = matches!(
@@ -71,6 +72,7 @@ impl Key {
             alpha_to_coverage: draw.alpha_to_coverage && samples > 1,
             samples,
             remap_vertex_id,
+            pulled,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -136,9 +138,25 @@ impl State {
         self.pipelines
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
+        let source = if key.pulled {
+            let vertex = &program
+                .software
+                .as_ref()
+                .ok_or(RenderError::Unsupported)?
+                .vertex;
+            let mut source = String::from(program.source.as_ref());
+            source.push_str(&vertex.vertex_pull_source(
+                &program.inputs,
+                &key.strides,
+                key.remap_vertex_id,
+            ));
+            std::borrow::Cow::Owned(source)
+        } else {
+            std::borrow::Cow::Borrowed(program.source.as_ref())
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),
-            source: wgpu::ShaderSource::Wgsl(program.source.as_ref().into()),
+            source: wgpu::ShaderSource::Wgsl(source),
         });
         let attributes: Vec<Vec<_>> = program
             .inputs
@@ -176,12 +194,16 @@ impl State {
         let textures = textures::layout(device, program);
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
-        let remapped = key.remap_vertex_id.then(|| self.index_remap_layout(device));
+        let auxiliary = if key.pulled {
+            Some(self.pull.layout(device))
+        } else {
+            key.remap_vertex_id.then(|| self.index_remap_layout(device))
+        };
         let groups = [
             constants.as_ref(),
             ids.as_ref(),
             textures.as_ref(),
-            remapped,
+            auxiliary,
         ];
         let layout = groups.iter().rposition(Option::is_some).map(|last| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -218,13 +240,15 @@ impl State {
             layout: layout.as_ref(),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(if key.remap_vertex_id {
+                entry_point: Some(if key.pulled {
+                    "vertex_pulled"
+                } else if key.remap_vertex_id {
                     "vertex_remapped"
                 } else {
                     "vertex_main"
                 }),
                 compilation_options: Default::default(),
-                buffers: &buffers,
+                buffers: if key.pulled { &[] } else { &buffers },
             },
             primitive: wgpu::PrimitiveState {
                 topology: primitive_topology(program.topology),

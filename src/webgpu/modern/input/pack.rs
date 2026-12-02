@@ -150,7 +150,7 @@ struct PackedData {
 
 pub(in crate::webgpu::modern) struct Remapped {
     strip_indices: Option<IndexBuffer>,
-    pub ids: Option<wgpu::BindGroup>,
+    pub ids: Option<OriginalIds>,
 }
 
 pub(in crate::webgpu::modern) struct Packed {
@@ -159,6 +159,12 @@ pub(in crate::webgpu::modern) struct Packed {
     range: Range<u32>,
     instances: Range<u32>,
     base_vertex: i32,
+}
+
+pub(in crate::webgpu::modern) struct OriginalIds {
+    pub group: wgpu::BindGroup,
+    pub indices: wgpu::Buffer,
+    pub bounds: wgpu::Buffer,
 }
 
 impl Packed {

@@ -921,7 +921,7 @@ pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
 
 #[allow(dead_code)]
 pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
-    assert!((2..=16).contains(&semantics.len()));
+    assert!((2..=32).contains(&semantics.len()));
     let mut inputs: Vec<_> = semantics
         .iter()
         .zip(0..)
@@ -933,18 +933,21 @@ pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
     }
     let vertex_id = inputs.len() as u32;
     let instance_id = vertex_id + 1;
-    inputs.push(("SV_VertexID", 6, vertex_id));
-    inputs.push(("SV_InstanceID", 8, instance_id));
-    instructions.extend([
-        0x0400_0060,
-        0x0010_1012,
-        vertex_id,
-        6, // dcl_input_sgv vertex_id
-        0x0400_0060,
-        0x0010_1012,
-        instance_id,
-        8, // dcl_input_sgv instance_id
-    ]);
+    let system_values = inputs.len() <= 30;
+    if system_values {
+        inputs.push(("SV_VertexID", 6, vertex_id));
+        inputs.push(("SV_InstanceID", 8, instance_id));
+        instructions.extend([
+            0x0400_0060,
+            0x0010_1012,
+            vertex_id,
+            6, // dcl_input_sgv vertex_id
+            0x0400_0060,
+            0x0010_1012,
+            instance_id,
+            8, // dcl_input_sgv instance_id
+        ]);
+    }
     #[rustfmt::skip]
     instructions.extend([
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0.xyzw, position
@@ -964,13 +967,15 @@ pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
             *input,
         ]); // add r0, r0, vN
     }
-    #[rustfmt::skip]
+    if system_values {
+        #[rustfmt::skip]
     instructions.extend([
         0x0500_0056, 0x0010_0012, 1, 0x0010_100a, vertex_id, // utof r1.x, vertex id
         0x0500_0056, 0x0010_0022, 1, 0x0010_100a, instance_id, // utof r1.y, instance id
         // mad r0.xy, r1.xy, l(0.125), r0.xy
         0x0900_0032, 0x0010_0032, 0, 0x0010_0e46, 1, 0x0000_4001, 0x3e00_0000, 0x0010_0e46, 0,
     ]);
+    }
     instructions.extend([0x0500_0036, 0x0010_20f2, 1, 0x0010_0e46, 0, 0x0100_003e]);
     shader(
         0x0001_0040,

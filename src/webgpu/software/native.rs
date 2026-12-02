@@ -115,6 +115,10 @@ impl Renderer {
 }
 
 impl Color<'_> {
+    pub(super) fn linear_pitch(&self) -> u32 {
+        self.raw.as_ref().map_or(0, |raw| raw.pitch)
+    }
+
     fn transfer<'a>(&self, state: &'a mut State, device: &wgpu::Device) -> &'a ColorTransfer {
         let native = self.resident.color_attachment(None);
         let format = native.view.texture().format();

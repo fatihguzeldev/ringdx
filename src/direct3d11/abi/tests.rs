@@ -20,7 +20,10 @@ impl Renderer for Backend {
         format: crate::graphics::PixelFormat,
     ) -> crate::graphics::modern::TextureSupport {
         use crate::graphics::{PixelFormat, TypedFormat};
-        let depth = format == PixelFormat::Z24S8;
+        let depth = matches!(
+            format,
+            PixelFormat::Z16 | PixelFormat::Z24S8 | PixelFormat::Z32Float
+        );
         let color = matches!(format, PixelFormat::Abgr8888 | PixelFormat::Abgr8888Srgb);
         let xr = format == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
         let xr_view = matches!(
@@ -1201,6 +1204,87 @@ fn guest_xr_texture_keeps_desc_and_requires_typed_render_view() {
             );
             invoke(&mut host, view, 7, &[out]).unwrap();
             assert_eq!(memory::pointer(&host, out).unwrap(), texture);
+        }
+    }
+}
+
+#[test]
+fn guest_copies_depth_storage_into_color_typeless_staging() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let map_out = host.base + 128;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let pointer = memory::pointer_bytes(&host);
+        let float_bytes = [0.25f32.to_le_bytes(), 0.625f32.to_le_bytes()].concat();
+        for (depth, typeless, data) in [
+            (55, 53, [0x23, 0x81, 0x21, 0x7f].as_slice()),
+            (40, 39, float_bytes.as_slice()),
+        ] {
+            let pixels = host.store(384, data);
+            let mut initial = pixels.to_le_bytes()[..pointer].to_vec();
+            initial.extend_from_slice(&[data.len() as u32; 2].map(u32::to_le_bytes).concat());
+            let initial = host.store(320, &initial);
+            let mut texture = |format, initial| {
+                let desc = host.store(
+                    0,
+                    &[2u32, 1, 1, 1, format, 1, 0, 3, 0, 0x30000, 0]
+                        .map(u32::to_le_bytes)
+                        .concat(),
+                );
+                ready(process.invoke(
+                    &mut host,
+                    &mut backend,
+                    device,
+                    DeviceMethod::CreateTexture2D as u32,
+                    &[desc, initial, out],
+                ))
+                .unwrap();
+                memory::pointer(&host, out).unwrap()
+            };
+            let source = texture(depth, initial);
+            let dest = texture(typeless, 0);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::CopyResource as u32,
+                &[dest, source],
+            ))
+            .unwrap();
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::Map as u32,
+                &[dest, 0, 1, 0, map_out],
+            ))
+            .unwrap();
+            let mapped = memory::pointer(&host, map_out).unwrap();
+            assert_eq!(memory::read_vec(&host, mapped, data.len()).unwrap(), data);
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                ContextMethod::Unmap as u32,
+                &[dest, 0],
+            ))
+            .unwrap();
         }
     }
 }

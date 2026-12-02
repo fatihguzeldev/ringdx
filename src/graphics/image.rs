@@ -219,6 +219,25 @@ impl PixelFormat {
         matches!(self, Self::Z24S8 | Self::Z32FloatS8)
     }
 
+    pub(crate) fn depth_color_compatible(self, other: Self) -> bool {
+        use TypedFormat as F;
+        let (depth, color) = if self.attachment_depth() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        matches!(
+            (depth, color),
+            (
+                Self::Z16,
+                Self::Typed(F::R16Float | F::R16Unorm | F::R16Snorm | F::R16Uint | F::R16Sint)
+            ) | (
+                Self::Z32Float,
+                Self::Typed(F::R32Float | F::R32Uint | F::R32Sint)
+            )
+        )
+    }
+
     pub const fn attachment_depth(self) -> bool {
         matches!(
             self,

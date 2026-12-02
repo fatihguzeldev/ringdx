@@ -143,6 +143,7 @@ impl ColorFamily {
 
     pub(in crate::direct3d11) fn copy_compatible(source: PixelFormat, dest: PixelFormat) -> bool {
         source == dest
+            || source.depth_color_compatible(dest)
             || Self::storage_family(source).is_some_and(|id| Self::storage_family(dest) == Some(id))
     }
 

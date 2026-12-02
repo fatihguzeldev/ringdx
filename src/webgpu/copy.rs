@@ -18,9 +18,13 @@ impl Renderer {
             && x == 0
             && y == 0;
         if source.sample_count() != dest.sample_count()
-            || (multisampled || source.format().is_depth()) && !full_subresource
+            || (multisampled || source.format().is_depth() || dest.format().is_depth())
+                && !full_subresource
         {
             return Err(RenderError::InvalidCall);
+        }
+        if source.format().depth_color_compatible(dest.format()) {
+            return self.copy_depth_color(source, dest, None);
         }
         if self.uses_packed_sample_copy(source, dest) {
             return self.copy_software_surface(source, dest, None);

@@ -8,9 +8,15 @@ impl Renderer {
         dest: (&Image, [u32; 2]),
         predicate: &Predicate,
     ) -> Result<()> {
-        if source.0.sample_count() != 1 || source.0.format().is_depth() {
+        if source.0.sample_count() != 1
+            || source.0.format().is_depth()
+            || dest.0.format().is_depth()
+        {
             if source.1 != source.0.bounds() || dest.1 != [0, 0] {
                 return Err(RenderError::InvalidCall);
+            }
+            if source.0.format().depth_color_compatible(dest.0.format()) {
+                return self.copy_depth_color(source.0, dest.0, Some(predicate));
             }
             if self.uses_packed_sample_copy(source.0, dest.0) {
                 return self.copy_software_surface(source.0, dest.0, Some(predicate));

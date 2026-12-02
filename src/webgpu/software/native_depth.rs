@@ -28,8 +28,16 @@ impl Renderer {
         if super::depth_kind(image.format()).is_none() {
             return Err(RenderError::Unsupported);
         }
-        let resident = self.realize(image, false)?;
         let packed = self.allocate_packed_surface(image, 0)?;
+        self.software_depth_bridge(image, packed)
+    }
+
+    pub(super) fn software_depth_bridge<'a>(
+        &mut self,
+        image: &'a Image,
+        packed: Rc<PackedSurface>,
+    ) -> Result<Depth<'a>> {
+        let resident = self.realize(image, false)?;
         let uniforms = SlabUniforms::new(&self.device, &packed, |slab| {
             [
                 image.width(),
@@ -135,7 +143,10 @@ impl Depth<'_> {
             return;
         }
         let (format, samples) = self.key();
-        let transfer = state.0.get_mut(&(format, samples)).unwrap();
+        let transfer = state
+            .0
+            .entry((format, samples))
+            .or_insert_with(|| Transfer::new(device, format, samples));
         if depth_write && transfer.depth.is_none() {
             transfer.depth = Some(transfer.pipeline(device, format, samples, 0));
         }

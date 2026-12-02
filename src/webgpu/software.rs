@@ -543,6 +543,115 @@ impl Renderer {
         Ok(())
     }
 
+    pub(super) fn copy_depth_color(
+        &mut self,
+        source: &Image,
+        dest: &Image,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        if !source.format().depth_color_compatible(dest.format())
+            || source.bounds() != dest.bounds()
+            || source.sample_count() != dest.sample_count()
+            || source.id() == dest.id()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let depth_to_color = source.format().attachment_depth();
+        let (depth, color) = if depth_to_color {
+            (source, dest)
+        } else {
+            (dest, source)
+        };
+        let native_color = (!self.uses_packed_samples(color))
+            .then(|| self.software_native_color(color))
+            .transpose()?;
+        let color_words = match &native_color {
+            Some(native) => native.packed.clone(),
+            None => self.packed_surface(color)?,
+        };
+        let native_depth = (!self.uses_packed_samples(depth))
+            .then(|| {
+                let words = if predicate.is_some() {
+                    self.allocate_packed_surface(
+                        depth,
+                        native_color.as_ref().map_or(0, native::Color::linear_pitch),
+                    )?
+                } else {
+                    color_words.clone()
+                };
+                self.software_depth_bridge(depth, words)
+            })
+            .transpose()?;
+        let depth_words = match &native_depth {
+            Some(native) => native.packed.clone(),
+            None => self.packed_surface(depth)?,
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(native) = &native_depth
+            && (depth_to_color || predicate.is_some())
+        {
+            native.read(&mut self.software.native_depth, &self.device, &mut encoder);
+        }
+        if let Some(native) = &native_color
+            && (!depth_to_color || predicate.is_some())
+        {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
+        let (from, to) = if depth_to_color {
+            (&depth_words, &color_words)
+        } else {
+            (&color_words, &depth_words)
+        };
+        if !Rc::ptr_eq(from, to) {
+            for (from, to) in from.slabs().zip(to.slabs()) {
+                if from.first_row != to.first_row
+                    || from.rows != to.rows
+                    || from.words.size() != to.words.size()
+                {
+                    return Err(RenderError::InvalidCall);
+                }
+                if predicate.is_some() {
+                    let size =
+                        u32::try_from(to.words.size()).map_err(|_| RenderError::Unsupported)?;
+                    self.encode_unaligned_buffer_copy(
+                        &mut encoder,
+                        (&from.words, 0),
+                        (&to.words, 0),
+                        size,
+                        predicate,
+                    )?;
+                } else {
+                    encoder.copy_buffer_to_buffer(&from.words, 0, &to.words, 0, to.words.size());
+                }
+            }
+        }
+        let written = match (depth_to_color, native_depth, native_color) {
+            (true, _, Some(color)) => {
+                color.write(&mut self.software.native, &self.device, &mut encoder);
+                true
+            }
+            (false, Some(depth), _) => {
+                depth.write(
+                    &mut self.software.native_depth,
+                    &self.device,
+                    &mut encoder,
+                    true,
+                    false,
+                );
+                true
+            }
+            _ => false,
+        };
+        self.queue.submit([encoder.finish()]);
+        if written {
+            self.mark(dest);
+        } else {
+            dest.mark_gpu_write();
+        }
+        Ok(())
+    }
+
     pub(super) fn copy_software_surface(
         &mut self,
         source: &Image,

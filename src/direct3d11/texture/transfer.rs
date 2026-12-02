@@ -133,7 +133,9 @@ impl ImmediateContext {
             .storage
             .subresource(dest_mip, dest_layer)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        if (source.sample_count() != 1 || source.format().is_depth()) && region.is_some() {
+        if (source.sample_count() != 1 || source.format().is_depth() || dest.format().is_depth())
+            && region.is_some()
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let region = region.unwrap_or_else(|| source.bounds());
@@ -218,9 +220,11 @@ impl ImmediateContext {
         region: Rect,
         [x, y]: [u32; 2],
     ) -> Result<()> {
-        let alias = (source.sample_count() == 1 && source.format() != dest.format())
-            .then(|| source.reinterpret(dest.format()).map_err(image_error))
-            .transpose()?;
+        let depth_color = source.format().depth_color_compatible(dest.format());
+        let alias =
+            (source.sample_count() == 1 && source.format() != dest.format() && !depth_color)
+                .then(|| source.reinterpret(dest.format()).map_err(image_error))
+                .transpose()?;
         let source = alias.as_ref().unwrap_or(source);
         if let Some(predicate) = self.active_predication()? {
             return renderer
@@ -238,7 +242,7 @@ impl ImmediateContext {
         if matches!(
             source.format(),
             PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_)
-        ) || matches!(source.format(), PixelFormat::Typed(_))
+        ) || (matches!(source.format(), PixelFormat::Typed(_)) || depth_color)
             && source.cpu_is_current()
             && dest.cpu_is_current()
         {
@@ -308,7 +312,7 @@ pub(super) fn validate_copy(
             .is_none_or(|right| right > dest.width())
         || y.checked_add(region.bottom - region.top)
             .is_none_or(|bottom| bottom > dest.height())
-        || (source.format().is_depth() || source.sample_count() != 1)
+        || (source.format().is_depth() || dest.format().is_depth() || source.sample_count() != 1)
             && (region != source.bounds() || region != dest.bounds() || x != 0 || y != 0)
     {
         return Err(Error::INVALID_ARGUMENT);

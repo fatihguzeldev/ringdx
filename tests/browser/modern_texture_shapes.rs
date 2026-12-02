@@ -609,7 +609,8 @@ async fn verify_modern_texture_shapes(
     verify_integer_render_targets(renderer, device, target).await?;
     verify_volume_transfers(renderer, device).await?;
     verify_typeless_color_staging(renderer, device).await?;
-    verify_depth_staging(renderer, device).await
+    verify_depth_staging(renderer, device).await?;
+    verify_depth_color_copies(renderer, device).await
 }
 
 async fn verify_packed_rgb_sampling(
@@ -901,6 +902,141 @@ async fn verify_depth_staging(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+async fn verify_depth_color_copies(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+        graphics::TypedFormat,
+    };
+    let context = device.immediate_context();
+    for (depth, family, color, clear, alternate) in [
+        (
+            PixelFormat::Z16,
+            53,
+            TypedFormat::R16Uint,
+            &[0, 0x40][..],
+            &[0x23, 0x81][..],
+        ),
+        (
+            PixelFormat::Z32Float,
+            39,
+            TypedFormat::R32Uint,
+            &0.25f32.to_le_bytes(),
+            &0.625f32.to_le_bytes(),
+        ),
+    ] {
+        let desc = Texture2DDesc {
+            width: 3,
+            height: 2,
+            mip_levels: 1,
+            format: depth,
+            bind: TextureBind::DEPTH_STENCIL,
+            usage: TextureUsage::Default,
+        };
+        let source = device.create_texture_2d(desc, None).map_err(js)?;
+        let view = device.create_depth_stencil_view(&source, 0).map_err(js)?;
+        context
+            .clear_depth_stencil_view(renderer, &view, Some(0.25), None)
+            .map_err(js)?;
+        let dest = Texture2DDesc {
+            bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::ReadWrite),
+            ..desc
+        };
+        let alias = device
+            .create_typeless_color_texture_2d(dest, family, 1, 1, None)
+            .map_err(js)?;
+        let typed = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    format: PixelFormat::Typed(color),
+                    ..dest
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_region(renderer, (&alias, 0, [0, 0]), (&source, 0, None))
+            .map_err(js)?;
+        let mut mapping = context
+            .map_texture_2d(renderer, &alias, 0, 0, MapMode::ReadWrite)
+            .await
+            .map_err(js)?;
+        let pitch = mapping.row_pitch() as usize;
+        let row = clear.repeat(3);
+        if !mapping
+            .bytes()
+            .unwrap()
+            .chunks_exact(pitch)
+            .all(|bytes| bytes[..row.len()] == row)
+        {
+            return Err(js(format!(
+                "{depth:?} typeless staging bytes {:?}",
+                mapping.bytes()
+            )));
+        }
+        for row in mapping.bytes_mut().unwrap().chunks_exact_mut(pitch) {
+            row[clear.len()..clear.len() * 2].copy_from_slice(alternate);
+        }
+        mapping.unmap().map_err(js)?;
+        context
+            .clear_depth_stencil_view(renderer, &view, Some(0.875), None)
+            .map_err(js)?;
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&predicate).map_err(js)?;
+        context
+            .end_occlusion_predicate(renderer, &predicate)
+            .map_err(js)?;
+        context
+            .set_predication(Some(&predicate), false)
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &typed, &source)
+            .map_err(js)?;
+        context.set_predication(None, false).map_err(js)?;
+        let masked = context
+            .map_texture_2d(renderer, &typed, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if masked.bytes().unwrap().iter().any(|&byte| byte != 0) {
+            return Err(js(format!(
+                "predicated {depth:?} copy wrote masked destination"
+            )));
+        }
+        masked.unmap().map_err(js)?;
+        context
+            .set_predication(Some(&predicate), true)
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &source, &alias)
+            .map_err(js)?;
+        context.set_predication(None, false).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &typed, &source)
+            .map_err(js)?;
+        let mapping = context
+            .map_texture_2d(renderer, &typed, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let expected = [clear, alternate, clear].concat();
+        if !mapping
+            .bytes()
+            .unwrap()
+            .chunks_exact(pitch)
+            .all(|row| row[..expected.len()] == expected)
+        {
+            return Err(js(format!(
+                "{depth:?} typed roundtrip bytes {:?}",
+                mapping.bytes()
+            )));
+        }
+        mapping.unmap().map_err(js)?;
     }
     Ok(())
 }

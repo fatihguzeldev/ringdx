@@ -508,6 +508,11 @@ async fn verify_dxbc_texture(
     }
     capture.call0(&JsValue::NULL)?;
 
+    verify_bc_mip_sampling(renderer, device, target).await?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 0, Some(&last_level))
+        .map_err(js)?;
+
     let (width, height) = target.resource().dimensions();
     let depth_texture = device
         .create_texture_2d(
@@ -764,5 +769,63 @@ async fn verify_dxbc_texture(
             "D3D11 event query did not observe completion of the submitted queue",
         ));
     }
+    Ok(())
+}
+
+async fn verify_bc_mip_sampling(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    restore_target: &ringdx::direct3d11::RenderTargetView,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::CompressedFormat,
+        shaders::ShaderStage,
+    };
+
+    let context = device.immediate_context();
+    let bc1 = [0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0];
+    let blue = [0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0];
+    let contents = [bc1, bc1, blue];
+    let initial = contents.each_ref().map(|bytes| TextureData { bytes, row_pitch: 8 });
+    let texture = device
+        .create_texture_2d(Texture2DDesc {
+            width: 4,
+            height: 4,
+            mip_levels: 3,
+            format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+            bind: TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Immutable,
+        }, Some(&initial))
+        .map_err(js)?;
+    let whole = device.create_shader_resource_view(&texture, 0, 3).map_err(js)?;
+    let tail = device.create_shader_resource_view(&texture, 2, 1).map_err(js)?;
+    let (width, height) = restore_target.resource().dimensions();
+    let color_desc = Texture2DDesc {
+        width, height, mip_levels: 1, format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+    };
+    let color = device.create_texture_2d(color_desc, None).map_err(js)?;
+    let target = device.create_render_target_view(&color).map_err(js)?;
+    let readback = device.create_texture_2d(Texture2DDesc {
+        bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..color_desc
+    }, None).map_err(js)?;
+    context.set_render_target(Some(&target)).map_err(js)?;
+    context.clear_render_target_view(renderer, &target, [0., 1., 0., 1.]).map_err(js)?;
+    for (first, source) in [(0, whole), (3, tail)] {
+        context.set_shader_resource(ShaderStage::Pixel, 0, Some(&source)).map_err(js)?;
+        context.draw(renderer, 3, first).map_err(js)?;
+    }
+    context.copy_texture_2d(renderer, &readback, &color).map_err(js)?;
+    let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+    let offset = |x| ((height * 3 / 4) * map.row_pitch() + x * 4) as usize;
+    let bytes = map.bytes().unwrap();
+    let left = &bytes[offset(width / 8)..][..4];
+    let right = &bytes[offset(width * 7 / 8)..][..4];
+    if left != [255, 0, 0, 255] || right != [0, 0, 255, 255] {
+        return Err(js(format!("BC base and tail mip pixels differ: {left:?} {right:?}")));
+    }
+    map.unmap().map_err(js)?;
+    context.set_render_target(Some(restore_target)).map_err(js)?;
     Ok(())
 }

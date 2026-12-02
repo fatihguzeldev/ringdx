@@ -84,7 +84,10 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
                 if level.id() == draw.target.id() {
                     return Err(RenderError::InvalidCall);
                 }
-                if level.sample_count() != 1 || image::format(level)? != image::COLOR {
+                if level.sample_count() != 1
+                    || !matches!(level.format(), PixelFormat::Compressed(_))
+                        && image::format(level)? != image::COLOR
+                {
                     return Err(RenderError::Unsupported);
                 }
             }
@@ -291,19 +294,23 @@ impl Renderer {
                 }
             }));
             let texture = if let Some(view) = view {
+                let format = view.levels[0].format();
                 if loads
-                    && matches!(
-                        view.levels[0].format(),
+                    && (matches!(
+                        format,
                         PixelFormat::R8Unorm
                             | PixelFormat::Rg8Unorm
                             | PixelFormat::Xrgb8888
                             | PixelFormat::Xrgb8888Srgb
-                    )
+                    ) || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha()))
                 {
                     let slot = binding.slot as usize;
                     load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
                 }
-                if view.dimension == TextureDimension::D2 && !view.srgb {
+                if view.dimension == TextureDimension::D2
+                    && !view.srgb
+                    && !matches!(view.levels[0].format(), PixelFormat::Compressed(_))
+                {
                     let (head, rest) = view.levels.split_first().unwrap();
                     self.mip_view(head, rest, 0, false)?.0
                 } else {

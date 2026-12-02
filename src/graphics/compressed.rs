@@ -25,6 +25,18 @@ impl CompressedFormat {
         }
     }
 
+    pub const fn lacks_alpha(self) -> bool {
+        matches!(
+            self,
+            Self::Bc4Unorm
+                | Self::Bc4Snorm
+                | Self::Bc5Unorm
+                | Self::Bc5Snorm
+                | Self::Bc6hUf16
+                | Self::Bc6hSf16
+        )
+    }
+
     pub const fn is_srgb(self) -> bool {
         matches!(
             self,

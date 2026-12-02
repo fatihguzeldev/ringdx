@@ -3,6 +3,7 @@ mod browser_errors;
 mod canvas;
 mod canvas_copy;
 mod composite;
+mod compressed;
 mod compute;
 mod mip;
 mod modern;
@@ -204,7 +205,10 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),
-                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                required_features: adapter.features()
+                    & (wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TEXTURE_COMPRESSION_BC
+                        | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D),
                 required_limits: limits,
                 ..Default::default()
             })
@@ -687,6 +691,17 @@ impl Render for Renderer {
     ) -> crate::graphics::modern::TextureSupport {
         use crate::graphics::modern::TextureSupport;
 
+        if matches!(format, PixelFormat::Compressed(_)) {
+            return TextureSupport {
+                texture_2d: true,
+                texture_3d: self.limits.max_texture_dimension_3d != 0,
+                texture_cube: self.limits.max_texture_array_layers >= 6,
+                shader_sample: true,
+                mip: true,
+                cpu_lockable: true,
+                ..Default::default()
+            };
+        }
         // WebGPU may compare depth24plus-stencil8 values at float32 precision.
         if format == PixelFormat::Z16 {
             return TextureSupport {

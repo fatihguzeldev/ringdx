@@ -1,5 +1,7 @@
 mod completion;
 mod compressed;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod compressed_decode;
 pub use completion::BlitCompletion;
 pub use compressed::CompressedFormat;
 mod image;

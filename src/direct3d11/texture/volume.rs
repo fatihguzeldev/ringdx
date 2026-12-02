@@ -90,9 +90,14 @@ impl Device {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
+        let block_format = matches!(desc.format, PixelFormat::Compressed(format)
+            if super::compressed_available(self.feature_level(), format)
+                && self.feature_level().is_none_or(|level| level >= FeatureLevel::Level10_0)
+                && desc.width.is_multiple_of(4)
+                && desc.height.is_multiple_of(4));
         if extent > limit
             || desc.bind != TextureBind::SHADER_RESOURCE
-            || !desc.format.rgba8_target()
+            || !desc.format.rgba8_target() && !block_format
             || matches!(desc.format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
         {
             return Err(Error::UNSUPPORTED);

@@ -1,6 +1,6 @@
 use super::{Draw, Renderer, Result};
 use crate::{
-    graphics::{AddressMode, Image, RenderError, SamplerState, programmable::Samples},
+    graphics::{AddressMode, Image, PixelFormat, RenderError, SamplerState, programmable::Samples},
     shaders::SamplerDimension,
     webgpu::image::{self, COLOR},
 };
@@ -179,9 +179,11 @@ impl Renderer {
         if images.iter().any(Image::leased) {
             return Err(RenderError::WouldBlock);
         }
-        if image::format(head)? != COLOR {
-            return Err(RenderError::Unsupported);
-        }
+        let block_format = match head.format() {
+            PixelFormat::Compressed(format) => Some(format),
+            _ if image::format(head)? == COLOR => None,
+            _ => return Err(RenderError::Unsupported),
+        };
         let (native, view_dimension) = match dimension {
             SamplerDimension::D2 if depth == 1 => {
                 (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2)
@@ -198,7 +200,16 @@ impl Renderer {
             }
             _ => return Err(RenderError::InvalidCall),
         };
-        let standalone = dimension == SamplerDimension::D2 && images.len() == 1;
+        let blocks = block_format.map(|format| {
+            super::super::compressed::Layout::select(
+                format,
+                self.device.features(),
+                native,
+                head.width(),
+                head.height(),
+            )
+        });
+        let standalone = dimension == SamplerDimension::D2 && images.len() == 1 && blocks.is_none();
         if standalone && !srgb {
             return Ok(self.gpu(head)?.view);
         }
@@ -211,13 +222,21 @@ impl Renderer {
         if let Some((view, _)) = self.program.textures.views.get(&key) {
             return Ok(view.clone());
         }
-        let format = if srgb { COLOR.add_srgb_suffix() } else { COLOR };
+        let format = blocks.map_or_else(
+            || if srgb { COLOR.add_srgb_suffix() } else { COLOR },
+            super::super::compressed::Layout::format,
+        );
         let bytes = if standalone {
             0
         } else {
             images
                 .iter()
-                .map(|i| u64::from(i.width()) * u64::from(i.height()) * 4)
+                .map(|i| {
+                    blocks.map_or_else(
+                        || u64::from(i.width()) * u64::from(i.height()) * 4,
+                        |layout| layout.memory_bytes(i),
+                    )
+                })
                 .sum()
         };
         let view = if standalone {
@@ -261,7 +280,10 @@ impl Renderer {
                 levels += 1;
             }
             // A source subresource may be the output of an earlier queued pass.
-            self.flush()?;
+            if blocks.is_none() {
+                self.flush()?;
+            }
+            let color_views = [COLOR.add_srgb_suffix()];
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Direct3D sampled subresources"),
                 size: wgpu::Extent3d {
@@ -272,11 +294,22 @@ impl Renderer {
                 mip_level_count: levels,
                 sample_count: 1,
                 dimension: native,
-                format: COLOR,
+                format: if blocks.is_some() { format } else { COLOR },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[COLOR.add_srgb_suffix()],
+                view_formats: if blocks.is_some() { &[] } else { &color_views },
             });
-            self.copy_sample_planes(&texture, planes, bytes <= CACHE_BYTES)?;
+            if let Some(blocks) = blocks {
+                for (plane, mip, layer, _) in planes {
+                    let mut to = texture.as_image_copy();
+                    to.mip_level = mip;
+                    to.origin.z = layer;
+                    let bytes = blocks.upload(&self.queue, plane, to)?;
+                    self.stats.texture_bytes_uploaded += bytes;
+                    self.stats.texture_uploads += 1;
+                }
+            } else {
+                self.copy_sample_planes(&texture, planes, bytes <= CACHE_BYTES)?;
+            }
             texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(format),
                 dimension: Some(view_dimension),

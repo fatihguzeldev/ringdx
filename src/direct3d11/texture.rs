@@ -1,7 +1,9 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result, Texture2D, TextureStorage};
 use crate::{
     dxgi,
-    graphics::{Image, ImageError, PixelFormat, Rect, Renderer, modern::TextureDimension},
+    graphics::{
+        CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, modern::TextureDimension,
+    },
 };
 use std::{
     ops::{BitOr, Range},
@@ -214,8 +216,9 @@ impl Device {
                         || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
                     && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
                         .contains(desc.bind) => {}
-            PixelFormat::Compressed(_)
-                if desc.width.is_multiple_of(4)
+            PixelFormat::Compressed(format)
+                if compressed_available(self.feature_level(), format)
+                    && desc.width.is_multiple_of(4)
                     && desc.height.is_multiple_of(4)
                     && TextureBind::SHADER_RESOURCE.contains(desc.bind)
                     && desc.usage != TextureUsage::Dynamic => {}
@@ -253,6 +256,17 @@ impl Device {
             storage: TextureStorage::Owned(Rc::new(allocation)),
         })
     }
+}
+
+pub(super) fn compressed_available(level: Option<FeatureLevel>, format: CompressedFormat) -> bool {
+    let minimum = if (format as u32) <= CompressedFormat::Bc3UnormSrgb as u32 {
+        FeatureLevel::Level9_1
+    } else if (format as u32) <= CompressedFormat::Bc5Snorm as u32 {
+        FeatureLevel::Level10_0
+    } else {
+        FeatureLevel::Level11_0
+    };
+    level.is_none_or(|level| level >= minimum)
 }
 
 fn allocate_image(

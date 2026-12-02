@@ -1,5 +1,7 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
-use crate::graphics::{BlitCompletion, PixelFormat, Renderer, modern::TextureSupport};
+use crate::graphics::{
+    BlitCompletion, CompressedFormat as Bc, PixelFormat, Renderer, modern::TextureSupport,
+};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
@@ -83,7 +85,7 @@ fn check_format_enum(format: u32) -> Result<()> {
     }
 }
 
-const TEXTURE_FORMATS: [(u32, PixelFormat); 11] = [
+const TEXTURE_FORMATS: [(u32, PixelFormat); 25] = [
     (28, PixelFormat::Abgr8888),
     (29, PixelFormat::Abgr8888Srgb),
     (45, PixelFormat::Z24S8),
@@ -95,6 +97,32 @@ const TEXTURE_FORMATS: [(u32, PixelFormat); 11] = [
     (88, PixelFormat::Xrgb8888),
     (91, PixelFormat::Argb8888Srgb),
     (93, PixelFormat::Xrgb8888Srgb),
+    (Bc::Bc1Unorm as u32, PixelFormat::Compressed(Bc::Bc1Unorm)),
+    (
+        Bc::Bc1UnormSrgb as u32,
+        PixelFormat::Compressed(Bc::Bc1UnormSrgb),
+    ),
+    (Bc::Bc2Unorm as u32, PixelFormat::Compressed(Bc::Bc2Unorm)),
+    (
+        Bc::Bc2UnormSrgb as u32,
+        PixelFormat::Compressed(Bc::Bc2UnormSrgb),
+    ),
+    (Bc::Bc3Unorm as u32, PixelFormat::Compressed(Bc::Bc3Unorm)),
+    (
+        Bc::Bc3UnormSrgb as u32,
+        PixelFormat::Compressed(Bc::Bc3UnormSrgb),
+    ),
+    (Bc::Bc4Unorm as u32, PixelFormat::Compressed(Bc::Bc4Unorm)),
+    (Bc::Bc4Snorm as u32, PixelFormat::Compressed(Bc::Bc4Snorm)),
+    (Bc::Bc5Unorm as u32, PixelFormat::Compressed(Bc::Bc5Unorm)),
+    (Bc::Bc5Snorm as u32, PixelFormat::Compressed(Bc::Bc5Snorm)),
+    (Bc::Bc6hUf16 as u32, PixelFormat::Compressed(Bc::Bc6hUf16)),
+    (Bc::Bc6hSf16 as u32, PixelFormat::Compressed(Bc::Bc6hSf16)),
+    (Bc::Bc7Unorm as u32, PixelFormat::Compressed(Bc::Bc7Unorm)),
+    (
+        Bc::Bc7UnormSrgb as u32,
+        PixelFormat::Compressed(Bc::Bc7UnormSrgb),
+    ),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -115,8 +143,20 @@ impl FormatSupport {
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
         let texture = TEXTURE_FORMATS
             .iter()
-            .position(|&(id, _)| id == format)
-            .map_or(0, |index| self.textures[index]);
+            .enumerate()
+            .find(|(_, (id, _))| *id == format)
+            .map_or(0, |(index, (_, format))| {
+                let roles = self.textures[index];
+                if let PixelFormat::Compressed(format) = format {
+                    if !super::texture::compressed_available(level, *format) {
+                        return 0;
+                    }
+                    if level.is_some_and(|level| level <= FeatureLevel::Level9_3) {
+                        return roles & !FORMAT_TEXTURE3D;
+                    }
+                }
+                roles
+            });
         if !self.modern_draw {
             return texture;
         }

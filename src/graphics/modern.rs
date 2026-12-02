@@ -74,6 +74,8 @@ pub struct Dispatch<'a> {
     pub constants: &'a [Option<BufferMemory>],
     pub shader_resources: &'a [Option<StorageView>],
     pub unordered_access: &'a [Option<StorageView>],
+    pub textures: &'a [Option<TextureView>],
+    pub samplers: &'a [Option<SamplerDesc>],
 }
 
 #[derive(Debug)]

@@ -489,7 +489,7 @@ impl Process {
             | ContextMethod::CSGetShaderResources
             | ContextMethod::CSSetUnorderedAccessViews
             | ContextMethod::CSGetUnorderedAccessViews => {
-                return self.compute_buffer_views(host, &context, method, args);
+                return self.compute_views(host, &context, method, args);
             }
             ContextMethod::ClearUnorderedAccessViewUint
             | ContextMethod::ClearUnorderedAccessViewFloat => {
@@ -515,8 +515,10 @@ impl Process {
             | ContextMethod::VSSetSamplers
             | ContextMethod::PSSetSamplers
             | ContextMethod::VSGetSamplers
-            | ContextMethod::PSGetSamplers => {
-                return self.bind_graphics_samples(host, &context, method, args);
+            | ContextMethod::PSGetSamplers
+            | ContextMethod::CSSetSamplers
+            | ContextMethod::CSGetSamplers => {
+                return self.bind_sample_states(host, &context, method, args);
             }
             ContextMethod::OMSetBlendState
             | ContextMethod::OMGetBlendState

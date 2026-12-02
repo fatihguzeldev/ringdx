@@ -136,6 +136,14 @@ pub(super) struct Bindings {
 }
 
 impl Bindings {
+    pub(super) fn texture_output_overlaps(&self, view: &super::texture::ViewState) -> bool {
+        self.targets
+            .iter()
+            .flatten()
+            .chain(self.depth.iter())
+            .any(|target| view.covers(target.image()))
+    }
+
     pub(super) fn streams_to(&self, resource: &Rc<BufferStorage>) -> bool {
         self.stream_outputs
             .iter()
@@ -268,8 +276,12 @@ impl ImmediateContext {
                 let requested = targets.get(slot).copied().flatten();
                 if let Some(view) = requested {
                     changed |= bindings.resources.unbind_overlapping(view.1.image());
+                    bindings.compute.unbind_texture(view.1.image());
                 }
                 changed |= replace(existing, requested.map(|v| v.1.clone()), Rc::ptr_eq);
+            }
+            if let Some(view) = depth {
+                bindings.compute.unbind_texture(view.1.image());
             }
             let depth_changed = replace(
                 &mut bindings.depth,

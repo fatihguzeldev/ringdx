@@ -300,7 +300,10 @@ impl ContextState {
         }
         let mut textures: [Vec<_>; 2] = Default::default();
         for texture in pipeline.textures() {
-            let (stage, slot) = (stage_index(texture.stage), texture.slot as usize);
+            let (stage, slot) = (
+                stage_index(texture.stage.graphics().unwrap()),
+                texture.slot as usize,
+            );
             if let Some(view) = bindings.resources.textures[stage]
                 .get(slot)
                 .and_then(Option::as_ref)
@@ -316,12 +319,15 @@ impl ContextState {
         }
         let mut samplers = [[None; SAMPLER_SLOTS]; 2];
         for sampler in pipeline.samplers() {
-            let (stage, slot) = (stage_index(sampler.stage), sampler.slot as usize);
+            let (stage, slot) = (
+                stage_index(sampler.stage.graphics().unwrap()),
+                sampler.slot as usize,
+            );
             samplers[stage][slot] = bindings.resources.samplers[stage][slot].as_deref().copied();
         }
         if downlevel
             && pipeline.sample_pairs().iter().any(|pair| {
-                let stage = stage_index(pair.stage);
+                let stage = stage_index(pair.stage.graphics().unwrap());
                 has_conditional_npot_wrap(
                     textures[stage]
                         .get(pair.texture_slot as usize)

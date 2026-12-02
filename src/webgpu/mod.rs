@@ -356,6 +356,9 @@ impl Renderer {
         }
     }
     fn pending_use(&self, id: u64) -> bool {
+        if self.compute.uses_image(id) {
+            return true;
+        }
         self.batch
             .as_ref()
             .is_some_and(|b| b.target == id || b.depth_id == Some(id))

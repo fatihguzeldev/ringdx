@@ -1,10 +1,11 @@
 use super::{
     Buffer, BufferBind, BufferLayout, BufferUsage, Device, Error, FeatureLevel, ImmediateContext,
-    Result, resources::BufferStorage, shader::shader_error,
+    Result, SamplerDesc, SamplerState, ShaderResourceView, resources::BufferStorage,
+    shader::shader_error, texture::ViewState,
 };
 use crate::{
     graphics::{
-        Renderer,
+        Image, Renderer,
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
     },
     shaders::dxbc,
@@ -14,6 +15,7 @@ use std::{ops::Range, rc::Rc};
 const RESOURCES: usize = 128;
 const OUTPUTS: usize = 8;
 const CONSTANTS: usize = 14;
+const SAMPLERS: usize = 16;
 
 #[derive(Clone)]
 pub struct ComputeShader(Device, Rc<dxbc::ComputeShader>);
@@ -126,24 +128,59 @@ impl View {
     }
 }
 
+#[derive(Clone)]
+enum ShaderResource {
+    Buffer(Rc<View>),
+    Texture(Rc<ViewState>),
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ComputeBindings {
     shader: Option<Rc<dxbc::ComputeShader>>,
     constants: [Option<Rc<BufferStorage>>; CONSTANTS],
-    resources: Vec<Option<Rc<View>>>,
+    resources: Vec<Option<ShaderResource>>,
+    samplers: [Option<Rc<SamplerDesc>>; SAMPLERS],
     outputs: [Option<Rc<View>>; OUTPUTS],
 }
 
 impl ComputeBindings {
     pub(super) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) {
-        for slot in self.resources.iter_mut().chain(self.outputs.iter_mut()) {
-            if slot
+        for input in &mut self.resources {
+            if matches!(input, Some(ShaderResource::Buffer(view)) if Rc::ptr_eq(&view.storage, resource))
+            {
+                *input = None;
+            }
+        }
+        for output in &mut self.outputs {
+            if output
                 .as_ref()
                 .is_some_and(|view| Rc::ptr_eq(&view.storage, resource))
             {
-                *slot = None;
+                *output = None;
             }
         }
+    }
+
+    pub(super) fn unbind_texture(&mut self, image: &Image) {
+        for input in &mut self.resources {
+            if matches!(input, Some(ShaderResource::Texture(view)) if view.covers(image)) {
+                *input = None;
+            }
+        }
+    }
+
+    fn set_resource(&mut self, slot: usize, resource: Option<ShaderResource>) -> Result<()> {
+        if slot >= self.resources.len() {
+            if resource.is_none() {
+                return Ok(());
+            }
+            self.resources
+                .try_reserve(slot + 1 - self.resources.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            self.resources.resize(slot + 1, None);
+        }
+        self.resources[slot] = resource;
+        Ok(())
     }
 
     pub(super) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {
@@ -292,29 +329,71 @@ impl ImmediateContext {
         let view = view.filter(|view| !state.streams_to(&view.1.storage));
         let compute = &mut state.compute;
         let view = view.filter(|view| !compute.writes_buffer(&view.1.storage));
-        if slot >= compute.resources.len() {
-            if view.is_none() {
-                return Ok(());
-            }
-            compute
-                .resources
-                .try_reserve(slot + 1 - compute.resources.len())
-                .map_err(|_| Error::OUT_OF_MEMORY)?;
-            compute.resources.resize(slot + 1, None);
-        }
-        compute.resources[slot] = view.map(|view| view.1.clone());
-        Ok(())
+        compute.set_resource(
+            slot,
+            view.map(|view| ShaderResource::Buffer(view.1.clone())),
+        )
     }
 
     pub fn compute_shader_resource(&self, slot: u32) -> Option<BufferShaderResourceView> {
         let state = self.context_state().bindings.borrow();
-        let view = state
-            .compute
-            .resources
-            .get(slot as usize)?
-            .as_ref()?
-            .clone();
-        Some(BufferShaderResourceView(self.0.clone(), view))
+        let ShaderResource::Buffer(view) = state.compute.resources.get(slot as usize)?.as_ref()?
+        else {
+            return None;
+        };
+        Some(BufferShaderResourceView(self.0.clone(), view.clone()))
+    }
+
+    pub fn set_compute_texture_resource(
+        &self,
+        slot: u32,
+        view: Option<&ShaderResourceView>,
+    ) -> Result<()> {
+        self.0.check_compute()?;
+        let slot = slot as usize;
+        if slot >= RESOURCES || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut state = self.context_state().bindings.borrow_mut();
+        let view = view.filter(|view| !state.texture_output_overlaps(&view.1));
+        state.compute.set_resource(
+            slot,
+            view.map(|view| ShaderResource::Texture(view.1.clone())),
+        )
+    }
+
+    pub fn compute_texture_resource(&self, slot: u32) -> Option<ShaderResourceView> {
+        let state = self.context_state().bindings.borrow();
+        let ShaderResource::Texture(view) = state.compute.resources.get(slot as usize)?.as_ref()?
+        else {
+            return None;
+        };
+        Some(ShaderResourceView(self.0.clone(), view.clone()))
+    }
+
+    pub fn set_compute_sampler(&self, slot: u32, sampler: Option<&SamplerState>) -> Result<()> {
+        self.0.check_compute()?;
+        if slot as usize >= SAMPLERS
+            || sampler.is_some_and(|sampler| !self.0.same_object(&sampler.0))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.context_state().bindings.borrow_mut().compute.samplers[slot as usize] =
+            sampler.map(|state| state.1.clone());
+        Ok(())
+    }
+
+    pub fn compute_sampler(&self, slot: u32) -> Option<SamplerState> {
+        let bindings = self.context_state().bindings.borrow();
+        Some(SamplerState(
+            self.0.clone(),
+            bindings
+                .compute
+                .samplers
+                .get(slot as usize)?
+                .as_ref()?
+                .clone(),
+        ))
     }
 
     pub fn compute_unordered_access_view(&self, slot: u32) -> Option<BufferUnorderedAccessView> {
@@ -363,7 +442,7 @@ impl ImmediateContext {
         if let Some(view) = view {
             let overlaps = |other: &Rc<View>| Rc::ptr_eq(&view.1.storage, &other.storage);
             for input in &mut compute.resources {
-                if input.as_ref().is_some_and(overlaps) {
+                if matches!(input, Some(ShaderResource::Buffer(buffer)) if overlaps(buffer)) {
                     *input = None;
                 }
             }
@@ -516,7 +595,11 @@ impl ImmediateContext {
             let slot = reflected.slot as usize;
             let (view, target) = match reflected.access {
                 dxbc::StorageAccess::ReadOnly => (
-                    compute.resources.get(slot).and_then(Option::as_ref),
+                    match compute.resources.get(slot).and_then(Option::as_ref) {
+                        Some(ShaderResource::Buffer(view)) => Some(view),
+                        Some(ShaderResource::Texture(_)) => return Err(Error::INVALID_CALL),
+                        None => None,
+                    },
                     &mut shader_resources[slot],
                 ),
                 dxbc::StorageAccess::ReadWrite => {
@@ -536,6 +619,24 @@ impl ImmediateContext {
                 .map(|view| view.packet(reflected.kind, counter))
                 .transpose()?;
         }
+        let mut textures = Vec::new();
+        if let Some(last) = shader.textures().last() {
+            textures.resize(last.slot as usize + 1, None);
+            for texture in shader.textures() {
+                let slot = texture.slot as usize;
+                if let Some(resource) = compute.resources.get(slot).and_then(Option::as_ref) {
+                    let ShaderResource::Texture(view) = resource else {
+                        return Err(Error::INVALID_CALL);
+                    };
+                    textures[slot] = Some(view.texture_view());
+                }
+            }
+        }
+        let mut samplers = [None; SAMPLERS];
+        for sampler in shader.samplers() {
+            let slot = sampler.slot as usize;
+            samplers[slot] = compute.samplers[slot].as_deref().copied();
+        }
         let predicate = self.active_predication()?;
         renderer
             .dispatch_modern(&Dispatch {
@@ -545,6 +646,8 @@ impl ImmediateContext {
                 constants: &constants,
                 shader_resources: &shader_resources,
                 unordered_access: &unordered_access,
+                textures: &textures,
+                samplers: &samplers,
             })
             .map_err(|error| self.0.render_error(error))?;
         let written = compute.outputs.clone();

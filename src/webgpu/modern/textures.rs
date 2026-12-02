@@ -7,7 +7,7 @@ use crate::{
             TEXTURE_LOAD_DEFAULTS_BINDING, TextureComponent, TextureDimension, TextureView,
         },
     },
-    shaders::ShaderStage,
+    shaders::dxbc::{ComputeShader, ResourceStage, SamplePair, SamplerUse, TextureUse},
 };
 use std::{
     collections::HashMap,
@@ -18,38 +18,74 @@ use wgpu::util::DeviceExt;
 
 pub(super) const GROUP: u32 = SAMPLED_RESOURCE_GROUP;
 
-fn stage_index(stage: ShaderStage) -> usize {
+fn stage_index(stage: ResourceStage) -> usize {
     match stage {
-        ShaderStage::Vertex => 0,
-        ShaderStage::Pixel => 1,
+        ResourceStage::Vertex | ResourceStage::Compute => 0,
+        ResourceStage::Pixel => 1,
     }
 }
 
-fn visibility(stage: ShaderStage) -> wgpu::ShaderStages {
+fn visibility(stage: ResourceStage) -> wgpu::ShaderStages {
     match stage {
-        ShaderStage::Vertex => wgpu::ShaderStages::VERTEX,
-        ShaderStage::Pixel => wgpu::ShaderStages::FRAGMENT,
+        ResourceStage::Vertex => wgpu::ShaderStages::VERTEX,
+        ResourceStage::Pixel => wgpu::ShaderStages::FRAGMENT,
+        ResourceStage::Compute => wgpu::ShaderStages::COMPUTE,
     }
 }
 
-fn view<'a>(draw: &'a Draw<'_>, stage: ShaderStage, slot: u32) -> Option<&'a TextureView> {
+fn view<'a>(draw: &'a Draw<'_>, stage: ResourceStage, slot: u32) -> Option<&'a TextureView> {
     draw.textures[stage_index(stage)]
         .get(slot as usize)?
         .as_ref()
 }
 
-fn sampler(draw: &Draw<'_>, stage: ShaderStage, slot: u32) -> Option<SamplerDesc> {
+fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerDesc> {
     draw.samplers[stage_index(stage)]
         .get(slot as usize)
         .copied()
         .flatten()
 }
 
-fn needs_filtering(program: &Pipeline, stage: ShaderStage, slot: u32) -> bool {
-    program
-        .sample_pairs()
-        .iter()
-        .any(|pair| pair.stage == stage && pair.texture_slot == slot)
+#[derive(Clone, Copy)]
+struct Resources<'a> {
+    textures: &'a [TextureUse],
+    samplers: &'a [SamplerUse],
+    pairs: &'a [SamplePair],
+    defaults: Option<wgpu::ShaderStages>,
+}
+
+impl<'a> From<&'a Pipeline> for Resources<'a> {
+    fn from(program: &'a Pipeline) -> Self {
+        Self {
+            textures: program.textures(),
+            samplers: program.samplers(),
+            pairs: program.sample_pairs(),
+            defaults: program
+                .uses_texture_load()
+                .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
+        }
+    }
+}
+
+impl<'a> From<&'a ComputeShader> for Resources<'a> {
+    fn from(program: &'a ComputeShader) -> Self {
+        Self {
+            textures: program.textures(),
+            samplers: program.samplers(),
+            pairs: program.sample_pairs(),
+            defaults: program
+                .uses_texture_load()
+                .then_some(wgpu::ShaderStages::COMPUTE),
+        }
+    }
+}
+
+impl Resources<'_> {
+    fn needs_filtering(&self, texture: TextureUse) -> bool {
+        self.pairs
+            .iter()
+            .any(|pair| pair.stage == texture.stage && pair.texture_slot == texture.slot)
+    }
 }
 
 pub(super) fn validate(
@@ -69,7 +105,7 @@ pub(super) fn validate(
         let ids = draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id();
         let mut uniforms = [1 + u32::from(ids), 1];
         for buffer in draw.pipeline.constant_buffers() {
-            uniforms[stage_index(buffer.stage)] += 1;
+            uniforms[stage_index(buffer.stage.into())] += 1;
         }
         if TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
             || uniforms
@@ -90,50 +126,18 @@ pub(super) fn validate(
         }
         texture_counts[stage_index(binding.stage)] += 1;
         if let Some(view) = view(draw, binding.stage, binding.slot) {
-            if view.dimension != binding.dimension || view.levels.is_empty() {
+            validate_view(
+                binding,
+                view,
+                Resources::from(draw.pipeline.as_ref()).needs_filtering(binding),
+                features,
+            )?;
+            if view
+                .levels
+                .iter()
+                .any(|level| draw.attachments().any(|target| level.id() == target.id()))
+            {
                 return Err(RenderError::InvalidCall);
-            }
-            let filter = needs_filtering(draw.pipeline, binding.stage, binding.slot);
-            if let PixelFormat::Typed(format) = view.levels[0].format() {
-                let layout = crate::webgpu::typed::Layout::select(format, features)
-                    .ok_or(RenderError::Unsupported)?;
-                let actual = layout.format().sample_type(None, Some(features));
-                match (binding.component, actual) {
-                    (
-                        TextureComponent::Float,
-                        Some(wgpu::TextureSampleType::Float { filterable }),
-                    ) if !filter || filterable => {}
-                    (TextureComponent::Uint, Some(wgpu::TextureSampleType::Uint))
-                    | (TextureComponent::Sint, Some(wgpu::TextureSampleType::Sint))
-                        if !filter => {}
-                    _ => return Err(RenderError::InvalidCall),
-                }
-            } else if binding.component != TextureComponent::Float {
-                return Err(RenderError::InvalidCall);
-            }
-            for level in view.levels.iter() {
-                if level.leased() {
-                    return Err(RenderError::WouldBlock);
-                }
-                if draw.attachments().any(|target| level.id() == target.id()) {
-                    return Err(RenderError::InvalidCall);
-                }
-                let samples = if binding.uses_array_samples() {
-                    8
-                } else if multisampled {
-                    4
-                } else {
-                    1
-                };
-                if level.sample_count() != samples
-                    || samples == 8 && super::super::software::color_kind(level.format()).is_none()
-                    || !matches!(
-                        level.format(),
-                        PixelFormat::Compressed(_) | PixelFormat::Typed(_)
-                    ) && image::format(level)? != image::COLOR
-                {
-                    return Err(RenderError::Unsupported);
-                }
             }
         }
     }
@@ -165,9 +169,69 @@ pub(super) fn validate(
     Ok(())
 }
 
+fn validate_view(
+    binding: TextureUse,
+    view: &TextureView,
+    filter: bool,
+    features: wgpu::Features,
+) -> Result<()> {
+    let multisampled = binding.dimension == TextureDimension::D2Ms;
+    if view.dimension != binding.dimension || view.levels.is_empty() {
+        return Err(RenderError::InvalidCall);
+    }
+    if let PixelFormat::Typed(format) = view.levels[0].format() {
+        let layout = crate::webgpu::typed::Layout::select(format, features)
+            .ok_or(RenderError::Unsupported)?;
+        let actual = layout.format().sample_type(None, Some(features));
+        match (binding.component, actual) {
+            (TextureComponent::Float, Some(wgpu::TextureSampleType::Float { filterable }))
+                if !filter || filterable => {}
+            (TextureComponent::Uint, Some(wgpu::TextureSampleType::Uint))
+            | (TextureComponent::Sint, Some(wgpu::TextureSampleType::Sint))
+                if !filter => {}
+            _ => return Err(RenderError::InvalidCall),
+        }
+    } else if binding.component != TextureComponent::Float {
+        return Err(RenderError::InvalidCall);
+    }
+    for level in view.levels.iter() {
+        if level.leased() {
+            return Err(RenderError::WouldBlock);
+        }
+        let samples = if binding.uses_array_samples() {
+            8
+        } else if multisampled {
+            4
+        } else {
+            1
+        };
+        if level.sample_count() != samples
+            || samples == 8 && super::super::software::color_kind(level.format()).is_none()
+            || !matches!(
+                level.format(),
+                PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+            ) && image::format(level)? != image::COLOR
+        {
+            return Err(RenderError::Unsupported);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::BindGroupLayout> {
-    let textures = program.textures();
-    let samplers = program.samplers();
+    resource_layout(device, program.into())
+}
+
+pub(in crate::webgpu) fn compute_layout(
+    device: &wgpu::Device,
+    program: &ComputeShader,
+) -> Option<wgpu::BindGroupLayout> {
+    resource_layout(device, program.into())
+}
+
+fn resource_layout(device: &wgpu::Device, program: Resources<'_>) -> Option<wgpu::BindGroupLayout> {
+    let textures = program.textures;
+    let samplers = program.samplers;
     if textures.is_empty() && samplers.is_empty() {
         return None;
     }
@@ -178,7 +242,7 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
         ty: wgpu::BindingType::Texture {
             sample_type: match texture.component {
                 TextureComponent::Float => wgpu::TextureSampleType::Float {
-                    filterable: needs_filtering(program, texture.stage, texture.slot),
+                    filterable: program.needs_filtering(texture),
                 },
                 TextureComponent::Uint => wgpu::TextureSampleType::Uint,
                 TextureComponent::Sint => wgpu::TextureSampleType::Sint,
@@ -199,10 +263,10 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
     }));
-    if program.uses_texture_load() {
+    if let Some(visibility) = program.defaults {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: TEXTURE_LOAD_DEFAULTS_BINDING,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -226,7 +290,7 @@ struct View {
     srgb: bool,
 }
 
-pub(super) struct Bindings {
+pub(in crate::webgpu) struct Bindings {
     pub group: wgpu::BindGroup,
     views: Vec<Option<View>>,
     samplers: Vec<Option<SamplerDesc>>,
@@ -234,30 +298,41 @@ pub(super) struct Bindings {
 
 impl Bindings {
     pub(super) fn matches(&self, draw: &Draw<'_>) -> bool {
+        self.matches_resources(
+            draw.pipeline.as_ref().into(),
+            |binding| view(draw, binding.stage, binding.slot),
+            |binding| sampler(draw, binding.stage, binding.slot),
+        )
+    }
+
+    fn matches_resources<'a>(
+        &self,
+        program: Resources<'_>,
+        view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+        sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+    ) -> bool {
         self.views
             .iter()
-            .zip(draw.pipeline.textures())
-            .all(
-                |(old, binding)| match (old, view(draw, binding.stage, binding.slot)) {
-                    (None, None) => true,
-                    (Some(old), Some(new)) => {
-                        std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
-                            && old.depth == new.depth_or_array_layers
-                            && old.srgb == new.srgb
-                            && old
-                                .revisions
-                                .iter()
-                                .map(|&(_, revision)| revision)
-                                .eq(new.levels.iter().map(Image::revision))
-                    }
-                    _ => false,
-                },
-            )
+            .zip(program.textures)
+            .all(|(old, binding)| match (old, view(*binding)) {
+                (None, None) => true,
+                (Some(old), Some(new)) => {
+                    std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
+                        && old.depth == new.depth_or_array_layers
+                        && old.srgb == new.srgb
+                        && old
+                            .revisions
+                            .iter()
+                            .map(|&(_, revision)| revision)
+                            .eq(new.levels.iter().map(Image::revision))
+                }
+                _ => false,
+            })
             && self
                 .samplers
                 .iter()
-                .zip(draw.pipeline.samplers())
-                .all(|(&old, binding)| old == sampler(draw, binding.stage, binding.slot))
+                .zip(program.samplers)
+                .all(|(&old, binding)| old == sampler(*binding))
     }
 
     pub(super) fn live(&self) -> bool {
@@ -267,7 +342,7 @@ impl Bindings {
             .all(|view| view.source.strong_count() != 0)
     }
 
-    pub(super) fn images(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(in crate::webgpu) fn images(&self) -> impl Iterator<Item = u64> + '_ {
         self.views
             .iter()
             .flatten()
@@ -320,22 +395,84 @@ impl Renderer {
         draw: &Draw<'_>,
         layout: &wgpu::BindGroupLayout,
     ) -> Result<Rc<Bindings>> {
-        if let Some((_, bound)) = self
-            .modern
-            .texture_cache
-            .groups
-            .iter()
-            .flatten()
-            .find(|(previous, bound)| previous == layout && bound.matches(draw))
+        self.resource_bindings(
+            draw.pipeline.as_ref().into(),
+            layout,
+            |binding| view(draw, binding.stage, binding.slot),
+            |binding| sampler(draw, binding.stage, binding.slot),
+        )
+    }
+
+    pub(in crate::webgpu) fn compute_shader_resources(
+        &mut self,
+        dispatch: &crate::graphics::modern::Dispatch<'_>,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Result<Rc<Bindings>> {
+        let program: Resources<'_> = dispatch.shader.as_ref().into();
+        let view = |binding: TextureUse| {
+            dispatch
+                .textures
+                .get(binding.slot as usize)
+                .and_then(Option::as_ref)
+        };
+        let sampler = |binding: SamplerUse| {
+            dispatch
+                .samplers
+                .get(binding.slot as usize)
+                .copied()
+                .flatten()
+        };
+        let feature = self.device.features();
+        for &binding in program.textures {
+            if binding.dimension == TextureDimension::D2Ms && !matches!(binding.samples, 0 | 4 | 8)
+            {
+                return Err(RenderError::Unsupported);
+            }
+            if let Some(view) = view(binding) {
+                validate_view(binding, view, program.needs_filtering(binding), feature)?;
+            }
+        }
+        for &binding in program.samplers {
+            if let Some(desc) = sampler(binding) {
+                if [desc.u, desc.v, desc.w].contains(&AddressMode::Border) {
+                    return Err(RenderError::Unsupported);
+                }
+                if !desc.lod_min.is_finite()
+                    || !desc.lod_max.is_finite()
+                    || desc.lod_min > desc.lod_max
+                {
+                    return Err(RenderError::InvalidCall);
+                }
+            }
+        }
+        self.resource_bindings(program, layout, view, sampler)
+    }
+
+    fn resource_bindings<'a>(
+        &mut self,
+        program: Resources<'_>,
+        layout: &wgpu::BindGroupLayout,
+        view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+        sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+    ) -> Result<Rc<Bindings>> {
+        if let Some((_, bound)) =
+            self.modern
+                .texture_cache
+                .groups
+                .iter()
+                .flatten()
+                .find(|(previous, bound)| {
+                    previous == layout && bound.matches_resources(program, &view, &sampler)
+                })
         {
             return Ok(bound.clone());
         }
-        let mut views = Vec::with_capacity(draw.pipeline.textures().len());
+        let mut views = Vec::with_capacity(program.textures.len());
         let mut textures = Vec::with_capacity(views.capacity());
         let mut load_defaults = [[0u32; 4]; 2];
-        let loads = draw.pipeline.uses_texture_load();
-        for binding in draw.pipeline.textures() {
-            let view = view(draw, binding.stage, binding.slot);
+        let loads = program.defaults.is_some();
+        for &binding in program.textures {
+            let view = view(binding);
             views.push(view.map(|view| {
                 View {
                     source: Rc::downgrade(&view.levels),
@@ -446,12 +583,7 @@ impl Renderer {
             };
             textures.push(texture);
         }
-        let samplers: Vec<_> = draw
-            .pipeline
-            .samplers()
-            .iter()
-            .map(|binding| sampler(draw, binding.stage, binding.slot))
-            .collect();
+        let samplers: Vec<_> = program.samplers.iter().copied().map(sampler).collect();
         let native_samplers: Vec<_> = samplers
             .iter()
             .map(|&desc| self.modern.texture_cache.sampler(&self.device, desc))
@@ -459,8 +591,8 @@ impl Renderer {
 
         let mut entries = Vec::with_capacity(textures.len() + samplers.len());
         entries.extend(
-            draw.pipeline
-                .textures()
+            program
+                .textures
                 .iter()
                 .zip(&textures)
                 .map(|(&binding, view)| wgpu::BindGroupEntry {
@@ -468,12 +600,16 @@ impl Renderer {
                     resource: wgpu::BindingResource::TextureView(view),
                 }),
         );
-        entries.extend(draw.pipeline.samplers().iter().zip(&native_samplers).map(
-            |(&binding, sampler)| wgpu::BindGroupEntry {
-                binding: binding.binding(),
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ));
+        entries.extend(
+            program
+                .samplers
+                .iter()
+                .zip(&native_samplers)
+                .map(|(&binding, sampler)| wgpu::BindGroupEntry {
+                    binding: binding.binding(),
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                }),
+        );
         let load_buffer;
         if loads {
             load_buffer = self

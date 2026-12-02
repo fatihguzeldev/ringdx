@@ -127,7 +127,7 @@ impl Process {
         }
     }
 
-    pub(super) fn compute_buffer_views(
+    pub(super) fn compute_views(
         &mut self,
         host: &mut impl Host,
         context: &Object,
@@ -167,7 +167,9 @@ impl Process {
                     view.compute_unordered_access_view(slot)
                         .map(Object::BufferUav)
                 } else {
-                    view.compute_shader_resource(slot).map(Object::BufferSrv)
+                    view.compute_shader_resource(slot)
+                        .map(Object::BufferSrv)
+                        .or_else(|| view.compute_texture_resource(slot).map(Object::TextureSrv))
                 };
                 (slot_address(args[2], slot - start), object, interface)
             });
@@ -197,6 +199,7 @@ impl Process {
                 let object = self.get(host, address, interface)?;
                 let owner = match &object {
                     Object::BufferSrv(view) => view.device(),
+                    Object::TextureSrv(view) => view.device(),
                     Object::BufferUav(view) => view.device(),
                     _ => return Err(Error::UNSUPPORTED),
                 };
@@ -220,6 +223,12 @@ impl Process {
                 (Object::Deferred(ctx), Some(Object::BufferSrv(view))) if !uav => ctx
                     .borrow_mut()
                     .set_compute_shader_resource(slot, Some(&view))?,
+                (Object::Immediate(ctx), Some(Object::TextureSrv(view))) if !uav => {
+                    ctx.set_compute_texture_resource(slot, Some(&view))?
+                }
+                (Object::Deferred(ctx), Some(Object::TextureSrv(view))) if !uav => ctx
+                    .borrow_mut()
+                    .set_compute_texture_resource(slot, Some(&view))?,
                 (Object::Immediate(ctx), None) if !uav => {
                     ctx.set_compute_shader_resource(slot, None)?
                 }

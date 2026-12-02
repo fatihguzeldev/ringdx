@@ -1,4 +1,4 @@
-use super::{Renderer, Result, predication::Arguments};
+use super::{Renderer, Result, modern::textures as sampled, predication::Arguments};
 use crate::{
     graphics::{
         RenderError,
@@ -35,6 +35,7 @@ pub(super) struct Command {
     group: wgpu::BindGroup,
     groups: Workgroups,
     counters: Option<CounterCopies>,
+    sampled: Option<Rc<sampled::Bindings>>,
 }
 
 // All counter UAVs share one shader binding while retaining independent view storage.
@@ -67,6 +68,7 @@ struct Compiled {
     owner: Weak<ComputeShader>,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    sampled: Option<wgpu::BindGroupLayout>,
     last: Option<Bindings>,
 }
 
@@ -254,11 +256,18 @@ impl Renderer {
             });
             group
         };
+        let pipeline = compiled.pipeline.clone();
+        let sampled = compiled
+            .sampled
+            .clone()
+            .map(|layout| self.compute_shader_resources(dispatch, &layout))
+            .transpose()?;
         Ok(Command {
-            pipeline: compiled.pipeline.clone(),
+            pipeline,
             group,
             groups,
             counters,
+            sampled,
         })
     }
 
@@ -348,15 +357,27 @@ impl Renderer {
             });
             let mut pipeline = None;
             let mut group = None;
+            let mut resources = None;
             while let Some(command) = queued.next_if(|command| command.counters.is_none()) {
                 if pipeline != Some(&command.pipeline) {
                     pass.set_pipeline(&command.pipeline);
                     pipeline = Some(&command.pipeline);
                     group = None;
+                    resources = None;
                 }
                 if group != Some(&command.group) {
                     pass.set_bind_group(0, &command.group, &[]);
                     group = Some(&command.group);
+                }
+                if let Some(sampled) = &command.sampled
+                    && resources != Some(&sampled.group)
+                {
+                    pass.set_bind_group(
+                        crate::graphics::modern::SAMPLED_RESOURCE_GROUP,
+                        &sampled.group,
+                        &[],
+                    );
+                    resources = Some(&sampled.group);
                 }
                 command.dispatch(&mut pass);
             }
@@ -430,6 +451,13 @@ impl Command {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
+            if let Some(sampled) = &self.sampled {
+                pass.set_bind_group(
+                    crate::graphics::modern::SAMPLED_RESOURCE_GROUP,
+                    &sampled.group,
+                    &[],
+                );
+            }
             self.dispatch(&mut pass);
         }
         if let Some(counters) = &self.counters {
@@ -448,6 +476,13 @@ impl Command {
 }
 
 impl State {
+    pub(super) fn uses_image(&self, id: u64) -> bool {
+        self.commands
+            .iter()
+            .filter_map(|command| command.sampled.as_ref())
+            .any(|binding| binding.images().any(|image| image == id))
+    }
+
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
@@ -500,9 +535,12 @@ impl State {
                 label: Some("Direct3D compute resource layout"),
                 entries: &entries,
             });
+            let sampled = sampled::compute_layout(device, shader);
+            let groups = [Some(&layout), None, sampled.as_ref()];
+            let group_count = if sampled.is_some() { 3 } else { 1 };
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D compute pipeline layout"),
-                bind_group_layouts: &[Some(&layout)],
+                bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -523,6 +561,7 @@ impl State {
                     owner: Rc::downgrade(shader),
                     pipeline,
                     layout,
+                    sampled,
                     last: None,
                 },
             );
@@ -595,6 +634,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     let storage_count = shader.storage_buffers().len() as u32;
     let counters = uses_counters(shader);
     let bounds = u32::from(storage_count != 0);
+    let texture_defaults = u32::from(shader.uses_texture_load());
     if group
         .into_iter()
         .zip(group_limits)
@@ -607,11 +647,29 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         || counters
             && (STORAGE_COUNTERS_BINDING >= limits.max_bindings_per_bind_group
                 || COUNTER_BYTES > limits.max_storage_buffer_binding_size)
-        || shader.constant_buffers().len() as u32 + bounds
+        || shader.constant_buffers().len() as u32 + bounds + texture_defaults
             > limits.max_uniform_buffers_per_shader_stage
         || storage_count != 0
             && (BOUNDS_BYTES > limits.max_uniform_buffer_binding_size
                 || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group)
+    {
+        return Err(RenderError::Unsupported);
+    }
+    if (!shader.textures().is_empty() || !shader.samplers().is_empty())
+        && (limits.max_bind_groups <= crate::graphics::modern::SAMPLED_RESOURCE_GROUP
+            || shader.textures().len() as u32 > limits.max_sampled_textures_per_shader_stage
+            || shader.samplers().len() as u32 > limits.max_samplers_per_shader_stage
+            || shader
+                .textures()
+                .iter()
+                .any(|texture| texture.binding() >= limits.max_bindings_per_bind_group)
+            || shader
+                .samplers()
+                .iter()
+                .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
+            || shader.uses_texture_load()
+                && crate::graphics::modern::TEXTURE_LOAD_DEFAULTS_BINDING
+                    >= limits.max_bindings_per_bind_group)
     {
         return Err(RenderError::Unsupported);
     }

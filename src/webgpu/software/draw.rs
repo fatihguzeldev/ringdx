@@ -394,6 +394,8 @@ impl Renderer {
                     })
                 };
                 self.prepare_compute(&Dispatch {
+                    textures: &[],
+                    samplers: &[],
                     predicate: None,
                     shader: &capture.shader,
                     groups: DispatchGroups::Direct([(triangles * 3).div_ceil(64), 1, 1]),

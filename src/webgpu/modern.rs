@@ -2,7 +2,7 @@ mod draw_ids;
 mod input;
 mod occlusion;
 mod pipeline;
-mod textures;
+pub(super) mod textures;
 mod uniforms;
 
 pub(super) use input::guest_streams;

@@ -597,7 +597,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 continue;
             }
             Step::Atomic(atomic) => {
-                let expression = compute::evaluate_atomic(result, atomic, i);
+                let expression = compute::evaluate_atomic(result, atomic, i, shader.stage);
                 if let Some(destination) = atomic.destination {
                     let index = capture_destination(result, destination.0, i, "");
                     writeln!(result, "let atomic_old{i} = {expression};").unwrap();
@@ -632,7 +632,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 value,
                 mask,
             } => {
-                let (address, offset) = compute::storage_address(*address, *offset);
+                let (address, offset) = compute::storage_address(shader.stage, *address, *offset);
                 let value = source_bits(*value, shader.stage);
                 writeln!(
                     result,
@@ -1171,6 +1171,7 @@ pub(super) fn link(
     for shader in [vertex, pixel] {
         emit_constants(&mut result, shader);
     }
+    compute::emit_storage_bindings(&mut result, pixel);
     textures::emit(&mut result, &[vertex, pixel], uses_texture_load);
     emit_numeric_helpers(&mut result, &[vertex, pixel]);
     result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");

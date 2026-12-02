@@ -1654,7 +1654,10 @@ impl Program {
                         atomic_ops: 0,
                     });
                 }
-                157..=158 | 161..=162 if stage == Stage::Compute => {
+                157..=158 | 161..=162
+                    if stage == Stage::Compute
+                        || stage == Stage::Pixel && version == (5, 0) && code <= 158 =>
+                {
                     const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
                     let operand = operands.operand()?;
                     let counter = code == 158 && controls == ORDER_PRESERVING_COUNTER;
@@ -2331,7 +2334,11 @@ impl Program {
                         value,
                     });
                 }
-                166 | 168 if stage == Stage::Compute && controls == 0 => {
+                166 | 168
+                    if controls == 0
+                        && (stage == Stage::Compute
+                            || stage == Stage::Pixel && version == (5, 0)) =>
+                {
                     declarations = false;
                     let destination = operands.operand()?;
                     let mask = destination.write_mask(at)?;
@@ -2427,7 +2434,11 @@ impl Program {
                         destination,
                     });
                 }
-                169..=177 | 180..=189 if stage == Stage::Compute && controls == 0 => {
+                169..=177 | 180..=189
+                    if controls == 0
+                        && (stage == Stage::Compute
+                            || stage == Stage::Pixel && version == (5, 0)) =>
+                {
                     declarations = false;
                     let operation = AtomicOp::decode(code);
                     let destination = if code >= 180 {

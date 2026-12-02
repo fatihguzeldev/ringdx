@@ -1867,3 +1867,53 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
     ];
     shader(0x0005_0050, &[], &[], &instructions)
 }
+
+#[allow(dead_code)]
+pub fn pixel_raw_uav_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_009d, 0x0011_e000, 1, // dcl_uav_raw u1
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0200_0068, 2,
+        // store_raw u1.x, 0, 0x11223344
+        0x0700_00a6, 0x0011_e012, 1, 0x0000_4001, 0, 0x0000_4001, 0x1122_3344,
+        // imm_atomic_iadd r0.x, u1, l(4,0,0,0), l(7)
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x0000_4002, 4, 0, 0, 0, 0x0000_4001, 7,
+        // store_raw u1.x, 8, r0.x
+        0x0700_00a6, 0x0011_e012, 1, 0x0000_4001, 8, 0x0010_000a, 0,
+        // store_raw u1.x, 16, 0xffffffff (just outside the view)
+        0x0700_00a6, 0x0011_e012, 1, 0x0000_4001, 16, 0x0000_4001, 0xffff_ffff,
+        // Read the new UAV value and output green iff it is nonzero.
+        0x0700_00a5, 0x0010_0012, 1, 0x0000_4001, 4, 0x0011_ee46, 1,
+        0x0f00_0037, 0x0010_20f2, 0, 0x0010_000a, 1,
+        0x0000_4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x0000_4002, 0, 0, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn position_only_vertex_shader() -> Vec<u8> {
+    let instructions = [
+        0x0300_005f,
+        0x0010_10f2,
+        0,
+        0x0400_0067,
+        0x0010_20f2,
+        0,
+        1,
+        0x0500_0036,
+        0x0010_20f2,
+        0,
+        0x0010_1e46,
+        0,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0)],
+        &instructions,
+    )
+}

@@ -1580,3 +1580,30 @@ fn typed_texture_atomics_distinguish_integer_formats_and_keep_null_bindings_vali
     }
     assert!(ComputeShader::parse(&fixtures::compute_typed_texture_atomics(0x5555)).is_err());
 }
+
+#[test]
+fn pixel_uav_code_links_raw_load_store_and_atomic_on_fragment_resources() {
+    use ringdx::shaders::dxbc::{StorageAccess, StorageKind};
+    let vertex = Shader::parse(
+        &fixtures::position_only_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    let pixel = Shader::parse(&fixtures::pixel_raw_uav_shader(), ShaderStage::Pixel).unwrap();
+    let linked = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(linked.pixel_unordered_access().len(), 1);
+    let binding = linked.pixel_unordered_access()[0];
+    assert_eq!(
+        (binding.slot, binding.kind, binding.access),
+        (1, StorageKind::Raw, StorageAccess::ReadWrite)
+    );
+    assert!(linked.source().contains("atomicLoad"));
+    assert!(linked.source().contains("atomicStore"));
+    let module = naga::front::wgsl::parse_str(linked.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

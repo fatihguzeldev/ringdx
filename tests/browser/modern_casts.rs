@@ -4,8 +4,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, ComputeShader, CpuAccess,
-                Device, MapMode, ShaderResourceView, Texture2DDesc, TextureBind, TextureData,
-                TextureUsage,
+                Device, MapMode, ShaderResourceView, Texture2DDesc, Texture3DDesc, TextureBind,
+                TextureData, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
         };
@@ -430,6 +430,63 @@ impl Probe {
                 )));
             }
             map.unmap().map_err(js)?;
+        }
+
+        if device.check_format_support(28).map_err(js)?
+            & ringdx::direct3d11::queries::FORMAT_TYPED_UAV
+            != 0
+        {
+            let desc = Texture3DDesc {
+                width: 3,
+                height: 1,
+                depth: 2,
+                mip_levels: 1,
+                format: PixelFormat::Abgr8888,
+                usage: TextureUsage::Default,
+                bind: TextureBind::UNORDERED_ACCESS,
+            };
+            let volume = device.create_texture_3d(desc, None).map_err(js)?;
+            let uav = device
+                .create_volume_unordered_access_view(&volume, 0, 0, 2)
+                .map_err(js)?;
+            let shader = device
+                .create_compute_shader(&modern_shader_bytes::compute_typed_uav_at(
+                    0x5555,
+                    15,
+                    false,
+                    5,
+                    [1, 0, 1],
+                ))
+                .map_err(js)?;
+            context.set_compute_shader(Some(&shader)).map_err(js)?;
+            context
+                .set_compute_texture_unordered_access_view(3, Some(&uav))
+                .map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            let stage = device
+                .create_texture_3d(
+                    Texture3DDesc {
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        bind: TextureBind(0),
+                        ..desc
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            context
+                .copy_texture_3d(renderer, &stage, &volume)
+                .map_err(js)?;
+            let mapped = context
+                .map_texture_3d(renderer, &stage, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let values = mapped.bytes().unwrap();
+            let mut expected = [0; 24];
+            expected[16] = 191;
+            if values != expected {
+                return Err(js(format!("Native RGBA8 volume UAV stored {values:?}")));
+            }
+            mapped.unmap().map_err(js)?;
         }
         Ok(())
     }

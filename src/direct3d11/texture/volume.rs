@@ -169,9 +169,7 @@ impl Device {
                 && self.feature_level().is_none_or(|level| level >= FeatureLevel::Level10_0)
                 && desc.width.is_multiple_of(4)
                 && desc.height.is_multiple_of(4));
-        use crate::direct3d11::queries::{
-            FORMAT_RENDER_TARGET, FORMAT_TEXTURE3D, FORMAT_TYPED_UAV,
-        };
+        use crate::direct3d11::queries::{FORMAT_RENDER_TARGET, FORMAT_TEXTURE3D};
         let roles = self.2.formats.texture_roles(desc.format);
         let render_target = desc.bind.contains(TextureBind::RENDER_TARGET);
         let uav = desc.bind.contains(TextureBind::UNORDERED_ACCESS);
@@ -188,12 +186,9 @@ impl Device {
             && desc.width.is_multiple_of(2)
             && TextureBind::SHADER_RESOURCE.contains(desc.bind)
             && roles & FORMAT_TEXTURE3D != 0;
-        let uav_supported = typed_format
+        let uav_supported = roles & FORMAT_TEXTURE3D != 0
             && desc.usage == TextureUsage::Default
-            && self
-                .feature_level()
-                .is_none_or(|level| level >= FeatureLevel::Level11_0)
-            && roles & FORMAT_TYPED_UAV != 0;
+            && self.supports_texture_unordered_access(desc.format);
         let rtv_supported = roles & (FORMAT_TEXTURE3D | FORMAT_RENDER_TARGET)
             == (FORMAT_TEXTURE3D | FORMAT_RENDER_TARGET)
             && self

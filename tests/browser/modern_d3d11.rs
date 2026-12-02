@@ -84,9 +84,13 @@ async fn verify_dxbc_draw(
             0
         }
     };
-    let rgba8_roles = rgba_roles | FORMAT_BUFFER | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY
+    let rgba8_roles = rgba_roles
+        | FORMAT_BUFFER
+        | FORMAT_IA_VERTEX_BUFFER
+        | FORMAT_DISPLAY
         | storage_role(PixelFormat::Abgr8888);
-    let depth_roles = FORMAT_CPU_LOCKABLE | FORMAT_TEXTURE1D
+    let depth_roles = FORMAT_CPU_LOCKABLE
+        | FORMAT_TEXTURE1D
         | FORMAT_TEXTURE2D
         | FORMAT_DEPTH_STENCIL
         | FORMAT_CAST_WITHIN_BIT_LAYOUT

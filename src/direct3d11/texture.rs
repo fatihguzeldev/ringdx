@@ -467,8 +467,12 @@ impl Device {
                 if format.rgba8_target()
                     && (!cube
                         || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
-                    && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
-                        .contains(desc.bind) => {}
+                    && (TextureBind::SHADER_RESOURCE
+                        | TextureBind::RENDER_TARGET
+                        | TextureBind::UNORDERED_ACCESS)
+                        .contains(desc.bind)
+                    && (!desc.bind.contains(TextureBind::UNORDERED_ACCESS)
+                        || self.supports_texture_unordered_access(format)) => {}
             PixelFormat::Typed(_) if staging || self.supports_typed_2d(desc, dimension) => {}
             PixelFormat::Compressed(format)
                 if !one_dimensional
@@ -559,7 +563,7 @@ impl Device {
     fn supports_typed_2d(&self, desc: Texture2DDesc, dimension: TextureDimension) -> bool {
         use super::queries::{
             FORMAT_RENDER_TARGET, FORMAT_SHADER_LOAD, FORMAT_SHADER_SAMPLE, FORMAT_TEXTURE2D,
-            FORMAT_TEXTURECUBE, FORMAT_TYPED_UAV,
+            FORMAT_TEXTURECUBE,
         };
 
         let PixelFormat::Typed(format) = desc.format else {
@@ -572,10 +576,7 @@ impl Device {
                 | TextureBind::UNORDERED_ACCESS)
                 .contains(desc.bind)
             && (!desc.bind.contains(TextureBind::UNORDERED_ACCESS)
-                || self
-                    .feature_level()
-                    .is_none_or(|level| level >= FeatureLevel::Level11_0)
-                    && roles & FORMAT_TYPED_UAV != 0)
+                || self.supports_texture_unordered_access(desc.format))
             && roles & FORMAT_TEXTURE2D != 0
             && (!desc.bind.contains(TextureBind::SHADER_RESOURCE)
                 || roles & (FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE) != 0)
@@ -585,6 +586,12 @@ impl Device {
                 dimension,
                 TextureDimension::Cube | TextureDimension::CubeArray
             ) || roles & FORMAT_TEXTURECUBE != 0)
+    }
+
+    fn supports_texture_unordered_access(&self, format: PixelFormat) -> bool {
+        self.feature_level()
+            .is_none_or(|level| level >= FeatureLevel::Level11_0)
+            && self.2.formats.texture_roles(format) & super::queries::FORMAT_TYPED_UAV != 0
     }
 }
 

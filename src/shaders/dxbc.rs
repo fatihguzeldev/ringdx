@@ -11,7 +11,9 @@ pub use geometry::{
     GeometryShader,
 };
 pub use tessellation::{
-    DOMAIN_CONSTANT_BINDING_BASE, DOMAIN_WORKGROUP_SIZE, DomainShader, TessellationDomain,
+    DOMAIN_CONSTANT_BINDING_BASE, DOMAIN_WORKGROUP_SIZE, DomainShader, HULL_CONSTANT_BINDING_BASE,
+    HULL_WORKGROUP_SIZE, HullLayout, HullPhaseKind, HullShader, TessellationDomain,
+    TessellationOutput, TessellationPartitioning,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,6 +23,7 @@ enum Stage {
     Compute,
     Geometry,
     Domain,
+    Hull(tessellation::HullPhaseKind),
 }
 
 impl Stage {
@@ -28,7 +31,7 @@ impl Stage {
         match self {
             Self::Vertex => Some(ShaderStage::Vertex),
             Self::Pixel => Some(ShaderStage::Pixel),
-            Self::Compute | Self::Geometry | Self::Domain => None,
+            Self::Compute | Self::Geometry | Self::Domain | Self::Hull(_) => None,
         }
     }
 }

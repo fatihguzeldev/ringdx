@@ -481,6 +481,48 @@ fn emits_original_fxc_domain_shader_with_indexed_patch_data() {
 }
 
 #[test]
+fn emits_original_fxc_hull_control_fork_and_join_phases() {
+    use ringdx::shaders::dxbc::{
+        HullPhaseKind, HullShader, TessellationDomain, TessellationOutput, TessellationPartitioning,
+    };
+
+    let shader = HullShader::parse(fxc::HULL).unwrap();
+    let layout = shader.layout();
+    assert_eq!(layout.domain, TessellationDomain::Quad);
+    assert_eq!(layout.partitioning, TessellationPartitioning::FractionalOdd);
+    assert_eq!(layout.output, TessellationOutput::TrianglesClockwise);
+    assert_eq!(
+        [layout.input_control_points, layout.output_control_points],
+        [32, 16]
+    );
+    assert_eq!(layout.maximum_tessellation_factor, 3.0);
+    assert_eq!(shader.register_counts(), [1, 1, 7]);
+    assert_eq!(
+        shader.phases(),
+        &[
+            (HullPhaseKind::ControlPoint, 16),
+            (HullPhaseKind::Fork, 4),
+            (HullPhaseKind::Fork, 1),
+            (HullPhaseKind::Join, 2),
+        ]
+    );
+    assert_eq!(shader.input_read_masks()[0], 15);
+    let source = shader.source();
+    assert!(source.contains("let primitive = hull_config.w + id.x;"));
+    assert!(source.contains("hull_cp_read(hull_cp_input_base,"));
+    assert!(source.contains("hull_out_range_4 = vec2<u32>(4u, 6u);"));
+    assert!(source.contains("hull_patch[hull_patch_base + 6u]"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert_eq!(module.entry_points[0].name, "hull_main");
+}
+
+#[test]
 fn executes_pixel_shader_with_raw_inputs_and_outputs_in_compute() {
     let raw_pixel = Shader::parse(&fixtures::mrt_depth_pixel_shader(), ShaderStage::Pixel).unwrap();
     let mut source = raw_pixel.software_fragment_source().unwrap();

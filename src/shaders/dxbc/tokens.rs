@@ -3,7 +3,7 @@ use super::{
     StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension, TextureUse,
     container::Chunk,
     geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
-    tessellation::{DomainDeclarations, TessellationDomain},
+    tessellation::{DomainDeclarations, HullPhaseKind, TessellationDomain},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -34,7 +34,10 @@ pub(super) enum Register {
     IndexedInput {
         vertex: RegisterIndex,
         register: RegisterIndex,
+        control_output: bool,
     },
+    RelativeOutput(RelativeIndex),
+    HullInstance,
     GeometryId(GeometryId),
     PatchInput(RegisterIndex),
     DomainLocation,
@@ -90,6 +93,21 @@ pub(super) struct IndexedInputs {
     pub attribute_ranges: [Option<AttributeRange>; 32],
     pub relative_attribute: bool,
     pub relative_input: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct HullDeclarations {
+    pub phase_instances: Option<u32>,
+    instance_declared: bool,
+    pub output_ranges: [Option<AttributeRange>; 32],
+    pub relative_output: bool,
+}
+
+pub(super) struct PhaseSignatures<'a> {
+    pub input: &'a [Input],
+    pub output: &'a [Input],
+    pub patch: &'a [Input],
+    pub control_output: &'a [Input],
 }
 
 #[derive(Debug)]
@@ -484,7 +502,11 @@ pub(super) struct Program {
     pub sample_pairs: Vec<SamplePair>,
     pub geometry: GeometryDeclarations,
     pub indexed_input: IndexedInputs,
+    pub control_output: IndexedInputs,
+    pub control_output_masks: [u8; 32],
+    pub control_output_read: [u8; 32],
     pub domain: DomainDeclarations,
+    pub hull: HullDeclarations,
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
@@ -652,19 +674,30 @@ impl Cursor<'_> {
         let indices = (word >> 22) & 511;
         let dynamic_index =
             !relative && matches!(file, 3 | 8) && dimensions == 2 && matches!(indices, 16 | 24);
-        let indexed_input = (self.stage == Stage::Geometry && file == 1)
-            || (self.stage == Stage::Domain && file == 25);
+        use HullPhaseKind::{ControlPoint, Fork, Join};
+        let indexed_input = matches!(
+            (self.stage, file),
+            (Stage::Geometry | Stage::Hull(ControlPoint), 1)
+                | (Stage::Domain | Stage::Hull(Fork | Join), 25)
+                | (Stage::Hull(Fork | Join), 26)
+        );
+        let hull_instance = matches!(
+            (self.stage, file),
+            (Stage::Hull(ControlPoint), 22) | (Stage::Hull(Fork), 23) | (Stage::Hull(Join), 24)
+        );
+        let patch_input = matches!(self.stage, Stage::Domain | Stage::Hull(Join)) && file == 27;
+        let relative_output = !relative
+            && matches!(self.stage, Stage::Hull(Fork | Join))
+            && file == 2
+            && dimensions == 1
+            && matches!(indices, 2 | 3);
         let array_index = !relative
             && indexed_input
             && dimensions == 2
             && matches!(indices & 7, 0 | 2 | 3)
             && matches!(indices >> 3, 0 | 2 | 3);
-        let patch_index = !relative
-            && self.stage == Stage::Domain
-            && file == 27
-            && dimensions == 1
-            && matches!(indices, 2 | 3);
-        if indices != 0 && !dynamic_index && !array_index && !patch_index {
+        let patch_index = !relative && patch_input && dimensions == 1 && matches!(indices, 2 | 3);
+        if indices != 0 && !dynamic_index && !array_index && !patch_index && !relative_output {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -692,12 +725,14 @@ impl Cursor<'_> {
         let components = word & 3;
         let selection = match (components, (word >> 2) & 3) {
             (0, 0)
-                if matches!(file, 6 | 7 | 11 | 13 | 16 | 30 | 31 | 36 | 37)
+                if (matches!(file, 6 | 7 | 11 | 13 | 16 | 30 | 31 | 36 | 37) || hull_instance)
                     && word & 0xff0 == 0 =>
             {
                 Selection::Empty
             }
-            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 36 | 37) => Selection::Swizzle([0; 4]),
+            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 36 | 37) || hull_instance => {
+                Selection::Swizzle([0; 4])
+            }
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),
             (2, 1) => {
                 Selection::Swizzle(std::array::from_fn(|i| ((word >> (4 + i * 2)) & 3) as u8))
@@ -708,11 +743,13 @@ impl Cursor<'_> {
         let register = match (file, dimensions) {
             (0, 1) => Register::Temp(self.take()?),
             (1, 1) => Register::Input(self.take()?),
-            (1 | 25, 2) if indexed_input => Register::IndexedInput {
+            (1 | 25 | 26, 2) if indexed_input => Register::IndexedInput {
                 vertex: self.index(indices & 7)?,
                 register: self.index(indices >> 3)?,
+                control_output: file == 26,
             },
-            (27, 1) if self.stage == Stage::Domain => Register::PatchInput(self.index(indices)?),
+            (27, 1) if patch_input => Register::PatchInput(self.index(indices)?),
+            (22..=24, 0) if hull_instance => Register::HullInstance,
             (28, 0) if self.stage == Stage::Domain => Register::DomainLocation,
             (11 | 37, 0) => Register::GeometryId(if file == 11 {
                 GeometryId::Primitive
@@ -720,7 +757,10 @@ impl Cursor<'_> {
                 GeometryId::Instance
             }),
             (16, 1) => Register::Stream(self.take()?),
-            (2, 1) => Register::Output(self.take()?),
+            (2, 1) => match self.index(indices)? {
+                RegisterIndex::Immediate(slot) => Register::Output(slot),
+                RegisterIndex::Relative(index) => Register::RelativeOutput(index),
+            },
             (4, 0) if components == 1 => Register::Immediate([self.take()?; 4]),
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
             (6, 1) => Register::Sampler(self.take()?),
@@ -968,6 +1008,22 @@ impl Program {
             }
             return Ok(());
         }
+        if let (Register::RelativeOutput(index), mask) = target {
+            let range = self.indexed_range(
+                RegisterIndex::Relative(index),
+                &self.hull.output_ranges,
+                defined,
+                at,
+            )?;
+            if mask & !range.mask != 0
+                || output_masks[range.start as usize..range.end as usize]
+                    .iter()
+                    .any(|&declared| mask & !declared != 0)
+            {
+                return Err(ShaderError::invalid(at, "DXBC indexed output write mask"));
+            }
+            return Ok(());
+        }
         defined.write(target, output_masks, self.declared_depth, at)
     }
 
@@ -1000,35 +1056,55 @@ impl Program {
                 .get(index as usize)
                 .copied()
                 .unwrap_or_default(),
-            Register::IndexedInput { vertex, register } => {
-                let range = self.indexed_range(
-                    register,
-                    &self.indexed_input.attribute_ranges,
-                    defined,
-                    at,
-                )?;
-                self.indexed_input.relative_attribute |=
-                    matches!(register, RegisterIndex::Relative(_));
+            Register::IndexedInput {
+                vertex,
+                register,
+                control_output,
+            } => {
+                let indexed = if control_output {
+                    &self.control_output
+                } else {
+                    &self.indexed_input
+                };
+                let range = self.indexed_range(register, &indexed.attribute_ranges, defined, at)?;
+                if let RegisterIndex::Relative(index) = vertex
+                    && !self.relative_available(index, defined)
+                {
+                    return Err(ShaderError::invalid(at, "unwritten DXBC input row index"));
+                }
+                let (indexed, masks, reads) = if control_output {
+                    (
+                        &mut self.control_output,
+                        &self.control_output_masks,
+                        &mut self.control_output_read,
+                    )
+                } else {
+                    (
+                        &mut self.indexed_input,
+                        &self.input_masks,
+                        &mut self.input_read,
+                    )
+                };
+                indexed.relative_attribute |= matches!(register, RegisterIndex::Relative(_));
                 let mut available = range.mask;
                 for slot in range.start as usize..range.end as usize {
-                    let rows = self.indexed_input.rows[slot];
-                    let valid = rows != 0
-                        && match vertex {
-                            RegisterIndex::Immediate(vertex) => vertex < rows,
-                            RegisterIndex::Relative(index) => {
-                                self.relative_available(index, defined)
-                            }
-                        };
-                    if !valid {
-                        return Err(ShaderError::invalid(at, "DXBC geometry input out of range"));
+                    let rows = indexed.rows[slot];
+                    if rows == 0
+                        || matches!(vertex, RegisterIndex::Immediate(vertex) if vertex >= rows)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC indexed input row out of range",
+                        ));
                     }
-                    self.input_read[slot] |= required;
-                    available &= self.input_masks[slot];
+                    reads[slot] |= required;
+                    available &= masks[slot];
                 }
-                self.indexed_input.relative_input |= self.indexed_input.relative_attribute
-                    || matches!(vertex, RegisterIndex::Relative(_));
+                indexed.relative_input |=
+                    indexed.relative_attribute || matches!(vertex, RegisterIndex::Relative(_));
                 available
             }
+            Register::HullInstance if self.hull.instance_declared => 1,
             Register::PatchInput(index) => {
                 let range = self.indexed_range(index, &self.domain.patch_ranges, defined, at)?;
                 self.domain.relative_patch |= matches!(index, RegisterIndex::Relative(_));
@@ -1120,6 +1196,7 @@ impl Program {
             Stage::Compute => 5,
             Stage::Geometry => 2,
             Stage::Domain => 4,
+            Stage::Hull(_) => 3,
         };
         if version_token >> 16 != stage_code || version_token & 0xff00 != 0 {
             return Err(ShaderError::invalid(
@@ -1139,31 +1216,55 @@ impl Program {
                 "DXBC shader model version",
             ));
         }
-        let mut program = Self {
-            version,
-            instructions: Vec::new(),
-            input_masks: [0; MAX_SIGNATURE_REGISTERS],
-            interpolation: [[0; 4]; MAX_SIGNATURE_REGISTERS],
-            written_outputs: [0; MAX_SIGNATURE_REGISTERS],
-            declared_outputs: [0; MAX_SIGNATURE_REGISTERS],
-            declared_depth: false,
-            temporaries: 0,
-            temp_arrays: Vec::new(),
-            constants: Vec::new(),
-            dynamic_constants: [false; MAX_CONSTANT_SLOTS],
-            textures: Vec::new(),
-            samplers: Vec::new(),
-            sample_pairs: Vec::new(),
-            geometry: GeometryDeclarations::default(),
-            indexed_input: IndexedInputs::default(),
-            domain: DomainDeclarations::default(),
-            compute_inputs: [0; 4],
-            workgroup_size: None,
-            storage: Vec::new(),
-            shared_memory: BTreeMap::new(),
-            shared_words: 0,
-            input_read: [0; MAX_SIGNATURE_REGISTERS],
+        Self::parse_body(
+            &words[2..],
+            chunk.offset + 8,
+            stage,
+            PhaseSignatures {
+                input,
+                output,
+                patch,
+                control_output: &[],
+            },
+            Self {
+                version,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(super) fn parse_hull_phase(
+        words: &[u32],
+        offset: usize,
+        stage: HullPhaseKind,
+        shape: TessellationDomain,
+        signatures: PhaseSignatures<'_>,
+    ) -> Result<Self, ShaderError> {
+        let program = Self {
+            version: (5, 0),
+            domain: DomainDeclarations {
+                shape: Some(shape),
+                ..Default::default()
+            },
+            ..Default::default()
         };
+        Self::parse_body(words, offset, Stage::Hull(stage), signatures, program)
+    }
+
+    fn parse_body(
+        words: &[u32],
+        offset: usize,
+        stage: Stage,
+        PhaseSignatures {
+            input,
+            output,
+            patch,
+            control_output,
+        }: PhaseSignatures<'_>,
+        mut program: Self,
+    ) -> Result<Self, ShaderError> {
+        use HullPhaseKind::{Fork, Join};
+        let version = program.version;
         let mut output_masks = [0; MAX_SIGNATURE_REGISTERS];
         let mut read_constants = [false; MAX_CONSTANT_SLOTS];
         let mut declared_textures = [None; TextureUse::SLOTS];
@@ -1179,10 +1280,10 @@ impl Program {
         let mut declarations = true;
         let mut finished = false;
         let mut global_flags_declared = false;
-        let mut position = 2;
+        let mut position = 0;
         let mut instruction_count = 0;
         while position < words.len() {
-            let at = chunk.offset + position * 4;
+            let at = offset + position * 4;
             if finished {
                 return Err(ShaderError::unsupported(
                     at,
@@ -1222,22 +1323,44 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
-                88..=106 | 143 | 147 | 149 | 155 | 157..=162 | 206 if !declarations => {
+                88..=106 | 143 | 147 | 149 | 153..=155 | 157..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
                     ));
                 }
-                91 if matches!(stage, Stage::Geometry | Stage::Domain) && controls == 0 => {
+                91 if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_))
+                    && controls == 0 =>
+                {
                     let operand = operands.operand()?;
                     let mask = operand.write_mask(at)?;
-                    let (start, ranges, signature) = match operand.register {
+                    let (start, ranges, signature, indexed_output) = match operand.register {
                         Register::IndexedInput {
                             vertex: RegisterIndex::Immediate(0),
                             register: RegisterIndex::Immediate(start),
-                        } => (start, &mut program.indexed_input.attribute_ranges, input),
+                            control_output: false,
+                        } => (
+                            start,
+                            &mut program.indexed_input.attribute_ranges,
+                            input,
+                            false,
+                        ),
+                        Register::IndexedInput {
+                            vertex: RegisterIndex::Immediate(0),
+                            register: RegisterIndex::Immediate(start),
+                            control_output: true,
+                        } => (
+                            start,
+                            &mut program.control_output.attribute_ranges,
+                            control_output,
+                            false,
+                        ),
                         Register::PatchInput(RegisterIndex::Immediate(start)) => {
-                            (start, &mut program.domain.patch_ranges, patch)
+                            (start, &mut program.domain.patch_ranges, patch, false)
+                        }
+                        Register::Output(start) if matches!(stage, Stage::Hull(Fork | Join)) => {
+                            program.hull.relative_output = true;
+                            (start, &mut program.hull.output_ranges, output, true)
                         }
                         _ => return Err(ShaderError::unsupported(at, "DXBC output index range")),
                     };
@@ -1250,19 +1373,38 @@ impl Program {
                         })?;
                     let range = start..end;
                     let declared = &mut ranges[start as usize..end as usize];
+                    let mut systems = signature
+                        .iter()
+                        .filter(|param| range.contains(&param.location))
+                        .map(|param| param.system_value);
+                    let allowed = systems.next().unwrap_or(SystemValue::Arbitrary);
+                    let factor_group = indexed_output
+                        && matches!(
+                            allowed,
+                            SystemValue::TessFactor | SystemValue::InsideTessFactor
+                        );
                     if count < 2
                         || declared.iter().any(Option::is_some)
-                        || signature.iter().any(|param| {
-                            range.contains(&param.location)
-                                && param.system_value != SystemValue::Arbitrary
-                        })
+                        || allowed != SystemValue::Arbitrary && !factor_group
+                        || systems.any(|system| system != allowed)
                     {
-                        return Err(ShaderError::invalid(
-                            at,
-                            "invalid DXBC geometry attribute range",
-                        ));
+                        return Err(ShaderError::invalid(at, "invalid DXBC attribute range"));
                     }
                     declared.fill(Some(AttributeRange { start, end, mask }));
+                }
+                153 | 154
+                    if matches!(
+                        (stage, code),
+                        (Stage::Hull(Fork), 153) | (Stage::Hull(Join), 154)
+                    ) =>
+                {
+                    let count = operands.take()?;
+                    if controls != 0
+                        || count == 0
+                        || program.hull.phase_instances.replace(count).is_some()
+                    {
+                        return Err(ShaderError::invalid(at, "DXBC hull phase instance count"));
+                    }
                 }
                 147 if stage == Stage::Domain => {
                     let points = controls >> 11;
@@ -1465,7 +1607,10 @@ impl Program {
                     }
                 }
                 88 | 90 => {
-                    if matches!(stage, Stage::Compute | Stage::Geometry) {
+                    if matches!(
+                        stage,
+                        Stage::Compute | Stage::Geometry | Stage::Domain | Stage::Hull(_)
+                    ) {
                         return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
                     let operand = operands.operand()?;
@@ -1629,9 +1774,31 @@ impl Program {
                         *prior |= mask;
                         continue;
                     }
+                    if operand.register == Register::HullInstance {
+                        if code != 95
+                            || controls != 0
+                            || program.hull.instance_declared
+                            || !matches!(operand.modifier, Modifier::Identity)
+                            || !matches!(
+                                operand.selection,
+                                Selection::Empty
+                                    | Selection::Swizzle([0, 0, 0, 0])
+                                    | Selection::Mask(1)
+                            )
+                            || operands.position != operands.words.len()
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC hull phase instance declaration",
+                            ));
+                        }
+                        program.hull.instance_declared = true;
+                        continue;
+                    }
                     if let Register::GeometryId(id) = operand.register {
                         if code != 95
-                            || stage != Stage::Geometry
+                            || !(stage == Stage::Geometry
+                                || matches!(stage, Stage::Hull(_)) && id == GeometryId::Primitive)
                             || controls != 0
                             || id == GeometryId::Instance && version.0 < 5
                             || !matches!(operand.modifier, Modifier::Identity)
@@ -1682,24 +1849,30 @@ impl Program {
                             Register::IndexedInput {
                                 vertex: RegisterIndex::Immediate(vertex),
                                 register: RegisterIndex::Immediate(register),
+                                control_output: from_output,
                             },
-                        ) if matches!(stage, Stage::Geometry | Stage::Domain) && code <= 97 => {
-                            let rows = program
-                                .indexed_input
+                        ) if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_))
+                            && code <= 97 =>
+                        {
+                            let (indexed, masks, signature) = if from_output {
+                                (
+                                    &mut program.control_output,
+                                    &mut program.control_output_masks,
+                                    control_output,
+                                )
+                            } else {
+                                (&mut program.indexed_input, &mut program.input_masks, input)
+                            };
+                            let rows = indexed
                                 .rows
                                 .get_mut(register as usize)
-                                .ok_or_else(|| {
-                                    ShaderError::invalid(at, "DXBC geometry input register")
-                                })?;
-                            let max = if stage == Stage::Domain { 32 } else { 6 };
+                                .ok_or_else(|| ShaderError::invalid(at, "DXBC input register"))?;
+                            let max = if stage == Stage::Geometry { 6 } else { 32 };
                             if !(1..=max).contains(&vertex) || *rows != 0 && *rows != vertex {
-                                return Err(ShaderError::invalid(
-                                    at,
-                                    "DXBC geometry input row count",
-                                ));
+                                return Err(ShaderError::invalid(at, "DXBC input row count"));
                             }
                             *rows = vertex;
-                            (input, &mut program.input_masks, register)
+                            (signature, masks, register)
                         }
                         (File::Input, Register::Input(index))
                             if (stage == Stage::Vertex && code <= 97)
@@ -1720,11 +1893,25 @@ impl Program {
                     let prior = masks.get_mut(register as usize).ok_or_else(|| {
                         ShaderError::invalid(at, "DXBC declaration register out of range")
                     })?;
-                    let system = match code {
+                    let (system, semantic_index) = match code {
                         96 | 97 | 99 | 100 | 102 | 103 => match operands.take()? {
-                            1 => SystemValue::Position,
-                            6 => SystemValue::VertexId,
-                            8 => SystemValue::InstanceId,
+                            1 => (SystemValue::Position, None),
+                            6 => (SystemValue::VertexId, None),
+                            8 => (SystemValue::InstanceId, None),
+                            factor if matches!(stage, Stage::Hull(Fork | Join)) => {
+                                let (system, index) = program
+                                    .domain
+                                    .shape
+                                    .unwrap()
+                                    .factor_system(factor)
+                                    .ok_or_else(|| {
+                                        ShaderError::invalid(
+                                            at,
+                                            "DXBC patch factor output semantic",
+                                        )
+                                    })?;
+                                (system, Some(index))
+                            }
                             _ => {
                                 return Err(ShaderError::unsupported(
                                     at,
@@ -1732,12 +1919,19 @@ impl Program {
                                 ));
                             }
                         },
-                        101 if stage == Stage::Pixel => SystemValue::Target,
-                        _ => SystemValue::Arbitrary,
+                        101 if stage == Stage::Pixel => (SystemValue::Target, None),
+                        _ => (SystemValue::Arbitrary, None),
                     };
                     let valid_mask = signature
                         .iter()
-                        .filter(|param| param.location == register && param.system_value == system)
+                        .filter(|param| {
+                            param.location == register
+                                && param.system_value == system
+                                && semantic_index.is_none_or(|index| {
+                                    param.semantic_index == index
+                                        && param.component_type == TextureComponent::Float
+                                })
+                        })
                         .fold(0, |mask, param| mask | param.mask);
                     if mask & !valid_mask != 0 || mask & *prior != 0 {
                         return Err(ShaderError::invalid(
@@ -2100,8 +2294,10 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if matches!(stage, Stage::Compute | Stage::Geometry)
-                        && (operation.loads_texture() || operation.samples())
+                    if matches!(
+                        stage,
+                        Stage::Compute | Stage::Geometry | Stage::Domain | Stage::Hull(_)
+                    ) && (operation.loads_texture() || operation.samples())
                     {
                         return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
@@ -2328,14 +2524,11 @@ impl Program {
             }
         }
         if !finished {
-            return Err(ShaderError::invalid(
-                chunk.offset,
-                "DXBC shader has no return",
-            ));
+            return Err(ShaderError::invalid(offset, "DXBC shader has no return"));
         }
         if stage == Stage::Compute && program.workgroup_size.is_none() {
             return Err(ShaderError::invalid(
-                chunk.offset,
+                offset,
                 "missing DXBC thread group declaration",
             ));
         }
@@ -2345,7 +2538,7 @@ impl Program {
                 (geometry.input, geometry.output, geometry.max_vertices)
             else {
                 return Err(ShaderError::invalid(
-                    chunk.offset,
+                    offset,
                     "missing DXBC geometry declaration",
                 ));
             };
@@ -2359,7 +2552,7 @@ impl Program {
                 || vertices * components > 1024
             {
                 return Err(ShaderError::invalid(
-                    chunk.offset,
+                    offset,
                     "inconsistent DXBC geometry declarations",
                 ));
             }
@@ -2367,7 +2560,7 @@ impl Program {
         if stage == Stage::Domain {
             let Some(points) = program.domain.control_points else {
                 return Err(ShaderError::invalid(
-                    chunk.offset,
+                    offset,
                     "missing DXBC domain control-point count",
                 ));
             };
@@ -2379,7 +2572,7 @@ impl Program {
                     .any(|&rows| rows != 0 && rows != points)
             {
                 return Err(ShaderError::invalid(
-                    chunk.offset,
+                    offset,
                     "inconsistent DXBC domain declarations",
                 ));
             }
@@ -2391,7 +2584,7 @@ impl Program {
             .sum::<usize>();
         if program.temporaries + temp_registers > MAX_TEMPS {
             return Err(ShaderError::invalid(
-                chunk.offset,
+                offset,
                 "DXBC temporary register count exceeds limit",
             ));
         }

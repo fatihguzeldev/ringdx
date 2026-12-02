@@ -20,7 +20,7 @@ pub(super) use vertex_capture::{
 pub(super) use compute::emit_compute;
 pub(super) use geometry::emit_geometry;
 pub(super) use software_fragment::emit_software_fragment;
-pub(super) use tessellation::emit_domain;
+pub(super) use tessellation::{emit_domain, emit_hull};
 
 const LANES: &[u8; 4] = b"xyzw";
 const FLOAT: &str = "vec4<f32>";
@@ -55,6 +55,7 @@ fn scoped_constant(stage: Stage, slot: u32) -> String {
         Stage::Compute => "cs",
         Stage::Geometry => "gs",
         Stage::Domain => "ds",
+        Stage::Hull(_) => "hs",
     };
     format!("cb_{stage}_{slot}")
 }
@@ -72,10 +73,12 @@ fn relative_index(index: RelativeIndex) -> String {
     }
 }
 
-fn indexed_input_prefix(stage: Stage) -> &'static str {
+fn indexed_input_prefix(stage: Stage, control_output: bool) -> &'static str {
     match stage {
         Stage::Geometry => "geom",
         Stage::Domain => "domain",
+        Stage::Hull(_) if control_output => "hull_cp",
+        Stage::Hull(_) => "hull",
         _ => unreachable!(),
     }
 }
@@ -94,20 +97,21 @@ fn emit_indexed_ranges(result: &mut String, prefix: &str, ranges: &[Option<Attri
 }
 
 fn emit_indexed_input(result: &mut String, stage: Stage, rows: u32, input: &IndexedInputs) {
-    let prefix = indexed_input_prefix(stage);
+    let prefix = indexed_input_prefix(stage, false);
     if input.relative_attribute {
         emit_indexed_ranges(result, prefix, &input.attribute_ranges);
     }
     if input.relative_input {
-        writeln!(
-            result,
-            "fn {prefix}_read(base: u32, stride: u32, vertex: u32, slot: u32, range: vec2<u32>) -> {BITS} {{
+        emit_indexed_read(result, prefix, rows);
+    }
+}
+
+fn emit_indexed_read(result: &mut String, prefix: &str, rows: u32) {
+    writeln!(result, "fn {prefix}_read(base: u32, stride: u32, vertex: u32, slot: u32, range: vec2<u32>) -> {BITS} {{
     if vertex >= {rows}u {{ return {BITS}(0u); }}
     if slot < range.x || slot >= range.y || slot >= stride {{ return {BITS}(0u); }}
     return {prefix}_input[base + vertex * stride + slot];
-}}"
-        ).unwrap();
-    }
+}}").unwrap();
 }
 
 fn register(reg: Register, stage: Stage) -> String {
@@ -125,14 +129,19 @@ fn register(reg: Register, stage: Stage) -> String {
         Register::IndexedInput {
             vertex: RegisterIndex::Immediate(vertex),
             register: RegisterIndex::Immediate(register),
+            control_output,
         } => {
-            let prefix = indexed_input_prefix(stage);
+            let prefix = indexed_input_prefix(stage, control_output);
             format!(
                 "{prefix}_input[{prefix}_input_base + {vertex}u * {prefix}_input_stride + {register}u]"
             )
         }
-        Register::IndexedInput { vertex, register } => {
-            let prefix = indexed_input_prefix(stage);
+        Register::IndexedInput {
+            vertex,
+            register,
+            control_output,
+        } => {
+            let prefix = indexed_input_prefix(stage, control_output);
             let vertex = match vertex {
                 RegisterIndex::Immediate(vertex) => format!("{vertex}u"),
                 RegisterIndex::Relative(vertex) => relative_index(vertex),
@@ -152,24 +161,40 @@ fn register(reg: Register, stage: Stage) -> String {
             )
         }
         Register::PatchInput(RegisterIndex::Immediate(slot)) => {
-            format!("domain_patch[domain_patch_base + {slot}u]")
+            let prefix = indexed_input_prefix(stage, false);
+            format!("{prefix}_patch[{prefix}_patch_base + {slot}u]")
         }
         Register::PatchInput(RegisterIndex::Relative(index)) => {
+            let prefix = indexed_input_prefix(stage, false);
             let slot = relative_index(index);
             let base = index.base;
             format!(
-                "domain_read_patch(domain_patch_base, domain_patch_stride, {slot}, domain_patch_range_{base})"
+                "{prefix}_read_patch({prefix}_patch_base, {prefix}_patch_stride, {slot}, {prefix}_patch_range_{base})"
             )
         }
+        Register::HullInstance => format!("{BITS}(hull_phase_instance, 0u, 0u, 0u)"),
         Register::DomainLocation => "domain_position".into(),
         Register::GeometryId(id) => {
             let value = match id {
+                GeometryId::Primitive if matches!(stage, Stage::Hull(_)) => "hull_primitive",
                 GeometryId::Primitive => "geom_primitive",
                 GeometryId::Instance => "geom_instance",
             };
             format!("{BITS}({value}, 0u, 0u, 0u)")
         }
         Register::Output(n) if stage == Stage::Geometry => format!("geom_registers[{n}]"),
+        Register::Output(n)
+            if matches!(
+                stage,
+                Stage::Hull(
+                    super::tessellation::HullPhaseKind::Fork
+                        | super::tessellation::HullPhaseKind::Join
+                )
+            ) =>
+        {
+            format!("hull_patch[hull_patch_base + {n}u]")
+        }
+        Register::RelativeOutput(_) => unreachable!(),
         Register::Output(n) => format!("o{n}"),
         Register::OutputDepth => "o_depth".into(),
         Register::ConstantBuffer { slot, register } => {
@@ -320,7 +345,8 @@ fn capture_destination(
     if let Register::IndexableTemp {
         index: RegisterIndex::Relative(index),
         ..
-    } = register
+    }
+    | Register::RelativeOutput(index) = register
     {
         let name = format!("dx_write_index{i}{suffix}");
         writeln!(result, "let {name} = {};", relative_index(index)).unwrap();
@@ -345,16 +371,22 @@ fn emit_write(
         expression
     };
     let destination = if let Some(index) = index {
-        let Register::IndexableTemp { bank, .. } = destination else {
-            unreachable!()
+        let (destination, valid) = match destination {
+            Register::IndexableTemp { bank, .. } => (
+                format!("x{bank}[{index}]"),
+                format!("{index} < x{bank}_count"),
+            ),
+            Register::RelativeOutput(relative) => {
+                let bound = format!("hull_out_range_{}", relative.base);
+                (
+                    format!("hull_patch[hull_patch_base + {index}]"),
+                    format!("{index} >= {bound}.x && {index} < {bound}.y"),
+                )
+            }
+            _ => unreachable!(),
         };
-        writeln!(
-            result,
-            "let {local} = {expression};
-if {index} < x{bank}_count {{"
-        )
-        .unwrap();
-        format!("x{bank}[{index}]")
+        writeln!(result, "let {local} = {expression};\nif {valid} {{").unwrap();
+        destination
     } else {
         register(destination, stage)
     };
@@ -1008,6 +1040,7 @@ fn emit_constants(result: &mut String, shader: &Shader) {
         Stage::Pixel => 14,
         Stage::Geometry => super::GEOMETRY_CONSTANT_BINDING_BASE,
         Stage::Domain => super::DOMAIN_CONSTANT_BINDING_BASE,
+        Stage::Hull(_) => super::tessellation::HULL_CONSTANT_BINDING_BASE,
         _ => 0,
     };
     for cb in &shader.program.constants {

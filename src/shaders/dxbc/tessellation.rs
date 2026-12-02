@@ -7,6 +7,15 @@ use super::{
 
 pub const DOMAIN_CONSTANT_BINDING_BASE: u32 = 5;
 pub const DOMAIN_WORKGROUP_SIZE: u32 = 64;
+pub const HULL_CONSTANT_BINDING_BASE: u32 = 4;
+pub const HULL_WORKGROUP_SIZE: u32 = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HullPhaseKind {
+    ControlPoint,
+    Fork,
+    Join,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TessellationDomain {
@@ -154,5 +163,405 @@ impl DomainShader {
 
     pub fn patch_read_masks(&self) -> &[u8] {
         &self.shader.program.domain.patch_reads[..self.patch_register_count() as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TessellationPartitioning {
+    Integer,
+    Pow2,
+    FractionalOdd,
+    FractionalEven,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TessellationOutput {
+    Points,
+    Lines,
+    TrianglesClockwise,
+    TrianglesCounterClockwise,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HullLayout {
+    pub domain: TessellationDomain,
+    pub partitioning: TessellationPartitioning,
+    pub output: TessellationOutput,
+    pub input_control_points: u32,
+    pub output_control_points: u32,
+    pub maximum_tessellation_factor: f32,
+}
+
+#[derive(Debug)]
+pub struct HullShader {
+    layout: HullLayout,
+    inputs: Vec<Input>,
+    outputs: Vec<Input>,
+    patch: Vec<Input>,
+    read_masks: [u8; 32],
+    sizes: [u32; 3],
+    constants: Vec<ComputeConstantBuffer>,
+    phases: Vec<(HullPhaseKind, u32)>,
+    source: String,
+}
+
+pub(super) struct HullPhase {
+    pub shader: Shader,
+    pub instances: u32,
+}
+
+const MAX_HULL_PHASES: usize = 64;
+
+impl HullShader {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        use super::tokens::PhaseSignatures;
+
+        let Container {
+            program,
+            aon9,
+            input,
+            output,
+            patch,
+        } = Container::parse(bytes)?;
+        if aon9.is_some()
+            || !program.bytes.len().is_multiple_of(4)
+            || input.iter().chain(&output).any(|param| {
+                !matches!(
+                    param.system_value,
+                    SystemValue::Arbitrary | SystemValue::Position
+                )
+            })
+            || patch.iter().any(|param| {
+                !matches!(
+                    param.system_value,
+                    SystemValue::Arbitrary
+                        | SystemValue::TessFactor
+                        | SystemValue::InsideTessFactor
+                )
+            })
+        {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "DXBC hull stage interface",
+            ));
+        }
+        let words: Vec<_> = program
+            .bytes
+            .chunks_exact(4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect();
+        let [0x0003_0050, size, 0x0100_0071, ..] = words.as_slice() else {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "DXBC hull program header",
+            ));
+        };
+        if *size as usize != words.len() {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "DXBC hull program length",
+            ));
+        }
+        let mut declarations = HullPrelude::default();
+        let mut prefix = Vec::new();
+        let mut phases: Vec<(HullPhaseKind, usize, usize)> = Vec::new();
+        let mut position = 3;
+        let mut instructions = 0;
+        while position < words.len() {
+            instructions += 1;
+            if instructions > 65_536 {
+                return Err(ShaderError::unsupported(
+                    program.offset + position * 4,
+                    "DXBC hull instruction count",
+                ));
+            }
+            let start = position;
+            let at = program.offset + start * 4;
+            let token = words[start];
+            let length = (token >> 24 & 127) as usize;
+            if length == 0 || words.get(start..start + length).is_none() {
+                return Err(ShaderError::invalid(at, "DXBC hull instruction length"));
+            }
+            position += length;
+            match token & 2047 {
+                code @ 114..=116 => {
+                    if token != 0x0100_0000 | code || phases.len() >= MAX_HULL_PHASES {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC hull phase token or count",
+                        ));
+                    }
+                    let kind = match code {
+                        114 => HullPhaseKind::ControlPoint,
+                        115 => HullPhaseKind::Fork,
+                        _ => HullPhaseKind::Join,
+                    };
+                    if let Some((previous, _, end)) = phases.last_mut() {
+                        if kind == HullPhaseKind::ControlPoint
+                            || *previous == HullPhaseKind::Join && kind == HullPhaseKind::Fork
+                        {
+                            return Err(ShaderError::invalid(at, "DXBC hull phase order"));
+                        }
+                        *end = start;
+                    }
+                    phases.push((kind, position, words.len()));
+                }
+                _ if phases.is_empty() => {
+                    let instruction = &words[start..position];
+                    if !declarations.accept(instruction, at)? {
+                        prefix.extend_from_slice(instruction);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let layout = declarations.finish(program.offset)?;
+        if !phases
+            .iter()
+            .any(|(kind, _, _)| *kind != HullPhaseKind::ControlPoint)
+        {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "DXBC hull missing patch phases",
+            ));
+        }
+        let passthrough = phases[0].0 != HullPhaseKind::ControlPoint;
+        if passthrough
+            && (layout.input_control_points != layout.output_control_points || input != output)
+        {
+            return Err(ShaderError::unsupported(
+                program.offset,
+                "DXBC hull passthrough control signature",
+            ));
+        }
+        let mut read_masks = [0u8; 32];
+        let mut constants = Vec::<ComputeConstantBuffer>::new();
+        let mut compiled = Vec::new();
+        for (kind, start, end) in phases {
+            let produced = if kind == HullPhaseKind::ControlPoint {
+                &output
+            } else {
+                &patch
+            };
+            let mut code = prefix.clone();
+            code.extend_from_slice(&words[start..end]);
+            let at = program.offset + (start - prefix.len()) * 4;
+            let parsed = Program::parse_hull_phase(
+                &code,
+                at,
+                kind,
+                layout.domain,
+                PhaseSignatures {
+                    input: &input,
+                    output: produced,
+                    patch: &patch,
+                    control_output: &output,
+                },
+            )?;
+            if parsed
+                .indexed_input
+                .rows
+                .iter()
+                .any(|&rows| rows != 0 && rows != layout.input_control_points)
+                || parsed
+                    .control_output
+                    .rows
+                    .iter()
+                    .any(|&rows| rows != 0 && rows != layout.output_control_points)
+            {
+                return Err(ShaderError::invalid(
+                    at,
+                    "DXBC hull control-point row count",
+                ));
+            }
+            for (slot, mask) in parsed.input_read.iter().enumerate() {
+                read_masks[slot] |= mask;
+            }
+            for &buffer in &parsed.constants {
+                if !constants.contains(&buffer) {
+                    if constants.iter().any(|other| other.slot == buffer.slot) {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC hull constant slot size mismatch",
+                        ));
+                    }
+                    constants.push(buffer);
+                }
+            }
+            compiled.push(HullPhase {
+                instances: if kind == HullPhaseKind::ControlPoint {
+                    layout.output_control_points
+                } else {
+                    parsed.hull.phase_instances.unwrap_or(1)
+                },
+                shader: Shader {
+                    stage: Stage::Hull(kind),
+                    downlevel: None,
+                    program: parsed,
+                    input: Vec::new(),
+                    output: Vec::new(),
+                },
+            });
+        }
+        if passthrough {
+            for param in &input {
+                read_masks[param.location as usize] |= param.mask;
+            }
+        }
+        constants.sort_unstable_by_key(|buffer| buffer.slot);
+        let mut signature_masks = [[0; 32]; 3];
+        for (masks, signature) in signature_masks.iter_mut().zip([&input, &output, &patch]) {
+            for param in signature {
+                masks[param.location as usize] |= param.mask;
+            }
+        }
+        let sizes = signature_masks.map(|masks| register_count(&masks));
+        let source = wgsl::emit_hull(layout, &compiled, constants.clone(), sizes, passthrough);
+        let phases = compiled
+            .iter()
+            .map(|phase| {
+                let Stage::Hull(kind) = phase.shader.stage else {
+                    unreachable!()
+                };
+                (kind, phase.instances)
+            })
+            .collect();
+        Ok(Self {
+            layout,
+            inputs: input,
+            outputs: output,
+            patch,
+            read_masks,
+            sizes,
+            constants,
+            phases,
+            source,
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    pub fn layout(&self) -> HullLayout {
+        self.layout
+    }
+    pub fn inputs(&self) -> &[Input] {
+        &self.inputs
+    }
+    pub fn control_points(&self) -> &[Input] {
+        &self.outputs
+    }
+    pub fn patch_constants(&self) -> &[Input] {
+        &self.patch
+    }
+    pub fn input_read_masks(&self) -> &[u8] {
+        &self.read_masks[..self.sizes[0] as usize]
+    }
+    pub fn register_counts(&self) -> [u32; 3] {
+        self.sizes
+    }
+    pub fn phases(&self) -> &[(HullPhaseKind, u32)] {
+        &self.phases
+    }
+    pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
+        &self.constants
+    }
+}
+
+#[derive(Default)]
+struct HullPrelude {
+    domain: Option<TessellationDomain>,
+    partitioning: Option<TessellationPartitioning>,
+    output: Option<TessellationOutput>,
+    inputs: Option<u32>,
+    controls: Option<u32>,
+    maximum: Option<f32>,
+}
+
+impl HullPrelude {
+    fn accept(&mut self, instruction: &[u32], at: usize) -> Result<bool, ShaderError> {
+        use TessellationOutput::*;
+        use TessellationPartitioning::*;
+        let token = instruction[0];
+        let code = token & 2047;
+        let controls = token >> 11 & 8191;
+        let invalid = || ShaderError::invalid(at, "invalid DXBC hull global declaration");
+        if token >> 31 != 0 || instruction.len() != 1 + usize::from(code == 152) {
+            return match code {
+                89 => Ok(false),
+                _ => Err(invalid()),
+            };
+        }
+        let duplicate = match code {
+            147 if (1..=32).contains(&controls) => self.inputs.replace(controls).is_some(),
+            148 if (1..=32).contains(&controls) => self.controls.replace(controls).is_some(),
+            149 => self
+                .domain
+                .replace(TessellationDomain::decode(controls, at)?)
+                .is_some(),
+            150 => self
+                .partitioning
+                .replace(match controls {
+                    1 => Integer,
+                    2 => Pow2,
+                    3 => FractionalOdd,
+                    4 => FractionalEven,
+                    _ => return Err(invalid()),
+                })
+                .is_some(),
+            151 => self
+                .output
+                .replace(match controls {
+                    1 => Points,
+                    2 => Lines,
+                    3 => TrianglesClockwise,
+                    4 => TrianglesCounterClockwise,
+                    _ => return Err(invalid()),
+                })
+                .is_some(),
+            152 if controls == 0 => {
+                let maximum = f32::from_bits(instruction[1]);
+                if !(1.0..=64.0).contains(&maximum) {
+                    return Err(invalid());
+                }
+                self.maximum.replace(maximum).is_some()
+            }
+            89 | 106 => return Ok(false),
+            _ => return Err(invalid()),
+        };
+        if duplicate {
+            return Err(invalid());
+        }
+        Ok(true)
+    }
+
+    fn finish(self, at: usize) -> Result<HullLayout, ShaderError> {
+        let (
+            Some(domain),
+            Some(partitioning),
+            Some(output),
+            Some(input_control_points),
+            Some(output_control_points),
+        ) = (
+            self.domain,
+            self.partitioning,
+            self.output,
+            self.inputs,
+            self.controls,
+        )
+        else {
+            return Err(ShaderError::invalid(
+                at,
+                "missing DXBC hull stage declarations",
+            ));
+        };
+        Ok(HullLayout {
+            domain,
+            partitioning,
+            output,
+            input_control_points,
+            output_control_points,
+            maximum_tessellation_factor: self.maximum.unwrap_or(64.0),
+        })
     }
 }

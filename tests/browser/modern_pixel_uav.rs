@@ -358,39 +358,73 @@ impl Probe {
         }
         map.unmap().map_err(js)?;
 
-        let (vertex, pixel) = modern_shader_bytes::typed_buffer_raster_shaders();
-        let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
-        let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
-        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
-        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        let make_srv = |channel: f32| {
-            let storage = device.create_buffer(BufferDesc {
-                byte_width: 16, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
-            }, Some(bytemuck::bytes_of(&[7f32, 0., channel, 9.]))).map_err(js)?;
-            device.create_typed_buffer_shader_resource_view(&storage, TypedFormat::R32Float, 1..3).map_err(js)
-        };
-        let vs_data = make_srv(0.25)?;
-        let ps_data = make_srv(0.5)?;
-        context.set_stage_buffer_resource(ResourceStage::Pixel, 0, Some(&ps_data)).map_err(js)?;
-        for (msaa, vertex, red) in [
-            (false, Some(&vs_data), 64u8),
-            (true, Some(&vs_data), 64),
-            (true, None, 0),
+        for (raw_structured, (vertex, pixel)) in [
+            (false, modern_shader_bytes::typed_buffer_raster_shaders()),
+            (true, modern_shader_bytes::raw_structured_raster_shaders()),
         ] {
-            let view = if msaa { &multisample_rtv } else { &rtv };
-            context.set_render_target(Some(view)).map_err(js)?;
-            context.set_stage_buffer_resource(ResourceStage::Vertex, 0, vertex).map_err(js)?;
-            context.clear_render_target_view(renderer, view, [0., 0., 1., 1.]).map_err(js)?;
-            context.draw(renderer, 3, 0).map_err(js)?;
-            if msaa {
-                context.resolve_texture_2d(renderer, (&target, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
+            let pixel = device.create_pixel_shader(&pixel).map_err(js)?;
+            context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            let make_srv = |layout: BufferLayout, values: &[f32]| {
+                let desc = BufferDesc {
+                    byte_width: (values.len() * 4) as u32,
+                    bind: BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                };
+                let bytes = Some(bytemuck::cast_slice(values));
+                if raw_structured {
+                    let storage = device.create_storage_buffer(desc, layout, bytes).map_err(js)?;
+                    let range = if layout == BufferLayout::Raw { 4..6 } else { 1..3 };
+                    device.create_buffer_shader_resource_view(&storage, range).map_err(js)
+                } else {
+                    let storage = device.create_buffer(desc, bytes).map_err(js)?;
+                    device.create_typed_buffer_shader_resource_view(&storage, TypedFormat::R32Float, 1..3).map_err(js)
+                }
+            };
+            let raw = [7f32, 8., 9., 7., 0., 0.25, 9., 9.];
+            let vs_data = make_srv(BufferLayout::Raw, if raw_structured { &raw } else { &[7f32, 0., 0.25, 9.] })?;
+            let structured = [7f32, 9., 0., 3., 0., 0.5, 8., 9.];
+            let ps_data = make_srv(BufferLayout::Structured {stride: 8}, if raw_structured { &structured } else { &[7f32, 0., 0.5, 9.] })?;
+            context.set_stage_buffer_resource(ResourceStage::Pixel, 0, Some(&ps_data)).map_err(js)?;
+            for (msaa, vertex, red) in [
+                (false, Some(&vs_data), 64u8),
+                (true, Some(&vs_data), 64),
+                (true, None, 0),
+            ] {
+                let view = if msaa { &multisample_rtv } else { &rtv };
+                context.set_render_target(Some(view)).map_err(js)?;
+                context.set_stage_buffer_resource(ResourceStage::Vertex, 0, vertex).map_err(js)?;
+                context.clear_render_target_view(renderer, view, [0., 0., 1., 1.]).map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                if msaa {
+                    context.resolve_texture_2d(renderer, (&target, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+                }
+                context.copy_texture_2d(renderer, &stage_tex, &target).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap()[..4] != [red, 128, 0, 255] {
+                    return Err(js(format!("VS/PS buffer t0, raw/structured={raw_structured}, 8x={msaa}, VS bound {}: {:?}", vertex.is_some(), map.bytes())));
+                }
+                map.unmap().map_err(js)?;
             }
-            context.copy_texture_2d(renderer, &stage_tex, &target).map_err(js)?;
-            let map = context.map_texture_2d(renderer, &stage_tex, 0, 0, MapMode::Read).await.map_err(js)?;
-            if map.bytes().unwrap()[..4] != [red, 128, 0, 255] {
-                return Err(js(format!("VS/PS typed t0, 8x={msaa}, VS bound {}: {:?}", vertex.is_some(), map.bytes())));
+            let view = if raw_structured {
+                device.create_buffer_unordered_access_view(&vs_data.resource(), 4..5)
+            } else {
+                device.create_typed_buffer_unordered_access_view(&vs_data.resource(), TypedFormat::R32Float, 1..2)
+            }.map_err(js)?;
+            context.set_stage_buffer_resource(ResourceStage::Vertex, 0, Some(&vs_data)).map_err(js)?;
+            context.set_output_merger(None, Some((1, &[OutputUavSlot {
+                view: Some(OutputUav::Buffer(&view)), initial_count: u32::MAX,
+            }]))).map_err(js)?;
+            if context.stage_buffer_resource(ResourceStage::Vertex, 0).is_some()
+                || context.stage_buffer_resource(ResourceStage::Pixel, 0).is_none()
+            {
+                return Err(js("Binding a buffer output did not evict just its aliased SRV"));
             }
-            map.unmap().map_err(js)?;
+            context.set_stage_buffer_resource(ResourceStage::Vertex, 0, Some(&vs_data)).map_err(js)?;
+            if context.stage_buffer_resource(ResourceStage::Vertex, 0).is_some() {
+                return Err(js("Buffer SRV displaced an aliased output"));
+            }
         }
         Ok(())
     }

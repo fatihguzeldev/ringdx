@@ -2359,26 +2359,51 @@ pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn typed_buffer_raster_shaders() -> (Vec<u8>, Vec<u8>) {
+    raster_buffer_shaders(false)
+}
+
+#[allow(dead_code)]
+pub fn raw_structured_raster_shaders() -> (Vec<u8>, Vec<u8>) {
+    raster_buffer_shaders(true)
+}
+
+fn raster_buffer_shaders(raw_structured: bool) -> (Vec<u8>, Vec<u8>) {
+    let mut vs = if raw_structured {
+        vec![0x0300_00a1, 0x0010_7000, 0] // ByteAddressBuffer t0
+    } else {
+        vec![0x0400_0858, 0x0010_7000, 0, 0x5555] // Buffer<float> t0
+    };
     #[rustfmt::skip]
-    let vs = [
-        0x0400_0858, 0x0010_7000, 0, 0x5555, // Buffer<float> t0
+    vs.extend([
         0x0300_005f, 0x0010_10f2, 0, // dcl_input v0
         0x0400_0067, 0x0010_20f2, 0, 1, // position
         0x0300_0065, 0x0010_20f2, 1, // color
         0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
         0x0800_0036, 0x0010_20f2, 1, 0x0000_4002, 0, 0, 0, 0x3f80_0000,
-        0x0a00_002d, 0x0010_2012, 1, 0x0000_4002, 1, 0, 0, 0, 0x0010_7006, 0,
-        0x0100_003e,
-    ];
+    ]);
+    if raw_structured {
+        vs.extend([0x0700_00a5, 0x0010_2012, 1, 0x4001, 4, 0x0010_7006, 0]);
+    } else {
+        vs.extend([0x0a00_002d, 0x0010_2012, 1, 0x4002, 1, 0, 0, 0, 0x0010_7006, 0]);
+    }
+    vs.push(0x0100_003e);
+    let mut ps = if raw_structured {
+        vec![0x0400_00a2, 0x0010_7000, 0, 8] // StructuredBuffer<float2> t0
+    } else {
+        vec![0x0400_0858, 0x0010_7000, 0, 0x5555] // Independent Buffer<float> t0
+    };
     #[rustfmt::skip]
-    let ps = [
-        0x0400_0858, 0x0010_7000, 0, 0x5555, // Independent Buffer<float> t0
+    ps.extend([
         0x0300_1062, 0x0010_10f2, 1,
         0x0300_0065, 0x0010_20f2, 0,
         0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 1,
-        0x0a00_002d, 0x0010_2022, 0, 0x0000_4002, 1, 0, 0, 0, 0x0010_7006, 0,
-        0x0100_003e,
-    ];
+    ]);
+    if raw_structured {
+        ps.extend([0x0900_00a7, 0x0010_2022, 0, 0x4001, 1, 0x4001, 4, 0x0010_7006, 0]);
+    } else {
+        ps.extend([0x0a00_002d, 0x0010_2022, 0, 0x4002, 1, 0, 0, 0, 0x0010_7006, 0]);
+    }
+    ps.push(0x0100_003e);
     let varyings = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
     (
         shader(0x0001_0050, &[("POSITION", 0, 0)], &varyings, &vs),

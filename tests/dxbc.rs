@@ -2036,20 +2036,24 @@ fn typed_buffer_reads_and_writes_share_storage_with_buffer_atomics() {
 
 #[test]
 fn raster_buffer_t0_does_not_alias_the_other_stage_or_vertex_capture() {
-    let (vs, ps) = fixtures::typed_buffer_raster_shaders();
-    let vs = Shader::parse(&vs, ShaderStage::Vertex).unwrap();
-    let ps = Shader::parse(&ps, ShaderStage::Pixel).unwrap();
-    let pipeline = Pipeline::link(&vs, &ps).unwrap();
-    let capture = vs.vertex_capture().unwrap();
-    assert_eq!(capture.program.storage_buffers()[0].slot, 1);
-    assert_eq!(capture.program.storage_buffers()[2].slot, 0);
-    for source in [pipeline.source(), capture.program.source()] {
-        let module = naga::front::wgsl::parse_str(source).unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
+    for (vs, ps) in [
+        fixtures::typed_buffer_raster_shaders(),
+        fixtures::raw_structured_raster_shaders(),
+    ] {
+        let vs = Shader::parse(&vs, ShaderStage::Vertex).unwrap();
+        let ps = Shader::parse(&ps, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vs, &ps).unwrap();
+        let capture = vs.vertex_capture().unwrap();
+        assert_eq!(capture.program.storage_buffers()[0].slot, 1);
+        assert_eq!(capture.program.storage_buffers()[2].slot, 0);
+        for source in [pipeline.source(), capture.program.source()] {
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
     }
 }

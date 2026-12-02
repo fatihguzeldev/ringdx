@@ -501,8 +501,11 @@ fn mip_count(first: &Image, view: &TextureView, max_size: u32) -> Result<u32> {
         CubeArray => depth != 0 && depth.is_multiple_of(6) && first.width() == first.height(),
         D2Array | D2MsArray | D3 => depth != 0,
     };
-    if !shape || first.width() > max_size || first.height() > max_size {
+    if !shape {
         return Err(RenderError::InvalidCall);
+    }
+    if first.width() > max_size || first.height() > max_size {
+        return Err(RenderError::Unsupported);
     }
     let spatial = first.width().max(first.height());
     let largest = if view.dimension == D3 {
@@ -515,14 +518,16 @@ fn mip_count(first: &Image, view: &TextureView, max_size: u32) -> Result<u32> {
     } else {
         u32::BITS - largest.leading_zeros()
     };
-    let mut offset = 0;
+    let mut offset = 0usize;
     for mip in 0..maximum {
         let layers = if view.dimension == D3 {
             (depth >> mip).max(1)
         } else {
             depth
         };
-        let end = offset + layers as usize;
+        let end = offset
+            .checked_add(layers as usize)
+            .ok_or(RenderError::InvalidCall)?;
         let images = view
             .levels
             .get(offset..end)

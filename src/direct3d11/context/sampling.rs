@@ -6,7 +6,7 @@ use crate::{
     },
     graphics::{
         AddressMode, Image,
-        modern::{TextureDimension, TextureView},
+        modern::{SamplerBinding, TextureDimension, TextureView},
     },
     shaders::{ShaderStage, dxbc::ResourceStage},
 };
@@ -31,7 +31,7 @@ pub(super) fn resource_index(stage: ResourceStage) -> Result<usize> {
 #[derive(Clone, Default)]
 pub(super) struct ResourceBindings {
     pub(super) views: [Vec<Option<ShaderResource>>; DRAW_RESOURCE_STAGES],
-    pub(super) samplers: [[Option<Rc<SamplerDesc>>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
+    pub(super) samplers: [[Option<Rc<SamplerBinding>>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
 }
 
 impl ResourceBindings {

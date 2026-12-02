@@ -62,7 +62,7 @@ pub(super) struct PreparedDraw {
     shader_resources: [Vec<Option<modern::StorageView>>; DRAW_RESOURCE_STAGES],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
-    samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
+    samplers: [[Option<modern::SamplerBinding>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
     viewport: modern::Viewport,
     output: DrawOutput,
 }
@@ -479,7 +479,7 @@ impl ContextState {
                     textures[stage]
                         .get(pair.texture_slot as usize)
                         .and_then(Option::as_ref),
-                    samplers[stage][pair.sampler_slot as usize],
+                    samplers[stage][pair.sampler_slot as usize].map(modern::SamplerBinding::desc),
                 )
             })
         {

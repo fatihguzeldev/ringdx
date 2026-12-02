@@ -100,7 +100,7 @@ pub struct Dispatch<'a> {
     pub unordered_access: &'a [Option<StorageView>],
     pub storage_textures: &'a [Option<StorageTexture<'a>>],
     pub textures: &'a [Option<TextureView>],
-    pub samplers: &'a [Option<SamplerDesc>],
+    pub samplers: &'a [Option<SamplerBinding>],
 }
 
 #[derive(Debug)]
@@ -276,7 +276,7 @@ pub struct StreamOutputQueryScope {
 #[derive(Clone, Copy)]
 pub struct TextureBindings<'a> {
     pub textures: &'a [Option<TextureView>],
-    pub samplers: &'a [Option<SamplerDesc>],
+    pub samplers: &'a [Option<SamplerBinding>],
 }
 
 #[derive(Clone, Copy)]
@@ -677,6 +677,39 @@ pub struct SamplerDesc {
     pub lod_max: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplerBinding {
+    desc: SamplerDesc,
+    max_anisotropy: Option<u8>,
+}
+
+impl SamplerBinding {
+    pub fn anisotropic(desc: SamplerDesc, max_anisotropy: u32) -> Option<Self> {
+        (matches!(max_anisotropy, 1..=16) && [desc.min, desc.mag, desc.mip] == [Filter::Linear; 3])
+            .then_some(Self {
+                desc,
+                max_anisotropy: Some(max_anisotropy as u8),
+            })
+    }
+
+    pub fn desc(self) -> SamplerDesc {
+        self.desc
+    }
+
+    pub fn max_anisotropy(self) -> Option<u8> {
+        self.max_anisotropy
+    }
+}
+
+impl From<SamplerDesc> for SamplerBinding {
+    fn from(desc: SamplerDesc) -> Self {
+        Self {
+            desc,
+            max_anisotropy: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ColorOutput {
     pub blend: Option<[Blend; 2]>,
@@ -818,7 +851,7 @@ pub struct Draw<'a> {
     pub pixel_uavs: &'a [Option<StorageView>],
     pub buffer_srvs: [&'a [Option<StorageView>]; 2],
     pub pixel_storage_textures: &'a [Option<StorageTextureView>],
-    pub samplers: [&'a [Option<SamplerDesc>]; 2],
+    pub samplers: [&'a [Option<SamplerBinding>]; 2],
     pub indices: Option<&'a IndexBuffer>,
     pub range: Range<u32>,
     pub base_vertex: i32,

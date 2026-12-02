@@ -9,9 +9,9 @@ use crate::{
     graphics::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
-            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc, StorageView,
-            TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureBindings, TextureComponent,
-            TextureDimension, TextureView,
+            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerBinding, SamplerDesc,
+            StorageView, TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureBindings,
+            TextureComponent, TextureDimension, TextureView,
         },
     },
     shaders::dxbc::{
@@ -56,7 +56,7 @@ fn view<'a>(draw: &'a Draw<'_>, stage: ResourceStage, slot: u32) -> Option<&'a T
         .as_ref()
 }
 
-fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerDesc> {
+fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerBinding> {
     draw.samplers[stage_index(stage)]
         .get(slot as usize)
         .copied()
@@ -209,7 +209,7 @@ pub(super) fn validate(
             return Err(RenderError::Unsupported);
         }
         sampler_counts[stage_index(binding.stage)] += 1;
-        if let Some(desc) = sampler(draw, binding.stage, binding.slot) {
+        if let Some(desc) = sampler(draw, binding.stage, binding.slot).map(SamplerBinding::desc) {
             if [desc.u, desc.v, desc.w].contains(&AddressMode::Border) {
                 return Err(RenderError::Unsupported);
             }
@@ -512,7 +512,7 @@ pub(in crate::webgpu) struct Bindings {
     views: Vec<Option<View>>,
     storage: [Option<uav::Key>; 8],
     srvs: [Vec<Option<srv::View>>; 2],
-    samplers: Vec<Option<SamplerDesc>>,
+    samplers: Vec<Option<SamplerBinding>>,
 }
 
 impl Bindings {
@@ -550,7 +550,7 @@ impl Bindings {
         &self,
         program: Resources<'_>,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
-        sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+        sampler: impl Fn(SamplerUse) -> Option<SamplerBinding>,
         storage: &[Option<uav::Key>; 8],
     ) -> bool {
         &self.storage == storage
@@ -599,7 +599,7 @@ impl Bindings {
 pub(super) struct Cache {
     specialized: HashMap<SampleArrays, SampleArrayProgram>,
     zero: HashMap<(TextureDimension, TextureComponent), wgpu::TextureView>,
-    samplers: Vec<(SamplerDesc, wgpu::Sampler)>,
+    samplers: Vec<(SamplerBinding, wgpu::Sampler)>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
 }
 
@@ -612,25 +612,28 @@ impl Cache {
         }
     }
 
-    fn sampler(&mut self, device: &wgpu::Device, desc: Option<SamplerDesc>) -> wgpu::Sampler {
-        let desc = desc.unwrap_or(SamplerDesc {
-            min: Filter::Linear,
-            mag: Filter::Linear,
-            mip: Filter::Linear,
-            u: AddressMode::Clamp,
-            v: AddressMode::Clamp,
-            w: AddressMode::Clamp,
-            lod_min: 0.,
-            lod_max: f32::MAX,
+    fn sampler(&mut self, device: &wgpu::Device, binding: Option<SamplerBinding>) -> wgpu::Sampler {
+        let binding = binding.unwrap_or_else(|| {
+            SamplerDesc {
+                min: Filter::Linear,
+                mag: Filter::Linear,
+                mip: Filter::Linear,
+                u: AddressMode::Clamp,
+                v: AddressMode::Clamp,
+                w: AddressMode::Clamp,
+                lod_min: 0.,
+                lod_max: f32::MAX,
+            }
+            .into()
         });
-        if let Some((_, sampler)) = self.samplers.iter().find(|(key, _)| *key == desc) {
+        if let Some((_, sampler)) = self.samplers.iter().find(|(key, _)| *key == binding) {
             return sampler.clone();
         }
         if self.samplers.len() == 32 {
             self.samplers.clear();
         }
-        let sampler = create_sampler(device, desc);
-        self.samplers.push((desc, sampler.clone()));
+        let sampler = create_sampler(device, binding);
+        self.samplers.push((binding, sampler.clone()));
         sampler
     }
 }
@@ -840,7 +843,7 @@ impl Renderer {
         program: Resources<'_>,
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
-        sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+        sampler: impl Fn(SamplerUse) -> Option<SamplerBinding>,
         storage: StorageInputs<'_, '_>,
     ) -> Result<Rc<Bindings>> {
         let feature = self.device.features();
@@ -853,7 +856,7 @@ impl Renderer {
             }
         }
         for &binding in program.samplers {
-            if let Some(desc) = sampler(binding) {
+            if let Some(desc) = sampler(binding).map(SamplerBinding::desc) {
                 if [desc.u, desc.v, desc.w].contains(&AddressMode::Border) {
                     return Err(RenderError::Unsupported);
                 }
@@ -873,7 +876,7 @@ impl Renderer {
         program: Resources<'_>,
         layout: &wgpu::BindGroupLayout,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
-        sampler: impl Fn(SamplerUse) -> Option<SamplerDesc>,
+        sampler: impl Fn(SamplerUse) -> Option<SamplerBinding>,
         storage: StorageInputs<'_, '_>,
     ) -> Result<Rc<Bindings>> {
         let StorageInputs {
@@ -1133,7 +1136,8 @@ fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {
     }
 }
 
-fn create_sampler(device: &wgpu::Device, desc: SamplerDesc) -> wgpu::Sampler {
+fn create_sampler(device: &wgpu::Device, binding: SamplerBinding) -> wgpu::Sampler {
+    let desc = binding.desc();
     let filter = |f| match f {
         Filter::Point => wgpu::FilterMode::Nearest,
         Filter::Linear => wgpu::FilterMode::Linear,
@@ -1157,6 +1161,7 @@ fn create_sampler(device: &wgpu::Device, desc: SamplerDesc) -> wgpu::Sampler {
         },
         lod_min_clamp: desc.lod_min.max(0.),
         lod_max_clamp: desc.lod_max.max(0.),
+        anisotropy_clamp: u16::from(binding.max_anisotropy().unwrap_or(1)),
         ..Default::default()
     })
 }

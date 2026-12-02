@@ -1199,19 +1199,49 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
         ready(process.invoke(&mut host, &mut backend, depth, 7, &[decoded])).unwrap();
         assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
 
-        let raw = [0x15u32, 1, 2, 3, 0, 1, 1, 0, 0, 0, 0, 0, f32::MAX.to_bits()]
+        let mut previous = 0;
+        for (filter, max_anisotropy) in [(0x15u32, 1), (0x55, 1), (0x55, 4), (0x55, 16)] {
+            let raw = [
+                filter,
+                1,
+                2,
+                3,
+                0,
+                max_anisotropy,
+                1,
+                0,
+                0,
+                0,
+                0,
+                (-f32::MAX).to_bits(),
+                f32::MAX.to_bits(),
+            ]
             .map(u32::to_le_bytes)
             .concat();
-        let desc = host.store(64, &raw);
-        ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])).unwrap();
-        let sampler = memory::pointer(&host, out).unwrap();
-        let size = memory::pointer_bytes(&host);
-        let binding = host.store(160, &sampler.to_le_bytes()[..size]);
-        ready(process.invoke(&mut host, &mut backend, context, 10, &[3, 1, binding])).unwrap();
-        ready(process.invoke(&mut host, &mut backend, context, 75, &[3, 1, out])).unwrap();
-        assert_eq!(memory::pointer(&host, out).unwrap(), sampler);
-        ready(process.invoke(&mut host, &mut backend, sampler, 7, &[decoded])).unwrap();
-        assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
+            let desc = host.store(64, &raw);
+            ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])).unwrap();
+            let sampler = memory::pointer(&host, out).unwrap();
+            assert_ne!(sampler, previous);
+            previous = sampler;
+            ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), sampler);
+            let size = memory::pointer_bytes(&host);
+            let binding = host.store(160, &sampler.to_le_bytes()[..size]);
+            ready(process.invoke(&mut host, &mut backend, context, 10, &[3, 1, binding])).unwrap();
+            ready(process.invoke(&mut host, &mut backend, context, 75, &[3, 1, out])).unwrap();
+            assert_eq!(memory::pointer(&host, out).unwrap(), sampler);
+            ready(process.invoke(&mut host, &mut backend, sampler, 7, &[decoded])).unwrap();
+            assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
+        }
+        let desc = host.base + 64;
+        for invalid in [0u32, 17, 257, u32::MAX] {
+            let max_anisotropy = host.base + 64 + 20;
+            memory::bytes(&mut host, max_anisotropy, &invalid.to_le_bytes()).unwrap();
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
     }
 }
 

@@ -1,18 +1,22 @@
 use super::{Device, Error, FeatureLevel, Result, state_cache::StateCache};
-use crate::graphics::AddressMode;
+use crate::graphics::{AddressMode, modern::SamplerBinding};
 use std::rc::Rc;
 
 pub use crate::graphics::modern::SamplerDesc;
 
-type Key = [u32; 8];
-pub(super) type SamplerCache = StateCache<Key, SamplerDesc>;
+type Key = [u32; 9];
+pub(super) type SamplerCache = StateCache<Key, SamplerBinding>;
 
 #[derive(Clone)]
-pub struct SamplerState(pub(super) Device, pub(super) Rc<SamplerDesc>);
+pub struct SamplerState(pub(super) Device, pub(super) Rc<SamplerBinding>);
 
 impl SamplerState {
     pub fn desc(&self) -> SamplerDesc {
-        *self.1
+        self.1.desc()
+    }
+
+    pub fn max_anisotropy(&self) -> Option<u8> {
+        self.1.max_anisotropy()
     }
 
     pub fn device(&self) -> Device {
@@ -26,13 +30,35 @@ impl SamplerState {
 
 impl Device {
     pub fn create_sampler_state(&self, desc: SamplerDesc) -> Result<SamplerState> {
+        self.create_sampler(desc, None)
+    }
+
+    pub fn create_anisotropic_sampler_state(
+        &self,
+        desc: SamplerDesc,
+        max_anisotropy: u32,
+    ) -> Result<SamplerState> {
+        self.create_sampler(desc, Some(max_anisotropy))
+    }
+
+    fn create_sampler(
+        &self,
+        desc: SamplerDesc,
+        max_anisotropy: Option<u32>,
+    ) -> Result<SamplerState> {
         self.dxgi_device().check_live()?;
+        let binding = match max_anisotropy {
+            Some(max) => SamplerBinding::anisotropic(desc, max).ok_or(Error::INVALID_ARGUMENT)?,
+            None => desc.into(),
+        };
         if !desc.lod_min.is_finite()
             || !desc.lod_max.is_finite()
             || desc.lod_min > desc.lod_max
             || self.feature_level().is_some_and(|level| {
-                level <= FeatureLevel::Level9_3
-                    && (desc.lod_min.fract() != 0.0 || desc.lod_max != f32::MAX)
+                (level <= FeatureLevel::Level9_3
+                    && (desc.lod_min.fract() != 0.0 || desc.lod_max != f32::MAX))
+                    || (level == FeatureLevel::Level9_1
+                        && binding.max_anisotropy().is_some_and(|max| max > 2))
             })
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -50,8 +76,9 @@ impl Device {
             desc.w as u32,
             lod_bits(desc.lod_min),
             lod_bits(desc.lod_max),
+            u32::from(binding.max_anisotropy().unwrap_or_default()),
         ];
-        let desc = self.context_state().samplers.intern(key, desc)?;
-        Ok(SamplerState(self.clone(), desc))
+        let binding = self.context_state().samplers.intern(key, binding)?;
+        Ok(SamplerState(self.clone(), binding))
     }
 }

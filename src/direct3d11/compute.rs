@@ -1,12 +1,14 @@
 use super::{
     Buffer, BufferBind, BufferLayout, BufferUsage, Device, Error, FeatureLevel, ImmediateContext,
-    Result, SamplerDesc, SamplerState, ShaderResourceView, resources::BufferStorage,
-    shader::shader_error, texture::ViewState,
+    Result, SamplerState, ShaderResourceView, resources::BufferStorage, shader::shader_error,
+    texture::ViewState,
 };
 use crate::{
     graphics::{
         Image, Renderer, TypedFormat,
-        modern::{BufferMemory, Dispatch, DispatchGroups, StorageTexture, StorageView},
+        modern::{
+            BufferMemory, Dispatch, DispatchGroups, SamplerBinding, StorageTexture, StorageView,
+        },
     },
     shaders::dxbc,
 };
@@ -298,7 +300,7 @@ pub(super) struct ComputeBindings {
     shader: Option<Rc<dxbc::ComputeShader>>,
     constants: [Option<Rc<BufferStorage>>; CONSTANTS],
     resources: Vec<Option<ShaderResource>>,
-    samplers: [Option<Rc<SamplerDesc>>; SAMPLERS],
+    samplers: [Option<Rc<SamplerBinding>>; SAMPLERS],
     outputs: [Option<Rc<View>>; OUTPUTS],
     texture_outputs: [Option<Rc<typed::TypedView>>; OUTPUTS],
 }

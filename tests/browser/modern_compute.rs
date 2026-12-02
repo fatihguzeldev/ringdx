@@ -115,8 +115,106 @@ impl Probe {
             map.unmap().map_err(js)?;
         }
         verify_gpu_index_draw(&mut self.renderer, &device, &output).await?;
-        verify_gpu_uniform_draws(&mut self.renderer, &device).await
+        verify_gpu_uniform_draws(&mut self.renderer, &device).await?;
+        verify_indirect_dispatch(&mut self.renderer, &device).await
     }
+}
+
+async fn verify_indirect_dispatch(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{
+        BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode,
+    };
+
+    let context = device.immediate_context();
+    let layout = BufferLayout::Structured { stride: 4 };
+    let desc = BufferDesc {
+        byte_width: 64,
+        bind: BufferBind::UNORDERED_ACCESS,
+        usage: BufferUsage::Default,
+    };
+    let mut initial = [99u32; 16];
+    initial[1..4].copy_from_slice(&[0, 1, 1]);
+    let args = device
+        .create_indirect_buffer(desc, Some(layout), Some(bytemuck::bytes_of(&initial)))
+        .map_err(js)?;
+    let output = device
+        .create_storage_buffer(desc, layout, Some(bytemuck::bytes_of(&initial)))
+        .map_err(js)?;
+    let update_args = device
+        .create_buffer_unordered_access_view(&args, 1..2)
+        .map_err(js)?;
+    let write_alias = device
+        .create_buffer_unordered_access_view(&args, 4..13)
+        .map_err(js)?;
+    let write_output = device
+        .create_buffer_unordered_access_view(&output, 4..13)
+        .map_err(js)?;
+    let produce = device
+        .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(2))
+        .map_err(js)?;
+    let consume = device
+        .create_compute_shader(&modern_shader_bytes::compute_fill_shader())
+        .map_err(js)?;
+    let staging_desc = BufferDesc {
+        byte_width: 64,
+        bind: BufferBind(0),
+        usage: BufferUsage::Staging(CpuAccess::Read),
+    };
+
+    let mut deferred = device.create_deferred_context().map_err(js)?;
+    deferred.set_compute_shader(Some(&produce)).map_err(js)?;
+    deferred
+        .set_compute_unordered_access_view(0, Some(&update_args))
+        .map_err(js)?;
+    deferred.dispatch([1, 1, 1]).map_err(js)?;
+    deferred.set_compute_shader(Some(&consume)).map_err(js)?;
+    deferred
+        .set_compute_unordered_access_view(0, Some(&write_output))
+        .map_err(js)?;
+    if deferred.dispatch_indirect(&args, 2) != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+        || deferred.dispatch_indirect(&output, 4)
+            != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+    {
+        return Err(js("indirect dispatch accepted invalid arguments"));
+    }
+    deferred.dispatch_indirect(&args, 4).map_err(js)?;
+    deferred
+        .set_compute_unordered_access_view(0, Some(&write_alias))
+        .map_err(js)?;
+    deferred.dispatch_indirect(&args, 4).map_err(js)?;
+    let list = deferred.finish_command_list().map_err(js)?;
+    let reads = renderer.statistics().readbacks;
+    context.execute_command_list(renderer, &list).map_err(js)?;
+
+    let dest = device.create_buffer(staging_desc, None).map_err(js)?;
+    for (buffer, changed_args) in [(&output, false), (&args, true)] {
+        context
+            .copy_buffer_with_renderer(renderer, &dest, buffer)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != reads + u64::from(changed_args) {
+            return Err(js("indirect dispatch performed an intermediate readback"));
+        }
+        let map = context
+            .map_buffer_with_renderer(renderer, &dest, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let mut expected = initial;
+        expected[1] = if changed_args { 2 } else { 0 };
+        for (id, word) in expected[4..12].iter_mut().enumerate() {
+            *word = 7 + id as u32;
+        }
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "indirect dispatch returned unexpected output: {:?}",
+                map.bytes()
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
+    Ok(())
 }
 
 async fn verify_gpu_index_draw(

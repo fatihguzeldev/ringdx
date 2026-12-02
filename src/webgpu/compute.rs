@@ -2,7 +2,7 @@ use super::{Renderer, Result};
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferMemory, Dispatch, StorageView},
+        modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
     },
     shaders::dxbc::{ComputeShader, STORAGE_BOUNDS_BINDING, StorageAccess, StorageUse},
 };
@@ -28,7 +28,12 @@ pub(super) struct State {
 pub(super) struct Command {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
-    groups: [u32; 3],
+    groups: Workgroups,
+}
+
+enum Workgroups {
+    Direct([u32; 3]),
+    Indirect { buffer: wgpu::Buffer, offset: u64 },
 }
 
 struct Compiled {
@@ -62,7 +67,7 @@ struct PaddedUniform {
 impl Renderer {
     pub(super) fn run_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<()> {
         self.live()?;
-        if dispatch.groups.contains(&0) {
+        if matches!(dispatch.groups, DispatchGroups::Direct(groups) if groups.contains(&0)) {
             return Ok(());
         }
         validate(dispatch, &self.limits)?;
@@ -87,6 +92,38 @@ impl Renderer {
     }
 
     pub(super) fn prepare_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<Command> {
+        let groups = match dispatch.groups {
+            DispatchGroups::Direct(groups) => Workgroups::Direct(groups),
+            DispatchGroups::Indirect { buffer, offset } => {
+                let aliased = dispatch.shader.storage_buffers().iter().any(|&storage| {
+                    storage.access == StorageAccess::ReadWrite
+                        && storage_view(dispatch, storage)
+                            .is_some_and(|view| view.buffer.id() == buffer.id())
+                });
+                let source = self.realize_buffer_memory(buffer)?;
+                if aliased {
+                    self.flush()?;
+                    let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D indirect dispatch arguments"),
+                        size: 12,
+                        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    encoder.copy_buffer_to_buffer(&source, u64::from(offset), &copy, 0, 12);
+                    self.queue.submit([encoder.finish()]);
+                    Workgroups::Indirect {
+                        buffer: copy,
+                        offset: 0,
+                    }
+                } else {
+                    Workgroups::Indirect {
+                        buffer: source,
+                        offset: u64::from(offset),
+                    }
+                }
+            }
+        };
         let shader = dispatch.shader;
         let mut buffers =
             Vec::with_capacity(shader.constant_buffers().len() + shader.storage_buffers().len());
@@ -187,7 +224,7 @@ impl Renderer {
         Ok(Command {
             pipeline: compiled.pipeline.clone(),
             group,
-            groups: dispatch.groups,
+            groups,
         })
     }
 
@@ -213,8 +250,7 @@ impl Renderer {
                     pass.set_bind_group(0, &command.group, &[]);
                     group = Some(&command.group);
                 }
-                let [x, y, z] = command.groups;
-                pass.dispatch_workgroups(x, y, z);
+                command.dispatch(&mut pass);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -280,8 +316,16 @@ impl Command {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
-        let [x, y, z] = self.groups;
-        pass.dispatch_workgroups(x, y, z);
+        self.dispatch(&mut pass);
+    }
+
+    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
+        match &self.groups {
+            Workgroups::Direct([x, y, z]) => pass.dispatch_workgroups(*x, *y, *z),
+            Workgroups::Indirect { buffer, offset } => {
+                pass.dispatch_workgroups_indirect(buffer, *offset)
+            }
+        }
     }
 }
 
@@ -402,10 +446,8 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         .zip(group_limits)
         .any(|(size, limit)| size > limit)
         || group.into_iter().product::<u32>() > limits.max_compute_invocations_per_workgroup
-        || dispatch
-            .groups
-            .into_iter()
-            .any(|count| count > limits.max_compute_workgroups_per_dimension)
+        || matches!(dispatch.groups, DispatchGroups::Direct(groups)
+            if groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension))
         || storage_count > limits.max_storage_buffers_per_shader_stage
         || shader.constant_buffers().len() as u32 + bounds
             > limits.max_uniform_buffers_per_shader_stage
@@ -414,6 +456,12 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
                 || STORAGE_BOUNDS_BINDING >= limits.max_bindings_per_bind_group)
     {
         return Err(RenderError::Unsupported);
+    }
+    if let DispatchGroups::Indirect { buffer, offset } = dispatch.groups
+        && (!offset.is_multiple_of(4)
+            || offset.checked_add(12).is_none_or(|end| end > buffer.size()))
+    {
+        return Err(RenderError::InvalidCall);
     }
     for constant in shader.constant_buffers() {
         if u64::from(constant.registers) * 16 > limits.max_uniform_buffer_binding_size {

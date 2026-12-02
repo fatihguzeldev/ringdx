@@ -5,7 +5,7 @@ use super::{
 use crate::{
     graphics::{
         Renderer,
-        modern::{Dispatch, StorageView},
+        modern::{Dispatch, DispatchGroups, StorageView},
     },
     shaders::dxbc,
 };
@@ -264,6 +264,32 @@ impl ImmediateContext {
         if groups.contains(&0) {
             return Ok(());
         }
+        self.submit_dispatch(renderer, DispatchGroups::Direct(groups))
+    }
+
+    pub fn dispatch_indirect(
+        &self,
+        renderer: &mut impl Renderer,
+        arguments: &Buffer,
+        byte_offset: u32,
+    ) -> Result<()> {
+        self.0.check_compute()?;
+        self.0.dxgi_device().check_renderer(renderer)?;
+        arguments.check_indirect(&self.0, byte_offset, 12)?;
+        self.submit_dispatch(
+            renderer,
+            DispatchGroups::Indirect {
+                buffer: &arguments.1.memory,
+                offset: byte_offset,
+            },
+        )
+    }
+
+    fn submit_dispatch(
+        &self,
+        renderer: &mut impl Renderer,
+        groups: DispatchGroups<'_>,
+    ) -> Result<()> {
         let bindings = self.context_state().bindings.borrow();
         let compute = &bindings.compute;
         let shader = compute.shader.as_ref().ok_or(Error::INVALID_CALL)?;

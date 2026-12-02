@@ -34,6 +34,7 @@ enum Work {
         instances: Range<u32>,
     },
     Dispatch([u32; 3]),
+    DispatchIndirect(Buffer, u32),
 }
 
 pub struct DeferredContext {
@@ -244,6 +245,12 @@ impl DeferredContext {
         self.record_work(Work::Dispatch(groups))
     }
 
+    pub fn dispatch_indirect(&mut self, arguments: &Buffer, byte_offset: u32) -> Result<()> {
+        self.context.0.check_compute()?;
+        arguments.check_indirect(&self.context.0, byte_offset, 12)?;
+        self.record_work(Work::DispatchIndirect(arguments.clone(), byte_offset))
+    }
+
     fn record_draw(
         &mut self,
         range: Range<u32>,
@@ -423,6 +430,9 @@ impl ImmediateContext {
                             )?;
                         }
                         Work::Dispatch(groups) => self.dispatch(renderer, *groups)?,
+                        Work::DispatchIndirect(buffer, offset) => {
+                            self.dispatch_indirect(renderer, buffer, *offset)?;
+                        }
                     }
                 }
             }

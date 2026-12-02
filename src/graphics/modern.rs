@@ -57,9 +57,18 @@ pub struct StorageView {
     pub size: u32,
 }
 
+#[derive(Clone, Copy)]
+pub enum DispatchGroups<'a> {
+    Direct([u32; 3]),
+    Indirect {
+        buffer: &'a BufferMemory,
+        offset: u32,
+    },
+}
+
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
-    pub groups: [u32; 3],
+    pub groups: DispatchGroups<'a>,
     pub constants: &'a [Option<BufferMemory>],
     pub shader_resources: &'a [Option<StorageView>],
     pub unordered_access: &'a [Option<StorageView>],

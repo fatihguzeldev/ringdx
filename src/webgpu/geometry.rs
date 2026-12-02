@@ -3,8 +3,8 @@ use crate::{
     graphics::{
         RenderError,
         modern::{
-            BufferData, BufferMemory, Dispatch, Draw, GeometryDraw, StorageView, VertexFormat,
-            VertexStream,
+            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
+            VertexFormat, VertexStream,
         },
         programmable::IndexWidth,
     },
@@ -101,7 +101,7 @@ impl Renderer {
         let dispatch = grid(records, self.limits.max_compute_workgroups_per_dimension)?;
         self.prepare_compute(&Dispatch {
             shader: &plan.capture,
-            groups: [dispatch[0], dispatch[1], 1],
+            groups: DispatchGroups::Direct([dispatch[0], dispatch[1], 1]),
             constants: geometry.vertex_constants,
             shader_resources: &[view(capture_input)],
             unordered_access: &[view(capture_memory)],

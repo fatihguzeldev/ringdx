@@ -92,6 +92,7 @@ impl BufferLayout {
 pub(super) struct BufferStorage {
     pub(super) desc: BufferDesc,
     pub(super) layout: Option<BufferLayout>,
+    pub(super) indirect: bool,
     pub(super) memory: BufferMemory,
     mapped: Cell<bool>,
 }
@@ -138,6 +139,21 @@ impl Buffer {
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }
+    pub(super) fn check_indirect(&self, device: &Device, offset: u32, size: u32) -> Result<()> {
+        if !device.same_object(&self.0)
+            || !self.1.indirect
+            || !offset.is_multiple_of(4)
+            || offset
+                .checked_add(size)
+                .is_none_or(|end| end > self.desc().byte_width)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
     pub(super) fn capture_update(&self, device: &Device, bytes: &[u8]) -> Result<Rc<[u8]>> {
         device.dxgi_device().check_live()?;
         if !device.same_object(&self.0) || self.desc().usage != BufferUsage::Default {
@@ -152,7 +168,7 @@ impl Buffer {
 
 impl Device {
     pub fn create_buffer(&self, desc: BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
-        self.create_buffer_allocation(desc, None, initial)
+        self.create_buffer_allocation(desc, None, false, initial)
     }
 
     pub fn create_storage_buffer(
@@ -161,18 +177,44 @@ impl Device {
         layout: BufferLayout,
         initial: Option<&[u8]>,
     ) -> Result<Buffer> {
-        self.create_buffer_allocation(desc, Some(layout), initial)
+        self.create_buffer_allocation(desc, Some(layout), false, initial)
     }
 
-    fn create_buffer_allocation(
+    pub fn create_indirect_buffer(
         &self,
         desc: BufferDesc,
         layout: Option<BufferLayout>,
         initial: Option<&[u8]>,
     ) -> Result<Buffer> {
         self.dxgi_device().check_live()?;
+        if self
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level10_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        if !matches!(desc.usage, BufferUsage::Default | BufferUsage::Immutable)
+            || desc.bind.contains(BufferBind::CONSTANT)
+            || !desc.byte_width.is_multiple_of(4)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.create_buffer_allocation(desc, layout, true, initial)
+    }
+
+    fn create_buffer_allocation(
+        &self,
+        desc: BufferDesc,
+        layout: Option<BufferLayout>,
+        indirect: bool,
+        initial: Option<&[u8]>,
+    ) -> Result<Buffer> {
+        self.dxgi_device().check_live()?;
         let staging = matches!(desc.usage, BufferUsage::Staging(_));
-        if desc.byte_width == 0 || (desc.bind.0 == 0) != staging {
+        if desc.byte_width == 0
+            || (staging && desc.bind.0 != 0)
+            || (!staging && !indirect && desc.bind.0 == 0)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let shader = BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS;
@@ -222,6 +264,7 @@ impl Device {
             Rc::new(BufferStorage {
                 desc,
                 layout,
+                indirect,
                 memory: BufferMemory::new(bytes),
                 mapped: Cell::new(false),
             }),

@@ -69,6 +69,7 @@ impl Probe {
                 &vertex,
             )
             .map_err(js)?;
+        let source_layout = layout.clone();
         let points = [
             [-0.5f32, 0., 0.5, 1., 0., 0., 1.],
             [0.5, 0., 0.5, 0., 1., 0., 1.],
@@ -452,6 +453,41 @@ impl Probe {
             ));
         }
         map.unmap().map_err(js)?;
+
+        let predicate = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&predicate).map_err(js)?;
+        context.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+        context.set_render_target(None).map_err(js)?;
+        context.set_geometry_shader(Some(&capture)).map_err(js)?;
+        context.set_input_layout(Some(&source_layout)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&source), 28, 0).map_err(js)?;
+        for execute in [false, true] {
+            let feedback = make(10)?;
+            let staging = device.create_buffer(BufferDesc {
+                bind: BufferBind(0),
+                usage: BufferUsage::Staging(CpuAccess::Read),
+                ..feedback.desc()
+            }, None).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+            context.set_predication(Some(&predicate), execute).map_err(js)?;
+            context.draw_instanced(renderer, 1, 3, 0, 0).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let mut expected = [marker; 20];
+            if execute {
+                let red = 1f32.to_bits();
+                for primitive in expected[..18].chunks_exact_mut(6) {
+                    primitive.copy_from_slice(&[red, red, 0, red, 0, 0]);
+                }
+            }
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Predicated instanced geometry (execute {execute}): {:x?}", map.bytes().unwrap())));
+            }
+            map.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

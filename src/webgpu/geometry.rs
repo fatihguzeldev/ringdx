@@ -268,6 +268,11 @@ impl Renderer {
             )?;
             &scratch.vertex_output
         };
+        let draw_gate = match (bounds, draw.predicate) {
+            (Some(_), _) => 1,
+            (None, Some(_)) => 2,
+            (None, None) => 0,
+        };
         let valid_vertices = [draw.range.end - draw.range.start];
         let guarded_bounds = draw
             .predicate
@@ -305,7 +310,7 @@ impl Renderer {
                 page.primitives_per_instance,
                 plan.capture_register_count(),
                 page.first_primitive,
-                u32::from(bounds.is_some()),
+                draw_gate,
                 captured.map_or(0, |source| source.patch_count),
                 captured.map_or(0, |source| source.first_patch),
             ],
@@ -630,7 +635,7 @@ impl Renderer {
             primitives,
             stride,
             first_primitive,
-            use_draw_count,
+            draw_gate,
             patch_count,
             first_patch,
         ]: [u32; 7],
@@ -661,7 +666,7 @@ impl Renderer {
                         primitives,
                         stride,
                         first_primitive,
-                        use_draw_count,
+                        draw_gate,
                         patch_count,
                         first_patch,
                     ]),

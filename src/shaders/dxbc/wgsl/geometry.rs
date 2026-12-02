@@ -48,7 +48,7 @@ fn geom_id(row: u32) -> u32 {{
 struct GeometryParameters {{
     dispatch: {BITS},
     first_primitive: u32,
-    use_draw_count: u32,
+    draw_gate: u32,
     patch_count: u32,
     first_patch: u32,
 }}
@@ -83,8 +83,10 @@ fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     if id.x >= geom_config.x {{ return; }}
     let geom_invocation = geom_config.y + id.x;
     let geom_primitive_row = geom_invocation / {instances}u;
-    if geom_parameters.use_draw_count != 0u
-        && geom_primitive_row + geom_parameters.first_primitive >= geom_draw_vertices / {vertices_in}u {{
+    let beyond_draw = geom_parameters.draw_gate == 1u
+        && geom_primitive_row + geom_parameters.first_primitive >= geom_draw_vertices / {vertices_in}u;
+    let rejected_draw = geom_parameters.draw_gate == 2u && geom_draw_vertices == 0u;
+    if beyond_draw || rejected_draw {{
         geom_counts[geom_invocation] = 0u;
         return;
     }}{primitive_id}

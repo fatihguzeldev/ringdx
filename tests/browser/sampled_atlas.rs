@@ -338,6 +338,9 @@ impl Probe {
         ctx.set_shader_resource(ShaderStage::Pixel, 3, Some(&compressed))
             .map_err(js)?;
         check(renderer, expected + (1 - 4) * 4, false).await?;
-        check(renderer, expected + (1 - 4) * 4, true).await
+        check(renderer, expected + (1 - 4) * 4, true).await?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 0, Some(&compressed))
+            .map_err(js)?;
+        check(renderer, expected + (1 - 4) * 4 + (1 - 2), true).await
     }
 }

@@ -436,10 +436,20 @@ impl Resources<'_> {
     }
 
     fn native_samplers(self) -> impl Iterator<Item = SamplerUse> {
-        self.samplers
-            .iter()
-            .copied()
-            .filter(move |binding| self.atlas.retains_samplers() && binding.native)
+        self.samplers.iter().copied().filter(move |sampler| {
+            sampler.native
+                && (!self.atlas.enabled()
+                    || self.pairs.iter().any(|pair| {
+                        pair.stage == sampler.stage
+                            && pair.sampler_slot == sampler.slot
+                            && pair.filters
+                            && self.atlas.retains(pair.texture_binding())
+                            && self.textures.iter().any(|texture| {
+                                texture.binding() == pair.texture_binding()
+                                    && !texture.addressed_cube
+                            })
+                    }))
+        })
     }
 }
 

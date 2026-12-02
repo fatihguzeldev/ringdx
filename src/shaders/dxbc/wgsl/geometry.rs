@@ -19,7 +19,7 @@ pub(in crate::shaders::dxbc) fn emit_geometry(shader: &Shader) -> String {
                 "@group(0) @binding(19) var<storage, read> geom_patch_counts: array<{BITS}>;
 fn geom_id(row: u32) -> u32 {{
     if geom_parameters.patch_count == 0u {{
-        if geom_parameters.draw_gate == 3u {{ return row + geom_draw_arguments[3]; }}
+        if (geom_parameters.draw_gate & 3u) == 3u {{ return row + geom_draw_arguments[3]; }}
         let instances = geom_parameters.dispatch.z;
         return select(row, row % max(instances, 1u), instances != 0u);
     }}
@@ -58,6 +58,10 @@ struct GeometryParameters {{
 {patch_lookup}
 const geom_input_registers = {inputs}u;
 const geom_max_vertices = {vertices_out}u;
+fn geom_finish(invocation: u32, count: u32) {{
+    let measured = (geom_parameters.draw_gate & 4u) != 0u;
+    geom_counts[invocation] = count | select(0u, 0x80000000u, measured);
+}}
 fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: ptr<function, {output_array}>) -> u32 {{
     let first = (invocation * geom_max_vertices + count) * {output_stride}u;
     geom_output[first] = {BITS}(select(0u, 1u, restart), stream, 0u, 0u);
@@ -88,7 +92,7 @@ fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let geom_primitive_row = geom_invocation / {instances}u;
     let beyond_draw = (geom_parameters.draw_gate & 1u) != 0u
         && geom_primitive_row + geom_parameters.first_primitive >= geom_draw_arguments[0] / {vertices_in}u;
-    let rejected_draw = geom_parameters.draw_gate == 2u && geom_draw_arguments[0] == 0u;
+    let rejected_draw = (geom_parameters.draw_gate & 3u) == 2u && geom_draw_arguments[0] == 0u;
     if beyond_draw || rejected_draw {{
         geom_counts[geom_invocation] = 0u;
         return;
@@ -103,6 +107,6 @@ fn geometry_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     )
     .unwrap();
     emit_program(&mut result, shader);
-    result.push_str("    geom_counts[geom_invocation] = geom_count;\n}\n");
+    result.push_str("    geom_finish(geom_invocation, geom_count);\n}\n");
     result
 }

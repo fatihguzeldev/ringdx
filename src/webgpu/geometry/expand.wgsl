@@ -26,7 +26,8 @@ fn count_vertices(invocation: u32) -> u32 {
     let factor = params.segments.w;
     var strip = 0u;
     var count = 0u;
-    for (var vertex = 0u; vertex < counts[invocation]; vertex += 1u) {
+    let emitted = counts[invocation] & 0x7fffffffu;
+    for (var vertex = 0u; vertex < emitted; vertex += 1u) {
         let record = source[(first + vertex) * (params.segments.z + 1u)];
         if record.y != params.raster.z {
             continue;
@@ -104,7 +105,8 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
     let factor = params.segments.w;
     var dst = local_prefix[invocation] + group_prefix[invocation / 64u];
     var strip = 0u;
-    for (var local = 0u; local < counts[invocation]; local += 1u) {
+    let emitted = counts[invocation] & 0x7fffffffu;
+    for (var local = 0u; local < emitted; local += 1u) {
         let slot = first + local;
         let record = source[slot * (params.segments.z + 1u)];
         if record.y != params.raster.z {

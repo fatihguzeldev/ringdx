@@ -24,6 +24,7 @@ use wgpu::util::DeviceExt;
 
 mod passthrough;
 mod primitive_assembly;
+mod statistics;
 pub(super) mod stream_output;
 
 use primitive_assembly::INDEXED_ASSEMBLY_PAGE;
@@ -81,6 +82,7 @@ pub(super) struct State {
     strips: Option<Strips>,
     passthrough_count: Option<wgpu::ComputePipeline>,
     primitive_assembly: Option<wgpu::ComputePipeline>,
+    statistics: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<(*const GeometryShader, textures::SamplerSettings), Compiled>,
@@ -420,9 +422,23 @@ impl Renderer {
                 page.primitives_per_instance,
                 plan.capture_register_count(),
                 page.first_primitive,
-                draw_gate,
+                draw_gate | (u32::from(!draw.pipeline_statistics.is_empty()) << 2),
                 captured.map_or(0, |source| source.patch_count),
                 captured.map_or(0, |source| source.first_patch),
+            ],
+        )?;
+        let expansion = [invocations, shader.max_vertices(), registers, factor];
+        self.record_geometry_statistics(
+            &mut encoder,
+            draw.pipeline_statistics,
+            scratch,
+            &draw_bounds,
+            expansion,
+            [
+                shader.instances(),
+                corners,
+                u32::from(captured.is_none()),
+                u32::from(draw_gate == 3),
             ],
         )?;
 
@@ -452,7 +468,6 @@ impl Renderer {
                 raster_stream
                     .filter(|&stream| layer_output.is_none() || outputs & (1 << stream) != 0),
             );
-        let expansion = [invocations, shader.max_vertices(), registers, factor];
         for stream in streams {
             self.expand_geometry_stream(&mut encoder, scratch, expansion, stream, None)?;
             self.encode_stream_output(
@@ -465,6 +480,9 @@ impl Renderer {
             )?;
         }
         self.queue.submit([encoder.finish()]);
+        for scope in draw.pipeline_statistics {
+            self.mark_buffer_memory_written(scope);
+        }
         let Some(stream) = raster_stream else {
             return Ok(());
         };

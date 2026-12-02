@@ -232,7 +232,12 @@ pub fn qualify_feature_level(
 ) -> Result<FeatureLevel> {
     qualify_with(renderer, &Coverage::RINGDX, requested, |level, formats| {
         (level < FeatureLevel::Level9_2 || renderer.supports_counted_occlusion())
-            && (level < FeatureLevel::Level11_0 || level11_0::formats_qualify(formats, level))
+            && (level < FeatureLevel::Level11_0
+                || renderer.supports_d3d11_compute_limits()
+                    && renderer.supports_occlusion_predicates()
+                    && renderer.supports_pipeline_statistics()
+                    && renderer.timestamp_frequency().is_some_and(|hz| hz != 0)
+                    && level11_0::formats_qualify(formats, level))
     })
 }
 

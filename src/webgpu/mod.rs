@@ -1038,6 +1038,15 @@ impl Render for Renderer {
         self.supports_counted_occlusion()
     }
 
+    fn supports_d3d11_compute_limits(&self) -> bool {
+        self.limits.max_compute_invocations_per_workgroup >= 1024
+            && self.limits.max_compute_workgroup_size_x >= 1024
+            && self.limits.max_compute_workgroup_size_y >= 1024
+            && self.limits.max_compute_workgroup_size_z >= 64
+            && self.limits.max_compute_workgroups_per_dimension >= 65_535
+            && self.limits.max_compute_workgroup_storage_size >= 32 << 10
+    }
+
     fn draw_modern_with_occlusion(
         &mut self,
         draw: &crate::graphics::modern::Draw<'_>,

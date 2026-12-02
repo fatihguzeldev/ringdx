@@ -3,8 +3,65 @@ mod fixtures;
 
 use ringdx::shaders::{
     ShaderFault, ShaderStage,
-    dxbc::{ComponentType, Pipeline, Shader, SystemValue},
+    dxbc::{ComponentType, ConstantBuffer, Pipeline, Shader, SystemValue},
 };
+
+#[test]
+fn links_same_slot_constant_buffers_as_distinct_uniforms() {
+    let vertex = Shader::parse(&fixtures::constant_vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&fixtures::constant_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(
+        pipeline.constant_buffers(),
+        &[
+            ConstantBuffer {
+                stage: ShaderStage::Vertex,
+                slot: 1,
+                registers: 1
+            },
+            ConstantBuffer {
+                stage: ShaderStage::Pixel,
+                slot: 1,
+                registers: 1
+            },
+        ]
+    );
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let bindings = module
+        .global_variables
+        .iter()
+        .filter_map(|(_, global)| {
+            global
+                .binding
+                .as_ref()
+                .map(|binding| (binding.group, binding.binding))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bindings, [(0, 1), (0, 15)]);
+}
+
+#[test]
+fn rejects_a_constant_read_outside_the_declared_register_file() {
+    let mut pixel = fixtures::constant_pixel_shader();
+    let reference = [0x0020_8e46_u32, 1, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let offset = pixel
+        .windows(reference.len())
+        .position(|window| window == reference)
+        .unwrap();
+    pixel[offset + 8..offset + 12].copy_from_slice(&1u32.to_le_bytes());
+    let error = Shader::parse(&pixel, ShaderStage::Pixel).unwrap_err();
+    assert_eq!(error.fault, ShaderFault::Invalid);
+    assert_eq!(error.reason, "DXBC source is unavailable or unwritten");
+}
 
 #[test]
 fn links_shader_models_four_and_five_and_validates_generated_wgsl() {

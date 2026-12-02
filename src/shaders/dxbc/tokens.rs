@@ -89,7 +89,7 @@ pub(super) enum Storage {
 }
 
 impl Storage {
-    fn kind(self) -> StorageKind {
+    pub(super) fn kind(self) -> StorageKind {
         match self {
             Self::External(storage) => storage.kind,
             Self::Shared(storage) => storage.kind,
@@ -111,6 +111,48 @@ impl Storage {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum AtomicOp {
+    Add,
+    And,
+    Or,
+    Xor,
+    Exchange,
+    CompareExchange,
+    MinSigned,
+    MaxSigned,
+    MinUnsigned,
+    MaxUnsigned,
+}
+
+impl AtomicOp {
+    fn decode(code: u32) -> Self {
+        match code {
+            169 | 181 => Self::And,
+            170 | 182 => Self::Or,
+            171 | 183 => Self::Xor,
+            172 | 185 => Self::CompareExchange,
+            173 | 180 => Self::Add,
+            174 | 186 => Self::MaxSigned,
+            175 | 187 => Self::MinSigned,
+            176 | 188 => Self::MaxUnsigned,
+            177 | 189 => Self::MinUnsigned,
+            184 => Self::Exchange,
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Atomic {
+    pub operation: AtomicOp,
+    pub destination: Option<(Register, u8)>,
+    pub storage: Storage,
+    pub address: Source,
+    pub value: Source,
+    pub compare: Option<Source>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -362,6 +404,7 @@ pub(super) enum Step {
         value: Source,
         mask: u8,
     },
+    Atomic(Atomic),
     GeometryOutput {
         emit: bool,
         cut: bool,
@@ -1816,6 +1859,75 @@ impl Program {
                         value,
                         mask,
                     });
+                }
+                169..=177 | 180..=189 if stage == Stage::Compute && controls == 0 => {
+                    declarations = false;
+                    let operation = AtomicOp::decode(code);
+                    let destination = if code >= 180 {
+                        operands.optional_destination(at)?
+                    } else {
+                        None
+                    };
+                    if destination.is_some_and(|(_, mask)| mask.count_ones() != 1) {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC atomic destination must be scalar",
+                        ));
+                    }
+                    let resource = operands.operand()?;
+                    let storage = program
+                        .storage_at(resource.register)
+                        .filter(|binding| binding.writable())
+                        .ok_or_else(|| {
+                            ShaderError::invalid(at, "undeclared DXBC atomic storage")
+                        })?;
+                    if !matches!(resource.selection, Selection::Empty)
+                        || !matches!(resource.modifier, Modifier::Identity)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC atomic storage operand",
+                        ));
+                    }
+                    let address = operands.operand()?.source(at)?;
+                    let compare = if operation == AtomicOp::CompareExchange {
+                        Some(operands.operand()?.source(at)?)
+                    } else {
+                        None
+                    };
+                    let value = operands.operand()?.source(at)?;
+                    let address_mask = if matches!(storage.kind(), StorageKind::Raw) {
+                        1
+                    } else {
+                        3
+                    };
+                    for (source, mask) in [
+                        (Some(&address), address_mask),
+                        (compare.as_ref(), 1),
+                        (Some(&value), 1),
+                    ] {
+                        if let Some(source) = source {
+                            if !matches!(source.modifier, Modifier::Identity) {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "DXBC atomic operand modifier",
+                                ));
+                            }
+                            program.read(source, mask, &defined, &mut read_constants, at)?;
+                        }
+                    }
+                    if let Some(destination) = destination {
+                        program.write_destination(&mut defined, destination, &output_masks, at)?;
+                    }
+                    storage.mark_use(&mut used_storage, &mut used_shared);
+                    program.instructions.push(Step::Atomic(Atomic {
+                        operation,
+                        destination,
+                        storage,
+                        address,
+                        value,
+                        compare,
+                    }));
                 }
                 190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0 => {
                     if flow.active() {

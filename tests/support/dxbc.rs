@@ -224,6 +224,25 @@ pub fn compute_workgroup_exchange_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_structured_atomic_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_009e, 0x0011_e000, 0, 16, // dcl_uav_structured u0, stride 16
+        0x0200_0068, 1, // dcl_temps 1
+        0x0400_009b, 1, 1, 1, // dcl_thread_group 1, 1, 1
+        // atomic_iadd u0, l(0,0,0,0), l(3)
+        0x0a00_00ad, 0x0011_e000, 0, 0x0000_4002, 0, 0, 0, 0, 0x0000_4001, 3,
+        // imm_atomic_imin r0.x, u0, l(0,4,0,0), l(-8)
+        0x0c00_00bb, 0x0010_0012, 0, 0x0011_e000, 0, 0x0000_4002, 0, 4, 0, 0, 0x0000_4001, 0xffff_fff8,
+        // imm_atomic_cmp_exch r0.y, u0, l(0,8,0,0), l(4), l(9)
+        0x0e00_00b9, 0x0010_0022, 0, 0x0011_e000, 0, 0x0000_4002, 0, 8, 0, 0, 0x0000_4001, 4, 0x0000_4001, 9,
+        0x0900_00a8, 0x0011_e012, 0, 0x0000_4001, 0, 0x0000_4001, 12, 0x0010_000a, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_float_to_integer_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

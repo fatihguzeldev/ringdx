@@ -462,6 +462,25 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 }
                 continue;
             }
+            Step::Atomic(atomic) => {
+                let expression = compute::evaluate_atomic(result, atomic, i);
+                if let Some(destination) = atomic.destination {
+                    let index = capture_destination(result, destination.0, i, "");
+                    writeln!(result, "let atomic_old{i} = {expression};").unwrap();
+                    emit_write(
+                        result,
+                        destination,
+                        shader.stage,
+                        format!("{BITS}(atomic_old{i})"),
+                        false,
+                        format_args!("value{i}"),
+                        index.as_deref(),
+                    );
+                } else {
+                    writeln!(result, "{expression};").unwrap();
+                }
+                continue;
+            }
             Step::Store {
                 storage,
                 address,

@@ -5,6 +5,9 @@ use crate::shaders::dxbc::{
 };
 use std::fmt::Write;
 
+mod atomic;
+pub(super) use atomic::evaluate as evaluate_atomic;
+
 fn input(input: ComputeInput) -> (&'static str, &'static str, &'static str) {
     match input {
         ComputeInput::Dispatch => ("global_invocation_id", "cs_dispatch", "vec3<u32>"),
@@ -60,6 +63,10 @@ pub(super) fn storage_label(storage: Storage) -> String {
 }
 
 pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
+    emit_storage_buffer(result, storage, false);
+}
+
+fn emit_storage_buffer(result: &mut String, storage: StorageUse, atomic: bool) {
     let binding = storage.binding();
     let index = storage.bounds_index();
     let access = if storage.access == StorageAccess::ReadOnly {
@@ -67,9 +74,10 @@ pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
     } else {
         "read_write"
     };
+    let word = if atomic { "atomic<u32>" } else { "u32" };
     writeln!(
         result,
-        "@group(0) @binding({binding}) var<storage, {access}> cs_buffer{binding}: array<u32>;"
+        "@group(0) @binding({binding}) var<storage, {access}> cs_buffer{binding}: array<{word}>;"
     )
     .unwrap();
     emit_access(
@@ -79,6 +87,7 @@ pub(super) fn emit_storage(result: &mut String, storage: StorageUse) {
         &format!("cs_bounds[{index}]"),
         storage.kind,
         storage.access == StorageAccess::ReadWrite,
+        atomic,
     );
 }
 
@@ -89,6 +98,7 @@ fn emit_access(
     bounds: &str,
     kind: StorageKind,
     writable: bool,
+    atomic: bool,
 ) {
     writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
     match kind {
@@ -112,25 +122,36 @@ fn emit_access(
             .unwrap();
         }
     }
+    let item = format!("{buffer}[span.x + lane]");
+    let read = if atomic {
+        format!("atomicLoad(&{item})")
+    } else {
+        item.clone()
+    };
     writeln!(
         result,
         "fn cs_load{binding}(address: u32, offset: u32, mask: u32) -> {BITS} {{
     let span = cs_range{binding}(address, offset);
     var value = {BITS}(0u);
     for (var lane = 0u; lane < min(4u, span.y); lane++) {{
-        if ((1u << lane) & mask) != 0u {{ value[lane] = {buffer}[span.x + lane]; }}
+        if ((1u << lane) & mask) != 0u {{ value[lane] = {read}; }}
     }}
     return value;
 }}"
     )
     .unwrap();
     if writable {
+        let write = if atomic {
+            format!("atomicStore(&{item}, value[lane]);")
+        } else {
+            format!("{item} = value[lane];")
+        };
         writeln!(
             result,
             "fn cs_store{binding}(address: u32, offset: u32, value: {BITS}, count: u32) {{
     let span = cs_range{binding}(address, offset);
     for (var lane = 0u; lane < min(count, span.y); lane++) {{
-        {buffer}[span.x + lane] = value[lane];
+        {write}
     }}
 }}"
         )
@@ -140,18 +161,35 @@ fn emit_access(
 
 pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     let program = &shader.program;
+    let atomics = atomic::uses(shader);
     let mut result = String::new();
     emit_constants(&mut result, shader);
     if !program.storage.is_empty() {
         writeln!(result, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, 136>;").unwrap();
         for &storage in &program.storage {
-            emit_storage(&mut result, storage);
+            let binding = storage.binding();
+            let operations = atomics.get(&Some(binding));
+            emit_storage_buffer(&mut result, storage, operations.is_some());
+            if let Some(operations) = operations {
+                atomic::emit(
+                    &mut result,
+                    &binding.to_string(),
+                    &format!("cs_buffer{binding}"),
+                    operations,
+                );
+            }
         }
     }
     if !program.shared_memory.is_empty() {
+        let operations = atomics.get(&None);
+        let word = if operations.is_some() {
+            "atomic<u32>"
+        } else {
+            "u32"
+        };
         writeln!(
             result,
-            "var<workgroup> cs_shared: array<u32, {}>;",
+            "var<workgroup> cs_shared: array<{word}, {}>;",
             program.shared_words
         )
         .unwrap();
@@ -165,7 +203,11 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
                 &bounds,
                 shared.kind,
                 true,
+                operations.is_some(),
             );
+        }
+        if let Some(operations) = operations {
+            atomic::emit(&mut result, "_shared", "cs_shared", operations);
         }
     }
     emit_numeric_helpers(&mut result, &[shader]);

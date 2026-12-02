@@ -173,6 +173,49 @@ fn translates_original_fxc_workgroup_shader_at_full_precision() {
 }
 
 #[test]
+fn lowers_original_fxc_shared_atomics_without_changing_the_uav_type() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    let shader = ComputeShader::parse(fxc::WORKGROUP_ATOMICS).unwrap();
+    assert_eq!(shader.workgroup_storage_bytes(), 384 * 20);
+    assert_eq!(shader.storage_buffers().len(), 1);
+    let source = shader.source();
+    assert!(source.contains("var<workgroup> cs_shared: array<atomic<u32>, 1920>;"));
+    assert!(source.contains("var<storage, read_write> cs_buffer142: array<u32>;"));
+    assert!(source.contains("atomicOr(cell, value)"));
+    assert!(source.contains("atomicCompareExchangeWeak(cell, compare, value)"));
+    assert!(source.contains("atomicLoad(&cs_shared"));
+    assert!(source.contains("atomicStore(&cs_shared"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
+fn structured_uav_atomics_share_memory_with_regular_stores() {
+    use ringdx::shaders::dxbc::ComputeShader;
+
+    let shader = ComputeShader::parse(&fixtures::compute_structured_atomic_shader()).unwrap();
+    assert_eq!(shader.workgroup_storage_bytes(), 0);
+    let source = shader.source();
+    assert!(source.contains("var<storage, read_write> cs_buffer142: array<atomic<u32>>;"));
+    assert!(source.contains("atomicStore(&cs_buffer142"));
+    assert!(source.contains("min(bitcast<i32>(previous), bitcast<i32>(value))"));
+    assert!(source.contains("previous.exchanged || seen != compare"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn float_to_integer_clamps_overflow_and_clears_nan_before_float_conversion() {
     use ringdx::shaders::dxbc::ComputeShader;
 

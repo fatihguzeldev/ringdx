@@ -64,3 +64,6 @@ pub const FLOAT_TO_INTEGER: &[u8] = include_bytes!("dxbc_fxc/float_to_integer.dx
 
 // Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/cs2.dxbc.
 pub const WORKGROUP_SHARED: &[u8] = include_bytes!("dxbc_fxc/workgroup_shared.dxbc");
+
+// Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/cs4.dxbc.
+pub const WORKGROUP_ATOMICS: &[u8] = include_bytes!("dxbc_fxc/workgroup_atomics.dxbc");

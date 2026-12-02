@@ -202,6 +202,8 @@ impl Renderer {
             plan.hull.sampled_resources(),
             plan.domain.sampled_resources(),
         ];
+        let atlas =
+            reflections.map(|reflection| textures::needs_atlas(reflection.textures, &self.limits));
         let storage_declarations = [plan.hull.storage_buffers(), plan.domain.storage_buffers()];
         let mut uniforms = Vec::with_capacity(2);
         let mut spills = [0; 2];
@@ -285,10 +287,9 @@ impl Renderer {
             .retain(|_, program| program.owner.strong_count() != 0);
         let owner = plan;
         let biases = [
-            (reflections[0], pass.hull_resources),
-            (reflections[1], pass.domain_resources),
-        ]
-        .map(|(reflection, bindings)| textures::SamplerSettings::stage(reflection, bindings));
+            textures::SamplerSettings::stage_atlas(reflections[0], pass.hull_resources, atlas[0]),
+            textures::SamplerSettings::stage_atlas(reflections[1], pass.domain_resources, atlas[1]),
+        ];
         let key = (Rc::as_ptr(owner), biases.clone());
         if !self.tessellation.programs.contains_key(&key) && self.tessellation.programs.len() >= 64
         {
@@ -298,7 +299,7 @@ impl Renderer {
             .tessellation
             .programs
             .entry(key)
-            .or_insert_with(|| Compiled::new(&self.device, owner, &biases, spills));
+            .or_insert_with(|| Compiled::new(&self.device, owner, &biases, spills, atlas));
         let (hull, domain) = (program.hull.clone(), program.domain.clone());
         if hull.sampled.is_some()
             || domain.sampled.is_some()
@@ -720,6 +721,7 @@ impl Compiled {
         plan: &Rc<TessellationPipeline>,
         biases: &[textures::SamplerSettings; 2],
         spills: [u32; 2],
+        atlas: [bool; 2],
     ) -> Self {
         Self {
             owner: Rc::downgrade(plan),
@@ -729,7 +731,11 @@ impl Compiled {
                 "hull_main",
                 &[true, false, false],
                 (plan.hull.constant_buffers(), spills[0]),
-                (plan.hull.sampled_resources(), plan.hull.storage_buffers()),
+                (
+                    plan.hull.sampled_resources(),
+                    plan.hull.storage_buffers(),
+                    atlas[0],
+                ),
                 16,
             ),
             domain: Stage::new(
@@ -741,6 +747,7 @@ impl Compiled {
                 (
                     plan.domain.sampled_resources(),
                     plan.domain.storage_buffers(),
+                    atlas[1],
                 ),
                 if plan.domain.uses_primitive_id() {
                     32
@@ -767,7 +774,7 @@ impl Stage {
         entry: &str,
         storage: &[bool],
         (constants, spilled): (&[ComputeConstantBuffer], u32),
-        (resources, buffers): (SampledResources<'_>, &[StorageUse]),
+        (resources, buffers, atlas): (SampledResources<'_>, &[StorageUse], bool),
         config_bytes: u64,
     ) -> Self {
         let mut entries: Vec<_> = storage
@@ -788,7 +795,7 @@ impl Stage {
             label: Some(entry),
             entries: &entries,
         });
-        let sampled = textures::stage_layout(device, resources);
+        let sampled = textures::stage_layout_atlas(device, resources, atlas);
         let storage = stage_buffers::layout(device, buffers);
         let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
         let group_count = if sampled.is_some() {
@@ -807,6 +814,11 @@ impl Stage {
             std::borrow::Cow::Borrowed(source)
         } else {
             uniforms::storage_source(source, spilled).into()
+        };
+        let source = if atlas {
+            crate::shaders::dxbc::enable_sampled_atlas_source(source)
+        } else {
+            source
         };
         let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));
         Self {

@@ -88,13 +88,15 @@ pub(super) fn storage_bindings(
             + pixel_uniforms
             + u32::from(!pipeline.buffer_srvs[1].is_empty()),
     ];
+    let atlas = u32::from(super::textures::needs_atlas(pipeline.textures(), limits));
     let storage = [
-        pipeline.buffer_srvs[0].len() as u32 + if pulled { 3 } else { u32::from(remapped) },
+        pipeline.buffer_srvs[0].len() as u32 + atlas + if pulled { 3 } else { u32::from(remapped) },
         pipeline.buffer_srvs[1].len() as u32
             + u32::from(pull_varyings)
             + pipeline.pixel_uavs.len() as u32
             + u32::from(pipeline.pixel_uav_counter_mask() != 0)
-            + pixel_storage,
+            + pixel_storage
+            + atlas,
     ];
     if pipeline
         .constants

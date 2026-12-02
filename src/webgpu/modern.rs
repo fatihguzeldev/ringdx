@@ -1019,7 +1019,12 @@ impl Renderer {
             depth_format,
             samples,
             colors,
-            [remap_ids.is_some(), pulled, pull_varyings],
+            [
+                remap_ids.is_some(),
+                pulled,
+                pull_varyings,
+                textures::needs_atlas(draw.pipeline.textures(), &self.limits),
+            ],
             storage_constants,
         );
         key.storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);

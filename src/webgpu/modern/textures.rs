@@ -249,10 +249,6 @@ impl SamplerSettings {
         )
     }
 
-    pub fn compute(shader: &ComputeShader, bindings: TextureBindings<'_>) -> Self {
-        Self::compute_atlas(shader, bindings, false)
-    }
-
     pub fn compute_atlas(
         shader: &ComputeShader,
         bindings: TextureBindings<'_>,
@@ -264,10 +260,6 @@ impl SamplerSettings {
             bindings,
             atlas,
         )
-    }
-
-    pub fn stage(resources: SampledResources<'_>, bindings: TextureBindings<'_>) -> Self {
-        Self::stage_atlas(resources, bindings, false)
     }
 
     pub fn stage_atlas(
@@ -469,8 +461,12 @@ pub(super) fn validate(
     {
         return Err(RenderError::Unsupported);
     }
-    let program = Resources::from(draw.pipeline.as_ref());
-    let atlas = false;
+    let mut program = Resources::from(draw.pipeline.as_ref());
+    let atlas = needs_atlas(textures, limits);
+    if atlas && atlas::METADATA >= limits.max_bindings_per_bind_group {
+        return Err(RenderError::Unsupported);
+    }
+    program.atlas = atlas.then_some(wgpu::ShaderStages::VERTEX_FRAGMENT);
     let mut texture_counts = [0; 2];
     for &binding in textures {
         if binding.binding() >= limits.max_bindings_per_bind_group {
@@ -677,13 +673,6 @@ fn validate_depth_view(
     Ok(())
 }
 
-pub(in crate::webgpu) fn compute_layout(
-    device: &wgpu::Device,
-    program: &ComputeShader,
-) -> Option<wgpu::BindGroupLayout> {
-    compute_layout_atlas(device, program, false)
-}
-
 pub(in crate::webgpu) fn compute_layout_atlas(
     device: &wgpu::Device,
     program: &ComputeShader,
@@ -700,13 +689,6 @@ pub(in crate::webgpu) fn compute_layout_atlas(
     )
 }
 
-pub(in crate::webgpu) fn stage_layout(
-    device: &wgpu::Device,
-    resources: SampledResources<'_>,
-) -> Option<wgpu::BindGroupLayout> {
-    stage_layout_atlas(device, resources, false)
-}
-
 pub(in crate::webgpu) fn stage_layout_atlas(
     device: &wgpu::Device,
     resources: SampledResources<'_>,
@@ -721,14 +703,6 @@ pub(in crate::webgpu) fn stage_layout_atlas(
         |_| wgpu::ShaderStages::COMPUTE,
         None,
     )
-}
-
-pub(in crate::webgpu) fn validate_stage_layout(
-    limits: &wgpu::Limits,
-    resources: SampledResources<'_>,
-    uniforms: u32,
-) -> Result<()> {
-    validate_stage_layout_atlas(limits, resources, uniforms, false)
 }
 
 pub(in crate::webgpu) fn validate_stage_layout_atlas(
@@ -1151,6 +1125,8 @@ impl Renderer {
         self.resource_bindings(
             Resources {
                 raster_samples: raster_samples(draw),
+                atlas: needs_atlas(draw.pipeline.textures(), &self.limits)
+                    .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
                 ..draw.pipeline.as_ref().into()
             },
             layout,
@@ -1158,15 +1134,6 @@ impl Renderer {
             |binding| sampler(draw, binding.stage, binding.slot),
             StorageInputs::draw(draw, typed),
         )
-    }
-
-    pub(in crate::webgpu) fn compute_shader_resources(
-        &mut self,
-        dispatch: &crate::graphics::modern::Dispatch<'_>,
-        layout: &wgpu::BindGroupLayout,
-        raster_samples: [u32; 2],
-    ) -> Result<Rc<Bindings>> {
-        self.compute_shader_resources_atlas(dispatch, layout, raster_samples, false)
     }
 
     pub(in crate::webgpu) fn compute_shader_resources_atlas(
@@ -1200,6 +1167,8 @@ impl Renderer {
         self.compute_resource_bindings(
             Resources {
                 raster_samples,
+                atlas: needs_atlas(program.textures, &self.limits)
+                    .then_some(wgpu::ShaderStages::COMPUTE),
                 ..program.into()
             },
             layout,
@@ -1254,7 +1223,7 @@ impl Renderer {
             textures,
             samplers,
             pairs,
-            atlas: None,
+            atlas: needs_atlas(textures, &self.limits).then_some(wgpu::ShaderStages::COMPUTE),
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
             raster_samples: raster_samples(draw),
             pixel_uavs: if arena.is_none() {

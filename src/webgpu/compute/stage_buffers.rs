@@ -33,6 +33,8 @@ pub(in crate::webgpu) fn constant_spill(
     srvs: &[StorageUse],
     sampled: SampledResources<'_>,
 ) -> Result<u32> {
+    let atlas = textures::needs_atlas(sampled.textures, limits);
+    let fixed_storage = fixed_storage + u32::from(atlas);
     validate(limits, srvs, fixed_storage)?;
     let uniforms = 1 + u32::from(!srvs.is_empty());
     let spilled = uniforms::spill(
@@ -46,10 +48,11 @@ pub(in crate::webgpu) fn constant_spill(
         uniforms + u32::from(!sampled.textures.is_empty()),
         fixed_storage + srvs.len() as u32,
     )?;
-    textures::validate_stage_layout(
+    textures::validate_stage_layout_atlas(
         limits,
         sampled,
         uniforms + declarations.len() as u32 - spilled.count_ones(),
+        atlas,
     )?;
     Ok(spilled)
 }

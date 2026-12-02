@@ -16,6 +16,7 @@ use std::rc::{Rc, Weak};
 pub(super) struct Key {
     program: *const Pipeline,
     sampler_biases: [textures::SamplerSettings; 2],
+    sampled_atlas: bool,
     strides: [u32; INPUT_SLOTS],
     raster: Raster,
     depth_bias_slope: u32,
@@ -44,7 +45,7 @@ impl Key {
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
         colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
-        [remap_vertex_id, pulled, pull_varyings]: [bool; 3],
+        [remap_vertex_id, pulled, pull_varyings, sampled_atlas]: [bool; 4],
         storage_constants: u32,
     ) -> Self {
         let mut raster = draw.raster.clone();
@@ -66,7 +67,8 @@ impl Key {
         Self {
             program: Rc::as_ptr(draw.pipeline),
             sampler_biases: [ResourceStage::Vertex, ResourceStage::Pixel]
-                .map(|stage| textures::SamplerSettings::draw(draw, stage, false)),
+                .map(|stage| textures::SamplerSettings::draw(draw, stage, sampled_atlas)),
+            sampled_atlas,
             strides,
             raster,
             depth_bias_slope: if !triangle || depth.is_none() || draw.depth_bias_slope == 0.0 {
@@ -240,6 +242,9 @@ impl State {
         {
             source = biases.specialize(source, stage);
         }
+        if key.sampled_atlas {
+            source = crate::shaders::dxbc::enable_sampled_atlas_source(source);
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),
             source: wgpu::ShaderSource::Wgsl(source),
@@ -281,9 +286,12 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants, key.storage_constants);
-        let textures =
-            self.texture_cache
-                .layout(device, program, key.storage_layout.as_ref(), false);
+        let textures = self.texture_cache.layout(
+            device,
+            program,
+            key.storage_layout.as_ref(),
+            key.sampled_atlas,
+        );
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
         let auxiliary = if key.pulled {

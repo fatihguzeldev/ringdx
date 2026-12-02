@@ -51,6 +51,7 @@ struct ProgramKey {
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: SamplerSettings,
+    sampled_atlas: bool,
     pipeline_statistics: bool,
 }
 
@@ -167,10 +168,14 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 1,
             );
         }
-        fragment = key
+        let source = key
             .sampler_biases
-            .specialize(fragment.into(), ResourceStage::Pixel)
-            .into_owned();
+            .specialize(fragment.into(), ResourceStage::Pixel);
+        fragment = if key.sampled_atlas {
+            crate::shaders::dxbc::enable_sampled_atlas_source(source).into_owned()
+        } else {
+            source.into_owned()
+        };
         fragment.push_str("
 struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,
@@ -733,6 +738,9 @@ impl Renderer {
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+        let sampled_atlas = stages.pixel.as_ref().is_some_and(|pixel| {
+            crate::webgpu::modern::textures::needs_atlas(pixel.texture_resources().0, &self.limits)
+        });
         let choose_constants = |extra_storage, extra_uniforms| {
             let spill = uniforms::spill_bindings(
                 &self.limits,
@@ -744,7 +752,7 @@ impl Renderer {
                 pixel_uniforms + extra_uniforms,
             )?;
             // Captured vertices, the primitive page, color and depth are always present.
-            let storage = 4 + atomics + extra_storage;
+            let storage = 4 + atomics + extra_storage + u32::from(sampled_atlas);
             let max_storage = self.limits.max_storage_buffers_per_shader_stage;
             if storage + spill.bindings.count_ones() <= max_storage {
                 Ok(ConstantStorage {
@@ -790,7 +798,8 @@ impl Renderer {
             buffer_arena: arena.is_some(),
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
-            sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel, false),
+            sampler_biases: SamplerSettings::draw(draw, ResourceStage::Pixel, sampled_atlas),
+            sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
         };
         let state = &mut self.software.draw;

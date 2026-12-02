@@ -3,14 +3,14 @@ use crate::{
         Image, RenderError,
         modern::{TextureAspect, TextureComponent, TextureDimension, TextureView},
     },
-    shaders::dxbc::TextureUse,
+    shaders::dxbc::{SAMPLED_ATLAS_PIXELS_BINDING as PIXELS, TextureUse},
     webgpu::{Renderer, Result},
 };
 use std::{num::NonZeroU64, rc::Rc};
 use wgpu::util::DeviceExt;
 
-pub(in crate::webgpu) const PIXELS: u32 = 573;
-pub(in crate::webgpu) const METADATA: u32 = 574;
+pub(in crate::webgpu) use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING as METADATA;
+
 const HEADER_ROWS: usize = (2 * TextureUse::SLOTS + 16) * 2;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 

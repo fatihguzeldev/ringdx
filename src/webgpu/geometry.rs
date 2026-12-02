@@ -199,6 +199,7 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let reflection = shader.sampled_resources();
+        let atlas = textures::needs_atlas(reflection.textures, &self.limits);
         let declarations = shader.storage_buffers();
         let spilled = stage_buffers::constant_spill(
             &self.limits,
@@ -209,9 +210,10 @@ impl Renderer {
             reflection,
         )?;
         let program = {
-            let bias = textures::SamplerSettings::stage(reflection, geometry.resources);
+            let bias =
+                textures::SamplerSettings::stage_atlas(reflection, geometry.resources, atlas);
             self.geometry
-                .program(&self.device, shader, bias, spilled)
+                .program(&self.device, shader, bias, spilled, atlas)
                 .clone()
         };
         if program.storage.is_some() || program.sampled.is_some() {
@@ -1014,6 +1016,7 @@ impl State {
         shader: &Rc<GeometryShader>,
         bias: textures::SamplerSettings,
         spilled: u32,
+        atlas: bool,
     ) -> &Compiled {
         let key = (Rc::as_ptr(shader), bias.clone());
         if !self.programs.contains_key(&key) && self.programs.len() >= 64 {
@@ -1046,7 +1049,7 @@ impl State {
                 label: Some("Direct3D geometry resource layout"),
                 entries: &entries,
             });
-            let sampled = textures::stage_layout(device, shader.sampled_resources());
+            let sampled = textures::stage_layout_atlas(device, shader.sampled_resources(), atlas);
             let storage = stage_buffers::layout(device, shader.storage_buffers());
             let groups = [Some(&layout), storage.as_ref(), sampled.as_ref()];
             let group_count = if sampled.is_some() {
@@ -1066,10 +1069,16 @@ impl State {
             } else {
                 uniforms::storage_source(shader.source(), spilled).into()
             };
+            let source = bias.specialize(source, ResourceStage::Geometry);
+            let source = if atlas {
+                crate::shaders::dxbc::enable_sampled_atlas_source(source)
+            } else {
+                source
+            };
             let pipeline = kernel(
                 device,
                 "Direct3D geometry shader",
-                &bias.specialize(source, ResourceStage::Geometry),
+                &source,
                 "geometry_main",
                 Some(&pipeline_layout),
             );

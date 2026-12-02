@@ -48,12 +48,22 @@ fn dx_cube_direction(face: u32, uv: vec2<f32>) -> vec3<f32> {
     }
 }
 
-fn dx_cube_edge_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>, layer: i32, lod: i32, comparison: DxSamplerComparison) -> vec4<f32> {
+struct DxCubeTexel {
+    texel: vec2<i32>,
+    layer: i32,
+}
+
+fn dx_cube_edge_address(tap: vec2<i32>, size: vec2<i32>, layer: i32) -> DxCubeTexel {
     let virtual_uv = ((vec2<f32>(tap) + vec2<f32>(0.5)) / vec2<f32>(size)) * 2.0 - vec2<f32>(1.0);
     let direction = dx_cube_direction(u32(layer) % 6u, virtual_uv);
     let point = dx_cube_project(direction);
     let texel = clamp(vec2<i32>(floor(dx_cube_uv(point) * vec2<f32>(size))), vec2<i32>(0), size - vec2<i32>(1));
-    return dx_compare_sample(textureLoad(tex, texel, layer - (layer % 6) + i32(point.face), lod), comparison);
+    return DxCubeTexel(texel, layer - (layer % 6) + i32(point.face));
+}
+
+fn dx_cube_edge_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>, layer: i32, lod: i32, comparison: DxSamplerComparison) -> vec4<f32> {
+    let address = dx_cube_edge_address(tap, size, layer);
+    return dx_compare_sample(textureLoad(tex, address.texel, address.layer, lod), comparison);
 }
 
 fn dx_cube_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>, layer: i32, lod: i32, comparison: DxSamplerComparison) -> vec4<f32> {

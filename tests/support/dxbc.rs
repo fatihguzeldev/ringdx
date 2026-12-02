@@ -847,6 +847,44 @@ pub fn mixed_comparison_cube_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn gather_pixel_shader(
+    dimension: u32,
+    address: [f32; 4],
+    channel: u8,
+    reference: Option<f32>,
+    offset: Option<[i32; 2]>,
+    integer: bool,
+) -> Vec<u8> {
+    let sampler_controls = if reference.is_some() { 0x800 } else { 0 };
+    let format = if integer { 0x4444 } else { 0x5555 };
+    let opcode = match (reference.is_some(), offset.is_some()) {
+        (false, false) => 109,
+        (true, false) => 126,
+        (false, true) => 127,
+        (true, true) => 128,
+    };
+    let length = 12 + 2 * u32::from(reference.is_some()) + 5 * u32::from(offset.is_some());
+    let selection = u32::from(channel) * 0x550;
+    let mut instructions = vec![
+        0x0300_005a | sampler_controls, 0x0010_6000, 2,
+        0x0400_0058 | dimension << 11, 0x0010_7000, 4, format,
+        0x0300_0065, 0x0010_20f2, 0, opcode | (length << 24),
+        0x0010_20f2, 0, 0x0000_4002,
+    ];
+    instructions.extend(address.map(f32::to_bits));
+    if let Some([x, y]) = offset {
+        instructions.extend([0x0000_4002, x as u32, y as u32, 0, 0]);
+    }
+    instructions.extend([0x0010_7e46, 4, 0x0010_6006 | selection, 2]);
+    if let Some(reference) = reference {
+        instructions.extend([0x0000_4001, reference.to_bits()]);
+    }
+    instructions.push(0x0100_003e);
+    let code = shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions);
+    if integer { integer_target_signature(code, false) } else { code }
+}
+
+#[allow(dead_code)]
 pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: u32) -> Vec<u8> {
     system_value_pixel_shader_at(semantic, system, 0, expected)
 }

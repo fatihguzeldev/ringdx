@@ -926,6 +926,8 @@ fn links_fxc_level_nine_texture_sample_with_live_bindings() {
             texture_slot: 0,
             sampler_slot: 0,
             comparison: false,
+            gather: false,
+            filters: true,
         }]
     );
     let [texture] = pipeline.textures() else {
@@ -1252,6 +1254,8 @@ fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
             texture_slot: 4,
             sampler_slot: 2,
             comparison: false,
+            gather: false,
+            filters: true,
         }]
     );
     let source = pipeline.source();
@@ -1289,6 +1293,38 @@ fn reflects_comparison_sampler_in_both_sampling_forms() {
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
+fn texture_gathers_reflect_raw_color_and_compare_taps_without_native_filtering() {
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (dim, channel, reference, offset, integer) in [
+        (3, 1, None, None, false),
+        (8, 0, None, Some([-2, 1]), true),
+        (3, 0, Some(0.5), Some([1, 0]), false),
+        (6, 0, Some(0.5), None, false),
+        (10, 0, None, None, true),
+    ] {
+        let bytes =
+            fixtures::gather_pixel_shader(dim, [0.5; 4], channel, reference, offset, integer);
+        let shader = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &shader).unwrap();
+        let binding = pipeline.sample_pairs()[0];
+        assert!(binding.gather);
+        assert!(!binding.filters);
+        assert_eq!(binding.comparison, reference.is_some());
+        let source = pipeline
+            .source()
+            .replace("/* Direct3D sampler addressing source", "")
+            .replace("Direct3D sampler addressing source */", "");
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
         )
         .validate(&module)
         .unwrap();

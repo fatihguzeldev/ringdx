@@ -333,6 +333,7 @@ pub(super) enum Op {
     SampleCompare,
     SampleCompareLevelZero,
     SampleCompareWithHoistedGradient,
+    Gather { comparison: bool, offset: bool },
     Sqrt,
     UToF,
     Xor,
@@ -402,10 +403,38 @@ impl Op {
             85 => (Self::ShiftRight(false), 2),
             86 => (Self::UToF, 1),
             87 => (Self::Xor, 2),
+            109 => (
+                Self::Gather {
+                    comparison: false,
+                    offset: false,
+                },
+                3,
+            ),
             122 => (Self::Derivative(Derivative::XCoarse), 1),
             123 => (Self::Derivative(Derivative::XFine), 1),
             124 => (Self::Derivative(Derivative::YCoarse), 1),
             125 => (Self::Derivative(Derivative::YFine), 1),
+            126 => (
+                Self::Gather {
+                    comparison: true,
+                    offset: false,
+                },
+                4,
+            ),
+            127 => (
+                Self::Gather {
+                    comparison: false,
+                    offset: true,
+                },
+                4,
+            ),
+            128 => (
+                Self::Gather {
+                    comparison: true,
+                    offset: true,
+                },
+                5,
+            ),
             129 => (Self::Reciprocal, 1),
             130 => (Self::FloatToHalf, 1),
             131 => (Self::HalfToFloat, 1),
@@ -459,6 +488,7 @@ impl Op {
                 | Self::SampleCompare
                 | Self::SampleCompareLevelZero
                 | Self::SampleCompareWithHoistedGradient
+                | Self::Gather { .. }
                 | Self::UToF
                 | Self::Xor
         )
@@ -483,6 +513,7 @@ impl Op {
                 | Self::SampleCompare
                 | Self::SampleCompareLevelZero
                 | Self::SampleCompareWithHoistedGradient
+                | Self::Gather { .. }
         )
     }
 
@@ -496,7 +527,23 @@ impl Op {
             Self::SampleCompare
                 | Self::SampleCompareLevelZero
                 | Self::SampleCompareWithHoistedGradient
+                | Self::Gather {
+                    comparison: true,
+                    ..
+                }
         )
+    }
+
+    pub(super) fn gathers(self) -> bool {
+        matches!(self, Self::Gather { .. })
+    }
+
+    pub(super) fn texture_operand(self) -> usize {
+        if matches!(self, Self::Gather { offset: true, .. }) {
+            2
+        } else {
+            1
+        }
     }
 
     pub(super) fn hoisted_sample_gradient(self) -> bool {
@@ -1104,7 +1151,7 @@ impl Operand {
         let swizzle = match (self.selection, self.register) {
             (Selection::Empty, Register::Sampler(_)) => [0, 1, 2, 3],
             (Selection::Swizzle(swizzle), register)
-                if !matches!(register, Register::Sampler(_)) =>
+                if !matches!(register, Register::Sampler(_)) || swizzle == [swizzle[0]; 4] =>
             {
                 swizzle
             }
@@ -1523,6 +1570,8 @@ impl Program {
         let mut read_dimensions = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
+        let mut gather_pairs = [0u16; TextureUse::SLOTS];
+        let mut filtered_pairs = [0u16; TextureUse::SLOTS];
         let mut addressed_cubes = [false; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut used_shared = HashSet::new();
@@ -3030,7 +3079,7 @@ impl Program {
                     } else {
                         controls
                     };
-                    if matches!(code, 122..=125 | 129..=131 | 134..=141) && version.0 < 5 {
+                    if matches!(code, 122..=131 | 134..=141) && version.0 < 5 {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC opcode requires shader model 5",
@@ -3038,7 +3087,10 @@ impl Program {
                     }
                     if stage == Stage::Compute
                         && operation.samples()
-                        && !matches!(operation, Op::SampleLevel | Op::SampleCompareLevelZero)
+                        && !matches!(
+                            operation,
+                            Op::SampleLevel | Op::SampleCompareLevelZero | Op::Gather { .. }
+                        )
                     {
                         return Err(ShaderError::unsupported(
                             at,
@@ -3209,7 +3261,9 @@ impl Program {
                         }
                         (1, &sources[..1])
                     } else if operation.loads_texture() || operation.samples() {
-                        let Register::Resource(texture) = sources[1].register else {
+                        let texture_operand = operation.texture_operand();
+                        let resource = sources[texture_operand];
+                        let Register::Resource(texture) = resource.register else {
                             return Err(ShaderError::invalid(at, "invalid DXBC texture operand"));
                         };
                         let (dimension, component, samples) = declared_textures
@@ -3262,7 +3316,10 @@ impl Program {
                                 mask |= 8;
                             }
                         } else {
-                            if component != TextureComponent::Float || dimension.is_multisampled() {
+                            if (component != TextureComponent::Float
+                                && (!operation.gathers() || operation.comparison_sample()))
+                                || dimension.is_multisampled()
+                            {
                                 return Err(ShaderError::invalid(
                                     at,
                                     "DXBC texture does not support filtering",
@@ -3276,7 +3333,8 @@ impl Program {
                             {
                                 return Err(ShaderError::invalid(at, "DXBC cube sample offset"));
                             }
-                            let Register::Sampler(sampler) = sources[2].register else {
+                            let sampler_source = sources[texture_operand + 1];
+                            let Register::Sampler(sampler) = sampler_source.register else {
                                 return Err(ShaderError::invalid(
                                     at,
                                     "invalid DXBC sampler operand",
@@ -3297,7 +3355,7 @@ impl Program {
                                 ));
                             }
                             if comparison {
-                                if sources[1].swizzle != [0; 4] {
+                                if !operation.gathers() && resource.swizzle != [0; 4] {
                                     return Err(ShaderError::invalid(
                                         at,
                                         "DXBC comparison requires red component",
@@ -3316,6 +3374,64 @@ impl Program {
                             }
                             read_samplers[sampler as usize] = true;
                             sample_pairs[texture as usize] |= 1 << sampler;
+                            if let Op::Gather { offset, .. } = operation {
+                                let cube = matches!(
+                                    dimension,
+                                    TextureDimension::Cube | TextureDimension::CubeArray
+                                );
+                                if !(matches!(
+                                    dimension,
+                                    TextureDimension::D2 | TextureDimension::D2Array
+                                ) || cube && !offset)
+                                {
+                                    return Err(ShaderError::invalid(
+                                        at,
+                                        "invalid DXBC gather texture dimension",
+                                    ));
+                                }
+                                if version < (4, 1)
+                                    || (version == (4, 1) || comparison)
+                                        && sampler_source.swizzle[0] != 0
+                                    || (sampler_source.swizzle != [0, 1, 2, 3]
+                                        && sampler_source.swizzle != [sampler_source.swizzle[0]; 4])
+                                    || offset && resource_extensions.offset.is_some()
+                                {
+                                    return Err(ShaderError::invalid(
+                                        at,
+                                        "invalid DXBC gather operands",
+                                    ));
+                                }
+                                if offset {
+                                    program.read(
+                                        &sources[1],
+                                        3,
+                                        &defined,
+                                        &mut read_constants,
+                                        at,
+                                    )?;
+                                }
+                                if comparison {
+                                    program.read(
+                                        &sources[texture_operand + 2],
+                                        1,
+                                        &defined,
+                                        &mut read_constants,
+                                        at,
+                                    )?;
+                                }
+                                gather_pairs[texture as usize] |= 1 << sampler;
+                                addressed_cubes[texture as usize] |= cube;
+                            } else {
+                                if sampler_source.swizzle != [0, 1, 2, 3] {
+                                    return Err(ShaderError::invalid(
+                                        at,
+                                        "DXBC sample sampler selection",
+                                    ));
+                                }
+                                if !comparison {
+                                    filtered_pairs[texture as usize] |= 1 << sampler;
+                                }
+                            }
                             match operation {
                                 Op::SampleBias
                                 | Op::SampleLevel
@@ -3525,11 +3641,18 @@ impl Program {
                     })
             })
             .collect();
-        let native_samplers = sample_pairs
+        let native_samplers = filtered_pairs
             .iter()
             .zip(addressed_cubes)
             .filter(|&(_, cube)| !cube)
             .fold(0u16, |mask, (samplers, _)| mask | samplers);
+        let manual_samplers = sample_pairs
+            .iter()
+            .zip(addressed_cubes)
+            .zip(gather_pairs)
+            .fold(0u16, |mask, ((samplers, cube), gather)| {
+                mask | if cube { *samplers } else { gather }
+            });
         program.samplers = read_samplers
             .into_iter()
             .enumerate()
@@ -3538,7 +3661,8 @@ impl Program {
                 stage,
                 slot: slot as u32,
                 comparison: declared_samplers[slot].unwrap(),
-                native: !declared_samplers[slot].unwrap() && native_samplers & (1 << slot) != 0,
+                native: native_samplers & (1 << slot) != 0,
+                manual: manual_samplers & (1 << slot) != 0,
             })
             .collect();
         for (texture_slot, mut samplers) in sample_pairs.into_iter().enumerate() {
@@ -3548,6 +3672,8 @@ impl Program {
                     texture_slot: texture_slot as u32,
                     sampler_slot: samplers.trailing_zeros(),
                     comparison: declared_samplers[samplers.trailing_zeros() as usize].unwrap(),
+                    gather: gather_pairs[texture_slot] & (1 << samplers.trailing_zeros()) != 0,
+                    filters: filtered_pairs[texture_slot] & (1 << samplers.trailing_zeros()) != 0,
                 });
                 samplers &= samplers - 1;
             }

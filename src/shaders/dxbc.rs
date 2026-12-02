@@ -506,6 +506,7 @@ pub struct SamplerUse {
     pub slot: u32,
     pub comparison: bool,
     pub(crate) native: bool,
+    pub(crate) manual: bool,
 }
 
 impl SamplerUse {
@@ -526,6 +527,8 @@ pub struct SamplePair {
     pub texture_slot: u32,
     pub sampler_slot: u32,
     pub comparison: bool,
+    pub gather: bool,
+    pub filters: bool,
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -7,6 +7,8 @@ use crate::shaders::dxbc::{
 };
 use std::{collections::HashSet, fmt::Write};
 
+mod gather;
+
 use TextureDimension::{Cube, CubeArray, D1, D1Array, D2, D2Array, D2Ms, D2MsArray, D3};
 
 fn sampled_texture(source: &[Source], shader: &Shader) -> TextureUse {
@@ -139,14 +141,14 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
             "vec2<SIZE>(textureDimensions(tex, lod)), 1",
             "factor.x * factor.y",
             4,
-            "state.y >> 12u",
+            "(state.y >> 12u) & 31u",
         ),
         D2Array => (
             ".xy, layer",
             "vec2<SIZE>(textureDimensions(tex, lod)), 1",
             "factor.x * factor.y",
             4,
-            "state.y >> 12u",
+            "(state.y >> 12u) & 31u",
         ),
         D3 => (
             "",
@@ -165,7 +167,6 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
         _ => unreachable!(),
     };
     let tap = if tex.addressed_cube {
-        result.push_str(include_str!("sampler_cube.wgsl"));
         "return dx_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
     } else {
         include_str!("sampler_texel_tap.wgsl")
@@ -204,6 +205,23 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
                 },
             ),
     );
+}
+
+fn sampler_texture_settings(
+    result: &mut String,
+    binding: u32,
+    sampler: u32,
+    helpers: &mut HashSet<String>,
+) -> String {
+    let border = format!("dx_sampler_border_{binding}_{sampler}");
+    if helpers.insert(border.clone()) {
+        writeln!(
+            result,
+            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\nconst {border}_unorm = 0u;\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+        )
+        .unwrap();
+    }
+    border
 }
 
 fn emit_sample(
@@ -262,21 +280,10 @@ fn emit_sample(
         && dimensions.insert(template_dimension)
     {
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
-        if dimensions.len() == 1 {
-            result.push_str(include_str!("sampler_addressing.wgsl"));
-            result.push_str(include_str!("sampler_comparison.wgsl"));
-        }
         emit_addressed_dimension(result, texture, dimension);
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
     }
-    let border = format!("dx_sampler_border_{binding}_{sampler}");
-    if addressed.is_some() && helpers.insert(border.clone()) {
-        writeln!(
-            result,
-            "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border} = vec4<f32>(0.0);\nconst {border}_bound = true;\nconst {border}_unorm = 0u;\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
-        )
-        .unwrap();
-    }
+    let border = sampler_texture_settings(result, binding, sampler, helpers);
     let compare_args = if comparison { ", reference: f32" } else { "" };
     let extra = match (inst.operation, quad) {
         (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => {
@@ -381,7 +388,7 @@ fn emit_sample(
         writeln!(
             result,
             "{EXTENDED_SAMPLER_SOURCE_OPEN}
-            if {settings}.y != 0u {{
+            if ({settings}.y & 0x80000000u) != 0u {{
                 if !{border}_bound {{ return vec4<f32>(0.0); }}
                 return {sample};
             }}
@@ -441,6 +448,9 @@ pub(super) fn evaluate(
     i: usize,
     registers: Registers,
 ) -> String {
+    if inst.operation.gathers() {
+        return gather::evaluate(inst, shader, registers);
+    }
     let op = inst.operation;
     let source = &inst.sources;
     let texture = sampled_texture(source, shader);
@@ -558,6 +568,34 @@ pub(super) fn emit_group(
     uses_texture_load: bool,
     group: u32,
 ) {
+    if shaders
+        .iter()
+        .any(|shader| !shader.program.samplers.is_empty())
+    {
+        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
+        result.push_str(include_str!("sampler_addressing.wgsl"));
+        result.push_str(include_str!("sampler_comparison.wgsl"));
+        if shaders.iter().any(|shader| {
+            shader
+                .program
+                .textures
+                .iter()
+                .any(|texture| texture.addressed_cube)
+        }) {
+            result.push_str(include_str!("sampler_cube.wgsl"));
+        }
+        if shaders.iter().any(|shader| {
+            shader
+                .program
+                .instructions
+                .iter()
+                .filter_map(Step::write)
+                .any(|inst| inst.operation.gathers())
+        }) {
+            result.push_str(include_str!("sampler_gather.wgsl"));
+        }
+        writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
+    }
     let mut textures = HashSet::new();
     let mut samplers = HashSet::new();
     let mut sample_helpers = HashSet::new();
@@ -596,6 +634,10 @@ pub(super) fn emit_group(
             }
         }
         for inst in shader.program.instructions.iter().filter_map(Step::write) {
+            if inst.operation.gathers() {
+                gather::emit(result, shader, inst, &mut sample_helpers);
+                continue;
+            }
             let implicit = matches!(
                 inst.operation,
                 Op::Sample

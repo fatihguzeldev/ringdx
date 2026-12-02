@@ -94,34 +94,20 @@ struct SamplerTexture {
 impl SamplerSettings {
     fn new(
         samplers: impl Iterator<Item = SamplerUse>,
-        pairs: impl Iterator<Item = SamplePair> + Clone,
-        textures: &[TextureUse],
+        pairs: impl Iterator<Item = SamplePair>,
         bindings: TextureBindings<'_>,
     ) -> Self {
         let mut slots: Option<[SamplerProgram; SamplerUse::SLOTS]> = None;
         let mut texture_slots = 0u16;
         let mut extended = false;
-        let cube_samplers = if textures.iter().any(|texture| texture.addressed_cube) {
-            pairs.clone().fold(0u16, |mask, pair| {
-                let addressed = textures.iter().any(|texture| {
-                    texture.addressed_cube
-                        && texture.stage == pair.stage
-                        && texture.slot == pair.texture_slot
-                });
-                mask | (u16::from(addressed) << pair.sampler_slot)
-            })
-        } else {
-            0
-        };
         for sampler in samplers {
-            let addressed_cube = cube_samplers & (1 << sampler.slot) != 0;
             let state = bindings
                 .samplers
                 .get(sampler.slot as usize)
                 .copied()
                 .flatten()
-                .or_else(|| (addressed_cube && !sampler.comparison).then(default_sampler));
-            if sampler.comparison || addressed_cube {
+                .or_else(|| (sampler.manual && !sampler.comparison).then(default_sampler));
+            if sampler.comparison || sampler.manual {
                 slots.get_or_insert_default();
                 texture_slots |= 1 << sampler.slot;
                 extended = true;
@@ -131,8 +117,8 @@ impl SamplerSettings {
                 let addresses = [desc.u, desc.v, desc.w];
                 let border = addresses.contains(&AddressMode::Border);
                 let mirror = state.mirror_once();
-                let emulated =
-                    sampler.comparison || addressed_cube || border || mirror.contains(&true);
+                let custom_addressing = border || mirror.contains(&true);
+                let emulated = sampler.comparison || sampler.manual || custom_addressing;
                 let bias = state.lod_bias().to_bits();
                 if !emulated && bias == 0 {
                     continue;
@@ -141,6 +127,9 @@ impl SamplerSettings {
                 program.bias = bias;
                 if emulated {
                     extended = true;
+                    if custom_addressing {
+                        program.modes = 1 << 31;
+                    }
                     for (axis, mirror) in mirror.into_iter().enumerate() {
                         let address = if mirror {
                             5
@@ -208,7 +197,6 @@ impl SamplerSettings {
                 .iter()
                 .copied()
                 .filter(|pair| pair.stage == stage),
-            draw.pipeline.textures(),
             TextureBindings {
                 textures: draw.textures[lane],
                 samplers: draw.samplers[lane],
@@ -220,7 +208,6 @@ impl SamplerSettings {
         Self::new(
             shader.samplers().iter().copied(),
             shader.sample_pairs().iter().copied(),
-            shader.textures(),
             bindings,
         )
     }
@@ -229,7 +216,6 @@ impl SamplerSettings {
         Self::new(
             resources.samplers.iter().copied(),
             resources.pairs.iter().copied(),
-            resources.textures,
             bindings,
         )
     }
@@ -375,7 +361,7 @@ impl Resources<'_> {
     fn needs_filtering(&self, texture: TextureUse) -> bool {
         !texture.addressed_cube
             && self.pairs.iter().any(|pair| {
-                pair.stage == texture.stage && pair.texture_slot == texture.slot && !pair.comparison
+                pair.stage == texture.stage && pair.texture_slot == texture.slot && pair.filters
             })
     }
 

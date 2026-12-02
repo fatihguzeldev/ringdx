@@ -1,0 +1,192 @@
+use super::{
+    BITS, FLOAT, Registers, binding_type, coordinates, lane, layer, sampler_texture_settings,
+    source_bits, texture_type,
+};
+use crate::shaders::dxbc::{
+    ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, SamplerUse, Shader,
+    TextureDimension, TextureUse,
+    tokens::{Instruction, Register},
+};
+use std::{collections::HashSet, fmt::Write};
+
+struct Gather {
+    texture: TextureUse,
+    sampler: u32,
+    component: u8,
+    offset: usize,
+}
+
+impl Gather {
+    fn new(shader: &Shader, inst: &Instruction) -> Self {
+        let offset = inst.operation.texture_operand();
+        let (Register::Resource(texture), Register::Sampler(sampler)) = (
+            inst.sources[offset].register,
+            inst.sources[offset + 1].register,
+        ) else {
+            unreachable!("validated texture gather")
+        };
+        Self {
+            texture: shader
+                .program
+                .textures
+                .iter()
+                .copied()
+                .find(|view| view.slot == texture)
+                .unwrap(),
+            sampler: SamplerUse::binding_for(shader.stage.resources(), sampler),
+            component: inst.sources[offset + 1].swizzle[0],
+            offset,
+        }
+    }
+
+    fn name(&self) -> String {
+        format!(
+            "dx_gather_call_{}_{}_{}",
+            self.texture.binding(),
+            self.sampler,
+            self.component
+        )
+    }
+}
+
+pub(super) fn evaluate(inst: &Instruction, shader: &Shader, registers: Registers) -> String {
+    let gather = Gather::new(shader, inst);
+    let texture = gather.texture;
+    let swizzle: String = inst.sources[gather.offset]
+        .swizzle
+        .into_iter()
+        .map(lane)
+        .collect();
+    let bits = source_bits(inst.sources[0], registers);
+    let spatial = coordinates(&bits, texture.dimension, "0.5");
+    let layer = layer(&bits, texture);
+    let layer = if layer.is_empty() { ", 0" } else { &layer };
+    let reference = if inst.operation.comparison_sample() {
+        let reference = source_bits(inst.sources[gather.offset + 2], registers);
+        format!("bitcast<{FLOAT}>({reference}).x")
+    } else {
+        "0.0".to_owned()
+    };
+    // Programmable offsets use the six low bits. Keep that legalization inline
+    // since the regular source is valid even before the extended bodies activate.
+    let offset = if gather.offset == 2 {
+        let value = source_bits(inst.sources[1], registers);
+        format!("(vec2<i32>(({value}.xy & vec2<u32>(63u)) ^ vec2<u32>(32u)) - vec2<i32>(32))")
+    } else {
+        let [x, y, _] = inst.texture_offset.unwrap_or([0; 3]);
+        format!("vec2<i32>({x}, {y})")
+    };
+    format!(
+        "bitcast<{BITS}>({}({spatial}{layer}, {offset}, {reference}).{swizzle})",
+        gather.name()
+    )
+}
+
+pub(super) fn emit(
+    result: &mut String,
+    shader: &Shader,
+    inst: &Instruction,
+    helpers: &mut HashSet<String>,
+) {
+    let gather = Gather::new(shader, inst);
+    let call = gather.name();
+    if !helpers.insert(call.clone()) {
+        return;
+    }
+
+    let texture = gather.texture;
+    let (scalar, _) = texture_type(texture.component);
+    let shape = match texture.dimension {
+        TextureDimension::D2 => "2d",
+        TextureDimension::D2Array => "array",
+        TextureDimension::Cube | TextureDimension::CubeArray => "cube",
+        _ => unreachable!(),
+    };
+    let helper = format!("{shape}_{scalar}");
+    if helpers.insert(format!("gather_type_{helper}")) {
+        emit_type(result, texture, scalar, &helper);
+    }
+
+    let binding = texture.binding();
+    let sampler = gather.sampler;
+    let settings = format!("dx_sampler_settings{sampler}");
+    let border = sampler_texture_settings(result, binding, sampler, helpers);
+    let comparison = inst.operation.comparison_sample();
+    let comparison_control = if comparison {
+        format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
+    } else {
+        "DX_ORDINARY_SAMPLE".to_owned()
+    };
+    let condition = if comparison {
+        format!("{border}_bound && {settings}.x != 0u")
+    } else {
+        format!("{border}_bound")
+    };
+    let (dims, location, slice, mode, projection) = if texture.addressed_cube {
+        (
+            3,
+            "dx_cube_uv(projected)",
+            "layer * 6 + i32(projected.face)",
+            "219u".to_owned(),
+            "let projected = dx_cube_project(uv);",
+        )
+    } else {
+        (2, "uv", "layer", format!("{settings}.y"), "")
+    };
+    let channel = gather.component;
+    writeln!(result, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32) -> vec4<{scalar}> {{
+        {EXTENDED_SAMPLER_SOURCE_OPEN}
+        {projection}
+        if {condition} {{
+            return dx_gather_{helper}(dx_tex{binding}, {location}, {slice}, {channel}u, offset, {mode}, {border}, {comparison_control});
+        }}
+        {EXTENDED_SAMPLER_SOURCE_CLOSE}
+        return vec4<{scalar}>(0);
+    }}").unwrap();
+}
+
+fn emit_type(result: &mut String, texture: TextureUse, scalar: &str, name: &str) {
+    let component = if texture.component == ComponentType::Float {
+        "dx_compare_sample(loaded, comparison)[channel]".to_owned()
+    } else {
+        "loaded[channel]".to_owned()
+    };
+    let value = format!("dx_gather_component_{name}(loaded, channel, comparison)");
+    let body = if texture.addressed_cube {
+        let average = if texture.component == ComponentType::Float {
+            "(a + b + c) / 3.0"
+        } else {
+            "a / 3 + b / 3 + c / 3 + ((a % 3) + (b % 3) + (c % 3)) / 3"
+        };
+        include_str!("../sampler_gather_cube.wgsl").replace("AVERAGE", average)
+    } else {
+        let border = if texture.component == ComponentType::Float {
+            "dx_compare_sample(border, comparison)[channel]".to_owned()
+        } else {
+            format!("{scalar}(round(border[channel]))")
+        };
+        include_str!("../sampler_gather_plane.wgsl")
+            .replace("BORDER", &border)
+            .replace(
+                "LAYER",
+                if texture.dimension == TextureDimension::D2Array {
+                    ", layer"
+                } else {
+                    ""
+                },
+            )
+    };
+    writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}
+fn dx_gather_component_{name}(loaded: vec4<{scalar}>, channel: u32, comparison: DxSamplerComparison) -> {scalar} {{
+        return {component};
+    }}").unwrap();
+    result.push_str(
+        &include_str!("../sampler_gather_color.wgsl")
+            .replace("TAP_BODY", &body)
+            .replace("VALUE", &value)
+            .replace("NAME", name)
+            .replace("TYPE", &format!("{}<{scalar}>", binding_type(texture)))
+            .replace("SCALAR", scalar),
+    );
+    writeln!(result, "{EXTENDED_SAMPLER_SOURCE_CLOSE}").unwrap();
+}

@@ -3,9 +3,9 @@ impl Probe {
     pub async fn verify_modern_depth_views(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device,
-                InputElement, MapMode, SamplerDesc, Texture1DDesc, Texture2DDesc, TextureBind,
-                TextureUsage,
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device, Error,
+                InputElement, MapMode, OutputUav, OutputUavSlot, SamplerDesc, Texture1DDesc,
+                Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
             graphics::{
@@ -621,13 +621,19 @@ impl Probe {
                     false,
                 )
                 .map_err(fail)?;
-            for layer in 0..3 {
-                let dsv = device
-                    .create_depth_stencil_view_at_layer(&array, 0, layer, DepthReadOnly::default())
-                    .map_err(fail)?;
-                ctx.clear_depth_stencil_view(renderer, &dsv, Some((layer + 1) as f32 * 0.25), None)
-                    .map_err(fail)?;
-            }
+            let first = device.create_depth_stencil_view(&array, 0).map_err(fail)?;
+            ctx.clear_depth_stencil_view(renderer, &first, Some(0.25), None)
+                .map_err(fail)?;
+            let dsv = device
+                .create_depth_stencil_view_at_layers(&array, 0, 1..3, DepthReadOnly::default())
+                .map_err(fail)?;
+            let mut deferred = device.create_deferred_context().map_err(fail)?;
+            deferred
+                .clear_depth_stencil_view(&dsv, Some(0.75), None)
+                .map_err(fail)?;
+            let commands = deferred.finish_command_list().map_err(fail)?;
+            ctx.execute_command_list_with_state(renderer, &commands, true)
+                .map_err(fail)?;
             let draw = device
                 .create_depth_stencil_view_at_layer(&array, 0, 2, DepthReadOnly::default())
                 .map_err(fail)?;
@@ -651,7 +657,7 @@ impl Probe {
             ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&srv))
                 .map_err(fail)?;
             for (layer, sample, expected) in [
-                (0, 0, 8388608. / 16777215.),
+                (0, 0, 12582911. / 16777215.),
                 (1, 0, 12582911. / 16777215.),
                 (1, 2, 8388608. / 16777215.),
                 (1, samples, 0.),
@@ -677,6 +683,122 @@ impl Probe {
                 }
                 mapped.unmap().map_err(fail)?;
             }
+        }
+        let planes = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 2,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let array = device
+            .create_texture_2d_array(planes, 4, None)
+            .map_err(js)?;
+        let color = device
+            .create_render_target_view_at_layers(&array, 1, 1..3)
+            .map_err(js)?;
+        ctx.clear_render_target_view(renderer, &color, [1., 0., 0., 1.])
+            .map_err(js)?;
+        let color = device
+            .create_render_target_view_at_layers(&array, 1, 2..4)
+            .map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred
+            .clear_render_target_view(&color, [0., 0., 1., 1.])
+            .map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        ctx.execute_command_list_with_state(renderer, &commands, true)
+            .map_err(js)?;
+        let readback = device
+            .create_texture_2d_array(
+                Texture2DDesc {
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    bind: TextureBind(0),
+                    ..planes
+                },
+                4,
+                None,
+            )
+            .map_err(js)?;
+        ctx.copy_texture_2d(renderer, &readback, &array)
+            .map_err(js)?;
+        for (layer, expected) in [
+            [0u8; 4],
+            [255, 0, 0, 255],
+            [0, 0, 255, 255],
+            [0, 0, 255, 255],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (mip, expected) in [(0, [0; 4]), (1, expected)] {
+                let map = ctx
+                    .map_texture_2d(renderer, &readback, mip, layer as u32, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                if map.bytes().unwrap()[..4] != expected {
+                    return Err(js(format!(
+                        "Layered RTV clear mip {mip}, layer {layer}: {:?}",
+                        map.bytes()
+                    )));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        let storage = device
+            .create_texture_2d_array(
+                Texture2DDesc {
+                    format: PixelFormat::Typed(TypedFormat::R32Uint),
+                    bind: TextureBind::RENDER_TARGET | TextureBind::UNORDERED_ACCESS,
+                    mip_levels: 1,
+                    ..planes
+                },
+                4,
+                None,
+            )
+            .map_err(js)?;
+        let layered = device
+            .create_render_target_view_at_layers(&storage, 0, 1..3)
+            .map_err(js)?;
+        let overlap = device
+            .create_texture_unordered_access_view_at_layers(&storage, 0, 2..3)
+            .map_err(js)?;
+        let outside = device
+            .create_texture_unordered_access_view_at_layers(&storage, 0, 3..4)
+            .map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(0, Some(&overlap))
+            .map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(1, Some(&outside))
+            .map_err(js)?;
+        ctx.set_render_target(Some(&layered)).map_err(js)?;
+        if ctx.compute_texture_unordered_access_view(0).is_some()
+            || !ctx
+                .compute_texture_unordered_access_view(1)
+                .is_some_and(|view| view.same_object(&outside))
+        {
+            return Err(js("Layered RTV did not evict only its aliased compute UAV"));
+        }
+        let outputs = [OutputUavSlot {
+            view: Some(OutputUav::Texture(&overlap)),
+            initial_count: u32::MAX,
+        }];
+        if ctx.set_output_merger(Some((&[Some(&layered)], None)), Some((1, &outputs)))
+            != Err(Error::INVALID_ARGUMENT)
+            || !ctx
+                .render_target()
+                .is_some_and(|view| view.same_object(&layered))
+        {
+            return Err(js(
+                "OM accepted or partially applied aliased layered outputs",
+            ));
+        }
+        ctx.set_compute_texture_unordered_access_view(0, Some(&overlap))
+            .map_err(js)?;
+        if ctx.render_target().is_some() {
+            return Err(js(
+                "UAV did not evict the RTV whose second slice it aliases",
+            ));
         }
         Ok(())
     }

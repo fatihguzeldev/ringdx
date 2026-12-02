@@ -79,3 +79,28 @@ pub(super) fn get_desc(host: &mut impl Host, address: u64, chain: &dxgi::SwapCha
     bytes[tail + 8..tail + 12].copy_from_slice(&details.flags.to_le_bytes());
     memory::bytes(host, address, &bytes[..size])
 }
+
+pub(super) fn resize_target(
+    host: &mut impl Host,
+    address: u64,
+    chain: &mut dxgi::SwapChain,
+) -> Result<u64> {
+    if address == 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    let mode = memory::read::<28>(host, address)?;
+    let extent = [memory::at_u32(&mode, 0), memory::at_u32(&mode, 4)];
+    if extent.contains(&0) {
+        return Err(Error::INVALID_CALL);
+    }
+    let format = memory::at_u32(&mode, 16);
+    if format != 0 {
+        creation::format(format)?;
+    }
+    let Output::Window { handle, .. } = chain.desc().output else {
+        return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+    };
+    let extent = host.resize_window(handle, extent)?;
+    chain.set_window_extent(extent)?;
+    Ok(0)
+}

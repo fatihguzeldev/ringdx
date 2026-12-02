@@ -79,6 +79,10 @@ pub trait Host {
         Err(Error::INVALID_CALL)
     }
 
+    fn resize_window(&mut self, _handle: u64, _extent: [u32; 2]) -> Result<[u32; 2]> {
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
         None
     }

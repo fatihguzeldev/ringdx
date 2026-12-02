@@ -67,6 +67,7 @@ struct Guest {
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
+    resizable_window: Option<[u32; 2]>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
 }
 
@@ -82,6 +83,7 @@ impl Guest {
             memory: vec![0; 1024],
             interfaces: HashMap::new(),
             mapped: false,
+            resizable_window: None,
             shared_resources: None,
         }
     }
@@ -169,7 +171,16 @@ impl Host for Guest {
         assert!(std::mem::replace(&mut self.mapped, false));
     }
     fn window_extent(&self, _: u64) -> Result<[u32; 2]> {
-        Ok([640, 480])
+        Ok(self.resizable_window.unwrap_or([640, 480]))
+    }
+
+    fn resize_window(&mut self, _: u64, extent: [u32; 2]) -> Result<[u32; 2]> {
+        let window = self
+            .resizable_window
+            .as_mut()
+            .ok_or(dxgi::Error::NOT_CURRENTLY_AVAILABLE)?;
+        *window = extent;
+        Ok(extent)
     }
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
         self.shared_resources.as_ref()
@@ -4456,6 +4467,57 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
             )),
             Ok(0)
         );
+        let mode_words = [32u32, 24, 0, 0, 0, 0, 0].map(u32::to_le_bytes);
+        let mode = host.store(264, mode_words.as_flattened());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[0, 0])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 10, &[1, 0])),
+            Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 14, &[mode])),
+            Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+        );
+        assert_eq!(host.window_extent(hwnd), Ok([640, 480]));
+        host.resizable_window = Some([640, 480]);
+        let iid = host.store(280 + 16, &Interface::Texture2D.iid());
+        let buffer_out = host.base + 48;
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 9, &[0, iid, buffer_out])),
+            Ok(0)
+        );
+        let buffer = memory::pointer(&host, buffer_out).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 14, &[mode])),
+            Ok(0)
+        );
+        assert_eq!(host.window_extent(hwnd), Ok([32, 24]));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        assert_eq!(&host.memory[160..160 + size], &desc[..size]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 13, &[0, 0, 0, 0, 0])),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, buffer, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 13, &[0, 0, 0, 0, 0])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 160), 32);
+        assert_eq!(memory::at_u32(&host.memory, 164), 24);
         let iid = host.store(240, &Interface::DxgiDevice.iid());
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 7, &[iid, out_chain])),

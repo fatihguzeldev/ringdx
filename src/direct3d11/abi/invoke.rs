@@ -83,7 +83,9 @@ impl Process {
                 }
             }
             Object::SwapChain(chain) => match SwapChainMethod::from_slot(slot).unwrap() {
-                SwapChainMethod::Present | SwapChainMethod::ResizeBuffers => {
+                SwapChainMethod::Present
+                | SwapChainMethod::ResizeBuffers
+                | SwapChainMethod::ResizeTarget => {
                     drop(chain);
                     self.swap_chain_mut(host, renderer, reference, slot, args)
                         .await
@@ -133,6 +135,16 @@ impl Process {
                         args[0],
                         &chain.borrow().dxgi().present_count().to_le_bytes(),
                     )
+                }
+                SwapChainMethod::SetFullscreenState => {
+                    args.count(2)?;
+                    if args.u32(0) == 0 {
+                        if args[1] != 0 {
+                            return Err(Error::INVALID_CALL);
+                        }
+                        return Ok(0);
+                    }
+                    Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
                 }
                 SwapChainMethod::GetFullscreenState => {
                     args.count(2)?;
@@ -218,7 +230,7 @@ impl Process {
 
     async fn swap_chain_mut(
         &mut self,
-        host: &impl Host,
+        host: &mut impl Host,
         renderer: &mut impl Renderer,
         reference: InterfaceRef,
         slot: u32,
@@ -236,6 +248,11 @@ impl Process {
             .ok_or(Error::INVALID_CALL)?
             .get_mut()
             .dxgi_mut();
+        if slot == SwapChainMethod::ResizeTarget as u32 {
+            args.count(1)?;
+            chain.device().check_renderer(renderer)?;
+            return super::swap_chain::resize_target(host, args[0], chain);
+        }
         if let dxgi::Output::Window { handle, .. } = chain.desc().output {
             chain.set_window_extent(host.window_extent(handle)?)?;
         }

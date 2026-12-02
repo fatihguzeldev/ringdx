@@ -585,6 +585,54 @@ pub(super) fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
     }
 }
 
+pub(super) fn blend_state(
+    [rgb, alpha]: [crate::graphics::programmable::Blend; 2],
+) -> wgpu::BlendState {
+    use crate::graphics::programmable::{Blend, BlendOp};
+    let equation = |b: Blend, alpha| {
+        use wgpu::BlendOperation as W;
+        let operation = match b.op {
+            BlendOp::Add => W::Add,
+            BlendOp::Subtract => W::Subtract,
+            BlendOp::ReverseSubtract => W::ReverseSubtract,
+            BlendOp::Min => W::Min,
+            BlendOp::Max => W::Max,
+        };
+        let (src_factor, dst_factor) = if matches!(b.op, BlendOp::Min | BlendOp::Max) {
+            (wgpu::BlendFactor::One, wgpu::BlendFactor::One)
+        } else {
+            (factor(b.source, alpha), factor(b.destination, alpha))
+        };
+        wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation,
+        }
+    };
+    wgpu::BlendState {
+        color: equation(rgb, false),
+        alpha: equation(alpha, true),
+    }
+}
+
+pub(super) fn stencil_state(
+    front: crate::graphics::StencilState,
+    back: crate::graphics::StencilState,
+) -> wgpu::StencilState {
+    let face = |state: crate::graphics::StencilState| wgpu::StencilFaceState {
+        compare: compare(state.test),
+        fail_op: stencil_op(state.fail),
+        depth_fail_op: stencil_op(state.depth_fail),
+        pass_op: stencil_op(state.pass),
+    };
+    wgpu::StencilState {
+        front: face(front),
+        back: face(back),
+        read_mask: u32::from(back.read_mask),
+        write_mask: u32::from(back.write_mask),
+    }
+}
+
 pub(super) fn stencil_op(op: crate::graphics::StencilOp) -> wgpu::StencilOperation {
     use crate::graphics::StencilOp as S;
     use wgpu::StencilOperation as W;

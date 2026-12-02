@@ -4,7 +4,7 @@ use super::{
 };
 use crate::graphics::{
     Cull,
-    programmable::{Assembly, Blend, BlendOp, FillMode, IndexWidth, Raster},
+    programmable::{Assembly, FillMode, IndexWidth, Raster},
 };
 use crate::shaders::{PipelineShader, SamplerDimension, ShaderStage};
 use std::{
@@ -210,7 +210,7 @@ fn build(
     layout: &wgpu::PipelineLayout,
     key: &Variant,
 ) -> wgpu::RenderPipeline {
-    use crate::webgpu::pipeline::{compare, factor, stencil_op};
+    use crate::webgpu::pipeline::compare;
     let mut attrs = vec![vec![]; key.inputs.0.len()];
     for a in shader.inputs().iter().filter(|_| !key.inputs.0.is_empty()) {
         attrs[usize::from(a.field.stream)].push(wgpu::VertexAttribute {
@@ -236,30 +236,7 @@ fn build(
             })
         })
         .collect::<Vec<_>>();
-    let equation = |b: Blend, alpha| {
-        use wgpu::BlendOperation as W;
-        let operation = match b.op {
-            BlendOp::Add => W::Add,
-            BlendOp::Subtract => W::Subtract,
-            BlendOp::ReverseSubtract => W::ReverseSubtract,
-            BlendOp::Min => W::Min,
-            BlendOp::Max => W::Max,
-        };
-        let (src_factor, dst_factor) = if matches!(b.op, BlendOp::Min | BlendOp::Max) {
-            (wgpu::BlendFactor::One, wgpu::BlendFactor::One)
-        } else {
-            (factor(b.source, alpha), factor(b.destination, alpha))
-        };
-        wgpu::BlendComponent {
-            src_factor,
-            dst_factor,
-            operation,
-        }
-    };
-    let blend = key.raster.blend.map(|[rgb, a]| wgpu::BlendState {
-        color: equation(rgb, false),
-        alpha: equation(a, true),
-    });
+    let blend = key.raster.blend.map(super::super::pipeline::blend_state);
     let targets = key
         .colors
         .iter()
@@ -282,19 +259,8 @@ fn build(
         let stencil = key
             .raster
             .stencil
-            .map(|s| {
-                let face = |s: crate::graphics::StencilState| wgpu::StencilFaceState {
-                    compare: compare(s.test),
-                    fail_op: stencil_op(s.fail),
-                    depth_fail_op: stencil_op(s.depth_fail),
-                    pass_op: stencil_op(s.pass),
-                };
-                wgpu::StencilState {
-                    front: face(key.raster.ccw_stencil.unwrap_or(s)),
-                    back: face(s),
-                    read_mask: u32::from(s.read_mask),
-                    write_mask: u32::from(s.write_mask),
-                }
+            .map(|back| {
+                super::super::pipeline::stencil_state(key.raster.ccw_stencil.unwrap_or(back), back)
             })
             .unwrap_or_default();
         wgpu::DepthStencilState {

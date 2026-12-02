@@ -165,14 +165,23 @@ impl Renderer {
         dimension: SamplerDimension,
         samples: &Samples,
     ) -> Result<wgpu::TextureView> {
-        let head = samples.images.first().ok_or(RenderError::InvalidCall)?;
-        if samples.images.iter().any(Image::leased) {
+        self.sampled_planes(dimension, &samples.images, samples.layers, samples.srgb)
+    }
+
+    pub(in crate::webgpu) fn sampled_planes(
+        &mut self,
+        dimension: SamplerDimension,
+        images: &[Image],
+        depth: u32,
+        srgb: bool,
+    ) -> Result<wgpu::TextureView> {
+        let head = images.first().ok_or(RenderError::InvalidCall)?;
+        if images.iter().any(Image::leased) {
             return Err(RenderError::WouldBlock);
         }
         if image::format(head)? != COLOR {
             return Err(RenderError::Unsupported);
         }
-        let depth = samples.layers;
         let (native, view_dimension) = match dimension {
             SamplerDimension::D2 if depth == 1 => {
                 (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2)
@@ -189,40 +198,31 @@ impl Renderer {
             }
             _ => return Err(RenderError::InvalidCall),
         };
-        let standalone = dimension == SamplerDimension::D2 && samples.images.len() == 1;
-        if standalone && !samples.srgb {
+        let standalone = dimension == SamplerDimension::D2 && images.len() == 1;
+        if standalone && !srgb {
             return Ok(self.gpu(head)?.view);
         }
         let key = SampleKey {
             dimension: view_dimension,
-            images: samples
-                .images
-                .iter()
-                .map(|i| (i.id(), i.revision()))
-                .collect(),
+            images: images.iter().map(|i| (i.id(), i.revision())).collect(),
             layers: depth,
-            srgb: samples.srgb,
+            srgb,
         };
         if let Some((view, _)) = self.program.textures.views.get(&key) {
             return Ok(view.clone());
         }
-        let format = if samples.srgb {
-            COLOR.add_srgb_suffix()
-        } else {
-            COLOR
-        };
+        let format = if srgb { COLOR.add_srgb_suffix() } else { COLOR };
         let bytes = if standalone {
             0
         } else {
-            samples
-                .images
+            images
                 .iter()
                 .map(|i| u64::from(i.width()) * u64::from(i.height()) * 4)
                 .sum()
         };
         let view = if standalone {
             let gpu = self.gpu(head)?;
-            if samples.srgb {
+            if srgb {
                 gpu.texture.create_view(&wgpu::TextureViewDescriptor {
                     format: Some(format),
                     ..Default::default()
@@ -241,8 +241,8 @@ impl Renderer {
                     });
             let max_mips = u32::BITS - max_dim.leading_zeros();
             let mut levels = 0;
-            let mut planes = Vec::with_capacity(samples.images.len());
-            while planes.len() < samples.images.len() {
+            let mut planes = Vec::with_capacity(images.len());
+            while planes.len() < images.len() {
                 if levels >= max_mips {
                     return Err(RenderError::InvalidCall);
                 }
@@ -256,10 +256,7 @@ impl Renderer {
                     (head.height() >> levels).max(1),
                 );
                 for z in 0..layers {
-                    let plane = samples
-                        .images
-                        .get(planes.len())
-                        .ok_or(RenderError::InvalidCall)?;
+                    let plane = images.get(planes.len()).ok_or(RenderError::InvalidCall)?;
                     if plane.width() != extent.width
                         || plane.height() != extent.height
                         || plane.format() != head.format()

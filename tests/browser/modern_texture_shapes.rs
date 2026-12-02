@@ -520,7 +520,100 @@ async fn verify_modern_texture_shapes(
     verify_border_sampler(renderer, device, target, &addressed_view).await?;
     verify_comparison_sampler(renderer, device, target).await?;
     verify_gather_sampler(renderer, device, target).await?;
-    verify_integer_render_targets(renderer, device, target).await
+    verify_integer_render_targets(renderer, device, target).await?;
+    verify_volume_transfers(renderer, device).await
+}
+
+async fn verify_volume_transfers(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, Error, MapMode, Texture3DDesc, TextureBind, TextureBox, TextureUsage, VolumeData},
+        graphics::Rect,
+    };
+
+    let context = device.immediate_context();
+    context.clear_state().map_err(js)?;
+    let desc = Texture3DDesc {
+        width: 4, height: 4, depth: 4, mip_levels: 2, format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+    };
+    let stage = Texture3DDesc {bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::ReadWrite), ..desc};
+    let source = device.create_texture_3d(desc, None).map_err(js)?;
+    let staging = device.create_texture_3d(stage, None).map_err(js)?;
+    for (mip, first, color) in [(0, 0, [0.; 4]), (0, 1, [1., 0., 0., 1.]), (1, 0, [0., 1., 0., 1.])] {
+        let view = device.create_volume_render_target_view(&source, mip, first, u32::MAX).map_err(js)?;
+        context.clear_render_target_view(renderer, &view, color).map_err(js)?;
+    }
+
+    let rect = Rect {left: 1, top: 1, right: 3, bottom: 3};
+    let blue = [0, 0, 255, 255];
+    let white = [255; 4];
+    let mut bytes = [0xcc; 48];
+    for (offset, color) in [(0, blue), (28, white)] {
+        for row in [offset, offset + 12] {
+            bytes[row..row + 4].copy_from_slice(&color);
+            bytes[row + 4..row + 8].copy_from_slice(&color);
+        }
+    }
+    let mut deferred = device.create_deferred_context().map_err(js)?;
+    deferred.update_texture_3d(&source, 0, Some(TextureBox {rect, front: 1, back: 3}), VolumeData {
+        bytes: &bytes, row_pitch: 12, slice_pitch: 28,
+    }).map_err(js)?;
+    bytes.fill(0);
+    deferred.copy_texture_3d(&staging, &source).map_err(js)?;
+    deferred.copy_texture_region_3d(
+        (&staging, 1, [0, 0, 1]), (&source, 0, Some(TextureBox {rect, front: 2, back: 3})),
+    ).map_err(js)?;
+    let list = deferred.finish_command_list().map_err(js)?;
+    context.execute_command_list_with_state(renderer, &list, true).map_err(js)?;
+
+    let map0 = context.map_texture_3d(renderer, &staging, 0, MapMode::Read).await.map_err(js)?;
+    let map1 = context.map_texture_3d(renderer, &staging, 1, MapMode::Read).await.map_err(js)?;
+    if !matches!(context.map_texture_3d(renderer, &staging, 0, MapMode::Read).await, Err(Error::INVALID_CALL)) {
+        return Err(js("Volume mip accepted two live maps"));
+    }
+    let read = |mapping: &ringdx::direct3d11::VolumeMapping, x: u32, y: u32, z: u32| {
+        let i = (z * mapping.slice_pitch() + y * mapping.row_pitch() + x * 4) as usize;
+        <[u8; 4]>::try_from(&mapping.bytes().unwrap()[i..i+4]).unwrap()
+    };
+    if map0.slice_pitch() != map0.row_pitch() * 4 || map1.slice_pitch() != map1.row_pitch() * 2 {
+        return Err(js("Volume map depth pitch does not advance one full mip slice"));
+    }
+    let red = [255, 0, 0, 255];
+    for z in 0..4 {
+        for y in 0..4 {
+            for x in 0..4 {
+                let inside = (1..3).contains(&x) && (1..3).contains(&y);
+                let expected = match (z, inside) { (0, _) => [0; 4], (1, true) => blue, (2, true) => white, _ => red };
+                if read(&map0, x, y, z) != expected {
+                    return Err(js(format!("Volume update/copy at {x},{y},{z}: {:?}", read(&map0, x, y, z))));
+                }
+            }
+        }
+    }
+    for y in 0..2 {
+        for x in 0..2 {
+            if read(&map1, x, y, 0) != [0, 255, 0, 255] || read(&map1, x, y, 1) != white {
+                return Err(js("Volume region copy changed a neighboring mip slice"));
+            }
+        }
+    }
+    map0.unmap().map_err(js)?;
+    map1.unmap().map_err(js)?;
+
+    let dynamic = device.create_texture_3d(Texture3DDesc {
+        mip_levels: 1, bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Dynamic, ..desc
+    }, None).map_err(js)?;
+    let mut write = context.map_texture_3d(renderer, &dynamic, 0, MapMode::WriteDiscard).await.map_err(js)?;
+    let guard = [19, 47, 101, 255];
+    for texel in write.bytes_mut().unwrap().chunks_exact_mut(4) { texel.copy_from_slice(&guard); }
+    write.unmap().map_err(js)?;
+    context.copy_texture_region_3d(renderer, (&staging, 0, [0; 3]), (&dynamic, 0, None)).map_err(js)?;
+    let readback = context.map_texture_3d(renderer, &staging, 0, MapMode::Read).await.map_err(js)?;
+    if read(&readback, 3, 3, 3) != guard { return Err(js("Volume WriteDiscard did not upload the last texel")); }
+    readback.unmap().map_err(js)
 }
 
 async fn verify_border_sampler(

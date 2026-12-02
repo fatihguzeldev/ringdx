@@ -857,6 +857,7 @@ impl Renderer {
                     let view = |buffer: &BufferMemory, bytes| {
                         Some(StorageView {
                             counter: None,
+                            typed_format: None,
                             buffer: buffer.clone(),
                             offset: 0,
                             size: vertices * bytes,

@@ -56,6 +56,7 @@ pub struct IndexBuffer {
 pub struct StorageView {
     pub buffer: BufferMemory,
     pub counter: Option<BufferMemory>,
+    pub typed_format: Option<crate::graphics::TypedFormat>,
     pub offset: u32,
     pub size: u32,
 }

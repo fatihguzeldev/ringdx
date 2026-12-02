@@ -1,7 +1,7 @@
 use super::super::{Renderer, Result, compute::stage_buffers};
 use crate::{
     graphics::{
-        RenderError,
+        RenderError, TypedFormat,
         modern::{Draw, StorageView, WeakBufferMemory},
     },
     shaders::dxbc::{BUFFER_SRV_SLOTS, StorageUse, raster_srv_binding},
@@ -31,6 +31,7 @@ pub(super) struct View {
     owner: WeakBufferMemory,
     range: [u32; 2],
     id: u64,
+    format: Option<TypedFormat>,
 }
 
 pub(super) fn snapshot(
@@ -45,6 +46,7 @@ pub(super) fn snapshot(
                 owner: view.buffer.downgrade(),
                 range: [view.offset, view.size],
                 id: view.buffer.id(),
+                format: view.typed_format,
             })
         })
         .collect()
@@ -69,6 +71,7 @@ pub(super) fn matches(
                     (Some(previous), Some(view)) => {
                         previous.id == view.buffer.id()
                             && previous.range == [view.offset, view.size]
+                            && previous.format == view.typed_format
                             && previous.owner.is_live()
                     }
                     (None, None) => true,

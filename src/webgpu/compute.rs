@@ -868,7 +868,10 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     Ok(())
 }
 
-fn storage_range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u64, u64, [u32; 4])> {
+pub(super) fn storage_range(
+    view: &StorageView,
+    limits: &wgpu::Limits,
+) -> Result<(u64, u64, [u32; 4])> {
     if view.size == 0
         || !(view.offset | view.size).is_multiple_of(4)
         || view
@@ -886,5 +889,8 @@ fn storage_range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u64, u64,
     if size > limits.max_storage_buffer_binding_size {
         return Err(RenderError::Unsupported);
     }
-    Ok((offset, size, [(base / 4) as u32, view.size / 4, 0, 0]))
+    let lanes = view
+        .typed_format
+        .map_or(0, |format| format.bytes_per_pixel() / 4);
+    Ok((offset, size, [(base / 4) as u32, view.size / 4, lanes, 0]))
 }

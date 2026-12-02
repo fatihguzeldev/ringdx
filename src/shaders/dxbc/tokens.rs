@@ -735,7 +735,7 @@ fn typed_buffer_extensions(
     extensions: &ResourceExtensions,
     at: usize,
 ) -> Result<(), ShaderError> {
-    let StorageKind::Typed { component } = binding.kind() else {
+    let StorageKind::Typed { component, .. } = binding.kind() else {
         return Err(ShaderError::invalid(
             at,
             "DXBC typed instruction needs a typed buffer",
@@ -1794,7 +1794,10 @@ impl Program {
                         program.storage.push(StorageUse {
                             slot,
                             access: StorageAccess::ReadWrite,
-                            kind: StorageKind::Typed { component },
+                            kind: StorageKind::Typed {
+                                component,
+                                atomic: false,
+                            },
                         });
                         continue;
                     }
@@ -1952,7 +1955,10 @@ impl Program {
                             program.storage.push(StorageUse {
                                 slot,
                                 access: StorageAccess::ReadOnly,
-                                kind: StorageKind::Typed { component },
+                                kind: StorageKind::Typed {
+                                    component,
+                                    atomic: false,
+                                },
                             });
                             false
                         }
@@ -2799,7 +2805,8 @@ impl Program {
                                 || matches!(
                                     storage.kind(),
                                     StorageKind::Typed {
-                                        component: TextureComponent::Float
+                                        component: TextureComponent::Float,
+                                        ..
                                     }
                                 )
                             {
@@ -2807,6 +2814,22 @@ impl Program {
                                     at,
                                     "invalid DXBC atomic buffer storage",
                                 ));
+                            }
+                            if let Storage::External(declared) = storage
+                                && let StorageKind::Typed { component, .. } = declared.kind
+                            {
+                                let entry = program
+                                    .storage
+                                    .iter_mut()
+                                    .find(|entry| {
+                                        entry.slot == declared.slot
+                                            && entry.access == StorageAccess::ReadWrite
+                                    })
+                                    .unwrap();
+                                entry.kind = StorageKind::Typed {
+                                    component,
+                                    atomic: true,
+                                };
                             }
                             storage.mark_use(&mut used_storage, &mut used_shared);
                             (

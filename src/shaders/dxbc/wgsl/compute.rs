@@ -234,8 +234,9 @@ fn emit_access(
         .unwrap(),
         StorageKind::Typed { .. } => writeln!(
             result,
-            "    if address >= bounds.y {{ return vec2<u32>(0u); }}
-    return vec2<u32>(bounds.x + address, 1u);
+            "    let width = bounds.z;
+    if width == 0u || address >= bounds.y / width {{ return vec2<u32>(0u); }}
+    return vec2<u32>(bounds.x + address * width, width);
 }}"
         )
         .unwrap(),
@@ -252,13 +253,13 @@ fn emit_access(
         }
     }
     let zero = match kind {
-        StorageKind::Typed { component } => {
+        StorageKind::Typed { component, .. } => {
             let alpha = if component == TextureComponent::Float {
                 "0x3f800000u"
             } else {
                 "1u"
             };
-            format!("{BITS}(0u, 0u, 0u, select(0u, {alpha}, {bounds}.y != 0u))")
+            format!("{BITS}(0u, 0u, 0u, select(0u, {alpha}, {bounds}.z > 0u && {bounds}.z < 4u))")
         }
         _ => format!("{BITS}(0u)"),
     };

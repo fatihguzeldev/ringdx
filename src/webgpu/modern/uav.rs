@@ -1,10 +1,10 @@
 use super::super::{
     Renderer, Result,
-    compute::{COUNTER_BYTES, CounterCopies, typed},
+    compute::{COUNTER_BYTES, CounterCopies, storage_range, typed},
 };
 use crate::{
     graphics::{
-        RenderError,
+        RenderError, TypedFormat,
         modern::{BufferData, BufferMemory, Draw, StorageView},
     },
     shaders::dxbc::{
@@ -20,6 +20,7 @@ pub(super) struct Key {
     memory: u64,
     offset: u32,
     size: u32,
+    format: Option<TypedFormat>,
 }
 
 pub(super) fn keys(usages: &[StorageUse], views: &[Option<StorageView>]) -> [Option<Key>; 8] {
@@ -30,6 +31,7 @@ pub(super) fn keys(usages: &[StorageUse], views: &[Option<StorageView>]) -> [Opt
                 memory: view.buffer.id(),
                 offset: view.offset,
                 size: view.size,
+                format: view.typed_format,
             });
         }
     }
@@ -93,26 +95,6 @@ fn counter_views<'a>(
         })
 }
 
-fn range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u32, u32)> {
-    if !view.offset.is_multiple_of(4)
-        || !view.size.is_multiple_of(4)
-        || view.size == 0
-        || view
-            .offset
-            .checked_add(view.size)
-            .is_none_or(|end| end > view.buffer.size())
-    {
-        return Err(RenderError::InvalidCall);
-    }
-    let alignment = limits.min_storage_buffer_offset_alignment;
-    let base = view.offset / alignment * alignment;
-    let size = (view.offset - base) + view.size;
-    if u64::from(size) > limits.max_storage_buffer_binding_size {
-        return Err(RenderError::Unsupported);
-    }
-    Ok((base, size))
-}
-
 impl Renderer {
     pub(in crate::webgpu) fn prepare_pixel_textures<'a>(
         &mut self,
@@ -174,7 +156,7 @@ impl Renderer {
                 BufferData::Device(buffer) => id == buffer.id(),
                 BufferData::Host(_) => false,
             };
-            range(view, &self.limits)?;
+            storage_range(view, &self.limits)?;
             if ids.contains(&Some(id))
                 || draw
                     .streams
@@ -250,8 +232,8 @@ impl Renderer {
             let slot = usage.slot as usize;
             let (buffer, base, size) = if let Some(view) = views.get(slot).and_then(Option::as_ref)
             {
-                let (base, size) = range(view, &self.limits)?;
-                metadata[slot] = [(view.offset - base) / 4, view.size / 4, 0, 0];
+                let (base, size, bounds) = storage_range(view, &self.limits)?;
+                metadata[slot] = bounds;
                 (self.realize_buffer_memory(&view.buffer)?, base, size)
             } else {
                 let buffer = null.get_or_insert_with(|| {
@@ -264,16 +246,11 @@ impl Renderer {
                 });
                 (
                     buffer.clone(),
-                    slot as u32 * self.limits.min_storage_buffer_offset_alignment,
+                    slot as u64 * u64::from(self.limits.min_storage_buffer_offset_alignment),
                     4,
                 )
             };
-            buffers.push((
-                PIXEL_UAV_BINDING_BASE + usage.slot,
-                buffer,
-                base.into(),
-                size.into(),
-            ));
+            buffers.push((PIXEL_UAV_BINDING_BASE + usage.slot, buffer, base, size));
         }
         if counters {
             buffers.push((

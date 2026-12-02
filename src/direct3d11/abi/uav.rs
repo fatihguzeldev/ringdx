@@ -4,8 +4,8 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::{Buffer, BufferLayout, Device, UavCounter},
-    graphics::{Renderer, TypedFormat},
+    direct3d11::{Buffer, BufferLayout, Device, UavCounter, compute::decode_typed_buffer_format},
+    graphics::Renderer,
 };
 
 const UNKNOWN_FORMAT: u32 = 0;
@@ -44,12 +44,7 @@ impl Process {
             if word(1) != BUFFER || uav && word(4) != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            let format = match word(0) {
-                41 => TypedFormat::R32Float,
-                42 => TypedFormat::R32Uint,
-                43 => TypedFormat::R32Sint,
-                _ => return Err(Error::UNSUPPORTED),
-            };
+            let format = decode_typed_buffer_format(word(0)).ok_or(Error::UNSUPPORTED)?;
             let elements = explicit_elements()?;
             return if uav {
                 device
@@ -337,7 +332,7 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         };
         if method == ContextMethod::ClearUnorderedAccessViewFloat
-            && view.typed_format() != Some(TypedFormat::R32Float)
+            && view.typed_format().is_none_or(|format| format.is_integer())
         {
             return Err(Error::INVALID_ARGUMENT);
         }

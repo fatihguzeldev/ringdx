@@ -21,13 +21,36 @@ const OUTPUTS: usize = 8;
 const CONSTANTS: usize = 14;
 const SAMPLERS: usize = 16;
 
+const TYPED_BUFFER_FORMATS: &[(TypedFormat, dxbc::TextureComponent)] = {
+    use TypedFormat::*;
+    use dxbc::ComponentType::*;
+    &[
+        (R32Float, Float),
+        (Rg32Float, Float),
+        (Rgb32Float, Float),
+        (Rgba32Float, Float),
+        (R32Uint, Uint),
+        (Rg32Uint, Uint),
+        (Rgb32Uint, Uint),
+        (Rgba32Uint, Uint),
+        (R32Sint, Sint),
+        (Rg32Sint, Sint),
+        (Rgb32Sint, Sint),
+        (Rgba32Sint, Sint),
+    ]
+};
+
+pub(super) fn decode_typed_buffer_format(value: u32) -> Option<TypedFormat> {
+    TYPED_BUFFER_FORMATS
+        .iter()
+        .map(|&(format, _)| format)
+        .find(|&format| format as u32 == value)
+}
+
 fn typed_buffer_component(format: TypedFormat) -> Option<dxbc::TextureComponent> {
-    Some(match format {
-        TypedFormat::R32Float => dxbc::TextureComponent::Float,
-        TypedFormat::R32Uint => dxbc::TextureComponent::Uint,
-        TypedFormat::R32Sint => dxbc::TextureComponent::Sint,
-        _ => return None,
-    })
+    TYPED_BUFFER_FORMATS
+        .iter()
+        .find_map(|&(candidate, component)| (format == candidate).then_some(component))
 }
 
 #[derive(Clone)]
@@ -228,8 +251,9 @@ impl View {
                 ViewLayout::Storage(BufferLayout::Structured { stride: a }),
                 dxbc::StorageKind::Structured { stride: b },
             ) => a == b,
-            (ViewLayout::Typed(format), dxbc::StorageKind::Typed { component }) => {
+            (ViewLayout::Typed(format), dxbc::StorageKind::Typed { component, atomic }) => {
                 typed_buffer_component(format) == Some(component)
+                    && (!atomic || matches!(format, TypedFormat::R32Uint | TypedFormat::R32Sint))
             }
             _ => false,
         };
@@ -246,6 +270,7 @@ impl View {
         Ok(StorageView {
             buffer: self.storage.memory.clone(),
             counter: self.counter.as_ref().map(|(_, memory)| memory.clone()),
+            typed_format: self.format(),
             offset: self.elements.start * stride,
             size: (self.elements.end - self.elements.start) * stride,
         })
@@ -464,6 +489,7 @@ impl Device {
         };
         if self.feature_level().is_some_and(|level| level < minimum)
             || typed_buffer_component(format).is_none()
+            || bind == BufferBind::UNORDERED_ACCESS && format.bytes_per_pixel() == 12
         {
             return Err(Error::UNSUPPORTED);
         }
@@ -714,8 +740,16 @@ impl ImmediateContext {
         let stride = view.1.layout.stride();
         let range = view.1.elements.start * stride..view.1.elements.end * stride;
         let predicate = self.active_predication()?;
+        let pattern_words = view
+            .typed_format()
+            .map_or(1, |format| (format.bytes_per_pixel() / 4) as usize);
         renderer
-            .clear_modern_buffer(&view.1.storage.memory, range, values[0], predicate.as_ref())
+            .clear_modern_buffer_pattern(
+                &view.1.storage.memory,
+                range,
+                &values[..pattern_words],
+                predicate.as_ref(),
+            )
             .map_err(|error| self.0.render_error(error))?;
         self.context_state().buffer_updated(&view.1.storage);
         Ok(())

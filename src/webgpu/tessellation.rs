@@ -339,6 +339,7 @@ impl Renderer {
                 buffer: buffer.clone(),
                 offset: 0,
                 counter: None,
+                typed_format: None,
             })
         };
         let groups = grid(

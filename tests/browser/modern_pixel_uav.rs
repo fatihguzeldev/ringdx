@@ -322,6 +322,42 @@ impl Probe {
             return Err(js(format!("Typed buffer SRV load, UAV store or pixel atomic differed: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+        let cs_wide_src = device.create_buffer(plain_desc, Some(bytemuck::bytes_of(&[
+            [0u32; 4], [1, 2, 3, 4], [11, 22, 33, 44], [99; 4],
+        ]))).map_err(js)?;
+        let cs_wide_dst = device.create_buffer(plain_desc, Some(bytemuck::bytes_of(&[77u32; 16]))).map_err(js)?;
+        let wide_srv = device.create_typed_buffer_shader_resource_view(
+            &cs_wide_src, TypedFormat::Rgba32Uint, 1..3,
+        ).map_err(js)?;
+        let wide_uav = device.create_typed_buffer_unordered_access_view(
+            &cs_wide_dst, TypedFormat::Rgba32Uint, 1..3,
+        ).map_err(js)?;
+        context.clear_unordered_access_view_uint(renderer, &wide_uav, [9, 8, 7, 6]).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &cs_wide_dst).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        let clear = [[77u32; 4], [9, 8, 7, 6], [9, 8, 7, 6], [77; 4]];
+        if map.bytes().unwrap() != bytemuck::bytes_of(&clear) {
+            return Err(js(format!("Four-lane UAV clear changed the pattern or guard elements: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        context.set_compute_shader_resource(4, Some(&wide_srv)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&wide_uav)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_output_merger(
+            Some((&[Some(&rtv)], None)),
+            Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&wide_uav)), initial_count: u32::MAX}])),
+        ).map_err(js)?;
+        if context.draw(renderer, 3, 0) != Err(ringdx::direct3d11::Error::INVALID_CALL) {
+            return Err(js("Pixel atomic accepted four-lane storage"));
+        }
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &cs_wide_dst).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        let after_shader = [[77u32; 4], [0; 4], [11, 22, 33, 44], [77; 4]];
+        if map.bytes().unwrap() != bytemuck::bytes_of(&after_shader) {
+            return Err(js(format!("Four-lane buffer load, store, or bound OOB differed: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+
         let (vertex, pixel) = modern_shader_bytes::typed_buffer_raster_shaders();
         let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
         let pixel = device.create_pixel_shader(&pixel).map_err(js)?;

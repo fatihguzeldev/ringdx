@@ -2148,11 +2148,13 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
         .unwrap();
         let resource = memory::pointer(&host, out).unwrap();
 
-        for (method, format, length) in [
-            (DeviceMethod::CreateShaderResourceView, 43, 24),
-            (DeviceMethod::CreateUnorderedAccessView, 42, 20),
+        for (method, format, length, first, count) in [
+            (DeviceMethod::CreateShaderResourceView, 43, 24, 1, 3),
+            (DeviceMethod::CreateUnorderedAccessView, 42, 20, 1, 3),
+            (DeviceMethod::CreateShaderResourceView, 8, 24, 0, 2),
+            (DeviceMethod::CreateUnorderedAccessView, 3, 20, 1, 1),
         ] {
-            let bytes = words(&[format, 1, 1, 3, 0, 0]);
+            let bytes = words(&[format, 1, first, count, 0, 0]);
             let descriptor = host.store(96, &bytes[..length]);
             ready(process.invoke(
                 &mut host,

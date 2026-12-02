@@ -6,7 +6,7 @@ use super::{
 use crate::{
     graphics::{
         Cull, DeviceLimits, Image,
-        modern::Viewport,
+        modern::{COLOR_TARGET_SLOTS, Viewport},
         programmable::{Assembly, IndexWidth},
     },
     shaders::{ShaderStage, dxbc},
@@ -86,7 +86,7 @@ impl ContextState {
 #[derive(Clone, Default)]
 pub(super) struct Bindings {
     // Only external child handles retain the device. The context keeps their storage alive.
-    target: Option<Rc<AttachmentState>>,
+    targets: [Option<Rc<AttachmentState>>; COLOR_TARGET_SLOTS],
     depth: Option<Rc<AttachmentState>>,
     resources: sampling::ResourceBindings,
     pub(super) compute: super::compute::ComputeBindings,
@@ -140,44 +140,82 @@ impl ImmediateContext {
         target: Option<&RenderTargetView>,
         depth: Option<&DepthStencilView>,
     ) -> Result<()> {
+        self.set_render_target_slots(&[target], depth)
+    }
+
+    pub fn set_render_target_slots(
+        &self,
+        targets: &[Option<&RenderTargetView>],
+        depth: Option<&DepthStencilView>,
+    ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        if target.is_some_and(|view| !self.0.same_object(&view.0))
+        let level = self.0.feature_level();
+        let backend_limit = self.context_state().limits.render_targets;
+        let limit = level.map_or(backend_limit, |level| {
+            backend_limit.min(level.minimum_limits().render_targets)
+        });
+        if targets.len() > COLOR_TARGET_SLOTS
+            || targets.iter().skip(limit as usize).any(Option::is_some)
+            || targets
+                .iter()
+                .flatten()
+                .any(|view| !self.0.same_object(&view.0))
             || depth.is_some_and(|view| !self.0.same_object(&view.0))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if let Some((target, depth)) = target.zip(depth) {
-            if target.1.resource.array_size() != 1
-                && self
-                    .0
-                    .feature_level()
-                    .is_some_and(|level| level <= FeatureLevel::Level9_3)
-            {
-                return Err(Error::UNSUPPORTED);
-            }
-            let target = target.1.image();
-            let depth = depth.1.image();
-            if target.width() != depth.width()
-                || target.height() != depth.height()
-                || target.sample_count() != depth.sample_count()
-            {
-                return Err(Error::INVALID_ARGUMENT);
+        let depth_image = depth.map(|view| view.1.image());
+        let first_target = targets.iter().flatten().next().copied();
+        let common = first_target.map(|view| view.1.image()).or(depth_image);
+        if depth.is_some()
+            && first_target.is_some_and(|target| target.1.resource.array_size() != 1)
+            && level.is_some_and(|level| level <= FeatureLevel::Level9_3)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        for (index, view) in targets.iter().enumerate() {
+            if let Some(view) = view {
+                let image = view.1.image();
+                if targets[..index]
+                    .iter()
+                    .flatten()
+                    .any(|earlier| earlier.1.image().id() == image.id())
+                    || first_target.is_some_and(|first| {
+                        first.1.resource.array_size() != view.1.resource.array_size()
+                    })
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
             }
         }
+        if let Some(common) = common
+            && targets
+                .iter()
+                .flatten()
+                .map(|view| view.1.image())
+                .chain(depth_image)
+                .any(|image| {
+                    image.bounds() != common.bounds()
+                        || image.sample_count() != common.sample_count()
+                })
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         self.context_state().update(|bindings| {
-            let removed =
-                target.is_some_and(|view| bindings.resources.unbind_overlapping(view.1.image()));
-            let target_changed = replace(
-                &mut bindings.target,
-                target.map(|view| view.1.clone()),
-                Rc::ptr_eq,
-            );
+            let mut changed = false;
+            for (slot, existing) in bindings.targets.iter_mut().enumerate() {
+                let requested = targets.get(slot).copied().flatten();
+                if let Some(view) = requested {
+                    changed |= bindings.resources.unbind_overlapping(view.1.image());
+                }
+                changed |= replace(existing, requested.map(|v| v.1.clone()), Rc::ptr_eq);
+            }
             let depth_changed = replace(
                 &mut bindings.depth,
                 depth.map(|view| view.1.clone()),
                 Rc::ptr_eq,
             );
-            removed || target_changed || depth_changed
+            changed || depth_changed
         });
         Ok(())
     }
@@ -189,10 +227,29 @@ impl ImmediateContext {
     pub fn render_targets(&self) -> (Option<RenderTargetView>, Option<DepthStencilView>) {
         let bound = self.context_state().bindings.borrow();
         (
-            bound
-                .target
+            bound.targets[0]
                 .as_ref()
                 .map(|target| RenderTargetView(self.0.clone(), target.clone())),
+            bound
+                .depth
+                .as_ref()
+                .map(|depth| DepthStencilView(self.0.clone(), depth.clone())),
+        )
+    }
+
+    pub fn render_target_slots(
+        &self,
+    ) -> (
+        [Option<RenderTargetView>; COLOR_TARGET_SLOTS],
+        Option<DepthStencilView>,
+    ) {
+        let bound = self.context_state().bindings.borrow();
+        (
+            std::array::from_fn(|slot| {
+                bound.targets[slot]
+                    .as_ref()
+                    .map(|target| RenderTargetView(self.0.clone(), target.clone()))
+            }),
             bound
                 .depth
                 .as_ref()

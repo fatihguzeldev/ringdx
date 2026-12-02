@@ -238,6 +238,7 @@ macro_rules! deferred_bindings {
 deferred_bindings! {
     fn set_render_target(target: Option<&RenderTargetView>);
     fn set_render_targets(target: Option<&RenderTargetView>, depth: Option<&DepthStencilView>);
+    fn set_render_target_slots(targets: &[Option<&RenderTargetView>], depth: Option<&DepthStencilView>);
     fn set_vertex_buffer(slot: u32, buffer: Option<&Buffer>, stride: u32, offset: u32);
     fn set_index_buffer(buffer: Option<&Buffer>, format: IndexWidth, offset: u32);
     fn set_constant_buffer(stage: ShaderStage, slot: u32, buffer: Option<&Buffer>);

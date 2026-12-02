@@ -49,9 +49,10 @@ impl ImmediateContext {
         let view = view
             .filter(|view| {
                 bindings
-                    .target
-                    .as_ref()
-                    .is_none_or(|target| !view.1.covers(target.image()))
+                    .targets
+                    .iter()
+                    .flatten()
+                    .all(|target| !view.1.covers(target.image()))
             })
             .map(|view| view.1.clone());
         let slots = &mut bindings.resources.textures[stage_index(stage)];

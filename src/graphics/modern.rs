@@ -218,6 +218,8 @@ pub struct SamplerDesc {
     pub lod_max: f32,
 }
 
+pub const COLOR_TARGET_SLOTS: usize = 8;
+
 pub struct Draw<'a> {
     pub target: &'a Image,
     pub depth: Option<&'a Image>,

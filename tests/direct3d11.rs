@@ -1711,3 +1711,65 @@ fn staging_and_dynamic_texture_maps_enforce_permissions_and_exact_subresource_pi
     discard.unmap().unwrap();
     assert_eq!(queue.submissions, 2);
 }
+
+#[test]
+fn render_target_slots_keep_holes_and_reject_conflicts_atomically() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::PixelFormat,
+        shaders::ShaderStage,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(0)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &TestRenderer::default());
+    let context = device.immediate_context();
+    let make = |size| {
+        device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: size,
+                    height: size,
+                    mip_levels: 1,
+                    format: PixelFormat::Abgr8888,
+                    bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                    usage: TextureUsage::Default,
+                },
+                None,
+            )
+            .unwrap()
+    };
+    let first = make(4);
+    let second = make(4);
+    let wrong_size = make(5);
+    let a = device.create_render_target_view(&first).unwrap();
+    let b = device.create_render_target_view(&second).unwrap();
+    let bad = device.create_render_target_view(&wrong_size).unwrap();
+    let alias = device.create_render_target_view(&second).unwrap();
+    let sampled = device.create_shader_resource_view(&second, 0, 1).unwrap();
+
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
+        .unwrap();
+    context
+        .set_render_target_slots(&[Some(&a), None, Some(&b)], None)
+        .unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
+        .unwrap();
+    assert!(context.shader_resource(ShaderStage::Pixel, 4).is_none());
+    assert_eq!(
+        context.set_render_target_slots(&[Some(&a), Some(&b), Some(&alias)], None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_render_target_slots(&[Some(&b), Some(&bad)], None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let (slots, depth) = context.render_target_slots();
+    assert!(slots[0].as_ref().unwrap().same_object(&a));
+    assert!(slots[1].is_none());
+    assert!(slots[2].as_ref().unwrap().same_object(&b));
+    assert!(depth.is_none());
+    context.set_render_target_slots(&[], None).unwrap();
+    assert!(context.render_target_slots().0.iter().all(Option::is_none));
+}

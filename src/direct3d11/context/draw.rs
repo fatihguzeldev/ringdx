@@ -105,11 +105,13 @@ impl ContextState {
         if let Some(prepared) = &bindings.prepared {
             return Ok(Some(prepared.clone()));
         }
-        if bindings.target.is_none() && bindings.depth.is_some() {
+        if bindings.targets[1..].iter().any(Option::is_some)
+            || bindings.targets[0].is_none() && bindings.depth.is_some()
+        {
             return Err(Error::UNSUPPORTED);
         }
         let (Some(target), Some(viewport), Some(topology)) =
-            (&bindings.target, bindings.viewport, bindings.topology)
+            (&bindings.targets[0], bindings.viewport, bindings.topology)
         else {
             return Ok(None);
         };

@@ -26,6 +26,7 @@ pub(in crate::webgpu) fn guest_streams(limits: &wgpu::Limits) -> u32 {
 pub(super) struct Validated {
     pub strides: [u32; INPUT_SLOTS],
     pub vertices: Range<u64>,
+    pub repair: bool,
 }
 
 #[derive(Debug)]
@@ -181,6 +182,7 @@ pub(super) fn validate(
     let mut locations = 0u32;
     let mut previous = None;
     let mut vertex_capacity = u64::from(u32::MAX) + 1;
+    let mut repair = false;
     for (i, input) in inputs.iter().enumerate() {
         let slot = input.slot as usize;
         if slot >= INPUT_SLOTS
@@ -203,7 +205,6 @@ pub(super) fn validate(
             || !stride.is_multiple_of(4)
             || stride > limits.max_vertex_buffer_array_stride
             || u64::from(buffer.data.size()).next_multiple_of(4) > limits.max_buffer_size
-            || buffer.byte_offset >= buffer.data.size()
         {
             return Err(RenderError::InvalidCall);
         }
@@ -222,35 +223,41 @@ pub(super) fn validate(
                     .ok_or(RenderError::InvalidCall)?,
             );
         }
-        if extent
-            > if stride == 0 {
-                limits.max_vertex_buffer_array_stride
-            } else {
-                stride
-            }
-        {
-            return Err(RenderError::InvalidCall);
-        }
-        let last = if input.per_instance {
-            (!draw.instances.is_empty()).then(|| u64::from(draw.instances.end - 1))
+        let max_extent = if stride == 0 {
+            limits.max_vertex_buffer_array_stride
         } else {
-            (!vertices.is_empty()).then(|| vertices.end - 1)
+            stride
         };
-        if u64::from(buffer.byte_offset)
-            + last.unwrap_or_default() * u64::from(stride)
-            + u64::from(extent)
-            > u64::from(buffer.data.size())
-        {
-            return Err(RenderError::InvalidCall);
-        }
+        let last = if input.per_instance {
+            u64::from(draw.instances.end.saturating_sub(1))
+        } else {
+            vertices.end.saturating_sub(1)
+        };
+        let first_end = u64::from(buffer.byte_offset) + u64::from(extent);
+        let buffer_size = u64::from(buffer.data.size());
+        repair |= extent > max_extent || first_end + last * u64::from(stride) > buffer_size;
         if gpu_indices && !input.per_instance && stride != 0 {
-            let available = buffer.data.size() - buffer.byte_offset - extent;
-            vertex_capacity = vertex_capacity.min(u64::from(available / stride) + 1);
+            let capacity = buffer_size
+                .checked_sub(first_end)
+                .map_or(0, |available| available / u64::from(stride) + 1);
+            vertex_capacity = vertex_capacity.min(capacity);
         }
         strides[i] = stride;
     }
     if gpu_indices {
         vertices.end = vertex_capacity;
     }
-    Ok(Validated { strides, vertices })
+    if repair
+        && gpu_indices
+        && inputs.iter().any(|input| {
+            !input.per_instance && draw.streams[input.slot as usize].as_ref().unwrap().stride != 0
+        })
+    {
+        return Err(RenderError::Unsupported);
+    }
+    Ok(Validated {
+        strides,
+        vertices,
+        repair,
+    })
 }

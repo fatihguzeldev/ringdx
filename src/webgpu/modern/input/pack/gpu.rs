@@ -71,7 +71,7 @@ impl Layout {
                     let mut count_fields = 0;
                     for copy in copies.clone().filter(|copy| copy.slot == slot) {
                         fields[count_fields] = [
-                            (copy.src / 4) as u32,
+                            copy.src as u32,
                             (copy.dst / 4) as u32,
                             (copy.bytes / 4) as u32,
                             0,
@@ -95,16 +95,17 @@ impl Layout {
                     if y > maximum {
                         return Err(RenderError::Unsupported);
                     }
-                    let base =
-                        u64::from(stream.byte_offset) + range.start * u64::from(stream.stride);
+                    let base = stream
+                        .byte_offset
+                        .wrapping_add((range.start as u32).wrapping_mul(stream.stride));
                     let mut params = [[0u32; 4]; 34];
-                    params[0] = [
-                        (base / 4) as u32,
-                        stream.stride / 4,
-                        stride / 4,
-                        count as u32,
+                    params[0] = [base, stream.stride, stride / 4, count as u32];
+                    params[1] = [
+                        count_fields as u32,
+                        x * 64,
+                        stream.byte_offset,
+                        stream.data.size(),
                     ];
-                    params[1] = [count_fields as u32, x * 64, 0, 0];
                     params[2..].copy_from_slice(&fields);
                     let uniforms =
                         renderer

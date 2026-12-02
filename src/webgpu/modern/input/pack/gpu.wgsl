@@ -18,8 +18,12 @@ fn pack_stream(@builtin(global_invocation_id) id: vec3<u32>) {
     let dst = row * params.geometry.z;
     for (var attr = 0u; attr < params.grid.x; attr += 1u) {
         let field = params.attributes[attr];
-        for (var word = 0u; word < field.z; word += 1u) {
-            dest[dst + field.y + word] = source[src + field.x + word];
+        let address = src + field.x;
+        let bytes = 4u * field.z;
+        if address >= params.grid.z && bytes <= params.grid.w && address <= params.grid.w - bytes {
+            for (var word = 0u; word < field.z; word += 1u) {
+                dest[dst + field.y + word] = source[address / 4u + word];
+            }
         }
     }
 }

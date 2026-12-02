@@ -292,13 +292,19 @@ impl Layout {
                 for copy in copies() {
                     let stream = streams[copy.slot].as_ref().unwrap();
                     let bytes = stream.data.host().unwrap();
-                    let mut src = stream.byte_offset as usize
-                        + range.start as usize * stream.stride as usize
-                        + copy.src;
+                    let mut src = stream
+                        .byte_offset
+                        .wrapping_add((range.start as u32).wrapping_mul(stream.stride))
+                        .wrapping_add(copy.src as u32);
                     for row in data.chunks_exact_mut(stride as usize) {
-                        row[copy.dst..copy.dst + copy.bytes]
-                            .copy_from_slice(&bytes[src..src + copy.bytes]);
-                        src += stream.stride as usize;
+                        if src >= stream.byte_offset
+                            && let Some(attribute) = bytes
+                                .get(src as usize..)
+                                .and_then(|tail| tail.get(..copy.bytes))
+                        {
+                            row[copy.dst..copy.dst + copy.bytes].copy_from_slice(attribute);
+                        }
+                        src = src.wrapping_add(stream.stride);
                     }
                 }
             }

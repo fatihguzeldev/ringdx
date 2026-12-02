@@ -310,11 +310,7 @@ impl ImmediateContext {
         let slots = self.0.feature_level().map_or(VERTEX_SLOTS, |level| {
             level.minimum_limits().streams as usize
         });
-        if slot as usize >= slots
-            || resource.as_ref().is_some_and(|resource| {
-                offset > resource.desc.byte_width || stride > state.limits.stride
-            })
-        {
+        if slot as usize >= slots || resource.is_some() && stride > state.limits.stride {
             return Err(Error::INVALID_ARGUMENT);
         }
         let binding = resource.map(|resource| VertexBinding {

@@ -476,7 +476,10 @@ impl Renderer {
         };
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {
-            input::validate(draw, &self.limits, &mut self.modern.scanned, 32)?;
+            let inputs = input::validate(draw, &self.limits, &mut self.modern.scanned, 32)?;
+            if inputs.repair {
+                return Err(RenderError::Unsupported);
+            }
             return self.run_geometry(draw, geometry, scopes);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
@@ -491,7 +494,7 @@ impl Renderer {
             &mut self.modern.scanned,
             available_streams,
         )?;
-        if overflow {
+        if overflow || validated.repair {
             let mut cache = std::mem::take(&mut self.modern.packed);
             let packed = cache.prepare(self, draw, validated.vertices);
             self.modern.packed = cache;

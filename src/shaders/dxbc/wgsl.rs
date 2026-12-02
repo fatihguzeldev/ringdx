@@ -450,8 +450,24 @@ fn emit_program(result: &mut String, shader: &Shader) {
                 result.push_str("} else {\n");
                 continue;
             }
-            Step::EndIf => {
+            Step::EndIf | Step::EndLoop => {
                 result.push_str("}\n");
+                continue;
+            }
+            Step::Loop => {
+                result.push_str("loop {\n");
+                continue;
+            }
+            Step::LoopJump {
+                exit_loop,
+                condition,
+            } => {
+                let jump = if *exit_loop { "break" } else { "continue" };
+                if let Some((condition, nonzero)) = condition {
+                    writeln!(result, "if {} {{ {jump}; }}", test(*condition, *nonzero)).unwrap();
+                } else {
+                    writeln!(result, "{jump};").unwrap();
+                }
                 continue;
             }
             Step::Discard { condition, nonzero } => {

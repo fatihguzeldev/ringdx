@@ -92,6 +92,32 @@ pub fn packed_index_vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn loop_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0
+        0x0300_0065, 0x0010_2012, 0, // dcl_output o0.x
+        0x0300_0065, 0x0010_2012, 1, // dcl_output o1.x
+        0x0400_0067, 0x0010_20f2, 2, 1, // dcl_output_siv o2, position
+        0x0500_0036, 0x0010_2012, 0, 0x0000_4001, 0x3e00_0000, // mov o0.x, l(0.125)
+        0x0500_0036, 0x0010_2012, 1, 0x0000_4001, 3, // mov o1.x, l(3)
+        0x0500_0036, 0x0010_20f2, 2, 0x0010_1e46, 0, // mov o2, v0
+        0x0100_003e,
+    ];
+    let mut bytes = shader(
+        0x0001_0040,
+        &[("POSITION", 0, 0)],
+        &[("A", 0, 0), ("B", 0, 1), ("SV_Position", 1, 2)],
+        &instructions,
+    );
+    let signatures = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    bytes[signatures + 16 + 20] = 1;
+    bytes[signatures + 40 + 12] = 2; // B is signed.
+    bytes[signatures + 40 + 20] = 1;
+    bytes
+}
+
+#[allow(dead_code)]
 pub fn indexable_write_pixel_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

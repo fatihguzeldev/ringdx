@@ -8,7 +8,8 @@ const MAX_SIGNATURE_REGISTERS: usize = 32;
 const MAX_TEMPS: usize = 4096;
 const MAX_CONSTANT_SLOTS: usize = 14;
 const MAX_INSTRUCTIONS: usize = 65_536;
-const MAX_BRANCH_DEPTH: usize = 64;
+mod flow;
+use flow::Flow;
 const MAX_STORAGE_BINDINGS: usize = 136;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -255,6 +256,12 @@ pub(super) enum Step {
     },
     Else,
     EndIf,
+    Loop,
+    EndLoop,
+    LoopJump {
+        exit_loop: bool,
+        condition: Option<(Source, bool)>,
+    },
     Discard {
         condition: Source,
         nonzero: bool,
@@ -361,11 +368,6 @@ impl Defined {
         *defined |= mask;
         Ok(())
     }
-}
-
-struct Branch {
-    incoming: Defined,
-    then_path: Option<Defined>,
 }
 
 #[derive(Clone, Copy)]
@@ -565,6 +567,16 @@ impl Cursor<'_> {
             register,
             lane,
         })
+    }
+
+    fn condition(&mut self, at: usize) -> Result<Source, ShaderError> {
+        let condition = self.operand()?.source(at)?;
+        if !matches!(condition.modifier, Modifier::Identity)
+            || condition.swizzle != [condition.swizzle[0]; 4]
+        {
+            return Err(ShaderError::invalid(at, "invalid DXBC condition source"));
+        }
+        Ok(condition)
     }
 
     fn optional_destination(&mut self, at: usize) -> Result<Option<(Register, u8)>, ShaderError> {
@@ -831,7 +843,7 @@ impl Program {
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut defined = Defined::default();
-        let mut branches: Vec<Branch> = Vec::new();
+        let mut flow = Flow::default();
         let mut declarations = true;
         let mut finished = false;
         let mut global_flags_declared = false;
@@ -865,6 +877,9 @@ impl Program {
             position += length;
             let controls = token & 0x00ff_f800;
             let code = token & 2047;
+            if !flow.reachable && !matches!(code, 18 | 21 | 22 | 58) {
+                return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
+            }
             let storage_extension = if token >> 31 != 0 {
                 if stage != Stage::Compute || !matches!(code, 165 | 167) {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
@@ -1204,25 +1219,11 @@ impl Program {
                 }
                 13 | 31 if controls & !0x0004_0000 == 0 => {
                     declarations = false;
-                    let condition = operands.operand()?.source(at)?;
-                    if !matches!(condition.modifier, Modifier::Identity)
-                        || !condition
-                            .swizzle
-                            .iter()
-                            .all(|&lane| lane == condition.swizzle[0])
-                    {
-                        return Err(ShaderError::invalid(at, "invalid DXBC condition source"));
-                    }
+                    let condition = operands.condition(at)?;
                     program.read(&condition, 1, &defined, &mut read_constants, at)?;
                     let nonzero = controls != 0;
                     let step = if code == 31 {
-                        if branches.len() == MAX_BRANCH_DEPTH {
-                            return Err(ShaderError::unsupported(at, "DXBC branch nesting limit"));
-                        }
-                        branches.push(Branch {
-                            incoming: defined.clone(),
-                            then_path: None,
-                        });
+                        flow.begin_if(&defined, at)?;
                         Step::If { condition, nonzero }
                     } else {
                         if stage != Stage::Pixel {
@@ -1236,25 +1237,47 @@ impl Program {
                     program.instructions.push(step);
                 }
                 18 if controls == 0 => {
-                    let branch = branches
-                        .last_mut()
-                        .filter(|branch| branch.then_path.is_none())
-                        .ok_or_else(|| ShaderError::invalid(at, "unexpected DXBC else"))?;
-                    branch.then_path =
-                        Some(std::mem::replace(&mut defined, branch.incoming.clone()));
+                    flow.begin_else(&mut defined, at)?;
                     program.instructions.push(Step::Else);
                 }
                 21 if controls == 0 => {
-                    let branch = branches
-                        .pop()
-                        .ok_or_else(|| ShaderError::invalid(at, "unexpected DXBC endif"))?;
-                    defined.intersect(branch.then_path.unwrap_or(branch.incoming));
+                    flow.end_if(&mut defined, at)?;
                     program.instructions.push(Step::EndIf);
+                }
+                48 if controls == 0 => {
+                    declarations = false;
+                    flow.begin_loop(at)?;
+                    program.instructions.push(Step::Loop);
+                }
+                22 if controls == 0 => {
+                    flow.end_loop(&mut defined, at)?;
+                    program.instructions.push(Step::EndLoop);
+                }
+                2 | 3 | 7 | 8
+                    if if matches!(code, 3 | 8) {
+                        controls & !0x0004_0000 == 0
+                    } else {
+                        controls == 0
+                    } =>
+                {
+                    let condition = if matches!(code, 3 | 8) {
+                        let source = operands.condition(at)?;
+                        program.read(&source, 1, &defined, &mut read_constants, at)?;
+                        Some((source, controls != 0))
+                    } else {
+                        None
+                    };
+                    let exit_loop = matches!(code, 2 | 3);
+                    flow.jump_loop(&defined, exit_loop, condition.is_some(), at)?;
+                    program.instructions.push(Step::LoopJump {
+                        exit_loop,
+                        condition,
+                    });
                 }
                 58 | 62 if controls == 0 => {
                     declarations = false;
                     finished = code == 62;
-                    if finished && !branches.is_empty() {
+                    if finished && flow.active() {
                         return Err(ShaderError::unsupported(at, "DXBC return inside a branch"));
                     }
                 }
@@ -1374,7 +1397,7 @@ impl Program {
                     });
                 }
                 190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0 => {
-                    if !branches.is_empty() {
+                    if flow.active() {
                         return Err(ShaderError::unsupported(at, "DXBC barrier inside a branch"));
                     }
                     declarations = false;
@@ -1431,7 +1454,7 @@ impl Program {
                             ));
                         }
                     }
-                    if operation.samples() && !branches.is_empty() {
+                    if operation.samples() && flow.active() {
                         if !matches!(operation, Op::Sample)
                             || !matches!(
                                 sources[0].register,

@@ -126,6 +126,24 @@ fn validates_register_indexed_temporary_reads_and_writes() {
 }
 
 #[test]
+fn emits_original_fxc_loop_and_conditional_break() {
+    let vertex = Shader::parse(&fixtures::loop_vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(fxc::LOOP, ShaderStage::Pixel).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    assert_eq!(pipeline.pixel_target_write_masks()[0], 1);
+    let source = pipeline.source();
+    assert!(source.contains("loop {"));
+    assert!(source.contains("if r0.zzzz.x != 0u { break; }"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

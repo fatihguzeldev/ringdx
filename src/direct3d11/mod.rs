@@ -9,6 +9,7 @@ mod command_list;
 mod context;
 pub mod creation;
 mod features;
+pub mod queries;
 mod resources;
 mod shader;
 pub use command_list::{CommandList, DeferredContext};
@@ -47,7 +48,7 @@ impl Device {
                 bindings: RefCell::default(),
                 limits: renderer.device_limits(),
             }),
-            creation::Profile::default(),
+            creation::Profile::for_renderer(renderer),
         )
     }
 

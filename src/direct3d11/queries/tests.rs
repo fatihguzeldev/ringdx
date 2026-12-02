@@ -1,0 +1,117 @@
+use super::*;
+use crate::{
+    dxgi,
+    graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer},
+};
+
+#[derive(Default)]
+struct Cpu {
+    modern: bool,
+    loss: DeviceLoss,
+}
+
+impl Renderer for Cpu {
+    fn device_loss(&self) -> Option<DeviceLoss> {
+        Some(self.loss.clone())
+    }
+
+    fn supports_modern_draw(&self) -> bool {
+        self.modern
+    }
+
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+}
+
+fn device(renderer: &impl Renderer) -> Device {
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).unwrap();
+    Device::new(factory.enum_adapter(0).unwrap(), renderer)
+}
+
+#[test]
+fn only_implemented_vertex_index_and_attachment_roles_are_reported() {
+    let dev = device(&Cpu {
+        modern: true,
+        ..Default::default()
+    });
+    assert_eq!(dev.feature_level(), None);
+    assert_eq!(dev.check_format_support(2), Ok(FORMAT_IA_VERTEX_BUFFER));
+    assert_eq!(
+        dev.check_format_support(42),
+        Ok(FORMAT_IA_VERTEX_BUFFER | FORMAT_IA_INDEX_BUFFER)
+    );
+    assert_eq!(dev.check_format_support(57), Ok(FORMAT_IA_INDEX_BUFFER));
+    assert_eq!(
+        dev.check_format_support(87),
+        Ok(FORMAT_RENDER_TARGET | FORMAT_DISPLAY)
+    );
+    assert_eq!(dev.check_format_support(103), Ok(0));
+    assert_eq!(dev.check_format_support(116), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(1));
+    assert_eq!(dev.check_multisample_quality_levels(28, 4), Ok(0));
+    assert_eq!(
+        dev.check_multisample_quality_levels(28, 0),
+        Err(Error::INVALID_ARGUMENT)
+    );
+}
+
+#[test]
+fn backend_with_no_modern_pipeline_does_not_advertise_formats() {
+    let dev = device(&Cpu::default());
+    assert_eq!(dev.check_format_support(42), Ok(0));
+    assert_eq!(dev.check_format_support(87), Ok(0));
+    assert_eq!(dev.check_multisample_quality_levels(28, 1), Ok(0));
+}
+
+#[test]
+fn feature_queries_preserve_inputs_and_leave_malformed_outputs_unchanged() {
+    let renderer = Cpu {
+        modern: true,
+        ..Default::default()
+    };
+    let dev = device(&renderer);
+    let mut data = [0xAA; 8];
+    data[..4].copy_from_slice(&42u32.to_le_bytes());
+    dev.check_feature_support(FEATURE_FORMAT_SUPPORT, &mut data)
+        .unwrap();
+    assert_eq!(
+        data[4..],
+        (FORMAT_IA_VERTEX_BUFFER | FORMAT_IA_INDEX_BUFFER).to_le_bytes()
+    );
+    assert_eq!(data[..4], 42u32.to_le_bytes());
+    dev.check_feature_support(FEATURE_FORMAT_SUPPORT2, &mut data)
+        .unwrap();
+    assert_eq!(data[4..], [0; 4]);
+
+    data[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let before = data;
+    assert_eq!(
+        dev.check_feature_support(FEATURE_FORMAT_SUPPORT, &mut data),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        dev.check_feature_support(FEATURE_DOUBLES, &mut data),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        dev.check_feature_support(1_000, &mut data),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(data, before);
+    dev.check_feature_support(FEATURE_THREADING, &mut data)
+        .unwrap();
+    assert_eq!(data, [0; 8]);
+
+    data.fill(0xAA);
+    renderer.loss.report();
+    assert_eq!(
+        dev.check_feature_support(FEATURE_THREADING, &mut data),
+        Err(Error::DEVICE_REMOVED)
+    );
+    assert_eq!(data, [0xAA; 8]);
+}

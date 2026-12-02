@@ -69,6 +69,16 @@ pub struct CreatedDevice {
 pub(super) struct Profile {
     level: Option<FeatureLevel>,
     flags: u32,
+    pub(super) modern_draw: bool,
+}
+
+impl Profile {
+    pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
+        Self {
+            modern_draw: renderer.supports_modern_draw(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Device {
@@ -156,10 +166,8 @@ fn prepare(
 impl Prepared {
     fn make_device(&self, renderer: &impl Renderer) -> Device {
         let mut device = Device::new(self.adapter.clone(), renderer);
-        device.2 = Profile {
-            level: Some(self.level),
-            flags: self.flags,
-        };
+        device.2.level = Some(self.level);
+        device.2.flags = self.flags;
         device
     }
 

@@ -1270,8 +1270,9 @@ fn branches_sample_direct_inputs_with_derivatives_taken_outside_control_flow() {
     let pipeline = Pipeline::link(&vertex, &shader).unwrap();
     let source = pipeline.source();
     let branch = source.find("if v1.xxxx.x != 0u").unwrap();
-    let sample = source.find("textureSample(").unwrap();
-    assert!(branch < sample);
+    let sample = source[branch..].find("dx_sample_").unwrap();
+    assert!(sample > 0);
+    assert!(source[..branch].contains("textureSample("));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),

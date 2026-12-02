@@ -85,6 +85,72 @@ fn spatial_offset(dimension: TextureDimension, [x, y, z]: [i8; 3]) -> [i8; 3] {
     }
 }
 
+fn offset_argument(dimension: TextureDimension, offset: Option<[i8; 3]>) -> String {
+    offset.map_or_else(String::new, |offset| {
+        let [x, y, z] = spatial_offset(dimension, offset);
+        if dimension == D3 {
+            format!(", vec3<i32>({x}, {y}, {z})")
+        } else {
+            format!(", vec2<i32>({x}, {y})")
+        }
+    })
+}
+
+fn emit_implicit_sample(result: &mut String, shader: &Shader, inst: &Instruction, i: usize) {
+    let texture = sampled_texture(&inst.sources, shader);
+    let binding = texture.binding();
+    let Register::Sampler(slot) = inst.sources[2].register else {
+        unreachable!()
+    };
+    let sampler = SamplerUse {
+        stage: shader.stage.resources(),
+        slot,
+    }
+    .binding();
+    let dims = if matches!(texture.dimension, D3 | Cube | CubeArray) {
+        3
+    } else {
+        2
+    };
+    let (layer, index) = if matches!(texture.dimension, D1Array | D2Array | CubeArray) {
+        (", layer: i32", ", layer")
+    } else {
+        ("", "")
+    };
+    let offset = offset_argument(texture.dimension, inst.texture_offset);
+    let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
+    let bias = format!("dx_sampler_bias{sampler}");
+    let (operand, plain, special) = if matches!(inst.operation, Op::SampleBias) {
+        (
+            ", bias: f32",
+            format!("textureSampleBias({args}, bias{offset})"),
+            // The two D3D bias terms add independently. WGSL textureSampleBias would clamp
+            // their sum a second time, so scale the explicit gradients instead.
+            format!("textureSampleGrad({args}, dpdx(uv) * scale, dpdy(uv) * scale{offset})"),
+        )
+    } else {
+        (
+            "",
+            format!("textureSample({args}{offset})"),
+            format!("textureSampleBias({args}, {bias}{offset})"),
+        )
+    };
+    writeln!(
+        result,
+        "fn dx_sample_{binding}_{i}(uv: vec{dims}<f32>{layer}{operand}) -> vec4<f32> {{
+        if {bias} == 0.0 {{ return {plain}; }}"
+    )
+    .unwrap();
+    if matches!(inst.operation, Op::SampleBias) {
+        writeln!(
+            result,
+            "let scale = exp2({bias} + clamp(bias, -16.0, 15.99));"
+        )
+        .unwrap();
+    }
+    writeln!(result, "return {special}; }}").unwrap();
+}
+
 pub(super) fn evaluate(
     inst: &Instruction,
     shader: &Shader,
@@ -133,14 +199,8 @@ pub(super) fn evaluate(
     }
     .binding();
     let layer = layer(&bits, texture);
-    let offset = inst.texture_offset.map_or_else(String::new, |offset| {
-        let [x, y, z] = spatial_offset(texture.dimension, offset);
-        if texture.dimension == D3 {
-            format!(", vec3<i32>({x}, {y}, {z})")
-        } else {
-            format!(", vec2<i32>({x}, {y})")
-        }
-    });
+    let offset = offset_argument(texture.dimension, inst.texture_offset);
+    let sampler_bias = format!("dx_sampler_bias{sampler}");
     let uv = coordinates(&bits, texture.dimension, "0.5");
     let access = match op {
         Op::Sample | Op::SampleBias | Op::SampleWithHoistedGradient if registers.lane.is_some() => {
@@ -154,26 +214,23 @@ pub(super) fn evaluate(
             let (dx, dy) = (gradient(1), gradient(2));
             let bias = if matches!(op, Op::SampleBias) {
                 let detail = source_bits(source[3], registers);
-                format!(" * exp2(clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99))")
+                format!("{sampler_bias} + clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99)")
             } else {
-                String::new()
+                sampler_bias
             };
             format!(
-                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx}{bias}, {dy}{bias}{offset})"
+                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx} * exp2({bias}), {dy} * exp2({bias}){offset})"
             )
         }
-        Op::Sample => {
-            format!("textureSample(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}{offset})")
-        }
-        Op::SampleBias | Op::SampleLevel => {
+        Op::Sample => format!("dx_sample_{binding}_{i}({uv}{layer})"),
+        Op::SampleBias => {
             let detail = source_bits(source[3], registers);
-            let builtin = if matches!(op, Op::SampleBias) {
-                "textureSampleBias"
-            } else {
-                "textureSampleLevel"
-            };
+            format!("dx_sample_{binding}_{i}({uv}{layer}, bitcast<{FLOAT}>({detail}).x)")
+        }
+        Op::SampleLevel => {
+            let detail = source_bits(source[3], registers);
             format!(
-                "{builtin}(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, bitcast<{FLOAT}>({detail}).x{offset})"
+                "textureSampleLevel(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, bitcast<{FLOAT}>({detail}).x + {sampler_bias}{offset})"
             )
         }
         Op::SampleGradient => {
@@ -181,11 +238,11 @@ pub(super) fn evaluate(
                 coordinates(&source_bits(gradient, registers), texture.dimension, "0.0")
             });
             format!(
-                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx}, {dy}{offset})"
+                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx} * exp2({sampler_bias}), {dy} * exp2({sampler_bias}){offset})"
             )
         }
         Op::SampleWithHoistedGradient => format!(
-            "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, uv{i}{layer}, dx{i}, dy{i}{offset})"
+            "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, uv{i}{layer}, dx{i} * exp2({sampler_bias}), dy{i} * exp2({sampler_bias}){offset})"
         ),
         _ => unreachable!(),
     };
@@ -234,9 +291,22 @@ pub(super) fn emit_group(
             }
             writeln!(
                 result,
-                "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
+                "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;\nconst dx_sampler_bias{binding} = 0.0f;"
             )
             .unwrap();
+        }
+        // Only the native fragment needs implicit derivatives. Software quads share this
+        // module emitter and lower the same instructions using their captured gradients.
+        for (i, inst) in shader
+            .program
+            .instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, step)| step.write().map(|inst| (i, inst)))
+        {
+            if matches!(inst.operation, Op::Sample | Op::SampleBias) {
+                emit_implicit_sample(result, shader, inst, i);
+            }
         }
     }
     if !uses_texture_load {

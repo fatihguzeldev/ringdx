@@ -192,7 +192,24 @@ impl Device {
         desc: Texture2DDesc,
         sample_count: u32,
     ) -> Result<Texture2D> {
+        self.create_multisampled_texture_2d_array(desc, sample_count, 1)
+    }
+
+    pub fn create_multisampled_texture_2d_array(
+        &self,
+        desc: Texture2DDesc,
+        sample_count: u32,
+        layers: u32,
+    ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
+        self.validate_texture_layers(layers)?;
+        if layers > 1
+            && self
+                .feature_level()
+                .is_some_and(|level| level < FeatureLevel::Level10_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         let roles = self.2.formats.texture_roles(desc.format);
         let wants_shader = desc.bind.contains(TextureBind::SHADER_RESOURCE);
         let color = desc.bind.contains(TextureBind::RENDER_TARGET)
@@ -222,7 +239,12 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        self.create_color_or_depth_2d(desc, TextureDimension::D2Ms, 1, sample_count, None, None)
+        let dimension = if layers == 1 {
+            TextureDimension::D2Ms
+        } else {
+            TextureDimension::D2MsArray
+        };
+        self.create_color_or_depth_2d(desc, dimension, layers, sample_count, None, None)
     }
 
     fn create_color_or_depth_2d(

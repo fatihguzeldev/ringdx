@@ -216,8 +216,13 @@ fn validate_view(
     if view.aspect != TextureAspect::Color {
         return validate_depth_view(binding, view, filter, features);
     }
-    if binding.dimension == TextureDimension::D2MsArray {
-        return Err(RenderError::Unsupported);
+    let array = binding.dimension == TextureDimension::D2MsArray;
+    let first = &view.levels[0];
+    if array
+        && (view.levels.len() != view.depth_or_array_layers as usize
+            || view.srgb != first.format().is_srgb())
+    {
+        return Err(RenderError::InvalidCall);
     }
     if let PixelFormat::Typed(format) = view.levels[0].format() {
         let layout = crate::webgpu::typed::Layout::select(format, features)
@@ -235,6 +240,13 @@ fn validate_view(
         return Err(RenderError::InvalidCall);
     }
     for level in view.levels.iter() {
+        if array
+            && (level.format() != first.format()
+                || level.sample_count() != first.sample_count()
+                || level.bounds() != first.bounds())
+        {
+            return Err(RenderError::InvalidCall);
+        }
         if level.leased() {
             return Err(RenderError::WouldBlock);
         }
@@ -825,6 +837,8 @@ impl Renderer {
                 }
                 if view.aspect != TextureAspect::Color {
                     self.depth_shader_view(view)?
+                } else if binding.dimension == TextureDimension::D2MsArray {
+                    self.multisampled_color_array(view)?
                 } else if binding.uses_array_samples() {
                     self.software_sampled_planes(&view.levels[0])?
                 } else if view.dimension == TextureDimension::D2Ms {

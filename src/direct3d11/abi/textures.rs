@@ -77,8 +77,8 @@ impl Process {
                         device.create_cube_texture_array(desc, layers / 6, initial)?
                     }
                     (1, layers, false) => device.create_texture_2d_array(desc, layers, initial)?,
-                    (samples, 1, false) if initial.is_none() => {
-                        device.create_multisampled_texture_2d(desc, samples)?
+                    (samples, layers, false) if initial.is_none() => {
+                        device.create_multisampled_texture_2d_array(desc, samples, layers)?
                     }
                     _ => return Err(Error::UNSUPPORTED),
                 };
@@ -159,10 +159,14 @@ impl Process {
                 )
             }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
+                let dimension = resource.dimension();
                 let (mip, layer, _) = if desc == 0 {
+                    if dimension == TextureDimension::D2MsArray {
+                        return Err(Error::UNSUPPORTED);
+                    }
                     (0, 0, DepthReadOnly::default())
                 } else {
-                    attachment(host, desc, resource.format(), false, None)?
+                    attachment(host, desc, resource.format(), false, dimension, false)?
                 };
                 Object::RenderTarget(
                     device.create_render_target_view_at_layer(&resource, mip, layer)?,
@@ -174,6 +178,9 @@ impl Process {
                     if typeless.is_some() {
                         return Err(Error::INVALID_ARGUMENT);
                     }
+                    if resource.dimension() == TextureDimension::D2MsArray {
+                        return Err(Error::UNSUPPORTED);
+                    }
                     (0, 0, DepthReadOnly::default())
                 } else {
                     attachment(
@@ -181,7 +188,8 @@ impl Process {
                         desc,
                         resource.format(),
                         true,
-                        typeless.map(|_| resource.dimension()),
+                        resource.dimension(),
+                        typeless.is_some(),
                     )?
                 };
                 Object::DepthStencil(
@@ -383,6 +391,24 @@ impl Process {
             (Object::TextureSrv(view), 3) => self.child_device(host, args, view.device()),
             (Object::RenderTarget(view), 7) => {
                 self.texture_resource(host, args, Object::Texture2D(view.resource()))
+            }
+            (Object::RenderTarget(view), 8) => {
+                args.count(1)?;
+                let texture = view.resource();
+                let (dimension, data) = match texture.dimension() {
+                    TextureDimension::D1 => (2, [view.1.mip, 0, 0]),
+                    TextureDimension::D1Array => (3, [view.1.mip, view.1.layer, 1]),
+                    TextureDimension::D2 => (4, [view.1.mip, 0, 0]),
+                    TextureDimension::D2Array
+                    | TextureDimension::Cube
+                    | TextureDimension::CubeArray => (5, [view.1.mip, view.1.layer, 1]),
+                    TextureDimension::D2Ms => (6, [0; 3]),
+                    TextureDimension::D2MsArray => (7, [view.1.layer, 1, 0]),
+                    TextureDimension::D3 => unreachable!("Texture2D RTV cannot reference a volume"),
+                };
+                let [a, b, c] = data;
+                let words = [raw_format(texture.format())?, dimension, a, b, c];
+                memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
             }
             (Object::DepthStencil(view), 7) => {
                 self.texture_resource(host, args, Object::Texture2D(view.resource()))
@@ -655,7 +681,8 @@ fn attachment(
     address: u64,
     format: PixelFormat,
     depth: bool,
-    typeless_dimension: Option<TextureDimension>,
+    dimension: TextureDimension,
+    typeless: bool,
 ) -> Result<(u32, u32, DepthReadOnly)> {
     let (flags, offset, bytes) = if depth {
         let bytes = memory::read::<24>(host, address)?;
@@ -667,7 +694,7 @@ fn attachment(
     };
     let word = |offset| memory::at_u32(&bytes, offset);
     let kind = word(4);
-    if let Some(dimension) = typeless_dimension
+    if typeless
         && (word(0) != raw_format(format)?
             || !matches!(
                 (kind, dimension),
@@ -684,6 +711,9 @@ fn attachment(
                     | (6, TextureDimension::D2MsArray)
             ))
     {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if dimension == TextureDimension::D2MsArray && kind != if depth { 6 } else { 7 } {
         return Err(Error::INVALID_ARGUMENT);
     }
     if word(0) != 0 && word(0) != raw_format(format)? {

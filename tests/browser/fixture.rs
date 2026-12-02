@@ -44,6 +44,7 @@ mod browser {
     include!("software_raster.rs");
     include!("software_msaa.rs");
     include!("modern_depth_views.rs");
+    include!("modern_color_ms_arrays.rs");
     include!("tessellation.rs");
     include!("modern_occlusion.rs");
     include!("modern_predication.rs");

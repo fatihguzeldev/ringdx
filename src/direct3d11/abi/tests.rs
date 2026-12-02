@@ -20,11 +20,14 @@ impl Renderer for Backend {
         format: crate::graphics::PixelFormat,
     ) -> crate::graphics::modern::TextureSupport {
         let depth = format == crate::graphics::PixelFormat::Z24S8;
+        let color = format == crate::graphics::PixelFormat::Abgr8888;
         crate::graphics::modern::TextureSupport {
-            texture_2d: depth,
+            texture_2d: depth || color,
             mip: depth,
             depth_stencil: depth,
-            sample_count_four: depth,
+            render_target: color,
+            multisample_load: color,
+            sample_count_four: depth || color,
             ..Default::default()
         }
     }
@@ -414,6 +417,41 @@ fn guest_msaa_depth_array_get_desc_preserves_slice_offset_and_count() {
             ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
             assert_eq!(&host.memory[128..152], bytes);
         }
+    }
+}
+
+#[test]
+fn guest_msaa_color_array_views_round_trip_explicit_slices() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let out = host.base + 64;
+        let device = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+
+        let texture = [4, 4, 1, 3, 28, 4, 0, 0, 0x28, 0, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let input = host.store(0, &texture);
+        ready(process.invoke(&mut host, &mut backend, device, 5, &[input, 0, out])).unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        let descriptor = host.base + 128;
+        let rtv = [28, 7, 1, 1, 0].map(u32::to_le_bytes).concat();
+        let input = host.store(0, &rtv);
+        ready(process.invoke(&mut host, &mut backend, device, 9, &[texture, input, out])).unwrap();
+        let view = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
+        assert_eq!(&host.memory[128..148], rtv);
+        let srv = [28, 7, 1, 2, 0, 0].map(u32::to_le_bytes).concat();
+        let input = host.store(0, &srv);
+        ready(process.invoke(&mut host, &mut backend, device, 7, &[texture, input, out])).unwrap();
+        let view = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, view, 8, &[descriptor])).unwrap();
+        assert_eq!(&host.memory[128..152], srv);
     }
 }
 

@@ -9,6 +9,7 @@ mod depth_view;
 mod draw;
 mod native;
 mod native_depth;
+mod sample_planes;
 
 const SAMPLES: u32 = 8;
 const RASTER: &str = include_str!("software_raster.wgsl");
@@ -24,7 +25,7 @@ pub(super) struct State {
     clear: Option<wgpu::ComputePipeline>,
     clear_color: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
-    sampled: [Option<wgpu::ComputePipeline>; 6],
+    sampled: sample_planes::State,
     draw: draw::State,
     native: native::State,
     native_depth: native_depth::State,
@@ -145,6 +146,7 @@ fn encode(
 impl State {
     pub(super) fn prune(&mut self) {
         self.depth_view.prune();
+        self.sampled.prune();
         self.surfaces
             .retain(|_, surface| surface.owner.upgrade().is_some());
     }
@@ -242,158 +244,6 @@ impl Renderer {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }))
-    }
-
-    pub(super) fn software_sampled_planes(&mut self, image: &Image) -> Result<wgpu::TextureView> {
-        if image.leased() {
-            return Err(RenderError::WouldBlock);
-        }
-        let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
-        let narrow = layout.widths.into_iter().all(|width| width <= 8);
-        let (index, format, format_name, shader_value) = match (layout.kind, narrow) {
-            (Kind::Uint, true) => (
-                1,
-                wgpu::TextureFormat::Rgba8Uint,
-                "rgba8uint",
-                PlaneValue::Unsigned,
-            ),
-            (Kind::Sint, true) => (
-                2,
-                wgpu::TextureFormat::Rgba8Sint,
-                "rgba8sint",
-                PlaneValue::Signed,
-            ),
-            (Kind::Uint, false) => (
-                4,
-                wgpu::TextureFormat::Rgba32Uint,
-                "rgba32uint",
-                PlaneValue::Unsigned,
-            ),
-            (Kind::Sint, false) => (
-                5,
-                wgpu::TextureFormat::Rgba32Sint,
-                "rgba32sint",
-                PlaneValue::Signed,
-            ),
-            (Kind::Unorm | Kind::Srgb, true)
-                if layout
-                    .widths
-                    .into_iter()
-                    .all(|width| matches!(width, 0 | 8)) =>
-            {
-                (
-                    0,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    "rgba8unorm",
-                    PlaneValue::Normalized,
-                )
-            }
-            _ => (
-                3,
-                wgpu::TextureFormat::Rgba32Float,
-                "rgba32float",
-                PlaneValue::Float,
-            ),
-        };
-        if let Some((revision, view)) = self
-            .software
-            .surfaces
-            .get(&image.id())
-            .and_then(|surface| surface.sampled.as_ref())
-            && *revision == image.revision()
-        {
-            return Ok(view.clone());
-        }
-        let source = self.software_surface(image)?;
-        let srgb = format.add_srgb_suffix();
-        let views = [srgb];
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Direct3D software multisample shader planes"),
-            size: wgpu::Extent3d {
-                depth_or_array_layers: image.sample_count(),
-                ..super::image::extent(image.width(), image.height())
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: if image.format().is_srgb() {
-                &views
-            } else {
-                &[]
-            },
-        });
-        let read = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(if image.format().is_srgb() {
-                srgb
-            } else {
-                format
-            }),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-            ..Default::default()
-        });
-        let write = texture.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
-            ..Default::default()
-        });
-        let pipeline = self.software.sampled[index].get_or_insert_with(|| {
-            let scatter = include_str!("software/sample_planes.wgsl")
-                .replace("SAMPLE_FORMAT", format_name)
-                .replace("SAMPLE_VALUE", shader_value.source());
-            let source = [RASTER, OUTPUT, COLOR, &scatter].join("\n");
-            kernel(
-                &self.device,
-                "Direct3D software sample planes",
-                &source,
-                "write_planes",
-            )
-        });
-        let [r, g, b, a] = layout.widths;
-        let params = uniform(
-            &self.device,
-            &[
-                r,
-                g,
-                b,
-                a,
-                layout.words(),
-                layout.kind as u32,
-                image.sample_count(),
-                0,
-            ],
-        );
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Direct3D software sample plane copy"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: source.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&write),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: params.as_entire_binding(),
-                },
-            ],
-        });
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(image.width().div_ceil(8), image.height().div_ceil(8), 1);
-        }
-        self.queue.submit([enc.finish()]);
-        self.software.surfaces.get_mut(&image.id()).unwrap().sampled =
-            Some((image.revision(), read.clone()));
-        Ok(read)
     }
 
     pub(super) fn clear_software_color(
@@ -706,25 +556,5 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.mark(dest);
         Ok(())
-    }
-}
-
-enum PlaneValue {
-    Unsigned,
-    Signed,
-    Float,
-    Normalized,
-}
-
-impl PlaneValue {
-    fn source(self) -> &'static str {
-        match self {
-            Self::Unsigned => "raster_decode_uint_color(bits, params.widths)",
-            Self::Signed => "raster_decode_sint_color(bits, params.widths)",
-            Self::Float => "raster_decode_float_color(bits, params.widths, params.shape.y)",
-            Self::Normalized => {
-                "raster_decode_float_color(bits, params.widths, RASTER_COLOR_UNORM)"
-            }
-        }
     }
 }

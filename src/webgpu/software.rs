@@ -1,7 +1,7 @@
 use super::{Renderer, Result};
 use crate::graphics::{Image, PixelFormat, RenderError, WeakImage, modern::Predicate};
 use color_layout::{ColorLayout, Kind};
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 use wgpu::util::DeviceExt;
 
 mod color_layout;
@@ -34,12 +34,46 @@ pub(super) struct State {
 
 struct Surface {
     owner: WeakImage,
-    words: wgpu::Buffer,
+    packed: Rc<PackedSurface>,
     sampled: Option<(u64, wgpu::TextureView)>,
+}
+
+pub(super) struct PackedSurface {
+    first: SampleSlab,
+    rest: Vec<SampleSlab>,
+}
+
+pub(super) struct SampleSlab {
+    pub(super) first_row: u32,
+    pub(super) rows: u32,
+    pub(super) words: wgpu::Buffer,
+}
+
+impl PackedSurface {
+    pub(super) fn slabs(&self) -> impl Iterator<Item = &SampleSlab> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    pub(super) fn slab_at(&self, row: u32) -> &SampleSlab {
+        let index = row / self.first.rows;
+        let slab = if index == 0 {
+            &self.first
+        } else {
+            &self.rest[index as usize - 1]
+        };
+        debug_assert!((slab.first_row..slab.first_row + slab.rows).contains(&row));
+        slab
+    }
 }
 
 pub(super) fn format_supported(format: PixelFormat) -> bool {
     color_kind(format).is_some() || depth_kind(format).is_some()
+}
+
+fn packed_row_size(image: &Image) -> u64 {
+    let words = ColorLayout::select(image.format())
+        .map_or_else(|| depth_words(image.format()), ColorLayout::words);
+    u64::from(image.width()) * u64::from(image.sample_count()) * u64::from(words) * 4
 }
 
 fn depth_kind(format: PixelFormat) -> Option<u32> {
@@ -193,6 +227,13 @@ impl Renderer {
     }
 
     fn software_surface(&mut self, image: &Image) -> Result<wgpu::Buffer> {
+        if packed_row_size(image) * u64::from(image.height()) > self.packed_storage_limit() {
+            return Err(RenderError::OutOfMemory);
+        }
+        Ok(self.packed_surface(image)?.slab_at(0).words.clone())
+    }
+
+    pub(super) fn packed_surface(&mut self, image: &Image) -> Result<Rc<PackedSurface>> {
         if !self.uses_packed_samples(image) || !format_supported(image.format()) {
             return Err(RenderError::Unsupported);
         }
@@ -200,10 +241,33 @@ impl Renderer {
             return Err(RenderError::WouldBlock);
         }
         if let Some(surface) = self.software.surfaces.get(&image.id()) {
-            return Ok(surface.words.clone());
+            return Ok(surface.packed.clone());
         }
         self.software.prune();
-        let words = self.packed_software_buffer(image)?;
+        let row_size = packed_row_size(image);
+        let rows_per_slab =
+            u64::from(image.height()).min(self.packed_storage_limit() / row_size) as u32;
+        if rows_per_slab == 0 {
+            return Err(RenderError::OutOfMemory);
+        }
+        let allocate = |first_row: u32| {
+            let rows = (image.height() - first_row).min(rows_per_slab);
+            SampleSlab {
+                first_row,
+                rows,
+                words: self.packed_buffer(row_size * u64::from(rows)),
+            }
+        };
+        let mut rest = Vec::new();
+        rest.try_reserve_exact(image.height().div_ceil(rows_per_slab) as usize - 1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        let first = allocate(0);
+        rest.extend(
+            (rows_per_slab..image.height())
+                .step_by(rows_per_slab as usize)
+                .map(allocate),
+        );
+        let packed = Rc::new(PackedSurface { first, rest });
         self.software
             .surfaces
             .try_reserve(1)
@@ -212,38 +276,47 @@ impl Renderer {
             image.id(),
             Surface {
                 owner: image.downgrade(),
-                words: words.clone(),
+                packed: packed.clone(),
                 sampled: None,
             },
         );
-        Ok(words)
+        Ok(packed)
+    }
+
+    fn packed_storage_limit(&self) -> u64 {
+        self.limits
+            .max_buffer_size
+            .min(self.limits.max_storage_buffer_binding_size)
     }
 
     fn packed_software_buffer(&self, image: &Image) -> Result<wgpu::Buffer> {
-        let size = u64::from(image.width())
-            * u64::from(image.height())
-            * u64::from(image.sample_count())
-            * u64::from(
-                ColorLayout::select(image.format())
-                    .map_or_else(|| depth_words(image.format()), ColorLayout::words),
-            )
-            * 4;
-        if size
-            > self
-                .limits
-                .max_buffer_size
-                .min(self.limits.max_storage_buffer_binding_size)
-        {
+        let size = packed_row_size(image) * u64::from(image.height());
+        if size > self.packed_storage_limit() {
             return Err(RenderError::OutOfMemory);
         }
-        Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+        Ok(self.packed_buffer(size))
+    }
+
+    fn packed_buffer(&self, size: u64) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D packed raster samples"),
             size,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        }))
+        })
+    }
+
+    fn clear_software_dispatch(
+        &mut self,
+        samples: &wgpu::Buffer,
+        predicate: Option<&Predicate>,
+    ) -> Result<([u32; 2], Option<wgpu::Buffer>)> {
+        let groups = (samples.size() / 4).div_ceil(64) as u32;
+        let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
+        let groups = [x, groups.div_ceil(x)];
+        Ok((groups, self.guard_software_dispatch(predicate, groups)?))
     }
 
     pub(super) fn clear_software_color(
@@ -270,48 +343,58 @@ impl Renderer {
         } else {
             None
         };
-        let samples = match &native {
-            Some(native) => native.words.clone(),
-            None => self.software_surface(image)?,
-        };
-        let groups = (samples.size() / 4).div_ceil(64) as u32;
-        let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
-        let groups = [x, groups.div_ceil(x)];
-        let guarded = self.guard_software_dispatch(predicate, groups)?;
+        let packed = native
+            .is_none()
+            .then(|| self.packed_surface(image))
+            .transpose()?;
+        let buffers = native.iter().map(|native| &native.words).chain(
+            packed
+                .iter()
+                .flat_map(|surface| surface.slabs().map(|slab| &slab.words)),
+        );
         let mut constants = [0u32; 12];
         constants[..4].copy_from_slice(&raw);
         constants[4..8].copy_from_slice(&layout.widths);
-        constants[8..].copy_from_slice(&[layout.words(), x * 64, layout.kind as u32, 0]);
-        let params = uniform(&self.device, &constants);
-        let pipeline = self.software.clear_color.get_or_insert_with(|| {
-            let source = [
-                RASTER,
-                OUTPUT,
-                COLOR,
-                include_str!("software/clear_color.wgsl"),
-            ]
-            .join("\n");
-            kernel(
-                &self.device,
-                "D3D11 software color clear",
-                &source,
-                "clear_colors",
-            )
-        });
+        constants[8] = layout.words();
+        constants[10] = layout.kind as u32;
+        let pipeline = self
+            .software
+            .clear_color
+            .get_or_insert_with(|| {
+                let source = [
+                    RASTER,
+                    OUTPUT,
+                    COLOR,
+                    include_str!("software/clear_color.wgsl"),
+                ]
+                .join("\n");
+                kernel(
+                    &self.device,
+                    "D3D11 software color clear",
+                    &source,
+                    "clear_colors",
+                )
+            })
+            .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(native) = &native
             && predicate.is_some()
         {
             native.read(&mut self.software.native, &self.device, &mut encoder);
         }
-        encode(
-            &mut encoder,
-            &self.device,
-            pipeline,
-            &[&samples, &params],
-            groups,
-            guarded.as_ref(),
-        );
+        for samples in buffers {
+            let (groups, guarded) = self.clear_software_dispatch(samples, predicate)?;
+            constants[9] = groups[0] * 64;
+            let params = uniform(&self.device, &constants);
+            encode(
+                &mut encoder,
+                &self.device,
+                &pipeline,
+                &[samples, &params],
+                groups,
+                guarded.as_ref(),
+            );
+        }
         if let Some(native) = &native {
             native.write(&mut self.software.native, &self.device, &mut encoder);
         }
@@ -380,36 +463,39 @@ impl Renderer {
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         self.flush()?;
-        let samples = self.software_surface(image)?;
-        let groups = (samples.size() / 4).div_ceil(64) as u32;
-        let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
-        let groups = [x, groups.div_ceil(x)];
-        let guarded = self.guard_software_dispatch(predicate, groups)?;
+        let packed = self.packed_surface(image)?;
         let mut constants = [0u32; 12];
         for (lane, &(value, mask)) in words.iter().enumerate() {
             constants[lane] = value;
             constants[4 + lane] = mask;
         }
         constants[8] = words.len() as u32;
-        constants[9] = x * 64;
-        let params = uniform(&self.device, &constants);
-        let pipeline = self.software.clear.get_or_insert_with(|| {
-            kernel(
-                &self.device,
-                "Direct3D software sample clear",
-                include_str!("software/surface.wgsl"),
-                "clear_samples",
-            )
-        });
+        let pipeline = self
+            .software
+            .clear
+            .get_or_insert_with(|| {
+                kernel(
+                    &self.device,
+                    "Direct3D software sample clear",
+                    include_str!("software/surface.wgsl"),
+                    "clear_samples",
+                )
+            })
+            .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encode(
-            &mut encoder,
-            &self.device,
-            pipeline,
-            &[&samples, &params],
-            groups,
-            guarded.as_ref(),
-        );
+        for slab in packed.slabs() {
+            let (groups, guarded) = self.clear_software_dispatch(&slab.words, predicate)?;
+            constants[9] = groups[0] * 64;
+            let params = uniform(&self.device, &constants);
+            encode(
+                &mut encoder,
+                &self.device,
+                &pipeline,
+                &[&slab.words, &params],
+                groups,
+                guarded.as_ref(),
+            );
+        }
         self.queue.submit([encoder.finish()]);
         image.mark_gpu_write();
         Ok(())
@@ -430,14 +516,22 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
-        let from = self.software_surface(source)?;
-        let to = self.software_surface(dest)?;
+        let from = self.packed_surface(source)?;
+        let to = self.packed_surface(dest)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if predicate.is_some() {
-            let size = u32::try_from(to.size()).map_err(|_| RenderError::Unsupported)?;
-            self.encode_unaligned_buffer_copy(&mut encoder, (&from, 0), (&to, 0), size, predicate)?;
-        } else {
-            encoder.copy_buffer_to_buffer(&from, 0, &to, 0, to.size());
+        for (from, to) in from.slabs().zip(to.slabs()) {
+            if predicate.is_some() {
+                let size = u32::try_from(to.words.size()).map_err(|_| RenderError::Unsupported)?;
+                self.encode_unaligned_buffer_copy(
+                    &mut encoder,
+                    (&from.words, 0),
+                    (&to.words, 0),
+                    size,
+                    predicate,
+                )?;
+            } else {
+                encoder.copy_buffer_to_buffer(&from.words, 0, &to.words, 0, to.words.size());
+            }
         }
         self.queue.submit([encoder.finish()]);
         dest.mark_gpu_write();

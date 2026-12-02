@@ -136,7 +136,10 @@ impl ImmediateContext {
         region: Rect,
         [x, y]: [u32; 2],
     ) -> Result<()> {
-        if matches!(source.format(), PixelFormat::Compressed(_)) {
+        if matches!(
+            source.format(),
+            PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+        ) {
             // Shader sampling creates separate GPU views of these CPU-owned blocks.
             let to = copy_region(region, [x, y]);
             let src = source.region_layout(region).map_err(image_error)?;
@@ -202,7 +205,10 @@ fn validate_copy(dest: &Image, source: &Image, region: Rect, [x, y]: [u32; 2]) -
     {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if matches!(source.format(), PixelFormat::Compressed(_)) {
+    if matches!(
+        source.format(),
+        PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+    ) {
         source.region_layout(region).map_err(image_error)?;
         dest.region_layout(copy_region(region, [x, y]))
             .map_err(image_error)?;

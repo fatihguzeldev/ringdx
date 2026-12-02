@@ -61,7 +61,7 @@ async fn verify_dxbc_draw(
     let device = Device::new(adapter, renderer);
     use direct3d11::queries::*;
     let rgba8 = 28;
-    let sampled_2d = FORMAT_TEXTURE2D | FORMAT_SHADER_SAMPLE | FORMAT_CPU_LOCKABLE;
+    let sampled_2d = FORMAT_TEXTURE2D | FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE | FORMAT_CPU_LOCKABLE;
     let color_target = FORMAT_RENDER_TARGET | FORMAT_BLENDABLE
         | FORMAT_MULTISAMPLE_RENDERTARGET | FORMAT_MULTISAMPLE_RESOLVE;
     let rgba_roles = sampled_2d
@@ -93,7 +93,7 @@ async fn verify_dxbc_draw(
         || device.check_format_support(61).map_err(js)?
             != sampled_2d | color_target | FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP
         || device.check_format_support(71).map_err(js)? != bc_roles
-        || device.check_format_support(31).map_err(js)? != 0
+        || device.check_format_support(31).map_err(js)? != bc_roles
     {
         return Err(js("D3D11 format queries differ from actual resource paths"));
     }
@@ -786,7 +786,7 @@ async fn verify_bc_mip_sampling(
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage},
-        graphics::CompressedFormat,
+        graphics::{CompressedFormat, TypedFormat},
         shaders::ShaderStage,
     };
 
@@ -865,9 +865,26 @@ async fn verify_bc_mip_sampling(
         )));
     }
     map.unmap().map_err(js)?;
-    context
-        .set_render_target(Some(restore_target))
-        .map_err(js)?;
+
+
+    let signed = device.create_texture_2d(Texture2DDesc {
+        width: 2, height: 2, mip_levels: 1,
+        format: PixelFormat::Typed(TypedFormat::Rgba8Snorm),
+        bind: TextureBind::SHADER_RESOURCE,
+        usage: TextureUsage::Immutable,
+    }, Some(&[TextureData { bytes: &[0x81, 127, 0, 127].repeat(4), row_pitch: 8 }])).map_err(js)?;
+    let signed = device.create_shader_resource_view(&signed, 0, 1).map_err(js)?;
+    context.set_shader_resource(ShaderStage::Pixel, 0, Some(&signed)).map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    context.copy_texture_2d(renderer, &readback, &color).map_err(js)?;
+    let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+    let offset = ((height * 3 / 4) * map.row_pitch() + width / 8 * 4) as usize;
+    let pixel = &map.bytes().unwrap()[offset..][..4];
+    if pixel != [0, 255, 0, 255] {
+        return Err(js(format!("Signed normalized texture was not sampled as signed: {pixel:?}")));
+    }
+    map.unmap().map_err(js)?;
+    context.set_render_target(Some(restore_target)).map_err(js)?;
     Ok(())
 }
 

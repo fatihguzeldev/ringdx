@@ -1,4 +1,5 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
+use crate::graphics::TypedFormat as Typed;
 use crate::graphics::{
     BlitCompletion, CompressedFormat as Bc, PixelFormat, Renderer, modern::TextureSupport,
 };
@@ -58,6 +59,7 @@ pub const FORMAT_IA_INDEX_BUFFER: u32 = 0x4;
 pub const FORMAT_TEXTURE2D: u32 = 0x20;
 pub const FORMAT_TEXTURE3D: u32 = 0x40;
 pub const FORMAT_TEXTURECUBE: u32 = 0x80;
+pub const FORMAT_SHADER_LOAD: u32 = 0x100;
 pub const FORMAT_SHADER_SAMPLE: u32 = 0x200;
 pub const FORMAT_MIP: u32 = 0x1000;
 pub const FORMAT_MIP_AUTOGEN: u32 = 0x2000;
@@ -86,7 +88,11 @@ fn check_format_enum(format: u32) -> Result<()> {
     }
 }
 
-const TEXTURE_FORMATS: [(u32, PixelFormat); 25] = [
+const fn typed(format: Typed) -> (u32, PixelFormat) {
+    (format as u32, PixelFormat::Typed(format))
+}
+
+const TEXTURE_FORMATS: [(u32, PixelFormat); 65] = [
     (28, PixelFormat::Abgr8888),
     (29, PixelFormat::Abgr8888Srgb),
     (45, PixelFormat::Z24S8),
@@ -124,12 +130,61 @@ const TEXTURE_FORMATS: [(u32, PixelFormat); 25] = [
         Bc::Bc7UnormSrgb as u32,
         PixelFormat::Compressed(Bc::Bc7UnormSrgb),
     ),
+    typed(Typed::Rgba32Float),
+    typed(Typed::Rgba32Uint),
+    typed(Typed::Rgba32Sint),
+    typed(Typed::Rgb32Float),
+    typed(Typed::Rgb32Uint),
+    typed(Typed::Rgb32Sint),
+    typed(Typed::Rgba16Float),
+    typed(Typed::Rgba16Unorm),
+    typed(Typed::Rgba16Uint),
+    typed(Typed::Rgba16Snorm),
+    typed(Typed::Rgba16Sint),
+    typed(Typed::Rg32Float),
+    typed(Typed::Rg32Uint),
+    typed(Typed::Rg32Sint),
+    typed(Typed::Rgb10A2Unorm),
+    typed(Typed::Rgb10A2Uint),
+    typed(Typed::Rg11B10Float),
+    typed(Typed::Rgba8Uint),
+    typed(Typed::Rgba8Snorm),
+    typed(Typed::Rgba8Sint),
+    typed(Typed::Rg16Float),
+    typed(Typed::Rg16Unorm),
+    typed(Typed::Rg16Uint),
+    typed(Typed::Rg16Snorm),
+    typed(Typed::Rg16Sint),
+    typed(Typed::R32Float),
+    typed(Typed::R32Uint),
+    typed(Typed::R32Sint),
+    typed(Typed::Rg8Uint),
+    typed(Typed::Rg8Snorm),
+    typed(Typed::Rg8Sint),
+    typed(Typed::R16Float),
+    typed(Typed::R16Unorm),
+    typed(Typed::R16Uint),
+    typed(Typed::R16Snorm),
+    typed(Typed::R16Sint),
+    typed(Typed::R8Uint),
+    typed(Typed::R8Snorm),
+    typed(Typed::R8Sint),
+    typed(Typed::Rgb9E5Float),
 ];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct FormatSupport {
     modern_draw: bool,
     textures: [u32; TEXTURE_FORMATS.len()],
+}
+
+impl Default for FormatSupport {
+    fn default() -> Self {
+        Self {
+            modern_draw: false,
+            textures: [0; TEXTURE_FORMATS.len()],
+        }
+    }
 }
 
 impl FormatSupport {
@@ -155,6 +210,11 @@ impl FormatSupport {
             .find(|(_, (id, _))| *id == format)
             .map_or(0, |(index, (_, format))| {
                 let roles = self.textures[index];
+                if let PixelFormat::Typed(typed) = format
+                    && !super::texture::typed_available(level, *typed)
+                {
+                    return roles & FORMAT_CPU_LOCKABLE;
+                }
                 if let PixelFormat::Compressed(format) = format {
                     if !super::texture::compressed_available(level, *format) {
                         return 0;
@@ -186,6 +246,7 @@ fn texture_roles(roles: TextureSupport) -> u32 {
         (roles.texture_2d, FORMAT_TEXTURE2D),
         (roles.texture_3d, FORMAT_TEXTURE3D),
         (roles.texture_cube, FORMAT_TEXTURECUBE),
+        (roles.shader_load, FORMAT_SHADER_LOAD),
         (roles.shader_sample, FORMAT_SHADER_SAMPLE),
         (roles.mip, FORMAT_MIP),
         (roles.mip_autogen, FORMAT_MIP_AUTOGEN),

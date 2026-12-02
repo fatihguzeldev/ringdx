@@ -44,7 +44,18 @@ fn sampler(draw: &Draw<'_>, stage: ShaderStage, slot: u32) -> Option<SamplerDesc
         .flatten()
 }
 
-pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
+fn needs_filtering(program: &Pipeline, stage: ShaderStage, slot: u32) -> bool {
+    program
+        .sample_pairs()
+        .iter()
+        .any(|pair| pair.stage == stage && pair.texture_slot == slot)
+}
+
+pub(super) fn validate(
+    draw: &Draw<'_>,
+    limits: &wgpu::Limits,
+    features: wgpu::Features,
+) -> Result<()> {
     let textures = draw.pipeline.textures();
     let samplers = draw.pipeline.samplers();
     if textures.is_empty() && samplers.is_empty() {
@@ -77,6 +88,16 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
             if view.dimension != binding.dimension || view.levels.is_empty() {
                 return Err(RenderError::InvalidCall);
             }
+            if let PixelFormat::Typed(format) = view.levels[0].format() {
+                let layout = crate::webgpu::typed::Layout::select(format, features)
+                    .ok_or(RenderError::Unsupported)?;
+                if format.is_integer()
+                    || needs_filtering(draw.pipeline, binding.stage, binding.slot)
+                        && !layout.filterable(features)
+                {
+                    return Err(RenderError::Unsupported);
+                }
+            }
             for level in view.levels.iter() {
                 if level.leased() {
                     return Err(RenderError::WouldBlock);
@@ -85,8 +106,10 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
                     return Err(RenderError::InvalidCall);
                 }
                 if level.sample_count() != 1
-                    || !matches!(level.format(), PixelFormat::Compressed(_))
-                        && image::format(level)? != image::COLOR
+                    || !matches!(
+                        level.format(),
+                        PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+                    ) && image::format(level)? != image::COLOR
                 {
                     return Err(RenderError::Unsupported);
                 }
@@ -132,7 +155,9 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
         binding: texture.binding(),
         visibility: visibility(texture.stage),
         ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            sample_type: wgpu::TextureSampleType::Float {
+                filterable: needs_filtering(program, texture.stage, texture.slot),
+            },
             view_dimension: view_dimension(texture.dimension),
             multisampled: false,
         },
@@ -302,14 +327,18 @@ impl Renderer {
                             | PixelFormat::Rg8Unorm
                             | PixelFormat::Xrgb8888
                             | PixelFormat::Xrgb8888Srgb
-                    ) || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha()))
+                    ) || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
+                        || matches!(format, PixelFormat::Typed(format) if format.lacks_alpha()))
                 {
                     let slot = binding.slot as usize;
                     load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
                 }
                 if view.dimension == TextureDimension::D2
                     && !view.srgb
-                    && !matches!(view.levels[0].format(), PixelFormat::Compressed(_))
+                    && !matches!(
+                        view.levels[0].format(),
+                        PixelFormat::Compressed(_) | PixelFormat::Typed(_)
+                    )
                 {
                     let (head, rest) = view.levels.split_first().unwrap();
                     self.mip_view(head, rest, 0, false)?.0

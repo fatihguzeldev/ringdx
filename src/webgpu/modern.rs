@@ -297,7 +297,7 @@ impl Renderer {
             return self.render_modern(&packed.draw(draw));
         }
         uniforms::validate(draw, &self.limits)?;
-        textures::validate(draw, &self.limits)?;
+        textures::validate(draw, &self.limits, self.device.features())?;
         let key = pipeline::Key::new(draw, validated.strides, depth_format, samples);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self

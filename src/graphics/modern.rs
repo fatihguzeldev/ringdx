@@ -235,6 +235,7 @@ pub struct TextureSupport {
     pub texture_2d: bool,
     pub texture_3d: bool,
     pub texture_cube: bool,
+    pub shader_load: bool,
     pub shader_sample: bool,
     pub mip: bool,
     pub mip_autogen: bool,

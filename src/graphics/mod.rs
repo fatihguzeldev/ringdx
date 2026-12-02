@@ -6,6 +6,8 @@ pub use completion::BlitCompletion;
 pub use compressed::CompressedFormat;
 mod image;
 mod memory;
+pub(crate) mod typed_format;
+pub use typed_format::TypedFormat;
 pub mod modern;
 pub mod programmable;
 pub use memory::{VideoMemory, VideoReservation};

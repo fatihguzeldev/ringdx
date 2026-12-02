@@ -4,7 +4,9 @@ use caller_memory::CallerBacking;
 pub use caller_memory::CallerImageMemory;
 #[path = "image_lock.rs"]
 mod image_lock;
-use super::{CompressedFormat, Rect, VideoMemory, VideoReservation, memory::ImageBudget};
+use super::{
+    CompressedFormat, Rect, TypedFormat, VideoMemory, VideoReservation, memory::ImageBudget,
+};
 pub(crate) use image_lock::ImageMapping;
 use std::{
     cell::{Cell, RefCell},
@@ -28,6 +30,7 @@ pub enum PixelFormat {
     Rg8Unorm,
     A8Unorm,
     Compressed(CompressedFormat),
+    Typed(TypedFormat),
     V8U8,
     L6V5U5,
     Z16Lockable,
@@ -43,6 +46,7 @@ impl PixelFormat {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Compressed(_) => 0,
+            Self::Typed(format) => format.bytes_per_pixel(),
             Self::Index8 | Self::Stencil8Lockable | Self::R8Unorm | Self::A8Unorm => 1,
             Self::Rgb555
             | Self::Rgb565

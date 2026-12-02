@@ -22,6 +22,7 @@ mod packed;
 mod pipeline;
 mod static_vertices;
 mod stream;
+mod typed;
 use stream::Stream;
 
 use crate::graphics::{
@@ -208,7 +209,8 @@ impl Renderer {
                 required_features: adapter.features()
                     & (wgpu::Features::TIMESTAMP_QUERY
                         | wgpu::Features::TEXTURE_COMPRESSION_BC
-                        | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D),
+                        | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
+                        | wgpu::Features::FLOAT32_FILTERABLE),
                 required_limits: limits,
                 ..Default::default()
             })
@@ -710,11 +712,27 @@ impl Render for Renderer {
     ) -> crate::graphics::modern::TextureSupport {
         use crate::graphics::modern::TextureSupport;
 
+        if let PixelFormat::Typed(format) = format {
+            let features = self.device.features();
+            let layout = typed::Layout::select(format, features);
+            let color = layout.is_some() && !format.is_integer();
+            return TextureSupport {
+                texture_2d: color,
+                texture_3d: color && self.limits.max_texture_dimension_3d != 0,
+                texture_cube: color && self.limits.max_texture_array_layers >= 6,
+                shader_load: color,
+                shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
+                mip: color,
+                cpu_lockable: true,
+                ..Default::default()
+            };
+        }
         if matches!(format, PixelFormat::Compressed(_)) {
             return TextureSupport {
                 texture_2d: true,
                 texture_3d: self.limits.max_texture_dimension_3d != 0,
                 texture_cube: self.limits.max_texture_array_layers >= 6,
+                shader_load: true,
                 shader_sample: true,
                 mip: true,
                 cpu_lockable: true,
@@ -749,6 +767,7 @@ impl Render for Renderer {
             texture_2d: true,
             texture_3d: volume_or_cube && self.limits.max_texture_dimension_3d > 0,
             texture_cube: volume_or_cube && self.limits.max_texture_array_layers >= 6,
+            shader_load: true,
             shader_sample: true,
             mip: volume_or_cube,
             mip_autogen: volume_or_cube && format != PixelFormat::R8Unorm,

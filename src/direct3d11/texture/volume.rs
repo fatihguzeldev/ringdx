@@ -95,9 +95,12 @@ impl Device {
                 && self.feature_level().is_none_or(|level| level >= FeatureLevel::Level10_0)
                 && desc.width.is_multiple_of(4)
                 && desc.height.is_multiple_of(4));
+        let typed_format = matches!(desc.format, PixelFormat::Typed(format)
+            if super::typed_available(self.feature_level(), format)
+                && self.2.formats.texture_roles(desc.format) & crate::direct3d11::queries::FORMAT_TEXTURE3D != 0);
         if extent > limit
             || desc.bind != TextureBind::SHADER_RESOURCE
-            || !desc.format.rgba8_target() && !block_format
+            || !desc.format.rgba8_target() && !block_format && !typed_format
             || matches!(desc.format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
         {
             return Err(Error::UNSUPPORTED);

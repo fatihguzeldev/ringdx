@@ -2,7 +2,7 @@ use crate::graphics::{PixelFormat, TypedFormat as F};
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 #[repr(u32)]
-pub(super) enum Kind {
+pub(in crate::webgpu) enum Kind {
     Float = 0,
     Half = 1,
     Unorm = 2,
@@ -14,13 +14,13 @@ pub(super) enum Kind {
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub(super) struct ColorLayout {
-    pub(super) kind: Kind,
-    pub(super) widths: [u32; 4],
+pub(in crate::webgpu) struct ColorLayout {
+    pub(in crate::webgpu) kind: Kind,
+    pub(in crate::webgpu) widths: [u32; 4],
 }
 
 impl ColorLayout {
-    pub(super) fn select(format: PixelFormat) -> Option<Self> {
+    pub(in crate::webgpu) fn select(format: PixelFormat) -> Option<Self> {
         use Kind::*;
         let (kind, widths) = match format {
             PixelFormat::Abgr8888 | PixelFormat::Argb8888 => (Unorm, [8; 4]),

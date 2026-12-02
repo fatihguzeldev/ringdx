@@ -121,6 +121,7 @@ pub(super) fn emit_uav(
     result: &mut String,
     binding: StorageTextureUse,
     bound: bool,
+    buffer_backed: bool,
     [group, physical]: [u32; 2],
 ) {
     let slot = binding.slot;
@@ -141,7 +142,7 @@ pub(super) fn emit_uav(
     }
     let (extent, layers) = if binding.dimensions_only() {
         (format!("cs_image_details{slot}.xyz"), "extent.z".into())
-    } else if binding.atomic() {
+    } else if buffer_backed {
         (
             format!("cs_atomic_image_metadata[{}].xyz", slot * 2),
             "extent.z".into(),

@@ -1,6 +1,6 @@
 use super::{Renderer, Result};
 use crate::graphics::{Image, PixelFormat, RenderError, WeakImage, modern::Predicate};
-use color_layout::{ColorLayout, Kind};
+pub(super) use color_layout::{ColorLayout, Kind};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::util::DeviceExt;
 
@@ -22,6 +22,10 @@ const COLOR: &str = concat!(
     include_str!("../graphics/normalized_color.wgsl"),
     include_str!("software_color.wgsl"),
 );
+
+pub(super) fn with_color_encoding(source: &str) -> String {
+    [RASTER, OUTPUT, COLOR, source].join("\n")
+}
 
 #[derive(Default)]
 pub(super) struct State {

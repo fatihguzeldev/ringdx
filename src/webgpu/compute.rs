@@ -39,6 +39,7 @@ type PipelineKey = (
 #[derive(Default)]
 pub(super) struct State {
     atomic_transfers: typed::AtomicTransferCache,
+    raw_atomic_transfers: typed::RawAtomicTransferCache,
     pipelines: HashMap<PipelineKey, Compiled>,
     zero_uniform: Option<wgpu::Buffer>,
     padded: Vec<PaddedUniform>,
@@ -802,6 +803,9 @@ impl State {
             } else {
                 std::borrow::Cow::Borrowed(shader.source())
             };
+            if storage_layout.packed() {
+                source = super::software::with_color_encoding(&source).into();
+            }
             if spilled != 0 {
                 source = uniforms::storage_source(&source, spilled).into();
             }

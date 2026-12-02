@@ -4,13 +4,15 @@ use super::{
 use crate::shaders::dxbc::{
     AtomicTexturePages, BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, EXTENDED_STAGE_SRV_GROUP,
     STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_DATA_BASE,
-    STORAGE_TEXTURE_ATOMIC_METADATA, Shader, Stage, StorageAccess, StorageKind, StorageTextureUse,
-    StorageUse, TextureComponent, TextureDimension, atomic_texture_buffer_count,
+    STORAGE_TEXTURE_ATOMIC_METADATA, Shader, Stage, StorageAccess, StorageKind,
+    StorageTextureFormat, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
+    atomic_texture_buffer_count,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
 
 mod atomic;
+mod packed;
 pub(super) use atomic::evaluate as evaluate_atomic;
 
 fn input(input: ComputeInput) -> (&'static str, &'static str, &'static str) {
@@ -587,7 +589,7 @@ pub(super) fn load_image(sources: &[Source], registers: Registers) -> String {
 pub(in crate::shaders::dxbc) fn emit_storage_textures(
     result: &mut String,
     bindings: &[StorageTextureUse],
-    formats: &[Option<&str>; 8],
+    formats: &[Option<StorageTextureFormat>; 8],
     atomic_groups: &AtomicTexturePages,
     [group, base]: [u32; 2],
 ) {
@@ -602,11 +604,13 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     }
     for &binding in bindings {
         let slot = binding.slot;
+        let format = formats[slot as usize];
         if binding.dimensions {
             super::resource_info::emit_uav(
                 result,
                 binding,
-                formats[slot as usize].is_some(),
+                format.is_some(),
+                binding.atomic() || matches!(format, Some(StorageTextureFormat::Packed(_))),
                 [group, base + slot],
             );
             if binding.dimensions_only() {
@@ -617,7 +621,16 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             emit_atomic_image(result, binding, atomic_groups[slot as usize]);
             continue;
         }
-        let Some(format) = formats[slot as usize] else {
+        if let Some(StorageTextureFormat::Packed(store)) = format {
+            packed::emit(
+                result,
+                binding,
+                store,
+                atomic_groups[slot as usize].unwrap(),
+            );
+            continue;
+        }
+        let Some(StorageTextureFormat::Native(format)) = format else {
             if binding.read {
                 writeln!(
                     result,
@@ -731,13 +744,7 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             .collect();
         let shape_index = slot * 2;
         let offset_index = shape_index + 1;
-        let coord = match binding.dimension {
-            TextureDimension::D1 => "vec3<u32>(address.x, 0u, 0u)",
-            TextureDimension::D1Array => "vec3<u32>(address.x, 0u, address.y)",
-            TextureDimension::D2 => "vec3<u32>(address.xy, 0u)",
-            TextureDimension::D2Array | TextureDimension::D3 => "address.xyz",
-            _ => unreachable!("valid atomic UAV shape"),
-        };
+        let coord = buffer_image_coord(binding.dimension);
         let address = if pages == 1 {
             "return vec2<u32>(location.x + row * shape.w + p.x, 1u);"
         } else {
@@ -794,6 +801,16 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             )
             .unwrap();
         }
+    }
+}
+
+fn buffer_image_coord(dimension: TextureDimension) -> &'static str {
+    match dimension {
+        TextureDimension::D1 => "vec3<u32>(address.x, 0u, 0u)",
+        TextureDimension::D1Array => "vec3<u32>(address.x, 0u, address.y)",
+        TextureDimension::D2 => "vec3<u32>(address.xy, 0u)",
+        TextureDimension::D2Array | TextureDimension::D3 => "address.xyz",
+        _ => unreachable!("valid buffer-backed UAV shape"),
     }
 }
 

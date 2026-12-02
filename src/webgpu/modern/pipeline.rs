@@ -208,6 +208,9 @@ impl State {
                 &layout.atomic_groups,
                 textures::GROUP,
             ));
+            if layout.packed() {
+                source = super::super::software::with_color_encoding(&source).into();
+            }
         }
         if key.pulled && !key.pull_varyings {
             let captured;

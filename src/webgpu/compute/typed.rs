@@ -1,12 +1,13 @@
-use super::super::{Renderer, Result, image, typed};
+use super::super::{Renderer, Result, image, software, typed};
 use crate::{
     graphics::{
         Image, PixelFormat, RenderError, TypedFormat,
         modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
     shaders::dxbc::{
-        AtomicTexturePages, PIXEL_STORAGE_TEXTURE_BASE, STORAGE_TEXTURE_ATOMIC_METADATA,
-        StorageTextureUse, TextureComponent, TextureDimension,
+        AtomicTexturePages, PIXEL_STORAGE_TEXTURE_BASE, PackedTextureStore,
+        STORAGE_TEXTURE_ATOMIC_METADATA, StorageTextureFormat, StorageTextureUse, TextureComponent,
+        TextureDimension,
     },
 };
 use wgpu::{
@@ -15,20 +16,28 @@ use wgpu::{
 };
 
 mod atomic;
+pub(super) use atomic::RawCopyCache as RawAtomicTransferCache;
 pub(super) use atomic::TransferCache as AtomicTransferCache;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::webgpu) struct Format(W, &'static str);
+pub(in crate::webgpu) struct Format(W, StorageTextureFormat);
 
 impl Format {
     fn select(value: PixelFormat, features: wgpu::Features) -> Option<Self> {
         let format = match value {
-            PixelFormat::Abgr8888 => W::Bgra8Unorm,
+            PixelFormat::Abgr8888
+            | PixelFormat::R8Unorm
+            | PixelFormat::Rg8Unorm
+            | PixelFormat::A8Unorm => W::Bgra8Unorm,
             PixelFormat::Typed(TypedFormat::Rgba8Snorm) => W::Rgba8Snorm,
-            PixelFormat::Typed(typed) => typed::Layout::color_attachment(typed, features)?.0,
+            PixelFormat::Typed(format) if format.packed16_channels().is_none() => {
+                typed::Layout::color_attachment(format, features)
+                    .map(|(native, _)| native)
+                    .or_else(|| typed::Layout::raw_surface(format, features))?
+            }
             _ => return None,
         };
-        let wgsl = match format {
+        let native = match format {
             W::R32Float => "r32float",
             W::R32Uint => "r32uint",
             W::R32Sint => "r32sint",
@@ -44,13 +53,42 @@ impl Format {
             W::Rgba8Uint => "rgba8uint",
             W::Rgba8Sint => "rgba8sint",
             W::Rgba8Snorm => "rgba8snorm",
-            W::Bgra8Unorm => "bgra8unorm",
-            _ => return None,
+            W::Bgra8Unorm if value == PixelFormat::Abgr8888 => "bgra8unorm",
+            _ => "",
         };
-        Some(Self(format, wgsl))
+        let flags = format.guaranteed_format_features(features).flags;
+        let matches_view_format = match value {
+            PixelFormat::Typed(typed_format) => typed::Layout::select(typed_format, features)
+                .is_some_and(|layout| layout.format() == format),
+            _ => true,
+        };
+        if matches_view_format && !native.is_empty() && flags.contains(Flags::STORAGE_WRITE_ONLY) {
+            return Some(Self(format, StorageTextureFormat::Native(native)));
+        }
+        let layout = software::ColorLayout::select(value)?;
+        let (widths, channels) = match value {
+            PixelFormat::Abgr8888 => ([8; 4], [2, 1, 0, 3]),
+            PixelFormat::R8Unorm => ([8; 4], [4, 4, 0, 5]),
+            PixelFormat::Rg8Unorm => ([8; 4], [4, 1, 0, 5]),
+            PixelFormat::A8Unorm => ([8; 4], [4, 4, 4, 3]),
+            _ => (layout.widths, [0, 1, 2, 3]),
+        };
+        let bytes = format.block_copy_size(None)?;
+        (widths.iter().sum::<u32>() == bytes * 8).then_some(Self(
+            format,
+            StorageTextureFormat::Packed(PackedTextureStore {
+                kind: layout.kind as u32,
+                widths,
+                channels,
+                bytes,
+            }),
+        ))
     }
 
     fn supports(self, features: wgpu::Features, read: bool) -> bool {
+        if self.packed() {
+            return !read;
+        }
         let flags = self.0.guaranteed_format_features(features).flags;
         if read {
             matches!(self.0, W::R32Float | W::R32Uint | W::R32Sint)
@@ -61,6 +99,13 @@ impl Format {
     }
 
     fn component(self, features: wgpu::Features) -> TextureComponent {
+        if let StorageTextureFormat::Packed(store) = self.1 {
+            return match store.kind {
+                kind if kind == software::Kind::Uint as u32 => TextureComponent::Uint,
+                kind if kind == software::Kind::Sint as u32 => TextureComponent::Sint,
+                _ => TextureComponent::Float,
+            };
+        }
         match self.0.sample_type(None, Some(features)) {
             Some(wgpu::TextureSampleType::Float { .. }) => TextureComponent::Float,
             Some(wgpu::TextureSampleType::Uint) => TextureComponent::Uint,
@@ -69,7 +114,16 @@ impl Format {
         }
     }
 
-    pub(in crate::webgpu) fn wgsl(self) -> &'static str {
+    fn packed(self) -> bool {
+        matches!(self.1, StorageTextureFormat::Packed(_))
+    }
+
+    fn buffer_texel_bytes(self, binding: StorageTextureUse) -> Option<u32> {
+        (!binding.dimensions_only() && (binding.atomic() || self.packed()))
+            .then(|| self.0.block_copy_size(None).unwrap())
+    }
+
+    pub(in crate::webgpu) fn wgsl(self) -> StorageTextureFormat {
         self.1
     }
 }
@@ -84,6 +138,15 @@ type Formats = [Option<Format>; 8];
 pub(in crate::webgpu) struct Layout {
     pub formats: Formats,
     pub atomic_groups: AtomicTexturePages,
+}
+
+impl Layout {
+    pub(in crate::webgpu) fn packed(&self) -> bool {
+        self.formats
+            .iter()
+            .zip(self.atomic_groups)
+            .any(|(&format, group)| group.is_some() && format.is_some_and(Format::packed))
+    }
 }
 
 pub(super) struct Bindings {
@@ -287,8 +350,9 @@ impl<'a> Inputs<'a> {
             }
             if binding.dimensions_only() {
                 inputs.dimensions |= 1 << slot;
-            } else if binding.atomic() {
-                if !matches!(format.0, W::R32Uint | W::R32Sint)
+            } else if let Some(bytes) = format.buffer_texel_bytes(binding) {
+                if binding.atomic() && !matches!(format.0, W::R32Uint | W::R32Sint)
+                    || format.packed() && binding.read
                     || STORAGE_TEXTURE_ATOMIC_METADATA
                         >= renderer.limits.max_bindings_per_bind_group
                 {
@@ -296,7 +360,7 @@ impl<'a> Inputs<'a> {
                 }
                 inputs
                     .atomics
-                    .add(slot, view, renderer.atomic_storage_binding_size)?;
+                    .add(slot, view, bytes, renderer.atomic_storage_binding_size)?;
             } else {
                 if binding.read && !renderer.read_write_storage_textures
                     || !format.supports(features, binding.read)
@@ -428,7 +492,7 @@ impl<'a> Inputs<'a> {
                 dimensions.push((binding.slot, buffer));
                 continue;
             }
-            if binding.atomic() {
+            if self.atomics.groups[slot].is_some() {
                 continue;
             }
             let gpu = match view.dimension {
@@ -465,7 +529,7 @@ impl<'a> Inputs<'a> {
 
 pub(in crate::webgpu) fn pixel_buffer_budget(
     draw: &Draw<'_>,
-    atomic_storage_binding_size: u64,
+    renderer: &Renderer,
 ) -> Result<[u32; 2]> {
     let mut atomics = atomic::Plan::default();
     let mut uniforms = 0;
@@ -478,8 +542,12 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
         else {
             continue;
         };
-        if binding.atomic() {
-            atomics.add(slot, view.as_storage_texture(), atomic_storage_binding_size)?;
+        let view = view.as_storage_texture();
+        let image = view.images.first().ok_or(RenderError::InvalidCall)?;
+        let format = Format::select(image.format(), renderer.device.features())
+            .ok_or(RenderError::Unsupported)?;
+        if let Some(bytes) = format.buffer_texel_bytes(*binding) {
+            atomics.add(slot, view, bytes, renderer.atomic_storage_binding_size)?;
         }
         uniforms += u32::from(binding.dimensions_only());
     }
@@ -633,7 +701,7 @@ pub(in crate::webgpu) fn extend_layout(
         let Some(Format(format, _)) = layout.formats[binding.slot as usize] else {
             continue;
         };
-        if binding.atomic() {
+        if layout.atomic_groups[binding.slot as usize].is_some() {
             continue;
         }
         if binding.dimensions_only() {

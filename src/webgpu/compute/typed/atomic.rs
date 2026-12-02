@@ -8,7 +8,9 @@ use crate::{
 };
 use wgpu::util::DeviceExt;
 
+mod raw;
 mod transfer;
+pub(in crate::webgpu::compute) use raw::Cache as RawCopyCache;
 pub(in crate::webgpu::compute) use transfer::TransferCache;
 
 // Each shader slot gets a shape/pitch vector followed by its word offset and page row count.
@@ -19,13 +21,21 @@ pub(super) struct Plan {
     pub(super) groups: AtomicTexturePages,
     offsets: [u64; 8],
     pitches: [u32; 8],
+    texel_bytes: [u32; 8],
     page_rows: [u32; 8],
     sizes: Vec<u64>,
 }
 
 impl Plan {
-    pub(super) fn add(&mut self, slot: usize, view: StorageTexture<'_>, limit: u64) -> Result<()> {
-        let (extent, tight, aligned) = footprint(view).ok_or(RenderError::InvalidCall)?;
+    pub(super) fn add(
+        &mut self,
+        slot: usize,
+        view: StorageTexture<'_>,
+        texel_bytes: u32,
+        limit: u64,
+    ) -> Result<()> {
+        let (extent, tight, aligned) =
+            footprint(view, texel_bytes).ok_or(RenderError::InvalidCall)?;
         let limit = limit.min(u64::from(u32::MAX) * 4);
         let layers = u32::try_from(view.images.len()).map_err(|_| RenderError::Unsupported)?;
         let rows = extent
@@ -40,6 +50,7 @@ impl Plan {
             };
         let bytes = u64::from(rows) * u64::from(pitch);
         self.pitches[slot] = pitch;
+        self.texel_bytes[slot] = texel_bytes;
         if let Some((group, used)) = self
             .sizes
             .iter_mut()
@@ -75,10 +86,13 @@ impl Plan {
     }
 }
 
-fn footprint(view: StorageTexture<'_>) -> Option<(wgpu::Extent3d, u32, u32)> {
+fn footprint(view: StorageTexture<'_>, texel_bytes: u32) -> Option<(wgpu::Extent3d, u32, u32)> {
     let head = view.images.first()?;
     let extent = image::extent(head.width(), head.height());
-    let tight = extent.width.checked_mul(4)?;
+    let tight = extent
+        .width
+        .checked_mul(texel_bytes)?
+        .checked_next_multiple_of(4)?;
     let aligned = tight.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
     Some((extent, tight, aligned))
 }
@@ -88,6 +102,7 @@ pub(super) struct Arena {
     metadata: wgpu::Buffer,
     planes: Vec<CopyRegion>,
     compact: Vec<transfer::Copy>,
+    raw: Option<raw::Copies>,
 }
 
 struct CopyRegion {
@@ -122,10 +137,11 @@ impl Arena {
         let mut metadata: Metadata = Default::default();
         let mut planes = Vec::new();
         let mut compact = Vec::new();
+        let mut raw = Vec::new();
         for (slot, group) in plan.groups.into_iter().enumerate() {
             let Some([first, _]) = group else { continue };
             let view = views[slot].unwrap();
-            let (extent, _, aligned) = footprint(view).unwrap();
+            let (extent, _, aligned) = footprint(view, plan.texel_bytes[slot]).unwrap();
             let pitch = plan.pitches[slot];
             let offset = plan.offsets[slot];
             let page_rows = plan.page_rows[slot];
@@ -146,7 +162,7 @@ impl Arena {
                     let row = layer as u32 * extent.height + y;
                     let group = usize::from(first) + (row / page_rows) as usize;
                     let page_row = row % page_rows;
-                    let rows = (extent.height - y).min(page_rows - page_row);
+                    let mut rows = (extent.height - y).min(page_rows - page_row);
                     let offset = offset + u64::from(page_row) * u64::from(pitch);
                     if pitch == aligned {
                         planes.push(CopyRegion {
@@ -160,7 +176,10 @@ impl Arena {
                             pitch,
                             y,
                         });
-                    } else {
+                    } else if matches!(
+                        texture.format(),
+                        wgpu::TextureFormat::R32Uint | wgpu::TextureFormat::R32Sint
+                    ) {
                         compact.push(transfer::Copy::new(
                             &renderer.device,
                             &renderer.compute.atomic_transfers,
@@ -168,6 +187,22 @@ impl Arena {
                             texture,
                             [extent.width, rows, y, (offset / 4) as u32],
                         ));
+                    } else {
+                        rows = rows.min(
+                            (renderer.atomic_storage_binding_size / u64::from(aligned)) as u32,
+                        );
+                        raw.push(raw::Request {
+                            group,
+                            offset,
+                            texture: texture.clone(),
+                            y,
+                            pitch,
+                            padded_pitch: aligned,
+                            extent: wgpu::Extent3d {
+                                height: rows,
+                                ..extent
+                            },
+                        });
                     }
                     y += rows;
                 }
@@ -181,6 +216,12 @@ impl Arena {
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         Self {
+            raw: raw::Copies::new(
+                &renderer.device,
+                &renderer.compute.raw_atomic_transfers,
+                &data,
+                raw,
+            ),
             data,
             metadata,
             planes,
@@ -206,6 +247,7 @@ impl Arena {
         self.data.iter().map(wgpu::Buffer::size).sum::<u64>()
             + self.metadata.size()
             + self.compact.len() as u64 * 16
+            + self.raw.as_ref().map_or(0, raw::Copies::bytes)
     }
 
     pub(super) fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
@@ -227,6 +269,9 @@ impl Arena {
             }
         }
         transfer::Copy::encode_all(&self.compact, encoder, copy_in);
+        if let Some(raw) = &self.raw {
+            raw.encode(encoder, copy_in);
+        }
     }
 
     pub(super) fn layout(

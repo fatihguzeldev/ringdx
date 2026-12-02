@@ -207,6 +207,21 @@ pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 =
     STORAGE_TEXTURE_ATOMIC_DATA_BASE + STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS as u32;
 pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; 8];
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) enum StorageTextureFormat {
+    Native(&'static str),
+    Packed(PackedTextureStore),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct PackedTextureStore {
+    pub kind: u32,
+    pub widths: [u32; 4],
+    pub channels: [u8; 4],
+    pub bytes: u32,
+}
+
 pub(crate) fn atomic_texture_buffer_count(pages: &AtomicTexturePages) -> u32 {
     pages
         .iter()
@@ -335,7 +350,7 @@ impl ComputeShader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn source_with_storage_textures(
         &self,
-        formats: &[Option<&str>; 8],
+        formats: &[Option<StorageTextureFormat>; 8],
         atomic_groups: &AtomicTexturePages,
     ) -> String {
         let mut source = self.source[..self.storage_suffix].to_owned();
@@ -1077,7 +1092,7 @@ fn emit_pixel_storage_fallback(source: &mut String, pixel: &Shader) {
 pub(crate) fn specialize_pixel_storage(
     source: &str,
     bindings: &[StorageTextureUse],
-    formats: &[Option<&str>; 8],
+    formats: &[Option<StorageTextureFormat>; 8],
     atomic_groups: &AtomicTexturePages,
     group: u32,
 ) -> String {

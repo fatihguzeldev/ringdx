@@ -21,7 +21,7 @@
             // Uncovered helper lanes still interpolate centroid attributes using the sample mask.
             let centroid_mask = select(sample_mask, coverage[lane], coverage[lane] != 0u);
             if centroid_mask != 0u && centroid_mask != full_mask {
-                centroid_at = raster_sample(neighbor, samples, firstTrailingBit(centroid_mask));
+                centroid_at = software_sample_location(neighbor, samples, firstTrailingBit(centroid_mask));
             }
         }
         inputs[lane] = software_fragment_inputs(
@@ -51,7 +51,7 @@ fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, sa
     } else {
         for (var i = 2u; i < primitive.lengths.x; i++) {
             let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
-            mask |= raster_coverage(triangle, pixel, samples);
+            mask |= software_pattern_coverage(triangle, pixel, samples);
         }
     }
     return mask & draw_params.draw_state.z;

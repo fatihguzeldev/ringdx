@@ -9,8 +9,8 @@ use crate::{
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
     },
     shaders::dxbc::{
-        CAPTURE_SRV_ARENA_BINDING, COMPUTE_BOUNDS_COUNT, ComputeShader, ResourceStage,
-        STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
+        CAPTURE_SRV_ARENA_BINDING, COHERENT_GROUPS_BINDING, COMPUTE_BOUNDS_COUNT, ComputeShader,
+        ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
     },
 };
 use std::{
@@ -54,6 +54,7 @@ pub(super) struct Command {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     groups: Workgroups,
+    coherent_groups: Option<CoherentGroups>,
     counters: Option<CounterCopies>,
     capture_srvs: Option<capture_buffers::Arena>,
     sampled: Option<Rc<sampled::Bindings>>,
@@ -85,6 +86,27 @@ impl CounterCopies {
 enum Workgroups {
     Direct([u32; 3]),
     Indirect { buffer: wgpu::Buffer, offset: u64 },
+}
+
+struct CoherentGroups {
+    arguments: wgpu::Buffer,
+    source: Option<(wgpu::Buffer, u64)>,
+}
+
+impl CoherentGroups {
+    fn new(device: &wgpu::Device, groups: &Workgroups) -> Self {
+        let (dimensions, source) = match groups {
+            Workgroups::Direct(dimensions) => (*dimensions, None),
+            Workgroups::Indirect { buffer, offset } => ([0; 3], Some((buffer.clone(), *offset))),
+        };
+        let [x, y, z] = dimensions;
+        let arguments = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Direct3D coherent dispatch dimensions"),
+            contents: bytemuck::bytes_of(&[x, y, z, 0]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        Self { arguments, source }
+    }
 }
 
 struct Compiled {
@@ -171,6 +193,14 @@ impl Renderer {
         raster_samples: [u32; 2],
         dispatch: &Dispatch<'_>,
     ) -> Result<Command> {
+        if dispatch.shader.needs_texture_fences() && !self.read_write_storage_textures {
+            return Err(RenderError::Unsupported);
+        }
+        if dispatch.shader.needs_coherent_groups()
+            && COHERENT_GROUPS_BINDING >= self.limits.max_bindings_per_bind_group
+        {
+            return Err(RenderError::Unsupported);
+        }
         let typed = typed::Inputs::new(self, dispatch)?;
         typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
@@ -182,6 +212,7 @@ impl Renderer {
             .map(|cb| (cb.slot, u64::from(cb.registers) * 16));
         let uniforms = u32::from(storage != 0)
             + u32::from(shader.uses_texture_metadata())
+            + u32::from(shader.needs_coherent_groups())
             + typed.uniform_count();
         let fixed_storage = u32::from(uses_counters(shader)) + atomics;
         let capture_srvs = shader.capture_srvs();
@@ -233,6 +264,9 @@ impl Renderer {
         } else {
             self.compute_workgroups(dispatch)?
         };
+        let coherent_groups = shader
+            .needs_coherent_groups()
+            .then(|| CoherentGroups::new(&self.device, &groups));
         let mut buffers =
             Vec::with_capacity(shader.constant_buffers().len() + shader.storage_buffers().len());
         for constant in shader.constant_buffers() {
@@ -247,6 +281,14 @@ impl Renderer {
                 buffer,
                 offset: 0,
                 size,
+            });
+        }
+        if let Some(coherent) = &coherent_groups {
+            buffers.push(BoundBuffer {
+                binding: COHERENT_GROUPS_BINDING,
+                buffer: coherent.arguments.clone(),
+                offset: 0,
+                size: 16,
             });
         }
         let mut bounds = [[0; 4]; BOUNDS_COUNT];
@@ -384,6 +426,7 @@ impl Renderer {
             pipeline,
             group,
             groups,
+            coherent_groups,
             counters,
             capture_srvs,
             sampled,
@@ -610,6 +653,10 @@ impl Renderer {
 impl Command {
     fn requires_transfers(&self) -> bool {
         self.counters.is_some()
+            || self
+                .coherent_groups
+                .as_ref()
+                .is_some_and(|groups| groups.source.is_some())
             || self.statistics.is_some()
             || self.capture_srvs.is_some()
             || self
@@ -619,6 +666,11 @@ impl Command {
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(coherent) = &self.coherent_groups
+            && let Some((source, offset)) = &coherent.source
+        {
+            encoder.copy_buffer_to_buffer(source, *offset, &coherent.arguments, 0, 12);
+        }
         if let Some(statistics) = &self.statistics {
             statistics.encode(encoder);
         }
@@ -660,6 +712,11 @@ impl Command {
     }
 
     fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
+        if self.coherent_groups.is_some() {
+            // Each guest group runs in the same physical group to make its UAV fences visible.
+            pass.dispatch_workgroups(1, 1, 1);
+            return;
+        }
         match &self.groups {
             Workgroups::Direct([x, y, z]) => pass.dispatch_workgroups(*x, *y, *z),
             Workgroups::Indirect { buffer, offset } => {
@@ -772,6 +829,13 @@ impl State {
                     STORAGE_COUNTERS_BINDING,
                     wgpu::BufferBindingType::Storage { read_only: false },
                     COUNTER_BYTES,
+                ));
+            }
+            if shader.needs_coherent_groups() {
+                entries.push(buffer_layout(
+                    COHERENT_GROUPS_BINDING,
+                    wgpu::BufferBindingType::Uniform,
+                    16,
                 ));
             }
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

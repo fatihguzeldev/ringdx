@@ -842,6 +842,9 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
             }
             if *storage {
                 result.push_str("storageBarrier();\n");
+                if shader.program.has_storage_textures() {
+                    result.push_str("textureBarrier();\n");
+                }
             }
             return;
         }

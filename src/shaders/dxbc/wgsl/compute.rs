@@ -629,6 +629,10 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     }
     emit_numeric_helpers(&mut result, &[shader]);
     let [x, y, z] = program.workgroup_size.unwrap();
+    if program.needs_coherent_groups() {
+        emit_coherent_groups(&mut result, shader);
+        return result;
+    }
     writeln!(
         result,
         "@compute @workgroup_size({x}, {y}, {z})\nfn compute_main("
@@ -644,6 +648,37 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     emit_program(&mut result, shader);
     result.push_str("}\n");
     result
+}
+
+fn emit_coherent_groups(result: &mut String, shader: &Shader) {
+    use crate::shaders::dxbc::COHERENT_GROUPS_BINDING;
+    let program = &shader.program;
+    let [x, y, z] = program.workgroup_size.unwrap();
+    writeln!(
+        result,
+        "@group(0) @binding({COHERENT_GROUPS_BINDING}) var<uniform> cs_group_counts: vec4<u32>;
+fn cs_guest_group(cs_dispatch: vec3<u32>, cs_group: vec3<u32>, cs_local: vec3<u32>, cs_index: u32) {{"
+    ).unwrap();
+    emit_program(result, shader);
+    writeln!(
+        result,
+        "}}
+@compute @workgroup_size({x}, {y}, {z})
+fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_invocation_index) index: u32) {{
+    for (var z = 0u; z < cs_group_counts.z; z++) {{
+        for (var y = 0u; y < cs_group_counts.y; y++) {{
+            for (var x = 0u; x < cs_group_counts.x; x++) {{
+                let group = vec3<u32>(x, y, z);
+                cs_guest_group(group * vec3<u32>({x}u, {y}u, {z}u) + local, group, local, index);
+                storageBarrier();"
+    ).unwrap();
+    if !program.shared_memory.is_empty() {
+        result.push_str("workgroupBarrier();\n");
+    }
+    if program.has_storage_textures() {
+        result.push_str("textureBarrier();\n");
+    }
+    result.push_str("} } } }\n");
 }
 
 pub(super) fn load_image(sources: &[Source], registers: Registers) -> String {

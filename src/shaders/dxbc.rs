@@ -138,6 +138,7 @@ pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
+pub(crate) const COHERENT_GROUPS_BINDING: u32 = 154;
 
 const CAPTURE_INPUT_SLOT: u32 = BUFFER_SRV_SLOTS as u32;
 const CAPTURE_INPUT_BOUNDS: u32 = BUFFER_SRV_SLOTS as u32 + 8;
@@ -264,6 +265,10 @@ impl StorageTextureUse {
 pub struct ComputeShader {
     source: String,
     #[cfg(target_arch = "wasm32")]
+    coherent_groups: bool,
+    #[cfg(target_arch = "wasm32")]
+    texture_fences: bool,
+    #[cfg(target_arch = "wasm32")]
     capture_srvs: Option<std::ops::Range<usize>>,
     #[cfg(target_arch = "wasm32")]
     storage_suffix: usize,
@@ -318,6 +323,15 @@ impl ComputeShader {
         );
         Ok(Self {
             source,
+            #[cfg(target_arch = "wasm32")]
+            coherent_groups: shader.program.needs_coherent_groups(),
+            #[cfg(target_arch = "wasm32")]
+            texture_fences: shader.program.has_storage_textures()
+                && shader
+                    .program
+                    .instructions
+                    .iter()
+                    .any(|step| matches!(step, tokens::Step::Barrier { storage: true, .. })),
             #[cfg(target_arch = "wasm32")]
             capture_srvs: None,
             #[cfg(target_arch = "wasm32")]
@@ -383,6 +397,16 @@ impl ComputeShader {
 
     pub fn workgroup_size(&self) -> [u32; 3] {
         self.workgroup_size
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn needs_coherent_groups(&self) -> bool {
+        self.coherent_groups
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn needs_texture_fences(&self) -> bool {
+        self.texture_fences
     }
 
     pub fn workgroup_storage_bytes(&self) -> u32 {
@@ -741,6 +765,10 @@ impl Shader {
         Ok(VertexCapture {
             program: ComputeShader {
                 source,
+                #[cfg(target_arch = "wasm32")]
+                coherent_groups: false,
+                #[cfg(target_arch = "wasm32")]
+                texture_fences: false,
                 #[cfg(target_arch = "wasm32")]
                 capture_srvs: Some(_srv_source),
                 workgroup_size: [64, 1, 1],

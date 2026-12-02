@@ -428,6 +428,68 @@ pub fn compute_group_statistics_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn coherent_compute_shader(coherent: bool, texture: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0400_009e | (u32::from(coherent) << 16), 0x0011_e000, 0, 4,
+        0x0200_005f, 0x0002_1032, // vThreadGroupID.xy
+        0x0200_005f, 0x0002_4000, // vThreadIDInGroupFlattened
+        0x0200_0068, 2,
+        0x0400_009b, 2, 1, 1,
+        // Index two lanes of each group in a 2x2 dispatch.
+        0x0600_0029, 0x0010_0012, 0, 0x0002_101a, 0x4001, 1,
+        0x0600_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0002_100a,
+        0x0700_0029, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 1,
+        0x0600_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0002_400a,
+        0x0700_001e, 0x0010_0022, 0, 0x0010_000a, 0, 0x4001, 101,
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 1,
+        0x0900_00a8, 0x0011_e012, 0, 0x0010_000a, 0, 0x4001, 0, 0x0010_001a, 0,
+        0x0100_48be, // DeviceMemoryBarrierWithGroupSync()
+        0x0500_0036, 0x0010_0012, 1, 0x4001, 0xffff_ffff,
+        0x0200_001f, 0x0002_400a, // if_z vThreadIDInGroupFlattened
+        0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, 0, 0x4002, 0, 0, 0, 0, 0x4001, 1,
+        0x0100_0015, // endif
+        0x0100_48be,
+        0x0700_0020, 0x0010_0022, 1, 0x0010_000a, 1, 0x4001, 3,
+        0x0304_001f, 0x0010_001a, 1, // if_nz last group
+        0x0500_0036, 0x0010_0082, 1, 0x4001, 0,
+    ];
+    if texture {
+        code.splice(4..4, [0x0401_189c, 0x0011_e000, 1, 0x4444]);
+        let fence = code.iter().position(|&token| token == 0x0100_48be).unwrap();
+        #[rustfmt::skip]
+        code.splice(fence..fence, [
+            0x0500_0036, 0x0010_0042, 0, 0x4001, 0,
+            0x0700_00a4, 0x0011_e0f2, 1, 0x0010_0a86, 0, 0x0010_0556, 0,
+        ]);
+    }
+    for slot in 1..9 {
+        if texture {
+            #[rustfmt::skip]
+            code.extend([
+                0x0a00_00a3, 0x0010_0042, 1, 0x4002, slot, 0, 0, 0, 0x0011_e006, 1,
+            ]);
+        } else {
+            #[rustfmt::skip]
+            code.extend([
+                0x0900_00a7, 0x0010_0042, 1, 0x4001, slot, 0x4001, 0, 0x0011_e006, 0,
+            ]);
+        }
+        #[rustfmt::skip]
+        code.extend([
+            0x0700_001e, 0x0010_0082, 1, 0x0010_003a, 1, 0x0010_002a, 1,
+        ]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 9, 0x4001, 0, 0x0010_003a, 1,
+        0x0100_0015,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn compute_workgroup_exchange_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

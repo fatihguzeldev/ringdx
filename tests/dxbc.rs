@@ -54,6 +54,24 @@ fn permits_float_uav_exchange_without_allowing_float_integer_atomics() {
 }
 
 #[test]
+fn coherent_admission_preserves_the_last_group_reads_after_fence() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for (coherent, texture) in [(false, false), (true, false), (true, true)] {
+        let shader =
+            ComputeShader::parse(&fixtures::coherent_compute_shader(coherent, texture)).unwrap();
+        assert_eq!(shader.workgroup_size(), [2, 1, 1]);
+        assert_eq!(shader.source().contains("cs_guest_group("), coherent);
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn captures_vertex_registers_and_links_them_back_to_the_pixel_stage() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();

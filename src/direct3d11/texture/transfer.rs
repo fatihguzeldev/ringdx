@@ -33,19 +33,49 @@ impl ImmediateContext {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let layer_count = view.1.array_size() as usize;
-        let levels = &view.1.levels;
         let predicate = self.active_predication()?;
-        for (source, dest) in levels.iter().zip(levels.iter().skip(layer_count)) {
+        let mut generate = |source, adjacent, dest| {
             let result = if let Some(predicate) = &predicate {
                 renderer.mutate_texture_predicated(
-                    TextureMutation::GenerateMip { source, dest },
+                    TextureMutation::GenerateMip {
+                        source,
+                        adjacent,
+                        dest,
+                    },
                     predicate,
                 )
             } else {
-                renderer.stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
+                renderer.generate_mip(source, adjacent, dest)
             };
-            result.map_err(|error| self.0.render_error(error))?;
+            result.map_err(|error| self.0.render_error(error))
+        };
+        let layer_count = view.1.array_size() as usize;
+        let levels = &view.1.levels;
+        if view.dimension() == crate::graphics::modern::TextureDimension::D3 {
+            let mut source_offset = 0;
+            let mut source_depth = layer_count;
+            for _ in 1..view.mip_levels() {
+                let dest_offset = source_offset + source_depth;
+                let dest_depth = (source_depth / 2).max(1);
+                for slice in 0..dest_depth {
+                    let z = (slice as f32 + 0.5) * source_depth as f32 / dest_depth as f32 - 0.5;
+                    let lower = z.floor() as usize;
+                    let upper = (lower + 1).min(source_depth - 1);
+                    let adjacent = (lower != upper && z.fract() != 0.)
+                        .then(|| (&levels[source_offset + upper], z.fract()));
+                    generate(
+                        &levels[source_offset + lower],
+                        adjacent,
+                        &levels[dest_offset + slice],
+                    )?;
+                }
+                source_offset = dest_offset;
+                source_depth = dest_depth;
+            }
+        } else {
+            for (source, dest) in levels.iter().zip(levels.iter().skip(layer_count)) {
+                generate(source, None, dest)?;
+            }
         }
         Ok(())
     }

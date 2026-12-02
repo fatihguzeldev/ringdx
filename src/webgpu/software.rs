@@ -8,6 +8,7 @@ pub(super) mod buffers;
 mod color_layout;
 mod depth_view;
 mod draw;
+mod mip;
 mod native;
 mod native_depth;
 mod region;
@@ -27,6 +28,7 @@ pub(super) struct State {
     surfaces: HashMap<u64, Surface>,
     clear: Option<wgpu::ComputePipeline>,
     clear_color: Option<wgpu::ComputePipeline>,
+    mip: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
     sampled: sample_planes::State,
     draw: draw::State,

@@ -797,6 +797,7 @@ impl Render for Renderer {
                     && compute::typed::support(format, features, true),
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
+                mip_autogen: mip::generation_format(PixelFormat::Typed(format), features).is_some(),
                 render_target,
                 blendable: emulated
                     || format.packed16_channels().is_some()
@@ -880,8 +881,8 @@ impl Render for Renderer {
             typed_uav_load: false,
             shader_load: true,
             shader_sample: true,
-            mip: volume_or_cube,
-            mip_autogen: volume_or_cube && format != PixelFormat::R8Unorm,
+            mip: true,
+            mip_autogen: true,
             render_target: true,
             blendable: true,
             depth_stencil: false,
@@ -1263,6 +1264,14 @@ impl Render for Renderer {
     fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
         Renderer::resolve_color(self, source, dest)
     }
+    fn generate_mip(
+        &mut self,
+        source: &Image,
+        adjacent: Option<(&Image, f32)>,
+        dest: &Image,
+    ) -> Result<()> {
+        self.generate_mip_plane(source, adjacent, dest, None)
+    }
     fn copy_rect(
         &mut self,
         source: &Image,
@@ -1328,9 +1337,11 @@ impl Render for Renderer {
                 dest,
                 origin,
             } => self.copy_texture_predicated((source, region), (dest, origin), predicate),
-            TextureMutation::GenerateMip { source, dest } => {
-                self.scale_surface_predicated(source, dest, predicate)
-            }
+            TextureMutation::GenerateMip {
+                source,
+                adjacent,
+                dest,
+            } => self.generate_mip_plane(source, adjacent, dest, Some(predicate)),
             TextureMutation::Resolve { source, dest } => {
                 self.resolve_predicated(source, dest, predicate)
             }

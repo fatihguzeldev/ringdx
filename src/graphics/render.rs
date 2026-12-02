@@ -710,9 +710,11 @@ pub trait Renderer {
                 dest,
                 origin: [x, y],
             } => self.copy_rect(source, region, dest, x, y),
-            TextureMutation::GenerateMip { source, dest } => {
-                self.stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
-            }
+            TextureMutation::GenerateMip {
+                source,
+                adjacent,
+                dest,
+            } => self.generate_mip(source, adjacent, dest),
             TextureMutation::Resolve { source, dest } => self.resolve_color(source, dest),
         })
     }
@@ -785,6 +787,18 @@ pub trait Renderer {
         _linear: bool,
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
+    }
+
+    fn generate_mip(
+        &mut self,
+        source: &Image,
+        adjacent: Option<(&Image, f32)>,
+        dest: &Image,
+    ) -> Result<(), RenderError> {
+        if adjacent.is_some() {
+            return Err(RenderError::Unsupported);
+        }
+        self.stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
     }
     fn resolve_color(&mut self, _source: &Image, _dest: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)

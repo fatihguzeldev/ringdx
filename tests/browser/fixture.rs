@@ -39,6 +39,7 @@ mod browser {
     include!("draw_uploads.rs");
     include!("dxgi_d3d11.rs");
     include!("modern_d3d11.rs");
+    include!("mips_d3d11.rs");
     include!("modern_texture_shapes.rs");
     include!("modern_outputs.rs");
     include!("software_raster.rs");

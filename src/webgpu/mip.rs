@@ -2,6 +2,9 @@ use super::{Renderer, Result, image};
 use crate::graphics::{Image, RenderError};
 use std::collections::HashMap;
 
+mod generate;
+pub(super) use generate::generation_format;
+
 const CACHE_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const FILTERED_KEY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 type Key = (u8, Vec<u64>, bool);
@@ -16,6 +19,7 @@ struct Chain {
 pub(super) struct Cache {
     views: HashMap<Key, Chain>,
     key_pipeline: Option<wgpu::RenderPipeline>,
+    generation: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     tick: u64,
 }
 impl Cache {

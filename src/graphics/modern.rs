@@ -917,6 +917,7 @@ pub enum TextureMutation<'a> {
     },
     GenerateMip {
         source: &'a Image,
+        adjacent: Option<(&'a Image, f32)>,
         dest: &'a Image,
     },
     Resolve {

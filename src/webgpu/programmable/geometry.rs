@@ -318,6 +318,13 @@ impl super::Renderer {
         &mut self,
         data: &std::rc::Rc<[u8]>,
     ) -> Result<()> {
+        self.bind_program_buffer(data).map(|_| ())
+    }
+
+    pub(in crate::webgpu) fn bind_program_buffer(
+        &mut self,
+        data: &Rc<[u8]>,
+    ) -> Result<wgpu::Buffer> {
         self.live()?;
         let size = data
             .len()
@@ -334,13 +341,13 @@ impl super::Renderer {
                 .try_reserve(1)
                 .map_err(|_| RenderError::OutOfMemory)?;
         }
-        geometry.bind(
+        let (buffer, _) = geometry.bind(
             &self.device,
             &self.queue,
             data,
             0..data.len(),
             &mut self.stats.geometry_bytes_uploaded,
         );
-        Ok(())
+        Ok(buffer)
     }
 }

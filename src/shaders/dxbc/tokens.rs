@@ -1983,9 +1983,7 @@ impl Program {
                 }
                 147 if stage == Stage::Domain => {
                     let points = controls >> 11;
-                    if !(1..=32).contains(&points)
-                        || program.domain.control_points.replace(points).is_some()
-                    {
+                    if points > 32 || program.domain.control_points.replace(points).is_some() {
                         return Err(ShaderError::invalid(at, "DXBC domain control-point count"));
                     }
                 }

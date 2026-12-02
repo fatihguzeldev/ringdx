@@ -131,6 +131,27 @@ fn recognizes_workgroup_uniform_reads_from_read_only_resources() {
 }
 
 #[test]
+fn links_patch_only_tessellation_without_control_point_outputs() {
+    use ringdx::shaders::dxbc::{DomainShader, HullShader};
+    let (hull, domain) = fixtures::patch_only_tessellation_shaders();
+    let hull = HullShader::parse(&hull).unwrap();
+    let domain = DomainShader::parse(&domain).unwrap();
+    assert_eq!(hull.layout().input_control_points, 3);
+    assert_eq!(hull.layout().output_control_points, 0);
+    assert_eq!(domain.control_point_count(), 0);
+    hull.link_domain(&domain).unwrap();
+    for source in [hull.source(), domain.source()] {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn translates_ordinary_subroutines_with_bounded_returns_and_shader_registers() {
     use ringdx::shaders::dxbc::ComputeShader;
     for bytes in [

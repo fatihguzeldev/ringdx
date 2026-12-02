@@ -3264,6 +3264,63 @@ fn words(data: &[u32]) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn patch_only_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    let patch = [
+        ("SV_TessFactor", 13, 0),
+        ("SV_TessFactor", 13, 1),
+        ("SV_TessFactor", 13, 2),
+        ("SV_InsideTessFactor", 14, 3),
+        ("PATCHCOLOR", 0, 4),
+    ];
+    let two = 2f32.to_bits();
+    let one = 1f32.to_bits();
+    #[rustfmt::skip]
+    let hull = [
+        0x0100_0071,
+        0x0100_1893, 0x0100_0094, // three input control points, zero output
+        0x0100_1095, 0x0100_0896, 0x0100_1897,
+        0x0100_0073, // Fork phase only
+        0x0400_0067, 0x0010_2012, 0, 17,
+        0x0400_0067, 0x0010_2012, 1, 18,
+        0x0400_0067, 0x0010_2012, 2, 19,
+        0x0400_0067, 0x0010_2012, 3, 20,
+        0x0300_0065, 0x0010_20f2, 4,
+        0x0300_0004, 0x0010_a000, 0,
+        0x0100_003e,
+        0x0300_002c, 0x0010_a000, 0, // Phase-local subroutine fills the patch outputs.
+        0x0500_0036, 0x0010_2012, 0, 0x4001, two,
+        0x0500_0036, 0x0010_2012, 1, 0x4001, two,
+        0x0500_0036, 0x0010_2012, 2, 0x4001, two,
+        0x0500_0036, 0x0010_2012, 3, 0x4001, two,
+        0x0800_0036, 0x0010_20f2, 4, 0x4002, 0, one, 0, one,
+        0x0100_003e,
+    ];
+    #[rustfmt::skip]
+    let domain = [
+        0x0100_0093, 0x0100_1095, // zero input control points, triangle
+        0x0300_005f, 0x0011_b0f2, 4, // vpc[4]
+        0x0200_005f, 0x0001_c072,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0800_0032, 0x0010_2012, 0, 0x0001_c00a, 0x4001, two, 0x4001, (-1f32).to_bits(),
+        0x0800_0032, 0x0010_2022, 0, 0x0001_c01a, 0x4001, (-2f32).to_bits(), 0x4001, one,
+        0x0800_0036, 0x0010_20c2, 0, 0x4002, 0, 0, 0.5f32.to_bits(), one,
+        0x0500_0036, 0x0010_20f2, 1, 0x0011_be46, 4,
+        0x0100_003e,
+    ];
+    (
+        shader_with_patch(0x0003_0050, &[], &[], &patch, &hull),
+        shader_with_patch(
+            0x0004_0050,
+            &[],
+            &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+            &patch,
+            &domain,
+        ),
+    )
+}
+
+#[allow(dead_code)]
 pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
     triangle_tessellation_pair(factor, false, false, false, None, false)
 }

@@ -107,6 +107,24 @@ impl Probe {
         context.set_patch_topology(Some(3)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         context.set_viewport(Some(viewport)).map_err(js)?;
+        let (patch_hull, patch_domain) = modern_shader_bytes::patch_only_tessellation_shaders();
+        let patch_hull = device.create_hull_shader(&patch_hull).map_err(js)?;
+        let patch_domain = device.create_domain_shader(&patch_domain).map_err(js)?;
+        context.set_hull_shader(Some(&patch_hull)).map_err(js)?;
+        context.set_domain_shader(Some(&patch_domain)).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+        context.draw(renderer, 3, 1).map_err(js)?;
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let patch_map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        let offset = |x, y| (y * patch_map.row_pitch() + x * 4u32) as usize;
+        let pixels = patch_map.bytes().unwrap();
+        let sample = |x, y| &pixels[offset(x, y)..offset(x, y) + 4];
+        if sample(1, 1) != [0, 255, 0, 255] || sample(7, 7) != [0, 0, 255, 255] {
+            return Err(js(format!("Patch-only domain colors: {:?} {:?}", sample(1, 1), sample(7, 7))));
+        }
+        patch_map.unmap().map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
         let blue = [0., 0., 1., 1.];
         let reads = renderer.statistics().readbacks;
         context.clear_render_target_view(renderer, &target, blue).map_err(js)?;

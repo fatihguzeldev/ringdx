@@ -354,7 +354,14 @@ impl HullShader {
                 "DXBC hull missing patch phases",
             ));
         }
-        let passthrough = phases[0].0 != HullPhaseKind::ControlPoint;
+        let control_phase = phases[0].0 == HullPhaseKind::ControlPoint;
+        if layout.output_control_points == 0 && (control_phase || !output.is_empty()) {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "DXBC hull declares control-point output without output points",
+            ));
+        }
+        let passthrough = !control_phase && layout.output_control_points != 0;
         if passthrough
             && (layout.input_control_points != layout.output_control_points || input != output)
         {
@@ -703,7 +710,7 @@ impl HullPrelude {
         }
         let duplicate = match code {
             147 if (1..=32).contains(&controls) => self.inputs.replace(controls).is_some(),
-            148 if (1..=32).contains(&controls) => self.controls.replace(controls).is_some(),
+            148 if controls <= 32 => self.controls.replace(controls).is_some(),
             149 => self
                 .domain
                 .replace(TessellationDomain::decode(controls, at)?)

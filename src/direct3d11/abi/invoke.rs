@@ -459,6 +459,30 @@ impl Process {
                     Interface::InputLayout,
                 );
             }
+            ContextMethod::VSSetConstantBuffers
+            | ContextMethod::PSSetConstantBuffers
+            | ContextMethod::GSSetConstantBuffers
+            | ContextMethod::HSSetConstantBuffers
+            | ContextMethod::DSSetConstantBuffers
+            | ContextMethod::CSSetConstantBuffers
+            | ContextMethod::VSGetConstantBuffers
+            | ContextMethod::PSGetConstantBuffers
+            | ContextMethod::GSGetConstantBuffers
+            | ContextMethod::HSGetConstantBuffers
+            | ContextMethod::DSGetConstantBuffers
+            | ContextMethod::CSGetConstantBuffers => {
+                return self.constant_buffers(host, &context, method, args);
+            }
+            ContextMethod::IAGetIndexBuffer => {
+                return self.ia_get_index_buffer(host, &context, args);
+            }
+            ContextMethod::RSSetViewports
+            | ContextMethod::RSGetViewports
+            | ContextMethod::RSSetScissorRects
+            | ContextMethod::RSGetScissorRects => {
+                return self.viewport_state(host, &context, method, args);
+            }
+            ContextMethod::SOSetTargets => return self.set_stream_output(host, &context, args),
             ContextMethod::OMSetRenderTargets => {
                 return self.set_render_targets(host, &context, args);
             }
@@ -660,7 +684,11 @@ impl Process {
         Ok(0)
     }
 
-    fn buffer(&self, host: &impl Host, address: u64) -> Result<Option<crate::direct3d11::Buffer>> {
+    pub(super) fn buffer(
+        &self,
+        host: &impl Host,
+        address: u64,
+    ) -> Result<Option<crate::direct3d11::Buffer>> {
         if address == 0 {
             return Ok(None);
         }

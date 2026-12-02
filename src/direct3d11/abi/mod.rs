@@ -9,6 +9,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use super::creation::CreatedSwapChain;
 
+mod bindings;
 mod creation;
 mod interfaces;
 mod invoke;

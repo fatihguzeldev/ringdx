@@ -1,5 +1,5 @@
 use super::{
-    DeviceMethod, Error, Host, Interface, Object, Process, Result, Value, Write,
+    DeviceMethod, Error, Host, Interface, Object, Process, Result,
     invoke::{decode_usage, encode_usage},
     memory::{self, Arguments},
 };
@@ -369,33 +369,7 @@ impl Process {
                 Interface::DepthStencilView,
             ));
         }
-        let mut writes = Vec::with_capacity(objects.len());
-        for (address, object, interface) in objects {
-            let reference = match object
-                .map(|object| self.export(object, interface))
-                .transpose()
-            {
-                Ok(reference) => reference,
-                Err(error) => {
-                    for write in writes {
-                        if let Write {
-                            value: Value::Interface(Some(reference)),
-                            ..
-                        } = write
-                        {
-                            self.release(reference)?;
-                        }
-                    }
-                    return Err(error);
-                }
-            };
-            writes.push(Write {
-                address,
-                value: Value::Interface(reference),
-            });
-        }
-        self.publish(host, &writes)?;
-        Ok(0)
+        self.output_array(host, objects)
     }
 }
 

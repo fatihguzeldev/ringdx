@@ -207,6 +207,14 @@ impl ImmediateContext {
         Ok(())
     }
 
+    pub fn compute_constant_buffer(&self, slot: u32) -> Option<Buffer> {
+        let bindings = self.context_state().bindings.borrow();
+        Some(Buffer(
+            self.0.clone(),
+            bindings.compute.constants.get(slot as usize)?.clone()?,
+        ))
+    }
+
     pub fn set_compute_shader_resource(
         &self,
         slot: u32,

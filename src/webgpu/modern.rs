@@ -1,3 +1,4 @@
+mod buffer_target;
 mod draw_ids;
 mod input;
 mod occlusion;
@@ -643,7 +644,17 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
-        self.render_with_index_remap(draw, scopes, indirect, None, false)
+        let buffer_targets = draw.geometry.is_none()
+            && draw.tessellation.is_none()
+            && draw.buffer_targets.iter().any(Option::is_some);
+        if buffer_targets {
+            self.copy_buffer_targets(draw, true)?;
+        }
+        self.render_with_index_remap(draw, scopes, indirect, None, false)?;
+        if buffer_targets {
+            self.copy_buffer_targets(draw, false)?;
+        }
+        Ok(())
     }
 
     fn render_with_index_remap(

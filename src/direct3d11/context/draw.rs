@@ -939,6 +939,12 @@ impl PreparedDraw {
         modern::Draw {
             predicate: None,
             targets: attachments.targets,
+            buffer_targets: std::array::from_fn(|i| {
+                self.targets[i]
+                    .as_ref()?
+                    .buffer()
+                    .map(|target| &target.target)
+            }),
             depth: attachments.depth,
             render_layers,
             depth_read_only: self
@@ -952,7 +958,7 @@ impl PreparedDraw {
                 .flatten()
                 .next()
                 .or(self.depth.as_ref())
-                .map(|view| view.resource.sample_pattern())
+                .map(|view| view.sample_pattern())
                 .unwrap_or_default(),
             pipeline: &self.pipeline,
             occlusion_counts: &[],

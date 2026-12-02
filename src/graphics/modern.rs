@@ -1055,9 +1055,15 @@ impl<'a> RenderLayers<'a> {
     }
 }
 
+pub struct BufferColorTarget {
+    pub buffer: BufferMemory,
+    pub offset: u32,
+}
+
 pub struct Draw<'a> {
     pub predicate: Option<&'a Predicate>,
     pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
+    pub buffer_targets: [Option<&'a BufferColorTarget>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
     pub render_layers: RenderLayers<'a>,
     pub depth_read_only: DepthReadOnly,

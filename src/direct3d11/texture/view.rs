@@ -57,6 +57,7 @@ impl ViewState {
 
 #[derive(Clone)]
 pub enum TextureResource {
+    Buffer(crate::direct3d11::Buffer),
     Texture1D(Texture1D),
     Texture2D(Texture2D),
     Texture3D(Texture3D),

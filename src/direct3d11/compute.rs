@@ -198,7 +198,12 @@ impl UavBinding {
     }
 
     pub(super) fn covers_attachment(&self, attachment: &AttachmentState) -> bool {
-        matches!(self, Self::Texture(view) if view.overlaps_attachment(attachment))
+        match self {
+            Self::Buffer(view) => attachment
+                .buffer()
+                .is_some_and(|target| Rc::ptr_eq(&view.storage, &target.owner)),
+            Self::Texture(view) => view.overlaps_attachment(attachment),
+        }
     }
 
     pub(super) fn covers_srv(&self, resource: &ViewState) -> bool {
@@ -705,6 +710,7 @@ impl ImmediateContext {
         if let Some(view) = view {
             state.unbind_input_buffer(&view.1.storage);
             state.unbind_stream_output(&view.1.storage);
+            state.unbind_buffer_attachments(&view.1.storage);
             if state.om.unbind_buffer(&view.1.storage) {
                 state.discard_prepared();
             }

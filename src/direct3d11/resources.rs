@@ -18,6 +18,7 @@ impl BufferBind {
     pub const CONSTANT: Self = Self(4);
     pub const SHADER_RESOURCE: Self = Self(8);
     pub const STREAM_OUTPUT: Self = Self(0x10);
+    pub const RENDER_TARGET: Self = Self(0x20);
     pub const UNORDERED_ACCESS: Self = Self(0x80);
 
     pub fn contains(self, flags: Self) -> bool {
@@ -251,6 +252,16 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let render_target = desc.bind.contains(BufferBind::RENDER_TARGET);
+        if render_target
+            && (desc.usage != BufferUsage::Default
+                || matches!(layout, Some(BufferLayout::Structured { .. }))
+                || self
+                    .feature_level()
+                    .is_some_and(|level| level < FeatureLevel::Level10_0))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let shader = BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS;
         if let Some(layout) = layout {
             let stride = layout.stride();
@@ -282,7 +293,11 @@ impl Device {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-        } else if !(BufferBind::VERTEX | BufferBind::INDEX | BufferBind::STREAM_OUTPUT | shader)
+        } else if !(BufferBind::VERTEX
+            | BufferBind::INDEX
+            | BufferBind::STREAM_OUTPUT
+            | BufferBind::RENDER_TARGET
+            | shader)
             .contains(desc.bind)
         {
             return Err(Error::UNSUPPORTED);

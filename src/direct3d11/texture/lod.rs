@@ -6,6 +6,7 @@ use super::{
 impl TextureResource {
     fn allocation_and_device(&self) -> Option<(&Allocation, &Device)> {
         match self {
+            Self::Buffer(_) => None,
             Self::Texture1D(texture) | Self::Texture2D(texture) => match &texture.storage {
                 TextureStorage::Owned(allocation) => Some((allocation, &texture.device)),
                 _ => None,

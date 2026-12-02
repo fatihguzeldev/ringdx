@@ -204,6 +204,11 @@ impl ImmediateContext {
                 .map(|target| &target.1)
                 .chain(depth.map(|depth| &depth.1))
             {
+                if let Some(buffer) = attachment.buffer() {
+                    bound.unbind_input_buffer(&buffer.owner);
+                    bound.unbind_stream_output(&buffer.owner);
+                    bound.compute.unbind_buffer(&buffer.owner);
+                }
                 changed |= bound
                     .resources
                     .unbind_if(|input| attachment.writes_view(input));

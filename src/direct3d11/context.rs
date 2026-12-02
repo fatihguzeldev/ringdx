@@ -185,6 +185,28 @@ impl Bindings {
         self.compute.writes_buffer(resource)
             || self.om.writes_buffer(resource)
             || self.streams_to(resource)
+            || self.targets.iter().flatten().any(|target| {
+                target
+                    .buffer()
+                    .is_some_and(|target| Rc::ptr_eq(&target.owner, resource))
+            })
+    }
+
+    pub(super) fn unbind_buffer_attachments(&mut self, resource: &Rc<BufferStorage>) {
+        let mut changed = false;
+        for target in &mut self.targets {
+            if target
+                .as_ref()
+                .and_then(|target| target.buffer())
+                .is_some_and(|target| Rc::ptr_eq(&target.owner, resource))
+            {
+                *target = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.discard_prepared();
+        }
     }
 
     pub(super) fn unbind_stream_output(&mut self, resource: &Rc<BufferStorage>) {
@@ -303,10 +325,15 @@ impl ImmediateContext {
             .map(|view| &view.1)
             .or(depth.map(|view| &view.1));
         if depth.is_some()
-            && first_target.is_some_and(|target| target.1.resource.array_size() != 1)
+            && first_target
+                .and_then(|target| target.1.texture())
+                .is_some_and(|target| target.array_size() != 1)
             && level.is_some_and(|level| level <= FeatureLevel::Level9_3)
         {
             return Err(Error::UNSUPPORTED);
+        }
+        if depth.is_some() && first_target.is_some_and(|target| target.1.buffer().is_some()) {
+            return Err(Error::INVALID_ARGUMENT);
         }
         for (index, view) in targets.iter().enumerate() {
             if let Some(view) = view
@@ -314,7 +341,10 @@ impl ImmediateContext {
                     .iter()
                     .flatten()
                     .any(|earlier| earlier.1.overlaps(&view.1))
-                    || first_target.is_some_and(|first| first.1.dimension != view.1.dimension))
+                    || first_target.is_some_and(|first| {
+                        first.1.dimension != view.1.dimension
+                            || first.1.buffer().is_some() != view.1.buffer().is_some()
+                    }))
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -331,7 +361,7 @@ impl ImmediateContext {
                         || image.sample_count() != common.image().sample_count()
                         || view.images().len() != common.images().len()
                         || image.sample_count() > 1
-                            && view.resource.sample_pattern() != common.resource.sample_pattern()
+                            && view.sample_pattern() != common.sample_pattern()
                 })
         {
             return Err(Error::INVALID_ARGUMENT);

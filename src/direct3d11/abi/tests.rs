@@ -3791,6 +3791,68 @@ fn guest_typed_buffer_descriptors_keep_format_range_and_identity() {
 }
 
 #[test]
+fn guest_buffer_render_view_preserves_offset_and_resource_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let native = Device::new(factory().enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 32;
+        process
+            .output(&mut host, out, Object::Device(native), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let desc = host.store(
+            64,
+            &[32u32, 0, 0x20, 0, 0, 0].map(u32::to_le_bytes).concat(),
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateBuffer as u32,
+            &[desc, 0, out],
+        ))
+        .unwrap();
+        let buffer = memory::pointer(&host, out).unwrap();
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                DeviceMethod::CreateRenderTargetView as u32,
+                &[buffer, 0, out],
+            )),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        let expected = [28u32, 1, 3, 2, 0].map(u32::to_le_bytes).concat();
+        let desc = host.store(128, &expected[..16]);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateRenderTargetView as u32,
+            &[buffer, desc, out],
+        ))
+        .unwrap();
+        let view = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, view, 7, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), buffer);
+        let got = host.store(176, &[0xff; 20]);
+        ready(process.invoke(&mut host, &mut backend, view, 8, &[got])).unwrap();
+        assert_eq!(memory::read::<20>(&host, got).unwrap().as_slice(), expected);
+        let Object::RenderTarget(view) = process
+            .get(&host, view, Interface::RenderTargetView)
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(view.dimensions(), (2, 1));
+        assert_eq!(view.1.buffer().unwrap().bytes(), 12..20);
+    }
+}
+
+#[test]
 fn guest_indirect_calls_use_the_ordered_renderer_entry_for_immediate_and_deferred_draws() {
     use crate::{
         direct3d11::{

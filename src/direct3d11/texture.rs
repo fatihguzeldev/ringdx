@@ -903,7 +903,7 @@ impl<'a> Rows<'a> {
     }
 }
 
-fn image_error(error: ImageError) -> Error {
+pub(super) fn image_error(error: ImageError) -> Error {
     match error {
         ImageError::InvalidLayout => Error::INVALID_ARGUMENT,
         other => dxgi::Error::from(other).into(),

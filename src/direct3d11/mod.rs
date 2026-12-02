@@ -20,6 +20,7 @@ fn weak_native<T: 'static>(owner: &Rc<T>) -> WeakNative {
 }
 
 pub mod abi;
+mod buffer_target;
 mod class_linkage;
 mod command_list;
 mod compute;
@@ -367,8 +368,13 @@ impl TextureStorage {
     }
 }
 
+enum AttachmentResource {
+    Texture(TextureStorage),
+    Buffer(buffer_target::Attachment),
+}
+
 struct AttachmentState {
-    resource: TextureStorage,
+    resource: AttachmentResource,
     mip: u32,
     layers: Range<u32>,
     dimension: TextureDimension,
@@ -398,7 +404,7 @@ impl AttachmentState {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Self {
-            resource: resource.clone(),
+            resource: AttachmentResource::Texture(resource.clone()),
             mip,
             layers,
             dimension,
@@ -412,23 +418,45 @@ impl AttachmentState {
     }
 
     fn images(&self) -> &[Image] {
+        let Some(resource) = self.texture() else {
+            return std::slice::from_ref(&self.buffer().unwrap().image);
+        };
         if let Some(images) = &self.interpretation {
-            return match &self.resource {
+            return match resource {
                 TextureStorage::BackBuffer(buffer) => {
                     std::slice::from_ref(&images[buffer.physical_index()])
                 }
                 _ => images,
             };
         }
-        self.resource
+        resource
             .subresources(self.mip, self.layers.clone())
             .expect("attachment subresources were validated")
     }
 
+    fn texture(&self) -> Option<&TextureStorage> {
+        match &self.resource {
+            AttachmentResource::Texture(texture) => Some(texture),
+            AttachmentResource::Buffer(_) => None,
+        }
+    }
+
+    fn buffer(&self) -> Option<&buffer_target::Attachment> {
+        match &self.resource {
+            AttachmentResource::Buffer(buffer) => Some(buffer),
+            AttachmentResource::Texture(_) => None,
+        }
+    }
+
+    fn sample_pattern(&self) -> SamplePattern {
+        self.texture()
+            .map_or(SamplePattern::Default, TextureStorage::sample_pattern)
+    }
+
     fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
         if self.image().format() != format {
-            let images = match &self.resource {
-                TextureStorage::BackBuffer(buffer) => buffer.physical_images(),
+            let images = match self.texture() {
+                Some(TextureStorage::BackBuffer(buffer)) => buffer.physical_images(),
                 _ => self.images(),
             };
             self.interpretation = Some(texture::ColorFamily::view_images(images, format)?);
@@ -438,20 +466,24 @@ impl AttachmentState {
 
     fn writes_view(&self, view: &texture::ViewState) -> bool {
         !self.read_only.contains(view.aspect())
-            && match &self.resource {
+            && self.texture().is_some_and(|resource| match resource {
                 TextureStorage::Owned(allocation) => {
                     view.overlaps_subresources(allocation, self.mip, self.layers.clone())
                 }
                 _ => view.covers(self.image()),
-            }
+            })
     }
 
     fn overlaps(&self, other: &Self) -> bool {
-        match &other.resource {
-            TextureStorage::Owned(allocation) => {
-                self.overlaps_allocation(allocation, other.mip, &other.layers)
-            }
-            _ => self.image().id() == other.image().id(),
+        match (self.buffer(), other.buffer()) {
+            (Some(left), Some(right)) => left.overlaps(right),
+            (None, None) => match other.texture() {
+                Some(TextureStorage::Owned(allocation)) => {
+                    self.overlaps_allocation(allocation, other.mip, &other.layers)
+                }
+                _ => self.image().id() == other.image().id(),
+            },
+            _ => false,
         }
     }
 
@@ -461,7 +493,7 @@ impl AttachmentState {
         mip: u32,
         layers: &Range<u32>,
     ) -> bool {
-        matches!(&self.resource, TextureStorage::Owned(owner) if owner.same_backing(allocation))
+        matches!(self.texture(), Some(TextureStorage::Owned(owner)) if owner.same_backing(allocation))
             && self.mip == mip
             && self.layers.start < layers.end
             && layers.start < self.layers.end
@@ -473,14 +505,18 @@ pub struct RenderTargetView(Device, Rc<AttachmentState>);
 
 impl RenderTargetView {
     pub fn resource(&self) -> TextureResource {
-        if let TextureStorage::Owned(allocation) = &self.1.resource
+        if let Some(buffer) = self.1.buffer() {
+            return TextureResource::Buffer(Buffer(self.0.clone(), buffer.owner.clone()));
+        }
+        let texture = self.1.texture().unwrap();
+        if let TextureStorage::Owned(allocation) = texture
             && self.1.dimension == TextureDimension::D3
         {
             return TextureResource::Texture3D(Texture3D(self.0.clone(), allocation.clone()));
         }
         let resource = Texture2D {
             device: self.0.clone(),
-            storage: self.1.resource.clone(),
+            storage: texture.clone(),
         };
         if resource.is_one_dimensional() {
             TextureResource::Texture1D(resource)
@@ -543,6 +579,26 @@ impl ImmediateContext {
         color: [f32; 4],
     ) -> Result<()> {
         let predicate = self.active_predication()?;
+        if let Some(buffer) = target.1.buffer() {
+            if buffer.owner.is_mapped() {
+                return Err(Error::INVALID_CALL);
+            }
+            let (words, count) = buffer
+                .format
+                .buffer_view()
+                .unwrap()
+                .clear_pattern(color.map(f32::to_bits), true);
+            renderer
+                .clear_modern_buffer_pattern(
+                    &buffer.target.buffer,
+                    buffer.bytes(),
+                    &words[..count],
+                    predicate.as_ref(),
+                )
+                .map_err(|error| self.0.render_error(error))?;
+            self.context_state().buffer_updated(&buffer.owner);
+            return Ok(());
+        }
         for image in target.1.images() {
             let result = if let Some(predicate) = &predicate {
                 renderer.mutate_texture_predicated(

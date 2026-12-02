@@ -168,6 +168,7 @@ pub(super) fn reset_offsets(targets: &Targets) {
 pub(super) fn bind_targets(bindings: &mut Bindings, targets: &Targets) {
     for (resource, _) in targets.iter().flatten() {
         bindings.unbind_input_buffer(resource);
+        bindings.unbind_buffer_attachments(resource);
         bindings.compute.unbind_buffer(resource);
         bindings.om.unbind_buffer(resource);
     }

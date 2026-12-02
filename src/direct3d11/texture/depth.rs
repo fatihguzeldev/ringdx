@@ -122,7 +122,11 @@ impl DepthStencilView {
     pub fn resource(&self) -> Texture2D {
         Texture2D {
             device: self.0.clone(),
-            storage: self.1.resource.clone(),
+            storage: self
+                .1
+                .texture()
+                .expect("depth attachments are textures")
+                .clone(),
         }
     }
 

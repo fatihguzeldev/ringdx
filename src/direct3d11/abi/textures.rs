@@ -210,6 +210,25 @@ impl Process {
                     &resource, mip, base, count, format,
                 )?)
             }
+            (DeviceMethod::CreateRenderTargetView, Object::Buffer(buffer)) => {
+                if desc == 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let bytes = memory::read::<16>(host, desc)?;
+                let word = |offset| memory::at_u32(&bytes, offset);
+                if word(4) != 1 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let format = super::super::compute::decode_typed_buffer_format(word(0))
+                    .ok_or(Error::UNSUPPORTED)?;
+                let start = word(8);
+                let end = start.checked_add(word(12)).ok_or(Error::INVALID_ARGUMENT)?;
+                Object::RenderTarget(device.create_buffer_render_target_view(
+                    &buffer,
+                    format,
+                    start..end,
+                )?)
+            }
             (DeviceMethod::CreateRenderTargetView, Object::Texture2D(resource)) => {
                 let storage = resource.format();
                 let requested = read_view_format(host, desc)?;
@@ -347,6 +366,7 @@ impl Process {
                         Object::Texture2D(texture)
                     }
                     TextureResource::Texture3D(texture) => Object::Texture3D(texture),
+                    TextureResource::Buffer(buffer) => Object::Buffer(buffer),
                 };
                 self.output(host, args[0], object, Interface::Resource)?;
                 Ok(0)
@@ -485,11 +505,22 @@ impl Process {
                         Object::Texture2D(texture)
                     }
                     TextureResource::Texture3D(texture) => Object::Texture3D(texture),
+                    TextureResource::Buffer(buffer) => Object::Buffer(buffer),
                 };
                 self.texture_resource(host, args, object)
             }
             (Object::RenderTarget(view), 8) => {
                 args.count(1)?;
+                if let Some(buffer) = view.1.buffer() {
+                    let words = [
+                        buffer.format as u32,
+                        1,
+                        buffer.target.offset / buffer.format.bytes_per_pixel(),
+                        buffer.image.width(),
+                        0,
+                    ];
+                    return memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat());
+                }
                 let (dimension, [a, b, c]) = attachment_words(&view.1, false);
                 let words = [raw_format(view.1.image().format())?, dimension, a, b, c];
                 memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
@@ -542,6 +573,7 @@ impl Process {
                         Object::Texture2D(texture)
                     }
                     TextureResource::Texture3D(texture) => Object::Texture3D(texture),
+                    TextureResource::Buffer(buffer) => Object::Buffer(buffer),
                 };
                 self.texture_resource(host, args, object)
             }

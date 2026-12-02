@@ -84,7 +84,22 @@ impl BufferTexel {
     }
 
     pub(crate) fn clear_pattern(self, values: [u32; 4], convert_float: bool) -> ([u32; 4], usize) {
+        let values = if self.encoding == BufferEncoding::BgraUnorm {
+            [
+                values[2],
+                values[1],
+                values[0],
+                if self.lanes == 4 {
+                    values[3]
+                } else {
+                    1.0f32.to_bits()
+                },
+            ]
+        } else {
+            values
+        };
         let widths = match self.encoding {
+            BufferEncoding::BgraUnorm => [8; 4],
             BufferEncoding::PackedUnorm | BufferEncoding::PackedUint => [10, 10, 10, 2],
             BufferEncoding::PackedFloat => [11, 11, 10, 0],
             _ => std::array::from_fn(|lane| {
@@ -121,6 +136,15 @@ impl BufferTexel {
 
     fn encode_clear_float(self, source: u32, width: u32) -> u32 {
         let float = f32::from_bits(source);
+        let mask = u32::MAX >> (32 - width);
+        match self.component {
+            ComponentType::Uint => return (float.round_ties_even() as u32).min(mask),
+            ComponentType::Sint => {
+                let maximum = (mask >> 1) as i32;
+                return ((float.round_ties_even() as i32).clamp(-maximum - 1, maximum)) as u32;
+            }
+            ComponentType::Float => {}
+        }
         match self.encoding {
             BufferEncoding::Scalar => {
                 if width == 32 {

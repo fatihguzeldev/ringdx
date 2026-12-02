@@ -163,11 +163,44 @@ impl Renderer {
             })
             .await
             .map_err(|_| RenderError::Unsupported)?;
-        let mut limits = wgpu::Limits::default();
-        limits.max_vertex_buffers = adapter
-            .limits()
-            .max_vertex_buffers
-            .clamp(limits.max_vertex_buffers, 16);
+        let adapter_limits = adapter.limits();
+        let defaults = wgpu::Limits::default();
+        macro_rules! available {
+            ($field:ident, $required:literal) => {
+                adapter_limits.$field.clamp(defaults.$field, $required)
+            };
+        }
+        let limits = wgpu::Limits {
+            max_texture_dimension_1d: available!(max_texture_dimension_1d, 16_384),
+            max_texture_dimension_2d: available!(max_texture_dimension_2d, 16_384),
+            max_texture_array_layers: available!(max_texture_array_layers, 2_048),
+            max_vertex_buffers: available!(max_vertex_buffers, 32),
+            max_vertex_attributes: available!(max_vertex_attributes, 32),
+            max_inter_stage_shader_variables: available!(max_inter_stage_shader_variables, 32),
+            max_sampled_textures_per_shader_stage: available!(
+                max_sampled_textures_per_shader_stage,
+                128
+            ),
+            max_storage_buffers_per_shader_stage: available!(
+                max_storage_buffers_per_shader_stage,
+                136
+            ),
+            max_uniform_buffers_per_shader_stage: available!(
+                max_uniform_buffers_per_shader_stage,
+                16
+            ),
+            max_color_attachment_bytes_per_sample: available!(
+                max_color_attachment_bytes_per_sample,
+                128
+            ),
+            max_compute_invocations_per_workgroup: available!(
+                max_compute_invocations_per_workgroup,
+                1_024
+            ),
+            max_compute_workgroup_size_x: available!(max_compute_workgroup_size_x, 1_024),
+            max_compute_workgroup_size_y: available!(max_compute_workgroup_size_y, 1_024),
+            ..defaults
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ringdx"),

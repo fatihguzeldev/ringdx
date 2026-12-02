@@ -1584,7 +1584,10 @@ impl Program {
                     } else {
                         StorageKind::Raw
                     };
-                    if program.storage_at(operand.register).is_some() {
+                    if program.storage_at(operand.register).is_some()
+                        || access == StorageAccess::ReadOnly
+                            && declared_textures[slot as usize].is_some()
+                    {
                         return Err(ShaderError::invalid(
                             at,
                             "duplicate DXBC storage declaration",
@@ -1624,10 +1627,7 @@ impl Program {
                     }
                 }
                 88 | 90 => {
-                    if matches!(
-                        stage,
-                        Stage::Compute | Stage::Geometry | Stage::Domain | Stage::Hull(_)
-                    ) {
+                    if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_)) {
                         return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
                     let operand = operands.operand()?;
@@ -1650,6 +1650,12 @@ impl Program {
                                 return Err(ShaderError::invalid(at, "DXBC texture controls"));
                             }
                             let component = texture_component(operands.take()?, at)?;
+                            if program.storage_at(Register::Resource(slot)).is_some() {
+                                return Err(ShaderError::invalid(
+                                    at,
+                                    "duplicate DXBC resource declaration",
+                                ));
+                            }
                             declared_textures
                                 .get_mut(slot as usize)
                                 .ok_or_else(|| {
@@ -2362,12 +2368,19 @@ impl Program {
                             "DXBC opcode requires shader model 5",
                         ));
                     }
-                    if matches!(
-                        stage,
-                        Stage::Compute | Stage::Geometry | Stage::Domain | Stage::Hull(_)
-                    ) && (operation.loads_texture() || operation.samples())
+                    if matches!(stage, Stage::Geometry | Stage::Domain | Stage::Hull(_))
+                        && (operation.loads_texture() || operation.samples())
                     {
                         return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
+                    }
+                    if stage == Stage::Compute
+                        && operation.samples()
+                        && !matches!(operation, Op::SampleLevel)
+                    {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC compute texture sampling mode",
+                        ));
                     }
                     if operation.implicit_sample() && stage != Stage::Pixel {
                         return Err(ShaderError::invalid(
@@ -2684,7 +2697,7 @@ impl Program {
         program
             .constants
             .retain(|buffer| read_constants[buffer.slot as usize]);
-        let Some(stage) = stage.graphics() else {
+        let Some(stage) = stage.resources() else {
             return Ok(program);
         };
         program.textures = read_textures

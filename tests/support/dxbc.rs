@@ -1516,3 +1516,70 @@ pub fn interpolation_mrt_pixel_shader(count: u32) -> Vec<u8> {
         &pixel,
     )
 }
+
+#[allow(dead_code)]
+pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
+    let mut instructions = vec![
+        0x0400_009e,
+        0x0011_e000,
+        0,
+        16, // structured u0, stride 16
+        0x0400_1858,
+        0x0010_7000,
+        4,
+        0x5555, // texture2D<float4> t4
+        0x0200_0068,
+        1, // one temp
+        0x0400_009b,
+        1,
+        1,
+        1,
+    ];
+    if sample {
+        instructions.extend([
+            0x0300_005a,
+            0x0010_6000,
+            2, // sampler s2
+            0x0e00_0048,
+            0x0010_00f2,
+            0,
+            0x0000_4002,
+            0x3f00_0000,
+            0x3f00_0000,
+            0,
+            0,
+            0x0010_7e46,
+            4,
+            0x0010_6000,
+            2,
+            0x0000_4001,
+            0,
+        ]);
+    } else {
+        instructions.extend([
+            0x0a00_002d,
+            0x0010_00f2,
+            0,
+            0x0000_4002,
+            0,
+            0,
+            0,
+            0,
+            0x0010_7e46,
+            4,
+        ]);
+    }
+    instructions.extend([
+        0x0900_00a8,
+        0x0011_e0f2,
+        0,
+        0x0000_4001,
+        0,
+        0x0000_4001,
+        0,
+        0x0010_0e46,
+        0,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0050, &[], &[], &instructions)
+}

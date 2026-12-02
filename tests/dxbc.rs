@@ -7,7 +7,9 @@ mod level9;
 
 use ringdx::shaders::{
     ShaderFault, ShaderStage,
-    dxbc::{ComponentType, ConstantBuffer, Pipeline, SamplePair, Shader, SystemValue},
+    dxbc::{
+        ComponentType, ConstantBuffer, Pipeline, ResourceStage, SamplePair, Shader, SystemValue,
+    },
 };
 
 #[test]
@@ -623,7 +625,7 @@ fn links_fxc_level_nine_texture_sample_with_live_bindings() {
     assert_eq!(
         pipeline.sample_pairs(),
         [SamplePair {
-            stage: ShaderStage::Pixel,
+            stage: ShaderStage::Pixel.into(),
             texture_slot: 0,
             sampler_slot: 0,
         }]
@@ -636,11 +638,11 @@ fn links_fxc_level_nine_texture_sample_with_live_bindings() {
     };
     assert_eq!(
         (texture.stage, texture.slot, texture.binding()),
-        (ShaderStage::Pixel, 0, 0)
+        (ResourceStage::Pixel, 0, 0)
     );
     assert_eq!(
         (sampler.stage, sampler.slot, sampler.binding()),
-        (ShaderStage::Pixel, 0, 128)
+        (ResourceStage::Pixel, 0, 128)
     );
     let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
     naga::valid::Validator::new(
@@ -774,8 +776,8 @@ fn vertex_shader_samples_with_an_explicit_level_or_gradients() {
         .unwrap();
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
         assert_eq!(pipeline.varying_count(), 1);
-        assert_eq!(pipeline.textures()[0].stage, ShaderStage::Vertex);
-        assert_eq!(pipeline.samplers()[0].stage, ShaderStage::Vertex);
+        assert_eq!(pipeline.textures()[0].stage, ResourceStage::Vertex);
+        assert_eq!(pipeline.samplers()[0].stage, ResourceStage::Vertex);
         let source = pipeline.source();
         assert!(source.contains(&format!("{builtin}(dx_tex148, dx_samp274,")));
         assert!(source.contains("i32(textureNumLayers(dx_tex148)) - 1"));
@@ -948,7 +950,7 @@ fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
     assert_eq!(
         pipeline.sample_pairs(),
         [SamplePair {
-            stage: ShaderStage::Pixel,
+            stage: ShaderStage::Pixel.into(),
             texture_slot: 4,
             sampler_slot: 2,
         }]
@@ -1474,4 +1476,29 @@ fn links_all_fourteen_graphics_constant_slots_per_stage() {
     let pixel = Shader::parse(&pixel, ShaderStage::Pixel).unwrap();
     let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
     assert_eq!(pipeline.constant_buffers().len(), 28);
+}
+
+#[test]
+fn compute_reads_sampled_textures_with_compute_stage_bindings() {
+    use ringdx::shaders::dxbc::{ComputeShader, ResourceStage};
+    for sample in [false, true] {
+        let shader = ComputeShader::parse(&fixtures::compute_texture_shader(sample)).unwrap();
+        assert_eq!(shader.textures().len(), 1);
+        assert_eq!(shader.textures()[0].stage, ResourceStage::Compute);
+        assert_eq!(shader.textures()[0].binding(), 4);
+        assert_eq!(shader.uses_texture_load(), !sample);
+        assert_eq!(shader.samplers().len(), usize::from(sample));
+        if sample {
+            assert_eq!(shader.samplers()[0].stage, ResourceStage::Compute);
+            assert_eq!(shader.samplers()[0].binding(), 130);
+            assert!(shader.source().contains("textureSampleLevel"));
+        }
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }

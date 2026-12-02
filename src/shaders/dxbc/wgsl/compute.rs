@@ -165,6 +165,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     let atomics = atomic::uses(shader);
     let mut result = String::new();
     emit_constants(&mut result, shader);
+    super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
     if !program.storage.is_empty() {
         writeln!(result, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, 136>;").unwrap();
         for &storage in &program.storage {

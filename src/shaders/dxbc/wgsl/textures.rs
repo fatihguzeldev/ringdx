@@ -115,7 +115,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
         unreachable!()
     };
     let sampler = SamplerUse {
-        stage: shader.stage.graphics().unwrap(),
+        stage: shader.stage.resources().unwrap(),
         slot,
     }
     .binding();

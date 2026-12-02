@@ -27,6 +27,15 @@ enum Stage {
 }
 
 impl Stage {
+    fn resources(self) -> Option<ResourceStage> {
+        match self {
+            Self::Vertex => Some(ResourceStage::Vertex),
+            Self::Pixel => Some(ResourceStage::Pixel),
+            Self::Compute => Some(ResourceStage::Compute),
+            _ => None,
+        }
+    }
+
     fn graphics(self) -> Option<ShaderStage> {
         match self {
             Self::Vertex => Some(ShaderStage::Vertex),
@@ -153,6 +162,10 @@ pub struct ComputeShader {
     constants: Vec<ComputeConstantBuffer>,
     storage: Vec<StorageUse>,
     counters: Vec<CounterUse>,
+    textures: Vec<TextureUse>,
+    samplers: Vec<SamplerUse>,
+    pairs: Vec<SamplePair>,
+    uses_texture_load: bool,
 }
 
 impl ComputeShader {
@@ -180,6 +193,7 @@ impl ComputeShader {
         Ok(Self {
             source: wgsl::emit_compute(&shader),
             workgroup_size: shader.program.workgroup_size.unwrap(),
+            uses_texture_load: shader.uses_texture_load(),
             workgroup_storage_bytes: if shader.program.shared_memory.is_empty() {
                 0
             } else {
@@ -188,6 +202,9 @@ impl ComputeShader {
             constants: shader.program.constants,
             storage: shader.program.storage,
             counters: shader.program.counters,
+            textures: shader.program.textures,
+            samplers: shader.program.samplers,
+            pairs: shader.program.sample_pairs,
         })
     }
 
@@ -213,6 +230,18 @@ impl ComputeShader {
 
     pub fn counters(&self) -> &[CounterUse] {
         &self.counters
+    }
+    pub fn textures(&self) -> &[TextureUse] {
+        &self.textures
+    }
+    pub fn samplers(&self) -> &[SamplerUse] {
+        &self.samplers
+    }
+    pub fn sample_pairs(&self) -> &[SamplePair] {
+        &self.pairs
+    }
+    pub fn uses_texture_load(&self) -> bool {
+        self.uses_texture_load
     }
 }
 
@@ -252,8 +281,34 @@ impl TextureDimension {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ResourceStage {
+    Vertex,
+    Pixel,
+    Compute,
+}
+
+impl ResourceStage {
+    pub fn graphics(self) -> Option<ShaderStage> {
+        match self {
+            Self::Vertex => Some(ShaderStage::Vertex),
+            Self::Pixel => Some(ShaderStage::Pixel),
+            Self::Compute => None,
+        }
+    }
+}
+
+impl From<ShaderStage> for ResourceStage {
+    fn from(stage: ShaderStage) -> Self {
+        match stage {
+            ShaderStage::Vertex => Self::Vertex,
+            ShaderStage::Pixel => Self::Pixel,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TextureUse {
-    pub stage: ShaderStage,
+    pub stage: ResourceStage,
     pub slot: u32,
     pub dimension: TextureDimension,
     pub component: TextureComponent,
@@ -274,7 +329,7 @@ impl TextureUse {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerUse {
-    pub stage: ShaderStage,
+    pub stage: ResourceStage,
     pub slot: u32,
 }
 
@@ -288,15 +343,15 @@ impl SamplerUse {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplePair {
-    pub stage: ShaderStage,
+    pub stage: ResourceStage,
     pub texture_slot: u32,
     pub sampler_slot: u32,
 }
 
-const fn resource_binding_base(stage: ShaderStage) -> u32 {
+const fn resource_binding_base(stage: ResourceStage) -> u32 {
     match stage {
-        ShaderStage::Pixel => 0,
-        ShaderStage::Vertex => (TextureUse::SLOTS + SamplerUse::SLOTS) as u32,
+        ResourceStage::Pixel | ResourceStage::Compute => 0,
+        ResourceStage::Vertex => (TextureUse::SLOTS + SamplerUse::SLOTS) as u32,
     }
 }
 
@@ -361,6 +416,10 @@ impl Shader {
                 constants: self.program.constants.clone(),
                 storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
                 counters: Vec::new(),
+                textures: Vec::new(),
+                samplers: Vec::new(),
+                pairs: Vec::new(),
+                uses_texture_load: false,
             },
             input_registers: input_registers as u32,
             output_registers: output_registers as u32,
@@ -369,6 +428,14 @@ impl Shader {
 }
 
 impl Shader {
+    fn uses_texture_load(&self) -> bool {
+        self.program
+            .instructions
+            .iter()
+            .filter_map(tokens::Step::write)
+            .any(|instruction| instruction.operation.loads_texture())
+    }
+
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {
         let container::Container {
             program,
@@ -639,13 +706,7 @@ impl Pipeline {
         }
         let vertex_id = vertex.reads_system_value(SystemValue::VertexId);
         let instance_id = vertex.reads_system_value(SystemValue::InstanceId);
-        let uses_texture_load = vertex
-            .program
-            .instructions
-            .iter()
-            .chain(&pixel.program.instructions)
-            .filter_map(tokens::Step::write)
-            .any(|instruction| instruction.operation.loads_texture());
+        let uses_texture_load = vertex.uses_texture_load() || pixel.uses_texture_load();
         let (source, varying_count) =
             wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
         let pixel_target_write_masks = pixel.program.declared_outputs[..8].try_into().unwrap();

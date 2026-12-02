@@ -1385,7 +1385,14 @@ fn params(
     attachment: Option<&Image>,
     program: &Program,
     count: bool,
-    [primitives, first, bounded, primitive_base, primitive_source, primitives_per_instance]: [u32; 6],
+    [
+        primitives,
+        first,
+        bounded,
+        primitive_base,
+        primitive_source,
+        primitives_per_instance,
+    ]: [u32; 6],
     (colors, rows): (&ColorBindings<'_>, [u32; 4]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);

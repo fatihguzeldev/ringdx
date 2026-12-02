@@ -130,7 +130,9 @@ impl GeometryShader {
                 | SystemValue::Position
                 | SystemValue::ClipDistance
                 | SystemValue::CullDistance => false,
-                SystemValue::ViewportArrayIndex | SystemValue::RenderTargetArrayIndex | SystemValue::PrimitiveId => {
+                SystemValue::ViewportArrayIndex
+                | SystemValue::RenderTargetArrayIndex
+                | SystemValue::PrimitiveId => {
                     param.mask.count_ones() != 1
                         || param.component_type != super::ComponentType::Uint
                         || param.semantic_index != 0

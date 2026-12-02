@@ -10,22 +10,7 @@ impl Renderer {
         decoded: &[(PixelFormat, wgpu::Texture)],
         region: Rect,
     ) -> Result<()> {
-        let pipeline = self.block_surfaces.decoder.get_or_insert_with(|| {
-            let module = self
-                .device
-                .create_shader_module(wgpu::include_wgsl!("decode.wgsl"));
-            self.device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("D3D11 block texture interpretation"),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some("decode_blocks"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-        });
         let source = raw.create_view(&Default::default());
-        let layout = pipeline.get_bind_group_layout(0);
         let width = region.right - region.left;
         let height = region.bottom - region.top;
         for (format, target) in decoded {
@@ -37,15 +22,47 @@ impl Renderer {
                 PixelFormat::Compressed(CompressedFormat::Bc4Snorm) => (5, 2),
                 PixelFormat::Compressed(CompressedFormat::Bc5Unorm) => (6, 2),
                 PixelFormat::Compressed(CompressedFormat::Bc5Snorm) => (7, 4),
+                PixelFormat::Compressed(CompressedFormat::Bc6hUf16) => (8, 8),
+                PixelFormat::Compressed(CompressedFormat::Bc6hSf16) => (9, 8),
                 _ => return Err(RenderError::Unsupported),
             };
+            let bc6 = mode >= 8;
+            let pipeline =
+                self.block_surfaces.decoders[usize::from(bc6)].get_or_insert_with(|| {
+                    let code = if bc6 {
+                        concat!(include_str!("decode.wgsl"), include_str!("bc6h.wgsl"))
+                    } else {
+                        include_str!("decode.wgsl")
+                    };
+                    let module = self
+                        .device
+                        .create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("D3D11 block texture interpretation"),
+                            source: wgpu::ShaderSource::Wgsl(code.into()),
+                        });
+                    self.device
+                        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                            label: Some("D3D11 block texture interpretation"),
+                            layout: None,
+                            module: &module,
+                            entry_point: Some(if bc6 { "decode_bc6h" } else { "decode_blocks" }),
+                            compilation_options: Default::default(),
+                            cache: None,
+                        })
+                });
+            let layout = pipeline.get_bind_group_layout(0);
             let pitch = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let max_size = self
                 .limits
                 .max_buffer_size
                 .min(self.limits.max_storage_buffer_binding_size)
                 .min(16 << 20);
-            let tile_rows = height.min((max_size / u64::from(pitch)) as u32);
+            let row_limit = (max_size / u64::from(pitch)) as u32;
+            let tile_rows = if bc6 && row_limit < height {
+                row_limit / 4 * 4
+            } else {
+                height.min(row_limit)
+            };
             if tile_rows == 0 {
                 return Err(RenderError::OutOfMemory);
             }
@@ -90,7 +107,12 @@ impl Renderer {
                     let mut pass = encoder.begin_compute_pass(&Default::default());
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &group, &[]);
-                    pass.dispatch_workgroups((width * bytes).div_ceil(32), count.div_ceil(8), 1);
+                    let [groups_x, groups_y] = if bc6 {
+                        [width.div_ceil(32), count.div_ceil(32)]
+                    } else {
+                        [(width * bytes).div_ceil(32), count.div_ceil(8)]
+                    };
+                    pass.dispatch_workgroups(groups_x, groups_y, 1);
                 }
                 let mut to = target.as_image_copy();
                 to.origin.x = region.left;

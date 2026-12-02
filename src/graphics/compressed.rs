@@ -59,7 +59,8 @@ pub(crate) fn integer_copy_pair(a: PixelFormat, b: PixelFormat) -> bool {
         Bc1Unorm | Bc1UnormSrgb | Bc4Unorm | Bc4Snorm => {
             matches!(pixels, Rgba16Uint | Rgba16Sint | Rg32Uint | Rg32Sint)
         }
-        Bc2Unorm | Bc2UnormSrgb | Bc3Unorm | Bc3UnormSrgb | Bc5Unorm | Bc5Snorm => {
+        Bc2Unorm | Bc2UnormSrgb | Bc3Unorm | Bc3UnormSrgb | Bc5Unorm | Bc5Snorm | Bc6hUf16
+        | Bc6hSf16 => {
             matches!(pixels, Rgba32Uint | Rgba32Sint)
         }
         _ => false,
@@ -165,7 +166,10 @@ mod tests {
 
     #[test]
     fn block_decoder_validates_as_webgpu_compute() {
-        let code = include_str!("../webgpu/blocks/decode.wgsl");
+        let code = concat!(
+            include_str!("../webgpu/blocks/decode.wgsl"),
+            include_str!("../webgpu/blocks/bc6h.wgsl"),
+        );
         let module = naga::front::wgsl::parse_str(code)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(code)));
         naga::valid::Validator::new(

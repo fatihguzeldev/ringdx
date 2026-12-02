@@ -17,7 +17,7 @@ pub(super) fn supported(format: PixelFormat) -> bool {
 #[derive(Default)]
 pub(super) struct Cache {
     surfaces: HashMap<u64, (WeakImage, u64, Rc<Surface>)>,
-    decoder: Option<wgpu::ComputePipeline>,
+    decoders: [Option<wgpu::ComputePipeline>; 2],
 }
 
 struct Surface {

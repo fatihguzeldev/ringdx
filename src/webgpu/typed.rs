@@ -199,6 +199,7 @@ pub(super) fn raw_format(format: F) -> Option<W> {
         F::Rgb10A2Unorm | F::Rgb10A2XrBias => W::Rgb10a2Unorm,
         F::Rgb10A2Uint => W::Rgb10a2Uint,
         F::Rg11B10Float => W::Rg11b10Ufloat,
+        F::Rgba8Unorm => W::Rgba8Unorm,
         F::Rgba8Uint => W::Rgba8Uint,
         F::Rgba8Snorm => W::Rgba8Snorm,
         F::Rgba8Sint => W::Rgba8Sint,
@@ -210,6 +211,7 @@ pub(super) fn raw_format(format: F) -> Option<W> {
         F::R32Float => W::R32Float,
         F::R32Uint => W::R32Uint,
         F::R32Sint => W::R32Sint,
+        F::Rg8Unorm => W::Rg8Unorm,
         F::Rg8Uint => W::Rg8Uint,
         F::Rg8Snorm => W::Rg8Snorm,
         F::Rg8Sint => W::Rg8Sint,
@@ -218,18 +220,15 @@ pub(super) fn raw_format(format: F) -> Option<W> {
         F::R16Uint => W::R16Uint,
         F::R16Snorm => W::R16Snorm,
         F::R16Sint => W::R16Sint,
+        F::R8Unorm => W::R8Unorm,
         F::R8Uint => W::R8Uint,
+        F::Bgra8Unorm | F::Bgrx8Unorm => W::Bgra8Unorm,
         F::R8Snorm => W::R8Snorm,
         F::R8Sint => W::R8Sint,
         F::Rgb9E5Float => W::Rgb9e5Ufloat,
         F::Rgb32Float
         | F::Rgb32Uint
         | F::Rgb32Sint
-        | F::Rgba8Unorm
-        | F::Rg8Unorm
-        | F::R8Unorm
-        | F::Bgra8Unorm
-        | F::Bgrx8Unorm
         | F::Bgr565Unorm
         | F::Bgra5551Unorm
         | F::Bgra4444Unorm => return None,

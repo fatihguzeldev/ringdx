@@ -51,6 +51,8 @@ impl ColorLayout {
                 }
                 F::Rgb10A2Uint => (Uint, [10, 10, 10, 2]),
                 F::Rg11B10Float => (MiniFloat, [11, 11, 10, 0]),
+                F::Rgba8Unorm | F::Bgra8Unorm => (Unorm, [8; 4]),
+                F::Bgrx8Unorm => (Unorm, [8, 8, 8, 0]),
                 F::Rgba8Snorm => (Snorm, [8; 4]),
                 F::Rgba8Uint => (Uint, [8; 4]),
                 F::Rgba8Sint => (Sint, [8; 4]),
@@ -62,6 +64,7 @@ impl ColorLayout {
                 F::R32Float => (Float, [32, 0, 0, 0]),
                 F::R32Uint => (Uint, [32, 0, 0, 0]),
                 F::R32Sint => (Sint, [32, 0, 0, 0]),
+                F::Rg8Unorm => (Unorm, [8, 8, 0, 0]),
                 F::Rg8Snorm => (Snorm, [8, 8, 0, 0]),
                 F::Rg8Uint => (Uint, [8, 8, 0, 0]),
                 F::Rg8Sint => (Sint, [8, 8, 0, 0]),
@@ -70,15 +73,11 @@ impl ColorLayout {
                 F::R16Snorm => (Snorm, [16, 0, 0, 0]),
                 F::R16Uint => (Uint, [16, 0, 0, 0]),
                 F::R16Sint => (Sint, [16, 0, 0, 0]),
+                F::R8Unorm => (Unorm, [8, 0, 0, 0]),
                 F::R8Snorm => (Snorm, [8, 0, 0, 0]),
                 F::R8Uint => (Uint, [8, 0, 0, 0]),
                 F::R8Sint => (Sint, [8, 0, 0, 0]),
-                F::Rgb9E5Float
-                | F::Rgba8Unorm
-                | F::Rg8Unorm
-                | F::R8Unorm
-                | F::Bgra8Unorm
-                | F::Bgrx8Unorm => return None,
+                F::Rgb9E5Float => return None,
             },
             _ => return None,
         };

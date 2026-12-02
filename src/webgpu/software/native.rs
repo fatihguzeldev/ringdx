@@ -47,6 +47,10 @@ impl Renderer {
             return false;
         };
         image.sample_count() == 1
+            && !matches!(
+                format,
+                crate::graphics::TypedFormat::Bgra8Unorm | crate::graphics::TypedFormat::Bgrx8Unorm
+            )
             && (format.is_rgb32()
                 || super::super::typed::Layout::raw_surface(format, self.device.features())
                     .is_some())

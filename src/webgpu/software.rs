@@ -150,6 +150,7 @@ pub(super) fn emulates_color(format: PixelFormat) -> bool {
             F::Rgb32Float
                 | F::Rgb32Uint
                 | F::Rgb32Sint
+                | F::Bgrx8Unorm
                 | F::Rgba8Snorm
                 | F::Rg8Snorm
                 | F::R8Snorm

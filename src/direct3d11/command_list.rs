@@ -1,8 +1,9 @@
 use super::{
     BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
-    DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, ImmediateContext,
-    InputLayout, OcclusionPredicate, PixelShader, RasterizerState, RenderTargetView, Result,
-    SamplerState, ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
+    DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, GeometryShader,
+    ImmediateContext, InputLayout, OcclusionPredicate, PixelShader, RasterizerState,
+    RenderTargetView, Result, SamplerState, ShaderResourceView, Texture2D, TextureData,
+    TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     resources::BufferStorage,
     texture::TextureUpdate,
@@ -327,6 +328,8 @@ deferred_bindings! {
     fn set_cull_mode(cull: Cull);
     fn set_vertex_shader(shader: Option<&VertexShader>);
     fn set_pixel_shader(shader: Option<&PixelShader>);
+    fn set_geometry_shader(shader: Option<&GeometryShader>);
+    fn set_geometry_constant_buffer(slot: u32, buffer: Option<&Buffer>);
     fn set_input_layout(layout: Option<&InputLayout>);
     fn set_shader_resource(stage: ShaderStage, slot: u32, resource: Option<&ShaderResourceView>);
     fn set_sampler(stage: ShaderStage, slot: u32, sampler: Option<&SamplerState>);

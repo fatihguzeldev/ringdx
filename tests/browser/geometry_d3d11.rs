@@ -134,25 +134,74 @@ impl Probe {
                 "geometry rasterization was omitted from the predicate query",
             ));
         }
-        let map = context
-            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
-            .await
-            .map_err(js)?;
-        for (x, y, expected) in [
+        let pixels = [
             (1, 5, [255, 0, 0, 255]),
             (3, 2, [255, 0, 0, 255]),
             (5, 5, [0, 255, 0, 255]),
             (7, 2, [0, 255, 0, 255]),
             (0, 0, [0, 0, 255, 255]),
-        ] {
-            let offset = y * map.row_pitch() as usize + x * 4;
-            let actual = &map.bytes().unwrap()[offset..offset + 4];
-            if actual != expected {
-                return Err(js(format!(
-                    "geometry output at {x},{y}: {actual:?}, expected {expected:?}"
-                )));
+        ];
+        let verify_pixels = |map: &ringdx::direct3d11::TextureMapping| {
+            for (x, y, expected) in pixels {
+                let offset = y * map.row_pitch() as usize + x * 4;
+                let actual = &map.bytes().unwrap()[offset..offset + 4];
+                if actual != expected {
+                    return Err(js(format!(
+                        "geometry output at {x},{y}: {actual:?}, expected {expected:?}"
+                    )));
+                }
             }
+            Ok(())
+        };
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        verify_pixels(&map)?;
+        map.unmap().map_err(js)?;
+
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_render_target(Some(&target)).map_err(js)?;
+        deferred
+            .set_vertex_buffer(0, Some(&buffer), 28, 0)
+            .map_err(js)?;
+        deferred.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        deferred.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        deferred.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        deferred.set_input_layout(Some(&layout)).map_err(js)?;
+        deferred.set_topology(Some(Assembly::Points)).map_err(js)?;
+        deferred.set_cull_mode(Cull::None).map_err(js)?;
+        deferred
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 8.,
+                height: 8.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+        deferred
+            .clear_render_target_view(&target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        deferred.draw(2, 0).map_err(js)?;
+        let list = deferred.finish_command_list().map_err(js)?;
+        context.set_geometry_shader(None).map_err(js)?;
+        for _ in 0..2 {
+            context.execute_command_list(renderer, &list).map_err(js)?;
+            if context.geometry_shader().is_some() {
+                return Err(js("deferred geometry leaked into the immediate context"));
+            }
+            context
+                .copy_texture_2d(renderer, &readback, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            verify_pixels(&map)?;
+            map.unmap().map_err(js)?;
         }
-        map.unmap().map_err(js)
+        Ok(())
     }
 }

@@ -76,6 +76,14 @@ impl ImmediateContext {
         Ok(())
     }
 
+    pub fn geometry_constant_buffer(&self, slot: u32) -> Option<Buffer> {
+        let bindings = self.context_state().bindings.borrow();
+        Some(Buffer(
+            self.0.clone(),
+            bindings.geometry.constants.get(slot as usize)?.clone()?,
+        ))
+    }
+
     pub fn geometry_shader(&self) -> Option<GeometryShader> {
         let bindings = self.context_state().bindings.borrow();
         Some(GeometryShader(

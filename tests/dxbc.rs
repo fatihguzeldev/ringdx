@@ -436,6 +436,32 @@ fn links_original_fxc_sample_with_resource_opcode_extensions() {
 }
 
 #[test]
+fn vertex_shader_samples_with_an_explicit_level_or_gradients() {
+    let pixel = Shader::parse(&fixtures::pixel_shader(), ShaderStage::Pixel).unwrap();
+    for (gradient, builtin) in [(false, "textureSampleLevel"), (true, "textureSampleGrad")] {
+        let vertex = Shader::parse(
+            &fixtures::explicit_texture_vertex_shader(gradient),
+            ShaderStage::Vertex,
+        )
+        .unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.varying_count(), 1);
+        assert_eq!(pipeline.textures()[0].stage, ShaderStage::Vertex);
+        assert_eq!(pipeline.samplers()[0].stage, ShaderStage::Vertex);
+        let source = pipeline.source();
+        assert!(source.contains(&format!("{builtin}(dx_tex148, dx_samp274,")));
+        assert!(source.contains("i32(textureNumLayers(dx_tex148)) - 1"));
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn loads_logical_array_layers_and_individual_msaa_samples() {
     use ringdx::shaders::dxbc::TextureDimension;
 

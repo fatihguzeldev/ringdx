@@ -39,10 +39,10 @@ fn texture_type(component: ComponentType) -> (&'static str, &'static str) {
     }
 }
 
-fn coordinates(bits: &str, dimension: TextureDimension) -> String {
+fn coordinates(bits: &str, dimension: TextureDimension, row: &str) -> String {
     let floats = format!("bitcast<{FLOAT}>({bits})");
     match dimension {
-        D1 | D1Array => format!("vec2<f32>({floats}.x, 0.5)"),
+        D1 | D1Array => format!("vec2<f32>({floats}.x, {row})"),
         D2 | D2Array | D2Ms => format!("{floats}.xy"),
         D3 | Cube | CubeArray => format!("{floats}.xyz"),
     }
@@ -126,15 +126,32 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
             format!(", vec2<i32>({x}, {y})")
         }
     });
-    let uv = coordinates(&bits, texture.dimension);
+    let uv = coordinates(&bits, texture.dimension, "0.5");
     let access = match op {
         Op::Sample => {
             format!("textureSample(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}{offset})")
         }
-        Op::SampleBias => {
-            let bias = source_bits(source[3], shader.stage);
+        Op::SampleBias | Op::SampleLevel => {
+            let detail = source_bits(source[3], shader.stage);
+            let builtin = if matches!(op, Op::SampleBias) {
+                "textureSampleBias"
+            } else {
+                "textureSampleLevel"
+            };
             format!(
-                "textureSampleBias(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, bitcast<{FLOAT}>({bias}).x{offset})"
+                "{builtin}(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, bitcast<{FLOAT}>({detail}).x{offset})"
+            )
+        }
+        Op::SampleGradient => {
+            let [dx, dy] = [source[3], source[4]].map(|gradient| {
+                coordinates(
+                    &source_bits(gradient, shader.stage),
+                    texture.dimension,
+                    "0.0",
+                )
+            });
+            format!(
+                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx}, {dy}{offset})"
             )
         }
         Op::SampleWithHoistedGradient => format!(
@@ -148,7 +165,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
 pub(super) fn hoist_gradient(result: &mut String, shader: &Shader, inst: &Instruction, i: usize) {
     let texture = sampled_texture(&inst.sources, shader);
     let bits = source_bits(inst.sources[0], shader.stage);
-    let uv = coordinates(&bits, texture.dimension);
+    let uv = coordinates(&bits, texture.dimension, "0.5");
     writeln!(result, "let uv{i} = {uv};").unwrap();
     writeln!(result, "let dx{i} = dpdx(uv{i});").unwrap();
     writeln!(result, "let dy{i} = dpdy(uv{i});").unwrap();

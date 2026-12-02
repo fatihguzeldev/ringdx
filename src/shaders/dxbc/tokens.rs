@@ -135,6 +135,8 @@ pub(super) enum Op {
     InverseSqrt,
     Sample,
     SampleBias,
+    SampleLevel,
+    SampleGradient,
     SampleWithHoistedGradient,
     Sqrt,
     UToF,
@@ -181,6 +183,8 @@ impl Op {
             67 => (Self::Trunc, 1),
             68 => (Self::InverseSqrt, 1),
             69 => (Self::Sample, 3),
+            72 => (Self::SampleLevel, 4),
+            73 => (Self::SampleGradient, 5),
             74 => (Self::SampleBias, 4),
             75 => (Self::Sqrt, 1),
             79 => (Self::CompareInt(Compare::Less, false), 2),
@@ -213,6 +217,8 @@ impl Op {
                 | Self::Or
                 | Self::Sample
                 | Self::SampleBias
+                | Self::SampleLevel
+                | Self::SampleGradient
                 | Self::SampleWithHoistedGradient
                 | Self::UToF
                 | Self::Xor
@@ -226,8 +232,16 @@ impl Op {
     pub(super) fn samples(self) -> bool {
         matches!(
             self,
-            Self::Sample | Self::SampleBias | Self::SampleWithHoistedGradient
+            Self::Sample
+                | Self::SampleBias
+                | Self::SampleLevel
+                | Self::SampleGradient
+                | Self::SampleWithHoistedGradient
         )
+    }
+
+    fn implicit_sample(self) -> bool {
+        matches!(self, Self::Sample | Self::SampleBias)
     }
 
     pub(super) fn loads_texture(self) -> bool {
@@ -247,7 +261,7 @@ pub(super) struct Instruction {
     pub operation: Op,
     pub destination: Register,
     pub mask: u8,
-    pub sources: [Source; 4],
+    pub sources: [Source; 5],
     pub source_count: usize,
     pub saturate: bool,
     pub texture_offset: Option<[i8; 3]>,
@@ -972,7 +986,7 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 69 | 74 | 165 | 167) {
+                if !matches!(code, 45 | 46 | 69 | 72..=74 | 165 | 167) {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }
                 operands.resource_extensions(token)?
@@ -1623,11 +1637,11 @@ impl Program {
                         ));
                     }
                     if matches!(stage, Stage::Compute | Stage::Geometry)
-                        && operation.loads_texture()
+                        && (operation.loads_texture() || operation.samples())
                     {
                         return Err(ShaderError::unsupported(at, "DXBC stage sampled textures"));
                     }
-                    if operation.samples() && stage != Stage::Pixel {
+                    if operation.implicit_sample() && stage != Stage::Pixel {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC sample requires the pixel stage",
@@ -1647,7 +1661,7 @@ impl Program {
                         register: Register::Immediate([0; 4]),
                         swizzle: [0; 4],
                         modifier: Modifier::Identity,
-                    }; 4];
+                    }; 5];
                     for source in &mut sources[..source_count] {
                         *source = operands.operand()?.source(at)?;
                         if !operation.floating_modifiers()
@@ -1659,7 +1673,7 @@ impl Program {
                             ));
                         }
                     }
-                    if operation.samples() && flow.active() {
+                    if operation.implicit_sample() && flow.active() {
                         if !matches!(operation, Op::Sample)
                             || !matches!(
                                 sources[0].register,
@@ -1794,8 +1808,28 @@ impl Program {
                             }
                             read_samplers[sampler as usize] = true;
                             sample_pairs[texture as usize] |= 1 << sampler;
-                            if matches!(operation, Op::SampleBias) {
-                                program.read(&sources[3], 1, &defined, &mut read_constants, at)?;
+                            match operation {
+                                Op::SampleBias | Op::SampleLevel => {
+                                    program.read(
+                                        &sources[3],
+                                        1,
+                                        &defined,
+                                        &mut read_constants,
+                                        at,
+                                    )?;
+                                }
+                                Op::SampleGradient => {
+                                    for gradient in &sources[3..5] {
+                                        program.read(
+                                            gradient,
+                                            dimension.gradient_mask(),
+                                            &defined,
+                                            &mut read_constants,
+                                            at,
+                                        )?;
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                         (mask, &sources[..1])

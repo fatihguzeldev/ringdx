@@ -199,6 +199,15 @@ impl TextureDimension {
             Self::CubeArray => 15,
         }
     }
+
+    fn gradient_mask(self) -> u8 {
+        match self {
+            Self::D1Array => 1,
+            Self::D2Array => 3,
+            Self::CubeArray => 7,
+            _ => self.coordinate_mask(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

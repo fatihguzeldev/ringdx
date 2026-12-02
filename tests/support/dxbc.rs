@@ -384,6 +384,33 @@ pub fn sample_bias_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn explicit_texture_vertex_shader(gradient: bool) -> Vec<u8> {
+    let sample = if gradient { 0x1000_0049 } else { 0x0e00_0048 };
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0300_005a, 0x0010_6000, 2, // dcl_sampler s2
+        0x0400_4058, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2darray t4
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, // mov o0, v0
+        sample, 0x0010_20f2, 1, 0x0000_4002, 0x3f00_0000, 0x3f00_0000, 0, 0,
+        0x0010_7e46, 4, 0x0010_6000, 2, 0x0000_4001, 0x3f80_0000,
+    ];
+    if gradient {
+        // sample_d o1, l(0.5,0.5,0,0), t4, s2, l(1.0), l(0.125)
+        instructions.extend([0x0000_4001, 0x3e00_0000]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn conditional_sample_pixel_shader(temporary_coordinates: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![

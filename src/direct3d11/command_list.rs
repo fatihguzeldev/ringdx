@@ -38,6 +38,7 @@ enum Command {
 
 enum Work {
     Transfer(Transfer),
+    ClearBufferUav(BufferUnorderedAccessView, [u32; 4]),
     CopyStructureCount(Buffer, u32, BufferUnorderedAccessView),
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
@@ -432,6 +433,15 @@ impl DeferredContext {
         Ok(())
     }
 
+    pub fn clear_unordered_access_view_uint(
+        &mut self,
+        view: &BufferUnorderedAccessView,
+        values: [u32; 4],
+    ) -> Result<()> {
+        self.context.check_clear_uav(view)?;
+        self.record_work(Work::ClearBufferUav(view.clone(), values))
+    }
+
     pub fn copy_structure_count(
         &mut self,
         destination: &Buffer,
@@ -683,6 +693,9 @@ impl ImmediateContext {
                     }
                     match work {
                         Work::Transfer(transfer) => transfer.execute(self, renderer)?,
+                        Work::ClearBufferUav(view, values) => {
+                            self.clear_unordered_access_view_uint(renderer, view, *values)?
+                        }
                         Work::CopyStructureCount(destination, offset, view) => {
                             self.copy_structure_count(renderer, destination, *offset, view)?
                         }

@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 pub(super) struct Buffers {
     entries: HashMap<u64, Resident>,
     copy: Option<wgpu::ComputePipeline>,
+    clear: Option<wgpu::ComputePipeline>,
 }
 
 struct Resident {
@@ -115,6 +116,105 @@ impl Renderer {
             .get_mut(&memory.id())
             .unwrap()
             .revision = memory.mark_gpu_write();
+    }
+
+    pub(super) fn clear_buffer_memory(
+        &mut self,
+        memory: &BufferMemory,
+        range: std::ops::Range<u32>,
+        word: u32,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        if range.start >= range.end
+            || range.end > memory.size()
+            || !(range.start | range.end).is_multiple_of(4)
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if let Some(ready) = predicate.and_then(Predicate::known_passes)
+            && !ready?
+        {
+            return Ok(());
+        }
+        let target = self.realize_buffer_memory(memory)?;
+        self.flush()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
+        let storage = self.limits.max_storage_buffer_binding_size;
+        let grid = self.limits.max_compute_workgroups_per_dimension;
+        let mut start = u64::from(range.start);
+        let end = u64::from(range.end);
+        while start < end {
+            let base = start / alignment * alignment;
+            let first = start - base;
+            let size = (end - start).min(storage.saturating_sub(first) & !3);
+            if size == 0 {
+                return Err(RenderError::Unsupported);
+            }
+            let words = (size / 4) as u32;
+            let groups = words.div_ceil(64);
+            let x = groups.min(grid);
+            let y = groups.div_ceil(x);
+            if y > grid {
+                return Err(RenderError::Unsupported);
+            }
+            let guarded = predicate
+                .map(|predicate| self.guard_arguments(predicate, Arguments::Direct(&[x, y, 1])))
+                .transpose()?;
+            let pipeline = self.modern_buffers.clear.get_or_insert_with(|| {
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::include_wgsl!("modern_buffer_clear.wgsl"));
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("Direct3D unordered buffer clear"),
+                        layout: None,
+                        module: &module,
+                        entry_point: Some("clear_buffer"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+            });
+            let params = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D unordered buffer clear range"),
+                    contents: bytemuck::bytes_of(&[(first / 4) as u32, words, x * 64, word]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D unordered buffer clear resources"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &target,
+                            offset: base,
+                            size: std::num::NonZeroU64::new(first + size),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: params.as_entire_binding(),
+                    },
+                ],
+            });
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                if let Some(guarded) = guarded {
+                    pass.dispatch_workgroups_indirect(&guarded, 0);
+                } else {
+                    pass.dispatch_workgroups(x, y, 1);
+                }
+            }
+            start += size;
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(memory);
+        Ok(())
     }
 
     pub(super) fn copy_buffer_memory(

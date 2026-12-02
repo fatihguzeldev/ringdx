@@ -930,6 +930,16 @@ impl Render for Renderer {
         self.run_compute(dispatch)
     }
 
+    fn clear_modern_buffer(
+        &mut self,
+        buffer: &crate::graphics::modern::BufferMemory,
+        range: Range<u32>,
+        word: u32,
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        self.clear_buffer_memory(buffer, range, word, predicate)
+    }
+
     fn copy_modern_buffer(
         &mut self,
         source: &crate::graphics::modern::BufferMemory,

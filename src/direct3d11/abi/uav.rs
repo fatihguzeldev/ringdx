@@ -251,6 +251,34 @@ impl Process {
         Ok(0)
     }
 
+    pub(super) fn clear_guest_buffer_uav(
+        &self,
+        host: &impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        method: ContextMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(2)?;
+        let Object::BufferUav(view) = self.get(host, args[0], Interface::UnorderedAccessView)?
+        else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        if method == ContextMethod::ClearUnorderedAccessViewFloat {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let bytes = memory::read::<16>(host, args[1])?;
+        let values = std::array::from_fn(|i| memory::at_u32(&bytes, i * 4));
+        match context {
+            Object::Immediate(ctx) => ctx.clear_unordered_access_view_uint(renderer, &view, values),
+            Object::Deferred(ctx) => ctx
+                .borrow_mut()
+                .clear_unordered_access_view_uint(&view, values),
+            _ => unreachable!(),
+        }?;
+        Ok(0)
+    }
+
     pub(super) fn copy_guest_structure_count(
         &self,
         host: &impl Host,

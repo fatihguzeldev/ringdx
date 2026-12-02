@@ -380,6 +380,35 @@ impl ImmediateContext {
             .map(|(_, memory)| memory.clone()))
     }
 
+    pub(super) fn check_clear_uav(&self, view: &BufferUnorderedAccessView) -> Result<()> {
+        self.0.check_compute()?;
+        if !self.0.same_object(&view.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.1.storage.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    pub fn clear_unordered_access_view_uint(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &BufferUnorderedAccessView,
+        values: [u32; 4],
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_clear_uav(view)?;
+        let stride = view.1.layout.stride();
+        let range = view.1.elements.start * stride..view.1.elements.end * stride;
+        let predicate = self.active_predication()?;
+        renderer
+            .clear_modern_buffer(&view.1.storage.memory, range, values[0], predicate.as_ref())
+            .map_err(|error| self.0.render_error(error))?;
+        self.context_state().buffer_updated(&view.1.storage);
+        Ok(())
+    }
+
     pub(super) fn check_structure_count<'a>(
         &self,
         destination: &Buffer,

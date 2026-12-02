@@ -1241,10 +1241,18 @@ pub fn constant_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn full_constant_shader(pixel: bool) -> Vec<u8> {
+pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
     let mut code = Vec::new();
     for slot in 0..14 {
-        code.extend([0x0400_0059, 0x0020_8e46, slot, 1]);
+        code.extend([
+            0x0400_0059,
+            0x0020_8e46,
+            slot,
+            if slot == 13 { 2 } else { 1 },
+        ]);
+    }
+    for slot in 1..=uavs {
+        code.extend([0x0300_009d, 0x0011_e000, slot]);
     }
     if pixel {
         code.extend([0x0300_1062, 0x0010_10f2, 1, 0x0300_0065, 0x0010_20f2, 0]);
@@ -1274,6 +1282,19 @@ pub fn full_constant_shader(pixel: bool) -> Vec<u8> {
             slot,
             0,
         ]);
+    }
+    code.extend([
+        0x0800_0000,
+        0x0010_00f2,
+        0,
+        0x0010_0e46,
+        0,
+        0x0020_8e46,
+        13,
+        1,
+    ]);
+    for slot in 1..=uavs {
+        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
     }
     let output = u32::from(!pixel);
     code.extend([0x0500_0036, 0x0010_20f2, output, 0x0010_0e46, 0]);

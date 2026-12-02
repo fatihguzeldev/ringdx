@@ -1826,19 +1826,19 @@ impl Probe {
     pub async fn verify_d3d11_constant_spill(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device,
-                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                InputElement, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull, Renderer as _, modern::{VertexFormat, Viewport},
+                Cull, modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
             shaders::ShaderStage,
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(157)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &CountedOcclusionProbe(renderer));
         let ctx = device.immediate_context();
         let desc = Texture2DDesc {
             width: 2, height: 2, mip_levels: 1, format: PixelFormat::Abgr8888,
@@ -1848,8 +1848,8 @@ impl Probe {
         let staging = device.create_texture_2d(Texture2DDesc {
             bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
         }, None).map_err(js)?;
-        let vertex = device.create_vertex_shader(&modern_shader_bytes::full_constant_shader(false)).map_err(js)?;
-        let pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true)).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::full_constant_shader(false, 0)).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true, 0)).map_err(js)?;
         let layout = device.create_input_layout(&[InputElement {
             semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
             format: VertexFormat::Float4, per_instance: false,
@@ -1860,7 +1860,14 @@ impl Probe {
         }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
         for stage in [ShaderStage::Vertex, ShaderStage::Pixel] {
             for slot in 0..14 {
-                let amount = if slot == 13 { 3. / 64. } else { 1. / 64. };
+                if stage == ShaderStage::Pixel && slot == 12 {
+                    continue;
+                }
+                let amount = match (stage, slot) {
+                    (ShaderStage::Vertex, 13) => 3. / 64.,
+                    (ShaderStage::Pixel, 13) => 4. / 64.,
+                    _ => 1. / 64.,
+                };
                 let data: [f32;4] = match stage {
                     ShaderStage::Vertex => [0., amount, 0., 0.],
                     ShaderStage::Pixel => [amount, 0., 0., 0.],
@@ -1874,22 +1881,35 @@ impl Probe {
         ctx.set_input_layout(Some(&layout)).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 16, 0).map_err(js)?;
         ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
-        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         ctx.set_cull_mode(Cull::None).map_err(js)?;
         ctx.set_viewport(Some(Viewport { x:0., y:0., width:2., height:2., near:0., far:1. })).map_err(js)?;
 
+        let packed_pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true, 5)).map_err(js)?;
+        let buffers = (0..5).map(|_| device.create_storage_buffer(
+            BufferDesc { byte_width: 4, usage: BufferUsage::Default, bind: BufferBind::UNORDERED_ACCESS },
+            BufferLayout::Raw, None,
+        )).collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let views = buffers.iter().map(|buffer| device.create_buffer_unordered_access_view(buffer, 0..1))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let slots: Vec<_> = views.iter().map(|view| OutputUavSlot {
+            view: Some(OutputUav::Buffer(view)), initial_count: u32::MAX,
+        }).collect();
         let multisample = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
-        for samples in [1, 8] {
+        for (samples, packed) in [(1, false), (8, false), (8, true)] {
             let current = if samples == 1 { &image } else { &multisample };
             let target = device.create_render_target_view(current).map_err(js)?;
-            ctx.set_render_target(Some(&target)).map_err(js)?;
-            let query = (samples > 1 && renderer.supports_counted_occlusion())
-                .then(|| device.create_occlusion_query()).transpose().map_err(js)?;
+            ctx.set_pixel_shader(Some(if packed { &packed_pixel } else { &pixel })).map_err(js)?;
+            if packed {
+                ctx.set_output_merger(Some((&[Some(&target)], None)), Some((1, &slots))).map_err(js)?;
+            } else {
+                ctx.set_render_target(Some(&target)).map_err(js)?;
+            }
+            let query = (samples > 1).then(|| device.create_occlusion_query()).transpose().map_err(js)?;
             if let Some(query) = &query {
                 ctx.begin_occlusion_query(query).map_err(js)?;
             }
-            ctx.draw(renderer, 3, 0).map_err(|err| js(format!("{samples}x 14+14 constant bindings: {err:?}")))?;
+            ctx.draw(renderer, 3, 0).map_err(|err| js(format!("{samples}x 14+14 constants, packed={packed}: {err:?}")))?;
             if let Some(query) = &query {
                 ctx.end_occlusion_query(renderer, query).map_err(js)?;
             }
@@ -1900,7 +1920,7 @@ impl Probe {
             let read = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
             let actual = &read.bytes().unwrap()[..4];
             if actual != [64, 64, 0, 255] {
-                return Err(js(format!("{samples}x 14+14 constant bindings rendered {actual:?}")));
+                return Err(js(format!("{samples}x 14+14 constants, packed={packed}, rendered {actual:?}")));
             }
             read.unmap().map_err(js)?;
             if let Some(query) = &query
@@ -1908,6 +1928,18 @@ impl Probe {
             {
                 return Err(js("14+14 constant bindings skipped the numeric query"));
             }
+        }
+        let readback = device.create_buffer(BufferDesc {
+            byte_width: 4, usage: BufferUsage::Staging(CpuAccess::Read), bind: BufferBind(0),
+        }, None).map_err(js)?;
+        ctx.set_output_merger(None, Some((1, &[OutputUavSlot { view: None, initial_count: u32::MAX }; 5]))).map_err(js)?;
+        for (i, buffer) in buffers.iter().enumerate() {
+            ctx.copy_buffer_with_renderer(renderer, &readback, buffer).map_err(js)?;
+            let read = ctx.map_buffer_with_renderer(renderer, &readback, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap() != (i as u32 + 1).to_le_bytes() {
+                return Err(js(format!("Coalesced constant and guest UAV draw skipped UAV {i}")));
+            }
+            read.unmap().map_err(js)?;
         }
         Ok(())
     }

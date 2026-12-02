@@ -5,7 +5,7 @@ impl Probe {
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
                 MapMode, OutputUav, OutputUavSlot, RasterizerDesc, Texture2DDesc, TextureBind,
-                TextureUsage,
+                TextureUsage, UavCounter,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -183,6 +183,46 @@ impl Probe {
         expected[5] = 33;
         if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
             return Err(js(format!("RTV-less UAV draw should use viewport/scissor and ignore sample mask: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        let structured = device.create_storage_buffer(
+            BufferDesc {byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default},
+            BufferLayout::Structured {stride: 4}, None,
+        ).map_err(js)?;
+        let append_view = device.create_buffer_unordered_access_view_with_counter(
+            &structured, 1..7, UavCounter::Append,
+        ).map_err(js)?;
+        let append = device.create_pixel_shader(&modern_shader_bytes::pixel_buffer_counter_shader(false)).map_err(js)?;
+        let consume = device.create_pixel_shader(&modern_shader_bytes::pixel_buffer_counter_shader(true)).map_err(js)?;
+        context.set_rasterizer_state(None).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 1., height: 1., near: 0., far: 1.})).map_err(js)?;
+        for (pixel, target, initial, offset) in [
+            (&append, Some(&rtv), 2, 0),
+            (&consume, None, u32::MAX, 4),
+        ] {
+            context.set_pixel_shader(Some(pixel)).map_err(js)?;
+            let targets = [target];
+            context.set_output_merger(
+                Some((&targets[..usize::from(target.is_some())], None)),
+                Some((1, &[OutputUavSlot {view: Some(OutputUav::Buffer(&append_view)), initial_count: initial}])),
+            ).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_structure_count(renderer, &stage_buf, offset, &append_view).map_err(js)?;
+        }
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap()[..8] != *bytemuck::bytes_of(&[3u32, 2]) {
+            return Err(js(format!("Native append and targetless consume counts differed: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &stage_buf, &structured).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+        let mut words = [0u32; 16];
+        words[1] = 0x1234_5678;
+        words[3] = 0x1234_5678;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&words) {
+            return Err(js(format!("Pixel append/consume structured data differed: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
         Ok(())

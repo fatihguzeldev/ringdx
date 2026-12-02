@@ -106,6 +106,7 @@ pub struct ConstantBuffer {
 
 pub(crate) const PIXEL_UAV_BINDING_BASE: u32 = TEXTURE_LOAD_DEFAULTS_BINDING + 1;
 pub(crate) const PIXEL_UAV_BOUNDS_BINDING: u32 = PIXEL_UAV_BINDING_BASE + 8;
+pub(crate) const PIXEL_UAV_COUNTERS_BINDING: u32 = PIXEL_UAV_BOUNDS_BINDING + 1;
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
@@ -664,6 +665,14 @@ impl Shader {
         })
     }
 
+    pub(crate) fn unordered_access_counter(&self, slot: u32) -> Option<CounterUse> {
+        self.program
+            .counters
+            .iter()
+            .copied()
+            .find(|counter| counter.slot == slot)
+    }
+
     pub(crate) fn has_unordered_access(&self) -> bool {
         !self.program.storage.is_empty()
     }
@@ -801,6 +810,7 @@ pub struct Pipeline {
     pixel_target_write_masks: [u8; 8],
     pixel_target_components: [Option<ComponentType>; 8],
     pixel_uavs: Vec<StorageUse>,
+    pixel_counter_mask: u8,
     writes_depth: bool,
     writes_coverage: bool,
     reads_coverage: bool,
@@ -900,6 +910,12 @@ impl Pipeline {
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
             pixel_uavs: pixel.program.storage.clone(),
+            pixel_counter_mask: pixel
+                .program
+                .counters
+                .iter()
+                .filter(|counter| counter.increment.is_some())
+                .fold(0, |mask, counter| mask | (1 << counter.slot)),
             writes_depth: pixel.program.declared_depth,
             writes_coverage: pixel.program.output_coverage,
             reads_coverage: pixel.program.input_coverage,
@@ -958,6 +974,10 @@ impl Pipeline {
 
     pub fn pixel_target_components(&self) -> [Option<ComponentType>; 8] {
         self.pixel_target_components
+    }
+
+    pub fn pixel_uav_counter_mask(&self) -> u8 {
+        self.pixel_counter_mask
     }
 
     pub fn pixel_unordered_access(&self) -> &[StorageUse] {

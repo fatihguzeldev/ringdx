@@ -481,7 +481,9 @@ impl Renderer {
             .software
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
-        if !draw.pipeline.pixel_uavs.is_empty() {
+        let counters = if draw.pipeline.pixel_uavs.is_empty() {
+            None
+        } else {
             let pixel_constants = draw
                 .pipeline
                 .constants
@@ -496,14 +498,16 @@ impl Renderer {
                         .as_ref()
                         .is_some_and(|shader| shader.uses_texture_load()),
                 );
-            if 6 + draw.pipeline.pixel_uavs.len() as u32
-                > self.limits.max_storage_buffers_per_shader_stage
+            let storage = 6
+                + draw.pipeline.pixel_uavs.len() as u32
+                + u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+            if storage > self.limits.max_storage_buffers_per_shader_stage
                 || required_uniforms > self.limits.max_uniform_buffers_per_shader_stage
             {
                 return Err(RenderError::Unsupported);
             }
-            self.prepare_pixel_uavs(draw)?;
-        }
+            self.prepare_pixel_uavs(draw)?
+        };
         let key = Rc::as_ptr(draw.pipeline);
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -686,6 +690,9 @@ impl Renderer {
         let tail = height % rows;
         let guarded_tail = if tail != 0 { guard(self, tail)? } else { None };
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(counters) = &counters {
+            counters.transfer(&mut encoder, true);
+        }
         colors.read(&mut self.software.native, &self.device, &mut encoder);
         if !paged {
             colors.stage_rows(&mut encoder, scissor, true);
@@ -893,6 +900,9 @@ impl Renderer {
                     None,
                 );
             }
+        }
+        if let Some(counters) = &counters {
+            counters.transfer(&mut encoder, false);
         }
         self.queue.submit([encoder.finish()]);
         self.mark_pixel_uavs(draw);

@@ -186,6 +186,14 @@ fn emit_access(
 pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader, pixel_group: u32) {
     if !shader.program.storage.is_empty() {
         emit_storage_bindings_with_atomics(result, shader, pixel_group, &atomic::uses(shader));
+        if uses_counters(shader) {
+            emit_counter_bindings(
+                result,
+                pixel_group,
+                crate::shaders::dxbc::PIXEL_UAV_COUNTERS_BINDING,
+                0,
+            );
+        }
     }
 }
 
@@ -233,6 +241,29 @@ fn emit_storage_bindings_with_atomics(
     }
 }
 
+fn uses_counters(shader: &Shader) -> bool {
+    shader
+        .program
+        .counters
+        .iter()
+        .any(|counter| counter.increment.is_some())
+}
+
+fn emit_counter_bindings(result: &mut String, group: u32, binding: u32, bounds_index: u32) {
+    writeln!(
+        result,
+        "@group({group}) @binding({binding}) var<storage, read_write> cs_counters: array<atomic<u32>, 8>;
+fn cs_increment(slot: u32) -> u32 {{
+    if cs_bounds[{bounds_index}u + slot].y == 0u {{ return 0u; }}
+    return atomicAdd(&cs_counters[slot], 1u);
+}}
+fn cs_decrement(slot: u32) -> u32 {{
+    if cs_bounds[{bounds_index}u + slot].y == 0u {{ return 0u; }}
+    return atomicSub(&cs_counters[slot], 1u) - 1u;
+}}"
+    ).unwrap();
+}
+
 pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     let program = &shader.program;
     let atomics = atomic::uses(shader);
@@ -240,23 +271,8 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
     emit_storage_bindings_with_atomics(&mut result, shader, 0, &atomics);
-    if program
-        .counters
-        .iter()
-        .any(|counter| counter.increment.is_some())
-    {
-        writeln!(result, "@group(0) @binding({STORAGE_COUNTERS_BINDING}) var<storage, read_write> cs_counters: array<atomic<u32>, 8>;").unwrap();
-        result.push_str(
-            "fn cs_increment(slot: u32) -> u32 {
-    if cs_bounds[128u + slot].y == 0u { return 0u; }
-    return atomicAdd(&cs_counters[slot], 1u);
-}
-fn cs_decrement(slot: u32) -> u32 {
-    if cs_bounds[128u + slot].y == 0u { return 0u; }
-    return atomicSub(&cs_counters[slot], 1u) - 1u;
-}
-",
-        );
+    if uses_counters(shader) {
+        emit_counter_bindings(&mut result, 0, STORAGE_COUNTERS_BINDING, 128);
     }
     if !program.shared_memory.is_empty() {
         let operations = atomics.get(&None);

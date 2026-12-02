@@ -348,7 +348,11 @@ impl ContextState {
         let mut pixel_uavs = Default::default();
         let slots: &mut [Option<modern::StorageView>; super::om_uav::UAV_SLOTS] = &mut pixel_uavs;
         for usage in &pipeline.pixel_uavs {
-            slots[usage.slot as usize] = bindings.om.buffer_packet(*usage)?;
+            let counter = bindings
+                .pixel_shader
+                .as_ref()
+                .and_then(|shader| shader.unordered_access_counter(usage.slot));
+            slots[usage.slot as usize] = bindings.om.buffer_packet(*usage, counter)?;
         }
         let mut samplers = [[None; SAMPLER_SLOTS]; 2];
         for sampler in pipeline.samplers().iter().chain(

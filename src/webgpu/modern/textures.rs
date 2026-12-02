@@ -58,6 +58,7 @@ struct Resources<'a> {
     pairs: &'a [SamplePair],
     defaults: Option<wgpu::ShaderStages>,
     pixel_uavs: &'a [StorageUse],
+    pixel_counters: bool,
 }
 
 impl<'a> From<&'a Pipeline> for Resources<'a> {
@@ -67,6 +68,7 @@ impl<'a> From<&'a Pipeline> for Resources<'a> {
             samplers: program.samplers(),
             pairs: program.sample_pairs(),
             pixel_uavs: &program.pixel_uavs,
+            pixel_counters: program.pixel_uav_counter_mask() != 0,
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::VERTEX_FRAGMENT),
@@ -81,6 +83,7 @@ impl<'a> From<&'a ComputeShader> for Resources<'a> {
             samplers: program.samplers(),
             pairs: program.sample_pairs(),
             pixel_uavs: &[],
+            pixel_counters: false,
             defaults: program
                 .uses_texture_load()
                 .then_some(wgpu::ShaderStages::COMPUTE),
@@ -357,7 +360,7 @@ fn resource_layout(
             count: None,
         });
     }
-    uav::layout(&mut entries, program.pixel_uavs);
+    uav::layout(&mut entries, program.pixel_uavs, program.pixel_counters);
     Some(
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D shader resources"),
@@ -621,6 +624,7 @@ impl Renderer {
             pairs,
             defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
             pixel_uavs: shader.software_unordered_access(),
+            pixel_counters: draw.pipeline.pixel_uav_counter_mask() != 0,
         };
         for binding in textures {
             if let Some(view) = view(draw, binding.stage, binding.slot)
@@ -867,7 +871,8 @@ impl Renderer {
                 resource: load_buffer.as_entire_binding(),
             });
         }
-        let storage_resources = self.pixel_uav_resources(program.pixel_uavs, pixel_uavs)?;
+        let storage_resources =
+            self.pixel_uav_resources(program.pixel_uavs, pixel_uavs, program.pixel_counters)?;
         if let Some(storage) = &storage_resources {
             entries.extend(storage.entries());
         }

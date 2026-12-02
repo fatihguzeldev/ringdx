@@ -2494,7 +2494,11 @@ impl Program {
                         mask,
                     });
                 }
-                178..=179 if stage == Stage::Compute && controls == 0 => {
+                178..=179
+                    if controls == 0
+                        && (stage == Stage::Compute
+                            || stage == Stage::Pixel && version == (5, 0)) =>
+                {
                     declarations = false;
                     let destination = operands.optional_destination(at)?;
                     let operand = operands.operand()?;

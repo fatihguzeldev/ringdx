@@ -1,10 +1,15 @@
-use super::super::{Renderer, Result};
+use super::super::{
+    Renderer, Result,
+    compute::{COUNTER_BYTES, CounterCopies},
+};
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferData, Draw, StorageView},
+        modern::{BufferData, BufferMemory, Draw, StorageView},
     },
-    shaders::dxbc::{PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING, StorageUse},
+    shaders::dxbc::{
+        PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING, PIXEL_UAV_COUNTERS_BINDING, StorageUse,
+    },
 };
 use wgpu::util::DeviceExt;
 
@@ -31,7 +36,11 @@ pub(super) fn keys(usages: &[StorageUse], views: &[Option<StorageView>]) -> [Opt
     result
 }
 
-pub(super) fn layout(entries: &mut Vec<wgpu::BindGroupLayoutEntry>, usages: &[StorageUse]) {
+pub(super) fn layout(
+    entries: &mut Vec<wgpu::BindGroupLayoutEntry>,
+    usages: &[StorageUse],
+    counters: bool,
+) {
     if usages.is_empty() {
         return;
     }
@@ -55,6 +64,33 @@ pub(super) fn layout(entries: &mut Vec<wgpu::BindGroupLayoutEntry>, usages: &[St
         },
         count: None,
     });
+    if counters {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: PIXEL_UAV_COUNTERS_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(COUNTER_BYTES),
+            },
+            count: None,
+        });
+    }
+}
+
+fn counter_views<'a>(
+    draw: &'a Draw<'_>,
+) -> impl Iterator<Item = (usize, Option<&'a BufferMemory>)> + Clone {
+    (0..8)
+        .filter(|&slot| draw.pipeline.pixel_uav_counter_mask() & (1 << slot) != 0)
+        .map(|slot| {
+            let counter = draw
+                .pixel_uavs
+                .get(slot)
+                .and_then(Option::as_ref)
+                .and_then(|view| view.counter.as_ref());
+            (slot, counter)
+        })
 }
 
 fn range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u32, u32)> {
@@ -78,11 +114,18 @@ fn range(view: &StorageView, limits: &wgpu::Limits) -> Result<(u32, u32)> {
 }
 
 impl Renderer {
-    pub(in crate::webgpu) fn prepare_pixel_uavs(&mut self, draw: &Draw<'_>) -> Result<()> {
+    pub(in crate::webgpu) fn prepare_pixel_uavs(
+        &mut self,
+        draw: &Draw<'_>,
+    ) -> Result<Option<CounterCopies>> {
         if draw.pipeline.pixel_uavs.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
+        let counters = counter_views(draw);
         if PIXEL_UAV_BOUNDS_BINDING >= self.limits.max_bindings_per_bind_group
+            || draw.pipeline.pixel_uav_counter_mask() != 0
+                && (PIXEL_UAV_COUNTERS_BINDING >= self.limits.max_bindings_per_bind_group
+                    || COUNTER_BYTES > self.limits.max_storage_buffer_binding_size)
             || BOUNDS_BYTES > self.limits.max_uniform_buffer_binding_size
             || self.limits.max_bind_groups <= crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP
         {
@@ -117,6 +160,12 @@ impl Renderer {
             }
             ids[slot] = Some(id);
         }
+        if counters.clone().any(|(slot, counter)| {
+            draw.pixel_uavs.get(slot).is_some_and(Option::is_some)
+                && counter.is_none_or(|memory| memory.size() != 4)
+        }) {
+            return Err(RenderError::InvalidCall);
+        }
         self.flush()?;
         for usage in &draw.pipeline.pixel_uavs {
             if let Some(view) = draw
@@ -127,7 +176,11 @@ impl Renderer {
                 self.realize_buffer_memory(&view.buffer)?;
             }
         }
-        Ok(())
+        if draw.pipeline.pixel_uav_counter_mask() == 0 {
+            Ok(None)
+        } else {
+            self.prepare_counter_copies(counters).map(Some)
+        }
     }
 
     pub(in crate::webgpu) fn mark_pixel_uavs(&mut self, draw: &Draw<'_>) {
@@ -140,12 +193,20 @@ impl Renderer {
                 self.mark_buffer_memory_written(&view.buffer);
             }
         }
+        if draw.pipeline.pixel_uav_counter_mask() != 0 {
+            for (_, counter) in counter_views(draw) {
+                if let Some(counter) = counter {
+                    self.mark_buffer_memory_written(counter);
+                }
+            }
+        }
     }
 
     pub(super) fn pixel_uav_resources(
         &mut self,
         usages: &[StorageUse],
         views: &[Option<StorageView>],
+        counters: bool,
     ) -> Result<Option<Resources>> {
         if usages.is_empty() {
             return Ok(None);
@@ -180,6 +241,14 @@ impl Renderer {
                 buffer,
                 base.into(),
                 size.into(),
+            ));
+        }
+        if counters {
+            buffers.push((
+                PIXEL_UAV_COUNTERS_BINDING,
+                self.counter_scratch(),
+                0,
+                COUNTER_BYTES,
             ));
         }
         let metadata = self

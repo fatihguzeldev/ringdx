@@ -1520,6 +1520,30 @@ fn triangle_tessellation_pair(
 }
 
 #[allow(dead_code)]
+pub fn pixel_buffer_counter_shader(consume: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_009e, 0x0011_e000, 1, 4, // dcl_uav_structured u1, stride 4
+        0x0200_0068, 2,
+        0x0500_00b2 + u32::from(consume), 0x0010_0012, 0, 0x0011_e000, 1,
+    ];
+    if consume {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0900_00a7, 0x0010_0012, 1, 0x0010_000a, 0, 0x0000_4001, 0, 0x0011_e006, 1,
+            0x0900_00a8, 0x0011_e012, 1, 0x0000_4001, 0, 0x0000_4001, 0, 0x0010_000a, 1,
+        ]);
+    } else {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0900_00a8, 0x0011_e012, 1, 0x0010_000a, 0, 0x0000_4001, 0, 0x0000_4001, 0x1234_5678,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x50, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_counter_shader(order_preserving: bool, consume: bool) -> Vec<u8> {
     let mut instructions = vec![
         0x0400_009e | (u32::from(order_preserving) << 23),

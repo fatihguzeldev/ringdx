@@ -1713,3 +1713,33 @@ fn preserves_pixel_early_depth_stencil_declaration() {
     let program = pixel.software_fragment_source().unwrap();
     naga::front::wgsl::parse_str(&program).unwrap();
 }
+
+#[test]
+fn links_pixel_append_and_consume_with_one_counter_binding() {
+    let vertex = Shader::parse(
+        &fixtures::position_only_vertex_shader(),
+        ShaderStage::Vertex,
+    )
+    .unwrap();
+    for consume in [false, true] {
+        let pixel = Shader::parse(
+            &fixtures::pixel_buffer_counter_shader(consume),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        let linked = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(linked.pixel_uav_counter_mask(), 1 << 1);
+        assert!(linked.source().contains(if consume {
+            "cs_decrement(1u)"
+        } else {
+            "cs_increment(1u)"
+        }));
+        let module = naga::front::wgsl::parse_str(linked.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}

@@ -7,7 +7,7 @@ use crate::{
         texture::ViewState,
     },
     graphics::modern::{BufferMemory, StorageView},
-    shaders::dxbc::StorageUse,
+    shaders::dxbc::{CounterUse, StorageUse},
 };
 use std::rc::Rc;
 
@@ -62,9 +62,13 @@ impl OutputUavs {
         changed
     }
 
-    pub(super) fn buffer_packet(&self, usage: StorageUse) -> Result<Option<StorageView>> {
+    pub(super) fn buffer_packet(
+        &self,
+        usage: StorageUse,
+        counter: Option<CounterUse>,
+    ) -> Result<Option<StorageView>> {
         match &self.0[usage.slot as usize] {
-            Some(UavBinding::Buffer(view)) => view.packet(usage.kind, None).map(Some),
+            Some(UavBinding::Buffer(view)) => view.packet(usage.kind, counter).map(Some),
             Some(UavBinding::Texture(_)) => Err(Error::INVALID_CALL),
             None => Ok(None),
         }

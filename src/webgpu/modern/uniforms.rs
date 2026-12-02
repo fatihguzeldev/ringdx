@@ -54,7 +54,9 @@ pub(super) fn storage_bindings(
     ];
     let mut storage = [
         if pulled { 3 } else { u32::from(remapped) },
-        u32::from(pull_varyings) + pipeline.pixel_uavs.len() as u32,
+        u32::from(pull_varyings)
+            + pipeline.pixel_uavs.len() as u32
+            + u32::from(pipeline.pixel_uav_counter_mask() != 0),
     ];
     let mut bindings = 0u32;
     let mut slots = 0u32;

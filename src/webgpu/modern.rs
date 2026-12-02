@@ -824,7 +824,7 @@ impl Renderer {
             remap_ids.is_some(),
             pull_varyings,
         )?;
-        self.prepare_pixel_uavs(draw)?;
+        let counters = self.prepare_pixel_uavs(draw)?;
         let key = pipeline::Key::new(
             draw,
             validated.strides,
@@ -940,8 +940,8 @@ impl Renderer {
             resident.revision.set(z.mark_gpu_write());
         }
         if !draw.pipeline.pixel_uavs.is_empty() {
+            self.flush_modern_with_counters(counters.as_ref());
             self.mark_pixel_uavs(draw);
-            self.flush()?;
         }
         Ok(())
     }
@@ -1131,6 +1131,10 @@ impl Renderer {
     }
 
     pub(super) fn flush_modern(&mut self) {
+        self.flush_modern_with_counters(None);
+    }
+
+    fn flush_modern_with_counters(&mut self, counters: Option<&super::compute::CounterCopies>) {
         let Some(batch) = self.modern.pass.take() else {
             return;
         };
@@ -1145,6 +1149,9 @@ impl Renderer {
         }
         self.modern.draw_ids.flush(&self.queue);
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(counters) = counters {
+            counters.transfer(&mut encoder, true);
+        }
         {
             let colors = batch.colors.each_ref().map(|color| {
                 color
@@ -1300,6 +1307,9 @@ impl Renderer {
             }
         }
         self.modern.occlusion.resolve(&self.device, &mut encoder);
+        if let Some(counters) = counters {
+            counters.transfer(&mut encoder, false);
+        }
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;
         self.stats.render_passes += 1;

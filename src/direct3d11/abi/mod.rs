@@ -18,6 +18,7 @@ mod interfaces;
 mod invoke;
 mod mapping;
 mod memory;
+mod monitor;
 mod output_merger;
 mod private_data;
 mod queries;
@@ -91,6 +92,14 @@ pub trait Host {
         Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
     }
 
+    fn dxgi_monitor(&self, target: dxgi::MonitorTarget) -> Result<dxgi::MonitorDesc> {
+        Err(match target {
+            dxgi::MonitorTarget::Window(_) => dxgi::Error::UNSUPPORTED,
+            _ => dxgi::Error::NOT_FOUND,
+        }
+        .into())
+    }
+
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
         None
     }
@@ -100,6 +109,7 @@ pub trait Host {
 enum Object {
     Factory(dxgi::Factory),
     Adapter(dxgi::Adapter),
+    Monitor(Rc<dxgi::Monitor>),
     Device(Device),
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
@@ -153,6 +163,7 @@ impl Object {
         match self {
             Self::Factory(_) => Interface::DxgiFactory1,
             Self::Adapter(_) => Interface::DxgiAdapter1,
+            Self::Monitor(_) => Interface::DxgiOutput,
             Self::Device(_) => Interface::Device,
             Self::Immediate(_) | Self::Deferred(_) => Interface::DeviceContext,
             Self::SwapChain(_) => Interface::DxgiSwapChain,
@@ -204,6 +215,7 @@ impl Object {
         let (ordinal, owner) = match self {
             Self::Factory(value) => (0, value.weak_native()),
             Self::Adapter(value) => value.native_owner(),
+            Self::Monitor(value) => (0, weak_native(value)),
             Self::Device(value) => (0, weak_native(&value.1)),
             Self::Immediate(value) => (0, weak_native(&value.1)),
             Self::Deferred(value) => (0, weak_native(value)),

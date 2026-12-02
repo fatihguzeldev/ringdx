@@ -1,9 +1,10 @@
 use super::swap_chain::present::PendingPresents;
-use super::{Error, Result};
+use super::{Error, Monitor, Result};
 use crate::graphics::{DeviceLoss, DeviceLossReason, Renderer};
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    collections::HashMap,
+    rc::{Rc, Weak},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,7 @@ impl AdapterDesc {
 struct FactoryState {
     adapters: Vec<AdapterDesc>,
     associated_window: Cell<(u64, bool)>,
+    monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
 }
 
 #[derive(Clone)]
@@ -51,6 +53,7 @@ impl Factory {
         Ok(Self(Rc::new(FactoryState {
             adapters,
             associated_window: Cell::new((0, false)),
+            monitors: RefCell::default(),
         })))
     }
 
@@ -59,6 +62,19 @@ impl Factory {
         if self.0.adapters.get(index).is_none() {
             return Err(Error::NOT_FOUND);
         }
+        Ok(Adapter {
+            factory: self.clone(),
+            index,
+        })
+    }
+
+    pub(crate) fn adapter_with_luid(&self, luid: u64) -> Result<Adapter> {
+        let index = self
+            .0
+            .adapters
+            .iter()
+            .position(|adapter| adapter.luid == luid)
+            .ok_or(Error::NOT_FOUND)?;
         Ok(Adapter {
             factory: self.clone(),
             index,
@@ -99,6 +115,21 @@ impl Adapter {
 
     pub fn same_object(&self, other: &Self) -> bool {
         self.index == other.index && self.factory.same_object(&other.factory)
+    }
+
+    pub(crate) fn monitor(&self, handle: u64) -> Rc<Monitor> {
+        let mut known = self.factory.0.monitors.borrow_mut();
+        let key = (self.index, handle);
+        if let Some(monitor) = known.get(&key).and_then(Weak::upgrade) {
+            return monitor;
+        }
+        known.retain(|_, owner| owner.strong_count() != 0);
+        let monitor = Rc::new(Monitor {
+            adapter: self.clone(),
+            handle,
+        });
+        known.insert(key, Rc::downgrade(&monitor));
+        monitor
     }
 
     pub(crate) fn native_owner(&self) -> (usize, std::rc::Weak<dyn std::any::Any>) {

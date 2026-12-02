@@ -3,6 +3,10 @@ use crate::graphics::{ImageError, RenderError};
 mod adapter;
 pub use adapter::{Adapter, AdapterDesc, Device, Factory};
 
+mod monitor;
+pub(crate) use monitor::Monitor;
+pub use monitor::{MonitorDesc, MonitorTarget};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error(pub u32);
 

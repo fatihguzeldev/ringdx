@@ -77,6 +77,31 @@ impl Process {
                 )?;
                 Ok(0)
             }
+            Object::Adapter(adapter) if slot == 7 => {
+                args.count(2)?;
+                self.monitor_output(
+                    host,
+                    adapter.parent(),
+                    dxgi::MonitorTarget::AdapterIndex {
+                        adapter_luid: adapter.desc().luid,
+                        index: args.u32(0),
+                    },
+                    args[1],
+                )
+            }
+            Object::Monitor(monitor) => match slot {
+                6 => {
+                    args.count(2)?;
+                    let iid = memory::iid(host, args[0])?;
+                    self.output(host, args[1], Object::Adapter(monitor.adapter.clone()), iid)?;
+                    Ok(0)
+                }
+                7 => {
+                    args.count(1)?;
+                    super::monitor::description(host, &monitor, args[0])
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            },
             Object::Immediate(_) | Object::Deferred(_) => {
                 let method = ContextMethod::from_slot(slot).unwrap();
                 match method {
@@ -135,6 +160,19 @@ impl Process {
                 SwapChainMethod::GetDesc => {
                     args.count(1)?;
                     super::swap_chain::get_desc(host, args[0], chain.borrow().dxgi())
+                }
+                SwapChainMethod::GetContainingOutput => {
+                    args.count(1)?;
+                    let chain = chain.borrow();
+                    let dxgi::Output::Window { handle, .. } = chain.dxgi().desc().output else {
+                        return Err(Error::UNSUPPORTED);
+                    };
+                    self.monitor_output(
+                        host,
+                        chain.device().dxgi_device().adapter().parent(),
+                        dxgi::MonitorTarget::Window(handle),
+                        args[0],
+                    )
                 }
                 SwapChainMethod::GetFrameStatistics => {
                     args.count(1)?;

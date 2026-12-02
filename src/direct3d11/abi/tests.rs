@@ -69,6 +69,7 @@ struct Guest {
     mapped: bool,
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
+    dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
 }
 
@@ -86,6 +87,7 @@ impl Guest {
             mapped: false,
             resizable_window: None,
             window_monitoring: None,
+            dxgi_monitor: None,
             shared_resources: None,
         }
     }
@@ -196,6 +198,31 @@ impl Host for Guest {
         assert_eq!(state.map(|(handle, _)| handle), previous);
         *state = next;
         Ok(())
+    }
+
+    fn dxgi_monitor(&self, target: dxgi::MonitorTarget) -> Result<dxgi::MonitorDesc> {
+        let Some((window, desc)) = self.dxgi_monitor else {
+            return Err(match target {
+                dxgi::MonitorTarget::Window(_) => dxgi::Error::UNSUPPORTED,
+                _ => dxgi::Error::NOT_FOUND,
+            }
+            .into());
+        };
+        let listed = match target {
+            dxgi::MonitorTarget::AdapterIndex {
+                adapter_luid,
+                index,
+            } => index == 0 && desc.adapter_luid == adapter_luid,
+            dxgi::MonitorTarget::Window(handle) => handle == window,
+            dxgi::MonitorTarget::Handle {
+                adapter_luid,
+                handle,
+            } => handle == desc.handle && desc.adapter_luid == adapter_luid,
+        };
+        if !listed {
+            return Err(dxgi::Error::NOT_FOUND.into());
+        }
+        Ok(desc)
     }
 
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
@@ -4387,7 +4414,8 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
     }
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);
-        let factory = factory();
+        let factory =
+            dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1), dxgi::AdapterDesc::new(2)]).unwrap();
         let mut process = Process::new(factory.clone());
         let mut backend = WindowBackend;
         let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
@@ -4578,6 +4606,88 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
             &host.memory[336..372],
             &[&[0; 32][..], &[0x91; 4][..]].concat()
         );
+        let output_ptr = host.base + 56;
+        let adapter_ptr = host.base + 400;
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 7, &[adapter_ptr])),
+            Ok(0)
+        );
+        let adapter = memory::pointer(&host, adapter_ptr).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 15, &[output_ptr])),
+            Err(Error::UNSUPPORTED)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, adapter, 7, &[0, output_ptr])),
+            Err(dxgi::Error::NOT_FOUND.into())
+        );
+        let mut device_name = [0u16; 32];
+        device_name[..4].copy_from_slice(&[b'V'.into(), b'I'.into(), b'R'.into(), b'T'.into()]);
+        let desc_monitor = dxgi::MonitorDesc {
+            adapter_luid: 2,
+            handle: host.base + 456,
+            device_name,
+            desktop_rect: [-1920, -12, 0, 1080],
+            attached_to_desktop: true,
+            rotation: 2,
+        };
+        host.dxgi_monitor = Some((hwnd, desc_monitor));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 15, &[output_ptr])),
+            Ok(0)
+        );
+        let monitor = memory::pointer(&host, output_ptr).unwrap();
+        assert_eq!(
+            host.interface(monitor).unwrap().interface(),
+            Interface::DxgiOutput
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, adapter, 7, &[0, output_ptr])),
+            Err(dxgi::Error::NOT_FOUND.into())
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 7, &[1, adapter_ptr])),
+            Ok(0)
+        );
+        let output_owner = memory::pointer(&host, adapter_ptr).unwrap();
+        assert_ne!(output_owner, adapter);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, output_owner, 7, &[0, output_ptr])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, output_ptr).unwrap(), monitor);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, monitor, 2, &[])),
+            Ok(1)
+        );
+        let monitor_desc = host.store(512, &[0xa5; 100]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, monitor, 7, &[monitor_desc])),
+            Ok(0)
+        );
+        assert_eq!(
+            &host.memory[512..520],
+            &[b'V', 0, b'I', 0, b'R', 0, b'T', 0]
+        );
+        assert_eq!(memory::at_u32(&host.memory, 512 + 64) as i32, -1920);
+        assert_eq!(memory::at_u32(&host.memory, 512 + 84), 2);
+        assert_eq!(
+            memory::pointer(&host, monitor_desc + 88).unwrap(),
+            desc_monitor.handle
+        );
+        assert_eq!(host.memory[512 + 88 + pointer_size], 0xa5);
+        host.dxgi_monitor.as_mut().unwrap().1.desktop_rect[0] = -2000;
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, monitor, 7, &[monitor_desc])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 512 + 64) as i32, -2000);
+        let iadapter = host.store(464, &Interface::DxgiAdapter.iid());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, monitor, 6, &[iadapter, output_ptr])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, output_ptr).unwrap(), output_owner);
         let iid = host.store(240, &Interface::DxgiDevice.iid());
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 7, &[iid, out_chain])),

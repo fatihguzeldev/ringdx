@@ -1,4 +1,4 @@
-use super::{Device, Error, ImmediateContext, Renderer, Result};
+use super::{Device, Error, ImmediateContext, Renderer, Result, order::Issued};
 use crate::{
     direct3d11::context::ContextState,
     graphics::{GpuPredicate, modern::BufferMemory},
@@ -19,7 +19,7 @@ enum State {
     },
     Issued {
         _scope: BufferMemory,
-        marker: GpuPredicate,
+        marker: Issued<GpuPredicate>,
     },
 }
 
@@ -98,10 +98,21 @@ impl ImmediateContext {
                 _ => return Err(Error::INVALID_CALL),
             }
         };
+        self.context_state()
+            .query_order
+            .borrow_mut()
+            .occlusion
+            .reserve()?;
         let marker = renderer
             .finish_occlusion(&scope)
             .map_err(|error| self.0.render_error(error))?;
         self.context_state().remove_occlusion(&scope);
+        let marker = self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .occlusion
+            .issue(marker);
         *predicate.1.borrow_mut() = State::Issued {
             _scope: scope,
             marker,
@@ -117,8 +128,13 @@ impl ImmediateContext {
         match &*predicate.1.borrow() {
             State::Fresh => Err(Error::INVALID_CALL),
             State::Active { .. } => Ok(None),
-            State::Issued { marker, .. } => marker
-                .read()
+            State::Issued { marker, .. } => self
+                .context_state()
+                .query_order
+                .borrow_mut()
+                .occlusion
+                .visible(marker)
+                .and_then(GpuPredicate::read)
                 .transpose()
                 .map_err(|error| self.0.render_error(error)),
         }

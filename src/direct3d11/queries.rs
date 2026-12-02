@@ -1,17 +1,45 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use crate::graphics::TypedFormat as Typed;
 use crate::graphics::{
-    BlitCompletion, CompressedFormat as Bc, PixelFormat, Renderer, modern::TextureSupport,
+    BlitCompletion, CompressedFormat as Bc, GpuPredicate, GpuTimestamp, PixelFormat, Renderer,
+    modern::TextureSupport,
 };
 use std::{cell::RefCell, rc::Rc};
 
-mod timing;
-pub use timing::{TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
 mod occlusion;
+mod order;
+mod timing;
 pub use occlusion::OcclusionPredicate;
+pub use timing::{TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
+
+#[derive(Default)]
+pub(super) struct QueryOrder {
+    event: order::Order<BlitCompletion>,
+    timestamp: order::Order<GpuTimestamp>,
+    disjoint: order::Order<timing::DisjointMarkers>,
+    occlusion: order::Order<GpuPredicate>,
+}
+
+impl order::Marker for BlitCompletion {
+    fn ready(&self) -> bool {
+        self.is_complete()
+    }
+}
+
+impl order::Marker for GpuTimestamp {
+    fn ready(&self) -> bool {
+        self.read().is_some()
+    }
+}
+
+impl order::Marker for GpuPredicate {
+    fn ready(&self) -> bool {
+        self.read().is_some()
+    }
+}
 
 #[derive(Clone)]
-pub struct EventQuery(Device, Rc<RefCell<Option<BlitCompletion>>>);
+pub struct EventQuery(Device, Rc<RefCell<Option<order::Issued<BlitCompletion>>>>);
 
 impl EventQuery {
     pub fn device(&self) -> Device {
@@ -33,21 +61,36 @@ impl ImmediateContext {
     pub fn end_event(&self, renderer: &mut impl Renderer, query: &EventQuery) -> Result<()> {
         self.check_event_query(query)?;
         self.0.dxgi_device().check_renderer(renderer)?;
+        self.context_state()
+            .query_order
+            .borrow_mut()
+            .event
+            .reserve()?;
         let marker = renderer
             .blit_completion()
             .map_err(|error| self.0.render_error(error))?
             .ok_or(Error::UNSUPPORTED)?;
-        *query.1.borrow_mut() = Some(marker);
+        let issued = self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .event
+            .issue(marker);
+        *query.1.borrow_mut() = Some(issued);
         Ok(())
     }
 
     pub fn get_event_data(&self, query: &EventQuery) -> Result<bool> {
         self.check_event_query(query)?;
         let last_marker = query.1.borrow();
-        last_marker
-            .as_ref()
-            .map(BlitCompletion::is_complete)
-            .ok_or(Error::INVALID_CALL)
+        let issued = last_marker.as_ref().ok_or(Error::INVALID_CALL)?;
+        Ok(self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .event
+            .visible(issued)
+            .is_some())
     }
 
     pub(super) fn check_event_query(&self, query: &EventQuery) -> Result<()> {

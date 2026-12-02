@@ -196,9 +196,9 @@ fn event_query_observes_its_latest_queue_marker_and_device_loss() {
 
     context.end_event(&mut worker, &query).unwrap();
     context.end_event(&mut worker, &query).unwrap();
-    worker.markers[1].complete();
-    assert_eq!(context.get_event_data(&query), Ok(false));
     worker.markers[2].complete();
+    assert_eq!(context.get_event_data(&query), Ok(false));
+    worker.markers[1].complete();
     assert_eq!(context.get_event_data(&query), Ok(true));
 
     worker.loss.report();
@@ -329,8 +329,12 @@ fn timestamp_queries_follow_markers_and_flag_clock_discontinuities() {
         }))
     );
 
+    let later = dev.create_timestamp_query().unwrap();
     context.end_timestamp(&mut clock, &point).unwrap();
-    assert_eq!(context.get_timestamp_data(&point), Ok(None));
-    clock.pending.last().unwrap().finish(Ok(350));
+    context.end_timestamp(&mut clock, &later).unwrap();
+    clock.pending[4].finish(Ok(400));
+    assert_eq!(context.get_timestamp_data(&later), Ok(None));
+    clock.pending[3].finish(Ok(350));
     assert_eq!(context.get_timestamp_data(&point), Ok(Some(350)));
+    assert_eq!(context.get_timestamp_data(&later), Ok(Some(400)));
 }

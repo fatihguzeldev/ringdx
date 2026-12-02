@@ -1,9 +1,12 @@
-use super::{Device, Error, ImmediateContext, Result};
+use super::{
+    Device, Error, ImmediateContext, Result,
+    order::{Issued, Marker},
+};
 use crate::graphics::{GpuTimestamp, Renderer};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
-pub struct TimestampQuery(Device, Rc<RefCell<Option<GpuTimestamp>>>);
+pub struct TimestampQuery(Device, Rc<RefCell<Option<Issued<GpuTimestamp>>>>);
 
 #[derive(Clone)]
 pub struct TimestampDisjointQuery(Device, Rc<RefCell<Interval>>);
@@ -16,16 +19,25 @@ pub struct TimestampDisjointData {
 
 enum Interval {
     Fresh,
-    Active {
-        first: GpuTimestamp,
-        frequency: u64,
-    },
-    Pending {
-        first: GpuTimestamp,
-        last: GpuTimestamp,
-        frequency: u64,
-        changed_frequency: bool,
-    },
+    Active { first: GpuTimestamp, frequency: u64 },
+    Pending(Issued<DisjointMarkers>),
+}
+
+#[derive(Clone)]
+pub(super) struct DisjointMarkers {
+    first: GpuTimestamp,
+    last: GpuTimestamp,
+    frequency: u64,
+    changed_frequency: bool,
+}
+
+impl Marker for DisjointMarkers {
+    fn ready(&self) -> bool {
+        matches!(
+            (self.first.read(), self.last.read()),
+            (Some(Err(_)), _) | (_, Some(Err(_))) | (Some(Ok(_)), Some(Ok(_)))
+        )
+    }
 }
 
 impl TimestampQuery {
@@ -68,15 +80,36 @@ impl ImmediateContext {
         query: &TimestampQuery,
     ) -> Result<()> {
         self.check_query_owner(&query.0)?;
+        self.context_state()
+            .query_order
+            .borrow_mut()
+            .timestamp
+            .reserve()?;
         let (_, marker) = self.issue_timestamp(renderer)?;
-        *query.1.borrow_mut() = Some(marker);
+        let issued = self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .timestamp
+            .issue(marker);
+        *query.1.borrow_mut() = Some(issued);
         Ok(())
     }
 
     pub fn get_timestamp_data(&self, query: &TimestampQuery) -> Result<Option<u64>> {
         self.check_query_owner(&query.0)?;
-        let marker = query.1.borrow();
-        self.read_timestamp(marker.as_ref().ok_or(Error::INVALID_CALL)?)
+        let active = query.1.borrow();
+        let issued = active.as_ref().ok_or(Error::INVALID_CALL)?;
+        let Some(marker) = self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .timestamp
+            .visible(issued)
+        else {
+            return Ok(None);
+        };
+        self.read_timestamp(marker)
     }
 
     pub fn begin_timestamp_disjoint(
@@ -103,13 +136,24 @@ impl ImmediateContext {
             Interval::Active { first, frequency } => (first.clone(), *frequency),
             _ => return Err(Error::INVALID_CALL),
         };
+        self.context_state()
+            .query_order
+            .borrow_mut()
+            .disjoint
+            .reserve()?;
         let (end_frequency, last) = self.issue_timestamp(renderer)?;
-        *query.1.borrow_mut() = Interval::Pending {
-            first,
-            last,
-            frequency,
-            changed_frequency: frequency != end_frequency,
-        };
+        let issued = self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .disjoint
+            .issue(DisjointMarkers {
+                first,
+                last,
+                frequency,
+                changed_frequency: frequency != end_frequency,
+            });
+        *query.1.borrow_mut() = Interval::Pending(issued);
         Ok(())
     }
 
@@ -122,18 +166,24 @@ impl ImmediateContext {
         match &*state {
             Interval::Fresh => Err(Error::INVALID_CALL),
             Interval::Active { .. } => Ok(None),
-            Interval::Pending {
-                first,
-                last,
-                frequency,
-                changed_frequency,
-            } => Ok(self
-                .read_timestamp(first)?
-                .zip(self.read_timestamp(last)?)
-                .map(|(first, last)| TimestampDisjointData {
-                    frequency: *frequency,
-                    disjoint: *changed_frequency || first > last,
-                })),
+            Interval::Pending(issued) => {
+                let Some(markers) = self
+                    .context_state()
+                    .query_order
+                    .borrow_mut()
+                    .disjoint
+                    .visible(issued)
+                else {
+                    return Ok(None);
+                };
+                Ok(self
+                    .read_timestamp(&markers.first)?
+                    .zip(self.read_timestamp(&markers.last)?)
+                    .map(|(first, last)| TimestampDisjointData {
+                        frequency: markers.frequency,
+                        disjoint: markers.changed_frequency || first > last,
+                    }))
+            }
         }
     }
 

@@ -36,6 +36,7 @@ pub(super) struct ContextState {
     programs: RefCell<Vec<draw::ProgramVariant>>,
     null_vertex_data: OnceCell<Rc<[u8]>>,
     null_index_data: RefCell<Option<crate::graphics::modern::BufferMemory>>,
+    pub(super) query_order: RefCell<super::queries::QueryOrder>,
     pub(super) occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
 }
 
@@ -49,6 +50,7 @@ impl ContextState {
             programs: RefCell::default(),
             null_vertex_data: OnceCell::default(),
             null_index_data: RefCell::default(),
+            query_order: RefCell::default(),
             occlusion: RefCell::default(),
         }
     }

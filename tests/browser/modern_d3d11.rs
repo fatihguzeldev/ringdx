@@ -357,9 +357,39 @@ async fn verify_dxbc_draw(
         context.set_vertex_shader(Some(&vs)).map_err(js)?;
         context.set_pixel_shader(Some(&ps)).map_err(js)?;
         context.set_input_layout(Some(&layout)).map_err(js)?;
-        if context.draw(renderer, 3, 0) != Err(direct3d11::Error::UNSUPPORTED) {
-            return Err(js("D3D11 linkage exceeded the negotiated interstage limit"));
+        use direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage};
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: extent[0],
+                    height: extent[1],
+                    mip_levels: 1,
+                    format: texture.format(),
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &view, [1., 0., 0., 1.])
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &texture)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let row = 6 * map.row_pitch() as usize;
+        let bytes = map.bytes().unwrap();
+        if bytes[row + 4..row + 8] != [0, 0, 255, 255]
+            || bytes[row + 40..row + 44] != [255, 0, 0, 255]
+        {
+            return Err(js("D3D11 wide shading changed covered or uncovered pixels"));
         }
+        map.unmap().map_err(js)?;
     }
     context.flush(renderer).map_err(js)?;
     verify_dxbc_texture(renderer, &device, &view, &mut chain, capture).await?;

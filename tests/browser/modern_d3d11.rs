@@ -33,7 +33,7 @@ async fn verify_dxbc_draw(
         direct3d11::{self, BufferBind, BufferDesc, BufferUsage, Device, InputElement},
         dxgi,
         graphics::{
-            Cull,
+            Cull, Renderer as _, TypedFormat,
             modern::{VertexFormat, Viewport},
             programmable::{Assembly, IndexWidth},
         },
@@ -77,7 +77,15 @@ async fn verify_dxbc_draw(
         | FORMAT_MIP
         | FORMAT_CAST_WITHIN_BIT_LAYOUT
         | FORMAT_MIP_AUTOGEN;
-    let rgba8_roles = rgba_roles | FORMAT_BUFFER | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY;
+    let storage_role = |format| {
+        if renderer.modern_texture_support(format).typed_uav_store {
+            FORMAT_TYPED_UAV
+        } else {
+            0
+        }
+    };
+    let rgba8_roles = rgba_roles | FORMAT_BUFFER | FORMAT_IA_VERTEX_BUFFER | FORMAT_DISPLAY
+        | storage_role(PixelFormat::Abgr8888);
     let depth_roles = FORMAT_TEXTURE1D
         | FORMAT_TEXTURE2D
         | FORMAT_DEPTH_STENCIL
@@ -146,6 +154,7 @@ async fn verify_dxbc_draw(
                 | FORMAT_IA_VERTEX_BUFFER
                 | FORMAT_MIP_AUTOGEN
                 | color_target
+                | storage_role(PixelFormat::Typed(TypedFormat::Rgba8Snorm))
     {
         let roles = [28, 93, 45, 55, 49, 65, 61, 71, 31]
             .map(|format| (format, device.check_format_support(format)));

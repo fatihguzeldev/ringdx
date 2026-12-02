@@ -3715,6 +3715,19 @@ pub fn compute_typed_uav_shader(component: u32, mask: u32, load: bool) -> Vec<u8
 }
 
 #[allow(dead_code)]
+pub fn compute_store_texture_value(component: u32, values: [u32; 4]) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_189c, 0x0011_e000, 0, component, // RWTexture2D u0
+        0x0400_009b, 1, 1, 1,
+        0x0d00_00a4, 0x0011_e0f2, 0, 0x4002, 1, 0, 0, 0,
+        0x4002, values[0], values[1], values[2], values[3],
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_typed_uav_at(
     component: u32,
     mask: u32,

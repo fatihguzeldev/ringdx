@@ -14,6 +14,9 @@ impl GpuImage {
     pub fn srgb_view(&self) -> wgpu::TextureView {
         self.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(COLOR.add_srgb_suffix()),
+            usage: Some(
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            ),
             ..Default::default()
         })
     }

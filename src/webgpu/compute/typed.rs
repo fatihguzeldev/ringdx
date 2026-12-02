@@ -21,8 +21,13 @@ pub(super) use atomic::TransferCache as AtomicTransferCache;
 pub(in crate::webgpu) struct Format(W, &'static str);
 
 impl Format {
-    fn select(value: TypedFormat, features: wgpu::Features) -> Option<Self> {
-        let (format, _) = typed::Layout::color_attachment(value, features)?;
+    fn select(value: PixelFormat, features: wgpu::Features) -> Option<Self> {
+        let format = match value {
+            PixelFormat::Abgr8888 => W::Bgra8Unorm,
+            PixelFormat::Typed(TypedFormat::Rgba8Snorm) => W::Rgba8Snorm,
+            PixelFormat::Typed(typed) => typed::Layout::color_attachment(typed, features)?.0,
+            _ => return None,
+        };
         let wgsl = match format {
             W::R32Float => "r32float",
             W::R32Uint => "r32uint",
@@ -39,6 +44,7 @@ impl Format {
             W::Rgba8Uint => "rgba8uint",
             W::Rgba8Sint => "rgba8sint",
             W::Rgba8Snorm => "rgba8snorm",
+            W::Bgra8Unorm => "bgra8unorm",
             _ => return None,
         };
         Some(Self(format, wgsl))
@@ -68,7 +74,7 @@ impl Format {
     }
 }
 
-pub(in crate::webgpu) fn support(value: TypedFormat, features: wgpu::Features, read: bool) -> bool {
+pub(in crate::webgpu) fn support(value: PixelFormat, features: wgpu::Features, read: bool) -> bool {
     Format::select(value, features).is_some_and(|format| format.supports(features, read))
 }
 
@@ -253,9 +259,6 @@ impl<'a> Inputs<'a> {
                 continue;
             };
             let head = view.images.first().ok_or(RenderError::InvalidCall)?;
-            let PixelFormat::Typed(format) = head.format() else {
-                return Err(RenderError::InvalidCall);
-            };
             if binding.dimension != view.dimension
                 || view.images.is_empty()
                 || matches!(view.dimension, TextureDimension::D1 | TextureDimension::D2)
@@ -263,7 +266,7 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::InvalidCall);
             }
-            let format = Format::select(format, features).ok_or(RenderError::Unsupported)?;
+            let format = Format::select(head.format(), features).ok_or(RenderError::Unsupported)?;
             if format.component(features) != binding.component {
                 return Err(RenderError::InvalidCall);
             }

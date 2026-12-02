@@ -246,6 +246,7 @@ impl Renderer {
                     & (wgpu::Features::TIMESTAMP_QUERY
                         | wgpu::Features::TEXTURE_COMPRESSION_BC
                         | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
+                        | wgpu::Features::BGRA8UNORM_STORAGE
                         | wgpu::Features::FLOAT32_FILTERABLE
                         | wgpu::Features::FLOAT32_BLENDABLE
                         | wgpu::Features::RG11B10UFLOAT_RENDERABLE
@@ -844,9 +845,13 @@ impl Render for Renderer {
                 texture_3d: color && self.limits.max_texture_dimension_3d != 0,
                 texture_cube: color && self.limits.max_texture_array_layers >= 6,
                 shader_load: color,
-                typed_uav_store: compute::typed::support(format, features, false),
+                typed_uav_store: compute::typed::support(
+                    PixelFormat::Typed(format),
+                    features,
+                    false,
+                ),
                 typed_uav_load: self.read_write_storage_textures
-                    && compute::typed::support(format, features, true),
+                    && compute::typed::support(PixelFormat::Typed(format), features, true),
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
                 mip_autogen: mip::generation_format(PixelFormat::Typed(format), features).is_some(),
@@ -929,7 +934,7 @@ impl Render for Renderer {
             texture_2d: true,
             texture_3d: volume_or_cube && self.limits.max_texture_dimension_3d > 0,
             texture_cube: volume_or_cube && self.limits.max_texture_array_layers >= 6,
-            typed_uav_store: false,
+            typed_uav_store: compute::typed::support(format, features, false),
             typed_uav_load: false,
             shader_load: true,
             shader_sample: true,

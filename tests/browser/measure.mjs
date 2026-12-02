@@ -393,6 +393,9 @@ async function run() {
   await verify(candidate, "verify_d3d11_typed_texture_uav");
   await verify(candidate, "verify_d3d11_layered_uav");
   await verify(candidate, "verify_d3d11_typed_uav_atomics");
+  const nativeStores = await verify(candidate, "verify_d3d11_native_normalized_uav_stores");
+  const bgraStores = (await navigator.gpu.requestAdapter()).features.has("bgra8unorm-storage");
+  if (nativeStores !== (bgraStores ? 3 : 2)) throw Error("D3D11 native normalized UAV storage roles: " + nativeStores);
   await verifyLimitedAtomicPaging(setup);
   await verify(candidate, "verify_d3d11_pixel_uav");
 

@@ -445,4 +445,42 @@ impl Probe {
         map.unmap().map_err(js)?;
         Ok(())
     }
+
+    pub async fn verify_d3d11_native_normalized_uav_stores(&mut self) -> Result<u32, JsValue> {
+        use ringdx::{
+            graphics::{
+                Renderer as _, TypedFormat,
+                modern::{Dispatch, DispatchGroups, StorageTexture, TextureDimension},
+            },
+            shaders::dxbc::ComputeShader,
+        };
+        let mut available = 0;
+        for (index, (format, components, expected)) in [
+            (PixelFormat::Abgr8888, [1., 0.5, 0.25, 0.75], [255, 128, 64, 191]),
+            (PixelFormat::Typed(TypedFormat::Rgba8Snorm), [-1., 0.5, -0.25, 0.75], [129, 64, 224, 95]),
+        ].into_iter().enumerate() {
+            if !self.renderer.modern_texture_support(format).typed_uav_store {
+                continue;
+            }
+            available |= 1 << index;
+            let image = Image::new(3, 1, format).map_err(js)?;
+            let initial = [9, 31, 117, 200, 0, 0, 0, 0, 27, 33, 142, 99];
+            image.try_write(|bytes| bytes.copy_from_slice(&initial)).map_err(js)?;
+            let code = modern_shader_bytes::compute_store_texture_value(0x5555, components.map(f32::to_bits));
+            let shader = std::rc::Rc::new(ComputeShader::parse(&code).map_err(js)?);
+            self.renderer.dispatch_modern(&Dispatch {
+                shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]),
+                constants: &[], shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
+                storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],
+            }).map_err(js)?;
+            self.renderer.readback(&image).await.map_err(js)?;
+            image.try_read(|bytes| {
+                if bytes[..4] != initial[..4] || bytes[4..8] != expected || bytes[8..] != initial[8..] {
+                    return Err(js(format!("Native typed UAV {format:?}: {bytes:?}")));
+                }
+                Ok(())
+            }).map_err(js)??;
+        }
+        Ok(available)
+    }
 }

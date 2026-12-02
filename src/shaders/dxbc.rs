@@ -610,6 +610,18 @@ impl Pipeline {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn captured_interpolation_source(
+        outputs: &[Input],
+        pixel: &Shader,
+        vertices: u32,
+        stride: u32,
+        uses_texture_load: bool,
+    ) -> Result<String, ShaderError> {
+        let vertex = Shader::from_captured_outputs(outputs)?;
+        wgsl::emit_captured_interpolation(&vertex, pixel, vertices, stride, uses_texture_load)
+    }
+
     pub fn link_without_pixel(vertex: &Shader) -> Result<Self, ShaderError> {
         let pixel = Shader {
             stage: Stage::Pixel,

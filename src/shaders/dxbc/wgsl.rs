@@ -7,6 +7,8 @@ use super::{
 };
 use std::fmt::Write;
 
+#[cfg(target_arch = "wasm32")]
+mod captured_interpolation;
 mod compute;
 mod geometry;
 mod software_fragment;
@@ -15,6 +17,8 @@ mod textures;
 mod vertex_capture;
 #[cfg(target_arch = "wasm32")]
 pub(super) mod vertex_pull;
+#[cfg(target_arch = "wasm32")]
+pub(super) use captured_interpolation::emit_captured_interpolation;
 pub(super) use vertex_capture::{
     INPUT as CAPTURE_INPUT, OUTPUT as CAPTURE_OUTPUT, emit_vertex_capture,
 };
@@ -768,7 +772,7 @@ fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings:
     writeln!(result, "return out;\n}}").unwrap();
 }
 
-fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
+fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pull_varyings: bool) {
     let targets = shader
         .target_components()
         .into_iter()
@@ -809,13 +813,12 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
         emit_unpack(result, param, "input.position", read, 15);
     }
     for (index, varying) in varyings.iter().enumerate() {
-        emit_unpack(
-            result,
-            varying.input,
-            &format!("input.a{index}"),
-            varying.mask,
-            varying.mask,
-        );
+        let value = if pull_varyings {
+            format!("dx_load_varying{index}(input)")
+        } else {
+            format!("input.a{index}")
+        };
+        emit_unpack(result, varying.input, &value, varying.mask, varying.mask);
     }
     emit_program(result, shader);
     if outputs {
@@ -1138,6 +1141,6 @@ pub(super) fn link(
     }
     result.push_str("}\n");
     emit_vertex(&mut result, vertex, position, &varyings);
-    emit_pixel(&mut result, pixel, &varyings);
+    emit_pixel(&mut result, pixel, &varyings, false);
     Ok((result, varyings.len() as u32))
 }

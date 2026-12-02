@@ -572,7 +572,9 @@ impl Renderer {
         let packed_565 = draw.targets.iter().flatten().any(|target| {
             target.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm)
         });
-        if wide_varyings
+        let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
+        let captured = indirect.is_some_and(|args| args.captured.is_some());
+        if (wide_varyings && !capture_stage && !captured)
             || samples == super::software::SAMPLES
             || !draw.occlusion_counts.is_empty()
             || packed_565
@@ -718,7 +720,8 @@ impl Renderer {
             return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
-        let pulled = input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
+        let pull_varyings = wide_varyings && captured;
+        let pulled = pull_varyings || input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
         let available_streams = if overflow {
             guest_streams(&self.limits)
         } else {
@@ -734,7 +737,8 @@ impl Renderer {
         if overflow
             || validated.repair
             || validated.gather
-            || (!already_packed && (pulled || draw.pipeline.has_stepped_instances()))
+            || (!already_packed
+                && ((pulled && !pull_varyings) || draw.pipeline.has_stepped_instances()))
         {
             let mut cache = std::mem::take(&mut self.modern.packed);
             let packed = cache.prepare(self, draw, validated.vertices, validated.gather);
@@ -750,15 +754,20 @@ impl Renderer {
         }
         textures::validate(draw, &self.limits, self.device.features())?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
-        let storage_constants =
-            uniforms::storage_bindings(draw.pipeline, &self.limits, pulled, remap_ids.is_some())?;
+        let storage_constants = uniforms::storage_bindings(
+            draw.pipeline,
+            &self.limits,
+            pulled,
+            remap_ids.is_some(),
+            pull_varyings,
+        )?;
         let key = pipeline::Key::new(
             draw,
             validated.strides,
             depth_format,
             samples,
             colors,
-            [remap_ids.is_some(), pulled],
+            [remap_ids.is_some(), pulled, pull_varyings],
             storage_constants,
         );
         let writable = key.write_masks;
@@ -1033,7 +1042,7 @@ impl Renderer {
             .transpose()?;
         let pulled = key
             .pulled
-            .then(|| self.bind_pulled_inputs(draw, remap))
+            .then(|| self.bind_pulled_inputs(draw, remap, key.pull_varyings))
             .transpose()?;
         let uniforms = constants
             .as_ref()

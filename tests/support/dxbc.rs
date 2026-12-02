@@ -1097,20 +1097,30 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_pair(factor, false, false)
+    triangle_tessellation_pair(factor, false, false, false)
 }
 
 #[allow(dead_code)]
 pub fn triangle_tessellation_patch_id_shader(factor: f32) -> Vec<u8> {
-    triangle_tessellation_pair(factor, true, false).1
+    triangle_tessellation_pair(factor, true, false, false).1
 }
 
 #[allow(dead_code)]
 pub fn wide_tessellation_domain() -> Vec<u8> {
-    triangle_tessellation_pair(2., false, true).1
+    triangle_tessellation_pair(2., false, true, false).1
 }
 
-fn triangle_tessellation_pair(factor: f32, primitive_id: bool, wide: bool) -> (Vec<u8>, Vec<u8>) {
+#[allow(dead_code)]
+pub fn tessellation_interpolation_domain() -> Vec<u8> {
+    triangle_tessellation_pair(2., false, true, true).1
+}
+
+fn triangle_tessellation_pair(
+    factor: f32,
+    primitive_id: bool,
+    wide: bool,
+    interpolate: bool,
+) -> (Vec<u8>, Vec<u8>) {
     let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
     let patch = [
         ("SV_TessFactor", 13, 0),
@@ -1171,6 +1181,30 @@ fn triangle_tessellation_pair(factor: f32, primitive_id: bool, wide: bool) -> (V
         let ret = domain.len() - 1;
         domain.splice(ret..ret, [0x0400_0056, 0x0010_2082, 1, 0x0000_b001]); // utof o1.w, vPrim
     }
+    if interpolate {
+        let position_write = domain
+            .windows(3)
+            .position(|group| group == [0x0900_0032, 0x0010_20f2, 0])
+            .unwrap();
+        domain[position_write + 1] = 0x0010_00f2;
+        let after = position_write + 9;
+        domain.splice(
+            after..after,
+            [
+                0x0600_0000,
+                0x0010_0082,
+                0,
+                0x0010_003a,
+                0,
+                0x0001_c00a, // add r0.w, r0.w, vDomain.x
+                0x0500_0036,
+                0x0010_20f2,
+                0,
+                0x0010_0e46,
+                0, // mov o0, r0
+            ],
+        );
+    }
     let names: Vec<_> = if wide {
         (1..32).map(|slot| format!("VARY{slot}")).collect()
     } else {
@@ -1202,6 +1236,18 @@ fn triangle_tessellation_pair(factor: f32, primitive_id: bool, wide: bool) -> (V
         }
         let first_instruction = domain.iter().position(|&word| word == 0x0700_0038).unwrap();
         domain.splice(first_instruction..first_instruction, declarations);
+        if interpolate {
+            writes.extend([
+                0x0400_0036,
+                0x0010_2012,
+                1,
+                0x0001_c00a, // mov o1.x, vDomain.x
+                0x0400_0036,
+                0x0010_2012,
+                2,
+                0x0001_c00a, // mov o2.x, vDomain.x
+            ]);
+        }
         let ret = domain.len() - 1;
         domain.splice(ret..ret, writes);
     }
@@ -1395,5 +1441,61 @@ pub fn full_graphics_constants() -> (Vec<u8>, Vec<u8>) {
             &[("SV_Target", 0, 0)],
             &program(false),
         ),
+    )
+}
+
+#[allow(dead_code)]
+pub fn interpolation_mrt_pixel_shader(count: u32) -> Vec<u8> {
+    assert!((2..32).contains(&count));
+    let names: Vec<_> = (1..=count).map(|index| format!("VARY{index}")).collect();
+    let inputs: Vec<_> = names
+        .iter()
+        .zip(1..)
+        .map(|(name, index)| (name.as_str(), 0, index))
+        .collect();
+    let mut pixel = Vec::new();
+    for slot in 1..=count {
+        let mode = if slot == 2 { 4 } else { 2 };
+        pixel.extend([0x0300_0062 | (mode << 11), 0x0010_10f2, slot]);
+    }
+    #[rustfmt::skip]
+    pixel.extend([
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0200_0068, 1,
+        0x0500_0036, 0x0010_2012, 0, 0x0010_100a, 1, // mov o0.x, v1.x (perspective)
+        0x0500_0036, 0x0010_2022, 0, 0x0010_100a, 2, // mov o0.y, v2.x (affine)
+        0x0800_0036, 0x0010_20c2, 0, 0x0000_4002, 0, 0, 0, 0x3f80_0000,
+        0x0500_0036, 0x0010_00f2, 0, 0x0000_4001, 0,
+    ]);
+    for slot in 3..=count {
+        pixel.extend([
+            0x0700_0000,
+            0x0010_00f2,
+            0,
+            0x0010_0e46,
+            0,
+            0x0010_1e46,
+            slot,
+        ]);
+    }
+    pixel.extend([
+        0x0500_0036,
+        0x0010_2072,
+        1,
+        0x0010_0e46,
+        0,
+        0x0500_0036,
+        0x0010_2082,
+        1,
+        0x0000_4001,
+        0x3f80_0000,
+        0x0100_003e,
+    ]);
+    shader(
+        0x50,
+        &inputs,
+        &[("SV_Target", 64, 0), ("SV_Target", 64, 1)],
+        &pixel,
     )
 }

@@ -37,6 +37,7 @@ pub(super) fn storage_bindings(
     limits: &wgpu::Limits,
     pulled: bool,
     remapped: bool,
+    pull_varyings: bool,
 ) -> Result<u32> {
     let ids = pipeline.uses_vertex_id() || pipeline.uses_instance_id();
     if ids
@@ -51,7 +52,10 @@ pub(super) fn storage_bindings(
         load_defaults + u32::from(ids) + u32::from(pulled || remapped),
         load_defaults,
     ];
-    let mut storage = [if pulled { 3 } else { u32::from(remapped) }, 0];
+    let mut storage = [
+        if pulled { 3 } else { u32::from(remapped) },
+        u32::from(pull_varyings),
+    ];
     let mut bindings = 0u32;
     let mut slots = 0u32;
     for &buffer in &pipeline.constants {

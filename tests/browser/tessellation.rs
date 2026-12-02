@@ -283,6 +283,55 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let auxiliary = device.create_texture_2d(desc, None).map_err(js)?;
+        let auxiliary_target = device.create_render_target_view(&auxiliary).map_err(js)?;
+        let shaped = device.create_domain_shader(&modern_shader_bytes::tessellation_interpolation_domain())
+            .map_err(|error| js(format!("perspective domain: {error:?}")))?;
+        context.set_domain_shader(Some(&shaped)).map_err(js)?;
+        context.set_render_target_slots(&[Some(&target), Some(&auxiliary_target)], None).map_err(js)?;
+        let samples = [(2usize, 2usize), (1, 4)];
+        let mut native = None;
+        for varyings in [2, 31] {
+            let bytes = modern_shader_bytes::interpolation_mrt_pixel_shader(varyings);
+            let shader = device.create_pixel_shader(&bytes)
+                .map_err(|error| js(format!("mixed-interpolation PS {varyings}: {error:?}")))?;
+            context.set_pixel_shader(Some(&shader)).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+            context.clear_render_target_view(renderer, &auxiliary_target, blue).map_err(js)?;
+            context.draw_indexed(renderer, 3, 1, 1)
+                .map_err(|error| js(format!("MRT tessellation with {varyings} varyings: {error:?}")))?;
+            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await.map_err(js)?;
+            let values: [[u8; 4]; 2] = samples.map(|(x, y)| {
+                let start = y * map.row_pitch() as usize + x * 4;
+                map.bytes().unwrap()[start..start + 4].try_into().unwrap()
+            });
+            map.unmap().map_err(js)?;
+            if let Some(native) = native {
+                for (output, expected) in values.into_iter().zip(native) {
+                    if output.into_iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                        return Err(js(format!("wide perspective and affine varyings differ: {values:?}, expected {native:?}")));
+                    }
+                }
+                context.copy_texture_2d(renderer, &readback, &auxiliary).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                    .await.map_err(js)?;
+                let start = 2 * map.row_pitch() as usize + 2 * 4;
+                let value = &map.bytes().unwrap()[start..start + 4];
+                if value != [116, 58, 29, 255] {
+                    return Err(js(format!("wide MRT second target has {value:?}")));
+                }
+                map.unmap().map_err(js)?;
+            } else {
+                if !values.iter().any(|value| value[0].abs_diff(value[1]) > 3) {
+                    return Err(js(format!("test did not distinguish perspective and affine varyings: {values:?}")));
+                }
+                native = Some(values);
+            }
+        }
+        context.set_render_target(Some(&target)).map_err(js)?;
+
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
         context.set_domain_shader(Some(&domain)).map_err(js)?;
 

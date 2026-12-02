@@ -6,7 +6,7 @@ use crate::{
 
 #[derive(Default)]
 pub(in crate::webgpu::modern) struct State {
-    layout: Option<wgpu::BindGroupLayout>,
+    layouts: [Option<wgpu::BindGroupLayout>; 2],
     empty: Option<wgpu::Buffer>,
 }
 
@@ -14,15 +14,20 @@ impl State {
     pub(in crate::webgpu::modern) fn layout(
         &mut self,
         device: &wgpu::Device,
+        pull_varyings: bool,
     ) -> &wgpu::BindGroupLayout {
-        self.layout.get_or_insert_with(|| {
+        self.layouts[usize::from(pull_varyings)].get_or_insert_with(|| {
             let storage = wgpu::BufferBindingType::Storage { read_only: true };
             let entries = [storage, wgpu::BufferBindingType::Uniform, storage, storage]
                 .into_iter()
                 .enumerate()
                 .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
                     binding: binding as u32,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: if binding == 2 && pull_varyings {
+                        wgpu::ShaderStages::VERTEX_FRAGMENT
+                    } else {
+                        wgpu::ShaderStages::VERTEX
+                    },
                     ty: wgpu::BindingType::Buffer {
                         ty,
                         has_dynamic_offset: false,
@@ -44,6 +49,7 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         remap: Option<&super::pack::OriginalIds>,
+        pull_varyings: bool,
     ) -> Result<wgpu::BindGroup> {
         let empty = self
             .modern
@@ -89,7 +95,7 @@ impl Renderer {
         });
         Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D packed vertex inputs"),
-            layout: self.modern.pull.layout(&self.device),
+            layout: self.modern.pull.layout(&self.device, pull_varyings),
             entries: &entries,
         }))
     }

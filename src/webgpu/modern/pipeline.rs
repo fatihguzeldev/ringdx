@@ -25,6 +25,7 @@ pub(super) struct Key {
     strip_index: Option<IndexWidth>,
     remap_vertex_id: bool,
     pub(super) pulled: bool,
+    pub(super) pull_varyings: bool,
     storage_constants: u32,
 }
 
@@ -35,7 +36,7 @@ impl Key {
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
         colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
-        [remap_vertex_id, pulled]: [bool; 2],
+        [remap_vertex_id, pulled, pull_varyings]: [bool; 3],
         storage_constants: u32,
     ) -> Self {
         let mut raster = draw.raster.clone();
@@ -75,6 +76,7 @@ impl Key {
             samples,
             remap_vertex_id,
             pulled,
+            pull_varyings,
             storage_constants,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
@@ -141,8 +143,33 @@ impl State {
         self.pipelines
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        let mut source = if key.pulled {
-            use crate::graphics::modern::SoftwareVertex;
+        use crate::{graphics::modern::SoftwareVertex, shaders::dxbc};
+        let mut source = if key.pull_varyings {
+            let Some(stages) = program.software.as_ref() else {
+                return Err(RenderError::InvalidCall);
+            };
+            let (SoftwareVertex::Captured { outputs, .. }, Some(pixel)) =
+                (&stages.vertex, &stages.pixel)
+            else {
+                return Err(RenderError::InvalidCall);
+            };
+            let vertices = match program.topology {
+                Assembly::Points => 1,
+                Assembly::Lines => 2,
+                Assembly::Triangles => 3,
+                _ => return Err(RenderError::Unsupported),
+            };
+            std::borrow::Cow::Owned(
+                dxbc::Pipeline::captured_interpolation_source(
+                    outputs,
+                    pixel,
+                    vertices,
+                    key.strides[0],
+                    program.uses_texture_load(),
+                )
+                .map_err(|_| RenderError::InvalidCall)?,
+            )
+        } else if key.pulled {
             let captured;
             let vertex = match program.software.as_ref().map(|stages| &stages.vertex) {
                 Some(SoftwareVertex::Guest(vertex)) => vertex.as_ref(),
@@ -208,7 +235,7 @@ impl State {
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
         let auxiliary = if key.pulled {
-            Some(self.pull.layout(device))
+            Some(self.pull.layout(device, key.pull_varyings))
         } else {
             key.remap_vertex_id.then(|| self.index_remap_layout(device))
         };

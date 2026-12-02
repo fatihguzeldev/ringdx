@@ -1009,6 +1009,10 @@ impl Render for Renderer {
             && self.limits.max_uniform_buffers_per_shader_stage >= 12
     }
 
+    fn supports_pipeline_statistics(&self) -> bool {
+        self.supports_counted_occlusion()
+    }
+
     fn draw_modern_with_occlusion(
         &mut self,
         draw: &crate::graphics::modern::Draw<'_>,

@@ -1824,16 +1824,21 @@ impl Probe {
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_d3d11_constant_spill(&mut self) -> Result<(), JsValue> {
-        self.verify_d3d11_constant_spill_internal(false).await
+        self.verify_d3d11_constant_spill_internal(&[]).await
     }
 
     pub async fn verify_d3d11_vertex_capture_bindings(&mut self) -> Result<(), JsValue> {
-        self.verify_d3d11_constant_spill_internal(true).await
+        self.verify_d3d11_constant_spill_internal(&modern_shader_bytes::VERTEX_CAPTURE_SRVS).await
+    }
+
+    pub async fn verify_d3d11_all_capture_srvs(&mut self) -> Result<(), JsValue> {
+        let slots = std::array::from_fn::<_, 128, _>(|slot| slot as u32);
+        self.verify_d3d11_constant_spill_internal(&slots).await
     }
 }
 
 impl Probe {
-    async fn verify_d3d11_constant_spill_internal(&mut self, vertex_resources: bool) -> Result<(), JsValue> {
+    async fn verify_d3d11_constant_spill_internal(&mut self, vertex_slots: &[u32]) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
@@ -1858,10 +1863,10 @@ impl Probe {
         let staging = device.create_texture_2d(Texture2DDesc {
             bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
         }, None).map_err(js)?;
-        let vertex_code = if vertex_resources {
-            modern_shader_bytes::vertex_capture_resource_shader()
-        } else {
+        let vertex_code = if vertex_slots.is_empty() {
             modern_shader_bytes::full_constant_shader(false, 0)
+        } else {
+            modern_shader_bytes::vertex_capture_resource_shader(vertex_slots)
         };
         let vertex = device.create_vertex_shader(&vertex_code).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true, 0)).map_err(js)?;
@@ -1900,7 +1905,7 @@ impl Probe {
         ctx.set_cull_mode(Cull::None).map_err(js)?;
         ctx.set_viewport(Some(Viewport { x:0., y:0., width:2., height:2., near:0., far:1. })).map_err(js)?;
 
-        if vertex_resources {
+        if !vertex_slots.is_empty() {
             let buffer_with = |layout, value: f32| {
                 let source = [0f32, 0., 0., value, value, 1., 0., 0.];
                 device
@@ -1940,12 +1945,13 @@ impl Probe {
             ctx.set_render_target(Some(&rtv)).map_err(js)?;
             ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
-            for (counted, last_slot, green) in [
+            let draws = [
                 (false, None, 84),
                 (true, None, 84),
                 (true, Some(&highest_view), 92),
                 (true, None, 84),
-            ] {
+            ];
+            for (counted, last_slot, green) in draws.into_iter().skip(usize::from(vertex_slots.len() == 128)) {
                 ctx.set_stage_buffer_resource(ResourceStage::Vertex, 127, last_slot)
                     .map_err(js)?;
                 if last_slot.is_some() {
@@ -1962,7 +1968,7 @@ impl Probe {
                     ctx.begin_occlusion_query(query).map_err(js)?;
                 }
                 ctx.draw(renderer, 3, 0).map_err(|err| {
-                    js(format!("VS 14 constants + 7 buffers with counted={counted}: {err:?}"))
+                    js(format!("VS 14 constants + {} buffers with counted={counted}: {err:?}", vertex_slots.len()))
                 })?;
                 if let Some(query) = &query {
                     ctx.end_occlusion_query(renderer, query).map_err(js)?;

@@ -301,6 +301,7 @@ async function run() {
   await verify(candidate, "verify_software_msaa");
   await verify(candidate, "verify_d3d11_constant_spill");
   await verify(candidate, "verify_d3d11_vertex_capture_bindings");
+  await verify(candidate, "verify_d3d11_all_capture_srvs");
   await verify(candidate, "verify_modern_depth_views");
   await verify(candidate, "verify_modern_color_msaa_arrays");
   await verify(candidate, "verify_modern_native_sample_slabs");

@@ -1321,8 +1321,8 @@ pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
 pub const VERTEX_CAPTURE_SRVS: [u32; 7] = [0, 1, 2, 3, 5, 6, 127];
 
 #[allow(dead_code)]
-pub fn vertex_capture_resource_shader() -> Vec<u8> {
-    constant_shader_resources(false, 0, &VERTEX_CAPTURE_SRVS)
+pub fn vertex_capture_resource_shader(slots: &[u32]) -> Vec<u8> {
+    constant_shader_resources(false, 0, slots)
 }
 
 fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32]) -> Vec<u8> {

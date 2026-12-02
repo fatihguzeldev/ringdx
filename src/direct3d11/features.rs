@@ -1,0 +1,215 @@
+use super::{Error, Result};
+use crate::graphics::{DeviceLimits, Renderer};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(u32)]
+pub enum FeatureLevel {
+    Level9_1 = 0x9100,
+    Level9_2 = 0x9200,
+    Level9_3 = 0x9300,
+    Level10_0 = 0xa000,
+    Level10_1 = 0xa100,
+    Level11_0 = 0xb000,
+    Level11_1 = 0xb100,
+    Level12_0 = 0xc000,
+    Level12_1 = 0xc100,
+}
+
+impl TryFrom<u32> for FeatureLevel {
+    type Error = Error;
+
+    fn try_from(value: u32) -> Result<Self> {
+        use FeatureLevel::*;
+        Ok(match value {
+            0x9100 => Level9_1,
+            0x9200 => Level9_2,
+            0x9300 => Level9_3,
+            0xa000 => Level10_0,
+            0xa100 => Level10_1,
+            0xb000 => Level11_0,
+            0xb100 => Level11_1,
+            0xc000 => Level12_0,
+            0xc100 => Level12_1,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FeatureLimits {
+    pub texture_2d: u32,
+    pub texture_3d: u32,
+    pub streams: u32,
+    pub render_targets: u32,
+}
+
+impl FeatureLevel {
+    pub fn minimum_limits(self) -> FeatureLimits {
+        use FeatureLevel::*;
+        let (texture_2d, texture_3d, streams, render_targets) = match self {
+            Level9_1 | Level9_2 => (2048, 256, 16, 1),
+            Level9_3 => (4096, 256, 16, 4),
+            Level10_0 => (8192, 2048, 16, 8),
+            Level10_1 => (8192, 2048, 32, 8),
+            Level11_0 | Level11_1 | Level12_0 | Level12_1 => (16_384, 2048, 32, 8),
+        };
+        FeatureLimits {
+            texture_2d,
+            texture_3d,
+            streams,
+            render_targets,
+        }
+    }
+
+    pub fn accepts_standard_shader_model(self, version: (u8, u8)) -> bool {
+        match version {
+            (4, 0) => self >= Self::Level10_0,
+            (4, 1) => self >= Self::Level10_1,
+            (5, 0) => self >= Self::Level11_0,
+            _ => false,
+        }
+    }
+
+    fn required_paths(self) -> u32 {
+        use FeatureLevel::*;
+        use Path::*;
+        let mut required = CoreResourcesAndFormats.bit() | CorePipeline.bit();
+        if self <= Level9_3 {
+            required |= DownlevelShader.bit();
+        }
+        if self >= Level9_2 {
+            required |= CountedOcclusion.bit();
+        }
+        if self >= Level9_3 {
+            required |= IndexedInstancing.bit();
+        }
+        if self >= Level10_0 {
+            required |= ShaderModel4.bit()
+                | Geometry.bit()
+                | StreamOutput.bit()
+                | TextureArrays.bit()
+                | AlphaToCoverage.bit();
+        }
+        if self >= Level10_1 {
+            required |= ShaderModel4_1.bit() | CubeArrays.bit() | RequiredFourSampleFormats.bit();
+        }
+        if self >= Level11_0 {
+            required |= ShaderModel5.bit()
+                | Compute.bit()
+                | Tessellation.bit()
+                | UnorderedAccess.bit()
+                | RequiredEightSampleFormats.bit();
+        }
+        if self >= Level11_1 {
+            required |= OutputLogic.bit()
+                | ForcedSampling.bit()
+                | AllStageUnorderedAccess.bit()
+                | ConstantBufferRanges.bit();
+        }
+        if self >= Level12_0 {
+            required |= TiledTier2.bit() | ExtendedUavFormats.bit() | MinMaxFilters.bit();
+        }
+        if self >= Level12_1 {
+            required |= ConservativeRaster.bit() | RasterizerOrderedViews.bit();
+        }
+        required
+    }
+}
+
+enum Path {
+    CoreResourcesAndFormats,
+    CorePipeline,
+    DownlevelShader,
+    CountedOcclusion,
+    IndexedInstancing,
+    ShaderModel4,
+    Geometry,
+    StreamOutput,
+    TextureArrays,
+    AlphaToCoverage,
+    ShaderModel4_1,
+    CubeArrays,
+    RequiredFourSampleFormats,
+    ShaderModel5,
+    Compute,
+    Tessellation,
+    UnorderedAccess,
+    RequiredEightSampleFormats,
+    OutputLogic,
+    ForcedSampling,
+    AllStageUnorderedAccess,
+    ConstantBufferRanges,
+    TiledTier2,
+    ExtendedUavFormats,
+    MinMaxFilters,
+    ConservativeRaster,
+    RasterizerOrderedViews,
+}
+
+impl Path {
+    const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
+struct Coverage(u32);
+
+impl Coverage {
+    // A path is added only after all mandatory behavior in that group is qualified.
+    const RINGDX: Self = Self(0);
+
+    fn qualifies(&self, level: FeatureLevel, available: DeviceLimits) -> bool {
+        let required = level.minimum_limits();
+        available.texture_2d >= required.texture_2d
+            && available.texture_3d >= required.texture_3d
+            && available.streams >= required.streams
+            && available.render_targets >= required.render_targets
+            && (level < FeatureLevel::Level10_1 || available.multisample_four)
+            && level.required_paths() & !self.0 == 0
+    }
+}
+
+const DEFAULT_LEVELS: [FeatureLevel; 6] = [
+    FeatureLevel::Level11_0,
+    FeatureLevel::Level10_1,
+    FeatureLevel::Level10_0,
+    FeatureLevel::Level9_3,
+    FeatureLevel::Level9_2,
+    FeatureLevel::Level9_1,
+];
+
+pub fn qualify_feature_level(
+    renderer: &impl Renderer,
+    requested: Option<&[u32]>,
+) -> Result<FeatureLevel> {
+    let limits = renderer.device_limits();
+    let hardware = renderer.is_fallback_adapter() == Some(false);
+    select(requested, |level| {
+        hardware && Coverage::RINGDX.qualifies(level, limits)
+    })
+}
+
+fn select(
+    requested: Option<&[u32]>,
+    supported: impl Fn(FeatureLevel) -> bool,
+) -> Result<FeatureLevel> {
+    let selected = if let Some(levels) = requested {
+        if levels.is_empty() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut first = None;
+        for &raw in levels {
+            let level = FeatureLevel::try_from(raw)?;
+            if first.is_none() && supported(level) {
+                first = Some(level);
+            }
+        }
+        first
+    } else {
+        DEFAULT_LEVELS.into_iter().find(|&level| supported(level))
+    };
+    selected.ok_or(Error::UNSUPPORTED)
+}
+
+#[cfg(test)]
+mod tests;

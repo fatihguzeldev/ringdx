@@ -7,8 +7,10 @@ use std::{cell::RefCell, rc::Rc};
 
 mod command_list;
 mod context;
+mod features;
 mod resources;
 pub use command_list::{CommandList, DeferredContext};
+pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,0 +1,97 @@
+use super::*;
+
+const LIMITS: DeviceLimits = DeviceLimits {
+    texture_2d: 16_384,
+    texture_3d: 2048,
+    buffer_bytes: 1 << 30,
+    streams: 32,
+    stride: 2048,
+    render_targets: 8,
+    multisample_four: true,
+};
+
+#[test]
+fn creation_respects_request_order_and_the_distinct_default_order() {
+    assert_eq!(
+        select(None, |level| matches!(
+            level,
+            FeatureLevel::Level11_0 | FeatureLevel::Level11_1
+        )),
+        Ok(FeatureLevel::Level11_0)
+    );
+    let explicitly_ascending = [0x9100, 0xb100, 0xb000];
+    assert_eq!(
+        select(Some(&explicitly_ascending), |level| level
+            >= FeatureLevel::Level11_0),
+        Ok(FeatureLevel::Level11_1)
+    );
+    assert_eq!(
+        select(Some(&explicitly_ascending), |_| true),
+        Ok(FeatureLevel::Level9_1)
+    );
+}
+
+#[test]
+fn validates_every_request_even_after_an_eligible_candidate() {
+    assert_eq!(select(Some(&[]), |_| true), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(
+        select(Some(&[0xb000, 0x1000]), |_| true),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        select(Some(&[0xc200]), |_| true),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(select(Some(&[0xc100]), |_| false), Err(Error::UNSUPPORTED));
+}
+
+#[test]
+fn compute_and_tessellation_distinguish_qualified_level_11_from_level_10() {
+    let v11 = FeatureLevel::Level11_0;
+    let v10 = FeatureLevel::Level10_0;
+    let mut coverage = Coverage(v11.required_paths());
+    assert!(coverage.qualifies(v11, LIMITS));
+    for required in [Path::Tessellation, Path::Compute, Path::CountedOcclusion] {
+        let bit = required.bit();
+        coverage.0 &= !bit;
+        assert!(!coverage.qualifies(v11, LIMITS));
+        coverage.0 |= bit;
+    }
+    let lower = Coverage(v10.required_paths());
+    assert!(lower.qualifies(v10, LIMITS));
+    assert!(!lower.qualifies(v11, LIMITS));
+}
+
+#[test]
+fn numeric_limits_and_mandatory_format_paths_are_independent_gates() {
+    let v11 = FeatureLevel::Level11_0;
+    let complete = Coverage(v11.required_paths());
+    let limits = DeviceLimits {
+        texture_2d: 16_383,
+        ..LIMITS
+    };
+    assert!(!complete.qualifies(v11, limits));
+    let limits = DeviceLimits {
+        streams: 31,
+        ..LIMITS
+    };
+    assert!(!complete.qualifies(v11, limits));
+    let missing_formats = Coverage(v11.required_paths() & !Path::CoreResourcesAndFormats.bit());
+    assert!(!missing_formats.qualifies(v11, LIMITS));
+    assert!(!Coverage::RINGDX.qualifies(FeatureLevel::Level9_1, LIMITS));
+}
+
+#[test]
+fn standard_dx11_bytecode_follows_the_selected_feature_level() {
+    let v9 = FeatureLevel::Level9_3;
+    let v10 = FeatureLevel::Level10_0;
+    let v10_1 = FeatureLevel::Level10_1;
+    let v11 = FeatureLevel::Level11_0;
+    assert!(!v9.accepts_standard_shader_model((4, 0)));
+    assert!(v10.accepts_standard_shader_model((4, 0)));
+    assert!(!v10.accepts_standard_shader_model((4, 1)));
+    assert!(v10_1.accepts_standard_shader_model((4, 1)));
+    assert!(!v10_1.accepts_standard_shader_model((5, 0)));
+    assert!(v11.accepts_standard_shader_model((5, 0)));
+    assert!(!v11.accepts_standard_shader_model((5, 1)));
+}

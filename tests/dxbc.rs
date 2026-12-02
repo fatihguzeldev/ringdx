@@ -264,6 +264,20 @@ fn float_to_integer_clamps_overflow_and_clears_nan_before_float_conversion() {
 }
 
 #[test]
+fn validates_dxbc_bit_operations_in_compute() {
+    let shader =
+        ringdx::shaders::dxbc::ComputeShader::parse(&fixtures::compute_bit_operations_shader())
+            .unwrap();
+    let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn links_original_fxc_register_indexed_constant_buffers() {
     let vertex = Shader::parse(
         &fixtures::constant_index_vertex_shader(1),

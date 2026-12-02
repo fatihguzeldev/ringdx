@@ -359,6 +359,80 @@ pub fn compute_float_to_integer_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_bit_operations_shader() -> Vec<u8> {
+    let mut words = vec![
+        0x0400_009e,
+        0x0011_e000,
+        0,
+        16,
+        0x0200_0068,
+        2,
+        0x0400_009b,
+        1,
+        1,
+        1,
+    ];
+    let mut section = 0;
+    let mut instruction = |opcode, sources: &[[u32; 4]], pair: bool| {
+        let results = if pair { 2 } else { 1 };
+        words.push(((1 + 2 * results + 5 * sources.len()) as u32) << 24 | opcode);
+        for register in 0..results as u32 {
+            words.extend([0x0010_00f2, register]);
+        }
+        for source in sources {
+            words.push(0x4002);
+            words.extend(source);
+        }
+        for register in 0..results as u32 {
+            words.extend([
+                0x0900_00a8,
+                0x0011_e0f2,
+                0,
+                0x4001,
+                section,
+                0x4001,
+                0,
+                0x0010_0e46,
+                register,
+            ]);
+            section += 1;
+        }
+    };
+    let bits = [0, 0x1000_0000, 0x8800_0000, u32::MAX];
+    instruction(134, &[bits], false);
+    instruction(135, &[bits], false);
+    instruction(136, &[bits], false);
+    instruction(137, &[bits], false);
+    instruction(141, &[bits], false);
+    let width = [32, 4, 7, 1];
+    let offset = [0, 4, 30, 5];
+    let value = [u32::MAX, 0x90, 0xc000_0000, 0x20];
+    instruction(138, &[width, offset, value], false);
+    instruction(139, &[width, offset, value], false);
+    instruction(140, &[width, offset, value, [0xa5a5_a5a5; 4]], false);
+    instruction(
+        130,
+        &[[0x3f80_1fff, 0x4780_0000, 0xb380_0000, 0x7f80_0000]],
+        false,
+    );
+    instruction(
+        131,
+        &[[0xdead_3c00, 0x0000_7bff, 0x0000_8001, 0x0000_8000]],
+        false,
+    );
+    let a = [u32::MAX, 5, 0, 7];
+    let b = [1, 0, 2, 3];
+    instruction(78, &[a, b], true);
+    instruction(132, &[a, b], true);
+    instruction(133, &[a, b], true);
+    instruction(36, &[a, b], false);
+    instruction(84, &[a, b], false);
+    instruction(40, &[a], false);
+    words.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &words)
+}
+
+#[allow(dead_code)]
 pub fn mrt_depth_pixel_shader() -> Vec<u8> {
     mrt_depth_pixel_shader_with_alpha(1.0)
 }

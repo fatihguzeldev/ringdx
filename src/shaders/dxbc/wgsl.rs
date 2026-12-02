@@ -1,8 +1,8 @@
 use super::{
     ComponentType, Input, Shader, ShaderError, Stage, SystemValue,
     tokens::{
-        AttributeRange, Compare, Derivative, GeometryId, IndexedInputs, Instruction, Modifier, Op,
-        Register, RegisterIndex, RelativeIndex, RelativeRegister, Source, Step,
+        AttributeRange, Compare, Derivative, GeometryId, IndexedInputs, Instruction, IntegerPair,
+        Modifier, Op, Register, RegisterIndex, RelativeIndex, RelativeRegister, Source, Step,
     },
 };
 use std::fmt::Write;
@@ -280,7 +280,11 @@ fn source_bits(src: Source, registers: impl Into<Registers>) -> String {
         let swizzle: String = src.swizzle.into_iter().map(lane).collect();
         format!("{value}.{swizzle}")
     };
-    match src.modifier {
+    modify_bits(value, src.modifier)
+}
+
+fn modify_bits(value: String, modifier: Modifier) -> String {
+    match modifier {
         Modifier::Identity => value,
         Modifier::Negate => format!("({value} ^ vec4<u32>(0x80000000u))"),
         Modifier::Absolute => format!("({value} & vec4<u32>(0x7fffffffu))"),
@@ -301,7 +305,13 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
     if op.loads_texture() || op.samples() {
         return textures::evaluate(instruction, shader, i, registers);
     }
-    let [a, b, c] = std::array::from_fn(|i| {
+    if matches!(op, Op::HalfToFloat) {
+        let mut operand = source[0];
+        let modifier = std::mem::replace(&mut operand.modifier, Modifier::Identity);
+        let value = source_bits(operand, registers);
+        return modify_bits(format!("dx_unpack_half({value})"), modifier);
+    }
+    let [a, b, c, d] = std::array::from_fn(|i| {
         source
             .get(i)
             .map(|&src| source_bits(src, registers))
@@ -337,7 +347,28 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
             return format!("select({BITS}(0u), {BITS}(0xffffffffu), {a} {operator} {b})");
         }
         Op::And => return format!("{a} & {b}"),
+        Op::BitCount => return format!("countOneBits({a})"),
+        Op::BitReverse => return format!("reverseBits({a})"),
+        Op::FirstLeadingBit(false) => return format!("firstLeadingBit({a})"),
+        Op::FirstLeadingBit(true) => {
+            return format!("bitcast<{BITS}>(firstLeadingBit(bitcast<vec4<i32>>({a})))");
+        }
+        Op::FirstTrailingBit => return format!("firstTrailingBit({a})"),
+        Op::BitExtract(signed) => return format!("dx_extract_bits({a}, {b}, {c}, {signed})"),
+        Op::BitInsert => return format!("dx_insert_bits({a}, {b}, {c}, {d})"),
+        Op::FloatToHalf => return format!("dx_pack_half({a})"),
         Op::IAdd => return format!("{a} + {b}"),
+        Op::INegate => return format!("{BITS}(0u) - {a}"),
+        Op::IntExtremum { maximum, signed } => {
+            let function = if maximum { "max" } else { "min" };
+            return if signed {
+                format!(
+                    "bitcast<{BITS}>({function}(bitcast<vec4<i32>>({a}), bitcast<vec4<i32>>({b})))"
+                )
+            } else {
+                format!("{function}({a}, {b})")
+            };
+        }
         Op::IMad => return format!("{a} * {b} + {c}"),
         Op::ShiftLeft => return format!("{a} << ({b} & {BITS}(31u))"),
         Op::ShiftRight(false) => return format!("{a} >> ({b} & {BITS}(31u))"),
@@ -577,43 +608,58 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
             }
             return;
         }
-        Step::IntegerMultiply {
-            high,
-            low,
+        Step::IntegerPair {
+            operation,
+            destinations,
             sources,
-            signed,
         } => {
-            let a = source_bits(sources[0], registers);
-            let b = source_bits(sources[1], registers);
-            writeln!(result, "let dx_mul_a{i} = {a};\nlet dx_mul_b{i} = {b};").unwrap();
-            let high_index = high.and_then(|(register, _)| {
-                capture_destination(result, register, i, "_hi", registers)
+            let a = format!("dx_integer_a{i}");
+            let b = format!("dx_integer_b{i}");
+            let [lhs, rhs] = sources.map(|operand| source_bits(operand, registers));
+            writeln!(result, "let {a} = {lhs};\nlet {b} = {rhs};").unwrap();
+            let expressions = match operation {
+                IntegerPair::Multiply { signed } => [
+                    format!("dx_mul_high({a}, {b}, {signed})"),
+                    format!("{a} * {b}"),
+                ],
+                IntegerPair::Divide => {
+                    let safe = format!("dx_divisor{i}");
+                    writeln!(result, "let {safe} = max({b}, {BITS}(1u));").unwrap();
+                    ["/", "%"].map(|operator| {
+                        format!(
+                            "select({a} {operator} {safe}, {BITS}(0xffffffffu), {b} == {BITS}(0u))"
+                        )
+                    })
+                }
+                IntegerPair::AddWithCarry => [
+                    format!("{a} + {b}"),
+                    format!("select({BITS}(0u), {BITS}(1u), ({a} + {b}) < {a})"),
+                ],
+                IntegerPair::SubtractWithBorrow => [
+                    format!("{a} - {b}"),
+                    format!("select({BITS}(0u), {BITS}(1u), {a} < {b})"),
+                ],
+            };
+            let indices = std::array::from_fn::<_, 2, _>(|slot| {
+                destinations[slot].and_then(|(register, _)| {
+                    capture_destination(result, register, i, &format!("_{slot}"), registers)
+                })
             });
-            let low_index = low.and_then(|(register, _)| {
-                capture_destination(result, register, i, "_lo", registers)
-            });
-            if let Some(target) = high {
-                let expression = format!("dx_mul_high(dx_mul_a{i}, dx_mul_b{i}, {signed})");
+            for (slot, ((target, expression), index)) in destinations
+                .iter()
+                .zip(expressions)
+                .zip(indices)
+                .enumerate()
+            {
+                let Some(target) = target else { continue };
                 emit_write(
                     result,
                     *target,
                     registers,
                     expression,
                     false,
-                    format_args!("value{i}_hi"),
-                    high_index.as_deref(),
-                );
-            }
-            if let Some(target) = low {
-                let expression = format!("dx_mul_a{i} * dx_mul_b{i}");
-                emit_write(
-                    result,
-                    *target,
-                    registers,
-                    expression,
-                    false,
-                    format_args!("value{i}_lo"),
-                    low_index.as_deref(),
+                    format_args!("value{i}_{slot}"),
+                    index.as_deref(),
                 );
             }
             return;
@@ -1087,6 +1133,19 @@ fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'
 }
 
 fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
+    if shaders
+        .iter()
+        .flat_map(|shader| &shader.program.instructions)
+        .filter_map(Step::write)
+        .any(|inst| {
+            matches!(
+                inst.operation,
+                Op::BitExtract(_) | Op::BitInsert | Op::FloatToHalf | Op::HalfToFloat
+            )
+        })
+    {
+        result.push_str(include_str!("wgsl/bit_conversions.wgsl"));
+    }
     if shaders.iter().any(|shader| {
         shader
             .program
@@ -1114,11 +1173,16 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
         );
     }
     if shaders.iter().any(|shader| {
-        shader
-            .program
-            .instructions
-            .iter()
-            .any(|step| matches!(step, Step::IntegerMultiply { high: Some(_), .. }))
+        shader.program.instructions.iter().any(|step| {
+            matches!(
+                step,
+                Step::IntegerPair {
+                    operation: IntegerPair::Multiply { .. },
+                    destinations: [Some(_), _],
+                    ..
+                }
+            )
+        })
     }) {
         result.push_str(
             "fn dx_mul_high(a: vec4<u32>, b: vec4<u32>, signed: bool) -> vec4<u32> {

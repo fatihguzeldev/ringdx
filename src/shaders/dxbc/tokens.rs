@@ -280,15 +280,25 @@ pub(super) enum Derivative {
 pub(super) enum Op {
     Add,
     And,
+    BitExtract(bool),
+    BitInsert,
+    BitReverse,
+    BitCount,
     CompareFloat(Compare),
     CompareInt(Compare, bool),
     Derivative(Derivative),
     Div,
     Dot(u8),
     Exp2,
+    FirstLeadingBit(bool),
+    FirstTrailingBit,
     Fract,
     FToInt(bool),
+    FloatToHalf,
+    HalfToFloat,
     IAdd,
+    IntExtremum { maximum: bool, signed: bool },
+    INegate,
     IMad,
     ShiftLeft,
     ShiftRight(bool),
@@ -344,7 +354,15 @@ impl Op {
             33 => (Self::CompareInt(Compare::GreaterEqual, true), 2),
             34 => (Self::CompareInt(Compare::Less, true), 2),
             35 | 82 => (Self::IMad, 3),
+            36 | 37 | 83 | 84 => (
+                Self::IntExtremum {
+                    maximum: matches!(code, 36 | 83),
+                    signed: code < 80,
+                },
+                2,
+            ),
             39 => (Self::CompareInt(Compare::NotEqual, false), 2),
+            40 => (Self::INegate, 1),
             41 => (Self::ShiftLeft, 2),
             42 => (Self::ShiftRight(true), 2),
             43 => (Self::IToF, 1),
@@ -381,6 +399,15 @@ impl Op {
             124 => (Self::Derivative(Derivative::YCoarse), 1),
             125 => (Self::Derivative(Derivative::YFine), 1),
             129 => (Self::Reciprocal, 1),
+            130 => (Self::FloatToHalf, 1),
+            131 => (Self::HalfToFloat, 1),
+            134 => (Self::BitCount, 1),
+            135 => (Self::FirstLeadingBit(false), 1),
+            136 => (Self::FirstTrailingBit, 1),
+            137 => (Self::FirstLeadingBit(true), 1),
+            138 | 139 => (Self::BitExtract(code == 139), 3),
+            140 => (Self::BitInsert, 4),
+            141 => (Self::BitReverse, 1),
             163 => (Self::LoadTyped, 2),
             165 => (Self::LoadRaw, 2),
             167 => (Self::LoadStructured, 3),
@@ -392,8 +419,16 @@ impl Op {
         !matches!(
             self,
             Self::And
+                | Self::BitCount
+                | Self::BitExtract(_)
+                | Self::BitInsert
+                | Self::BitReverse
                 | Self::CompareInt(..)
+                | Self::FirstLeadingBit(_)
+                | Self::FirstTrailingBit
                 | Self::IAdd
+                | Self::IntExtremum { .. }
+                | Self::INegate
                 | Self::IMad
                 | Self::ShiftLeft
                 | Self::ShiftRight(_)
@@ -417,7 +452,11 @@ impl Op {
     }
 
     pub(super) fn floating_alu(self) -> bool {
-        self.floating_modifiers() && !matches!(self, Self::Mov | Self::Select | Self::FToInt(_))
+        self.floating_modifiers()
+            && !matches!(
+                self,
+                Self::Mov | Self::Select | Self::FToInt(_) | Self::FloatToHalf | Self::HalfToFloat
+            )
     }
 
     pub(super) fn samples(self) -> bool {
@@ -463,6 +502,14 @@ pub(super) struct Instruction {
     pub texture_offset: Option<[i8; 3]>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum IntegerPair {
+    Multiply { signed: bool },
+    Divide,
+    AddWithCarry,
+    SubtractWithBorrow,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Step {
     Write(Instruction),
@@ -472,11 +519,10 @@ pub(super) enum Step {
         source: Source,
         saturate: bool,
     },
-    IntegerMultiply {
-        high: Option<(Register, u8)>,
-        low: Option<(Register, u8)>,
+    IntegerPair {
+        operation: IntegerPair,
+        destinations: [Option<(Register, u8)>; 2],
         sources: [Source; 2],
-        signed: bool,
     },
     If {
         condition: Source,
@@ -2474,42 +2520,53 @@ impl Program {
                         saturate: controls != 0,
                     });
                 }
-                38 | 81 if controls == 0 => {
+                38 | 78 | 81 | 132 | 133 if controls == 0 => {
                     declarations = false;
-                    let high = operands.optional_destination(at)?;
-                    let low = operands.optional_destination(at)?;
-                    if matches!((high, low), (Some((a, am)), Some((b, bm))) if a == b && am & bm != 0)
+                    if code >= 132 && version.0 < 5 {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "DXBC opcode requires shader model 5",
+                        ));
+                    }
+                    let operation = match code {
+                        38 | 81 => IntegerPair::Multiply { signed: code == 38 },
+                        78 => IntegerPair::Divide,
+                        132 => IntegerPair::AddWithCarry,
+                        133 => IntegerPair::SubtractWithBorrow,
+                        _ => unreachable!(),
+                    };
+                    let first = operands.optional_destination(at)?;
+                    let second = operands.optional_destination(at)?;
+                    if matches!((first, second), (Some((a, am)), Some((b, bm))) if a == b && am & bm != 0)
                     {
                         return Err(ShaderError::invalid(
                             at,
-                            "overlapping DXBC integer multiply destinations",
+                            "overlapping DXBC integer destinations",
                         ));
                     }
                     let sources = [
                         operands.operand()?.source(at)?,
                         operands.operand()?.source(at)?,
                     ];
-                    let mask = high.map_or(0, |(_, mask)| mask) | low.map_or(0, |(_, mask)| mask);
-                    if mask == 0 {
-                        return Err(ShaderError::invalid(
-                            at,
-                            "DXBC integer multiply needs one destination",
-                        ));
+                    let destinations = [first, second];
+                    let mask =
+                        first.map_or(0, |(_, mask)| mask) | second.map_or(0, |(_, mask)| mask);
+                    if mask == 0 || first.is_none() && code >= 132 {
+                        return Err(ShaderError::invalid(at, "missing DXBC integer destination"));
                     }
                     for source in &sources {
                         if !matches!(source.modifier, Modifier::Identity) {
-                            return Err(ShaderError::invalid(at, "DXBC integer multiply modifier"));
+                            return Err(ShaderError::invalid(at, "DXBC integer source modifier"));
                         }
                         program.read(source, mask, &defined, &mut read_constants, at)?;
                     }
-                    for destination in [high, low].into_iter().flatten() {
+                    for destination in destinations.into_iter().flatten() {
                         program.write_destination(&mut defined, destination, &output_masks, at)?;
                     }
-                    program.instructions.push(Step::IntegerMultiply {
-                        high,
-                        low,
+                    program.instructions.push(Step::IntegerPair {
+                        operation,
+                        destinations,
                         sources,
-                        signed: code == 38,
                     });
                 }
                 164 if controls == 0
@@ -2799,7 +2856,7 @@ impl Program {
                 _ => {
                     declarations = false;
                     let (mut operation, source_count) = Op::new(code, at)?;
-                    if matches!(code, 122..=125 | 129) && version.0 < 5 {
+                    if matches!(code, 122..=125 | 129..=131 | 134..=141) && version.0 < 5 {
                         return Err(ShaderError::invalid(
                             at,
                             "DXBC opcode requires shader model 5",
@@ -2830,7 +2887,10 @@ impl Program {
                     if controls & !0x2000 != 0
                         || saturate
                             && (!operation.floating_modifiers()
-                                || matches!(operation, Op::CompareFloat(_) | Op::FToInt(_)))
+                                || matches!(
+                                    operation,
+                                    Op::CompareFloat(_) | Op::FToInt(_) | Op::FloatToHalf
+                                ))
                     {
                         return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));
                     }

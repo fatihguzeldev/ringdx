@@ -146,8 +146,86 @@ impl Probe {
         mapping.unmap().map_err(js)?;
         verify_gpu_uniform_draws(&mut self.renderer, &device).await?;
         verify_compute_atomics(&mut self.renderer, &device).await?;
+        verify_bit_operations(&mut self.renderer, &device).await?;
         verify_indirect_dispatch(&mut self.renderer, &device).await
     }
+}
+
+async fn verify_bit_operations(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::{
+        BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode,
+    };
+
+    let expected: [[u32; 4]; 19] = [
+        [0, 1, 2, 32],
+        [u32::MAX, 28, 31, 31],
+        [u32::MAX, 28, 27, 0],
+        [u32::MAX, 28, 30, u32::MAX],
+        [0, 8, 17, u32::MAX],
+        [0, 9, 3, 1],
+        [0, 0xffff_fff9, u32::MAX, u32::MAX],
+        [0xa5a5_a5a5, 0xa5a5_a505, 0x25a5_a5a5, 0xa5a5_a585],
+        [0x3c00, 0x7bff, 0x8001, 0x7c00],
+        [0x3f80_0000, 0x477f_e000, 0xb380_0000, 0x8000_0000],
+        [u32::MAX, u32::MAX, 0, 2],
+        [0, u32::MAX, 0, 1],
+        [0, 5, 2, 10],
+        [1, 0, 0, 0],
+        [0xffff_fffe, 5, 0xffff_fffe, 4],
+        [0, 0, 1, 0],
+        [1, 5, 2, 7],
+        [1, 0, 0, 3],
+        [1, 0xffff_fffb, 0, 0xffff_fff9],
+    ];
+    let desc = BufferDesc {
+        byte_width: size_of_val(&expected) as u32,
+        bind: BufferBind::UNORDERED_ACCESS,
+        usage: BufferUsage::Default,
+    };
+    let storage = device
+        .create_storage_buffer(desc, BufferLayout::Structured { stride: 16 }, None)
+        .map_err(js)?;
+    let view = device
+        .create_buffer_unordered_access_view(&storage, 0..expected.len() as u32)
+        .map_err(js)?;
+    let staging = device
+        .create_buffer(
+            BufferDesc {
+                usage: BufferUsage::Staging(CpuAccess::Read),
+                bind: BufferBind(0),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    let shader = device
+        .create_compute_shader(&modern_shader_bytes::compute_bit_operations_shader())
+        .map_err(js)?;
+    let context = device.immediate_context();
+    context.set_compute_shader(Some(&shader)).map_err(js)?;
+    context
+        .set_compute_unordered_access_view(0, Some(&view))
+        .map_err(js)?;
+    context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+    context
+        .copy_buffer_with_renderer(renderer, &staging, &storage)
+        .map_err(js)?;
+    let read = context
+        .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+        .await
+        .map_err(js)?;
+    let actual: &[u8] = read.bytes().unwrap();
+    for (section, (bytes, expected)) in actual.chunks_exact(16).zip(expected).enumerate() {
+        if bytes != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "compute bit operation {section} differed: {bytes:?}"
+            )));
+        }
+    }
+    read.unmap().map_err(js)
 }
 
 async fn verify_compute_atomics(

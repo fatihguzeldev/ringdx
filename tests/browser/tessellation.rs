@@ -557,6 +557,10 @@ impl Probe {
     pub async fn verify_d3d11_extended_stage_constants(&mut self) -> Result<(), JsValue> {
         self.verify_extended_stage_resources(StageResources::Constants).await
     }
+
+    pub async fn verify_d3d11_large_extended_stage_buffers(&mut self) -> Result<(), JsValue> {
+        self.verify_extended_stage_resources(StageResources::PagedBuffers).await
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -566,6 +570,7 @@ enum StageResources {
     UntypedBuffers,
     TypedBuffers,
     WideBuffers,
+    PagedBuffers,
 }
 
 impl Probe {
@@ -586,7 +591,7 @@ impl Probe {
             StageResources::Textures => modern_shader_bytes::sampled_tessellation_shaders(),
             StageResources::UntypedBuffers => modern_shader_bytes::buffer_tessellation_shaders(),
             StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_tessellation_shaders(),
-            StageResources::WideBuffers => modern_shader_bytes::wide_buffer_tessellation_shaders(),
+            StageResources::WideBuffers | StageResources::PagedBuffers => modern_shader_bytes::wide_buffer_tessellation_shaders(),
         };
         let hull = device.create_hull_shader(&hull).map_err(js)?;
         let domain = device.create_domain_shader(&domain).map_err(js)?;
@@ -595,7 +600,7 @@ impl Probe {
             StageResources::Textures => modern_shader_bytes::sampled_geometry_shader(),
             StageResources::UntypedBuffers => modern_shader_bytes::buffer_geometry_shader(),
             StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_geometry_shader(),
-            StageResources::WideBuffers => modern_shader_bytes::wide_buffer_geometry_shader(),
+            StageResources::WideBuffers | StageResources::PagedBuffers => modern_shader_bytes::wide_buffer_geometry_shader(),
         };
         let geometry = device.create_geometry_shader(&geometry).map_err(js)?;
         let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
@@ -636,6 +641,26 @@ impl Probe {
                 }
                 let geom = constant([0., 0., amount, 0.])?;
                 context.set_geometry_constant_buffer(slot, Some(&geom)).map_err(js)?;
+            }
+        } else if resource == StageResources::PagedBuffers {
+            let range = 16 * 1024 * 1024;
+            let mut data = vec![0u8; range * 9];
+            for slot in 0..9 {
+                for (offset, value) in [(0, 1f32/16.), (16, 1./32.), (32, 1./64.)] {
+                    let first = range * slot + offset;
+                    data[first..first+4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            let buffer = device.create_storage_buffer(BufferDesc {
+                byte_width: data.len() as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+            }, BufferLayout::Raw, Some(&data)).map_err(js)?;
+            drop(data);
+            let words = range as u32 / 4;
+            for (offset, stage) in [(0, ResourceStage::Hull), (4, ResourceStage::Domain), (8, ResourceStage::Geometry)] {
+                for slot in 0..9 {
+                    let view = device.create_buffer_shader_resource_view(&buffer, slot * words + offset..(slot + 1) * words).map_err(js)?;
+                    context.set_stage_buffer_resource(stage, slot, Some(&view)).map_err(js)?;
+                }
             }
         } else if resource == StageResources::WideBuffers {
             for (stage, value) in [(ResourceStage::Hull, 1f32/128.), (ResourceStage::Domain, 1./256.), (ResourceStage::Geometry, 1./512.)] {
@@ -722,6 +747,12 @@ impl Probe {
                 (None, true, [64, 64, 0, 255]),
                 (Some(&geometry), true, [64, 64, 64, 0]),
                 (None, false, [48, 64, 0, 255]),
+            ]
+        } else if resource == StageResources::PagedBuffers {
+            [
+                (None, true, [72, 143, 0, 255]),
+                (Some(&geometry), true, [72, 143, 36, 0]),
+                (None, false, [64, 143, 0, 255]),
             ]
         } else if resource == StageResources::WideBuffers {
             [

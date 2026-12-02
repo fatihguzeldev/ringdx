@@ -22,6 +22,13 @@ pub(super) struct State {
     zero_uniform: Option<wgpu::Buffer>,
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
+    commands: Vec<Command>,
+}
+
+struct Command {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    groups: [u32; 3],
 }
 
 struct Compiled {
@@ -59,7 +66,9 @@ impl Renderer {
             return Ok(());
         }
         validate(dispatch, &self.limits)?;
-        self.flush()?;
+        if self.compute.commands.is_empty() || self.compute.commands.len() >= 16_384 {
+            self.flush()?;
+        }
 
         let shader = dispatch.shader;
         let mut buffers =
@@ -158,18 +167,16 @@ impl Renderer {
             });
             group
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Direct3D compute dispatch"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&compiled.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            let [x, y, z] = dispatch.groups;
-            pass.dispatch_workgroups(x, y, z);
-        }
-        self.queue.submit([encoder.finish()]);
+        let pipeline = compiled.pipeline.clone();
+        self.compute
+            .commands
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        self.compute.commands.push(Command {
+            pipeline,
+            group,
+            groups: dispatch.groups,
+        });
         for &storage in shader.storage_buffers() {
             if storage.access == StorageAccess::ReadWrite
                 && let Some(view) = storage_view(dispatch, storage)
@@ -178,6 +185,36 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn flush_compute(&mut self) {
+        if self.compute.commands.is_empty() {
+            return;
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Direct3D compute dispatches"),
+                timestamp_writes: None,
+            });
+            let mut pipeline = None;
+            let mut group = None;
+            for command in &self.compute.commands {
+                if pipeline != Some(&command.pipeline) {
+                    pass.set_pipeline(&command.pipeline);
+                    pipeline = Some(&command.pipeline);
+                    group = None;
+                }
+                if group != Some(&command.group) {
+                    pass.set_bind_group(0, &command.group, &[]);
+                    group = Some(&command.group);
+                }
+                let [x, y, z] = command.groups;
+                pass.dispatch_workgroups(x, y, z);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        self.compute.commands.clear();
     }
 
     fn compute_uniform(
@@ -211,6 +248,7 @@ impl Renderer {
             return Ok(padded.buffer.clone());
         }
         let source = self.realize_buffer_memory(memory)?;
+        self.flush()?;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D padded compute uniform"),
             size,

@@ -370,36 +370,41 @@ impl ImmediateContext {
         } else {
             None
         };
-        renderer
-            .draw_modern(&modern::Draw {
-                targets: std::array::from_fn(|slot| {
-                    prepared.targets[slot].as_ref().map(|view| view.image())
-                }),
-                depth: prepared.depth.as_ref().map(|depth| depth.image()),
-                pipeline: &prepared.pipeline,
-                geometry: prepared.geometry.as_ref().map(|pass| modern::GeometryDraw {
-                    pipeline: &pass.plan,
-                    vertex_constants: &pass.vertex_constants,
-                    geometry_constants: &pass.geometry_constants,
-                }),
-                streams: &prepared.streams,
-                indices,
-                constants: [&prepared.constants[0], &prepared.constants[1]],
-                textures: [&prepared.textures[0], &prepared.textures[1]],
-                samplers: [&prepared.samplers[0], &prepared.samplers[1]],
-                range,
-                base_vertex: base_vertex.unwrap_or(0),
-                instances,
-                viewport: prepared.viewport,
-                raster: prepared.output.raster.clone(),
-                color_outputs: prepared.output.color_outputs,
-                alpha_to_coverage: prepared.output.alpha_to_coverage,
-                depth_bias_slope: prepared.output.depth_bias_slope,
-                stencil_reference: prepared.output.stencil_reference,
-                blend_constant: prepared.output.blend_constant,
-                scissor: prepared.output.scissor,
-            })
-            .map_err(|error| self.0.render_error(error))
+        let draw = modern::Draw {
+            targets: std::array::from_fn(|slot| {
+                prepared.targets[slot].as_ref().map(|view| view.image())
+            }),
+            depth: prepared.depth.as_ref().map(|depth| depth.image()),
+            pipeline: &prepared.pipeline,
+            geometry: prepared.geometry.as_ref().map(|pass| modern::GeometryDraw {
+                pipeline: &pass.plan,
+                vertex_constants: &pass.vertex_constants,
+                geometry_constants: &pass.geometry_constants,
+            }),
+            streams: &prepared.streams,
+            indices,
+            constants: [&prepared.constants[0], &prepared.constants[1]],
+            textures: [&prepared.textures[0], &prepared.textures[1]],
+            samplers: [&prepared.samplers[0], &prepared.samplers[1]],
+            range,
+            base_vertex: base_vertex.unwrap_or(0),
+            instances,
+            viewport: prepared.viewport,
+            raster: prepared.output.raster.clone(),
+            color_outputs: prepared.output.color_outputs,
+            alpha_to_coverage: prepared.output.alpha_to_coverage,
+            depth_bias_slope: prepared.output.depth_bias_slope,
+            stencil_reference: prepared.output.stencil_reference,
+            blend_constant: prepared.output.blend_constant,
+            scissor: prepared.output.scissor,
+        };
+        let scopes = self.context_state().occlusion.borrow().clone();
+        let result = if scopes.is_empty() {
+            renderer.draw_modern(&draw)
+        } else {
+            renderer.draw_modern_with_occlusion(&draw, &scopes)
+        };
+        result.map_err(|error| self.0.render_error(error))
     }
 }
 

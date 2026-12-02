@@ -546,6 +546,22 @@ pub trait Renderer {
     fn draw_modern(&mut self, _draw: &super::modern::Draw<'_>) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn supports_occlusion_predicates(&self) -> bool {
+        false
+    }
+    fn draw_modern_with_occlusion(
+        &mut self,
+        _draw: &super::modern::Draw<'_>,
+        _scopes: &[super::modern::BufferMemory],
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+    fn finish_occlusion(
+        &mut self,
+        _scope: &super::modern::BufferMemory,
+    ) -> Result<GpuPredicate, RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn dispatch_modern(
         &mut self,
         _dispatch: &super::modern::Dispatch<'_>,
@@ -668,6 +684,20 @@ impl GpuTimestamp {
         let _ = self.0.set(value);
     }
     pub fn read(&self) -> Option<Result<u64, RenderError>> {
+        self.0.get().copied()
+    }
+}
+
+/// An exact GPU visibility result published when its staging data is available.
+#[derive(Clone, Default, Debug)]
+pub struct GpuPredicate(std::sync::Arc<std::sync::OnceLock<Result<bool, RenderError>>>);
+
+impl GpuPredicate {
+    pub fn finish(&self, value: Result<bool, RenderError>) {
+        let _ = self.0.set(value);
+    }
+
+    pub fn read(&self) -> Option<Result<bool, RenderError>> {
         self.0.get().copied()
     }
 }

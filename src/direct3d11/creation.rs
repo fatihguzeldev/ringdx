@@ -91,6 +91,7 @@ pub(super) struct Profile {
     pub(super) formats: super::queries::FormatSupport,
     pub(super) queue_completion: bool,
     pub(super) timestamp_frequency: Option<u64>,
+    pub(super) occlusion_predicates: bool,
 }
 
 impl Profile {
@@ -99,6 +100,7 @@ impl Profile {
             formats: super::queries::FormatSupport::for_renderer(renderer),
             queue_completion: renderer.supports_queue_completion(),
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
+            occlusion_predicates: renderer.supports_occlusion_predicates(),
             ..Self::default()
         }
     }

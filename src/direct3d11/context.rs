@@ -31,6 +31,7 @@ pub(super) struct ContextState {
     output_states: output::StateObjects,
     pub(super) limits: DeviceLimits,
     programs: RefCell<Vec<draw::ProgramVariant>>,
+    pub(super) occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
 }
 
 impl ContextState {
@@ -41,6 +42,7 @@ impl ContextState {
             output_states: Default::default(),
             limits,
             programs: RefCell::default(),
+            occlusion: RefCell::default(),
         }
     }
 

@@ -7,6 +7,8 @@ use std::{cell::RefCell, rc::Rc};
 
 mod timing;
 pub use timing::{TimestampDisjointData, TimestampDisjointQuery, TimestampQuery};
+mod occlusion;
+pub use occlusion::OcclusionPredicate;
 
 #[derive(Clone)]
 pub struct EventQuery(Device, Rc<RefCell<Option<BlitCompletion>>>);

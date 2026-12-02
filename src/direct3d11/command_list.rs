@@ -1,8 +1,8 @@
 use super::{
     BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
     DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, ImmediateContext,
-    InputLayout, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
-    ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
+    InputLayout, OcclusionPredicate, PixelShader, RasterizerState, RenderTargetView, Result,
+    SamplerState, ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     texture::TextureUpdate,
 };
@@ -23,6 +23,8 @@ enum Command {
     Execute(Rc<Bindings>, Work),
     Event(EventQuery),
     Timestamp(TimestampQuery),
+    BeginOcclusion(OcclusionPredicate),
+    EndOcclusion(OcclusionPredicate),
 }
 
 enum Work {
@@ -38,6 +40,7 @@ pub struct DeferredContext {
     context: ImmediateContext,
     snapshot: Option<Rc<Bindings>>,
     commands: Vec<Command>,
+    open_predicates: Vec<OcclusionPredicate>,
 }
 
 struct Recording {
@@ -58,6 +61,7 @@ impl Device {
             ),
             snapshot: None,
             commands: Vec::new(),
+            open_predicates: Vec::new(),
         })
     }
 }
@@ -126,6 +130,35 @@ impl DeferredContext {
     pub fn end_timestamp(&mut self, query: &TimestampQuery) -> Result<()> {
         self.context.check_timestamp_query(query)?;
         self.record(Command::Timestamp(query.clone()))
+    }
+
+    pub fn begin_occlusion_predicate(&mut self, predicate: &OcclusionPredicate) -> Result<()> {
+        self.context.check_predicate_owner(predicate)?;
+        if self
+            .open_predicates
+            .iter()
+            .any(|open| open.same_object(predicate))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.open_predicates
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.record(Command::BeginOcclusion(predicate.clone()))?;
+        self.open_predicates.push(predicate.clone());
+        Ok(())
+    }
+
+    pub fn end_occlusion_predicate(&mut self, predicate: &OcclusionPredicate) -> Result<()> {
+        self.context.check_predicate_owner(predicate)?;
+        let slot = self
+            .open_predicates
+            .iter()
+            .position(|open| open.same_object(predicate))
+            .ok_or(Error::INVALID_CALL)?;
+        self.record(Command::EndOcclusion(predicate.clone()))?;
+        self.open_predicates.swap_remove(slot);
+        Ok(())
     }
 
     pub fn draw(&mut self, vertex_count: u32, start_vertex: u32) -> Result<()> {
@@ -234,6 +267,9 @@ impl DeferredContext {
 
     pub fn finish_command_list_with_state(&mut self, restore_state: bool) -> Result<CommandList> {
         self.context.0.dxgi_device().check_live()?;
+        if !self.open_predicates.is_empty() {
+            return Err(Error::INVALID_CALL);
+        }
         if !restore_state {
             self.clear_state()?;
         }
@@ -315,8 +351,21 @@ impl ImmediateContext {
         if !self.0.same_object(&commands.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let recording = &commands.0.commands;
+        if recording.iter().any(|command| {
+            matches!(command, Command::BeginOcclusion(predicate) if predicate.is_active())
+        }) {
+            return Err(Error::INVALID_CALL);
+        }
         let mut previous = std::mem::take(&mut *self.context_state().bindings.borrow_mut());
-        let result = self.replay(renderer, &commands.0.commands);
+        let result = self.replay(renderer, recording);
+        if result.is_err() {
+            for command in recording {
+                if let Command::BeginOcclusion(predicate) = command {
+                    self.abandon_occlusion_predicate(predicate);
+                }
+            }
+        }
         *self.context_state().bindings.borrow_mut() = if restore_state {
             previous.discard_prepared();
             previous
@@ -335,6 +384,10 @@ impl ImmediateContext {
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
                 Command::Event(event) => self.end_event(renderer, event)?,
                 Command::Timestamp(query) => self.end_timestamp(renderer, query)?,
+                Command::BeginOcclusion(predicate) => self.begin_occlusion_predicate(predicate)?,
+                Command::EndOcclusion(predicate) => {
+                    self.end_occlusion_predicate(renderer, predicate)?
+                }
                 Command::Execute(state, work) => {
                     if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
                         *self.context_state().bindings.borrow_mut() = state.as_ref().clone();

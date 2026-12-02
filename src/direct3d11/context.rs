@@ -21,6 +21,7 @@ const CONSTANT_SLOTS: usize = 14;
 
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
+    pub(super) samplers: super::sampler::SamplerCache,
     pub(super) limits: DeviceLimits,
     programs: RefCell<Vec<draw::ProgramVariant>>,
 }
@@ -29,6 +30,7 @@ impl ContextState {
     pub(super) fn new(limits: DeviceLimits) -> Self {
         Self {
             bindings: RefCell::default(),
+            samplers: Default::default(),
             limits,
             programs: RefCell::default(),
         }

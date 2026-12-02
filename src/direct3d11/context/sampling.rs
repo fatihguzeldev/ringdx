@@ -1,16 +1,18 @@
 use super::{Error, ImmediateContext, Result, replace, stage_index};
 use crate::{
-    direct3d11::{FeatureLevel, ShaderResourceView, texture::ViewState},
+    direct3d11::{FeatureLevel, SamplerDesc, SamplerState, ShaderResourceView, texture::ViewState},
     graphics::Image,
     shaders::ShaderStage,
 };
 use std::rc::Rc;
 
 const SHADER_RESOURCE_SLOTS: usize = 128;
+pub(super) const SAMPLER_SLOTS: usize = 16;
 
 #[derive(Default)]
 pub(super) struct ResourceBindings {
     pub(super) textures: [Vec<Option<Rc<ViewState>>>; 2],
+    pub(super) samplers: [[Option<Rc<SamplerDesc>>; SAMPLER_SLOTS]; 2],
 }
 
 impl ResourceBindings {
@@ -34,13 +36,7 @@ impl ImmediateContext {
         view: Option<&ShaderResourceView>,
     ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        let downlevel = self
-            .0
-            .feature_level()
-            .is_some_and(|level| level <= FeatureLevel::Level9_3);
-        if downlevel && stage == ShaderStage::Vertex {
-            return Err(Error::UNSUPPORTED);
-        }
+        let downlevel = self.check_sampling_stage(stage)?;
         let slot = slot as usize;
         if slot >= SHADER_RESOURCE_SLOTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
@@ -56,12 +52,19 @@ impl ImmediateContext {
             })
             .map(|view| view.1.clone());
         let slots = &mut bindings.resources.textures[stage_index(stage)];
-        if let Some(missing) = (slot + 1).checked_sub(slots.len()).filter(|&n| n != 0) {
+        if downlevel
+            && view.is_some()
+            && slots.get(slot).is_none_or(Option::is_none)
+            && slots.iter().flatten().count() >= 8
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if slot >= slots.len() {
             if view.is_none() {
                 return Ok(());
             }
             slots
-                .try_reserve(missing)
+                .try_reserve(slot + 1 - slots.len())
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
             slots.resize(slot + 1, None);
         }
@@ -77,5 +80,47 @@ impl ImmediateContext {
             .get(slot as usize)?
             .clone()?;
         Some(ShaderResourceView(self.0.clone(), view))
+    }
+
+    pub fn set_sampler(
+        &self,
+        stage: ShaderStage,
+        slot: u32,
+        sampler: Option<&SamplerState>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        self.check_sampling_stage(stage)?;
+        if slot as usize >= SAMPLER_SLOTS
+            || sampler.is_some_and(|sampler| !self.0.same_object(&sampler.0))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.context_state().update(|bindings| {
+            replace(
+                &mut bindings.resources.samplers[stage_index(stage)][slot as usize],
+                sampler.map(|sampler| sampler.1.clone()),
+                Rc::ptr_eq,
+            )
+        });
+        Ok(())
+    }
+
+    pub fn sampler(&self, stage: ShaderStage, slot: u32) -> Option<SamplerState> {
+        let bindings = self.0.context_state().bindings.borrow();
+        let sampler = bindings.resources.samplers[stage_index(stage)]
+            .get(slot as usize)?
+            .clone()?;
+        Some(SamplerState(self.0.clone(), sampler))
+    }
+
+    fn check_sampling_stage(&self, stage: ShaderStage) -> Result<bool> {
+        let downlevel = self
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3);
+        if downlevel && stage == ShaderStage::Vertex {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(downlevel)
     }
 }

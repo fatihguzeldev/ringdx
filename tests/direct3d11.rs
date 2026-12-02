@@ -1025,3 +1025,81 @@ fn shader_resource_binding_resolves_output_hazards_per_mip() {
     assert!(context.shader_resource(ShaderStage::Pixel, 2).is_none());
     assert!(context.shader_resource(ShaderStage::Pixel, 3).is_none());
 }
+
+#[test]
+fn sampler_objects_are_interned_and_context_slots_share_their_lease() {
+    use ringdx::{direct3d11::SamplerDesc, graphics::AddressMode, shaders::ShaderStage};
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let queue = TestRenderer::default();
+    let device = Device::new(adapter.clone(), &queue);
+    let sibling = Device::new(adapter, &queue);
+    let context = device.immediate_context();
+    let desc = SamplerDesc {
+        min: modern::Filter::Linear,
+        mag: modern::Filter::Linear,
+        mip: modern::Filter::Point,
+        u: AddressMode::Clamp,
+        v: AddressMode::Wrap,
+        w: AddressMode::Mirror,
+        lod_min: -0.0,
+        lod_max: f32::MAX,
+    };
+    let sampler = device.create_sampler_state(desc).unwrap();
+    let duplicate = device
+        .create_sampler_state(SamplerDesc {
+            lod_min: 0.0,
+            ..desc
+        })
+        .unwrap();
+    assert!(sampler.same_object(&duplicate));
+    assert!(sampler.device().same_object(&device));
+    assert_eq!(sampler.desc(), desc);
+    assert!(
+        !sibling
+            .create_sampler_state(desc)
+            .unwrap()
+            .same_object(&sampler)
+    );
+    assert_eq!(
+        device
+            .create_sampler_state(SamplerDesc {
+                lod_min: f32::NAN,
+                ..desc
+            })
+            .err(),
+        Some(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        device
+            .create_sampler_state(SamplerDesc {
+                lod_max: -1.0,
+                ..desc
+            })
+            .err(),
+        Some(Error::INVALID_ARGUMENT)
+    );
+    assert!(
+        context
+            .set_sampler(ShaderStage::Pixel, 16, Some(&sampler))
+            .is_err()
+    );
+    assert!(
+        sibling
+            .immediate_context()
+            .set_sampler(ShaderStage::Vertex, 0, Some(&sampler))
+            .is_err()
+    );
+    context
+        .set_sampler(ShaderStage::Pixel, 3, Some(&sampler))
+        .unwrap();
+    assert!(context.sampler(ShaderStage::Vertex, 3).is_none());
+    drop(sampler);
+    let bound = device
+        .immediate_context()
+        .sampler(ShaderStage::Pixel, 3)
+        .unwrap();
+    assert!(bound.same_object(&duplicate));
+    context.clear_state().unwrap();
+    assert!(context.sampler(ShaderStage::Pixel, 3).is_none());
+}

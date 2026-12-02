@@ -11,12 +11,15 @@ pub mod creation;
 mod features;
 pub mod queries;
 mod resources;
+mod sampler;
 mod shader;
+mod state_cache;
 mod texture;
 pub use command_list::{CommandList, DeferredContext};
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use queries::EventQuery;
 pub use resources::{Buffer, BufferBind, BufferDesc, BufferUsage};
+pub use sampler::{SamplerDesc, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
 pub use texture::{ShaderResourceView, Texture2DDesc, TextureBind, TextureData, TextureUsage};
 
@@ -27,6 +30,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub const INVALID_ARGUMENT: Self = Self(0x80070057);
     pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+    pub const TOO_MANY_UNIQUE_STATE_OBJECTS: Self = Self(0x887c0001);
     pub const INVALID_CALL: Self = Self(0x887a0001);
     pub const UNSUPPORTED: Self = Self(0x887a0004);
     pub const DEVICE_REMOVED: Self = Self(0x887a0005);

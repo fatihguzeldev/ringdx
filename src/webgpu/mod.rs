@@ -675,7 +675,9 @@ impl Render for Renderer {
             texture_3d: self.limits.max_texture_dimension_3d,
             streams: self.limits.max_vertex_buffers,
             stride: self.limits.max_vertex_buffer_array_stride,
-            render_targets: self.limits.max_color_attachments,
+            render_targets: self.limits.max_color_attachments.min(
+                self.limits.max_color_attachment_bytes_per_sample / modern::COLOR_ATTACHMENT_COST,
+            ),
             buffer_bytes: self.limits.max_buffer_size,
             multisample_four: true,
         }

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::graphics::{
     Cull, RenderError,
-    modern::{Draw, Pipeline, VertexFormat},
+    modern::{COLOR_TARGET_SLOTS, Draw, Pipeline, VertexFormat},
     programmable::{Assembly, IndexWidth, Raster},
 };
 use std::rc::{Rc, Weak};
@@ -17,7 +17,9 @@ pub(super) struct Key {
     raster: Raster,
     depth_bias_slope: u32,
     depth: Option<wgpu::TextureFormat>,
-    color: wgpu::TextureFormat,
+    colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
+    pub(super) write_masks: [u8; COLOR_TARGET_SLOTS],
+    samples: u32,
     strip_index: Option<IndexWidth>,
 }
 
@@ -26,10 +28,34 @@ impl Key {
         draw: &Draw<'_>,
         strides: [u32; INPUT_SLOTS],
         depth: Option<wgpu::TextureFormat>,
+        samples: u32,
     ) -> Self {
         let mut raster = draw.raster.clone();
-        raster.write_mask[0] &= super::super::color_mask(draw.target).bits() as u8;
-        let color = super::super::image::COLOR;
+        let triangle = matches!(
+            draw.pipeline.topology,
+            Assembly::Triangles | Assembly::TriangleStrip
+        );
+        if !triangle {
+            raster.depth_bias = 0;
+        }
+        let output_masks = draw.pipeline.pixel_target_write_masks();
+        let write_masks = std::array::from_fn(|slot| {
+            draw.targets[slot].map_or(0, |target| {
+                raster.write_mask[0]
+                    & output_masks[slot]
+                    & super::super::color_mask(target).bits() as u8
+            })
+        });
+        let colors = draw.targets.map(|target| {
+            target.map(|target| {
+                let color = super::super::image::COLOR;
+                if target.format().is_srgb() {
+                    color.add_srgb_suffix()
+                } else {
+                    color
+                }
+            })
+        });
         Self {
             program: Rc::as_ptr(draw.pipeline),
             strides,
@@ -40,11 +66,9 @@ impl Key {
                 draw.depth_bias_slope.to_bits()
             },
             depth,
-            color: if draw.target.format().is_srgb() {
-                color.add_srgb_suffix()
-            } else {
-                color
-            },
+            colors,
+            write_masks,
+            samples,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -128,6 +152,17 @@ impl State {
                 immediate_size: 0,
             })
         });
+        let targets: [_; COLOR_TARGET_SLOTS] = std::array::from_fn(|slot| {
+            key.colors[slot].map(|format| wgpu::ColorTargetState {
+                format,
+                blend: key.raster.blend.map(super::super::pipeline::blend_state),
+                write_mask: wgpu::ColorWrites::from_bits_truncate(key.write_masks[slot].into()),
+            })
+        });
+        let target_count = targets
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |slot| slot + 1);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Direct3D modern draw"),
             layout: layout.as_ref(),
@@ -166,6 +201,7 @@ impl State {
                 }
             }),
             multisample: wgpu::MultisampleState {
+                count: key.samples,
                 mask: u64::from(key.raster.sample_mask),
                 ..Default::default()
             },
@@ -173,13 +209,7 @@ impl State {
                 module: &shader,
                 entry_point: Some("pixel_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: key.color,
-                    blend: key.raster.blend.map(super::super::pipeline::blend_state),
-                    write_mask: wgpu::ColorWrites::from_bits_truncate(
-                        key.raster.write_mask[0].into(),
-                    ),
-                })],
+                targets: &targets[..target_count],
             }),
             multiview_mask: None,
             cache: None,

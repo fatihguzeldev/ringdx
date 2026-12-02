@@ -274,7 +274,7 @@ pub struct SamplerDesc {
 pub const COLOR_TARGET_SLOTS: usize = 8;
 
 pub struct Draw<'a> {
-    pub target: &'a Image,
+    pub targets: [Option<&'a Image>; COLOR_TARGET_SLOTS],
     pub depth: Option<&'a Image>,
     pub pipeline: &'a Rc<Pipeline>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
@@ -292,4 +292,10 @@ pub struct Draw<'a> {
     pub stencil_reference: u32,
     pub blend_constant: [f32; 4],
     pub scissor: Option<Rect>,
+}
+
+impl<'a> Draw<'a> {
+    pub fn attachments(&self) -> impl Iterator<Item = &'a Image> {
+        self.targets.into_iter().flatten().chain(self.depth)
+    }
 }

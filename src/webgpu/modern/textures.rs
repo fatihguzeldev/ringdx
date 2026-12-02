@@ -81,7 +81,7 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
                 if level.leased() {
                     return Err(RenderError::WouldBlock);
                 }
-                if level.id() == draw.target.id() {
+                if draw.attachments().any(|target| level.id() == target.id()) {
                     return Err(RenderError::InvalidCall);
                 }
                 if level.sample_count() != 1

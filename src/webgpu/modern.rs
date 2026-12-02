@@ -9,7 +9,7 @@ pub(super) use input::guest_streams;
 use super::{Renderer, Resident, Result, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
-    modern::{BufferData, Draw, Pipeline, Viewport, WeakBufferMemory},
+    modern::{BufferData, COLOR_TARGET_SLOTS, Draw, Pipeline, Viewport, WeakBufferMemory},
     programmable::IndexWidth,
 };
 use std::{
@@ -17,6 +17,9 @@ use std::{
     ops::Range,
     rc::{Rc, Weak},
 };
+
+// WebGPU budgets BGRA8 render targets at eight bytes per sample.
+pub(super) const COLOR_ATTACHMENT_COST: u32 = 8;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -31,11 +34,15 @@ pub(super) struct State {
     texture_cache: textures::Cache,
 }
 
-struct Pass {
-    target: u64,
-    color: Rc<Resident>,
-    depth: Option<(u64, Rc<Resident>)>,
+struct ColorAttachment {
+    id: u64,
+    resident: Rc<Resident>,
     clear: Option<wgpu::Color>,
+}
+
+struct Pass {
+    colors: [Option<ColorAttachment>; COLOR_TARGET_SLOTS],
+    depth: Option<(u64, Rc<Resident>)>,
     sampled: HashSet<u64>,
 }
 
@@ -44,7 +51,14 @@ impl Pass {
         let current = |id, resident: &Resident, image: &Image| {
             id == image.id() && resident.revision.get() == image.revision()
         };
-        current(self.target, &self.color, draw.target)
+        self.colors
+            .iter()
+            .zip(draw.targets)
+            .all(|(previous, image)| match (previous, image) {
+                (None, None) => true,
+                (Some(previous), Some(image)) => current(previous.id, &previous.resident, image),
+                _ => false,
+            })
             && match (&self.depth, draw.depth) {
                 (None, None) => true,
                 (Some((id, resident)), Some(image)) => current(*id, resident, image),
@@ -142,7 +156,7 @@ struct Command {
 impl State {
     pub(super) fn pending_use(&self, image: u64) -> bool {
         self.pass.as_ref().is_some_and(|pass| {
-            pass.target == image
+            pass.colors.iter().flatten().any(|color| color.id == image)
                 || pass.depth.as_ref().is_some_and(|(id, _)| *id == image)
                 || pass.sampled.contains(&image)
         })
@@ -193,9 +207,6 @@ impl State {
 impl Renderer {
     pub(super) fn render_modern(&mut self, draw: &Draw<'_>) -> Result<()> {
         self.live()?;
-        if draw.target.leased() {
-            return Err(RenderError::WouldBlock);
-        }
         if draw.range.start > draw.range.end
             || draw.instances.start > draw.instances.end
             || !draw.depth_bias_slope.is_finite()
@@ -208,7 +219,45 @@ impl Renderer {
         if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
             return Err(RenderError::Unsupported);
         }
-        let bounds = draw.target.bounds();
+        let Some(first) = draw.attachments().next() else {
+            return Ok(());
+        };
+        let bounds = first.bounds();
+        let samples = first.sample_count();
+        if !matches!(samples, 1 | 4)
+            || draw
+                .targets
+                .iter()
+                .skip(self.limits.max_color_attachments as usize)
+                .any(Option::is_some)
+            || draw
+                .targets
+                .iter()
+                .flatten()
+                .any(|image| !image.format().rgba8_target())
+            || draw.targets.iter().flatten().count() * COLOR_ATTACHMENT_COST as usize
+                > self.limits.max_color_attachment_bytes_per_sample as usize
+        {
+            return Err(RenderError::Unsupported);
+        }
+        for attachment in draw.attachments() {
+            if attachment.leased() {
+                return Err(RenderError::WouldBlock);
+            }
+            if attachment.bounds() != bounds || attachment.sample_count() != samples {
+                return Err(RenderError::InvalidCall);
+            }
+        }
+        if draw.targets.iter().enumerate().any(|(slot, target)| {
+            target.is_some_and(|target| {
+                draw.targets[..slot]
+                    .iter()
+                    .flatten()
+                    .any(|other| target.id() == other.id())
+            })
+        }) {
+            return Err(RenderError::InvalidCall);
+        }
         let scissor = draw.scissor.map_or(bounds, |rect| Rect {
             right: rect.right.min(bounds.right),
             bottom: rect.bottom.min(bounds.bottom),
@@ -218,12 +267,7 @@ impl Renderer {
             return Ok(());
         }
         let depth_format = if let Some(depth) = draw.depth {
-            if depth.leased() {
-                return Err(RenderError::WouldBlock);
-            }
             if !depth.format().attachment_depth()
-                || depth.bounds() != bounds
-                || depth.sample_count() != draw.target.sample_count()
                 || draw.raster.stencil.is_some() && depth.format() != PixelFormat::Z24S8
             {
                 return Err(RenderError::InvalidCall);
@@ -255,7 +299,8 @@ impl Renderer {
         }
         uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits)?;
-        let key = pipeline::Key::new(draw, validated.strides, depth_format);
+        let key = pipeline::Key::new(draw, validated.strides, depth_format, samples);
+        let writable = key.write_masks;
         let bindings = if let Some(recent) = self
             .modern
             .recent
@@ -318,8 +363,12 @@ impl Renderer {
                 wgpu::Color { r, g, b, a }
             }),
         });
-        if draw.raster.write_mask[0] != 0 {
-            pass.color.revision.set(draw.target.mark_gpu_write());
+        for ((mask, image), color) in writable.into_iter().zip(draw.targets).zip(&pass.colors) {
+            if mask != 0
+                && let (Some(image), Some(color)) = (image, color)
+            {
+                color.resident.revision.set(image.mark_gpu_write());
+            }
         }
         if let (Some(z), Some((_, resident))) = (draw.depth, &pass.depth)
             && (draw.raster.depth_write
@@ -338,7 +387,27 @@ impl Renderer {
     }
 
     fn change_modern_target(&mut self, draw: &Draw<'_>) -> Result<()> {
-        let target = draw.target.id();
+        let folded_slot = if self.modern.pass.is_none() && self.commands.is_empty() {
+            self.batch.as_ref().and_then(|batch| {
+                batch
+                    .depth
+                    .is_none()
+                    .then(|| {
+                        draw.targets.iter().position(|target| {
+                            target.is_some_and(|target| {
+                                batch.target == target.id()
+                                    && batch.color.revision.get() == target.revision()
+                            })
+                        })
+                    })
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        if folded_slot.is_none() {
+            self.flush()?;
+        }
         let depth = draw
             .depth
             .map(|depth| {
@@ -346,26 +415,28 @@ impl Renderer {
                     .map(|resident| (depth.id(), resident))
             })
             .transpose()?;
-        let pending_clear = if self.commands.is_empty()
-            && self.batch.as_ref().is_some_and(|batch| {
-                batch.target == target
-                    && batch.depth.is_none()
-                    && batch.color.revision.get() == draw.target.revision()
-            }) {
-            self.batch.take()
-        } else {
-            self.flush()?;
-            None
-        };
-        let (color, clear) = match pending_clear {
-            Some(batch) => (batch.color, batch.color_clear),
-            None => (self.realize(draw.target, false)?, None),
-        };
+        let mut colors: [Option<ColorAttachment>; COLOR_TARGET_SLOTS] = Default::default();
+        for (slot, image) in draw.targets.into_iter().enumerate() {
+            if let Some(image) = image {
+                colors[slot] = Some(ColorAttachment {
+                    id: image.id(),
+                    resident: self.realize(image, false)?,
+                    clear: None,
+                });
+            }
+        }
+        if let Some(slot) = folded_slot
+            && let Some(batch) = self.batch.take()
+        {
+            colors[slot] = Some(ColorAttachment {
+                id: batch.target,
+                resident: batch.color,
+                clear: batch.color_clear,
+            });
+        }
         self.modern.pass = Some(Pass {
-            target,
-            color,
+            colors,
             depth,
-            clear,
             sampled: HashSet::new(),
         });
         Ok(())
@@ -435,13 +506,27 @@ impl Renderer {
         let Some(batch) = self.modern.pass.take() else {
             return;
         };
-        if self.modern.commands.is_empty() && batch.clear.is_none() {
+        if self.modern.commands.is_empty()
+            && batch
+                .colors
+                .iter()
+                .flatten()
+                .all(|color| color.clear.is_none())
+        {
             return;
         }
         self.modern.draw_ids.flush(&self.queue);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let colors = [Some(batch.color.color_attachment(batch.clear))];
+            let colors = batch.colors.each_ref().map(|color| {
+                color
+                    .as_ref()
+                    .map(|color| color.resident.color_attachment(color.clear))
+            });
+            let color_count = colors
+                .iter()
+                .rposition(Option::is_some)
+                .map_or(0, |slot| slot + 1);
             let depth =
                 batch
                     .depth
@@ -461,7 +546,7 @@ impl Renderer {
                     });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Direct3D modern draws"),
-                color_attachments: &colors,
+                color_attachments: &colors[..color_count],
                 depth_stencil_attachment: depth,
                 ..Default::default()
             });

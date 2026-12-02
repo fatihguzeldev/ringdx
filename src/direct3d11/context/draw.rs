@@ -13,7 +13,7 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 pub(super) struct PreparedDraw {
-    target: Rc<AttachmentState>,
+    targets: [Option<Rc<AttachmentState>>; modern::COLOR_TARGET_SLOTS],
     depth: Option<Rc<AttachmentState>>,
     pipeline: Rc<modern::Pipeline>,
     streams: Vec<Option<modern::VertexStream>>,
@@ -27,7 +27,7 @@ pub(super) struct PreparedDraw {
 
 pub(super) struct ProgramVariant {
     vertex: Rc<dxbc::Shader>,
-    pixel: Rc<dxbc::Shader>,
+    pixel: Option<Rc<dxbc::Shader>>,
     layout: Option<Rc<LayoutState>>,
     pipeline: Rc<modern::Pipeline>,
 }
@@ -38,16 +38,17 @@ impl ContextState {
             .vertex_shader
             .as_ref()
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let pixel = bindings
-            .pixel_shader
-            .as_ref()
-            .ok_or(Error::INVALID_ARGUMENT)?;
+        let pixel = bindings.pixel_shader.as_ref();
         let layout = bindings.layout.as_ref();
         let mut programs = self.programs.borrow_mut();
         if let Some(variant) = programs.iter().find(|variant| {
             variant.pipeline.topology == topology
                 && Rc::ptr_eq(&variant.vertex, vertex)
-                && Rc::ptr_eq(&variant.pixel, pixel)
+                && match (variant.pixel.as_ref(), pixel) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                }
                 && match (variant.layout.as_ref(), layout) {
                     (None, None) => true,
                     (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -63,7 +64,11 @@ impl ContextState {
         ) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let program = dxbc::Pipeline::link(vertex, pixel).map_err(shader_error)?;
+        let program = match pixel {
+            Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
+            None => dxbc::Pipeline::link_without_pixel(vertex),
+        }
+        .map_err(shader_error)?;
         let pipeline = Rc::new(modern::Pipeline {
             source: Rc::from(program.source()),
             inputs: layout.map_or_else(Vec::new, |layout| layout.inputs.clone()),
@@ -93,7 +98,7 @@ impl ContextState {
         programs.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         programs.push(ProgramVariant {
             vertex: vertex.clone(),
-            pixel: pixel.clone(),
+            pixel: pixel.cloned(),
             layout: layout.cloned(),
             pipeline: pipeline.clone(),
         });
@@ -105,17 +110,13 @@ impl ContextState {
         if let Some(prepared) = &bindings.prepared {
             return Ok(Some(prepared.clone()));
         }
-        if bindings.targets[1..].iter().any(Option::is_some)
-            || bindings.targets[0].is_none() && bindings.depth.is_some()
-        {
-            return Err(Error::UNSUPPORTED);
-        }
-        let (Some(target), Some(viewport), Some(topology)) =
-            (&bindings.targets[0], bindings.viewport, bindings.topology)
-        else {
+        let (Some(viewport), Some(topology)) = (bindings.viewport, bindings.topology) else {
             return Ok(None);
         };
-        if viewport.width == 0.0 || viewport.height == 0.0 {
+        if viewport.width == 0.0
+            || viewport.height == 0.0
+            || (bindings.targets.iter().all(Option::is_none) && bindings.depth.is_none())
+        {
             return Ok(None);
         }
         let pipeline = self.program(&bindings, topology)?;
@@ -181,7 +182,7 @@ impl ContextState {
             return Err(Error::INVALID_ARGUMENT);
         }
         let prepared = Rc::new(PreparedDraw {
-            target: target.clone(),
+            targets: bindings.targets.clone(),
             depth: bindings.depth.clone(),
             pipeline,
             streams,
@@ -203,6 +204,13 @@ impl ContextState {
             output: bindings.output.prepare(
                 bindings.cull,
                 bindings.depth.as_ref().map(|depth| depth.image().format()),
+                bindings
+                    .targets
+                    .iter()
+                    .flatten()
+                    .next()
+                    .or(bindings.depth.as_ref())
+                    .map_or(1, |view| view.image().sample_count()),
             ),
         });
         bindings.prepared = Some(prepared.clone());
@@ -309,7 +317,9 @@ impl ImmediateContext {
         };
         renderer
             .draw_modern(&modern::Draw {
-                target: prepared.target.image(),
+                targets: std::array::from_fn(|slot| {
+                    prepared.targets[slot].as_ref().map(|view| view.image())
+                }),
                 depth: prepared.depth.as_ref().map(|depth| depth.image()),
                 pipeline: &prepared.pipeline,
                 streams: &prepared.streams,

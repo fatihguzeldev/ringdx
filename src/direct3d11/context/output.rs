@@ -145,6 +145,7 @@ impl OutputBindings {
         &self,
         cull_override: Option<Cull>,
         depth: Option<crate::graphics::PixelFormat>,
+        samples: u32,
     ) -> DrawOutput {
         let rasterizer = self.rasterizer.as_deref().copied().unwrap_or_default();
         let depth_state = self.depth.as_deref().copied().unwrap_or_default();
@@ -158,7 +159,10 @@ impl OutputBindings {
             },
             blend: blend.blend,
             write_mask: [blend.write_mask, 0, 0, 0],
-            sample_mask: self.sample_mask.unwrap_or(u32::MAX) & 1,
+            sample_mask: self.sample_mask.unwrap_or(u32::MAX)
+                & u32::MAX
+                    .checked_shr(32u32.saturating_sub(samples))
+                    .unwrap_or(0),
             ..Default::default()
         };
         if depth.is_some() && depth_state.depth_enable {

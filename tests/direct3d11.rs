@@ -61,7 +61,7 @@ impl Renderer for TestRenderer {
     }
     fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> Result<(), RenderError> {
         self.modern_draws.push(CapturedDraw {
-            target: draw.target.id(),
+            target: draw.attachments().next().unwrap().id(),
             depth: draw.depth.map(Image::id),
             raster: draw.raster.clone(),
             depth_bias_slope: draw.depth_bias_slope,

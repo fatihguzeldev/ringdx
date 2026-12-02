@@ -113,9 +113,6 @@ pub(super) fn validate(
 ) -> Result<Validated> {
     let view = draw.viewport;
     let extent = limits.max_texture_dimension_2d as f32;
-    if draw.target.sample_count() != 1 || !draw.target.format().rgba8_target() {
-        return Err(RenderError::Unsupported);
-    }
     if ![view.x, view.y, view.width, view.height, view.near, view.far]
         .into_iter()
         .all(f32::is_finite)

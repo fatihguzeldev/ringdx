@@ -1152,6 +1152,60 @@ impl Probe {
                 map.unmap().map_err(js)?;
             }
         }
+        let desc = BufferDesc {
+            byte_width: 25 * 16,
+            bind: BufferBind::RENDER_TARGET,
+            usage: BufferUsage::Default,
+        };
+        let guard = [0.75f32; 4].map(f32::to_bits);
+        let initial = [guard; 25];
+        let wide = device.create_buffer(desc, Some(bytemuck::bytes_of(&initial))).map_err(js)?;
+        let stage = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let slots: Vec<_> = (0..8).map(|slot| {
+            device.create_buffer_render_target_view(&wide, F::Rgba32Float, 1 + slot * 3..4 + slot * 3)
+        }).collect::<Result<_, _>>().map_err(js)?;
+        ctx.set_render_target_slots(&std::array::from_fn::<_, 8, _>(|slot| Some(&slots[slot])), None).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::wide_render_targets_pixel_shader()).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let statistics = device.create_pipeline_statistics_query().ok();
+        for stats in [None, statistics.as_ref()] {
+            ctx.update_buffer(&wide, bytemuck::bytes_of(&initial)).map_err(js)?;
+            if let (Some(stats), Some(count)) = (stats, counted.as_ref()) {
+                ctx.begin_pipeline_statistics(stats).map_err(js)?;
+                ctx.begin_occlusion_query(count).map_err(js)?;
+            }
+            ctx.draw(renderer, 3, 0).map_err(|error| js(format!("128-byte MRT draw statistics={}: {error:?}", stats.is_some())))?;
+            if let (Some(stats), Some(count)) = (stats, counted.as_ref()) {
+                ctx.end_occlusion_query(renderer, count).map_err(js)?;
+                ctx.end_pipeline_statistics(renderer, stats).map_err(js)?;
+            }
+            ctx.copy_buffer_with_renderer(renderer, &stage, &wide).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+            let mut expected = initial;
+            for slot in 0..8 {
+                let dst = &mut expected[2 + slot * 3];
+                dst[..2].copy_from_slice(&[((slot + 1) as f32 / 8.0).to_bits(), 0.5f32.to_bits()]);
+                if slot != 2 { dst[2..].copy_from_slice(&[0, 1.0f32.to_bits()]); }
+            }
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("128-byte MRT writes with statistics={}: {:?}", stats.is_some(), map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            if let (Some(stats), Some(count)) = (stats, counted.as_ref()) {
+                let expected = ringdx::direct3d11::PipelineStatistics {
+                    ia_vertices: 3, ia_primitives: 1, vs_invocations: 3,
+                    clipping_invocations: 1, clipping_primitives: 2, ps_invocations: 1,
+                    ..Default::default()
+                };
+                let measured = ctx.get_pipeline_statistics(stats).map_err(js)?;
+                let covered = ctx.get_occlusion_query_data(count).map_err(js)?;
+                if measured != Some(expected) || covered != Some(1) {
+                    return Err(js(format!("MRT query counts: {measured:?}, covered={covered:?}")));
+                }
+            }
+        }
         Ok(())
     }
 }

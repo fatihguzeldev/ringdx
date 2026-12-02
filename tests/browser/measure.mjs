@@ -437,6 +437,28 @@ async function run() {
   await verify(candidate, "verify_modern_outputs");
   await verify(candidate, "verify_d3d11_clip_distances");
   await verify(candidate, "verify_modern_buffer_targets");
+  const attachmentBudget = 64;
+  if (adapter.limits.maxColorAttachmentBytesPerSample > attachmentBudget) {
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function (descriptor) {
+      const requiredLimits = {
+        ...descriptor.requiredLimits,
+        maxColorAttachmentBytesPerSample: attachmentBudget,
+      };
+      return requestDevice.call(this, { ...descriptor, requiredLimits });
+    };
+    let limited;
+    try {
+      limited = await setup(document.createElement("canvas"));
+    } finally {
+      GPUAdapter.prototype.requestDevice = requestDevice;
+    }
+    try {
+      await verify(limited, "verify_modern_buffer_targets");
+    } finally {
+      limited.free();
+    }
+  }
   await verify(candidate, "verify_d3d11_centroid_helper_lanes");
   let geometrySubmissions = 0;
   const submit = GPUQueue.prototype.submit;

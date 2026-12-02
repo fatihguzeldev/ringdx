@@ -280,7 +280,57 @@ fn indirect_argument_range(
     Ok(offset..end)
 }
 
+fn native_color_format(
+    pixel: PixelFormat,
+    features: wgpu::Features,
+) -> Option<wgpu::TextureFormat> {
+    if let PixelFormat::Typed(format) = pixel {
+        super::typed::Layout::color_attachment(format, features).map(|(format, _)| format)
+    } else if pixel.rgba8_target() {
+        Some(if pixel.is_srgb() {
+            image::COLOR.add_srgb_suffix()
+        } else {
+            image::COLOR
+        })
+    } else {
+        None
+    }
+}
+
+fn native_color_bytes(bytes: u32, format: wgpu::TextureFormat) -> Option<u32> {
+    let alignment = format.target_component_alignment()?;
+    Some(bytes.next_multiple_of(alignment) + format.target_pixel_byte_cost()?)
+}
+
 impl Renderer {
+    fn exceeds_native_color_budget(&self, draw: &Draw<'_>) -> bool {
+        let capacity = self.limits.max_color_attachment_bytes_per_sample;
+        // Every native color texel uses at most sixteen bytes and its alignment divides sixteen.
+        let max_targets = capacity / 16;
+        if max_targets >= COLOR_TARGET_SLOTS as u32
+            || draw
+                .targets
+                .iter()
+                .skip(max_targets as usize)
+                .all(Option::is_none)
+        {
+            return false;
+        }
+        let mut bytes = 0;
+        for target in draw.targets.iter().flatten() {
+            let Some(total) = native_color_format(target.format(), self.features)
+                .and_then(|format| native_color_bytes(bytes, format))
+            else {
+                return false;
+            };
+            if total > capacity {
+                return true;
+            }
+            bytes = total;
+        }
+        false
+    }
+
     fn uses_software_raster(
         &self,
         draw: &Draw<'_>,
@@ -350,6 +400,7 @@ impl Renderer {
             || (draw.pipeline.forces_early_depth_stencil()
                 && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target
+            || self.exceeds_native_color_budget(draw)
             || uniforms::needs_buffer_packing(draw, self, wide_varyings && captured)
     }
 
@@ -837,20 +888,8 @@ impl Renderer {
             let Some(target) = target else {
                 continue;
             };
-            let pixel = target.format();
-            let format = if let PixelFormat::Typed(typed) = pixel {
-                crate::webgpu::typed::Layout::color_attachment(typed, features)
-                    .ok_or(RenderError::Unsupported)?
-                    .0
-            } else if pixel.rgba8_target() {
-                if pixel.is_srgb() {
-                    image::COLOR.add_srgb_suffix()
-                } else {
-                    image::COLOR
-                }
-            } else {
-                return Err(RenderError::Unsupported);
-            };
+            let format =
+                native_color_format(target.format(), features).ok_or(RenderError::Unsupported)?;
             if let Some(component) = target_components[slot] {
                 use crate::shaders::dxbc::ComponentType;
                 let sample = format.sample_type(None, Some(features));
@@ -871,13 +910,8 @@ impl Renderer {
             {
                 return Err(RenderError::Unsupported);
             }
-            let alignment = format
-                .target_component_alignment()
-                .ok_or(RenderError::Unsupported)?;
-            let byte_cost = format
-                .target_pixel_byte_cost()
-                .ok_or(RenderError::Unsupported)?;
-            attachment_bytes = attachment_bytes.next_multiple_of(alignment) + byte_cost;
+            attachment_bytes =
+                native_color_bytes(attachment_bytes, format).ok_or(RenderError::Unsupported)?;
             colors[slot] = Some(format);
         }
         if attachment_bytes > self.limits.max_color_attachment_bytes_per_sample {

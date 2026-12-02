@@ -1390,10 +1390,10 @@ impl Render for Renderer {
         }
         match operation {
             TextureMutation::ClearColor(target, color) => {
-                self.clear_predicated(target, Some(color), None, None, predicate)
+                self.clear_with_shader(target, Some(color), None, None, Some(predicate))
             }
             TextureMutation::ClearDepthStencil(target, depth, stencil) => {
-                self.clear_predicated(target, None, depth, stencil, predicate)
+                self.clear_with_shader(target, None, depth, stencil, Some(predicate))
             }
             TextureMutation::Copy {
                 source,
@@ -1501,6 +1501,9 @@ impl Render for Renderer {
                 return Err(RenderError::Unsupported);
             }
             let mut values = clear.color.ok_or(RenderError::InvalidCall)?;
+            if typed == Some(crate::graphics::TypedFormat::Rgb10A2Uint) {
+                return self.clear_with_shader(clear.target, Some(values), None, None, None);
+            }
             if let Some(format) = typed
                 && format.packed16_channels().is_some()
             {

@@ -15,24 +15,25 @@ struct Key {
 pub(in crate::webgpu) struct Pipelines(HashMap<Key, wgpu::RenderPipeline>);
 
 impl Renderer {
-    pub(in crate::webgpu) fn clear_predicated(
+    pub(in crate::webgpu) fn clear_with_shader(
         &mut self,
         target: &Image,
         color: Option<[f32; 4]>,
         depth: Option<f32>,
         stencil: Option<u8>,
-        predicate: &Predicate,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         if self.uses_packed_samples(target)
             || crate::webgpu::software::emulates_color(target.format())
         {
             return if let Some(color) = color {
-                self.clear_software_color(target, color, Some(predicate))
+                self.clear_software_color(target, color, predicate)
             } else {
-                self.clear_software_depth(target, depth, stencil, Some(predicate))
+                self.clear_software_depth(target, depth, stencil, predicate)
             };
         }
-        let resource = self.realize(target, false)?;
+        self.flush()?;
+        let resource = self.realize(target, predicate.is_none() && color.is_some())?;
         let format = if target.format().is_srgb() {
             resource.gpu.texture.format().add_srgb_suffix()
         } else {
@@ -77,7 +78,7 @@ impl Renderer {
                     }
                 }
             }
-            let color = color.map(|value| match sample {
+            let mut color = color.map(|value| match sample {
                 Some(wgpu::TextureSampleType::Uint) => {
                     crate::graphics::typed_format::integer_rtv_clear(value, false) as u32
                 }
@@ -86,13 +87,20 @@ impl Renderer {
                 }
                 _ => value.to_bits(),
             });
+            if format == wgpu::TextureFormat::Rgb10a2Uint {
+                for (value, max) in color.iter_mut().zip([1023, 1023, 1023, 3]) {
+                    *value = (*value).min(max);
+                }
+            }
             words[..4].copy_from_slice(&color);
         }
         if let Some(depth) = depth {
             let depth = crate::webgpu::depth::native_clear_value(target.format(), depth);
             words[4] = depth.to_bits();
         }
-        let argument = self.guard_arguments(predicate, Arguments::Direct(&[3, 1, 0, 0]))?;
+        let arguments = predicate
+            .map(|predicate| self.guard_arguments(predicate, Arguments::Direct(&[3, 1, 0, 0])))
+            .transpose()?;
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -137,7 +145,11 @@ impl Renderer {
             if let Some(stencil) = stencil {
                 pass.set_stencil_reference(u32::from(stencil));
             }
-            pass.draw_indirect(&argument, 0);
+            if let Some(arguments) = &arguments {
+                pass.draw_indirect(arguments, 0);
+            } else {
+                pass.draw(0..3, 0..1);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.stats.batches += 1;

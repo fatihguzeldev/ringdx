@@ -1933,5 +1933,44 @@ async fn verify_integer_render_targets(
             }
         }
     }
+    let packed = Texture2DDesc {
+        format: PixelFormat::Typed(TypedFormat::Rgb10A2Uint),
+        ..desc
+    };
+    let texture = device.create_texture_2d(packed, None).map_err(js)?;
+    let view = device.create_render_target_view(&texture).map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                bind: TextureBind(0),
+                ..packed
+            },
+            None,
+        )
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &view, [1023., 509., 640., 3.])
+        .map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &staging, &texture)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    let word = (1023u32 | 509 << 10 | 640 << 20 | 3 << 30).to_le_bytes();
+    if !map
+        .bytes()
+        .unwrap()
+        .chunks_exact(4)
+        .all(|texel| texel == word)
+    {
+        return Err(js(format!(
+            "R10G10B10A2_UINT clear lost packed bits: {:?}",
+            map.bytes()
+        )));
+    }
+    map.unmap().map_err(js)?;
     Ok(())
 }

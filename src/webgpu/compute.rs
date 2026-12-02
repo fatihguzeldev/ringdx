@@ -10,7 +10,8 @@ use crate::{
     },
     shaders::dxbc::{
         CAPTURE_SRV_ARENA_BINDING, COHERENT_GROUPS_BINDING, COMPUTE_BOUNDS_COUNT, ComputeShader,
-        ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, StorageAccess, StorageUse,
+        ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, SampledResources,
+        StorageAccess, StorageUse, enable_sampled_atlas_source,
     },
 };
 use std::{
@@ -34,6 +35,7 @@ type PipelineKey = (
     *const ComputeShader,
     typed::Layout,
     sampled::SamplerSettings,
+    bool,
 );
 
 #[derive(Default)]
@@ -204,6 +206,7 @@ impl Renderer {
         let typed = typed::Inputs::new(self, dispatch)?;
         typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
+        let atlas = sampled::needs_atlas(shader.textures(), &self.limits);
         let storage = shader.storage_buffers().len() as u32;
         let atomics = typed.atomic_buffer_count();
         let constants = shader
@@ -214,7 +217,7 @@ impl Renderer {
             + u32::from(shader.uses_texture_metadata())
             + u32::from(shader.needs_coherent_groups())
             + typed.uniform_count();
-        let fixed_storage = u32::from(uses_counters(shader)) + atomics;
+        let fixed_storage = u32::from(uses_counters(shader)) + atomics + u32::from(atlas);
         let capture_srvs = shader.capture_srvs();
         let (spilled, packed_capture) = match uniforms::spill(
             &self.limits,
@@ -340,14 +343,15 @@ impl Renderer {
         for image in typed.images() {
             self.realize(image, false)?;
         }
-        let sampler_biases = sampled::SamplerSettings::compute(
+        let sampler_biases = sampled::SamplerSettings::compute_atlas(
             shader,
             TextureBindings {
                 textures: dispatch.textures,
                 samplers: dispatch.samplers,
             },
+            atlas,
         );
-        let key = (Rc::as_ptr(shader), typed.layout(), sampler_biases);
+        let key = (Rc::as_ptr(shader), typed.layout(), sampler_biases, atlas);
         let compiled = self.compute.pipeline(
             &self.device,
             shader,
@@ -414,7 +418,9 @@ impl Renderer {
             image_group = Some(group);
         }
         let sampled = sampled_layout
-            .map(|layout| self.compute_shader_resources(dispatch, &layout, raster_samples))
+            .map(|layout| {
+                self.compute_shader_resources_atlas(dispatch, &layout, raster_samples, atlas)
+            })
             .transpose()?;
         let statistics = statistics::Command::prepare(
             self,
@@ -523,12 +529,14 @@ impl Renderer {
         shader: &Rc<ComputeShader>,
         bindings: TextureBindings<'_>,
     ) {
-        let biases = sampled::SamplerSettings::compute(shader, bindings);
-        if let Some(compiled) =
-            self.compute
-                .pipelines
-                .get_mut(&(Rc::as_ptr(shader), typed::Layout::default(), biases))
-        {
+        let atlas = sampled::needs_atlas(shader.textures(), &self.limits);
+        let biases = sampled::SamplerSettings::compute_atlas(shader, bindings, atlas);
+        if let Some(compiled) = self.compute.pipelines.get_mut(&(
+            Rc::as_ptr(shader),
+            typed::Layout::default(),
+            biases,
+            atlas,
+        )) {
             compiled.last = None;
         }
     }
@@ -777,7 +785,7 @@ impl State {
         physical_storage: &[StorageUse],
         packed_capture: bool,
     ) -> Result<&mut Compiled> {
-        let (_, storage_layout, biases) = key;
+        let (_, storage_layout, biases, atlas) = key;
         if !self.pipelines.contains_key(key) {
             if self.pipelines.len() >= 64 {
                 self.pipelines
@@ -842,7 +850,7 @@ impl State {
                 label: Some("Direct3D compute resource layout"),
                 entries: &entries,
             });
-            let sampled = sampled::compute_layout(device, shader);
+            let sampled = sampled::compute_layout_atlas(device, shader, *atlas);
             let typed = typed::layout(device, storage_layout, shader.storage_textures());
             let groups = [Some(&layout), typed.as_ref(), sampled.as_ref()];
             let group_count = if sampled.is_some() {
@@ -876,6 +884,9 @@ impl State {
             }
             if spilled != 0 {
                 source = uniforms::storage_source(&source, spilled).into();
+            }
+            if *atlas {
+                source = enable_sampled_atlas_source(source);
             }
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Direct3D compute shader"),
@@ -1014,24 +1025,17 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     {
         return Err(RenderError::Unsupported);
     }
-    if (shader.uses_texture_metadata() || !shader.samplers().is_empty())
-        && (limits.max_bind_groups <= crate::graphics::modern::SAMPLED_RESOURCE_GROUP
-            || shader.textures().len() as u32 > limits.max_sampled_textures_per_shader_stage
-            || shader.samplers().len() as u32 > limits.max_samplers_per_shader_stage
-            || shader
-                .textures()
-                .iter()
-                .any(|texture| texture.binding() >= limits.max_bindings_per_bind_group)
-            || shader
-                .samplers()
-                .iter()
-                .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
-            || shader.uses_texture_metadata()
-                && crate::graphics::modern::TEXTURE_LOAD_DEFAULTS_BINDING
-                    >= limits.max_bindings_per_bind_group)
-    {
-        return Err(RenderError::Unsupported);
-    }
+    sampled::validate_stage_layout_atlas(
+        limits,
+        SampledResources {
+            textures: shader.textures(),
+            samplers: shader.samplers(),
+            pairs: shader.sample_pairs(),
+            uses_texture_load: shader.uses_texture_load(),
+        },
+        0,
+        sampled::needs_atlas(shader.textures(), limits),
+    )?;
     if active_counters(dispatch).any(|(slot, counter)| {
         dispatch
             .unordered_access

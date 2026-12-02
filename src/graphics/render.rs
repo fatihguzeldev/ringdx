@@ -401,6 +401,9 @@ pub trait Renderer {
     fn device_limits(&self) -> DeviceLimits {
         DeviceLimits::default()
     }
+    fn is_fallback_adapter(&self) -> Option<bool> {
+        None
+    }
 
     fn image_resident(&self, _image: &Image) -> bool {
         false

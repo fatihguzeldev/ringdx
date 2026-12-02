@@ -440,6 +440,15 @@ pub fn pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn integer_target_pixel_shader(signed: bool, value: [u32; 4]) -> Vec<u8> {
+    integer_target_signature(solid_target(value), signed)
+}
+
+#[allow(dead_code)]
+pub fn color_target_pixel_shader(value: [f32; 4]) -> Vec<u8> {
+    solid_target(value.map(f32::to_bits))
+}
+
+fn solid_target(value: [u32; 4]) -> Vec<u8> {
     let [x, y, z, w] = value;
     let instructions = [
         0x0300_0065,
@@ -455,10 +464,7 @@ pub fn integer_target_pixel_shader(signed: bool, value: [u32; 4]) -> Vec<u8> {
         w,
         0x0100_003e,
     ];
-    integer_target_signature(
-        shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions),
-        signed,
-    )
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
 }
 
 fn integer_target_signature(mut bytes: Vec<u8>, signed: bool) -> Vec<u8> {

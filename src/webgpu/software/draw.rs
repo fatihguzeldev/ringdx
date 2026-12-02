@@ -168,7 +168,6 @@ impl Renderer {
             || draw.raster.fill != FillMode::Solid
             || draw.raster.depth_bias != 0
             || draw.depth_bias_slope != 0.0
-            || draw.alpha_to_coverage
             || draw.targets[1..].iter().any(Option::is_some)
             || draw.targets[0].is_some_and(|image| color_kind(image.format()).is_none())
         {
@@ -189,6 +188,14 @@ impl Renderer {
         }
         let first_attachment = draw.attachments().next().ok_or(RenderError::InvalidCall)?;
         let samples = first_attachment.sample_count();
+        if draw.alpha_to_coverage
+            && samples > 1
+            && (draw.pipeline.pixel_target_write_masks()[0] & 8 == 0
+                || draw.pipeline.pixel_target_components()[0]
+                    != Some(crate::shaders::dxbc::ComponentType::Float))
+        {
+            return Err(RenderError::Unsupported);
+        }
         if samples != SAMPLES
             && draw.targets[0].is_some_and(|image| !super::native::supports(image.format()))
         {
@@ -635,6 +642,11 @@ fn params(
     words.extend(draw.blend_constant.map(f32::to_bits));
     words.extend([first, bounded, 0, 0]);
     words.extend(color_layout.map_or([8; 4], |layout| layout.widths));
-    words.extend([color_layout.map_or(1, ColorLayout::words), 0, 0, 0]);
+    words.extend([
+        color_layout.map_or(1, ColorLayout::words),
+        u32::from(draw.alpha_to_coverage && attachment.sample_count() > 1),
+        0,
+        0,
+    ]);
     words
 }

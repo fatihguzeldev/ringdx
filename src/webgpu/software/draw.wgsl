@@ -74,6 +74,13 @@ fn software_stencil(clockwise: bool) -> RasterStencil {
     return RasterStencil(state.x != 0u, state.y, state.z, state.w, ops.x, ops.y, ops.z, ops.w);
 }
 
+fn alpha_coverage(bits: u32, samples: u32) -> u32 {
+    let alpha = bitcast<f32>(bits);
+    if !(alpha > 0.0) { return 0u; }
+    let covered = u32(round(min(alpha, 1.0) * f32(samples)));
+    return (1u << covered) - 1u;
+}
+
 fn software_pixel(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     if any(pixel >= draw_params.scissor.zw) { return 0u; }
@@ -82,6 +89,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let full_mask = (1u << samples) - 1u;
     let base = (pixel.x + pixel.y * draw_params.draw_state.x) * samples;
     let has_color = draw_params.color_state.x != 0u;
+    let alpha_to_coverage = draw_params.color_words.y != 0u;
     let depth_format = draw_params.depth_state.x;
     let has_depth = depth_format != RASTER_DEPTH_NONE;
     let depth_words = u32(draw_params.depth_range.z);
@@ -159,6 +167,10 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             pixel_result = software_fragment(row, representative, original_w, center, centroid, center);
             if !pixel_result.survives { continue; }
             shader_colors[0] = pixel_result.colors[0];
+            if alpha_to_coverage {
+                covered &= alpha_coverage(shader_colors[0].a, samples);
+                if covered == 0u { continue; }
+            }
         }
         var remaining = covered;
         while remaining != 0u {
@@ -170,7 +182,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             let location = raster_sample(vec2<i32>(pixel), samples, index);
             if sample_frequency {
                 let result = software_fragment(row, triangle, original_w, center, centroid, location);
-                if !result.survives {
+                if !result.survives
+                    || (alpha_to_coverage && (alpha_coverage(result.colors[0].a, samples) & bit) == 0u) {
                     covered &= ~bit;
                     continue;
                 }

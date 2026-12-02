@@ -357,6 +357,54 @@ impl Probe {
         }
         ctx.set_shader_resource(ShaderStage::Pixel, 4, None)
             .map_err(js)?;
+        let a2c = device
+            .create_blend_state_targets(ringdx::direct3d11::BlendTargetsDesc {
+                alpha_to_coverage: true,
+                ..Default::default()
+            })
+            .map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+        for (alpha, mask, count, expected) in [
+            (0., u32::MAX, 0, [255, 0, 0, 255]),
+            (0.5, 0x55, 8, [191, 64, 0, 223]),
+            (1., u32::MAX, 32, [0, 255, 0, 255]),
+            (f32::NAN, u32::MAX, 0, [255, 0, 0, 255]),
+        ] {
+            let blend_pixel = device
+                .create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([
+                    0., 1., 0., alpha,
+                ]))
+                .map_err(js)?;
+            ctx.set_pixel_shader(Some(&blend_pixel)).map_err(js)?;
+            ctx.set_blend_state(Some(&a2c), None, mask).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let map = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if map
+                .bytes()
+                .unwrap()
+                .chunks_exact(4)
+                .any(|color| color != expected)
+                || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(count)
+            {
+                return Err(js(format!(
+                    "8x alpha-to-coverage at {alpha}: pixels {:?} and samples {:?}, expected {expected:?} and {count}",
+                    map.bytes().unwrap(),
+                    ctx.get_occlusion_query_data(&query).map_err(js)?,
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         for (samples, depth_format, expected) in [
             (1, PixelFormat::Z24S8, [0, 255, 0, 255]),

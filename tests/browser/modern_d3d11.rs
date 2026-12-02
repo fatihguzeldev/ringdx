@@ -671,6 +671,74 @@ async fn verify_dxbc_texture(
         }
         map.unmap().map_err(js)?;
     }
+
+    let loads = device
+        .create_pixel_shader(&modern_shader_bytes::load_pixel_shader(
+            3,
+            [u32::MAX, 0, 0, 0],
+        ))
+        .map_err(js)?;
+    context.set_pixel_shader(Some(&loads)).map_err(js)?;
+    let source = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                format: PixelFormat::R8Unorm,
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            Some(&[data(&[37], 1)]),
+        )
+        .map_err(js)?;
+    let narrow = device
+        .create_shader_resource_view(&source, 0, 1)
+        .map_err(js)?;
+    let output_desc = Texture2DDesc {
+        width,
+        height,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let output = device.create_texture_2d(output_desc, None).map_err(js)?;
+    let output_view = device.create_render_target_view(&output).map_err(js)?;
+    let read = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..output_desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    context.set_render_target(Some(&output_view)).map_err(js)?;
+    for (view, alpha) in [(Some(&narrow), 255), (None, 0)] {
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, view)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &output_view, [1., 0., 0., 0.5])
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &read, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let at = (height as usize - 2) * map.row_pitch() as usize + 4;
+        if map.bytes().unwrap()[at..at + 4] != [0, 0, 0, alpha] {
+            return Err(js(
+                "out-of-bounds D3D11 texture load returned the wrong default channel",
+            ));
+        }
+        map.unmap().map_err(js)?;
+    }
     let event = device.create_event_query().map_err(js)?;
     context.end_event(renderer, &event).map_err(js)?;
     renderer.wait().await.map_err(js)?;

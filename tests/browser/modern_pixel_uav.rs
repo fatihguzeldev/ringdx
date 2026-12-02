@@ -4,7 +4,7 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
-                MapMode, OutputUav, OutputUavSlot, RasterizerDesc, Texture2DDesc, TextureBind,
+                MapMode, OutputUav, OutputUavSlot, RasterizerDesc, Texture2DDesc, TextureBind, TextureData,
                 TextureUsage, UavCounter,
             },
             dxgi::{AdapterDesc, Factory},
@@ -302,14 +302,16 @@ impl Probe {
                 bind: TextureBind::UNORDERED_ACCESS,
                 usage: TextureUsage::Default,
             };
-            let create = |desc| {
-                if array {device.create_texture_2d_array(desc, 3, None)}
-                else {device.create_texture_2d(desc, None)}
+            let create = |desc, data| {
+                if array {device.create_texture_2d_array(desc, 3, data)}
+                else {device.create_texture_2d(desc, data)}
             };
-            let texture = create(typed_desc).map_err(js)?;
+            let guard = [0xabc1_2345u32, 0];
+            let data = [TextureData { bytes: bytemuck::bytes_of(&guard), row_pitch: 8 }; 3];
+            let texture = create(typed_desc, Some(&data[..if array { 3 } else { 1 }])).map_err(js)?;
             let staging = create(Texture2DDesc {
                 bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..typed_desc
-            }).map_err(js)?;
+            }, None).map_err(js)?;
             let view = device.create_texture_unordered_access_view_at_layers(
                 &texture, 0, if array {1..3} else {0..1}
             ).map_err(js)?;
@@ -335,7 +337,7 @@ impl Probe {
             for layer in 0..texture.array_size() {
                 let map = context.map_texture_2d(renderer, &staging, 0, layer, MapMode::Read).await.map_err(js)?;
                 let expected = if layer == changed_layer {written} else {0};
-                if &map.bytes().unwrap()[..8] != bytemuck::bytes_of(&[0u32, expected]) {
+                if &map.bytes().unwrap()[..8] != bytemuck::bytes_of(&[guard[0], expected]) {
                     return Err(js(format!("Pixel typed UAV mutated wrong texel or slice {layer}: {:?}", map.bytes())));
                 }
                 map.unmap().map_err(js)?;

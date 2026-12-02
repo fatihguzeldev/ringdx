@@ -108,7 +108,7 @@ impl Renderer {
         inputs.validate_budget(self, 0, 0)?;
         self.flush()?;
         for plane in inputs.images() {
-            self.realize(plane, true)?;
+            self.realize(plane, false)?;
         }
         Ok(Some(inputs))
     }

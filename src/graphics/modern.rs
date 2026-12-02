@@ -715,6 +715,7 @@ pub struct TextureView {
     pub dimension: TextureDimension,
     pub depth_or_array_layers: u32,
     pub srgb: bool,
+    pub resource_min_lod: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -4,7 +4,7 @@ use super::{
     EventQuery, FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout,
     OcclusionPredicate, OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result,
     SamplerState, ShaderResourceView, StreamOutputStatisticsQuery, Texture2D, TextureData,
-    TimestampQuery, VertexShader,
+    TextureResource, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, OutputTargets, OutputUavRange, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -37,6 +37,7 @@ enum Command {
     StreamOutputs(stream_output::Targets),
     Predication(Predication),
     UavCounter(BufferMemory, u32),
+    ResourceMinLod(TextureResource, f32),
 }
 
 enum Work {
@@ -172,6 +173,26 @@ impl DeferredContext {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         self.commands.push(command);
         Ok(())
+    }
+
+    pub fn set_resource_min_lod(&mut self, texture: &TextureResource, lod: f32) -> Result<()> {
+        self.context.check_resource_min_lod(texture, lod)?;
+        self.record(Command::ResourceMinLod(texture.clone(), lod))
+    }
+
+    pub fn resource_min_lod(&self, texture: &TextureResource) -> Result<f32> {
+        let current = self.context.resource_min_lod(texture)?;
+        Ok(self
+            .commands
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                Command::ResourceMinLod(resource, lod) if resource.same_allocation(texture) => {
+                    Some(*lod)
+                }
+                _ => None,
+            })
+            .unwrap_or(current))
     }
 
     pub fn end_event(&mut self, event: &EventQuery) -> Result<()> {
@@ -832,6 +853,9 @@ impl<'a> Replay<'a> {
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
                 Command::UavCounter(memory, value) => {
                     memory.replace_cpu_contents(Rc::from(value.to_le_bytes()))
+                }
+                Command::ResourceMinLod(texture, lod) => {
+                    self.context.set_resource_min_lod(texture, *lod)?
                 }
                 Command::Predication(binding) => {
                     if !binding.valid() {

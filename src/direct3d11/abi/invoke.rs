@@ -482,6 +482,27 @@ impl Process {
                 let layout = self.input_layout(host, args[0])?;
                 call!(set_input_layout(layout.as_ref()))?;
             }
+            ContextMethod::SetResourceMinLOD | ContextMethod::GetResourceMinLOD => {
+                use crate::direct3d11::TextureResource;
+                let set = method == ContextMethod::SetResourceMinLOD;
+                args.count(if set { 2 } else { 1 })?;
+                let texture = match self.get(host, args[0], Interface::Resource)? {
+                    Object::Texture2D(texture) if texture.is_one_dimensional() => {
+                        TextureResource::Texture1D(texture)
+                    }
+                    Object::Texture2D(texture) => TextureResource::Texture2D(texture),
+                    Object::Texture3D(texture) => TextureResource::Texture3D(texture),
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                };
+                if set {
+                    if !texture.allows_guest_min_lod() {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    call!(set_resource_min_lod(&texture, f32::from_bits(args.u32(1))))?;
+                } else {
+                    return Ok(call!(resource_min_lod(&texture))?.to_bits().into());
+                }
+            }
             ContextMethod::IAGetInputLayout => {
                 args.count(1)?;
                 let layout = match &context {

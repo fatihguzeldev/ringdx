@@ -16,6 +16,7 @@ pub use array::{Texture1D, Texture1DDesc};
 mod cast;
 pub(super) use cast::ColorFamily;
 mod depth;
+mod lod;
 mod mapping;
 pub use mapping::TextureMapping;
 mod transfer;
@@ -92,6 +93,8 @@ pub(super) struct Allocation {
     pub(super) typeless_color: Option<ColorFamily>,
     pub(super) sample_pattern: SamplePattern,
     pub(super) guest_generate_mips: Option<bool>,
+    pub(super) guest_resource_clamp: bool,
+    pub(super) min_lod: std::cell::Cell<f32>,
     pub(super) shared: Option<Rc<super::sharing::SharedTexture>>,
     dimension: TextureDimension,
     layers: u32,
@@ -225,6 +228,8 @@ impl Device {
                 typeless_color: shared.family,
                 sample_pattern: shared.sample_pattern,
                 guest_generate_mips: Some(false),
+                guest_resource_clamp: false,
+                min_lod: Default::default(),
                 dimension: TextureDimension::D2,
                 layers: 1,
                 shared: Some(shared),
@@ -490,6 +495,8 @@ impl Device {
             typeless_color: None,
             sample_pattern: pattern,
             guest_generate_mips: None,
+            guest_resource_clamp: false,
+            min_lod: Default::default(),
             shared: None,
             dimension,
             layers,

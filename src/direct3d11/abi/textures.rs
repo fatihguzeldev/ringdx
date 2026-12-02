@@ -18,6 +18,7 @@ use std::{ops::Range, rc::Rc};
 
 const GENERATE_MIPS: u32 = 1;
 const SHARED: u32 = 2;
+const RESOURCE_CLAMP: u32 = 0x80;
 
 impl Process {
     pub(super) fn create_texture(
@@ -47,6 +48,7 @@ impl Process {
             return Err(Error::UNSUPPORTED);
         }
         let generate_mips = descriptor.generate_mips()?;
+        let resource_clamp = descriptor.resource_clamp()?;
         let shared = matches!(&descriptor, Descriptor::Two(two) if two.misc & SHARED != 0);
         let family = descriptor.color_family();
         let initial = descriptor.initial_data(host, args[1])?;
@@ -67,7 +69,7 @@ impl Process {
                 ..
             }) => {
                 if typeless_depth {
-                    if misc & !(4 | SHARED) != 0 {
+                    if misc & !(4 | SHARED | RESOURCE_CLAMP) != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
                     let mut texture = device.create_typeless_depth_texture_2d_with_pattern(
@@ -79,6 +81,9 @@ impl Process {
                     )?;
                     if shared {
                         self.shared_textures.export(&mut texture)?;
+                    }
+                    if let TextureStorage::Owned(allocation) = &mut texture.storage {
+                        Rc::get_mut(allocation).unwrap().guest_resource_clamp = resource_clamp;
                     }
                     return self.publish_texture(host, args[2], Object::Texture2D(texture));
                 }
@@ -126,6 +131,7 @@ impl Process {
         };
         let allocation = Rc::get_mut(allocation).unwrap();
         allocation.guest_generate_mips = Some(generate_mips);
+        allocation.guest_resource_clamp = resource_clamp;
         allocation.set_color_family(family);
         if shared {
             let Object::Texture2D(texture) = &mut texture else {
@@ -386,9 +392,13 @@ impl Process {
                 )) * 4;
                 let misc = cube
                     | (u32::from(texture.shared_token().is_some()) * SHARED)
-                    | (u32::from(matches!(&texture.storage,
-                        TextureStorage::Owned(allocation) if allocation.guest_generate_mips == Some(true)
-                    )) * GENERATE_MIPS);
+                    | match &texture.storage {
+                        TextureStorage::Owned(allocation) => {
+                            u32::from(allocation.guest_generate_mips == Some(true)) * GENERATE_MIPS
+                                | u32::from(allocation.guest_resource_clamp) * RESOURCE_CLAMP
+                        }
+                        _ => 0,
+                    };
                 let fields = if matches!(
                     texture.dimension(),
                     TextureDimension::D1 | TextureDimension::D1Array
@@ -449,7 +459,8 @@ impl Process {
                     usage,
                     desc.bind.0,
                     access,
-                    u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS,
+                    u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS
+                        | u32::from(texture.1.guest_resource_clamp) * RESOURCE_CLAMP,
                 ];
                 memory::bytes(host, args[0], &fields.map(u32::to_le_bytes).concat())
             }
@@ -564,12 +575,25 @@ struct InitialData {
 type Initial = Vec<InitialData>;
 
 impl Descriptor {
-    fn generate_mips(&self) -> Result<bool> {
-        let (flags, bind, usage, samples) = match self {
+    fn options(&self) -> (u32, TextureBind, TextureUsage, u32) {
+        match self {
             Self::One(desc, _, flags, _) => (*flags, desc.bind, desc.usage, 1),
             Self::Two(two) => (two.misc, two.desc.bind, two.desc.usage, two.samples),
             Self::Three(desc, flags, _) => (*flags, desc.bind, desc.usage, 1),
-        };
+        }
+    }
+
+    fn resource_clamp(&self) -> Result<bool> {
+        let (flags, bind, _, samples) = self.options();
+        let requested = flags & RESOURCE_CLAMP != 0;
+        if requested && (samples != 1 || !bind.contains(TextureBind::SHADER_RESOURCE)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(requested)
+    }
+
+    fn generate_mips(&self) -> Result<bool> {
+        let (flags, bind, usage, samples) = self.options();
         if flags & GENERATE_MIPS == 0 {
             return Ok(false);
         }
@@ -686,7 +710,7 @@ fn rows(data: &Initial) -> Vec<TextureData<'_>> {
 fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
     let bytes = memory::read::<32>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(28) & !GENERATE_MIPS != 0 {
+    if word(28) & !(GENERATE_MIPS | RESOURCE_CLAMP) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let bind = TextureBind(word(20));
@@ -718,7 +742,8 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
 fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(40) & !(4 | GENERATE_MIPS | SHARED) != 0 || word(40) & SHARED != 0 && word(40) != SHARED
+    if word(40) & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP) != 0
+        || word(40) & SHARED != 0 && word(40) != SHARED
     {
         return Err(Error::UNSUPPORTED);
     }
@@ -756,7 +781,7 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
 fn read_3d(host: &impl Host, address: u64) -> Result<Descriptor> {
     let bytes = memory::read::<36>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(32) & !GENERATE_MIPS != 0 {
+    if word(32) & !(GENERATE_MIPS | RESOURCE_CLAMP) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let bind = TextureBind(word(24));

@@ -2337,6 +2337,114 @@ fn frame(host: &mut Guest, stack: usize, args: &[u64], float: Option<usize>) -> 
 }
 
 #[test]
+fn guest_resource_lod_preserves_fractions_and_deferred_order() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 128;
+        let mut publish = |object, interface| {
+            process.output(&mut host, out, object, interface).unwrap();
+            memory::pointer(&host, out).unwrap()
+        };
+        let device_abi = publish(Object::Device(device.clone()), Interface::Device);
+        let immediate = publish(
+            Object::Immediate(device.immediate_context()),
+            Interface::DeviceContext,
+        );
+        let deferred = publish(
+            Object::Deferred(Rc::new(RefCell::new(
+                device.create_deferred_context().unwrap(),
+            ))),
+            Interface::DeviceContext,
+        );
+        let desc = [4u32, 4, 3, 1, 28, 1, 0, 0, 8, 0, 0x80].map(u32::to_le_bytes);
+        let desc_at = host.store(0, desc.as_flattened());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device_abi,
+            DeviceMethod::CreateTexture2D as u32,
+            &[desc_at, 0, out],
+        ))
+        .unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, texture, 10, &[out])).unwrap();
+        assert_eq!(&host.memory[128..172], desc.as_flattened());
+
+        let set =
+            |process: &mut Process, host: &mut Guest, backend: &mut Backend, ctx, lod: f32| {
+                let stack = frame(host, 256, &[ctx, texture, lod.to_bits().into()], Some(2));
+                ready(process.invoke_frame(
+                    host,
+                    backend,
+                    ContextMethod::SetResourceMinLOD as u32,
+                    stack,
+                ))
+            };
+        let get = |process: &mut Process, host: &mut Guest, backend: &mut Backend, ctx| {
+            let stack = frame(host, 256, &[ctx, texture], None);
+            ready(process.invoke_frame(
+                host,
+                backend,
+                ContextMethod::GetResourceMinLOD as u32,
+                stack,
+            ))
+            .unwrap()
+            .value
+        };
+        let first = set(&mut process, &mut host, &mut backend, immediate, 0.25).unwrap();
+        assert_eq!(first.value, ReturnValue::Void);
+        assert_eq!(
+            first.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 12 } else { 0 }
+        );
+        assert_eq!(
+            set(&mut process, &mut host, &mut backend, immediate, f32::NAN),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        set(&mut process, &mut host, &mut backend, deferred, 1.5).unwrap();
+        assert_eq!(
+            get(&mut process, &mut host, &mut backend, immediate),
+            ReturnValue::Float(0.25)
+        );
+        assert_eq!(
+            get(&mut process, &mut host, &mut backend, deferred),
+            ReturnValue::Float(1.5)
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            deferred,
+            ContextMethod::FinishCommandList as u32,
+            &[0, out],
+        ))
+        .unwrap();
+        let list = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            immediate,
+            ContextMethod::ExecuteCommandList as u32,
+            &[list, 1],
+        ))
+        .unwrap();
+        assert_eq!(
+            get(&mut process, &mut host, &mut backend, immediate),
+            ReturnValue::Float(1.5)
+        );
+        let Object::Texture2D(texture) = process.get(&host, texture, Interface::Texture2D).unwrap()
+        else {
+            unreachable!()
+        };
+        let view = device.create_shader_resource_view(&texture, 1, 2).unwrap();
+        assert_eq!(view.1.texture_view().resource_min_lod, 0.5);
+    }
+}
+
+#[test]
 fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
     #[derive(Default)]
     struct Capture(Option<(Option<f32>, Option<u8>)>);

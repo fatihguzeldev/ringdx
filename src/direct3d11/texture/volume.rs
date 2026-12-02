@@ -169,6 +169,8 @@ impl Device {
             typeless_color: None,
             sample_pattern: super::SamplePattern::Default,
             guest_generate_mips: None,
+            guest_resource_clamp: false,
+            min_lod: Default::default(),
             shared: None,
             dimension: TextureDimension::D3,
             layers: desc.depth,

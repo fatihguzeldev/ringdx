@@ -1,29 +1,35 @@
 use super::{
     State,
     input::{self, INPUT_SLOTS},
-    uniforms,
+    textures, uniforms,
 };
 use crate::graphics::{
     Cull, RenderError,
     modern::{Draw, Pipeline, VertexFormat},
-    programmable::{Assembly, IndexWidth},
+    programmable::{Assembly, IndexWidth, Raster},
 };
 use std::rc::{Rc, Weak};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Key {
     program: *const Pipeline,
     strides: [u32; INPUT_SLOTS],
-    cull: Cull,
+    raster: Raster,
+    depth: Option<wgpu::TextureFormat>,
     strip_index: Option<IndexWidth>,
 }
 
 impl Key {
-    pub(super) fn new(draw: &Draw<'_>, strides: [u32; INPUT_SLOTS]) -> Self {
+    pub(super) fn new(
+        draw: &Draw<'_>,
+        strides: [u32; INPUT_SLOTS],
+        depth: Option<wgpu::TextureFormat>,
+    ) -> Self {
         Self {
             program: Rc::as_ptr(draw.pipeline),
             strides,
-            cull: draw.cull,
+            raster: draw.raster.clone(),
+            depth,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -36,18 +42,18 @@ impl Key {
 pub(super) struct Cached {
     owner: Weak<Pipeline>,
     pipeline: wgpu::RenderPipeline,
-    constants: Option<wgpu::BindGroupLayout>,
+    groups: [Option<wgpu::BindGroupLayout>; 2],
 }
 
 impl State {
     pub(super) fn pipeline(
         &mut self,
-        key: Key,
+        key: &Key,
         program: &Rc<Pipeline>,
         device: &wgpu::Device,
-    ) -> Result<(wgpu::RenderPipeline, Option<wgpu::BindGroupLayout>), RenderError> {
-        if let Some(cached) = self.pipelines.get(&key) {
-            return Ok((cached.pipeline.clone(), cached.constants.clone()));
+    ) -> Result<(wgpu::RenderPipeline, [Option<wgpu::BindGroupLayout>; 2]), RenderError> {
+        if let Some(cached) = self.pipelines.get(key) {
+            return Ok((cached.pipeline.clone(), cached.groups.clone()));
         }
         if self.pipelines.len() >= 256 {
             self.pipelines
@@ -96,13 +102,14 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants);
+        let textures = textures::layout(device, program);
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device));
-        let groups = [constants.as_ref(), ids];
-        let layout = (groups[0].is_some() || groups[1].is_some()).then(|| {
+        let groups = [constants.as_ref(), ids, textures.as_ref()];
+        let layout = groups.iter().rposition(Option::is_some).map(|last| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D modern bindings"),
-                bind_group_layouts: &groups[..if groups[1].is_some() { 2 } else { 1 }],
+                bind_group_layouts: &groups[..=last],
                 immediate_size: 0,
             })
         });
@@ -118,37 +125,59 @@ impl State {
             primitive: wgpu::PrimitiveState {
                 topology: primitive_topology(program.topology),
                 strip_index_format: key.strip_index.map(index_format),
-                cull_mode: match key.cull {
+                cull_mode: match key.raster.cull {
                     Cull::None => None,
                     Cull::Clockwise => Some(wgpu::Face::Back),
                     Cull::CounterClockwise => Some(wgpu::Face::Front),
                 },
                 ..Default::default()
             },
-            depth_stencil: None,
-            multisample: Default::default(),
+            depth_stencil: key.depth.map(|format| {
+                use super::super::pipeline::{compare, stencil_state};
+                wgpu::DepthStencilState {
+                    format,
+                    depth_write_enabled: Some(key.raster.depth_write),
+                    depth_compare: Some(compare(key.raster.depth_test)),
+                    stencil: key
+                        .raster
+                        .stencil
+                        .map(|back| stencil_state(key.raster.ccw_stencil.unwrap_or(back), back))
+                        .unwrap_or_default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: key.raster.depth_bias,
+                        ..Default::default()
+                    },
+                }
+            }),
+            multisample: wgpu::MultisampleState {
+                mask: u64::from(key.raster.sample_mask),
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("pixel_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: super::super::image::COLOR,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    blend: key.raster.blend.map(super::super::pipeline::blend_state),
+                    write_mask: wgpu::ColorWrites::from_bits_truncate(
+                        key.raster.write_mask[0].into(),
+                    ),
                 })],
             }),
             multiview_mask: None,
             cache: None,
         });
+        let groups = [constants, textures];
         self.pipelines.insert(
-            key,
+            key.clone(),
             Cached {
                 owner: Rc::downgrade(program),
                 pipeline: pipeline.clone(),
-                constants: constants.clone(),
+                groups: groups.clone(),
             },
         );
-        Ok((pipeline, constants))
+        Ok((pipeline, groups))
     }
 }
 

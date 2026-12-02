@@ -1,6 +1,6 @@
 use super::{
-    AddressMode, Cull, Image,
-    programmable::{Assembly, Elements, Stream},
+    AddressMode, Image, Rect,
+    programmable::{Assembly, Elements, Raster, Stream},
 };
 use crate::shaders::ShaderStage;
 pub use crate::shaders::dxbc::{SAMPLED_RESOURCE_GROUP, SamplerUse, TextureDimension, TextureUse};
@@ -149,6 +149,9 @@ pub struct Viewport {
 #[derive(Clone, Debug)]
 pub struct TextureView {
     pub levels: Rc<[Image]>,
+    pub dimension: TextureDimension,
+    pub depth_or_array_layers: u32,
+    pub srgb: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,6 +174,7 @@ pub struct SamplerDesc {
 
 pub struct Draw<'a> {
     pub target: &'a Image,
+    pub depth: Option<&'a Image>,
     pub pipeline: &'a Rc<Pipeline>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<Stream>],
@@ -182,5 +186,8 @@ pub struct Draw<'a> {
     pub base_vertex: i32,
     pub instances: Range<u32>,
     pub viewport: Viewport,
-    pub cull: Cull,
+    pub raster: Raster,
+    pub stencil_reference: u32,
+    pub blend_constant: [f32; 4],
+    pub scissor: Option<Rect>,
 }

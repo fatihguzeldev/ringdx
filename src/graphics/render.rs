@@ -541,6 +541,15 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
+
+    fn clear_depth_stencil(
+        &mut self,
+        _depth: &Image,
+        _z: Option<f32>,
+        _stencil: Option<u8>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     /// Write one component of a depth/stencil attachment. Each source word holds
     /// a normalized f32 depth as bits, or a stencil byte in its low eight bits.
     fn write_depth_plane(

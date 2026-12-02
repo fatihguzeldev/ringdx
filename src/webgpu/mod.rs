@@ -255,6 +255,7 @@ impl Renderer {
         if !retired.is_empty() {
             self.mip_views.prune(|id| self.images.contains_key(id));
             self.program.prune_views(|id| !retired.contains(id));
+            self.modern.prune_textures(|id| !retired.contains(&id));
             self.sampler_groups.clear();
         }
         if !reservations.is_empty() {
@@ -881,6 +882,48 @@ impl Render for Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.render_draw(&draw, VertexSource::Static(storage, first))
+    }
+
+    fn clear_depth_stencil(
+        &mut self,
+        depth: &Image,
+        z: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        if !depth.format().attachment_depth()
+            || stencil.is_some() && depth.format() != PixelFormat::Z24S8
+            || z.is_some_and(|z| !(0.0..=1.0).contains(&z))
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if z.is_none() && stencil.is_none() {
+            return Ok(());
+        }
+        self.flush()?;
+        let overwrite = z.is_some() && (stencil.is_some() || depth.format() == PixelFormat::Z16);
+        let resource = self.realize(depth, overwrite)?;
+        let clear = |depth: f32| wgpu::Operations {
+            load: wgpu::LoadOp::Clear(depth),
+            store: wgpu::StoreOp::Store,
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Direct3D depth stencil clear"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &resource.gpu.view,
+                depth_ops: z.map(clear),
+                stencil_ops: stencil.map(|stencil| wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(stencil.into()),
+                    store: wgpu::StoreOp::Store,
+                }),
+            }),
+            ..Default::default()
+        }));
+        self.queue.submit([encoder.finish()]);
+        self.stats.batches += 1;
+        self.stats.render_passes += 1;
+        resource.revision.set(depth.mark_gpu_write());
+        Ok(())
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<()> {

@@ -1,6 +1,7 @@
 use super::{
-    AttachmentState, Buffer, BufferBind, DepthStencilView, Device, Error, FeatureLevel, ImmediateContext, InputLayout, PixelShader, RenderTargetView, Result, VertexShader, resources::BufferStorage,
-    shader::LayoutState,
+    AttachmentState, Buffer, BufferBind, DepthStencilView, Device, Error, FeatureLevel,
+    ImmediateContext, InputLayout, PixelShader, RenderTargetView, Result, VertexShader,
+    resources::BufferStorage, shader::LayoutState,
 };
 use crate::{
     graphics::{

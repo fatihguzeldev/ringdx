@@ -1,11 +1,12 @@
 mod draw_ids;
 mod input;
 mod pipeline;
+mod textures;
 mod uniforms;
 
-use super::{Renderer, Resident, Result, attachment};
+use super::{Renderer, Resident, Result, attachment, image};
 use crate::graphics::{
-    RenderError,
+    Image, PixelFormat, Rect, RenderError,
     modern::{Draw, Pipeline, Viewport},
     programmable::IndexWidth,
 };
@@ -24,12 +25,28 @@ pub(super) struct State {
     scanned: input::IndexBounds,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
+    texture_defaults: textures::Defaults,
 }
 
 struct Pass {
     target: u64,
     color: Rc<Resident>,
+    depth: Option<(u64, Rc<Resident>)>,
     clear: Option<wgpu::Color>,
+}
+
+impl Pass {
+    fn matches(&self, draw: &Draw<'_>) -> bool {
+        let current = |id, resident: &Resident, image: &Image| {
+            id == image.id() && resident.revision.get() == image.revision()
+        };
+        current(self.target, &self.color, draw.target)
+            && match (&self.depth, draw.depth) {
+                (None, None) => true,
+                (Some((id, resident)), Some(image)) => current(*id, resident, image),
+                _ => false,
+            }
+    }
 }
 
 struct Binding {
@@ -55,11 +72,12 @@ struct Bindings {
     streams: Vec<Binding>,
     index: Option<(Binding, IndexWidth)>,
     uniforms: Option<uniforms::Bindings>,
+    textures: Option<textures::Bindings>,
 }
 
 impl Bindings {
-    fn matches(&self, key: pipeline::Key, draw: &Draw<'_>) -> bool {
-        self.key == key
+    fn matches(&self, key: &pipeline::Key, draw: &Draw<'_>) -> bool {
+        &self.key == key
             && self
                 .streams
                 .iter()
@@ -79,6 +97,10 @@ impl Bindings {
                 .uniforms
                 .as_ref()
                 .is_none_or(|uniforms| uniforms.matches(draw))
+            && self
+                .textures
+                .as_ref()
+                .is_none_or(|textures| textures.matches(draw))
     }
 }
 
@@ -89,11 +111,34 @@ struct Command {
     base_vertex: i32,
     instances: Range<u32>,
     ids: Option<Rc<draw_ids::Binding>>,
+    scissor: Rect,
+    stencil: u32,
+    blend: Option<wgpu::Color>,
 }
 
 impl State {
     pub(super) fn pending_use(&self, image: u64) -> bool {
-        self.pass.as_ref().is_some_and(|pass| pass.target == image)
+        self.pass.as_ref().is_some_and(|pass| {
+            pass.target == image || pass.depth.as_ref().is_some_and(|(id, _)| *id == image)
+        }) || self.commands.iter().any(|command| {
+            command
+                .bindings
+                .textures
+                .as_ref()
+                .is_some_and(|textures| textures.images().any(|id| id == image))
+        })
+    }
+
+    pub(super) fn prune_textures(&mut self, keep: impl Fn(u64) -> bool) {
+        for recent in &mut self.recent {
+            if recent
+                .as_ref()
+                .and_then(|entry| entry.textures.as_ref())
+                .is_some_and(|textures| !textures.images().all(&keep))
+            {
+                *recent = None;
+            }
+        }
     }
 
     pub(super) fn cached_pipelines(&self) -> usize {
@@ -116,6 +161,10 @@ impl State {
                         .uniforms
                         .as_ref()
                         .is_some_and(|uniforms| !uniforms.live())
+                    || entry
+                        .textures
+                        .as_ref()
+                        .is_some_and(|textures| !textures.live())
             }) {
                 *recent = None;
             }
@@ -138,26 +187,40 @@ impl Renderer {
         if draw.pipeline.varying_count > self.limits.max_inter_stage_shader_variables {
             return Err(RenderError::Unsupported);
         }
+        let bounds = draw.target.bounds();
+        let scissor = draw.scissor.map_or(bounds, |rect| Rect {
+            right: rect.right.min(bounds.right),
+            bottom: rect.bottom.min(bounds.bottom),
+            ..rect
+        });
+        if scissor.left >= scissor.right || scissor.top >= scissor.bottom {
+            return Ok(());
+        }
+        let depth_format = if let Some(depth) = draw.depth {
+            if depth.leased() {
+                return Err(RenderError::WouldBlock);
+            }
+            if !depth.format().attachment_depth()
+                || depth.bounds() != bounds
+                || depth.sample_count() != draw.target.sample_count()
+                || draw.raster.stencil.is_some() && depth.format() != PixelFormat::Z24S8
+            {
+                return Err(RenderError::InvalidCall);
+            }
+            Some(image::format(depth)?)
+        } else {
+            None
+        };
         let strides = input::validate(draw, &self.limits, &mut self.modern.scanned)?;
         uniforms::validate(draw, &self.limits)?;
-        let key = pipeline::Key::new(draw, strides);
-        let target = draw.target.id();
-        if !self.modern.pass.as_ref().is_some_and(|pass| {
-            pass.target == target && pass.color.revision.get() == draw.target.revision()
-        }) || self.modern.commands.len() >= 100_000
-        {
-            self.change_modern_target(draw)?;
-        }
-        self.modern
-            .commands
-            .try_reserve(1)
-            .map_err(|_| RenderError::OutOfMemory)?;
+        textures::validate(draw, &self.limits)?;
+        let key = pipeline::Key::new(draw, strides, depth_format);
         let bindings = if let Some(recent) = self
             .modern
             .recent
             .iter()
             .flatten()
-            .find(|entry| entry.matches(key, draw))
+            .find(|entry| entry.matches(&key, draw))
         {
             recent.clone()
         } else {
@@ -166,6 +229,19 @@ impl Renderer {
             self.modern.recent[0] = Some(new.clone());
             new
         };
+        if !self
+            .modern
+            .pass
+            .as_ref()
+            .is_some_and(|pass| pass.matches(draw))
+            || self.modern.commands.len() >= 100_000
+        {
+            self.change_modern_target(draw)?;
+        }
+        self.modern
+            .commands
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
         self.modern.commands.push(Command {
             bindings,
             viewport: draw.viewport,
@@ -178,19 +254,46 @@ impl Renderer {
                 draw,
                 &mut self.stats.geometry_bytes_uploaded,
             )?,
+            scissor,
+            stencil: if draw.raster.stencil.is_some() {
+                draw.stencil_reference
+            } else {
+                0
+            },
+            blend: draw.raster.blend.map(|_| {
+                let [r, g, b, a] = draw.blend_constant.map(f64::from);
+                wgpu::Color { r, g, b, a }
+            }),
         });
-        self.modern
-            .pass
-            .as_ref()
-            .unwrap()
-            .color
-            .revision
-            .set(draw.target.mark_gpu_write());
+        let pass = self.modern.pass.as_ref().unwrap();
+        if draw.raster.write_mask[0] != 0 {
+            pass.color.revision.set(draw.target.mark_gpu_write());
+        }
+        if let (Some(z), Some((_, resident))) = (draw.depth, &pass.depth)
+            && (draw.raster.depth_write
+                || draw
+                    .raster
+                    .stencil
+                    .is_some_and(crate::graphics::StencilState::writes)
+                || draw
+                    .raster
+                    .ccw_stencil
+                    .is_some_and(crate::graphics::StencilState::writes))
+        {
+            resident.revision.set(z.mark_gpu_write());
+        }
         Ok(())
     }
 
     fn change_modern_target(&mut self, draw: &Draw<'_>) -> Result<()> {
         let target = draw.target.id();
+        let depth = draw
+            .depth
+            .map(|depth| {
+                self.realize(depth, false)
+                    .map(|resident| (depth.id(), resident))
+            })
+            .transpose()?;
         let pending_clear = if self.commands.is_empty()
             && self.batch.as_ref().is_some_and(|batch| {
                 batch.target == target
@@ -209,13 +312,20 @@ impl Renderer {
         self.modern.pass = Some(Pass {
             target,
             color,
+            depth,
             clear,
         });
         Ok(())
     }
 
     fn modern_bindings(&mut self, key: pipeline::Key, draw: &Draw<'_>) -> Result<Bindings> {
-        let (pipeline, constants) = self.modern.pipeline(key, draw.pipeline, &self.device)?;
+        let (pipeline, [constants, textures]) =
+            self.modern.pipeline(&key, draw.pipeline, &self.device)?;
+        // Sampling a pending write may submit the earlier pass before this draw is recorded.
+        let textures = textures
+            .as_ref()
+            .map(|layout| self.modern_textures(draw, layout))
+            .transpose()?;
         let mut buffer = |data: &Rc<[u8]>, offset| -> Result<Binding> {
             let buffer = self.bind_program_buffer(data)?;
             Ok(Binding {
@@ -255,6 +365,7 @@ impl Renderer {
             streams,
             index,
             uniforms,
+            textures,
         })
     }
 
@@ -269,9 +380,27 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let colors = [Some(attachment(&batch.color.gpu.view, batch.clear))];
+            let depth =
+                batch
+                    .depth
+                    .as_ref()
+                    .map(|(_, depth)| wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth.gpu.view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: depth.gpu.texture.format().has_stencil_aspect().then_some(
+                            wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        ),
+                    });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Direct3D modern draws"),
                 color_attachments: &colors,
+                depth_stencil_attachment: depth,
                 ..Default::default()
             });
             let mut bindings = None;
@@ -279,8 +408,12 @@ impl Renderer {
             let mut streams = [None; input::INPUT_SLOTS];
             let mut index_binding = None;
             let mut constants = None;
+            let mut textures = None;
             let mut ids = None;
             let mut viewport = None;
+            let mut scissor = None;
+            let mut blend = None;
+            let mut stencil = 0;
             for command in &self.modern.commands {
                 if bindings != Some(Rc::as_ptr(&command.bindings)) {
                     let current = &command.bindings;
@@ -288,6 +421,7 @@ impl Renderer {
                         pass.set_pipeline(&current.pipeline);
                         pipeline = Some(&current.pipeline);
                         constants = None;
+                        textures = None;
                         ids = None;
                     }
                     for (slot, (stream, bound)) in
@@ -312,12 +446,33 @@ impl Renderer {
                         pass.set_bind_group(0, &uniforms.group, &[]);
                         constants = Some(&uniforms.group);
                     }
+                    if let Some(bound) = &current.textures
+                        && textures != Some(&bound.group)
+                    {
+                        pass.set_bind_group(textures::GROUP, &bound.group, &[]);
+                        textures = Some(&bound.group);
+                    }
                     bindings = Some(Rc::as_ptr(current));
                 }
                 if viewport != Some(command.viewport) {
                     let v = command.viewport;
                     pass.set_viewport(v.x, v.y, v.width, v.height, v.near, v.far);
                     viewport = Some(v);
+                }
+                if scissor != Some(command.scissor) {
+                    let r = command.scissor;
+                    pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                    scissor = Some(r);
+                }
+                if stencil != command.stencil {
+                    pass.set_stencil_reference(command.stencil);
+                    stencil = command.stencil;
+                }
+                if let Some(color) = command.blend
+                    && blend != Some(color)
+                {
+                    pass.set_blend_constant(color);
+                    blend = Some(color);
                 }
                 if let Some(binding) = &command.ids {
                     let current = Some(Rc::as_ptr(binding));

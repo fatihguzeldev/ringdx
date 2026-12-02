@@ -1,11 +1,12 @@
 use super::{
-    AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext, LayoutState, Result, stage_index,
+    AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
+    LayoutState, Result, sampling::SAMPLER_SLOTS, stage_index,
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, shader_error},
     graphics::{
         Cull, Renderer, modern,
-        programmable::{Assembly, Elements, Stream},
+        programmable::{Assembly, Elements, Raster, Stream},
     },
     shaders::dxbc,
 };
@@ -13,10 +14,13 @@ use std::{ops::Range, rc::Rc};
 
 pub(super) struct PreparedDraw {
     target: Rc<AttachmentState>,
+    depth: Option<Rc<AttachmentState>>,
     pipeline: Rc<modern::Pipeline>,
     streams: Vec<Option<Stream>>,
     indices: Option<Elements>,
     constants: [[Option<Rc<[u8]>>; CONSTANT_SLOTS]; 2],
+    textures: [Vec<Option<modern::TextureView>>; 2],
+    samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
     viewport: modern::Viewport,
     cull: Cull,
 }
@@ -131,8 +135,32 @@ impl ContextState {
                 .as_ref()
                 .map(|resource| resource.bytes.borrow().clone());
         }
+        let mut textures: [Vec<_>; 2] = Default::default();
+        for texture in pipeline.textures() {
+            let (stage, slot) = (stage_index(texture.stage), texture.slot as usize);
+            if let Some(view) = bindings.resources.textures[stage]
+                .get(slot)
+                .and_then(Option::as_ref)
+            {
+                if textures[stage].len() <= slot {
+                    textures[stage].resize(slot + 1, None);
+                }
+                textures[stage][slot] = Some(modern::TextureView {
+                    levels: view.levels.clone(),
+                    dimension: modern::TextureDimension::D2,
+                    depth_or_array_layers: 1,
+                    srgb: false,
+                });
+            }
+        }
+        let mut samplers = [[None; SAMPLER_SLOTS]; 2];
+        for sampler in pipeline.samplers() {
+            let (stage, slot) = (stage_index(sampler.stage), sampler.slot as usize);
+            samplers[stage][slot] = bindings.resources.samplers[stage][slot].as_deref().copied();
+        }
         let prepared = Rc::new(PreparedDraw {
             target: target.clone(),
+            depth: bindings.depth.clone(),
             pipeline,
             streams,
             indices: bindings.index.as_ref().map(|bound| Elements {
@@ -141,6 +169,8 @@ impl ContextState {
                 format: bound.format,
             }),
             constants,
+            textures,
+            samplers,
             viewport,
             cull: bindings.cull.unwrap_or(Cull::CounterClockwise),
         });
@@ -245,17 +275,24 @@ impl ImmediateContext {
         renderer
             .draw_modern(&modern::Draw {
                 target: prepared.target.image(),
+                depth: prepared.depth.as_ref().map(|depth| depth.image()),
                 pipeline: &prepared.pipeline,
                 streams: &prepared.streams,
                 indices,
                 constants: [&prepared.constants[0], &prepared.constants[1]],
-                textures: [&[], &[]],
-                samplers: [&[], &[]],
+                textures: [&prepared.textures[0], &prepared.textures[1]],
+                samplers: [&prepared.samplers[0], &prepared.samplers[1]],
                 range,
                 base_vertex: base_vertex.unwrap_or(0),
                 instances,
                 viewport: prepared.viewport,
-                cull: prepared.cull,
+                raster: Raster {
+                    cull: prepared.cull,
+                    ..Default::default()
+                },
+                stencil_reference: 0,
+                blend_constant: [1.; 4],
+                scissor: None,
             })
             .map_err(|error| self.0.render_error(error))
     }

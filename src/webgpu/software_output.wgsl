@@ -164,8 +164,9 @@ fn raster_add_samples(count: vec2<u32>, additional: u32) -> vec2<u32> {
 fn raster_depth_slope(a: RasterVertex, b: RasterVertex, c: RasterVertex) -> f32 {
     let v = vec2<f32>(b.xy - a.xy) * (1.0 / 256.0);
     let w = vec2<f32>(c.xy - a.xy) * (1.0 / 256.0);
-    let area = v.x * w.y - v.y * w.x;
-    if area == 0.0 { return -1.0; }
+    let raw_area = raster_edge(a.xy, b.xy, c.xy);
+    if all(raw_area == vec2<u32>(0u)) { return -1.0; }
+    let area = raster_signed_value(raw_area) * (1.0 / 65536.0);
     let dz = vec2<f32>(b.z - a.z, c.z - a.z);
     let slope = abs(vec2<f32>(dz.x * w.y - dz.y * v.y, v.x * dz.y - w.x * dz.x) / area);
     return max(slope.x, slope.y);

@@ -1,5 +1,8 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
-use crate::graphics::{Renderer, modern::BufferMemory};
+use crate::graphics::{
+    Renderer,
+    modern::{BufferData, BufferMemory},
+};
 use std::{
     cell::Cell,
     ops::{BitOr, Range},
@@ -105,8 +108,14 @@ impl BufferStorage {
         self.memory.cpu_contents().ok_or(Error::WAS_STILL_DRAWING)
     }
 
-    pub(super) fn try_snapshot(&self) -> Option<Rc<[u8]>> {
-        self.snapshot().ok()
+    pub(super) fn draw_data(&self) -> Result<BufferData> {
+        if self.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(match self.memory.cpu_contents() {
+            Some(bytes) => BufferData::Host(bytes),
+            None => BufferData::Device(self.memory.clone()),
+        })
     }
 }
 

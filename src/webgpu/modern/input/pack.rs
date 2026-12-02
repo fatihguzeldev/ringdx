@@ -1,8 +1,7 @@
 use super::Result;
 use crate::graphics::{
     RenderError,
-    modern::{Draw, Pipeline, VertexInput},
-    programmable::Stream,
+    modern::{BufferData, Draw, Pipeline, VertexInput, VertexStream},
 };
 use std::{
     ops::Range,
@@ -42,12 +41,12 @@ struct CachedData {
     pipeline: Weak<Pipeline>,
     ranges: [Range<u64>; GROUPS],
     sources: Vec<Source>,
-    streams: Rc<[Option<Stream>; GROUPS]>,
+    streams: Rc<[Option<VertexStream>; GROUPS]>,
 }
 
 pub(in crate::webgpu::modern) struct Packed {
     pipeline: Rc<Pipeline>,
-    streams: Rc<[Option<Stream>; GROUPS]>,
+    streams: Rc<[Option<VertexStream>; GROUPS]>,
     range: Range<u32>,
     instances: Range<u32>,
     base_vertex: i32,
@@ -128,6 +127,13 @@ impl Cache {
                 .iter()
                 .map(|input| draw.streams[input.slot as usize].as_ref().unwrap())
         };
+        if original_streams().any(|stream| stream.data.host().is_none())
+            || draw
+                .indices
+                .is_some_and(|indices| indices.data.host().is_none())
+        {
+            return Err(RenderError::Unsupported);
+        }
         let cached = self.recent.iter().flatten().find(|entry| {
             std::ptr::eq(entry.pipeline.as_ptr(), Rc::as_ptr(&layout.packed))
                 && entry.ranges == ranges
@@ -136,8 +142,10 @@ impl Cache {
                     .iter()
                     .zip(original_streams())
                     .all(|(old, current)| {
-                        std::ptr::addr_eq(old.data.as_ptr(), Rc::as_ptr(&current.data))
-                            && old.offset == current.byte_offset
+                        std::ptr::addr_eq(
+                            old.data.as_ptr(),
+                            Rc::as_ptr(current.data.host().unwrap()),
+                        ) && old.offset == current.byte_offset
                             && old.stride == current.stride
                     })
         });
@@ -151,7 +159,7 @@ impl Cache {
                 ranges,
                 sources: original_streams()
                     .map(|stream| Source {
-                        data: Rc::downgrade(&stream.data),
+                        data: Rc::downgrade(stream.data.host().unwrap()),
                         offset: stream.byte_offset,
                         stride: stream.stride,
                     })
@@ -215,11 +223,11 @@ impl Layout {
 
     fn pack(
         &self,
-        streams: &[Option<Stream>],
+        streams: &[Option<VertexStream>],
         ranges: &[Range<u64>; GROUPS],
         limit: u64,
-    ) -> Result<[Option<Stream>; GROUPS]> {
-        let mut packed: [Option<Stream>; GROUPS] = [None, None];
+    ) -> Result<[Option<VertexStream>; GROUPS]> {
+        let mut packed: [Option<VertexStream>; GROUPS] = [None, None];
         for (group, range) in ranges.iter().enumerate() {
             let stride = self.stride[group];
             if stride == 0 {
@@ -244,19 +252,20 @@ impl Layout {
             if !range.is_empty() {
                 for copy in copies() {
                     let stream = streams[copy.slot].as_ref().unwrap();
+                    let bytes = stream.data.host().unwrap();
                     let mut src = stream.byte_offset as usize
                         + range.start as usize * stream.stride as usize
                         + copy.src;
                     for row in data.chunks_exact_mut(stride as usize) {
                         row[copy.dst..copy.dst + copy.bytes]
-                            .copy_from_slice(&stream.data[src..src + copy.bytes]);
+                            .copy_from_slice(&bytes[src..src + copy.bytes]);
                         src += stream.stride as usize;
                     }
                 }
             }
-            packed[group] = Some(Stream {
+            packed[group] = Some(VertexStream {
                 slot: group as u32,
-                data: data.into(),
+                data: BufferData::Host(data.into()),
                 byte_offset: 0,
                 stride: if constant { 0 } else { stride },
                 per_instance: group == 1,

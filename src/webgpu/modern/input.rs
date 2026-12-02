@@ -1,7 +1,7 @@
 use crate::graphics::{
     RenderError,
-    modern::Draw,
-    programmable::{Assembly, Elements, IndexWidth},
+    modern::{Draw, IndexBuffer},
+    programmable::{Assembly, IndexWidth},
 };
 use std::{
     ops::Range,
@@ -43,7 +43,7 @@ pub(super) struct IndexBounds(Option<Scanned>);
 impl IndexBounds {
     fn get(
         &mut self,
-        index: &Elements,
+        index: &IndexBuffer,
         range: Range<u32>,
         restart: bool,
     ) -> Result<Option<(u32, u32)>> {
@@ -60,10 +60,13 @@ impl IndexBounds {
         let bytes = end(range.start)
             .zip(end(range.end))
             .map(|(a, b)| a..b)
-            .filter(|r| offset.is_multiple_of(width) && r.end <= index.data.len())
+            .filter(|r| offset.is_multiple_of(width) && r.end <= index.data.size() as usize)
             .ok_or(RenderError::InvalidCall)?;
+        let Some(data) = index.data.host() else {
+            return Ok(None);
+        };
         if let Some(cached) = &self.0
-            && std::ptr::addr_eq(cached.source.as_ptr(), Rc::as_ptr(&index.data))
+            && std::ptr::addr_eq(cached.source.as_ptr(), Rc::as_ptr(data))
             && cached.bytes == bytes
             && cached.width == index.format
             && cached.restart == restart
@@ -76,7 +79,7 @@ impl IndexBounds {
             u32::MAX
         };
         let mut bounds: Option<(u32, u32)> = None;
-        for word in index.data[bytes.clone()].chunks_exact(width) {
+        for word in data[bytes.clone()].chunks_exact(width) {
             let value = match width {
                 2 => u32::from(u16::from_le_bytes(word.try_into().unwrap())),
                 _ => u32::from_le_bytes(word.try_into().unwrap()),
@@ -88,7 +91,7 @@ impl IndexBounds {
             }
         }
         self.0 = Some(Scanned {
-            source: Rc::downgrade(&index.data),
+            source: Rc::downgrade(data),
             bytes,
             width: index.format,
             restart,
@@ -131,7 +134,7 @@ pub(super) fn validate(
     }
 
     let vertices = if let Some(idx) = draw.indices {
-        if idx.data.len().next_multiple_of(4) as u64 > limits.max_buffer_size {
+        if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
         let bounds = scanned.get(idx, draw.range.clone(), strip(draw.pipeline.topology))?;
@@ -178,8 +181,8 @@ pub(super) fn validate(
             || !buffer.byte_offset.is_multiple_of(4)
             || !stride.is_multiple_of(4)
             || stride > limits.max_vertex_buffer_array_stride
-            || buffer.data.len().next_multiple_of(4) as u64 > limits.max_buffer_size
-            || buffer.byte_offset as usize >= buffer.data.len()
+            || u64::from(buffer.data.size()).next_multiple_of(4) > limits.max_buffer_size
+            || buffer.byte_offset >= buffer.data.size()
         {
             return Err(RenderError::InvalidCall);
         }
@@ -212,10 +215,11 @@ pub(super) fn validate(
         } else {
             (!vertices.is_empty()).then(|| vertices.end - 1)
         };
-        if last.is_some_and(|last| {
-            u64::from(buffer.byte_offset) + last * u64::from(stride) + u64::from(extent)
-                > buffer.data.len() as u64
-        }) {
+        if u64::from(buffer.byte_offset)
+            + last.unwrap_or_default() * u64::from(stride)
+            + u64::from(extent)
+            > u64::from(buffer.data.size())
+        {
             return Err(RenderError::InvalidCall);
         }
         strides[i] = stride;

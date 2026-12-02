@@ -7,10 +7,7 @@ use super::{
 };
 use crate::{
     direct3d11::shader::{arbitrary_input_count, shader_error},
-    graphics::{
-        Renderer, modern,
-        programmable::{Assembly, Elements, Stream},
-    },
+    graphics::{Renderer, modern, programmable::Assembly},
     shaders::dxbc,
 };
 use std::{ops::Range, rc::Rc};
@@ -19,8 +16,8 @@ pub(super) struct PreparedDraw {
     target: Rc<AttachmentState>,
     depth: Option<Rc<AttachmentState>>,
     pipeline: Rc<modern::Pipeline>,
-    streams: Vec<Option<Stream>>,
-    indices: Option<Elements>,
+    streams: Vec<Option<modern::VertexStream>>,
+    indices: Option<modern::IndexBuffer>,
     constants: [[Option<Rc<[u8]>>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; 2],
     samplers: [[Option<modern::SamplerDesc>; SAMPLER_SLOTS]; 2],
@@ -131,9 +128,9 @@ impl ContextState {
             let binding = bindings.vertex[input.slot as usize]
                 .as_ref()
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            streams[input.slot as usize] = Some(Stream {
+            streams[input.slot as usize] = Some(modern::VertexStream {
                 slot: input.slot,
-                data: binding.resource.snapshot()?,
+                data: binding.resource.draw_data()?,
                 byte_offset: binding.offset,
                 stride: binding.stride,
                 per_instance: input.per_instance,
@@ -189,11 +186,15 @@ impl ContextState {
             pipeline,
             streams,
             indices: bindings.index.as_ref().and_then(|bound| {
-                bound.resource.try_snapshot().map(|data| Elements {
-                    data,
-                    byte_offset: bound.offset,
-                    format: bound.format,
-                })
+                bound
+                    .resource
+                    .draw_data()
+                    .ok()
+                    .map(|data| modern::IndexBuffer {
+                        data,
+                        byte_offset: bound.offset,
+                        format: bound.format,
+                    })
             }),
             constants,
             textures,

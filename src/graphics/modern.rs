@@ -1,6 +1,6 @@
 use super::{
     AddressMode, Image, Rect,
-    programmable::{Assembly, Elements, Raster, Stream},
+    programmable::{Assembly, IndexWidth, Raster},
 };
 use crate::shaders::ShaderStage;
 pub use crate::shaders::dxbc::{
@@ -11,6 +11,44 @@ use std::{ops::Range, rc::Rc};
 
 mod buffers;
 pub use buffers::{BufferMemory, WeakBufferMemory};
+
+#[derive(Clone, Debug)]
+pub enum BufferData {
+    Host(Rc<[u8]>),
+    Device(BufferMemory),
+}
+
+impl BufferData {
+    pub fn size(&self) -> u32 {
+        match self {
+            Self::Host(bytes) => bytes.len() as u32,
+            Self::Device(memory) => memory.size(),
+        }
+    }
+
+    pub fn host(&self) -> Option<&Rc<[u8]>> {
+        match self {
+            Self::Host(bytes) => Some(bytes),
+            Self::Device(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VertexStream {
+    pub slot: u32,
+    pub data: BufferData,
+    pub byte_offset: u32,
+    pub stride: u32,
+    pub per_instance: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct IndexBuffer {
+    pub data: BufferData,
+    pub byte_offset: u32,
+    pub format: IndexWidth,
+}
 
 #[derive(Clone, Debug)]
 pub struct StorageView {
@@ -240,11 +278,11 @@ pub struct Draw<'a> {
     pub depth: Option<&'a Image>,
     pub pipeline: &'a Rc<Pipeline>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
-    pub streams: &'a [Option<Stream>],
+    pub streams: &'a [Option<VertexStream>],
     pub constants: [&'a [Option<Rc<[u8]>>]; 2],
     pub textures: [&'a [Option<TextureView>]; 2],
     pub samplers: [&'a [Option<SamplerDesc>]; 2],
-    pub indices: Option<&'a Elements>,
+    pub indices: Option<&'a IndexBuffer>,
     pub range: Range<u32>,
     pub base_vertex: i32,
     pub instances: Range<u32>,

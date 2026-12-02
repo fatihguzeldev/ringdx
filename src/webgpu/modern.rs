@@ -9,7 +9,7 @@ pub(super) use input::guest_streams;
 use super::{Renderer, Resident, Result, image};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
-    modern::{Draw, Pipeline, Viewport},
+    modern::{BufferData, Draw, Pipeline, Viewport, WeakBufferMemory},
     programmable::IndexWidth,
 };
 use std::{
@@ -54,14 +54,33 @@ impl Pass {
 }
 
 struct Binding {
-    source: Weak<[u8]>,
+    source: Source,
     offset: u32,
     buffer: wgpu::Buffer,
 }
 
+enum Source {
+    Host(Weak<[u8]>),
+    Device(u64, WeakBufferMemory),
+}
+
 impl Binding {
-    fn matches(&self, data: &Rc<[u8]>, offset: u32) -> bool {
-        self.offset == offset && std::ptr::addr_eq(self.source.as_ptr(), Rc::as_ptr(data))
+    fn matches(&self, data: &BufferData, offset: u32) -> bool {
+        self.offset == offset
+            && match (&self.source, data) {
+                (Source::Host(old), BufferData::Host(bytes)) => {
+                    std::ptr::addr_eq(old.as_ptr(), Rc::as_ptr(bytes))
+                }
+                (Source::Device(id, _), BufferData::Device(memory)) => *id == memory.id(),
+                _ => false,
+            }
+    }
+
+    fn live(&self) -> bool {
+        match &self.source {
+            Source::Host(source) => source.strong_count() != 0,
+            Source::Device(_, source) => source.is_live(),
+        }
     }
 
     fn slice(&self) -> wgpu::BufferSlice<'_> {
@@ -154,14 +173,8 @@ impl State {
         for recent in &mut self.recent {
             if recent.as_ref().is_some_and(|entry| {
                 entry.owner.strong_count() == 0
-                    || entry
-                        .streams
-                        .iter()
-                        .any(|stream| stream.source.strong_count() == 0)
-                    || entry
-                        .index
-                        .as_ref()
-                        .is_some_and(|(index, _)| index.source.strong_count() == 0)
+                    || entry.streams.iter().any(|stream| !stream.live())
+                    || entry.index.as_ref().is_some_and(|(index, _)| !index.live())
                     || entry
                         .uniforms
                         .as_ref()
@@ -366,10 +379,19 @@ impl Renderer {
             .as_ref()
             .map(|layout| self.modern_textures(draw, layout))
             .transpose()?;
-        let mut buffer = |data: &Rc<[u8]>, offset| -> Result<Binding> {
-            let buffer = self.bind_program_buffer(data)?;
+        let mut buffer = |data: &BufferData, offset| -> Result<Binding> {
+            let (source, buffer) = match data {
+                BufferData::Host(bytes) => (
+                    Source::Host(Rc::downgrade(bytes)),
+                    self.bind_program_buffer(bytes)?,
+                ),
+                BufferData::Device(memory) => (
+                    Source::Device(memory.id(), memory.downgrade()),
+                    self.realize_buffer_memory(memory)?,
+                ),
+            };
             Ok(Binding {
-                source: Rc::downgrade(data),
+                source,
                 offset,
                 buffer,
             })

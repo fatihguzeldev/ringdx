@@ -200,16 +200,19 @@ impl Texture2D {
             return owned.desc;
         }
         let (width, height) = self.dimensions();
+        let mut bind = TextureBind(0);
+        if self.is_writable() {
+            bind = bind | TextureBind::RENDER_TARGET;
+        }
+        if matches!(&self.storage, TextureStorage::BackBuffer(buffer) if buffer.shader_input()) {
+            bind = bind | TextureBind::SHADER_RESOURCE;
+        }
         Texture2DDesc {
             width,
             height,
             mip_levels: 1,
             format: self.format(),
-            bind: if self.is_writable() {
-                TextureBind::RENDER_TARGET
-            } else {
-                TextureBind(0)
-            },
+            bind,
             usage: TextureUsage::Default,
         }
     }

@@ -72,7 +72,8 @@ impl Process {
                     ),
                     Object::Texture2D(texture) => (
                         texture.desc().bind.0,
-                        texture.desc().usage == crate::direct3d11::TextureUsage::Immutable,
+                        texture.desc().usage == crate::direct3d11::TextureUsage::Immutable
+                            || matches!(&texture.storage, TextureStorage::BackBuffer(buffer) if !buffer.is_writable()),
                         matches!(texture.storage, TextureStorage::BackBuffer(_)),
                         texture.shared_token().is_some(),
                     ),

@@ -1479,7 +1479,7 @@ fn guest_fully_typed_back_buffer_exposes_default_and_cast_views() {
         let mut process = Process::new(factory.clone());
         let mut backend = Backend;
         let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
-        let chain = ready(factory.create_swap_chain(
+        let mut chain = ready(factory.create_swap_chain(
             device.dxgi_device(),
             &mut backend,
             SwapChainDesc {
@@ -1492,6 +1492,34 @@ fn guest_fully_typed_back_buffer_exposes_default_and_cast_views() {
             },
         ))
         .unwrap();
+        let write_only = device
+            .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+            .unwrap();
+        assert!(matches!(
+            device.create_shader_resource_view(&write_only, 0, 1),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        drop(write_only);
+        chain.set_creation_details(dxgi::SwapChainDetails {
+            usage: 0x30,
+            ..Default::default()
+        });
+        let previous = device
+            .texture_from_back_buffer(chain.get_buffer(1).unwrap())
+            .unwrap();
+        let resource_view = device
+            .create_shader_resource_view(&previous, 0, u32::MAX)
+            .unwrap();
+        let before = resource_view.1.levels()[0].id();
+        assert!(
+            matches!(&resource_view.resource(), super::super::TextureResource::Texture2D(resource) if resource.same_object(&previous))
+        );
+        assert_eq!(
+            previous.desc().bind,
+            super::super::TextureBind::SHADER_RESOURCE
+        );
+        ready(chain.present(&mut backend, 0, 0)).unwrap();
+        assert_ne!(resource_view.1.levels()[0].id(), before);
         let texture = device
             .texture_from_back_buffer(chain.get_buffer(0).unwrap())
             .unwrap();

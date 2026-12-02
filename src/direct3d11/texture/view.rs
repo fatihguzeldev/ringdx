@@ -2,31 +2,73 @@ use super::{
     Allocation, Device, Error, FeatureLevel, Result, Texture1D, Texture2D, Texture3D, TextureBind,
     TextureStorage,
 };
-use crate::graphics::{
-    Image,
-    modern::{TextureAspect, TextureDimension, TextureView},
+use crate::{
+    dxgi::BackBuffer,
+    graphics::{
+        Image, PixelFormat,
+        modern::{SamplePattern, TextureAspect, TextureDimension, TextureView},
+    },
 };
 use std::{ops::Range, rc::Rc};
 
 pub(in crate::direct3d11) struct ViewState {
-    pub(super) resource: Rc<Allocation>,
+    resource: ViewResource,
     mips: Range<u32>,
     layers: Range<u32>,
     dimension: TextureDimension,
     aspect: TextureAspect,
-    pub(in crate::direct3d11) levels: Rc<[Image]>,
+}
+
+enum ViewResource {
+    Owned {
+        allocation: Rc<Allocation>,
+        levels: Rc<[Image]>,
+    },
+    BackBuffer {
+        buffer: BackBuffer,
+        images: Box<[Rc<[Image]>]>,
+    },
 }
 
 impl ViewState {
     pub(in crate::direct3d11) fn texture_view(&self) -> TextureView {
+        let (min_lod, sample_pattern) = match &self.resource {
+            ViewResource::Owned { allocation, .. } => (
+                (allocation.min_lod.get() - self.mips.start as f32).max(0.),
+                allocation.sample_pattern,
+            ),
+            ViewResource::BackBuffer { .. } => (0., SamplePattern::Default),
+        };
+        let levels = self.levels();
         TextureView {
-            levels: self.levels.clone(),
+            levels: levels.clone(),
             aspect: self.aspect,
             dimension: self.dimension,
             depth_or_array_layers: self.array_size(),
-            srgb: self.levels[0].format().is_srgb(),
-            resource_min_lod: (self.resource.min_lod.get() - self.mips.start as f32).max(0.),
-            sample_pattern: self.resource.sample_pattern,
+            srgb: levels[0].format().is_srgb(),
+            resource_min_lod: min_lod,
+            sample_pattern,
+        }
+    }
+
+    pub(super) fn allocation(&self) -> Option<&Allocation> {
+        match &self.resource {
+            ViewResource::Owned { allocation, .. } => Some(allocation),
+            ViewResource::BackBuffer { .. } => None,
+        }
+    }
+
+    pub(in crate::direct3d11) fn levels(&self) -> &Rc<[Image]> {
+        match &self.resource {
+            ViewResource::Owned { levels, .. } => levels,
+            ViewResource::BackBuffer { buffer, images } => &images[buffer.physical_index()],
+        }
+    }
+
+    pub(in crate::direct3d11) fn back_buffer_slot(&self) -> Option<usize> {
+        match &self.resource {
+            ViewResource::BackBuffer { buffer, .. } => Some(buffer.physical_index()),
+            _ => None,
         }
     }
 
@@ -44,14 +86,14 @@ impl ViewState {
         mip: u32,
         layers: Range<u32>,
     ) -> bool {
-        self.resource.same_backing(allocation)
+        matches!(&self.resource, ViewResource::Owned { allocation: owner, .. } if owner.same_backing(allocation))
             && self.mips.contains(&mip)
             && (self.dimension == TextureDimension::D3
                 || self.layers.start < layers.end && layers.start < self.layers.end)
     }
 
     pub(in crate::direct3d11) fn covers(&self, image: &Image) -> bool {
-        self.levels.iter().any(|level| level.id() == image.id())
+        self.levels().iter().any(|level| level.id() == image.id())
     }
 }
 
@@ -75,27 +117,28 @@ impl ShaderResourceView {
     }
 
     pub fn resource(&self) -> TextureResource {
-        let allocation = self.1.resource.clone();
-        if allocation.dimension == TextureDimension::D3 {
-            TextureResource::Texture3D(Texture3D(self.0.clone(), allocation))
-        } else {
-            let resource = Texture2D {
-                device: self.0.clone(),
-                storage: TextureStorage::Owned(allocation),
-            };
-            if resource.is_one_dimensional() {
-                TextureResource::Texture1D(resource)
-            } else {
-                TextureResource::Texture2D(resource)
+        let storage = match &self.1.resource {
+            ViewResource::Owned { allocation, .. }
+                if allocation.dimension == TextureDimension::D3 =>
+            {
+                return TextureResource::Texture3D(Texture3D(self.0.clone(), allocation.clone()));
             }
+            ViewResource::Owned { allocation, .. } => TextureStorage::Owned(allocation.clone()),
+            ViewResource::BackBuffer { buffer, .. } => TextureStorage::BackBuffer(buffer.clone()),
+        };
+        let resource = Texture2D {
+            device: self.0.clone(),
+            storage,
+        };
+        if resource.is_one_dimensional() {
+            TextureResource::Texture1D(resource)
+        } else {
+            TextureResource::Texture2D(resource)
         }
     }
 
-    pub(in crate::direct3d11) fn reinterpret_color(
-        &mut self,
-        format: crate::graphics::PixelFormat,
-    ) -> Result<()> {
-        if self.1.levels[0].format() != format {
+    pub(in crate::direct3d11) fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
+        if self.1.levels()[0].format() != format {
             if self.0.2.formats.texture_roles(format)
                 & crate::direct3d11::queries::FORMAT_SHADER_LOAD
                 == 0
@@ -103,7 +146,14 @@ impl ShaderResourceView {
                 return Err(Error::UNSUPPORTED);
             }
             let state = Rc::get_mut(&mut self.1).unwrap();
-            state.levels = super::ColorFamily::view_images(&state.levels, format)?;
+            match &mut state.resource {
+                ViewResource::Owned { levels, .. } => {
+                    *levels = super::ColorFamily::view_images(levels, format)?;
+                }
+                ViewResource::BackBuffer { buffer, images } => {
+                    *images = back_buffer_images(buffer, format)?;
+                }
+            }
         }
         Ok(())
     }
@@ -120,7 +170,10 @@ impl ShaderResourceView {
     }
 
     pub(crate) fn depth_view_format(&self) -> Option<u32> {
-        self.1.resource.typeless_depth?.view_format(self.aspect())
+        let ViewResource::Owned { allocation, .. } = &self.1.resource else {
+            return None;
+        };
+        allocation.typeless_depth?.view_format(self.aspect())
     }
 
     pub fn first_array_layer(&self) -> u32 {
@@ -165,17 +218,24 @@ impl Device {
         if !self.same_object(&resource.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let TextureStorage::Owned(owned) = &resource.storage else {
-            return Err(Error::INVALID_ARGUMENT);
-        };
-        self.create_resource_view(
-            owned,
-            owned.dimension,
-            most_detailed_mip,
-            mip_levels,
-            None,
-            TextureAspect::Color,
-        )
+        match &resource.storage {
+            TextureStorage::Owned(owned) => self.create_resource_view(
+                owned,
+                owned.dimension,
+                most_detailed_mip,
+                mip_levels,
+                None,
+                TextureAspect::Color,
+            ),
+            TextureStorage::BackBuffer(buffer) => self.create_back_buffer_view(
+                buffer,
+                TextureDimension::D2,
+                most_detailed_mip,
+                mip_levels,
+                0..1,
+            ),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
     }
 
     pub fn create_depth_shader_resource_view(
@@ -265,20 +325,28 @@ impl Device {
         if !self.same_object(&resource.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let TextureStorage::Owned(owned) = &resource.storage else {
-            return Err(Error::INVALID_ARGUMENT);
-        };
         let end = first_array_layer
             .checked_add(array_size)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        self.create_resource_view(
-            owned,
-            dimension,
-            most_detailed_mip,
-            mip_levels,
-            Some(first_array_layer..end),
-            TextureAspect::Color,
-        )
+        let layers = first_array_layer..end;
+        match &resource.storage {
+            TextureStorage::Owned(owned) => self.create_resource_view(
+                owned,
+                dimension,
+                most_detailed_mip,
+                mip_levels,
+                Some(layers),
+                TextureAspect::Color,
+            ),
+            TextureStorage::BackBuffer(buffer) => self.create_back_buffer_view(
+                buffer,
+                dimension,
+                most_detailed_mip,
+                mip_levels,
+                layers,
+            ),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
     }
 
     pub fn create_volume_shader_resource_view(
@@ -299,6 +367,38 @@ impl Device {
             None,
             TextureAspect::Color,
         )
+    }
+
+    fn create_back_buffer_view(
+        &self,
+        buffer: &BackBuffer,
+        dimension: TextureDimension,
+        mip: u32,
+        mip_levels: u32,
+        layers: Range<u32>,
+    ) -> Result<ShaderResourceView> {
+        if !buffer.shader_input()
+            || mip != 0
+            || !matches!(mip_levels, 1 | u32::MAX)
+            || layers != (0..1)
+            || !compatible_view(TextureDimension::D2, dimension, &layers)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let images = back_buffer_images(buffer, buffer.image().format())?;
+        Ok(ShaderResourceView(
+            self.clone(),
+            Rc::new(ViewState {
+                resource: ViewResource::BackBuffer {
+                    buffer: buffer.clone(),
+                    images,
+                },
+                mips: 0..1,
+                layers,
+                dimension,
+                aspect: TextureAspect::Color,
+            }),
+        ))
     }
 
     fn create_resource_view(
@@ -372,15 +472,32 @@ impl Device {
         Ok(ShaderResourceView(
             self.clone(),
             Rc::new(ViewState {
-                resource: owned.clone(),
+                resource: ViewResource::Owned {
+                    allocation: owned.clone(),
+                    levels,
+                },
                 mips: most_detailed_mip..end,
                 layers,
                 dimension,
                 aspect,
-                levels,
             }),
         ))
     }
+}
+
+fn back_buffer_images(buffer: &BackBuffer, format: PixelFormat) -> Result<Box<[Rc<[Image]>]>> {
+    buffer
+        .physical_images()
+        .iter()
+        .map(|image| {
+            let image = if image.format() == format {
+                image.clone()
+            } else {
+                image.reinterpret(format).map_err(super::image_error)?
+            };
+            Ok(Rc::from([image]))
+        })
+        .collect()
 }
 
 fn compatible_view(

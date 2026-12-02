@@ -65,6 +65,7 @@ pub(super) struct PreparedDraw {
     indices: Result<Option<modern::IndexBuffer>>,
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; DRAW_RESOURCE_STAGES],
+    rotating_srvs: Vec<(Rc<crate::direct3d11::texture::ViewState>, usize)>,
     shader_resources: [Vec<Option<modern::StorageView>>; DRAW_RESOURCE_STAGES],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
@@ -287,7 +288,12 @@ impl ContextState {
 
     fn prepared(&self, downlevel: bool) -> Result<Option<Rc<PreparedDraw>>> {
         let mut bindings = self.bindings.borrow_mut();
-        if let Some(prepared) = &bindings.prepared {
+        if let Some(prepared) = &bindings.prepared
+            && prepared
+                .rotating_srvs
+                .iter()
+                .all(|(view, slot)| view.back_buffer_slot() == Some(*slot))
+        {
             return Ok(Some(prepared.clone()));
         }
         let stream_output = bindings
@@ -403,6 +409,7 @@ impl ContextState {
                 .map(|plan| plan.domain.sampled_resources()),
         ];
         let mut textures: [Vec<_>; DRAW_RESOURCE_STAGES] = Default::default();
+        let mut rotating_srvs = Vec::new();
         for texture in pipeline
             .textures()
             .iter()
@@ -424,13 +431,16 @@ impl ContextState {
                     .get(slot)
                     .and_then(Option::as_ref)
             {
-                if view.levels.iter().any(|level| level.leased()) {
+                if view.levels().iter().any(|level| level.leased()) {
                     return Err(Error::INVALID_CALL);
                 }
                 if textures[stage].len() <= slot {
                     textures[stage].resize(slot + 1, None);
                 }
                 textures[stage][slot] = Some(view.texture_view());
+                if let Some(physical_slot) = view.back_buffer_slot() {
+                    rotating_srvs.push((view.clone(), physical_slot));
+                }
             }
         }
         let mut shader_resources: [Vec<_>; DRAW_RESOURCE_STAGES] = Default::default();
@@ -585,6 +595,7 @@ impl ContextState {
                 .transpose(),
             constants,
             textures,
+            rotating_srvs,
             shader_resources,
             pixel_uavs,
             pixel_storage_textures,

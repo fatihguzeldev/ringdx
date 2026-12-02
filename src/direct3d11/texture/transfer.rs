@@ -14,7 +14,9 @@ impl ImmediateContext {
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let resource = &view.1.resource;
+        let Some(resource) = view.1.allocation() else {
+            return Ok(());
+        };
         if !resource.desc.bind.contains(TextureBind::RENDER_TARGET)
             || resource.guest_generate_mips == Some(false)
         {
@@ -23,7 +25,7 @@ impl ImmediateContext {
         if view.mip_levels() == 1 {
             return Ok(());
         }
-        let format = view.1.levels[0].format();
+        let format = view.1.levels()[0].format();
         if matches!(format, PixelFormat::Typed(_))
             && self.0.2.formats.texture_roles(format)
                 & crate::direct3d11::queries::FORMAT_MIP_AUTOGEN
@@ -48,7 +50,7 @@ impl ImmediateContext {
             result.map_err(|error| self.0.render_error(error))
         };
         let layer_count = view.1.array_size() as usize;
-        let levels = &view.1.levels;
+        let levels = view.1.levels();
         if view.dimension() == crate::graphics::modern::TextureDimension::D3 {
             let mut source_offset = 0;
             let mut source_depth = layer_count;

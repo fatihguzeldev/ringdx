@@ -296,7 +296,7 @@ impl Process {
             }
             (DeviceMethod::CreateShaderResourceView, Object::Texture2D(resource)) => {
                 if desc == 0 {
-                    if resource.storage.color_view_family().is_some() {
+                    if resource.storage.color_family().is_some() {
                         return Err(Error::INVALID_ARGUMENT);
                     }
                     Object::TextureSrv(device.create_shader_resource_view(
@@ -563,7 +563,7 @@ impl Process {
                 let format = if let Some(format) = view.depth_view_format() {
                     format
                 } else {
-                    raw_format(view.1.levels[0].format())?
+                    raw_format(view.1.levels()[0].format())?
                 };
                 let mip = view.most_detailed_mip();
                 let levels = view.mip_levels();

@@ -1,16 +1,28 @@
 use super::{
     Allocation, Device, Error, FeatureLevel, Result, Texture2D, TextureBind, TextureStorage,
 };
-use crate::graphics::Image;
+use crate::graphics::{
+    Image,
+    modern::{TextureDimension, TextureView},
+};
 use std::{ops::Range, rc::Rc};
 
 pub(in crate::direct3d11) struct ViewState {
-    resource: Rc<Allocation>,
+    pub(super) resource: Rc<Allocation>,
     mips: Range<u32>,
     pub(in crate::direct3d11) levels: Rc<[Image]>,
 }
 
 impl ViewState {
+    pub(in crate::direct3d11) fn texture_view(&self) -> TextureView {
+        TextureView {
+            levels: self.levels.clone(),
+            dimension: self.resource.dimension,
+            depth_or_array_layers: self.resource.layers_at(self.mips.start),
+            srgb: false,
+        }
+    }
+
     pub(in crate::direct3d11) fn covers(&self, image: &Image) -> bool {
         self.levels.iter().any(|level| level.id() == image.id())
     }
@@ -36,6 +48,10 @@ impl ShaderResourceView {
 
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
+    }
+
+    pub fn dimension(&self) -> TextureDimension {
+        self.1.resource.dimension
     }
 
     pub fn most_detailed_mip(&self) -> u32 {
@@ -77,7 +93,7 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let levels = Rc::from(&owned.levels[most_detailed_mip as usize..end as usize]);
+        let levels = Rc::from(&owned.levels[owned.mip_range(most_detailed_mip..end)]);
         Ok(ShaderResourceView(
             self.clone(),
             Rc::new(ViewState {

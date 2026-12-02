@@ -1467,3 +1467,83 @@ fn output_state_objects_retain_identity_and_dynamic_values() {
     assert_eq!(factor, [1.0; 4]);
     assert_eq!(mask, u32::MAX);
 }
+
+#[test]
+fn cube_texture_faces_and_mips_are_distinct_subresources() {
+    use ringdx::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureData, TextureUsage},
+        graphics::{PixelFormat, modern::TextureDimension},
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let mut queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        mip_levels: 2,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let data: [[u8; 16]; 12] = std::array::from_fn(|i| [i as u8; 16]);
+    let initial: [TextureData<'_>; 12] = std::array::from_fn(|i| TextureData {
+        bytes: &data[i],
+        row_pitch: if i % 2 == 0 { 8 } else { 4 },
+    });
+    let cube = device.create_texture_cube(desc, Some(&initial)).unwrap();
+    assert_eq!(cube.array_size(), 6);
+    assert!(
+        device
+            .create_texture_cube(desc, Some(&initial[..11]))
+            .is_err()
+    );
+    assert!(
+        device
+            .create_texture_cube(Texture2DDesc { height: 1, ..desc }, None)
+            .is_err()
+    );
+    let view = device
+        .create_shader_resource_view(&cube, 1, u32::MAX)
+        .unwrap();
+    assert_eq!(view.dimension(), TextureDimension::Cube);
+
+    let face = |mip, layer| {
+        device
+            .create_render_target_view_at_layer(&cube, mip, layer)
+            .unwrap()
+    };
+    let source_view = face(0, 5);
+    let dest_view = face(1, 5);
+    for view in [&source_view, &dest_view] {
+        context
+            .clear_render_target_view(&mut queue, view, [0.0; 4])
+            .unwrap();
+    }
+    assert_eq!(queue.clears[0].0.try_read(|v| v[0]).unwrap(), 10);
+    assert_eq!(queue.clears[1].0.try_read(|v| v[0]).unwrap(), 11);
+    assert!(
+        device
+            .create_render_target_view_at_layer(&cube, 1, 6)
+            .is_err()
+    );
+    context
+        .update_texture_2d_at_layer(
+            &mut queue,
+            &cube,
+            1,
+            5,
+            None,
+            TextureData {
+                bytes: &[37; 4],
+                row_pitch: 4,
+            },
+        )
+        .unwrap();
+    assert_eq!(queue.clears[1].0.try_read(|v| v[0]).unwrap(), 37);
+    let full = device
+        .create_shader_resource_view(&cube, 0, u32::MAX)
+        .unwrap();
+    context.generate_mips(&mut queue, &full).unwrap();
+    assert_eq!(queue.texture_scales, [((2, 2), (1, 1)); 6]);
+}

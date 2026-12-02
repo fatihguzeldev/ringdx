@@ -1,9 +1,12 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result, Texture2D, TextureStorage};
 use crate::{
     dxgi,
-    graphics::{Image, ImageError, PixelFormat, Rect, Renderer},
+    graphics::{Image, ImageError, PixelFormat, Rect, Renderer, modern::TextureDimension},
 };
-use std::{ops::BitOr, rc::Rc};
+use std::{
+    ops::{BitOr, Range},
+    rc::Rc,
+};
 
 mod depth;
 mod transfer;
@@ -58,9 +61,47 @@ pub struct TextureData<'a> {
 pub(super) struct Allocation {
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
+    dimension: TextureDimension,
+    layers: u32,
+}
+
+impl Allocation {
+    fn layers_at(&self, mip: u32) -> u32 {
+        if self.dimension == TextureDimension::D3 {
+            (self.layers >> mip).max(1)
+        } else {
+            self.layers
+        }
+    }
+
+    fn mip_offset(&self, mip: u32) -> usize {
+        if self.dimension == TextureDimension::D3 {
+            (0..mip).map(|level| self.layers_at(level) as usize).sum()
+        } else {
+            (mip * self.layers) as usize
+        }
+    }
+
+    fn mip_range(&self, mips: Range<u32>) -> Range<usize> {
+        self.mip_offset(mips.start)..self.mip_offset(mips.end)
+    }
+
+    pub(super) fn subresource(&self, mip: u32, layer: u32) -> Option<&Image> {
+        if mip >= self.desc.mip_levels || layer >= self.layers_at(mip) {
+            return None;
+        }
+        self.levels.get(self.mip_offset(mip) + layer as usize)
+    }
 }
 
 impl Texture2D {
+    pub fn array_size(&self) -> u32 {
+        match &self.storage {
+            TextureStorage::Owned(owned) => owned.layers,
+            _ => 1,
+        }
+    }
+
     pub fn desc(&self) -> Texture2DDesc {
         if let TextureStorage::Owned(owned) = &self.storage {
             return owned.desc;
@@ -84,11 +125,32 @@ impl Texture2D {
 impl Device {
     pub fn create_texture_2d(
         &self,
+        desc: Texture2DDesc,
+        initial: Option<&[TextureData<'_>]>,
+    ) -> Result<Texture2D> {
+        self.create_color_or_depth_2d(desc, TextureDimension::D2, 1, initial)
+    }
+
+    pub fn create_texture_cube(
+        &self,
+        desc: Texture2DDesc,
+        initial: Option<&[TextureData<'_>]>,
+    ) -> Result<Texture2D> {
+        self.create_color_or_depth_2d(desc, TextureDimension::Cube, 6, initial)
+    }
+
+    fn create_color_or_depth_2d(
+        &self,
         mut desc: Texture2DDesc,
+        dimension: TextureDimension,
+        layers: u32,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture2D> {
         self.dxgi_device().check_live()?;
-        if desc.width == 0 || desc.height == 0 {
+        if desc.width == 0
+            || desc.height == 0
+            || dimension == TextureDimension::Cube && desc.width != desc.height
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let full_chain = u32::BITS - desc.width.max(desc.height).leading_zeros();
@@ -96,7 +158,7 @@ impl Device {
             desc.mip_levels = full_chain;
         }
         if desc.mip_levels > full_chain
-            || initial.is_some_and(|levels| levels.len() != desc.mip_levels as usize)
+            || initial.is_some_and(|levels| levels.len() != (desc.mip_levels * layers) as usize)
             || desc.usage == TextureUsage::Immutable
                 && (initial.is_none() || desc.bind.contains(TextureBind::RENDER_TARGET))
         {
@@ -105,12 +167,20 @@ impl Device {
         let mut max_extent = self.context_state().limits.texture_2d;
         if let Some(level) = self.feature_level() {
             max_extent = max_extent.min(level.minimum_limits().texture_2d);
-            if level <= FeatureLevel::Level9_3
-                && (desc.bind.0 == 0
-                    || desc.mip_levels > 1
-                        && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two()))
-            {
-                return Err(Error::INVALID_ARGUMENT);
+            if level <= FeatureLevel::Level9_3 {
+                if dimension == TextureDimension::Cube {
+                    max_extent = max_extent.min(if level <= FeatureLevel::Level9_2 {
+                        512
+                    } else {
+                        4096
+                    });
+                }
+                if desc.bind.0 == 0
+                    || (desc.mip_levels > 1 || dimension == TextureDimension::Cube)
+                        && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two())
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
             }
         }
         if desc.width > max_extent || desc.height > max_extent {
@@ -121,32 +191,50 @@ impl Device {
                 if (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
                     .contains(desc.bind) => {}
             PixelFormat::Z16 | PixelFormat::Z24S8
-                if desc.bind == TextureBind::DEPTH_STENCIL
+                if dimension == TextureDimension::D2
+                    && desc.bind == TextureBind::DEPTH_STENCIL
                     && desc.usage == TextureUsage::Default
                     && desc.mip_levels == 1
                     && initial.is_none() => {}
             _ => return Err(Error::UNSUPPORTED),
         }
 
-        let mut levels = Vec::new();
-        levels
-            .try_reserve_exact(desc.mip_levels as usize)
+        let mut allocation = Allocation {
+            desc,
+            levels: Vec::new(),
+            dimension,
+            layers,
+        };
+        allocation
+            .levels
+            .try_reserve_exact((desc.mip_levels * layers) as usize)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for mip in 0..desc.mip_levels {
             let width = (desc.width >> mip).max(1);
             let height = (desc.height >> mip).max(1);
-            let image =
-                match initial {
-                    Some(data) => Rows::new(width, height, desc.format, data[mip as usize])?
-                        .image(width, height, desc.format)?,
-                    None => Image::gpu_surface(width, height, desc.format).map_err(image_error)?,
-                };
-            levels.push(image);
+            for face in 0..layers {
+                let data = initial.map(|data| data[(face * desc.mip_levels + mip) as usize]);
+                allocation
+                    .levels
+                    .push(allocate_image(width, height, desc.format, data)?);
+            }
         }
         Ok(Texture2D {
             device: self.clone(),
-            storage: TextureStorage::Owned(Rc::new(Allocation { desc, levels })),
+            storage: TextureStorage::Owned(Rc::new(allocation)),
         })
+    }
+}
+
+fn allocate_image(
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    data: Option<TextureData<'_>>,
+) -> Result<Image> {
+    match data {
+        Some(data) => Rows::new(width, height, format, data)?.image(width, height, format),
+        None => Image::gpu_surface(width, height, format).map_err(image_error),
     }
 }
 
@@ -156,6 +244,18 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         texture: &Texture2D,
         mip: u32,
+        region: Option<Rect>,
+        data: TextureData<'_>,
+    ) -> Result<()> {
+        self.update_texture_2d_at_layer(renderer, texture, mip, 0, region, data)
+    }
+
+    pub fn update_texture_2d_at_layer(
+        &self,
+        renderer: &mut impl Renderer,
+        texture: &Texture2D,
+        mip: u32,
+        layer: u32,
         region: Option<Rect>,
         data: TextureData<'_>,
     ) -> Result<()> {
@@ -171,8 +271,7 @@ impl ImmediateContext {
         }
         let image = texture
             .storage
-            .levels()
-            .get(mip as usize)
+            .subresource(mip, layer)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let bounds = image.bounds();
         let region = region.unwrap_or(bounds);

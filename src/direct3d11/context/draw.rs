@@ -150,12 +150,7 @@ impl ContextState {
                 if textures[stage].len() <= slot {
                     textures[stage].resize(slot + 1, None);
                 }
-                textures[stage][slot] = Some(modern::TextureView {
-                    levels: view.levels.clone(),
-                    dimension: modern::TextureDimension::D2,
-                    depth_or_array_layers: 1,
-                    srgb: false,
-                });
+                textures[stage][slot] = Some(view.texture_view());
             }
         }
         let mut samplers = [[None; SAMPLER_SLOTS]; 2];

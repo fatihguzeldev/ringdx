@@ -21,9 +21,9 @@ impl ImmediateContext {
         {
             return Ok(());
         }
-        for levels in view.1.levels.windows(2) {
-            let source = &levels[0];
-            let dest = &levels[1];
+        let layer_count = view.1.resource.layers as usize;
+        let levels = &view.1.levels;
+        for (source, dest) in levels.iter().zip(levels.iter().skip(layer_count)) {
             renderer
                 .stretch_rect(source, source.bounds(), dest, dest.bounds(), true)
                 .map_err(|error| self.0.render_error(error))?;
@@ -41,6 +41,7 @@ impl ImmediateContext {
         if dest.same_object(source)
             || dest.dimensions() != source.dimensions()
             || dest.desc().mip_levels != source.desc().mip_levels
+            || dest.storage.levels().len() != source.storage.levels().len()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -65,8 +66,7 @@ impl ImmediateContext {
         let subresource = |texture: &Texture2D, mip: u32| {
             texture
                 .storage
-                .levels()
-                .get(mip as usize)
+                .subresource(mip, 0)
                 .cloned()
                 .ok_or(Error::INVALID_ARGUMENT)
         };

@@ -133,10 +133,19 @@ impl Device {
         resource: &Texture2D,
         mip: u32,
     ) -> Result<RenderTargetView> {
+        self.create_render_target_view_at_layer(resource, mip, 0)
+    }
+
+    pub fn create_render_target_view_at_layer(
+        &self,
+        resource: &Texture2D,
+        mip: u32,
+        layer: u32,
+    ) -> Result<RenderTargetView> {
         self.0.check_live()?;
         if !self.same_object(&resource.device)
             || !resource.is_writable()
-            || mip >= resource.desc().mip_levels
+            || resource.storage.subresource(mip, layer).is_none()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -145,6 +154,7 @@ impl Device {
             Rc::new(AttachmentState {
                 resource: resource.storage.clone(),
                 mip,
+                layer,
             }),
         ))
     }
@@ -203,6 +213,14 @@ impl TextureStorage {
         &self.levels()[0]
     }
 
+    fn subresource(&self, mip: u32, layer: u32) -> Option<&Image> {
+        match self {
+            Self::Owned(owned) => owned.subresource(mip, layer),
+            _ if mip == 0 && layer == 0 => Some(self.image()),
+            _ => None,
+        }
+    }
+
     fn levels(&self) -> &[Image] {
         match self {
             Self::BackBuffer(buffer) => std::slice::from_ref(buffer.image()),
@@ -215,11 +233,14 @@ impl TextureStorage {
 struct AttachmentState {
     resource: TextureStorage,
     mip: u32,
+    layer: u32,
 }
 
 impl AttachmentState {
     fn image(&self) -> &Image {
-        &self.resource.levels()[self.mip as usize]
+        self.resource
+            .subresource(self.mip, self.layer)
+            .expect("attachment subresource was validated")
     }
 }
 

@@ -46,6 +46,7 @@ impl Device {
             Rc::new(AttachmentState {
                 resource: resource.storage.clone(),
                 mip,
+                layer: 0,
             }),
         ))
     }

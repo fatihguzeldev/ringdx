@@ -11,6 +11,7 @@ pub(super) struct Container<'a> {
     pub aon9: Option<Chunk<'a>>,
     pub input: Vec<Input>,
     pub output: Vec<Input>,
+    pub patch: Vec<Input>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +150,7 @@ impl<'a> Container<'a> {
         let mut aon9 = None;
         let mut input = None;
         let mut output = None;
+        let mut patch = None;
         let mut previous_end = table_end;
         for (offset, start, end) in parts {
             if offset < previous_end {
@@ -165,6 +167,7 @@ impl<'a> Container<'a> {
                 b"Aon9" => &mut aon9,
                 b"ISGN" | b"ISG1" => &mut input,
                 b"OSGN" | b"OSG5" | b"OSG1" => &mut output,
+                b"PCSG" => &mut patch,
                 _ => continue,
             };
             if entry.replace((part, tag)).is_some() {
@@ -182,6 +185,7 @@ impl<'a> Container<'a> {
             aon9: aon9.map(|(part, _)| part),
             input: signature(input, input_tag)?,
             output: signature(output, output_tag)?,
+            patch: patch.map_or_else(|| Ok(Vec::new()), |(part, tag)| signature(part, tag))?,
         })
     }
 }
@@ -246,6 +250,8 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
             6 => SystemValue::VertexId,
             8 => SystemValue::InstanceId,
             7 => SystemValue::PrimitiveId,
+            11 | 13 | 15 | 16 if tag == b"PCSG" => SystemValue::TessFactor,
+            12 | 14 if tag == b"PCSG" => SystemValue::InsideTessFactor,
             64 => SystemValue::Target,
             65 => SystemValue::Depth,
             _ => return Err(ShaderError::unsupported(at + 8, "DXBC system semantic")),

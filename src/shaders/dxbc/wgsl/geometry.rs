@@ -1,6 +1,6 @@
-use super::{BITS, emit_constants, emit_numeric_helpers, emit_program};
+use super::{BITS, emit_constants, emit_indexed_input, emit_numeric_helpers, emit_program};
 use crate::shaders::dxbc::{
-    GEOMETRY_WORKGROUP_SIZE, Shader,
+    GEOMETRY_WORKGROUP_SIZE, Shader, Stage,
     geometry::{input_register_count, output_register_count},
 };
 use std::fmt::Write;
@@ -41,29 +41,12 @@ fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: pt
 }}
 "
     );
-    if program.geometry.relative_attribute {
-        for (slot, range) in program.geometry.attribute_ranges.iter().enumerate() {
-            if let Some(range) = range {
-                writeln!(
-                    result,
-                    "const geom_range_{slot} = vec2<u32>({}u, {}u);",
-                    range.start, range.end
-                )
-                .unwrap();
-            }
-        }
-    }
-    if program.geometry.relative_input {
-        writeln!(
-            result,
-            "fn geom_read(base: u32, stride: u32, vertex: u32, slot: u32, range: vec2<u32>) -> {BITS} {{
-    if vertex >= {vertices_in}u {{ return {BITS}(0u); }}
-    if slot < range.x || slot >= range.y || slot >= stride {{ return {BITS}(0u); }}
-    return geom_input[base + vertex * stride + slot];
-}}"
-        )
-        .unwrap();
-    }
+    emit_indexed_input(
+        &mut result,
+        Stage::Geometry,
+        vertices_in,
+        &program.indexed_input,
+    );
     emit_constants(&mut result, shader);
     emit_numeric_helpers(&mut result, &[shader]);
     writeln!(

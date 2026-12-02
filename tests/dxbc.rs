@@ -454,6 +454,33 @@ fn geometry_relative_attribute_access_reflects_every_register_in_its_range() {
 }
 
 #[test]
+fn emits_original_fxc_domain_shader_with_indexed_patch_data() {
+    use ringdx::shaders::dxbc::{DomainShader, TessellationDomain};
+
+    let shader = DomainShader::parse(fxc::DOMAIN).unwrap();
+    assert_eq!(shader.domain(), TessellationDomain::Quad);
+    assert_eq!(shader.control_point_count(), 16);
+    assert_eq!(shader.control_register_count(), 1);
+    assert_eq!(shader.patch_register_count(), 10);
+    assert_eq!(shader.output_register_count(), 1);
+    assert_eq!(shader.control_read_masks(), [7]);
+    assert_eq!(shader.patch_read_masks(), [1, 1, 1, 1, 1, 1, 15, 7, 7, 7]);
+    let source = shader.source();
+    assert!(source.contains("@binding(5) var<uniform> cb_ds_0:"));
+    assert!(source.contains("vec4<u32>(work.xyz, 0u)"));
+    assert!(source.contains("if vertex >= 16u"));
+    assert!(source.contains("domain_patch_range_7 = vec2<u32>(7u, 10u)"));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert_eq!(module.entry_points[0].name, "domain_main");
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

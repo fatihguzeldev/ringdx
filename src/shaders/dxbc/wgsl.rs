@@ -1,14 +1,15 @@
 use super::{
     ComponentType, Input, Shader, ShaderError, Stage, SystemValue,
     tokens::{
-        Compare, GeometryId, Instruction, Modifier, Op, Register, RegisterIndex, RelativeIndex,
-        RelativeRegister, Source, Step,
+        AttributeRange, Compare, GeometryId, IndexedInputs, Instruction, Modifier, Op, Register,
+        RegisterIndex, RelativeIndex, RelativeRegister, Source, Step,
     },
 };
 use std::fmt::Write;
 
 mod compute;
 mod geometry;
+mod tessellation;
 mod textures;
 mod vertex_capture;
 pub(super) use vertex_capture::{
@@ -17,6 +18,7 @@ pub(super) use vertex_capture::{
 
 pub(super) use compute::emit_compute;
 pub(super) use geometry::emit_geometry;
+pub(super) use tessellation::emit_domain;
 
 const LANES: &[u8; 4] = b"xyzw";
 const FLOAT: &str = "vec4<f32>";
@@ -50,6 +52,7 @@ fn scoped_constant(stage: Stage, slot: u32) -> String {
         Stage::Pixel => "ps",
         Stage::Compute => "cs",
         Stage::Geometry => "gs",
+        Stage::Domain => "ds",
     };
     format!("cb_{stage}_{slot}")
 }
@@ -67,6 +70,44 @@ fn relative_index(index: RelativeIndex) -> String {
     }
 }
 
+fn indexed_input_prefix(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Geometry => "geom",
+        Stage::Domain => "domain",
+        _ => unreachable!(),
+    }
+}
+
+fn emit_indexed_ranges(result: &mut String, prefix: &str, ranges: &[Option<AttributeRange>]) {
+    for (slot, range) in ranges.iter().enumerate() {
+        if let Some(range) = range {
+            writeln!(
+                result,
+                "const {prefix}_range_{slot} = vec2<u32>({}u, {}u);",
+                range.start, range.end
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn emit_indexed_input(result: &mut String, stage: Stage, rows: u32, input: &IndexedInputs) {
+    let prefix = indexed_input_prefix(stage);
+    if input.relative_attribute {
+        emit_indexed_ranges(result, prefix, &input.attribute_ranges);
+    }
+    if input.relative_input {
+        writeln!(
+            result,
+            "fn {prefix}_read(base: u32, stride: u32, vertex: u32, slot: u32, range: vec2<u32>) -> {BITS} {{
+    if vertex >= {rows}u {{ return {BITS}(0u); }}
+    if slot < range.x || slot >= range.y || slot >= stride {{ return {BITS}(0u); }}
+    return {prefix}_input[base + vertex * stride + slot];
+}}"
+        ).unwrap();
+    }
+}
+
 fn register(reg: Register, stage: Stage) -> String {
     match reg {
         Register::Temp(n) => format!("r{n}"),
@@ -79,13 +120,17 @@ fn register(reg: Register, stage: Stage) -> String {
             ..
         } => unreachable!(),
         Register::Input(n) => format!("v{n}"),
-        Register::GeometryInput {
+        Register::IndexedInput {
             vertex: RegisterIndex::Immediate(vertex),
             register: RegisterIndex::Immediate(register),
         } => {
-            format!("geom_input[geom_input_base + {vertex}u * geom_input_stride + {register}u]")
+            let prefix = indexed_input_prefix(stage);
+            format!(
+                "{prefix}_input[{prefix}_input_base + {vertex}u * {prefix}_input_stride + {register}u]"
+            )
         }
-        Register::GeometryInput { vertex, register } => {
+        Register::IndexedInput { vertex, register } => {
+            let prefix = indexed_input_prefix(stage);
             let vertex = match vertex {
                 RegisterIndex::Immediate(vertex) => format!("{vertex}u"),
                 RegisterIndex::Relative(vertex) => relative_index(vertex),
@@ -95,12 +140,26 @@ fn register(reg: Register, stage: Stage) -> String {
                     format!("{slot}u"),
                     format!("vec2<u32>({slot}u, {}u)", slot + 1),
                 ),
-                RegisterIndex::Relative(index) => {
-                    (relative_index(index), format!("geom_range_{}", index.base))
-                }
+                RegisterIndex::Relative(index) => (
+                    relative_index(index),
+                    format!("{prefix}_range_{}", index.base),
+                ),
             };
-            format!("geom_read(geom_input_base, geom_input_stride, {vertex}, {slot}, {range})")
+            format!(
+                "{prefix}_read({prefix}_input_base, {prefix}_input_stride, {vertex}, {slot}, {range})"
+            )
         }
+        Register::PatchInput(RegisterIndex::Immediate(slot)) => {
+            format!("domain_patch[domain_patch_base + {slot}u]")
+        }
+        Register::PatchInput(RegisterIndex::Relative(index)) => {
+            let slot = relative_index(index);
+            let base = index.base;
+            format!(
+                "domain_read_patch(domain_patch_base, domain_patch_stride, {slot}, domain_patch_range_{base})"
+            )
+        }
+        Register::DomainLocation => "domain_position".into(),
         Register::GeometryId(id) => {
             let value = match id {
                 GeometryId::Primitive => "geom_primitive",
@@ -942,6 +1001,7 @@ fn emit_constants(result: &mut String, shader: &Shader) {
     let start = match shader.stage {
         Stage::Pixel => 14,
         Stage::Geometry => super::GEOMETRY_CONSTANT_BINDING_BASE,
+        Stage::Domain => super::DOMAIN_CONSTANT_BINDING_BASE,
         _ => 0,
     };
     for cb in &shader.program.constants {

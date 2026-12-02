@@ -67,3 +67,6 @@ pub const WORKGROUP_SHARED: &[u8] = include_bytes!("dxbc_fxc/workgroup_shared.dx
 
 // Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/cs4.dxbc.
 pub const WORKGROUP_ATOMICS: &[u8] = include_bytes!("dxbc_fxc/workgroup_atomics.dxbc");
+
+// Unmodified Microsoft DirectXShaderCompiler projects/dxilconv/test/dxbc2dxil/ds1.dxbc.
+pub const DOMAIN: &[u8] = include_bytes!("dxbc_fxc/domain.dxbc");

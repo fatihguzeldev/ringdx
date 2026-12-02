@@ -1,6 +1,8 @@
 use super::{
-    ComputeConstantBuffer, Input, Shader, ShaderError, Stage, SystemValue, container::Container,
-    tokens::Program, wgsl,
+    ComputeConstantBuffer, Input, Shader, ShaderError, Stage, SystemValue,
+    container::Container,
+    tokens::{Program, register_count},
+    wgsl,
 };
 
 pub const GEOMETRY_WORKGROUP_SIZE: u32 = 64;
@@ -40,19 +42,8 @@ pub(super) struct GeometryDeclarations {
     pub output: Option<GeometryOutput>,
     pub max_vertices: Option<u32>,
     pub instances: Option<u32>,
-    pub input_rows: [u32; 32],
-    pub attribute_ranges: [Option<AttributeRange>; 32],
-    pub relative_input: bool,
-    pub relative_attribute: bool,
     pub declared_ids: [bool; 2],
     pub read_ids: [bool; 2],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct AttributeRange {
-    pub start: u32,
-    pub end: u32,
-    pub mask: u8,
 }
 
 #[derive(Debug)]
@@ -68,6 +59,7 @@ impl GeometryShader {
             aon9,
             input,
             output,
+            ..
         } = Container::parse(bytes)?;
         if aon9.is_some() {
             return Err(ShaderError::invalid(
@@ -97,7 +89,7 @@ impl GeometryShader {
         let shader = Shader {
             stage: Stage::Geometry,
             downlevel: None,
-            program: Program::parse(program, Stage::Geometry, &input, &output)?,
+            program: Program::parse(program, Stage::Geometry, &input, &output, &[])?,
             input,
             output,
         };
@@ -160,13 +152,6 @@ impl GeometryShader {
     pub fn uses_instance_id(&self) -> bool {
         self.shader.program.geometry.read_ids[1]
     }
-}
-
-fn register_count(masks: &[u8; 32]) -> u32 {
-    masks
-        .iter()
-        .rposition(|&mask| mask != 0)
-        .map_or(0, |index| index as u32 + 1)
 }
 
 pub(super) fn input_register_count(program: &Program) -> u32 {

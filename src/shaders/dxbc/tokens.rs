@@ -2,7 +2,8 @@ use super::{
     ComputeConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, Stage, StorageAccess,
     StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension, TextureUse,
     container::Chunk,
-    geometry::{AttributeRange, GeometryDeclarations, GeometryInput, GeometryOutput},
+    geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
+    tessellation::{DomainDeclarations, TessellationDomain},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -15,6 +16,13 @@ use flow::Flow;
 const MAX_STORAGE_BINDINGS: usize = 136;
 const MAX_SHARED_WORDS: u32 = 8192;
 
+pub(super) fn register_count(masks: &[u8; MAX_SIGNATURE_REGISTERS]) -> u32 {
+    masks
+        .iter()
+        .rposition(|&mask| mask != 0)
+        .map_or(0, |index| index as u32 + 1)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Register {
     Temp(u32),
@@ -23,11 +31,13 @@ pub(super) enum Register {
         index: RegisterIndex,
     },
     Input(u32),
-    GeometryInput {
+    IndexedInput {
         vertex: RegisterIndex,
         register: RegisterIndex,
     },
     GeometryId(GeometryId),
+    PatchInput(RegisterIndex),
+    DomainLocation,
     Stream(u32),
     Output(u32),
     OutputDepth,
@@ -65,6 +75,21 @@ pub(super) enum RelativeRegister {
 pub(super) enum RegisterIndex {
     Immediate(u32),
     Relative(RelativeIndex),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AttributeRange {
+    pub start: u32,
+    pub end: u32,
+    pub mask: u8,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct IndexedInputs {
+    pub rows: [u32; 32],
+    pub attribute_ranges: [Option<AttributeRange>; 32],
+    pub relative_attribute: bool,
+    pub relative_input: bool,
 }
 
 #[derive(Debug)]
@@ -458,6 +483,8 @@ pub(super) struct Program {
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
     pub geometry: GeometryDeclarations,
+    pub indexed_input: IndexedInputs,
+    pub domain: DomainDeclarations,
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
@@ -532,6 +559,7 @@ struct Cursor<'a> {
     words: &'a [u32],
     offset: usize,
     position: usize,
+    stage: Stage,
 }
 
 #[derive(Default)]
@@ -624,12 +652,19 @@ impl Cursor<'_> {
         let indices = (word >> 22) & 511;
         let dynamic_index =
             !relative && matches!(file, 3 | 8) && dimensions == 2 && matches!(indices, 16 | 24);
-        let geometry_index = !relative
-            && file == 1
+        let indexed_input = (self.stage == Stage::Geometry && file == 1)
+            || (self.stage == Stage::Domain && file == 25);
+        let array_index = !relative
+            && indexed_input
             && dimensions == 2
             && matches!(indices & 7, 0 | 2 | 3)
             && matches!(indices >> 3, 0 | 2 | 3);
-        if indices != 0 && !dynamic_index && !geometry_index {
+        let patch_index = !relative
+            && self.stage == Stage::Domain
+            && file == 27
+            && dimensions == 1
+            && matches!(indices, 2 | 3);
+        if indices != 0 && !dynamic_index && !array_index && !patch_index {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -673,10 +708,12 @@ impl Cursor<'_> {
         let register = match (file, dimensions) {
             (0, 1) => Register::Temp(self.take()?),
             (1, 1) => Register::Input(self.take()?),
-            (1, 2) => Register::GeometryInput {
+            (1 | 25, 2) if indexed_input => Register::IndexedInput {
                 vertex: self.index(indices & 7)?,
                 register: self.index(indices >> 3)?,
             },
+            (27, 1) if self.stage == Stage::Domain => Register::PatchInput(self.index(indices)?),
+            (28, 0) if self.stage == Stage::Domain => Register::DomainLocation,
             (11 | 37, 0) => Register::GeometryId(if file == 11 {
                 GeometryId::Primitive
             } else {
@@ -891,6 +928,30 @@ impl Program {
         Ok(array.mask)
     }
 
+    fn indexed_range(
+        &self,
+        index: RegisterIndex,
+        ranges: &[Option<AttributeRange>; MAX_SIGNATURE_REGISTERS],
+        defined: &Defined,
+        at: usize,
+    ) -> Result<AttributeRange, ShaderError> {
+        match index {
+            RegisterIndex::Immediate(slot) if slot < MAX_SIGNATURE_REGISTERS as u32 => {
+                Ok(AttributeRange {
+                    start: slot,
+                    end: slot + 1,
+                    mask: 15,
+                })
+            }
+            RegisterIndex::Relative(index) if self.relative_available(index, defined) => ranges
+                .get(index.base as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| ShaderError::invalid(at, "undeclared DXBC input attribute range")),
+            _ => Err(ShaderError::invalid(at, "DXBC indexed input out of range")),
+        }
+    }
+
     fn write_destination(
         &self,
         defined: &mut Defined,
@@ -939,31 +1000,18 @@ impl Program {
                 .get(index as usize)
                 .copied()
                 .unwrap_or_default(),
-            Register::GeometryInput { vertex, register } => {
-                let range = match register {
-                    RegisterIndex::Immediate(slot) if slot < MAX_SIGNATURE_REGISTERS as u32 => {
-                        AttributeRange {
-                            start: slot,
-                            end: slot + 1,
-                            mask: 15,
-                        }
-                    }
-                    RegisterIndex::Relative(index) if self.relative_available(index, defined) => {
-                        self.geometry.relative_attribute = true;
-                        self.geometry
-                            .attribute_ranges
-                            .get(index.base as usize)
-                            .copied()
-                            .flatten()
-                            .ok_or_else(|| {
-                                ShaderError::invalid(at, "undeclared DXBC geometry attribute range")
-                            })?
-                    }
-                    _ => return Err(ShaderError::invalid(at, "DXBC geometry input out of range")),
-                };
+            Register::IndexedInput { vertex, register } => {
+                let range = self.indexed_range(
+                    register,
+                    &self.indexed_input.attribute_ranges,
+                    defined,
+                    at,
+                )?;
+                self.indexed_input.relative_attribute |=
+                    matches!(register, RegisterIndex::Relative(_));
                 let mut available = range.mask;
                 for slot in range.start as usize..range.end as usize {
-                    let rows = self.geometry.input_rows[slot];
+                    let rows = self.indexed_input.rows[slot];
                     let valid = rows != 0
                         && match vertex {
                             RegisterIndex::Immediate(vertex) => vertex < rows,
@@ -977,10 +1025,21 @@ impl Program {
                     self.input_read[slot] |= required;
                     available &= self.input_masks[slot];
                 }
-                self.geometry.relative_input |= self.geometry.relative_attribute
+                self.indexed_input.relative_input |= self.indexed_input.relative_attribute
                     || matches!(vertex, RegisterIndex::Relative(_));
                 available
             }
+            Register::PatchInput(index) => {
+                let range = self.indexed_range(index, &self.domain.patch_ranges, defined, at)?;
+                self.domain.relative_patch |= matches!(index, RegisterIndex::Relative(_));
+                let mut available = range.mask;
+                for slot in range.start as usize..range.end as usize {
+                    self.domain.patch_reads[slot] |= required;
+                    available &= self.domain.patch_masks[slot];
+                }
+                available
+            }
+            Register::DomainLocation => self.domain.position_mask,
             Register::GeometryId(id) if self.geometry.declared_ids[id as usize] => {
                 self.geometry.read_ids[id as usize] = true;
                 1
@@ -1027,6 +1086,7 @@ impl Program {
         stage: Stage,
         input: &[Input],
         output: &[Input],
+        patch: &[Input],
     ) -> Result<Self, ShaderError> {
         if chunk.bytes.len() > MAX_INSTRUCTIONS * 16 * 4 {
             return Err(ShaderError::unsupported(
@@ -1059,6 +1119,7 @@ impl Program {
             Stage::Vertex => 1,
             Stage::Compute => 5,
             Stage::Geometry => 2,
+            Stage::Domain => 4,
         };
         if version_token >> 16 != stage_code || version_token & 0xff00 != 0 {
             return Err(ShaderError::invalid(
@@ -1070,7 +1131,9 @@ impl Program {
             ((version_token >> 4) & 15) as u8,
             (version_token & 15) as u8,
         );
-        if !matches!(version, (4, 0 | 1) | (5, 0)) || stage == Stage::Compute && version != (5, 0) {
+        if !matches!(version, (4, 0 | 1) | (5, 0))
+            || matches!(stage, Stage::Compute | Stage::Domain) && version != (5, 0)
+        {
             return Err(ShaderError::unsupported(
                 chunk.offset,
                 "DXBC shader model version",
@@ -1092,6 +1155,8 @@ impl Program {
             samplers: Vec::new(),
             sample_pairs: Vec::new(),
             geometry: GeometryDeclarations::default(),
+            indexed_input: IndexedInputs::default(),
+            domain: DomainDeclarations::default(),
             compute_inputs: [0; 4],
             workgroup_size: None,
             storage: Vec::new(),
@@ -1140,6 +1205,7 @@ impl Program {
                 words: &words[position + 1..position + length],
                 offset: at + 4,
                 position: 0,
+                stage,
             };
             position += length;
             let controls = token & 0x00ff_f800;
@@ -1156,38 +1222,37 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
-                88..=106 | 143 | 155 | 157..=162 | 206 if !declarations => {
+                88..=106 | 143 | 147 | 149 | 155 | 157..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
                     ));
                 }
-                91 if stage == Stage::Geometry && controls == 0 => {
+                91 if matches!(stage, Stage::Geometry | Stage::Domain) && controls == 0 => {
                     let operand = operands.operand()?;
                     let mask = operand.write_mask(at)?;
-                    let Register::GeometryInput {
-                        vertex: RegisterIndex::Immediate(0),
-                        register: RegisterIndex::Immediate(start),
-                    } = operand.register
-                    else {
-                        return Err(ShaderError::unsupported(
-                            at,
-                            "DXBC geometry output index range",
-                        ));
+                    let (start, ranges, signature) = match operand.register {
+                        Register::IndexedInput {
+                            vertex: RegisterIndex::Immediate(0),
+                            register: RegisterIndex::Immediate(start),
+                        } => (start, &mut program.indexed_input.attribute_ranges, input),
+                        Register::PatchInput(RegisterIndex::Immediate(start)) => {
+                            (start, &mut program.domain.patch_ranges, patch)
+                        }
+                        _ => return Err(ShaderError::unsupported(at, "DXBC output index range")),
                     };
                     let count = operands.take()?;
                     let end = start
                         .checked_add(count)
                         .filter(|&end| end <= MAX_SIGNATURE_REGISTERS as u32)
                         .ok_or_else(|| {
-                            ShaderError::invalid(at, "DXBC geometry attribute range out of bounds")
+                            ShaderError::invalid(at, "DXBC attribute range out of bounds")
                         })?;
                     let range = start..end;
-                    let declared =
-                        &mut program.geometry.attribute_ranges[start as usize..end as usize];
+                    let declared = &mut ranges[start as usize..end as usize];
                     if count < 2
                         || declared.iter().any(Option::is_some)
-                        || input.iter().any(|param| {
+                        || signature.iter().any(|param| {
                             range.contains(&param.location)
                                 && param.system_value != SystemValue::Arbitrary
                         })
@@ -1198,6 +1263,23 @@ impl Program {
                         ));
                     }
                     declared.fill(Some(AttributeRange { start, end, mask }));
+                }
+                147 if stage == Stage::Domain => {
+                    let points = controls >> 11;
+                    if !(1..=32).contains(&points)
+                        || program.domain.control_points.replace(points).is_some()
+                    {
+                        return Err(ShaderError::invalid(at, "DXBC domain control-point count"));
+                    }
+                }
+                149 if stage == Stage::Domain => {
+                    let shape = TessellationDomain::decode(controls >> 11, at)?;
+                    if program.domain.shape.replace(shape).is_some() {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "duplicate DXBC tessellation domain",
+                        ));
+                    }
                 }
                 92 if stage == Stage::Geometry => {
                     let topology = match controls >> 11 {
@@ -1479,6 +1561,74 @@ impl Program {
                         File::Output
                     };
                     let operand = operands.operand()?;
+                    if operand.register == Register::DomainLocation {
+                        let mask = operand.write_mask(at)?;
+                        let allowed = program
+                            .domain
+                            .shape
+                            .map_or(0, |shape| (1 << shape.coordinates()) - 1);
+                        if code != 95
+                            || controls != 0
+                            || program.domain.position_mask != 0
+                            || mask & !allowed != 0
+                            || operands.position != operands.words.len()
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC domain coordinate declaration",
+                            ));
+                        }
+                        program.domain.position_mask = mask;
+                        continue;
+                    }
+                    if let Register::PatchInput(RegisterIndex::Immediate(register)) =
+                        operand.register
+                    {
+                        let mask = operand.write_mask(at)?;
+                        let system = match (code, controls) {
+                            (95, 0) => Some((SystemValue::Arbitrary, 0)),
+                            (97, 0) => {
+                                let value = operands.take()?;
+                                program
+                                    .domain
+                                    .shape
+                                    .and_then(|shape| shape.factor_system(value))
+                            }
+                            _ => None,
+                        };
+                        let Some((system, semantic_index)) = system else {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC patch constant declaration",
+                            ));
+                        };
+                        let signature_mask = patch
+                            .iter()
+                            .filter(|param| {
+                                param.location == register
+                                    && param.system_value == system
+                                    && (system == SystemValue::Arbitrary
+                                        || param.semantic_index == semantic_index)
+                            })
+                            .fold(0, |mask, param| mask | param.mask);
+                        let prior = program
+                            .domain
+                            .patch_masks
+                            .get_mut(register as usize)
+                            .ok_or_else(|| {
+                                ShaderError::invalid(at, "DXBC patch constant register")
+                            })?;
+                        if mask & (*prior | !signature_mask) != 0
+                            || operands.position != operands.words.len()
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC patch constant declaration mask",
+                            ));
+                        }
+                        *prior |= mask;
+                        continue;
+                    }
                     if let Register::GeometryId(id) = operand.register {
                         if code != 95
                             || stage != Stage::Geometry
@@ -1529,19 +1679,20 @@ impl Program {
                     let (signature, masks, register) = match (file, operand.register) {
                         (
                             File::Input,
-                            Register::GeometryInput {
+                            Register::IndexedInput {
                                 vertex: RegisterIndex::Immediate(vertex),
                                 register: RegisterIndex::Immediate(register),
                             },
-                        ) if stage == Stage::Geometry && code <= 97 => {
+                        ) if matches!(stage, Stage::Geometry | Stage::Domain) && code <= 97 => {
                             let rows = program
-                                .geometry
-                                .input_rows
+                                .indexed_input
+                                .rows
                                 .get_mut(register as usize)
                                 .ok_or_else(|| {
                                     ShaderError::invalid(at, "DXBC geometry input register")
                                 })?;
-                            if !(1..=6).contains(&vertex) || *rows != 0 && *rows != vertex {
+                            let max = if stage == Stage::Domain { 32 } else { 6 };
+                            if !(1..=max).contains(&vertex) || *rows != 0 && *rows != vertex {
                                 return Err(ShaderError::invalid(
                                     at,
                                     "DXBC geometry input row count",
@@ -2199,8 +2350,9 @@ impl Program {
                 ));
             };
             let components: u32 = output_masks.iter().map(|mask| mask.count_ones()).sum();
-            if geometry
-                .input_rows
+            if program
+                .indexed_input
+                .rows
                 .iter()
                 .any(|&rows| rows != 0 && rows != input.vertices())
                 || vertices * geometry.instances.unwrap_or(1) > 1024
@@ -2209,6 +2361,26 @@ impl Program {
                 return Err(ShaderError::invalid(
                     chunk.offset,
                     "inconsistent DXBC geometry declarations",
+                ));
+            }
+        }
+        if stage == Stage::Domain {
+            let Some(points) = program.domain.control_points else {
+                return Err(ShaderError::invalid(
+                    chunk.offset,
+                    "missing DXBC domain control-point count",
+                ));
+            };
+            if program.domain.shape.is_none()
+                || program
+                    .indexed_input
+                    .rows
+                    .iter()
+                    .any(|&rows| rows != 0 && rows != points)
+            {
+                return Err(ShaderError::invalid(
+                    chunk.offset,
+                    "inconsistent DXBC domain declarations",
                 ));
             }
         }

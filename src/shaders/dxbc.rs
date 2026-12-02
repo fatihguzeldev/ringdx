@@ -2,12 +2,16 @@ use super::{ShaderError, ShaderStage};
 
 mod container;
 mod geometry;
+mod tessellation;
 mod tokens;
 mod wgsl;
 
 pub use geometry::{
     GEOMETRY_CONSTANT_BINDING_BASE, GEOMETRY_WORKGROUP_SIZE, GeometryInput, GeometryOutput,
     GeometryShader,
+};
+pub use tessellation::{
+    DOMAIN_CONSTANT_BINDING_BASE, DOMAIN_WORKGROUP_SIZE, DomainShader, TessellationDomain,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,6 +20,7 @@ enum Stage {
     Pixel,
     Compute,
     Geometry,
+    Domain,
 }
 
 impl Stage {
@@ -23,7 +28,7 @@ impl Stage {
         match self {
             Self::Vertex => Some(ShaderStage::Vertex),
             Self::Pixel => Some(ShaderStage::Pixel),
-            Self::Compute | Self::Geometry => None,
+            Self::Compute | Self::Geometry | Self::Domain => None,
         }
     }
 }
@@ -62,6 +67,8 @@ pub enum SystemValue {
     InstanceId,
     PrimitiveId,
     GeometryInstanceId,
+    TessFactor,
+    InsideTessFactor,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -137,6 +144,7 @@ impl ComputeShader {
             aon9,
             input,
             output,
+            ..
         } = container::Container::parse(bytes)?;
         if aon9.is_some() || !input.is_empty() || !output.is_empty() {
             return Err(ShaderError::invalid(
@@ -147,7 +155,7 @@ impl ComputeShader {
         let shader = Shader {
             stage: Stage::Compute,
             downlevel: None,
-            program: tokens::Program::parse(program, Stage::Compute, &input, &output)?,
+            program: tokens::Program::parse(program, Stage::Compute, &input, &output, &[])?,
             input,
             output,
         };
@@ -329,10 +337,11 @@ impl Shader {
             aon9,
             input,
             output,
+            ..
         } = container::Container::parse(bytes)?;
         let program_offset = program.offset;
         let downlevel = aon9.map(|part| part.downlevel_profile(stage)).transpose()?;
-        let program = tokens::Program::parse(program, stage.into(), &input, &output)?;
+        let program = tokens::Program::parse(program, stage.into(), &input, &output, &[])?;
         if downlevel.is_some() && program.version != (4, 0) {
             return Err(ShaderError::invalid(
                 program_offset,

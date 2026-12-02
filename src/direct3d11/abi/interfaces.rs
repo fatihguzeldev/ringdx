@@ -1,0 +1,312 @@
+macro_rules! interfaces {
+    ($($name:ident = ($windows:literal, $id:literal, $slots:literal, $parent:ident)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub enum Interface {
+            Unknown,
+            $($name,)+
+        }
+
+        impl Interface {
+            pub const ALL: &'static [Self] = &[Self::Unknown, $(Self::$name,)+];
+
+            pub fn windows_name(self) -> &'static str {
+                match self {
+                    Self::Unknown => "IUnknown",
+                    $(Self::$name => $windows,)+
+                }
+            }
+
+            pub fn iid(self) -> [u8; 16] {
+                let value: u128 = match self {
+                    Self::Unknown => 0x0000_0000_0000_0000_c000_0000_0000_0046,
+                    $(Self::$name => $id,)+
+                };
+                let mut bytes = value.to_be_bytes();
+                bytes[..4].reverse();
+                bytes[4..6].reverse();
+                bytes[6..8].reverse();
+                bytes
+            }
+
+            pub fn from_iid(iid: &[u8; 16]) -> Option<Self> {
+                Self::ALL.iter().copied().find(|interface| interface.iid() == *iid)
+            }
+
+            pub fn slots(self) -> u32 {
+                match self {
+                    Self::Unknown => 3,
+                    $(Self::$name => $slots,)+
+                }
+            }
+
+            fn base(self) -> Option<Self> {
+                Some(match self {
+                    Self::Unknown => return None,
+                    $(Self::$name => Self::$parent,)+
+                })
+            }
+
+            pub fn derives(self, ancestor: Self) -> bool {
+                std::iter::successors(Some(self), |interface| interface.base())
+                    .any(|interface| interface == ancestor)
+            }
+        }
+    };
+}
+
+interfaces! {
+    DeviceChild = ("ID3D11DeviceChild", 0x1841_e5c8_16b0_489b_bcc8_44cf_b0d5_deae, 7, Unknown),
+    DepthStencilState = ("ID3D11DepthStencilState", 0x0382_3efb_8d8f_4e1c_9aa2_f64b_b2cb_fdf1, 8, DeviceChild),
+    BlendState = ("ID3D11BlendState", 0x75b6_8faa_347d_4159_8f45_a064_0f01_cd9a, 8, DeviceChild),
+    RasterizerState = ("ID3D11RasterizerState", 0x9bb4_ab81_ab1a_4d8f_b506_fc04_200b_6ee7, 8, DeviceChild),
+    Resource = ("ID3D11Resource", 0xdc8e_63f3_d12b_4952_b47b_5e45_026a_862d, 10, DeviceChild),
+    Buffer = ("ID3D11Buffer", 0x4857_0b85_d1ee_4fcd_a250_eb35_0722_b037, 11, Resource),
+    Texture1D = ("ID3D11Texture1D", 0xf8fb_5c27_c6b3_4f75_a4c8_439a_f2ef_564c, 11, Resource),
+    Texture2D = ("ID3D11Texture2D", 0x6f15_aaf2_d208_4e89_9ab4_4895_35d3_4f9c, 11, Resource),
+    Texture3D = ("ID3D11Texture3D", 0x037e_866e_f56d_4357_a8af_9dab_be6e_250e, 11, Resource),
+    View = ("ID3D11View", 0x839d_1216_bb2e_412b_b7f4_a9db_ebe0_8ed1, 8, DeviceChild),
+    ShaderResourceView = ("ID3D11ShaderResourceView", 0xb0e0_6fe0_8192_4e1a_b1ca_36d7_4147_10b2, 9, View),
+    RenderTargetView = ("ID3D11RenderTargetView", 0xdfdb_a067_0b8d_4865_875b_d7b4_516c_c164, 9, View),
+    DepthStencilView = ("ID3D11DepthStencilView", 0x9fda_c92a_1876_48c3_afad_25b9_4f84_a9b6, 9, View),
+    UnorderedAccessView = ("ID3D11UnorderedAccessView", 0x28ac_f509_7f5c_48f6_8611_f316_010a_6380, 9, View),
+    VertexShader = ("ID3D11VertexShader", 0x3b30_1d64_d678_4289_8897_22f8_928b_72f3, 7, DeviceChild),
+    HullShader = ("ID3D11HullShader", 0x8e5c_6061_628a_4c8e_8264_bbe4_5cb3_d5dd, 7, DeviceChild),
+    DomainShader = ("ID3D11DomainShader", 0xf582_c508_0f36_490c_9977_31ee_ce26_8cfa, 7, DeviceChild),
+    GeometryShader = ("ID3D11GeometryShader", 0x3832_5b96_effb_4022_ba02_2e79_5b70_275c, 7, DeviceChild),
+    PixelShader = ("ID3D11PixelShader", 0xea82_e40d_51dc_4f33_93d4_db7c_9125_ae8c, 7, DeviceChild),
+    ComputeShader = ("ID3D11ComputeShader", 0x4f5b_196e_c2bd_495e_bd01_1fde_d38e_4969, 7, DeviceChild),
+    InputLayout = ("ID3D11InputLayout", 0xe481_9ddc_4cf0_4025_bd26_5de8_2a3e_07b7, 7, DeviceChild),
+    SamplerState = ("ID3D11SamplerState", 0xda6f_ea51_564c_4487_9810_f0d0_f9b4_e3a5, 8, DeviceChild),
+    Asynchronous = ("ID3D11Asynchronous", 0x4b35_d0cd_1e15_4258_9c98_1b13_33f6_dd3b, 8, DeviceChild),
+    Query = ("ID3D11Query", 0xd6c0_0747_87b7_425e_b84d_44d1_0856_0afd, 9, Asynchronous),
+    Predicate = ("ID3D11Predicate", 0x9eb5_76dd_9f77_4d86_81aa_8bab_5fe4_90e2, 9, Query),
+    Counter = ("ID3D11Counter", 0x6e8c_49fb_a371_4770_b440_2908_6022_b741, 9, Asynchronous),
+    ClassInstance = ("ID3D11ClassInstance", 0xa6cd_7faa_b0b7_4a2f_9436_8662_a657_97cb, 11, DeviceChild),
+    ClassLinkage = ("ID3D11ClassLinkage", 0xddf5_7cba_9543_46e4_a12b_f207_a0fe_7fed, 9, DeviceChild),
+    CommandList = ("ID3D11CommandList", 0xa24b_c4d1_769e_43f7_8013_98ff_566c_18e2, 8, DeviceChild),
+    DeviceContext = ("ID3D11DeviceContext", 0xc0bf_a96c_e089_44fb_8eaf_26f8_7961_90da, 115, DeviceChild),
+    Device = ("ID3D11Device", 0xdb6f_6ddb_ac77_4e88_8253_819d_f9bb_f140, 43, Unknown),
+    DxgiObject = ("IDXGIObject", 0xaec2_2fb8_76f3_4639_9be0_28eb_43a6_7a2e, 7, Unknown),
+    DxgiDeviceSubObject = ("IDXGIDeviceSubObject", 0x3d3e_0379_f9de_4d58_bb6c_18d6_2992_f1a6, 8, DxgiObject),
+    DxgiResource = ("IDXGIResource", 0x035f_3ab4_482e_4e50_b41f_8a7f_8bd8_960b, 12, DxgiDeviceSubObject),
+    DxgiSurface = ("IDXGISurface", 0xcafc_b56c_6ac3_4889_bf47_9e23_bbd2_60ec, 11, DxgiDeviceSubObject),
+    DxgiSurface1 = ("IDXGISurface1", 0x4ae6_3092_6327_4c1b_80ae_bfe1_2ea3_2b86, 13, DxgiSurface),
+    DxgiAdapter = ("IDXGIAdapter", 0x2411_e7e1_12ac_4ccf_bd14_9798_e853_4dc0, 10, DxgiObject),
+    DxgiOutput = ("IDXGIOutput", 0xae02_eedb_c735_4690_8d52_5a8d_c202_13aa, 19, DxgiObject),
+    DxgiSwapChain = ("IDXGISwapChain", 0x310d_36a0_d2e7_4c0a_aa04_6a9d_23b8_886a, 18, DxgiDeviceSubObject),
+    DxgiFactory = ("IDXGIFactory", 0x7b71_66ec_21c7_44ae_b21a_c9ae_321a_e369, 12, DxgiObject),
+    DxgiDevice = ("IDXGIDevice", 0x54ec_77fa_1377_44e6_8c32_88fd_5f44_c84c, 12, DxgiObject),
+    DxgiFactory1 = ("IDXGIFactory1", 0x770a_ae78_f26f_4dba_a829_253c_83d1_b387, 14, DxgiFactory),
+    DxgiAdapter1 = ("IDXGIAdapter1", 0x2903_8f61_3839_4626_91fd_0868_7901_1a05, 11, DxgiAdapter),
+    DxgiDevice1 = ("IDXGIDevice1", 0x77db_970f_6276_48ba_ba28_0701_43b4_392c, 14, DxgiDevice),
+}
+
+macro_rules! method_slots {
+    ($name:ident { $($method:ident = $slot:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u32)]
+        pub enum $name {
+            $($method = $slot,)+
+        }
+
+        impl $name {
+            pub fn from_slot(slot: u32) -> Option<Self> {
+                Some(match slot {
+                    $($slot => Self::$method,)+
+                    _ => return None,
+                })
+            }
+        }
+    };
+}
+
+method_slots! {
+    DeviceMethod {
+        QueryInterface = 0,
+        AddRef = 1,
+        Release = 2,
+        CreateBuffer = 3,
+        CreateTexture1D = 4,
+        CreateTexture2D = 5,
+        CreateTexture3D = 6,
+        CreateShaderResourceView = 7,
+        CreateUnorderedAccessView = 8,
+        CreateRenderTargetView = 9,
+        CreateDepthStencilView = 10,
+        CreateInputLayout = 11,
+        CreateVertexShader = 12,
+        CreateGeometryShader = 13,
+        CreateGeometryShaderWithStreamOutput = 14,
+        CreatePixelShader = 15,
+        CreateHullShader = 16,
+        CreateDomainShader = 17,
+        CreateComputeShader = 18,
+        CreateClassLinkage = 19,
+        CreateBlendState = 20,
+        CreateDepthStencilState = 21,
+        CreateRasterizerState = 22,
+        CreateSamplerState = 23,
+        CreateQuery = 24,
+        CreatePredicate = 25,
+        CreateCounter = 26,
+        CreateDeferredContext = 27,
+        OpenSharedResource = 28,
+        CheckFormatSupport = 29,
+        CheckMultisampleQualityLevels = 30,
+        CheckCounterInfo = 31,
+        CheckCounter = 32,
+        CheckFeatureSupport = 33,
+        GetPrivateData = 34,
+        SetPrivateData = 35,
+        SetPrivateDataInterface = 36,
+        GetFeatureLevel = 37,
+        GetCreationFlags = 38,
+        GetDeviceRemovedReason = 39,
+        GetImmediateContext = 40,
+        SetExceptionMode = 41,
+        GetExceptionMode = 42,
+    }
+}
+
+method_slots! {
+    ContextMethod {
+        QueryInterface = 0,
+        AddRef = 1,
+        Release = 2,
+        GetDevice = 3,
+        GetPrivateData = 4,
+        SetPrivateData = 5,
+        SetPrivateDataInterface = 6,
+        VSSetConstantBuffers = 7,
+        PSSetShaderResources = 8,
+        PSSetShader = 9,
+        PSSetSamplers = 10,
+        VSSetShader = 11,
+        DrawIndexed = 12,
+        Draw = 13,
+        Map = 14,
+        Unmap = 15,
+        PSSetConstantBuffers = 16,
+        IASetInputLayout = 17,
+        IASetVertexBuffers = 18,
+        IASetIndexBuffer = 19,
+        DrawIndexedInstanced = 20,
+        DrawInstanced = 21,
+        GSSetConstantBuffers = 22,
+        GSSetShader = 23,
+        IASetPrimitiveTopology = 24,
+        VSSetShaderResources = 25,
+        VSSetSamplers = 26,
+        Begin = 27,
+        End = 28,
+        GetData = 29,
+        SetPredication = 30,
+        GSSetShaderResources = 31,
+        GSSetSamplers = 32,
+        OMSetRenderTargets = 33,
+        OMSetRenderTargetsAndUnorderedAccessViews = 34,
+        OMSetBlendState = 35,
+        OMSetDepthStencilState = 36,
+        SOSetTargets = 37,
+        DrawAuto = 38,
+        DrawIndexedInstancedIndirect = 39,
+        DrawInstancedIndirect = 40,
+        Dispatch = 41,
+        DispatchIndirect = 42,
+        RSSetState = 43,
+        RSSetViewports = 44,
+        RSSetScissorRects = 45,
+        CopySubresourceRegion = 46,
+        CopyResource = 47,
+        UpdateSubresource = 48,
+        CopyStructureCount = 49,
+        ClearRenderTargetView = 50,
+        ClearUnorderedAccessViewUint = 51,
+        ClearUnorderedAccessViewFloat = 52,
+        ClearDepthStencilView = 53,
+        GenerateMips = 54,
+        SetResourceMinLOD = 55,
+        GetResourceMinLOD = 56,
+        ResolveSubresource = 57,
+        ExecuteCommandList = 58,
+        HSSetShaderResources = 59,
+        HSSetShader = 60,
+        HSSetSamplers = 61,
+        HSSetConstantBuffers = 62,
+        DSSetShaderResources = 63,
+        DSSetShader = 64,
+        DSSetSamplers = 65,
+        DSSetConstantBuffers = 66,
+        CSSetShaderResources = 67,
+        CSSetUnorderedAccessViews = 68,
+        CSSetShader = 69,
+        CSSetSamplers = 70,
+        CSSetConstantBuffers = 71,
+        VSGetConstantBuffers = 72,
+        PSGetShaderResources = 73,
+        PSGetShader = 74,
+        PSGetSamplers = 75,
+        VSGetShader = 76,
+        PSGetConstantBuffers = 77,
+        IAGetInputLayout = 78,
+        IAGetVertexBuffers = 79,
+        IAGetIndexBuffer = 80,
+        GSGetConstantBuffers = 81,
+        GSGetShader = 82,
+        IAGetPrimitiveTopology = 83,
+        VSGetShaderResources = 84,
+        VSGetSamplers = 85,
+        GetPredication = 86,
+        GSGetShaderResources = 87,
+        GSGetSamplers = 88,
+        OMGetRenderTargets = 89,
+        OMGetRenderTargetsAndUnorderedAccessViews = 90,
+        OMGetBlendState = 91,
+        OMGetDepthStencilState = 92,
+        SOGetTargets = 93,
+        RSGetState = 94,
+        RSGetViewports = 95,
+        RSGetScissorRects = 96,
+        HSGetShaderResources = 97,
+        HSGetShader = 98,
+        HSGetSamplers = 99,
+        HSGetConstantBuffers = 100,
+        DSGetShaderResources = 101,
+        DSGetShader = 102,
+        DSGetSamplers = 103,
+        DSGetConstantBuffers = 104,
+        CSGetShaderResources = 105,
+        CSGetUnorderedAccessViews = 106,
+        CSGetShader = 107,
+        CSGetSamplers = 108,
+        CSGetConstantBuffers = 109,
+        ClearState = 110,
+        Flush = 111,
+        GetType = 112,
+        GetContextFlags = 113,
+        FinishCommandList = 114,
+    }
+}
+
+method_slots! {
+    SwapChainMethod {
+        QueryInterface = 0,
+        AddRef = 1,
+        Release = 2,
+        SetPrivateData = 3,
+        SetPrivateDataInterface = 4,
+        GetPrivateData = 5,
+        GetParent = 6,
+        GetDevice = 7,
+        Present = 8,
+        GetBuffer = 9,
+        SetFullscreenState = 10,
+        GetFullscreenState = 11,
+        GetDesc = 12,
+        ResizeBuffers = 13,
+        ResizeTarget = 14,
+        GetContainingOutput = 15,
+        GetFrameStatistics = 16,
+        GetLastPresentCount = 17,
+    }
+}

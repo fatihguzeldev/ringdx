@@ -1,0 +1,553 @@
+use super::{
+    ContextMethod, DeviceMethod, Error, Host, Interface, InterfaceRef, NOT_IMPLEMENTED, Object,
+    Process, Result, SwapChainMethod, Value, Write, creation,
+    memory::{self, Arguments},
+};
+use crate::{
+    direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device},
+    dxgi,
+    graphics::{
+        Renderer,
+        programmable::{Assembly, IndexWidth},
+    },
+};
+use std::{cell::RefCell, rc::Rc};
+
+impl Process {
+    pub(super) async fn invoke_method(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        reference: InterfaceRef,
+        object: Object,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        match object {
+            Object::Device(device) if reference.interface == Interface::Device => {
+                self.device_call(host, device, DeviceMethod::from_slot(slot).unwrap(), args)
+            }
+            Object::Device(device) if slot == 7 => {
+                args.count(1)?;
+                self.output(
+                    host,
+                    args[0],
+                    Object::Adapter(device.dxgi_device().adapter().clone()),
+                    Interface::DxgiAdapter,
+                )?;
+                Ok(0)
+            }
+            Object::Factory(factory) if matches!(slot, 7 | 12) => {
+                args.count(2)?;
+                self.output(
+                    host,
+                    args[1],
+                    Object::Adapter(factory.enum_adapter(args.u32(0))?),
+                    Interface::DxgiAdapter,
+                )?;
+                Ok(0)
+            }
+            Object::Adapter(adapter) if slot == 6 => {
+                args.count(2)?;
+                let iid = memory::iid(host, args[0])?;
+                self.output(
+                    host,
+                    args[1],
+                    Object::Factory(adapter.parent().clone()),
+                    iid,
+                )?;
+                Ok(0)
+            }
+            Object::Immediate(_) | Object::Deferred(_) => self.context_call(
+                host,
+                renderer,
+                object,
+                ContextMethod::from_slot(slot).unwrap(),
+                args,
+            ),
+            Object::SwapChain(chain) => match SwapChainMethod::from_slot(slot).unwrap() {
+                SwapChainMethod::Present | SwapChainMethod::ResizeBuffers => {
+                    drop(chain);
+                    self.swap_chain_mut(host, renderer, reference, slot, args)
+                        .await
+                }
+                SwapChainMethod::GetDevice => {
+                    args.count(2)?;
+                    let iid = memory::iid(host, args[0])?;
+                    self.output(
+                        host,
+                        args[1],
+                        Object::Device(chain.borrow().device().clone()),
+                        iid,
+                    )?;
+                    Ok(0)
+                }
+                SwapChainMethod::GetParent => {
+                    args.count(2)?;
+                    let iid = memory::iid(host, args[0])?;
+                    let factory = chain
+                        .borrow()
+                        .device()
+                        .dxgi_device()
+                        .adapter()
+                        .parent()
+                        .clone();
+                    self.output(host, args[1], Object::Factory(factory), iid)?;
+                    Ok(0)
+                }
+                SwapChainMethod::GetBuffer => {
+                    args.count(3)?;
+                    let iid = memory::iid(host, args[1])?;
+                    let chain = chain.borrow();
+                    let buffer = chain
+                        .device()
+                        .texture_from_back_buffer(chain.dxgi().get_buffer(args.u32(0))?)?;
+                    self.output(host, args[2], Object::BackBuffer(buffer), iid)?;
+                    Ok(0)
+                }
+                SwapChainMethod::GetLastPresentCount => {
+                    args.count(1)?;
+                    memory::bytes(
+                        host,
+                        args[0],
+                        &chain.borrow().dxgi().present_count().to_le_bytes(),
+                    )
+                }
+                SwapChainMethod::GetFullscreenState => {
+                    args.count(2)?;
+                    let mut writes = Vec::with_capacity(2);
+                    if args[0] != 0 {
+                        memory::span(host, args[0], 4)?;
+                        writes.push(Write {
+                            address: args[0],
+                            value: Value::Bytes(&[0; 4]),
+                        });
+                    }
+                    if args[1] != 0 {
+                        memory::span(host, args[1], memory::pointer_bytes(host))?;
+                        writes.push(Write {
+                            address: args[1],
+                            value: Value::Interface(None),
+                        });
+                    }
+                    host.publish(&writes)?;
+                    Ok(0)
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            },
+            Object::Buffer(buffer) => match slot {
+                3 => self.child_device(host, args, buffer.device()),
+                7 => Ok(1),
+                10 => {
+                    args.count(1)?;
+                    let desc = buffer.desc();
+                    let (usage, access) = encode_usage(desc.usage);
+                    let (misc, structure) = match buffer.layout() {
+                        Some(BufferLayout::Raw) => (0x20, 0),
+                        Some(BufferLayout::Structured { stride }) => (0x40, stride),
+                        None => (0, 0),
+                    };
+                    let misc = misc | (u32::from(buffer.1.indirect) * 0x10);
+                    let bytes = [desc.byte_width, usage, desc.bind.0, access, misc, structure]
+                        .map(u32::to_le_bytes)
+                        .concat();
+                    memory::bytes(host, args[0], &bytes)
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            },
+            Object::BackBuffer(texture) if slot == 3 => {
+                self.child_device(host, args, texture.device())
+            }
+            Object::CommandList(list) if slot == 3 => self.child_device(host, args, list.device()),
+            Object::CommandList(_) if slot == 7 => Ok(0),
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+
+    async fn swap_chain_mut(
+        &mut self,
+        host: &impl Host,
+        renderer: &mut impl Renderer,
+        reference: InterfaceRef,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        let Object::SwapChain(chain) = &mut self
+            .entries
+            .get_mut(&reference.id)
+            .ok_or(super::POINTER)?
+            .object
+        else {
+            return Err(super::NO_INTERFACE);
+        };
+        let chain = Rc::get_mut(chain)
+            .ok_or(Error::INVALID_CALL)?
+            .get_mut()
+            .dxgi_mut();
+        if let dxgi::Output::Window { handle, .. } = chain.desc().output {
+            chain.set_window_extent(host.window_extent(handle)?)?;
+        }
+        if slot == SwapChainMethod::Present as u32 {
+            args.count(2)?;
+            return Ok(
+                match chain.present(renderer, args.u32(0), args.u32(1)).await? {
+                    dxgi::PresentStatus::Occluded => 0x087a0001,
+                    _ => 0,
+                },
+            );
+        }
+        args.count(5)?;
+        if args.u32(4) != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let format = if args.u32(3) == 0 {
+            None
+        } else {
+            Some(creation::format(args.u32(3))?)
+        };
+        chain
+            .resize_buffers(
+                renderer,
+                dxgi::ResizeBuffers {
+                    buffer_count: args.u32(0),
+                    width: args.u32(1),
+                    height: args.u32(2),
+                    format,
+                },
+            )
+            .await?;
+        Ok(0)
+    }
+
+    fn child_device(
+        &mut self,
+        host: &mut impl Host,
+        args: Arguments<'_>,
+        device: Device,
+    ) -> Result<u64> {
+        args.count(1)?;
+        self.output(host, args[0], Object::Device(device), Interface::Device)?;
+        Ok(0)
+    }
+
+    fn device_call(
+        &mut self,
+        host: &mut impl Host,
+        device: Device,
+        method: DeviceMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        match method {
+            DeviceMethod::GetFeatureLevel => {
+                args.count(0)?;
+                Ok(device.feature_level().map_or(0, |level| level as u64))
+            }
+            DeviceMethod::GetCreationFlags => {
+                args.count(0)?;
+                Ok(device.creation_flags().into())
+            }
+            DeviceMethod::GetDeviceRemovedReason => {
+                args.count(0)?;
+                Ok(device
+                    .dxgi_device()
+                    .check_live()
+                    .err()
+                    .map_or(0, |error| u64::from(error.0)))
+            }
+            DeviceMethod::GetImmediateContext => {
+                args.count(1)?;
+                self.output(
+                    host,
+                    args[0],
+                    Object::Immediate(device.immediate_context()),
+                    Interface::DeviceContext,
+                )?;
+                Ok(0)
+            }
+            DeviceMethod::CreateDeferredContext => {
+                args.count(2)?;
+                if args.u32(0) != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let context = device.create_deferred_context()?;
+                self.output(
+                    host,
+                    args[1],
+                    Object::Deferred(Rc::new(RefCell::new(context))),
+                    Interface::DeviceContext,
+                )?;
+                Ok(0)
+            }
+            DeviceMethod::CheckFormatSupport => {
+                args.count(2)?;
+                memory::bytes(
+                    host,
+                    args[1],
+                    &device.check_format_support(args.u32(0))?.to_le_bytes(),
+                )
+            }
+            DeviceMethod::CheckMultisampleQualityLevels => {
+                args.count(3)?;
+                memory::bytes(
+                    host,
+                    args[2],
+                    &device
+                        .check_multisample_quality_levels(args.u32(0), args.u32(1))?
+                        .to_le_bytes(),
+                )
+            }
+            DeviceMethod::CheckFeatureSupport => {
+                args.count(3)?;
+                let mut data = memory::read_vec(host, args[1], args.u32(2) as usize)?;
+                device.check_feature_support(args.u32(0), &mut data)?;
+                memory::bytes(host, args[1], &data)
+            }
+            DeviceMethod::CreateBuffer => self.create_buffer(host, &device, args),
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+
+    fn create_buffer(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(3)?;
+        let bytes = memory::read::<24>(host, args[0])?;
+        let word = |index| memory::at_u32(&bytes, index);
+        let desc = BufferDesc {
+            byte_width: word(0),
+            usage: decode_usage(word(4), word(12))?,
+            bind: BufferBind(word(8)),
+        };
+        let misc = word(16);
+        let layout = match misc & !0x10 {
+            0 => None,
+            0x20 => Some(BufferLayout::Raw),
+            0x40 => Some(BufferLayout::Structured { stride: word(20) }),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let initial = if args[1] == 0 {
+            None
+        } else {
+            let address = memory::pointer(host, args[1])?;
+            Some(memory::read_vec(host, address, desc.byte_width as usize)?)
+        };
+        let initial = initial.as_deref();
+        let buffer = match (misc & 0x10 != 0, layout) {
+            (true, layout) => device.create_indirect_buffer(desc, layout, initial)?,
+            (false, Some(layout)) => device.create_storage_buffer(desc, layout, initial)?,
+            (false, None) => device.create_buffer(desc, initial)?,
+        };
+        if args[2] == 0 {
+            return Ok(1);
+        }
+        self.output(host, args[2], Object::Buffer(buffer), Interface::Buffer)?;
+        Ok(0)
+    }
+
+    fn context_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        context: Object,
+        method: ContextMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        macro_rules! call {
+            ($method:ident($($arg:expr),*)) => {
+                match &context {
+                    Object::Immediate(ctx) => ctx.$method($($arg),*),
+                    Object::Deferred(ctx) => ctx.borrow_mut().$method($($arg),*),
+                    _ => unreachable!(),
+                }
+            };
+            (submit $method:ident($($arg:expr),*)) => {
+                match &context {
+                    Object::Immediate(ctx) => ctx.$method(renderer $(, $arg)*),
+                    Object::Deferred(ctx) => ctx.borrow_mut().$method($($arg),*),
+                    _ => unreachable!(),
+                }
+            };
+        }
+        match method {
+            ContextMethod::GetDevice => {
+                let device = match &context {
+                    Object::Immediate(ctx) => ctx.device(),
+                    Object::Deferred(ctx) => ctx.borrow().device(),
+                    _ => unreachable!(),
+                };
+                return self.child_device(host, args, device);
+            }
+            ContextMethod::GetType => {
+                args.count(0)?;
+                return Ok(u64::from(matches!(context, Object::Deferred(_))));
+            }
+            ContextMethod::GetContextFlags => {
+                args.count(0)?;
+            }
+            ContextMethod::ClearState => {
+                args.count(0)?;
+                call!(clear_state())?;
+            }
+            ContextMethod::Flush => {
+                args.count(0)?;
+                if let Object::Immediate(ctx) = &context {
+                    ctx.flush(renderer)?;
+                }
+            }
+            ContextMethod::IASetPrimitiveTopology => {
+                args.count(1)?;
+                call!(set_topology(topology(args.u32(0))?))?;
+            }
+            ContextMethod::IASetIndexBuffer => {
+                args.count(3)?;
+                let buffer = self.buffer(host, args[0])?;
+                let format = match (args.u32(1), buffer.is_none()) {
+                    (57, _) | (0, true) => IndexWidth::U16,
+                    (42, _) => IndexWidth::U32,
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                };
+                call!(set_index_buffer(buffer.as_ref(), format, args.u32(2)))?;
+            }
+            ContextMethod::IASetVertexBuffers => {
+                args.count(5)?;
+                let start = args.u32(0);
+                let count = args.u32(1);
+                if start.checked_add(count).is_none_or(|end| end > 32) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let mut buffers = Vec::with_capacity(count as usize);
+                for index in 0..u64::from(count) {
+                    let offset = index * memory::pointer_bytes(host) as u64;
+                    let buffer = self.buffer(
+                        host,
+                        memory::pointer(host, args[2].checked_add(offset).ok_or(super::POINTER)?)?,
+                    )?;
+                    let word = |base: u64| -> Result<u32> {
+                        Ok(u32::from_le_bytes(memory::read(
+                            host,
+                            base.checked_add(index * 4).ok_or(super::POINTER)?,
+                        )?))
+                    };
+                    buffers.push((buffer, word(args[3])?, word(args[4])?));
+                }
+                for (slot, (buffer, stride, offset)) in (start..).zip(&buffers) {
+                    call!(set_vertex_buffer(slot, buffer.as_ref(), *stride, *offset))?;
+                }
+            }
+            ContextMethod::Draw => {
+                args.count(2)?;
+                call!(submit draw(args.u32(0), args.u32(1)))?;
+            }
+            ContextMethod::DrawIndexed => {
+                args.count(3)?;
+                call!(submit draw_indexed(args.u32(0), args.u32(1), args.u32(2) as i32))?;
+            }
+            ContextMethod::DrawInstanced => {
+                args.count(4)?;
+                call!(submit draw_instanced(args.u32(0), args.u32(1), args.u32(2), args.u32(3)))?;
+            }
+            ContextMethod::DrawIndexedInstanced => {
+                args.count(5)?;
+                call!(submit draw_indexed_instanced(args.u32(0), args.u32(1), args.u32(2), args.u32(3) as i32, args.u32(4)))?;
+            }
+            ContextMethod::DrawAuto => {
+                args.count(0)?;
+                call!(submit draw_auto())?;
+            }
+            ContextMethod::DrawInstancedIndirect
+            | ContextMethod::DrawIndexedInstancedIndirect
+            | ContextMethod::DispatchIndirect => {
+                args.count(2)?;
+                let buffer = self.buffer(host, args[0])?.ok_or(Error::INVALID_ARGUMENT)?;
+                let offset = args.u32(1);
+                match method {
+                    ContextMethod::DrawInstancedIndirect => {
+                        call!(submit draw_instanced_indirect(&buffer, offset))
+                    }
+                    ContextMethod::DrawIndexedInstancedIndirect => {
+                        call!(submit draw_indexed_instanced_indirect(&buffer, offset))
+                    }
+                    _ => call!(submit dispatch_indirect(&buffer, offset)),
+                }?;
+            }
+            ContextMethod::Dispatch => {
+                args.count(3)?;
+                call!(submit dispatch([args.u32(0), args.u32(1), args.u32(2)]))?;
+            }
+            ContextMethod::FinishCommandList => {
+                args.count(2)?;
+                let Object::Deferred(ctx) = &context else {
+                    return Err(Error::INVALID_CALL);
+                };
+                let list = ctx
+                    .borrow_mut()
+                    .finish_command_list_with_state(args.u32(0) != 0)?;
+                self.output(
+                    host,
+                    args[1],
+                    Object::CommandList(list),
+                    Interface::CommandList,
+                )?;
+            }
+            ContextMethod::ExecuteCommandList => {
+                args.count(2)?;
+                let (Object::Immediate(ctx), Object::CommandList(list)) =
+                    (&context, self.get(host, args[0], Interface::CommandList)?)
+                else {
+                    return Err(Error::INVALID_CALL);
+                };
+                ctx.execute_command_list_with_state(renderer, &list, args.u32(1) != 0)?;
+            }
+            _ => return Err(NOT_IMPLEMENTED),
+        }
+        Ok(0)
+    }
+
+    fn buffer(&self, host: &impl Host, address: u64) -> Result<Option<crate::direct3d11::Buffer>> {
+        if address == 0 {
+            return Ok(None);
+        }
+        match self.get(host, address, Interface::Buffer)? {
+            Object::Buffer(buffer) => Ok(Some(buffer)),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+}
+
+fn topology(value: u32) -> Result<Option<Assembly>> {
+    Ok(Some(match value {
+        0 => return Ok(None),
+        1 => Assembly::Points,
+        2 => Assembly::Lines,
+        3 => Assembly::LineStrip,
+        4 => Assembly::Triangles,
+        5 => Assembly::TriangleStrip,
+        _ => return Err(Error::INVALID_ARGUMENT),
+    }))
+}
+
+fn decode_usage(usage: u32, access: u32) -> Result<BufferUsage> {
+    Ok(match (usage, access) {
+        (0, 0) => BufferUsage::Default,
+        (1, 0) => BufferUsage::Immutable,
+        (2, 0x10000) => BufferUsage::Dynamic,
+        (3, 0x10000) => BufferUsage::Staging(CpuAccess::Write),
+        (3, 0x20000) => BufferUsage::Staging(CpuAccess::Read),
+        (3, 0x30000) => BufferUsage::Staging(CpuAccess::ReadWrite),
+        _ => return Err(Error::INVALID_ARGUMENT),
+    })
+}
+
+fn encode_usage(usage: BufferUsage) -> (u32, u32) {
+    match usage {
+        BufferUsage::Default => (0, 0),
+        BufferUsage::Immutable => (1, 0),
+        BufferUsage::Dynamic => (2, 0x10000),
+        BufferUsage::Staging(CpuAccess::Write) => (3, 0x10000),
+        BufferUsage::Staging(CpuAccess::Read) => (3, 0x20000),
+        BufferUsage::Staging(CpuAccess::ReadWrite) => (3, 0x30000),
+    }
+}

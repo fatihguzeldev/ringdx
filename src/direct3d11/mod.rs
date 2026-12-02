@@ -10,6 +10,7 @@ use std::rc::Rc;
 #[path = "../../tests/support/dxbc.rs"]
 mod test_dxbc;
 
+pub mod abi;
 mod command_list;
 mod compute;
 mod context;

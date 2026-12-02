@@ -1,0 +1,260 @@
+use super::*;
+use crate::{
+    direct3d11::creation::{DRIVER_HARDWARE, SDK_VERSION},
+    graphics::{Clear, Draw, RenderError},
+};
+use std::{
+    future::Future,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+
+struct Backend;
+impl Renderer for Backend {
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+}
+
+struct Guest {
+    width: PointerWidth,
+    base: u64,
+    memory: [u8; 1024],
+    interfaces: HashMap<u64, InterfaceRef>,
+}
+
+impl Guest {
+    fn new(width: PointerWidth) -> Self {
+        Self {
+            width,
+            base: if width == PointerWidth::Bits32 {
+                0x1000
+            } else {
+                0x100000000
+            },
+            memory: [0; 1024],
+            interfaces: HashMap::new(),
+        }
+    }
+
+    fn range(&self, address: u64, len: usize) -> Result<std::ops::Range<usize>> {
+        let offset =
+            usize::try_from(address.checked_sub(self.base).ok_or(POINTER)?).map_err(|_| POINTER)?;
+        Ok(offset
+            ..offset
+                .checked_add(len)
+                .filter(|end| *end <= self.memory.len())
+                .ok_or(POINTER)?)
+    }
+
+    fn store(&mut self, offset: usize, bytes: &[u8]) -> u64 {
+        self.memory[offset..offset + bytes.len()].copy_from_slice(bytes);
+        self.base + offset as u64
+    }
+}
+
+impl Host for Guest {
+    fn pointer_width(&self) -> PointerWidth {
+        self.width
+    }
+    fn validate_read(&self, address: u64, len: usize) -> Result<()> {
+        self.range(address, len).map(|_| ())
+    }
+    fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+        bytes.copy_from_slice(&self.memory[self.range(address, bytes.len())?]);
+        Ok(())
+    }
+    fn interface(&self, address: u64) -> Result<InterfaceRef> {
+        self.interfaces.get(&address).copied().ok_or(POINTER)
+    }
+    fn publish(&mut self, writes: &[Write<'_>]) -> Result<()> {
+        let size = memory::pointer_bytes(self);
+        for write in writes {
+            let len = match write.value {
+                Value::Bytes(bytes) => bytes.len(),
+                Value::Interface(_) => size,
+            };
+            self.range(write.address, len)?;
+        }
+        for write in writes {
+            let pointer;
+            let bytes = match write.value {
+                Value::Bytes(bytes) => bytes,
+                Value::Interface(reference) => {
+                    let address = if let Some(reference) = reference {
+                        if let Some((&address, _)) = self
+                            .interfaces
+                            .iter()
+                            .find(|(_, value)| **value == reference)
+                        {
+                            address
+                        } else {
+                            let address = self.base + 0x800 + (self.interfaces.len() * size) as u64;
+                            self.interfaces.insert(address, reference);
+                            address
+                        }
+                    } else {
+                        0
+                    };
+                    pointer = address.to_le_bytes();
+                    &pointer[..size]
+                }
+            };
+            let range = self.range(write.address, bytes.len())?;
+            self.memory[range].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+    fn window_extent(&self, _: u64) -> Result<[u32; 2]> {
+        Ok([640, 480])
+    }
+}
+
+fn ready<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("CPU fixture should complete immediately"),
+    }
+}
+
+fn factory() -> dxgi::Factory {
+    dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap()
+}
+
+#[test]
+fn x86_and_x64_walk_dxgi_vtables_and_keep_canonical_com_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut backend = Backend;
+        let iid = host.store(0, &Interface::DxgiFactory1.iid());
+        let out = host.base + 24;
+        process.create_dxgi_factory(&mut host, iid, out).unwrap();
+        let factory = memory::pointer(&host, out).unwrap();
+        assert_eq!(
+            host.interface(factory).unwrap().interface(),
+            Interface::DxgiFactory1
+        );
+        ready(process.invoke(&mut host, &mut backend, factory, 12, &[0, out])).unwrap();
+        let adapter = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, adapter, 6, &[iid, out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), factory);
+
+        let adapter_ref = host.interface(adapter).unwrap();
+        let Object::Adapter(native_adapter) = process.object(adapter_ref).unwrap() else {
+            unreachable!()
+        };
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Device(Device::new(native_adapter.clone(), &backend)),
+                Interface::Device,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let iid = host.store(0, &Interface::DxgiDevice.iid());
+        ready(process.invoke(&mut host, &mut backend, device, 0, &[iid, out])).unwrap();
+        let dxgi = memory::pointer(&host, out).unwrap();
+        assert_ne!(dxgi, device);
+        assert_eq!(
+            host.interface(dxgi).unwrap().interface(),
+            Interface::DxgiDevice
+        );
+        let iid = host.store(0, &Interface::Unknown.iid());
+        ready(process.invoke(&mut host, &mut backend, dxgi, 0, &[iid, out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), device);
+
+        let bad_out = host.base + 1023;
+        let before = process.entries.len();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 40, &[bad_out])),
+            Err(POINTER)
+        );
+        assert_eq!(process.entries.len(), before);
+
+        let before = process.entries[&host.interface(device).unwrap().id].refs;
+        assert_eq!(before, 3);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 2, &[])),
+            Ok(2)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, dxgi, 2, &[])),
+            Ok(1)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 1, &[])),
+            Err(POINTER)
+        );
+        let mut other = Process::new(crate::direct3d11::abi::tests::factory());
+        assert_eq!(
+            ready(other.invoke(&mut host, &mut backend, adapter, 1, &[])),
+            Err(POINTER)
+        );
+    }
+}
+
+#[test]
+fn swap_chain_desc_and_feature_level_list_decode_guest_pointer_width() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let backend = Backend;
+        let mut desc = [0; 72];
+        for (offset, word) in [(16, 28u32), (28, 1), (36, 0x20), (40, 2)] {
+            desc[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let size = memory::pointer_bytes(&host);
+        let window_offset = if size == 4 { 44 } else { 48 };
+        let window = host.base + 42;
+        desc[window_offset..window_offset + size].copy_from_slice(&window.to_le_bytes()[..size]);
+        desc[window_offset + size] = 1;
+        desc[window_offset + size + 4] = 1;
+        let desc_addr = host.store(64, &desc);
+        let decoded = creation::swap_chain_desc(&host, desc_addr).unwrap();
+        assert_eq!(decoded.effect, dxgi::SwapEffect::Sequential);
+        assert_eq!(
+            decoded.output,
+            dxgi::Output::Window {
+                handle: window,
+                extent: [640, 480]
+            }
+        );
+        assert_eq!(decoded.buffer_count, 2);
+        let levels = host.store(0, &0xdead_u32.to_le_bytes());
+        let out = host.store(32, &[0xda; 8]);
+        assert_eq!(
+            process.d3d11_create_device(
+                &mut host,
+                &backend,
+                [
+                    0,
+                    DRIVER_HARDWARE.into(),
+                    0,
+                    0,
+                    levels,
+                    1,
+                    SDK_VERSION.into(),
+                    0,
+                    out,
+                    0,
+                ]
+            ),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(&host.memory[32..40], &[0xda; 8]);
+        assert_eq!(
+            memory::span(&host, if size == 4 { u32::MAX.into() } else { u64::MAX }, 4),
+            Err(POINTER)
+        );
+    }
+}

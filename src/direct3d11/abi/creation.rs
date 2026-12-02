@@ -1,0 +1,241 @@
+use super::{Host, Interface, Object, Process, Result, Value, Write, memory};
+use crate::{
+    direct3d11::{
+        Error,
+        creation::{self as d3d11, CreatedDevice, CreatedSwapChain, DeviceOutputs, DeviceRequest},
+    },
+    dxgi::{self, Output, SwapChainDesc, SwapEffect},
+    graphics::{PixelFormat, Renderer},
+};
+use std::{cell::RefCell, rc::Rc};
+
+impl Process {
+    pub fn d3d11_create_device(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        args: [u64; 10],
+    ) -> Result<()> {
+        let outputs = Outputs {
+            swap: 0,
+            device: args[7],
+            level: args[8],
+            context: args[9],
+        };
+        self.check_outputs(host, outputs)?;
+        let adapter = self.adapter(host, args[0])?;
+        let levels = feature_levels(host, args[4], args[5] as u32)?;
+        let created = d3d11::create_device(
+            &self.factory,
+            renderer,
+            request(&args, adapter.as_ref(), levels.as_deref()),
+            outputs.device_outputs(),
+        )?;
+        self.publish_created(host, outputs, created, None)
+    }
+
+    pub async fn d3d11_create_device_and_swap_chain(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        args: [u64; 12],
+    ) -> Result<()> {
+        let outputs = Outputs {
+            swap: args[8],
+            device: args[9],
+            level: args[10],
+            context: args[11],
+        };
+        self.check_outputs(host, outputs)?;
+        let adapter = self.adapter(host, args[0])?;
+        let levels = feature_levels(host, args[4], args[5] as u32)?;
+        let desc = match (args[7], outputs.swap) {
+            (0, 0) => None,
+            (0, _) => return Err(Error::INVALID_ARGUMENT),
+            (address, _) => Some(swap_chain_desc(host, address)?),
+        };
+        let (created, swap) = d3d11::create_device_and_swap_chain(
+            &self.factory,
+            renderer,
+            request(&args, adapter.as_ref(), levels.as_deref()),
+            outputs.device_outputs(),
+            desc,
+        )
+        .await?;
+        self.publish_created(host, outputs, created, swap)
+    }
+
+    fn adapter(&self, host: &impl Host, address: u64) -> Result<Option<dxgi::Adapter>> {
+        if address == 0 {
+            return Ok(None);
+        }
+        match self.get(host, address, Interface::DxgiAdapter)? {
+            Object::Adapter(adapter) => Ok(Some(adapter)),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+
+    fn check_outputs(&self, host: &impl Host, outputs: Outputs) -> Result<()> {
+        for address in [outputs.swap, outputs.device, outputs.context] {
+            if address != 0 {
+                memory::span(host, address, memory::pointer_bytes(host))?;
+            }
+        }
+        if outputs.level != 0 {
+            memory::span(host, outputs.level, 4)?;
+        }
+        Ok(())
+    }
+
+    fn publish_created(
+        &mut self,
+        host: &mut impl Host,
+        outputs: Outputs,
+        created: CreatedDevice,
+        swap: Option<CreatedSwapChain>,
+    ) -> Result<()> {
+        let level = (created.feature_level as u32).to_le_bytes();
+        let interfaces = [
+            (
+                outputs.swap,
+                swap.map(|swap| Object::SwapChain(Rc::new(RefCell::new(swap)))),
+            ),
+            (outputs.device, created.device.map(Object::Device)),
+            (
+                outputs.context,
+                created.immediate_context.map(Object::Immediate),
+            ),
+        ];
+        let mut writes = Vec::with_capacity(4);
+        let mut retained = Vec::with_capacity(3);
+        for (address, object) in interfaces {
+            if address == 0 {
+                continue;
+            }
+            let reference = match object {
+                Some(object) => match self.export(object, Interface::Unknown) {
+                    Ok(reference) => {
+                        retained.push(reference);
+                        Some(reference)
+                    }
+                    Err(error) => {
+                        for reference in retained {
+                            self.release(reference)?;
+                        }
+                        return Err(error);
+                    }
+                },
+                None => None,
+            };
+            writes.push(Write {
+                address,
+                value: Value::Interface(reference),
+            });
+        }
+        if outputs.level != 0 {
+            writes.push(Write {
+                address: outputs.level,
+                value: Value::Bytes(&level),
+            });
+        }
+        self.publish(host, &writes)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Outputs {
+    swap: u64,
+    device: u64,
+    level: u64,
+    context: u64,
+}
+
+impl Outputs {
+    fn device_outputs(self) -> DeviceOutputs {
+        DeviceOutputs {
+            device: self.device != 0,
+            immediate_context: self.context != 0,
+        }
+    }
+}
+
+fn request<'a>(
+    args: &[u64],
+    adapter: Option<&'a dxgi::Adapter>,
+    levels: Option<&'a [u32]>,
+) -> DeviceRequest<'a> {
+    DeviceRequest {
+        adapter,
+        driver_type: args[1] as u32,
+        software: args[2],
+        flags: args[3] as u32,
+        feature_levels: levels,
+        sdk_version: args[6] as u32,
+    }
+}
+
+fn feature_levels(host: &impl Host, address: u64, count: u32) -> Result<Option<Vec<u32>>> {
+    if address == 0 {
+        return Ok(None);
+    }
+    let length = (count as usize)
+        .checked_mul(4)
+        .ok_or(Error::OUT_OF_MEMORY)?;
+    memory::span(host, address, length)?;
+    host.validate_read(address, length)?;
+    let mut levels = Vec::new();
+    levels
+        .try_reserve_exact(count as usize)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    for index in 0..count {
+        levels.push(u32::from_le_bytes(memory::read(
+            host,
+            address + u64::from(index) * 4,
+        )?));
+    }
+    Ok(Some(levels))
+}
+
+pub(super) fn format(format: u32) -> Result<PixelFormat> {
+    Ok(match format {
+        28 => PixelFormat::Abgr8888,
+        29 => PixelFormat::Abgr8888Srgb,
+        87 => PixelFormat::Argb8888,
+        91 => PixelFormat::Argb8888Srgb,
+        _ => return Err(Error::UNSUPPORTED),
+    })
+}
+
+pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<SwapChainDesc> {
+    let pointer_bytes = memory::pointer_bytes(host);
+    let window_offset = if pointer_bytes == 4 { 44 } else { 48 };
+    let size = if pointer_bytes == 4 { 60 } else { 72 };
+    let mut bytes = [0; 72];
+    memory::span(host, address, size)?;
+    host.read(address, &mut bytes[..size])?;
+    let word = |offset| memory::at_u32(&bytes, offset);
+    let window = memory::at_pointer(host, &bytes, window_offset);
+    let tail = window_offset + pointer_bytes;
+    if word(28) != 1 || word(32) != 0 || word(tail) == 0 || word(tail + 8) != 0 {
+        return Err(Error::UNSUPPORTED);
+    }
+    if word(36) & 0x20 == 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let effect = match word(tail + 4) {
+        0 => SwapEffect::Discard,
+        1 => SwapEffect::Sequential,
+        _ => return Err(Error::UNSUPPORTED),
+    };
+    Ok(SwapChainDesc {
+        width: word(0),
+        height: word(4),
+        format: format(word(16))?,
+        buffer_count: word(40),
+        effect,
+        output: Output::Window {
+            handle: window,
+            extent: host.window_extent(window)?,
+        },
+    })
+}

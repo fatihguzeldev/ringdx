@@ -241,13 +241,13 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let ctx = device.immediate_context();
         let out = device.create_storage_buffer(
-            BufferDesc {byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferDesc {byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
             BufferLayout::Structured {stride: 16},
             None,
         ).map_err(js)?;
-        let view = device.create_buffer_unordered_access_view(&out, 0..2).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&out, 0..4).map_err(js)?;
         let staging = device.create_buffer(
-            BufferDesc {byte_width: 32, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read) },
+            BufferDesc {byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read) },
             None,
         ).map_err(js)?;
         ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
@@ -291,7 +291,13 @@ impl Probe {
                 ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
                 ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
                 let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-                if map.bytes().unwrap() != bytemuck::bytes_of(&[old, [expected,0,0,1]]) {
+                let all_operations = [
+                    old,
+                    [expected, 0, 0, 1],
+                    [0x8000_0033, 0x8000_0011, 0x8000_0077, 0x8000_0072],
+                    [0x2100_0000, 0x9000_0003, 0xffff_fff1, 0xffff_ffe0],
+                ];
+                if map.bytes().unwrap() != bytemuck::bytes_of(&all_operations) {
                     return Err(js(format!("{format:?} atomic previous values or shared typed load differed at {layer}: {:?}",map.bytes())));
                 }
                 map.unmap().map_err(js)?;
@@ -324,7 +330,7 @@ impl Probe {
             ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
             ctx.copy_buffer_with_renderer(renderer, &staging, &out).map_err(js)?;
             let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-            if map.bytes().unwrap() != bytemuck::bytes_of(&[[15u32, 0, 0, 1]; 2]) {
+            if &map.bytes().unwrap()[..32] != bytemuck::bytes_of(&[[15u32, 0, 0, 1]; 2]) {
                 return Err(js(format!("{format:?} queued scratch updates differed: {:?}", map.bytes())));
             }
             map.unmap().map_err(js)?;

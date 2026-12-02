@@ -3354,10 +3354,10 @@ pub fn compute_integer_texture_load_at(dimension: u32, coord: [u32; 3], componen
 #[allow(dead_code)]
 pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
     #[rustfmt::skip]
-    let instructions = [
+    let mut instructions = vec![
         0x0400_409c, 0x0011_e000, 3, component, // texture2darray u3
         0x0400_009e, 0x0011_e000, 0, 16, // RWStructuredBuffer u0
-        0x0200_0068, 2, // dcl_temps
+        0x0200_0068, 4, // dcl_temps
         0x0400_009b, 1, 1, 1,
         // Consecutive operations on texel (1,0,1) return its previous values.
         0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 3, 0x0000_4002, 1, 0, 1, 0, 0x0000_4001, 3,
@@ -3368,8 +3368,30 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
         // Ordinary typed load must observe the atomic update.
         0x0a00_00a3, 0x0010_00f2, 1, 0x0000_4002, 1, 0, 1, 0, 0x0011_ee46, 3,
         0x0900_00a8, 0x0011_e0f2, 0, 0x0000_4001, 1, 0x0000_4001, 0, 0x0010_0e46, 1,
-        0x0100_003e,
     ];
+    // Exercise the remaining atomic families on a second texel. The initial exchange
+    // makes their old-value sequences independent of the previous dispatch.
+    for (opcode, dest, register, operand) in [
+        (0xb8, 0x0010_0012, 2, 0x8000_0033), // exchange
+        (0xb5, 0x0010_0012, 2, 0x8000_0011), // and
+        (0xb6, 0x0010_0022, 2, 0x0000_0066), // or
+        (0xb7, 0x0010_0042, 2, 0x0000_0005), // xor
+        (0xbd, 0x0010_0082, 2, 0x2100_0000), // umin
+        (0xbc, 0x0010_0012, 3, 0x9000_0003), // umax
+        (0xba, 0x0010_0022, 3, 0xffff_fff1), // imax
+        (0xbb, 0x0010_0042, 3, 0xffff_ffe0), // imin
+    ] {
+        instructions.extend([
+            0x0c00_0000 | opcode, dest, register, 0x0011_e000, 3, 0x4002, 0, 0, 1, 0, 0x4001, operand,
+        ]);
+    }
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0a00_00a3, 0x0010_0082, 3, 0x4002, 0, 0, 1, 0, 0x0011_e006, 3,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x4001, 2, 0x4001, 0, 0x0010_0e46, 2,
+        0x0900_00a8, 0x0011_e0f2, 0, 0x4001, 3, 0x4001, 0, 0x0010_0e46, 3,
+        0x0100_003e,
+    ]);
     shader(0x0005_0050, &[], &[], &instructions)
 }
 

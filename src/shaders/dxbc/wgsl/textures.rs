@@ -28,6 +28,7 @@ fn binding_type(texture: TextureUse) -> &'static str {
         D2Ms if texture.uses_array_samples() => "texture_2d_array",
         D2Ms => "texture_multisampled_2d",
         D3 => "texture_3d",
+        Cube | CubeArray if texture.addressed_cube => "texture_2d_array",
         Cube => "texture_cube",
         CubeArray => "texture_cube_array",
     }
@@ -58,8 +59,9 @@ fn layer(bits: &str, texture: TextureUse) -> String {
         _ => return String::new(),
     };
     let binding = texture.binding();
+    let count = if texture.addressed_cube { " / 6u" } else { "" };
     format!(
-        ", clamp(i32(round(bitcast<{FLOAT}>({bits}).{lane})), 0, i32(textureNumLayers(dx_tex{binding})) - 1)"
+        ", clamp(i32(round(bitcast<{FLOAT}>({bits}).{lane})), 0, i32(textureNumLayers(dx_tex{binding}){count}) - 1)"
     )
 }
 
@@ -104,13 +106,14 @@ fn sample_name(texture: u32, sampler: u32, offset: Option<[i8; 3]>) -> String {
     format!("dx_sample_{texture}_{sampler}_{}", x | (y << 4) | (z << 8))
 }
 
-fn addressed_dimension(dimension: TextureDimension) -> Option<&'static str> {
-    match dimension {
+fn addressed_dimension(texture: TextureUse) -> Option<&'static str> {
+    match texture.dimension {
         D1 => Some("1d"),
         D1Array => Some("1da"),
         D2 => Some("2d"),
         D2Array => Some("2da"),
         D3 => Some("3d"),
+        Cube | CubeArray if texture.addressed_cube => Some("cube"),
         _ => None,
     }
 }
@@ -152,12 +155,34 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
             8,
             "1u",
         ),
+        Cube | CubeArray => (
+            ".xy, layer",
+            "vec2<SIZE>(textureDimensions(tex, lod)), 1",
+            "factor.x * factor.y",
+            4,
+            "1u",
+        ),
         _ => unreachable!(),
+    };
+    let tap = if tex.addressed_cube {
+        result.push_str(include_str!("sampler_cube.wgsl"));
+        "return dx_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
+    } else {
+        include_str!("sampler_texel_tap.wgsl")
     };
     result.push_str(
         &include_str!("sampler_addressed_texture.wgsl")
             .replace("NAME", name)
             .replace("TYPE", &format!("{}<f32>", binding_type(tex)))
+            .replace("TAP_BODY", tap)
+            .replace(
+                "POINT_TAP",
+                if tex.addressed_cube {
+                    "clamp(base, vec3<i32>(0), size - vec3<i32>(1))"
+                } else {
+                    "base"
+                },
+            )
             .replace("COORDS", coords)
             .replace(
                 "DIMENSIONS_I32",
@@ -174,7 +199,7 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str) {
                 "CHANNEL_MASK",
                 match tex.dimension {
                     D1 | D1Array => "vec3<u32>(7u, 0u, 0u)",
-                    D2 | D2Array => "vec3<u32>(7u, 7u, 0u)",
+                    D2 | D2Array | Cube | CubeArray => "vec3<u32>(7u, 7u, 0u)",
                     _ => "vec3<u32>(7u)",
                 },
             ),
@@ -227,9 +252,14 @@ fn emit_sample(
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
     let sample_bias = format!("dx_sampler_bias{sampler}");
     let settings = format!("dx_sampler_settings{sampler}");
-    let addressed = addressed_dimension(texture.dimension);
+    let addressed = addressed_dimension(texture);
+    let template_dimension = if texture.addressed_cube {
+        Cube
+    } else {
+        texture.dimension
+    };
     if let Some(dimension) = addressed
-        && dimensions.insert(texture.dimension)
+        && dimensions.insert(template_dimension)
     {
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
         if dimensions.len() == 1 {
@@ -272,15 +302,30 @@ fn emit_sample(
                 format!("vec3<f32>({value}, 0.0)")
             }
         };
-        let uv = extend("uv".to_owned());
-        let [x, y, z] = spatial_offset(texture.dimension, inst.texture_offset.unwrap_or([0; 3]));
+        let (uv, slice) = if texture.addressed_cube {
+            (
+                "vec3<f32>(dx_cube_uv(projection), 0.0)".to_owned(),
+                format!("{slice} * 6 + i32(projection.face)"),
+            )
+        } else {
+            (extend("uv".to_owned()), slice.to_owned())
+        };
+        let [x, y, z] = inst
+            .texture_offset
+            .map_or([0; 3], |offset| spatial_offset(texture.dimension, offset));
         let coords = format!("dx_tex{binding}, {uv}, {slice}");
+        let mut setting = settings.clone();
+        if texture.addressed_cube {
+            setting = format!(
+                "vec4<u32>({settings}.x, ({settings}.y & ~511u) | 219u, {settings}.z, {settings}.w)"
+            );
+        }
         let filter = if comparison {
             format!("DxSamplerComparison({settings}.x, reference, {border}_unorm)")
         } else {
             "DX_ORDINARY_SAMPLE".to_owned()
         };
-        let options = format!("vec3<i32>({x}, {y}, {z}), {settings}, {border}, {filter}");
+        let options = format!("vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
         let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
             let detail = if comparison { "0.0" } else { "lod" };
             format!("dx_addressed_level_{dimension}({coords}, {detail} + {sample_bias}, {options})")
@@ -290,8 +335,15 @@ fn emit_sample(
                     inst.operation,
                     Op::Sample | Op::SampleBias | Op::SampleCompare
                 );
-            let dx = extend(if implicit { "dpdx(uv)" } else { "dx" }.to_owned());
-            let dy = extend(if implicit { "dpdy(uv)" } else { "dy" }.to_owned());
+            let gradient = |value: &str| {
+                if texture.addressed_cube {
+                    format!("dx_cube_gradient(projection, {value})")
+                } else {
+                    extend(value.to_owned())
+                }
+            };
+            let dx = gradient(if implicit { "dpdx(uv)" } else { "dx" });
+            let dy = gradient(if implicit { "dpdy(uv)" } else { "dy" });
             let bias = if comparison {
                 sample_bias.clone()
             } else if quad {
@@ -303,11 +355,22 @@ fn emit_sample(
             };
             format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
         };
-        if comparison {
+        if comparison || texture.addressed_cube {
+            let condition = if comparison {
+                format!("{border}_bound && {settings}.x != 0u")
+            } else {
+                format!("{border}_bound")
+            };
+            let projection = if texture.addressed_cube {
+                "let projection = dx_cube_project(uv);"
+            } else {
+                ""
+            };
             writeln!(
                 result,
                 "{EXTENDED_SAMPLER_SOURCE_OPEN}
-                if {border}_bound && {settings}.x != 0u {{ return {sample}; }}
+                {projection}
+                if {condition} {{ return {sample}; }}
             {EXTENDED_SAMPLER_SOURCE_CLOSE}
                 return vec4<f32>(0.0);
             }}"
@@ -524,7 +587,7 @@ pub(super) fn emit_group(
                 "const dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
             )
             .unwrap();
-            if !sampler.comparison {
+            if sampler.native {
                 writeln!(
                     result,
                     "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"

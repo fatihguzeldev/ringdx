@@ -1,16 +1,5 @@
 fn dx_tap_NAME(tex: TYPE, raw: vec3<i32>, size: vec3<i32>, modes: vec3<u32>, layer: i32, lod: i32, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
-    let outside = any(vec3<bool>(
-        modes.x == 4u && (raw.x < 0 || raw.x >= size.x),
-        modes.y == 4u && (raw.y < 0 || raw.y >= size.y),
-        modes.z == 4u && (raw.z < 0 || raw.z >= size.z),
-    ));
-    if outside { return dx_compare_sample(border, comparison); }
-    let tap = vec3<i32>(
-        dx_address_component(raw.x, size.x, modes.x),
-        dx_address_component(raw.y, size.y, modes.y),
-        dx_address_component(raw.z, size.z, modes.z),
-    );
-    return dx_compare_sample(textureLoad(tex, tapCOORDS, lod), comparison);
+TAP_BODY
 }
 
 fn dx_mip_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: i32, offset: vec3<i32>, state: u32, linear: bool, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
@@ -24,7 +13,7 @@ fn dx_mip_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: i32, offset: vec3<i32>
     let texel = reduced * vec3<f32>(size) + vec3<f32>(offset);
     let position = round((texel - select(0.0, 0.5, linear)) * 256.0) / 256.0;
     let base = vec3<i32>(floor(position));
-    if !linear { return dx_tap_NAME(tex, base, size, modes, layer, lod, border, comparison); }
+    if !linear { return dx_tap_NAME(tex, POINT_TAP, size, modes, layer, lod, border, comparison); }
     let weight = fract(position);
     var result = vec4<f32>(0.0);
     for (var i = 0u; i < TAPS; i += 1u) {

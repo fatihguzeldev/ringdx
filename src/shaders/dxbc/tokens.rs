@@ -1523,6 +1523,7 @@ impl Program {
         let mut read_dimensions = [false; TextureUse::SLOTS];
         let mut read_samplers = [false; SamplerUse::SLOTS];
         let mut sample_pairs = [0u16; TextureUse::SLOTS];
+        let mut addressed_cubes = [false; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut used_shared = HashSet::new();
         let mut geometry_streams = 0u8;
@@ -3296,17 +3297,16 @@ impl Program {
                                         "DXBC comparison requires red component",
                                     ));
                                 }
-                                if matches!(
-                                    dimension,
-                                    TextureDimension::Cube
-                                        | TextureDimension::CubeArray
-                                        | TextureDimension::D3
-                                ) {
+                                if dimension == TextureDimension::D3 {
                                     return Err(ShaderError::unsupported(
                                         at,
                                         "DXBC comparison texture dimension",
                                     ));
                                 }
+                                addressed_cubes[texture as usize] |= matches!(
+                                    dimension,
+                                    TextureDimension::Cube | TextureDimension::CubeArray
+                                );
                             }
                             read_samplers[sampler as usize] = true;
                             sample_pairs[texture as usize] |= 1 << sampler;
@@ -3515,9 +3515,15 @@ impl Program {
                         samples,
                         dimensions: read_dimensions[slot],
                         array_samples: false,
+                        addressed_cube: addressed_cubes[slot],
                     })
             })
             .collect();
+        let native_samplers = sample_pairs
+            .iter()
+            .zip(addressed_cubes)
+            .filter(|&(_, cube)| !cube)
+            .fold(0u16, |mask, (samplers, _)| mask | samplers);
         program.samplers = read_samplers
             .into_iter()
             .enumerate()
@@ -3526,6 +3532,7 @@ impl Program {
                 stage,
                 slot: slot as u32,
                 comparison: declared_samplers[slot].unwrap(),
+                native: !declared_samplers[slot].unwrap() && native_samplers & (1 << slot) != 0,
             })
             .collect();
         for (texture_slot, mut samplers) in sample_pairs.into_iter().enumerate() {

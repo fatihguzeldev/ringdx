@@ -819,6 +819,25 @@ pub fn comparison_pixel_shader(dimension: u32, address: [f32; 4], reference: f32
 }
 
 #[allow(dead_code)]
+pub fn mixed_comparison_cube_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_085a, 0x0010_6000, 2, // comparison s2
+        0x0300_005a, 0x0010_6000, 3, // default s3
+        0x0400_3058, 0x0010_7000, 4, 0x5555, // texture cube t4
+        0x0300_0065, 0x0010_20f2, 0,
+        // sample_l o0, l(1,0,0,0), t4, s3, l(0)
+        0x0e00_0048, 0x0010_20f2, 0, 0x0000_4002, 0x3f80_0000, 0, 0, 0,
+        0x0010_7e46, 4, 0x0010_6000, 3, 0x0000_4001, 0,
+        // sample_c_lz o0.x, l(-1,0,0,0), t4.r, s2, l(0.5)
+        0x0e00_0047, 0x0010_2012, 0, 0x0000_4002, 0xbf80_0000, 0, 0, 0,
+        0x0010_7006, 4, 0x0010_6000, 2, 0x0000_4001, 0x3f00_0000,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: u32) -> Vec<u8> {
     system_value_pixel_shader_at(semantic, system, 0, expected)
 }

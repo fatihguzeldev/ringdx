@@ -94,19 +94,34 @@ struct SamplerTexture {
 impl SamplerSettings {
     fn new(
         samplers: impl Iterator<Item = SamplerUse>,
-        pairs: impl Iterator<Item = SamplePair>,
+        pairs: impl Iterator<Item = SamplePair> + Clone,
+        textures: &[TextureUse],
         bindings: TextureBindings<'_>,
     ) -> Self {
         let mut slots: Option<[SamplerProgram; SamplerUse::SLOTS]> = None;
         let mut texture_slots = 0u16;
         let mut extended = false;
+        let cube_samplers = if textures.iter().any(|texture| texture.addressed_cube) {
+            pairs.clone().fold(0u16, |mask, pair| {
+                let addressed = textures.iter().any(|texture| {
+                    texture.addressed_cube
+                        && texture.stage == pair.stage
+                        && texture.slot == pair.texture_slot
+                });
+                mask | (u16::from(addressed) << pair.sampler_slot)
+            })
+        } else {
+            0
+        };
         for sampler in samplers {
+            let addressed_cube = cube_samplers & (1 << sampler.slot) != 0;
             let state = bindings
                 .samplers
                 .get(sampler.slot as usize)
                 .copied()
-                .flatten();
-            if sampler.comparison {
+                .flatten()
+                .or_else(|| (addressed_cube && !sampler.comparison).then(default_sampler));
+            if sampler.comparison || addressed_cube {
                 slots.get_or_insert_default();
                 texture_slots |= 1 << sampler.slot;
                 extended = true;
@@ -116,7 +131,8 @@ impl SamplerSettings {
                 let addresses = [desc.u, desc.v, desc.w];
                 let border = addresses.contains(&AddressMode::Border);
                 let mirror = state.mirror_once();
-                let emulated = sampler.comparison || border || mirror.contains(&true);
+                let emulated =
+                    sampler.comparison || addressed_cube || border || mirror.contains(&true);
                 let bias = state.lod_bias().to_bits();
                 if !emulated && bias == 0 {
                     continue;
@@ -192,6 +208,7 @@ impl SamplerSettings {
                 .iter()
                 .copied()
                 .filter(|pair| pair.stage == stage),
+            draw.pipeline.textures(),
             TextureBindings {
                 textures: draw.textures[lane],
                 samplers: draw.samplers[lane],
@@ -203,6 +220,7 @@ impl SamplerSettings {
         Self::new(
             shader.samplers().iter().copied(),
             shader.sample_pairs().iter().copied(),
+            shader.textures(),
             bindings,
         )
     }
@@ -211,6 +229,7 @@ impl SamplerSettings {
         Self::new(
             resources.samplers.iter().copied(),
             resources.pairs.iter().copied(),
+            resources.textures,
             bindings,
         )
     }
@@ -354,9 +373,10 @@ impl<'a> From<SampledResources<'a>> for Resources<'a> {
 
 impl Resources<'_> {
     fn needs_filtering(&self, texture: TextureUse) -> bool {
-        self.pairs.iter().any(|pair| {
-            pair.stage == texture.stage && pair.texture_slot == texture.slot && !pair.comparison
-        })
+        !texture.addressed_cube
+            && self.pairs.iter().any(|pair| {
+                pair.stage == texture.stage && pair.texture_slot == texture.slot && !pair.comparison
+            })
     }
 
     fn compares(self, texture: TextureUse) -> bool {
@@ -369,7 +389,7 @@ impl Resources<'_> {
         self.samplers
             .iter()
             .copied()
-            .filter(|binding| !binding.comparison)
+            .filter(|binding| binding.native)
     }
 }
 
@@ -692,11 +712,7 @@ fn resource_entries(
                 TextureComponent::Uint => wgpu::TextureSampleType::Uint,
                 TextureComponent::Sint => wgpu::TextureSampleType::Sint,
             },
-            view_dimension: if texture.uses_array_samples() {
-                wgpu::TextureViewDimension::D2Array
-            } else {
-                view_dimension(texture.dimension)
-            },
+            view_dimension: view_dimension(sampling_dimension(texture)),
             multisampled: texture.dimension == TextureDimension::D2Ms
                 && !texture.uses_array_samples(),
         },
@@ -852,7 +868,7 @@ impl Bindings {
 #[derive(Default)]
 pub(super) struct Cache {
     specialized: HashMap<SampleArrays, SampleArrayProgram>,
-    zero: HashMap<(TextureDimension, TextureComponent), wgpu::TextureView>,
+    zero: HashMap<(TextureDimension, TextureDimension, TextureComponent), wgpu::TextureView>,
     samplers: Vec<(SamplerBinding, wgpu::Sampler)>,
     sampled_layouts: HashMap<Vec<wgpu::BindGroupLayoutEntry>, wgpu::BindGroupLayout>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
@@ -897,19 +913,7 @@ impl Cache {
     }
 
     fn sampler(&mut self, device: &wgpu::Device, binding: Option<SamplerBinding>) -> wgpu::Sampler {
-        let binding = binding.unwrap_or_else(|| {
-            SamplerDesc {
-                min: Filter::Linear,
-                mag: Filter::Linear,
-                mip: Filter::Linear,
-                u: AddressMode::Clamp,
-                v: AddressMode::Clamp,
-                w: AddressMode::Clamp,
-                lod_min: 0.,
-                lod_max: f32::MAX,
-            }
-            .into()
-        });
+        let binding = binding.unwrap_or_else(default_sampler);
         if let Some((_, sampler)) = self.samplers.iter().find(|(key, _)| *key == binding) {
             return sampler.clone();
         }
@@ -1246,7 +1250,14 @@ impl Renderer {
                     load_defaults[stage_index(binding.stage) + 2][slot / 32] |= 1 << (slot % 32);
                 }
                 if view.aspect != TextureAspect::Color {
-                    self.depth_shader_view(view)?
+                    if binding.addressed_cube {
+                        self.depth_shader_view(&TextureView {
+                            dimension: TextureDimension::D2Array,
+                            ..view.clone()
+                        })?
+                    } else {
+                        self.depth_shader_view(view)?
+                    }
                 } else if binding.uses_array_samples() {
                     if binding.dimension == TextureDimension::D2Ms
                         && self.uses_packed_samples(&view.levels[0])
@@ -1273,28 +1284,24 @@ impl Renderer {
                     self.mip_view(head, rest, 0, false)?.0
                 } else {
                     self.sampled_planes(
-                        view_dimension(view.dimension),
+                        view_dimension(sampling_dimension(binding)),
                         &view.levels,
                         view.depth_or_array_layers,
                         view.srgb,
                     )?
                 }
             } else {
-                let dimension = if binding.uses_array_samples() {
-                    TextureDimension::D2Array
-                } else {
-                    binding.dimension
-                };
+                let dimension = sampling_dimension(binding);
                 self.modern
                     .texture_cache
                     .zero
-                    .entry((dimension, binding.component))
+                    .entry((binding.dimension, dimension, binding.component))
                     .or_insert_with(|| {
                         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                             label: Some("Unbound Direct3D shader resource"),
                             size: wgpu::Extent3d {
                                 depth_or_array_layers: if matches!(
-                                    dimension,
+                                    binding.dimension,
                                     TextureDimension::Cube | TextureDimension::CubeArray
                                 ) {
                                     6
@@ -1426,6 +1433,28 @@ impl Renderer {
         }
         Ok(bindings)
     }
+}
+
+fn sampling_dimension(texture: TextureUse) -> TextureDimension {
+    if texture.uses_array_samples() || texture.addressed_cube {
+        TextureDimension::D2Array
+    } else {
+        texture.dimension
+    }
+}
+
+fn default_sampler() -> SamplerBinding {
+    SamplerDesc {
+        min: Filter::Linear,
+        mag: Filter::Linear,
+        mip: Filter::Linear,
+        u: AddressMode::Clamp,
+        v: AddressMode::Clamp,
+        w: AddressMode::Clamp,
+        lod_min: 0.,
+        lod_max: f32::MAX,
+    }
+    .into()
 }
 
 fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {

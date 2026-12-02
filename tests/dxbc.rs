@@ -1269,8 +1269,13 @@ fn biased_samples_read_the_explicit_bias_and_reflect_the_same_pair() {
 #[test]
 fn reflects_comparison_sampler_in_both_sampling_forms() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
-    for level_zero in [false, true] {
-        let bytes = fixtures::comparison_pixel_shader(3, [0.5; 4], 0.5, level_zero);
+    for bytes in [
+        fixtures::comparison_pixel_shader(3, [0.5; 4], 0.5, false),
+        fixtures::comparison_pixel_shader(3, [0.5; 4], 0.5, true),
+        fixtures::comparison_pixel_shader(6, [1.0; 4], 0.5, false),
+        fixtures::comparison_pixel_shader(10, [1.0; 4], 0.5, true),
+        fixtures::mixed_comparison_cube_pixel_shader(),
+    ] {
         let shader = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
         let pipeline = Pipeline::link(&vertex, &shader).unwrap();
         assert!(pipeline.samplers()[0].comparison);

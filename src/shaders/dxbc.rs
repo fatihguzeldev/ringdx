@@ -460,6 +460,7 @@ pub struct TextureUse {
     pub samples: u32,
     pub(crate) dimensions: bool,
     pub(crate) array_samples: bool,
+    pub(crate) addressed_cube: bool,
 }
 
 impl TextureUse {
@@ -503,6 +504,7 @@ pub struct SamplerUse {
     pub stage: ResourceStage,
     pub slot: u32,
     pub comparison: bool,
+    pub(crate) native: bool,
 }
 
 impl SamplerUse {

@@ -1314,7 +1314,13 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
             (0x55, 4, -1.5, 1),
             (0x55, 16, 0., 3),
             (0x55, 16, 0., 5),
+            (0x55, 16, 0., 4),
         ] {
+            let [r, g, b, a] = if address_u == 4 {
+                [-0.5f32, 2.0, 0.25, 0.75].map(f32::to_bits)
+            } else {
+                [0; 4]
+            };
             let raw = [
                 filter,
                 address_u,
@@ -1323,10 +1329,10 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
                 lod_bias.to_bits(),
                 max_anisotropy,
                 1,
-                0,
-                0,
-                0,
-                0,
+                r,
+                g,
+                b,
+                a,
                 (-f32::MAX).to_bits(),
                 f32::MAX.to_bits(),
             ]
@@ -1364,6 +1370,13 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
                 Err(Error::INVALID_ARGUMENT)
             );
         }
+
+        memory::bytes(&mut host, desc + 16, &0u32.to_le_bytes()).unwrap();
+        memory::bytes(&mut host, desc + 28, &f32::NAN.to_bits().to_le_bytes()).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 23, &[desc, out])),
+            Err(Error::INVALID_ARGUMENT)
+        );
     }
 }
 

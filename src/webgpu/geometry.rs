@@ -207,10 +207,7 @@ impl Renderer {
             4 + u32::from(shader.uses_primitive_id()),
         )?;
         let program = {
-            let bias = textures::SamplerSettings::new(
-                reflection.samplers.iter().copied(),
-                geometry.resources.samplers,
-            );
+            let bias = textures::SamplerSettings::stage(reflection, geometry.resources);
             self.geometry.program(&self.device, shader, bias).clone()
         };
         if program.storage.is_some() || program.sampled.is_some() {
@@ -316,7 +313,13 @@ impl Renderer {
             first += count;
         };
         if captured.is_none() {
-            self.release_compute_bindings(&plan.capture, draw.samplers[0]);
+            self.release_compute_bindings(
+                &plan.capture,
+                crate::graphics::modern::TextureBindings {
+                    textures: draw.textures[0],
+                    samplers: draw.samplers[0],
+                },
+            );
         }
         result
     }

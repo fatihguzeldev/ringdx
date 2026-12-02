@@ -1,10 +1,10 @@
 use super::{Device, Error, FeatureLevel, Result, state_cache::StateCache};
-use crate::graphics::{AddressMode, modern::SamplerBinding};
+use crate::graphics::modern::SamplerBinding;
 use std::rc::Rc;
 
 pub use crate::graphics::modern::SamplerDesc;
 
-type Key = [u32; 11];
+type Key = [u32; 15];
 pub(super) type SamplerCache = StateCache<Key, SamplerBinding>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,6 +12,7 @@ pub struct SamplerOptions {
     pub max_anisotropy: Option<u32>,
     pub lod_bias: f32,
     pub mirror_once: [bool; 3],
+    pub border_color: [f32; 4],
 }
 
 #[derive(Clone)]
@@ -32,6 +33,10 @@ impl SamplerState {
 
     pub fn mirror_once(&self) -> [bool; 3] {
         self.1.mirror_once()
+    }
+
+    pub fn border_color(&self) -> [f32; 4] {
+        self.1.border_color()
     }
 
     pub fn device(&self) -> Device {
@@ -88,7 +93,9 @@ impl Device {
         }
         .with_lod_bias(options.lod_bias)
         .ok_or(Error::INVALID_ARGUMENT)?
-        .with_mirror_once(options.mirror_once);
+        .with_mirror_once(options.mirror_once)
+        .with_border_color(options.border_color)
+        .ok_or(Error::INVALID_ARGUMENT)?;
         let desc = binding.desc();
         if !desc.lod_min.is_finite()
             || !desc.lod_max.is_finite()
@@ -102,11 +109,18 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if [desc.u, desc.v, desc.w].contains(&AddressMode::Border)
-            || (self.feature_level() == Some(FeatureLevel::Level9_1)
-                && options.mirror_once.contains(&true))
+        if self.feature_level() == Some(FeatureLevel::Level9_1)
+            && options.mirror_once.contains(&true)
         {
             return Err(Error::UNSUPPORTED);
+        }
+        let border_color = binding.border_color();
+        if self
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_2)
+            && border_color.iter().any(|value| !(0. ..=1.).contains(value))
+        {
+            return Err(Error::INVALID_ARGUMENT);
         }
         let lod_bits = |lod: f32| if lod == 0.0 { 0 } else { lod.to_bits() };
         let key = [
@@ -127,6 +141,10 @@ impl Device {
                 .fold(0, |mask, (axis, enabled)| {
                     mask | (u32::from(enabled) << axis)
                 }),
+            border_color[0].to_bits(),
+            border_color[1].to_bits(),
+            border_color[2].to_bits(),
+            border_color[3].to_bits(),
         ];
         let binding = self.context_state().samplers.intern(key, binding)?;
         Ok(SamplerState(self.clone(), binding))

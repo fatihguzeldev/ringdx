@@ -6,7 +6,7 @@ use super::{
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferMemory, Dispatch, DispatchGroups, SamplerBinding, StorageView},
+        modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
     },
     shaders::dxbc::{
         ComputeShader, ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
@@ -251,8 +251,13 @@ impl Renderer {
         for image in typed.images() {
             self.realize(image, false)?;
         }
-        let sampler_biases =
-            sampled::SamplerSettings::new(shader.samplers().iter().copied(), dispatch.samplers);
+        let sampler_biases = sampled::SamplerSettings::compute(
+            shader,
+            TextureBindings {
+                textures: dispatch.textures,
+                samplers: dispatch.samplers,
+            },
+        );
         let key = (Rc::as_ptr(shader), typed.formats, sampler_biases);
         let compiled = self.compute.pipeline(&self.device, shader, &key, spilled)?;
         let group = if let Some(last) = &compiled.last
@@ -409,9 +414,9 @@ impl Renderer {
     pub(super) fn release_compute_bindings(
         &mut self,
         shader: &Rc<ComputeShader>,
-        samplers: &[Option<SamplerBinding>],
+        bindings: TextureBindings<'_>,
     ) {
-        let biases = sampled::SamplerSettings::new(shader.samplers().iter().copied(), samplers);
+        let biases = sampled::SamplerSettings::compute(shader, bindings);
         if let Some(compiled) =
             self.compute
                 .pipelines

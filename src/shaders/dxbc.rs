@@ -333,7 +333,7 @@ pub(super) const EXTENDED_SAMPLER_SOURCE_OPEN: &str = "/* Direct3D sampler addre
 pub(super) const EXTENDED_SAMPLER_SOURCE_CLOSE: &str = "Direct3D sampler addressing source */";
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn enable_mirror_once_source(
+pub(crate) fn enable_extended_sampler_source(
     source: std::borrow::Cow<'_, str>,
 ) -> std::borrow::Cow<'_, str> {
     if !source.contains(EXTENDED_SAMPLER_SOURCE_OPEN) {

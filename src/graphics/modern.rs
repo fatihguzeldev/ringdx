@@ -741,6 +741,7 @@ pub struct SamplerBinding {
     max_anisotropy: Option<u8>,
     lod_bias: f32,
     mirror_once: [bool; 3],
+    border_color: [f32; 4],
 }
 
 impl SamplerBinding {
@@ -751,6 +752,7 @@ impl SamplerBinding {
                 max_anisotropy: Some(max_anisotropy as u8),
                 lod_bias: 0.,
                 mirror_once: [false; 3],
+                border_color: [0.; 4],
             })
     }
 
@@ -771,11 +773,34 @@ impl SamplerBinding {
         self.mirror_once
     }
 
+    pub fn with_border_color(mut self, color: [f32; 4]) -> Option<Self> {
+        let desc = self.desc();
+        if [desc.u, desc.v, desc.w].contains(&AddressMode::Border) {
+            if color.iter().any(|value| !value.is_finite()) {
+                return None;
+            }
+            self.border_color = color.map(|value| if value == 0. { 0. } else { value });
+        } else {
+            self.border_color = [0.; 4];
+        }
+        Some(self)
+    }
+
+    pub fn border_color(self) -> [f32; 4] {
+        self.border_color
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn native_sampler(mut self) -> Self {
         self.lod_bias = 0.;
         self.desc = self.desc();
         self.mirror_once = [false; 3];
+        self.border_color = [0.; 4];
+        for address in [&mut self.desc.u, &mut self.desc.v, &mut self.desc.w] {
+            if *address == AddressMode::Border {
+                *address = AddressMode::Clamp;
+            }
+        }
         self
     }
 
@@ -808,6 +833,7 @@ impl From<SamplerDesc> for SamplerBinding {
             max_anisotropy: None,
             lod_bias: 0.,
             mirror_once: [false; 3],
+            border_color: [0.; 4],
         }
     }
 }

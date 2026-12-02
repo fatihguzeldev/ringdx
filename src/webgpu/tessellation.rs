@@ -232,9 +232,7 @@ impl Renderer {
             (reflections[0], pass.hull_resources),
             (reflections[1], pass.domain_resources),
         ]
-        .map(|(reflection, bindings)| {
-            textures::SamplerSettings::new(reflection.samplers.iter().copied(), bindings.samplers)
-        });
+        .map(|(reflection, bindings)| textures::SamplerSettings::stage(reflection, bindings));
         let key = (Rc::as_ptr(owner), biases.clone());
         if !self.tessellation.programs.contains_key(&key) && self.tessellation.programs.len() >= 64
         {
@@ -305,7 +303,13 @@ impl Renderer {
             }
             Ok(())
         })();
-        self.release_compute_bindings(&plan.capture, draw.samplers[0]);
+        self.release_compute_bindings(
+            &plan.capture,
+            crate::graphics::modern::TextureBindings {
+                textures: draw.textures[0],
+                samplers: draw.samplers[0],
+            },
+        );
         result
     }
 

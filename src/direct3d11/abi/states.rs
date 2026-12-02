@@ -413,6 +413,7 @@ fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, SamplerO
             max_anisotropy: anisotropic.then(|| word(20)),
             lod_bias: f32::from_bits(word(16)),
             mirror_once: [word(4), word(8), word(12)].map(|mode| mode == 5),
+            border_color: [word(28), word(32), word(36), word(40)].map(f32::from_bits),
         },
     ))
 }
@@ -434,6 +435,7 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
             [desc.u, desc.v, desc.w][axis] as u32 + 1
         }
     });
+    let [r, g, b, a] = state.border_color().map(f32::to_bits);
     [
         filter,
         u,
@@ -442,10 +444,10 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
         state.lod_bias().to_bits(),
         max_anisotropy,
         1,
-        0,
-        0,
-        0,
-        0,
+        r,
+        g,
+        b,
+        a,
         desc.lod_min.to_bits(),
         desc.lod_max.to_bits(),
     ]

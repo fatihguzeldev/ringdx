@@ -2286,6 +2286,62 @@ pub fn class_linked_interior_pointer_shader() -> Vec<u8> {
     ])
 }
 
+#[allow(dead_code)]
+pub fn class_runtime_offset_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0400_0059, 0x0020_8e46, 0, 1,
+        0x0200_0090, 0,
+        0x0400_0091, 0, 1, 0,
+        0x0500_0092, 0, 1, 0x0002_0001, 0,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+    ];
+    code.extend([0x0000_1835, 6, 0x3f00_0000, 0, 0, 0x3f80_0000]);
+    #[rustfmt::skip]
+    code.extend([
+        0x0600_0036, 0x0010_0012, 1, 0x0020_800a, 0, 0,
+        0x0500_0078, 0, 0x0021_3000, 0, 0,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0500_0036, 0x0010_2082, 0, 0x4001, 0x3f80_0000,
+        0x0100_003e,
+        0x0300_002c, 0x0011_1000, 0,
+    ]);
+    #[rustfmt::skip]
+    code.extend([
+        0x0600_0036, 0x0010_00f2, 0, 0x0090_9e46, 0x0010_000a, 1, // mov r0, icb[r1.x]
+        0x0600_0056, 0x0010_0022, 0, 0x0091_d01a, 0x0010_000a, 1, // utof r0.y, this[r1.x].y
+    ]);
+    code.push(0x0100_003e);
+    let metadata = words(&[
+        0,
+        1,
+        1,
+        2,
+        0,
+        44,
+        28,
+        2,
+        1,
+        56,
+        60,
+        64,
+        0x10000,
+        0,
+        0,
+        0,
+        0x0065_6e4f,
+    ]);
+    let mut executable = vec![0x50, code.len() as u32 + 2];
+    executable.extend(code);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSGN", signature(&[("SV_Target", 64, 0)], false)),
+        (b"IFCE", metadata),
+        (b"SHEX", words(&executable)),
+    ])
+}
+
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];

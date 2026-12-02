@@ -340,6 +340,37 @@ impl Probe {
             return Err(js(format!("Mixed Texture2D and Texture3D classes rendered {:?}", &read.bytes().unwrap()[..4])));
         }
         read.unmap().map_err(js)?;
+        let linkage = device.create_class_linkage().map_err(js)?;
+        let pixel = device
+            .create_pixel_shader_with_linkage(
+                &modern_shader_bytes::class_runtime_offset_shader(),
+                Some(&linkage),
+            )
+            .map_err(js)?;
+        let first = linkage.create_class_instance("One", 0, 0, 0, 0).map_err(js)?;
+        let second = linkage.create_class_instance("One", 0, 1, 0, 0).map_err(js)?;
+        system(&pixel, &[first, second])?;
+        for (selector, expected) in [
+            (0u32, [128, 0, 0, 255]),
+            (1, [0, 255, 0, 255]),
+            (2, [0, 0, 0, 255]),
+        ] {
+            let selection = constant(&[[f32::from_bits(selector), 0., 0., 0.]])?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &target).map_err(js)?;
+            let read = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = &read.bytes().unwrap()[..4];
+            if actual != expected {
+                return Err(js(format!("Runtime this and guest ICB index {selector} rendered {actual:?}, expected {expected:?}")));
+            }
+            read.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

@@ -2427,3 +2427,24 @@ fn fxc_dynamic_immediate_constant_buffer_is_a_bounded_shader_literal() {
     malformed[at + 4..at + 8].copy_from_slice(&17u32.to_le_bytes());
     assert!(Shader::parse(&malformed, ShaderStage::Pixel).is_err());
 }
+
+#[test]
+fn runtime_this_and_guest_immediate_buffer_keep_separate_bounds() {
+    use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
+
+    let bytes = fixtures::class_runtime_offset_shader();
+    let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+    let mut bindings = linkage.default_bindings().unwrap();
+    bindings[1].offsets.constant_vector = 1;
+    let specialized = specialize_class_linkage(&bytes, &bindings).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

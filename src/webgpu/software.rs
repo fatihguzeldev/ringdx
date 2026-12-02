@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, RenderError, WeakImage};
+use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat, WeakImage};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
@@ -15,7 +15,7 @@ pub(super) struct State {
     surfaces: HashMap<u64, Surface>,
     clear: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
-    sampled: Option<wgpu::ComputePipeline>,
+    sampled: [Option<wgpu::ComputePipeline>; 3],
     draw: draw::State,
 }
 
@@ -26,17 +26,17 @@ struct Surface {
 }
 
 pub(super) fn format_supported(format: PixelFormat) -> bool {
-    color_format(format) || matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
+    color_kind(format).is_some() || matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
 }
 
-pub(super) fn color_format(format: PixelFormat) -> bool {
-    matches!(
-        format,
-        PixelFormat::Abgr8888
-            | PixelFormat::Argb8888
-            | PixelFormat::Abgr8888Srgb
-            | PixelFormat::Argb8888Srgb
-    )
+pub(super) fn color_kind(format: PixelFormat) -> Option<u32> {
+    Some(match format {
+        PixelFormat::Abgr8888 | PixelFormat::Argb8888 => 2,
+        PixelFormat::Abgr8888Srgb | PixelFormat::Argb8888Srgb => 4,
+        PixelFormat::Typed(TypedFormat::Rgba8Uint) => 5,
+        PixelFormat::Typed(TypedFormat::Rgba8Sint) => 6,
+        _ => return None,
+    })
 }
 
 fn kernel(device: &wgpu::Device, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
@@ -140,9 +140,25 @@ impl Renderer {
     }
 
     pub(super) fn software_sampled_planes(&mut self, image: &Image) -> Result<wgpu::TextureView> {
-        if image.leased() || !color_format(image.format()) {
-            return Err(RenderError::InvalidCall);
+        if image.leased() {
+            return Err(RenderError::WouldBlock);
         }
+        let kind = color_kind(image.format()).ok_or(RenderError::Unsupported)?;
+        let (index, format, format_name, shader_value) = match kind {
+            5 => (1, wgpu::TextureFormat::Rgba8Uint, "rgba8uint", "channels"),
+            6 => (
+                2,
+                wgpu::TextureFormat::Rgba8Sint,
+                "rgba8sint",
+                "bitcast<vec4<i32>>(channels << vec4<u32>(24u)) >> vec4<u32>(24u)",
+            ),
+            _ => (
+                0,
+                wgpu::TextureFormat::Rgba8Unorm,
+                "rgba8unorm",
+                "vec4<f32>(channels) / 255.0",
+            ),
+        };
         if let Some((revision, view)) = self
             .software
             .surfaces
@@ -153,7 +169,6 @@ impl Renderer {
             return Ok(view.clone());
         }
         let source = self.software_surface(image)?;
-        let format = wgpu::TextureFormat::Rgba8Unorm;
         let srgb = format.add_srgb_suffix();
         let views = [srgb];
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -188,11 +203,14 @@ impl Renderer {
             usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
             ..Default::default()
         });
-        let pipeline = self.software.sampled.get_or_insert_with(|| {
+        let pipeline = self.software.sampled[index].get_or_insert_with(|| {
+            let source = include_str!("software/sample_planes.wgsl")
+                .replace("SAMPLE_FORMAT", format_name)
+                .replace("SAMPLE_VALUE", shader_value);
             kernel(
                 &self.device,
                 "Direct3D software sample planes",
-                include_str!("software/sample_planes.wgsl"),
+                &source,
                 "write_planes",
             )
         });
@@ -224,6 +242,22 @@ impl Renderer {
     }
 
     pub(super) fn clear_software_color(&mut self, image: &Image, color: [f32; 4]) -> Result<()> {
+        match color_kind(image.format()) {
+            Some(5 | 6) => {
+                let signed = color_kind(image.format()) == Some(6);
+                let packed = color.map(|value| {
+                    let integer = crate::graphics::typed_format::integer_rtv_clear(value, signed);
+                    if signed {
+                        (integer.clamp(-128., 127.) as i8) as u8
+                    } else {
+                        integer.clamp(0., 255.) as u8
+                    }
+                });
+                return self.clear_software_words(image, u32::from_le_bytes(packed), u32::MAX);
+            }
+            Some(2 | 4) => {}
+            _ => return Err(RenderError::Unsupported),
+        }
         let pixels = color.map(|value| f64::from(value.clamp(0., 1.)));
         let convert = |(lane, mut value): (usize, f64)| {
             if image.format().is_srgb() && lane != 3 {
@@ -316,7 +350,7 @@ impl Renderer {
             || dest.sample_count() != 1
             || source.format() != dest.format()
             || source.bounds() != dest.bounds()
-            || !color_format(source.format())
+            || !matches!(color_kind(source.format()), Some(2 | 4))
         {
             return Err(RenderError::InvalidCall);
         }

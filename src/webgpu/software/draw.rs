@@ -1,4 +1,4 @@
-use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_format, encode, kernel, uniform};
+use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_kind, encode, kernel, uniform};
 use crate::{
     graphics::{
         Cull, PixelFormat, Rect, RenderError, StencilState,
@@ -145,9 +145,22 @@ impl Renderer {
             || draw.depth_bias_slope != 0.0
             || draw.alpha_to_coverage
             || draw.targets[1..].iter().any(Option::is_some)
-            || draw.targets[0].is_some_and(|image| !color_format(image.format()))
+            || draw.targets[0].is_some_and(|image| color_kind(image.format()).is_none())
         {
             return Err(RenderError::Unsupported);
+        }
+        if let Some(image) = draw.targets[0] {
+            use crate::shaders::dxbc::ComponentType;
+            let (expected, can_blend) = match color_kind(image.format()) {
+                Some(5) => (ComponentType::Uint, false),
+                Some(6) => (ComponentType::Sint, false),
+                _ => (ComponentType::Float, true),
+            };
+            if draw.pipeline.pixel_target_components()[0].is_some_and(|kind| kind != expected)
+                || !can_blend && draw.color_outputs[0].blend.is_some()
+            {
+                return Err(RenderError::InvalidCall);
+            }
         }
         let triangle_count = (draw.range.end - draw.range.start) / 3;
         let total = triangle_count
@@ -468,11 +481,9 @@ fn params(
     words.extend(stencil(draw.raster.ccw_stencil.or(draw.raster.stencil)));
     words.extend([
         u32::from(draw.targets[0].is_some()),
-        if draw.targets[0].is_some_and(|target| target.format().is_srgb()) {
-            4
-        } else {
-            2
-        },
+        draw.targets[0]
+            .and_then(|target| color_kind(target.format()))
+            .unwrap_or(2),
         u32::from(color.write_mask & draw.pipeline.pixel_target_write_masks()[0]),
         u32::from(color.blend.is_some()),
     ]);

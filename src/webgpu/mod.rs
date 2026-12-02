@@ -772,6 +772,7 @@ impl Render for Renderer {
                 render_target: attachment.is_some(),
                 blendable: flags.contains(Flags::BLENDABLE),
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4),
+                sample_count_eight: software::format_supported(PixelFormat::Typed(format)),
                 multisample_resolve: flags
                     .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
                 multisample_load: flags.contains(Flags::MULTISAMPLE_X4),

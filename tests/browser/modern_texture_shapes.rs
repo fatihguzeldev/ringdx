@@ -431,49 +431,65 @@ async fn verify_integer_render_targets(
             bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
             ..target
         };
-        let ms = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
-        let dest = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
-        let ms_target = device.create_render_target_view(&ms).map_err(js)?;
-        let samples = device
-            .create_shader_resource_view(&dest, 0, 1)
-            .map_err(js)?;
-        context.set_render_target(Some(&ms_target)).map_err(js)?;
-        context
-            .clear_render_target_view(renderer, &ms_target, [11., 12., 13., 14.])
-            .map_err(js)?;
-        context.set_blend_state(None, None, 1 << 2).map_err(js)?;
-        context.draw(renderer, 3, 0).map_err(js)?;
-        context.copy_texture_2d(renderer, &dest, &ms).map_err(js)?;
-        context.set_render_target(Some(&view)).map_err(js)?;
-        context.set_blend_state(None, None, u32::MAX).map_err(js)?;
-        context
-            .set_shader_resource(ShaderStage::Pixel, 4, Some(&samples))
-            .map_err(js)?;
-        for (sample, expected) in [(0, [11, 12, 13, 14]), (2, written)] {
-            let load = device
-                .create_pixel_shader(&modern_shader_bytes::integer_multisample_load_shader(
-                    4, sample, signed,
-                ))
-                .map_err(js)?;
-            context.set_pixel_shader(Some(&load)).map_err(js)?;
-            context.draw(renderer, 3, 0).map_err(js)?;
-            context
-                .copy_texture_2d(renderer, &readback, &texture)
-                .map_err(js)?;
-            let map = context
-                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
-                .await
-                .map_err(js)?;
-            let bytes = map.bytes().unwrap();
-            let actual = std::array::from_fn::<_, 4, _>(|lane| {
-                u32::from_le_bytes(bytes[lane * 4..lane * 4 + 4].try_into().unwrap())
-            });
-            if actual != expected {
+        for count in [4, 8] {
+            if device
+                .check_multisample_quality_levels(multisample_format as u32, count)
+                .map_err(js)?
+                != 1
+            {
                 return Err(js(format!(
-                    "{multisample_format:?} sample {sample} produced {actual:x?}, expected {expected:x?}"
+                    "missing {count}x {multisample_format:?} quality level"
                 )));
             }
-            map.unmap().map_err(js)?;
+            let ms = device
+                .create_multisampled_texture_2d(desc, count)
+                .map_err(js)?;
+            let dest = device
+                .create_multisampled_texture_2d(desc, count)
+                .map_err(js)?;
+            let ms_target = device.create_render_target_view(&ms).map_err(js)?;
+            let samples = device
+                .create_shader_resource_view(&dest, 0, 1)
+                .map_err(js)?;
+            context.set_render_target(Some(&ms_target)).map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            context
+                .clear_render_target_view(renderer, &ms_target, [11., 12., 13., 14.])
+                .map_err(js)?;
+            context.set_blend_state(None, None, 1 << 2).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &dest, &ms).map_err(js)?;
+            context.set_render_target(Some(&view)).map_err(js)?;
+            context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+            context
+                .set_shader_resource(ShaderStage::Pixel, 4, Some(&samples))
+                .map_err(js)?;
+            for (sample, expected) in [(0, [11, 12, 13, 14]), (2, written)] {
+                let load = device
+                    .create_pixel_shader(&modern_shader_bytes::integer_multisample_load_shader(
+                        count, sample, signed,
+                    ))
+                    .map_err(js)?;
+                context.set_pixel_shader(Some(&load)).map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                context
+                    .copy_texture_2d(renderer, &readback, &texture)
+                    .map_err(js)?;
+                let map = context
+                    .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let bytes = map.bytes().unwrap();
+                let actual = std::array::from_fn::<_, 4, _>(|lane| {
+                    u32::from_le_bytes(bytes[lane * 4..lane * 4 + 4].try_into().unwrap())
+                });
+                if actual != expected {
+                    return Err(js(format!(
+                        "{multisample_format:?} {count}x sample {sample} produced {actual:x?}, expected {expected:x?}"
+                    )));
+                }
+                map.unmap().map_err(js)?;
+            }
         }
     }
     Ok(())

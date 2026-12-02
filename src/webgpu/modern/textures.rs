@@ -126,7 +126,7 @@ pub(super) fn validate(
                     1
                 };
                 if level.sample_count() != samples
-                    || samples == 8 && !super::super::software::color_format(level.format())
+                    || samples == 8 && super::super::software::color_kind(level.format()).is_none()
                     || !matches!(
                         level.format(),
                         PixelFormat::Compressed(_) | PixelFormat::Typed(_)

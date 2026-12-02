@@ -103,6 +103,18 @@ async function verifyModernD3d11(probe) {
   canvas.height = 8;
   const passes = [];
   const operations = new WeakMap();
+  let resourceGroups = 0;
+  let resourceSamplers = 0;
+  const group = GPUDevice.prototype.createBindGroup;
+  const sampler = GPUDevice.prototype.createSampler;
+  GPUDevice.prototype.createBindGroup = function (descriptor) {
+    if (descriptor.label === "Direct3D shader resources") resourceGroups++;
+    return group.call(this, descriptor);
+  };
+  GPUDevice.prototype.createSampler = function (descriptor) {
+    if (descriptor?.label === "Direct3D sampler state") resourceSamplers++;
+    return sampler.call(this, descriptor);
+  };
   const begin = GPUCommandEncoder.prototype.beginRenderPass;
   GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
     const pass = begin.call(this, descriptor);
@@ -132,6 +144,8 @@ async function verifyModernD3d11(probe) {
     [[0, 128, 64, 255], background],
     [[255, 0, 0, 255], [0, 255, 0, 255]],
     [[255, 255, 0, 255], background],
+    [background, [0, 255, 255, 255]],
+    [[55, 128, 0, 255], [0, 0, 128, 255]],
   ];
   let checks = 0;
   try {
@@ -140,6 +154,8 @@ async function verifyModernD3d11(probe) {
       const context = copy.getContext("2d");
       context.drawImage(canvas, 0, 0);
       const [left, right] = colors[checks];
+      if (checks === 7 && (resourceGroups !== 3 || resourceSamplers !== 1))
+        throw Error(`D3D11 texture binding reuse: ${resourceGroups} groups, ${resourceSamplers} samplers`);
       for (const [x, y, expected] of [
         [1, 6, left],
         [10, 6, right],
@@ -153,10 +169,12 @@ async function verifyModernD3d11(probe) {
     });
   } finally {
     GPUCommandEncoder.prototype.beginRenderPass = begin;
+    GPUDevice.prototype.createBindGroup = group;
+    GPUDevice.prototype.createSampler = sampler;
     for (const undo of restore) undo();
   }
   if (checks !== colors.length) throw Error("D3D11 draw fixtures missed a frame");
-  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2], [1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 0, 2], [1, 1, 0, 2], [1, 1, 0, 2]]))
+  if (JSON.stringify(passes) !== JSON.stringify([[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 1, 2], [1, 1, 1, 2], [1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 0, 2], [1, 1, 0, 2], [1, 20, 0, 2], [3, 1, 0, 6], [1, 1, 0, 2], [1, 1, 0, 2]]))
     throw Error("D3D11 render pass repeated pipeline or input bindings: " + JSON.stringify(passes));
 }
 

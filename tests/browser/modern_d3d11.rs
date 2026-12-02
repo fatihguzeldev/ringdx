@@ -328,12 +328,13 @@ async fn verify_dxbc_texture(
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{
-            BufferBind, BufferDesc, BufferUsage, InputElement, Texture2DDesc, TextureBind,
-            TextureData, TextureUsage,
+            BlendDesc, BufferBind, BufferDesc, BufferUsage, DepthStencilDesc, InputElement,
+            RasterizerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
         },
         graphics::{
-            AddressMode,
+            AddressMode, BlendFactor, Compare, Cull, SignedRect, StencilOp, StencilState,
             modern::{Filter, SamplerDesc, VertexFormat},
+            programmable::{Blend, BlendOp},
         },
         shaders::ShaderStage,
     };
@@ -390,6 +391,7 @@ async fn verify_dxbc_texture(
             .map_err(js)
     };
     let geometry = make_buffer(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?;
+    let geometry_twin = make_buffer(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?;
     let transforms = make_buffer(BufferBind::CONSTANT, bytemuck::bytes_of(&[identity; 2]))?;
     let red = [255, 0, 0, 255].repeat(4);
     let green = [0, 255, 0, 255].repeat(4);
@@ -422,8 +424,8 @@ async fn verify_dxbc_texture(
             u: AddressMode::Clamp,
             v: AddressMode::Clamp,
             w: AddressMode::Clamp,
-            lod_min: 0.,
-            lod_max: 0.,
+            lod_min: -f32::MAX,
+            lod_max: f32::MAX,
         })
         .map_err(js)?;
 
@@ -460,12 +462,16 @@ async fn verify_dxbc_texture(
         .clear_render_target_view(renderer, target, [0., 0., 1., 1.])
         .map_err(js)?;
     let before = renderer.statistics();
-    for _ in 0..20 {
+    for vertex in [&geometry, &geometry_twin].into_iter().cycle().take(20) {
+        context
+            .set_vertex_buffer(0, Some(vertex), 36, 0)
+            .map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
     }
     chain.present(renderer, 0, 0).await.map_err(js)?;
     let after = renderer.statistics();
-    if after.geometry_bytes_uploaded != before.geometry_bytes_uploaded
+    if after.geometry_bytes_uploaded
+        != before.geometry_bytes_uploaded + size_of_val(&vertices) as u64
         || after.texture_bytes_uploaded != before.texture_bytes_uploaded
         || after.batches != before.batches + 1
     {
@@ -473,6 +479,140 @@ async fn verify_dxbc_texture(
             "unchanged D3D11 shader resources were uploaded or submitted repeatedly",
         ));
     }
+    capture.call0(&JsValue::NULL)?;
+
+    let (width, height) = target.resource().dimensions();
+    let depth_texture = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width,
+                height,
+                mip_levels: 1,
+                format: PixelFormat::Z24S8,
+                bind: TextureBind::DEPTH_STENCIL,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .map_err(js)?;
+    let depth = device
+        .create_depth_stencil_view(&depth_texture, 0)
+        .map_err(js)?;
+    context
+        .set_render_targets(Some(target), Some(&depth))
+        .map_err(js)?;
+    context
+        .clear_depth_stencil_view(renderer, &depth, Some(0.75), Some(3))
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, target, [0., 0., 1., 1.])
+        .map_err(js)?;
+    let greater = device
+        .create_depth_stencil_state(DepthStencilDesc {
+            depth_compare: Compare::Greater,
+            ..Default::default()
+        })
+        .map_err(js)?;
+    context
+        .set_depth_stencil_state(Some(&greater), 0)
+        .map_err(js)?;
+    context.draw(renderer, 6, 0).map_err(js)?;
+
+    let equal = StencilState {
+        test: Compare::Equal,
+        fail: StencilOp::Keep,
+        depth_fail: StencilOp::Keep,
+        pass: StencilOp::Keep,
+        read_mask: 0xff,
+        write_mask: 0,
+    };
+    let less_equal_stencil = device
+        .create_depth_stencil_state(DepthStencilDesc {
+            stencil: Some([equal; 2]),
+            ..Default::default()
+        })
+        .map_err(js)?;
+    context
+        .set_depth_stencil_state(Some(&less_equal_stencil), 2)
+        .map_err(js)?;
+    context.draw(renderer, 6, 0).map_err(js)?;
+
+    let add = Blend {
+        source: BlendFactor::One,
+        destination: BlendFactor::One,
+        op: BlendOp::Add,
+    };
+    let state = device
+        .create_blend_state(BlendDesc {
+            blend: Some([add; 2]),
+            ..Default::default()
+        })
+        .map_err(js)?;
+    let raster = device
+        .create_rasterizer_state(RasterizerDesc {
+            cull: Cull::None,
+            scissor_enable: true,
+            ..Default::default()
+        })
+        .map_err(js)?;
+    context
+        .set_depth_stencil_state(Some(&less_equal_stencil), 3)
+        .map_err(js)?;
+    context
+        .set_blend_state(Some(&state), None, u32::MAX)
+        .map_err(js)?;
+    context.set_rasterizer_state(Some(&raster)).map_err(js)?;
+    context
+        .set_scissor_rect(Some(SignedRect::new(6, -2, 12, 8)))
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 0, Some(&both_levels))
+        .map_err(js)?;
+    context.draw(renderer, 6, 0).map_err(js)?;
+    chain.present(renderer, 0, 0).await.map_err(js)?;
+    capture.call0(&JsValue::NULL)?;
+
+    context.set_render_targets(Some(target), None).map_err(js)?;
+    context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+    context.set_rasterizer_state(None).map_err(js)?;
+    context.set_cull_mode(Cull::None).map_err(js)?;
+    let srgb_bytes = [128, 0, 0, 255, 128, 255, 0, 255].repeat(2);
+    let blank = [0, 0, 0, 255];
+    let srgb = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 2,
+                height: 2,
+                mip_levels: 2,
+                format: PixelFormat::Abgr8888Srgb,
+                bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            Some(&[data(&srgb_bytes, 8), data(&blank, 4)]),
+        )
+        .map_err(js)?;
+    let srgb_all = device
+        .create_shader_resource_view(&srgb, 0, 2)
+        .map_err(js)?;
+    let srgb_mip = device
+        .create_shader_resource_view(&srgb, 1, 1)
+        .map_err(js)?;
+    context.generate_mips(renderer, &srgb_all).map_err(js)?;
+    context
+        .clear_render_target_view(renderer, target, [0., 0., 1., 1.])
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 0, Some(&srgb_mip))
+        .map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    let srgb_mip_target = device
+        .create_render_target_view_at_mip(&srgb, 1)
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &srgb_mip_target, [0., 0., 0.5, 1.])
+        .map_err(js)?;
+    context.draw(renderer, 3, 3).map_err(js)?;
+    chain.present(renderer, 0, 0).await.map_err(js)?;
     capture.call0(&JsValue::NULL)?;
     Ok(())
 }

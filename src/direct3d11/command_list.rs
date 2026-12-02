@@ -24,6 +24,8 @@ use std::{ops::Range, rc::Rc};
 mod transfers;
 use transfers::Transfer;
 
+use super::compute::BufferUavClear;
+
 enum Command {
     Execute(Rc<Bindings>, Work),
     Event(EventQuery),
@@ -44,7 +46,7 @@ enum Command {
 
 enum Work {
     Transfer(Transfer),
-    ClearBufferUav(BufferUnorderedAccessView, [u32; 4]),
+    ClearBufferUav(BufferUnorderedAccessView, BufferUavClear),
     CopyStructureCount(Buffer, u32, BufferUnorderedAccessView),
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
@@ -582,8 +584,24 @@ impl DeferredContext {
         view: &BufferUnorderedAccessView,
         values: [u32; 4],
     ) -> Result<()> {
-        self.context.check_clear_uav(view)?;
-        self.record_work(Work::ClearBufferUav(view.clone(), values))
+        self.clear_buffer_uav(view, BufferUavClear::Uint(values))
+    }
+
+    pub fn clear_unordered_access_view_float(
+        &mut self,
+        view: &BufferUnorderedAccessView,
+        values: [f32; 4],
+    ) -> Result<()> {
+        self.clear_buffer_uav(view, BufferUavClear::Float(values))
+    }
+
+    pub(super) fn clear_buffer_uav(
+        &mut self,
+        view: &BufferUnorderedAccessView,
+        clear: BufferUavClear,
+    ) -> Result<()> {
+        self.context.check_clear_uav(view, clear)?;
+        self.record_work(Work::ClearBufferUav(view.clone(), clear))
     }
 
     pub fn copy_structure_count(
@@ -966,7 +984,7 @@ impl<'a> Replay<'a> {
                     match work {
                         Work::Transfer(transfer) => transfer.execute(context, renderer)?,
                         Work::ClearBufferUav(view, values) => {
-                            context.clear_unordered_access_view_uint(renderer, view, *values)?
+                            context.clear_buffer_uav(renderer, view, *values)?
                         }
                         Work::CopyStructureCount(destination, offset, view) => {
                             context.copy_structure_count(renderer, destination, *offset, view)?

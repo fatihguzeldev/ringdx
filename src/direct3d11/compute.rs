@@ -515,6 +515,21 @@ impl Device {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum BufferUavClear {
+    Uint([u32; 4]),
+    Float([f32; 4]),
+}
+
+impl BufferUavClear {
+    fn words(self) -> [u32; 4] {
+        match self {
+            Self::Uint(values) => values,
+            Self::Float(values) => values.map(f32::to_bits),
+        }
+    }
+}
+
 impl ImmediateContext {
     pub fn set_compute_shader(&self, shader: Option<&ComputeShader>) -> Result<()> {
         self.set_compute_shader_classes(shader, &[])
@@ -716,9 +731,18 @@ impl ImmediateContext {
             .map(|(_, memory)| memory.clone()))
     }
 
-    pub(super) fn check_clear_uav(&self, view: &BufferUnorderedAccessView) -> Result<()> {
+    pub(super) fn check_clear_uav(
+        &self,
+        view: &BufferUnorderedAccessView,
+        clear: BufferUavClear,
+    ) -> Result<()> {
         self.0.check_compute()?;
         if !self.0.same_object(&view.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if matches!(clear, BufferUavClear::Float(_))
+            && view.typed_format().is_none_or(TypedFormat::is_integer)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         if view.1.storage.is_mapped() {
@@ -733,19 +757,41 @@ impl ImmediateContext {
         view: &BufferUnorderedAccessView,
         values: [u32; 4],
     ) -> Result<()> {
+        self.clear_buffer_uav(renderer, view, BufferUavClear::Uint(values))
+    }
+
+    pub fn clear_unordered_access_view_float(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &BufferUnorderedAccessView,
+        values: [f32; 4],
+    ) -> Result<()> {
+        self.clear_buffer_uav(renderer, view, BufferUavClear::Float(values))
+    }
+
+    pub(super) fn clear_buffer_uav(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &BufferUnorderedAccessView,
+        clear: BufferUavClear,
+    ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        self.check_clear_uav(view)?;
+        self.check_clear_uav(view, clear)?;
         let stride = view.1.layout.stride();
         let range = view.1.elements.start * stride..view.1.elements.end * stride;
         let predicate = self.active_predication()?;
-        let pattern_words = view
+        let values = clear.words();
+        let (words, pattern_words) = view
             .typed_format()
-            .map_or(1, |format| (format.bytes_per_pixel() / 4) as usize);
+            .and_then(TypedFormat::buffer_view)
+            .map_or((values, 1), |layout| {
+                layout.clear_pattern(values, matches!(clear, BufferUavClear::Float(_)))
+            });
         renderer
             .clear_modern_buffer_pattern(
                 &view.1.storage.memory,
                 range,
-                &values[..pattern_words],
+                &words[..pattern_words],
                 predicate.as_ref(),
             )
             .map_err(|error| self.0.render_error(error))?;

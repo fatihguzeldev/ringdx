@@ -573,10 +573,7 @@ impl Probe {
                 storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],
             }).map_err(|error| js(format!("D3D11 UAV store {format:?}: {error:?}")))?;
             self.renderer.readback(&image).await.map_err(|error| js(format!("D3D11 UAV store readback {format:?}: {error:?}")))?;
-            let packed = words.into_iter().zip(bits).filter(|&(_, bits)| bits != 0)
-                .fold((0u128, 0), |(packed, offset), (word, bits)| {
-                    (packed | ((u128::from(word) & ((1u128 << bits) - 1)) << offset), offset + bits)
-                }).0.to_le_bytes();
+            let packed = packed_uav_channels(words, bits);
             image.try_read(|bytes| {
                 if bytes[..size] != original[..size]
                     || bytes[size..2 * size] != packed[..size]
@@ -594,7 +591,10 @@ impl Probe {
                 PixelFormat::A8Unorm => continue,
                 _ => unreachable!(),
             };
-            verify_buffer_uav_store(&mut self.renderer, &device, buffer_format, component, values, &packed[..size]).await?;
+            let uint = packed_uav_channels(values, bits);
+            verify_buffer_uav_store(
+                &mut self.renderer, &device, buffer_format, component, values, &packed[..size], &uint[..size],
+            ).await?;
             buffer_cases += 1;
         }
         assert_eq!(buffer_cases, 39);
@@ -704,6 +704,13 @@ impl Probe {
 }
 
 
+fn packed_uav_channels(words: [u32; 4], widths: [u32; 4]) -> [u8; 16] {
+    words.into_iter().zip(widths).filter(|&(_, width)| width != 0)
+        .fold((0u128, 0), |(packed, offset), (word, width)| {
+            (packed | ((u128::from(word) & ((1u128 << width) - 1)) << offset), offset + width)
+        }).0.to_le_bytes()
+}
+
 async fn verify_buffer_uav_store(
     renderer: &mut Renderer,
     device: &ringdx::direct3d11::Device,
@@ -711,6 +718,7 @@ async fn verify_buffer_uav_store(
     component: u32,
     values: [u32; 4],
     packed: &[u8],
+    uint: &[u8],
 ) -> Result<(), JsValue> {
     use ringdx::direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, MapMode};
 
@@ -737,14 +745,30 @@ async fn verify_buffer_uav_store(
     ctx.dispatch(renderer, [1, 1, 1])
         .map_err(|error| js(format!("Typed Buffer UAV dispatch {format:?}: {error:?}")))?;
     ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
-    ctx.copy_buffer_with_renderer(renderer, &stage, &output).map_err(js)?;
-    let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
-    let mut expected = initial;
-    for texel in expected[size..4 * size].chunks_exact_mut(size) {
-        texel.copy_from_slice(packed);
+    let float = component == 0x5555;
+    for (operation, expected_texel) in [("store", packed), ("clear Uint", uint), ("clear Float", packed)] {
+        match operation {
+            "store" => {}
+            "clear Uint" => ctx.clear_unordered_access_view_uint(renderer, &view, values).map_err(js)?,
+            "clear Float" if float => {
+                let mut deferred = device.create_deferred_context().map_err(js)?;
+                deferred.clear_unordered_access_view_float(&view, values.map(f32::from_bits)).map_err(js)?;
+                let commands = deferred.finish_command_list().map_err(js)?;
+                ctx.execute_command_list_with_state(renderer, &commands, true).map_err(js)?;
+            }
+            "clear Float" => continue,
+            _ => unreachable!(),
+        }
+        ctx.copy_buffer_with_renderer(renderer, &stage, &output).map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+        let mut expected = initial.clone();
+        for texel in expected[size..4 * size].chunks_exact_mut(size) {
+            texel.copy_from_slice(expected_texel);
+        }
+        if map.bytes().unwrap() != expected {
+            return Err(js(format!("Typed Buffer UAV {format:?} {operation}: expected {expected:?}, got {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
     }
-    if map.bytes().unwrap() != expected {
-        return Err(js(format!("Typed Buffer UAV {format:?}: expected {expected:?}, got {:?}", map.bytes())));
-    }
-    map.unmap().map_err(js)
+    Ok(())
 }

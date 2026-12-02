@@ -2070,8 +2070,9 @@ fn guest_buffer_views_bind_and_copy_independent_uav_counts() {
             _: Option<&crate::graphics::modern::Predicate>,
         ) -> std::result::Result<(), RenderError> {
             let mut bytes = memory.cpu_contents().unwrap().to_vec();
-            for word in bytes[range.start as usize..range.end as usize].chunks_exact_mut(4) {
-                word.copy_from_slice(&value.to_le_bytes());
+            let pattern = value.to_le_bytes();
+            for offset in range {
+                bytes[offset as usize] = pattern[offset as usize % pattern.len()];
             }
             memory.replace_cpu_contents(bytes.into());
             Ok(())
@@ -2289,6 +2290,47 @@ fn guest_buffer_views_bind_and_copy_independent_uav_counts() {
             resource.1.memory.cpu_contents().unwrap().as_ref(),
             words(&[0, 0xabcd, 0xabcd, 0xabcd, 0xabcd, 0xabcd, 0xabcd, 0])
         );
+
+        let desc = host.store(64, &words(&[61, 1, 1, 2, 0])); // R8_UNORM
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            DeviceMethod::CreateUnorderedAccessView as u32,
+            &[raw_resource, desc, out],
+        ))
+        .unwrap();
+        let typed = memory::pointer(&host, out).unwrap();
+        let Object::Buffer(resource) = process.get(&host, raw_resource, Interface::Buffer).unwrap()
+        else {
+            unreachable!()
+        };
+        for (method, input, expected) in [
+            (
+                ContextMethod::ClearUnorderedAccessViewUint,
+                0xabcd_u32,
+                0xcd,
+            ),
+            (
+                ContextMethod::ClearUnorderedAccessViewFloat,
+                0.5f32.to_bits(),
+                128,
+            ),
+        ] {
+            let data = host.store(144, &words(&[input, 2, 3, 4]));
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                context,
+                method as u32,
+                &[typed, data],
+            ))
+            .unwrap();
+            assert_eq!(
+                &resource.1.memory.cpu_contents().unwrap()[..4],
+                &[0, expected, expected, 0]
+            );
+        }
     }
 }
 

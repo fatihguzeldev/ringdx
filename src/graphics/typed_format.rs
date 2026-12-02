@@ -82,6 +82,106 @@ impl BufferTexel {
             _ => true,
         }
     }
+
+    pub(crate) fn clear_pattern(self, values: [u32; 4], convert_float: bool) -> ([u32; 4], usize) {
+        let widths = match self.encoding {
+            BufferEncoding::PackedUnorm | BufferEncoding::PackedUint => [10, 10, 10, 2],
+            BufferEncoding::PackedFloat => [11, 11, 10, 0],
+            _ => std::array::from_fn(|lane| {
+                if (lane as u32) < self.lanes {
+                    self.lane_bytes * 8
+                } else {
+                    0
+                }
+            }),
+        };
+        let mut words = [0; 4];
+        let mut offset = 0;
+        for (source, width) in values
+            .into_iter()
+            .zip(widths)
+            .filter(|&(_, width)| width != 0)
+        {
+            let mask = u32::MAX >> (32 - width);
+            let channel = if convert_float {
+                self.encode_clear_float(source, width)
+            } else {
+                source
+            };
+            words[offset / 32] |= (channel & mask) << (offset % 32);
+            offset += width as usize;
+        }
+        // Narrow texels repeat to one word. Their byte alignment follows the
+        // element stride even when the view starts partway through a word.
+        if offset < 32 {
+            words[0] *= u32::MAX / ((1u32 << offset) - 1);
+        }
+        (words, offset.div_ceil(32))
+    }
+
+    fn encode_clear_float(self, source: u32, width: u32) -> u32 {
+        let float = f32::from_bits(source);
+        match self.encoding {
+            BufferEncoding::Scalar => {
+                if width == 32 {
+                    source
+                } else {
+                    encode_mini_float(source, 10, true)
+                }
+            }
+            BufferEncoding::PackedFloat => encode_mini_float(source, width - 5, false),
+            BufferEncoding::Snorm => {
+                let magnitude = encode_unorm(float.abs(), (1 << (width - 1)) - 1);
+                if float < 0.0 {
+                    magnitude.wrapping_neg()
+                } else {
+                    magnitude
+                }
+            }
+            _ => encode_unorm(float, (1 << width) - 1),
+        }
+    }
+}
+
+fn encode_unorm(value: f32, maximum: u32) -> u32 {
+    (f64::from(value.clamp(0.0, 1.0)) * f64::from(maximum)).round_ties_even() as u32
+}
+
+fn encode_mini_float(bits: u32, fraction: u32, signed: bool) -> u32 {
+    let mantissa = bits & 0x7f_ffff;
+    let exponent = (bits >> 23) & 255;
+    let negative = bits >> 31;
+    if !signed && negative != 0 && (exponent != 255 || mantissa == 0) {
+        return 0;
+    }
+    let sign = if signed {
+        negative << (5 + fraction)
+    } else {
+        0
+    };
+    let infinity = 31 << fraction;
+    if exponent == 255 {
+        return sign | infinity | (u32::from(mantissa != 0) << (fraction - 1));
+    }
+    let mut shift = 23 - fraction;
+    let (base, significand) = if exponent < 113 {
+        shift += 113 - exponent;
+        (0, mantissa | 0x80_0000)
+    } else if exponent <= 142 {
+        ((exponent - 112) << fraction, mantissa)
+    } else {
+        return sign | (infinity - 1);
+    };
+    if shift > 24 {
+        return sign;
+    }
+    let mut encoded = base + (significand >> shift);
+    if !signed {
+        let halfway = 1 << (shift - 1);
+        let remainder = significand & ((halfway * 2) - 1);
+        encoded += u32::from(remainder > halfway || (remainder == halfway && encoded & 1 != 0));
+    }
+    sign | encoded.min(infinity - 1)
 }
 
 impl TypedFormat {

@@ -4,7 +4,10 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::{Buffer, BufferLayout, Device, UavCounter, compute::decode_typed_buffer_format},
+    direct3d11::{
+        Buffer, BufferLayout, Device, UavCounter,
+        compute::{BufferUavClear, decode_typed_buffer_format},
+    },
     graphics::Renderer,
 };
 
@@ -331,18 +334,16 @@ impl Process {
         else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        if method == ContextMethod::ClearUnorderedAccessViewFloat
-            && view.typed_format().is_none_or(|format| format.is_integer())
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
         let bytes = memory::read::<16>(host, args[1])?;
         let values = std::array::from_fn(|i| memory::at_u32(&bytes, i * 4));
+        let clear = if method == ContextMethod::ClearUnorderedAccessViewFloat {
+            BufferUavClear::Float(values.map(f32::from_bits))
+        } else {
+            BufferUavClear::Uint(values)
+        };
         match context {
-            Object::Immediate(ctx) => ctx.clear_unordered_access_view_uint(renderer, &view, values),
-            Object::Deferred(ctx) => ctx
-                .borrow_mut()
-                .clear_unordered_access_view_uint(&view, values),
+            Object::Immediate(ctx) => ctx.clear_buffer_uav(renderer, &view, clear),
+            Object::Deferred(ctx) => ctx.borrow_mut().clear_buffer_uav(&view, clear),
             _ => unreachable!(),
         }?;
         Ok(0)

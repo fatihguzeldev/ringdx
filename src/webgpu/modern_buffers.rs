@@ -11,6 +11,7 @@ pub(super) struct Buffers {
     entries: HashMap<u64, Resident>,
     copy: Option<wgpu::ComputePipeline>,
     clear: Option<wgpu::ComputePipeline>,
+    clear_edges: Option<wgpu::ComputePipeline>,
 }
 
 struct Resident {
@@ -128,7 +129,7 @@ impl Renderer {
         if !(1..=4).contains(&pattern.len())
             || range.start >= range.end
             || range.end > memory.size()
-            || !(range.start | range.end).is_multiple_of(4)
+            || pattern.len() != 1 && !(range.start | range.end).is_multiple_of(4)
         {
             return Err(RenderError::InvalidCall);
         }
@@ -143,8 +144,9 @@ impl Renderer {
         let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
         let storage = self.limits.max_storage_buffer_binding_size;
         let grid = self.limits.max_compute_workgroups_per_dimension;
-        let mut start = u64::from(range.start);
-        let end = u64::from(range.end);
+        let first_word = u64::from(range.start & !3);
+        let mut start = first_word;
+        let end = u64::from(range.end).next_multiple_of(4);
         while start < end {
             let base = start / alignment * alignment;
             let first = start - base;
@@ -162,7 +164,22 @@ impl Renderer {
             let guarded = predicate
                 .map(|predicate| self.guard_arguments(predicate, Arguments::Direct(&[x, y, 1])))
                 .transpose()?;
-            let pipeline = self.modern_buffers.clear.get_or_insert_with(|| {
+            let leading = if start == first_word {
+                u32::MAX << ((range.start & 3) * 8)
+            } else {
+                u32::MAX
+            };
+            let trailing = match range.end & 3 {
+                bytes if start + size == end && bytes != 0 => u32::MAX >> ((4 - bytes) * 8),
+                _ => u32::MAX,
+            };
+            let edges = leading != u32::MAX || trailing != u32::MAX;
+            let (cache, entry) = if edges {
+                (&mut self.modern_buffers.clear_edges, "clear_buffer_edges")
+            } else {
+                (&mut self.modern_buffers.clear, "clear_buffer")
+            };
+            let pipeline = cache.get_or_insert_with(|| {
                 let module = self
                     .device
                     .create_shader_module(wgpu::include_wgsl!("modern_buffer_clear.wgsl"));
@@ -171,15 +188,19 @@ impl Renderer {
                         label: Some("Direct3D unordered buffer clear"),
                         layout: None,
                         module: &module,
-                        entry_point: Some("clear_buffer"),
+                        entry_point: Some(entry),
                         compilation_options: Default::default(),
                         cache: None,
                     })
             });
             let mut values = [0; 4];
             values[..pattern.len()].copy_from_slice(pattern);
-            let phase = ((start - u64::from(range.start)) / 4 % pattern.len() as u64) as usize;
+            let phase = ((start - first_word) / 4 % pattern.len() as u64) as usize;
             values[..pattern.len()].rotate_left(phase);
+            if edges {
+                values[1] = leading;
+                values[2] = trailing;
+            }
             let params = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {

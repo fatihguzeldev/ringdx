@@ -2,7 +2,7 @@ use super::{
     Renderer, Result,
     compute::{self, stage_buffers},
     geometry::{AssemblyInput, CapturedGeometry, Page, bind, encode, grid, kernel},
-    modern::{IndirectRaster, textures},
+    modern::{IndirectRaster, textures, uniforms},
 };
 use crate::{
     graphics::{
@@ -168,17 +168,16 @@ impl Renderer {
         ];
         let storage_declarations = [plan.hull.storage_buffers(), plan.domain.storage_buffers()];
         let mut uniforms = Vec::with_capacity(2);
-        for (((bound, declarations, first, storage), reflection), buffers) in constants
-            .into_iter()
-            .zip(reflections)
-            .zip(storage_declarations)
-        {
-            textures::validate_stage_layout(
+        let mut spills = [0; 2];
+        for (i, (bound, declarations, first, storage)) in constants.into_iter().enumerate() {
+            spills[i] = stage_buffers::constant_spill(
                 &self.limits,
-                reflection,
-                declarations.len() as u32 + 1 + u32::from(!buffers.is_empty()),
+                declarations,
+                first,
+                storage,
+                storage_declarations[i],
+                reflections[i],
             )?;
-            stage_buffers::validate(&self.limits, buffers, storage)?;
             uniforms.push(self.tessellation_constants(bound, declarations, first)?);
         }
         let [_, control_regs, patch_regs] = plan.hull.register_counts();
@@ -242,7 +241,7 @@ impl Renderer {
             .tessellation
             .programs
             .entry(key)
-            .or_insert_with(|| Compiled::new(&self.device, owner, &biases));
+            .or_insert_with(|| Compiled::new(&self.device, owner, &biases, spills));
         let (hull, domain) = (program.hull.clone(), program.domain.clone());
         if hull.sampled.is_some()
             || domain.sampled.is_some()
@@ -624,6 +623,7 @@ impl Compiled {
         device: &wgpu::Device,
         plan: &Rc<TessellationPipeline>,
         biases: &[textures::SamplerSettings; 2],
+        spills: [u32; 2],
     ) -> Self {
         Self {
             owner: Rc::downgrade(plan),
@@ -632,7 +632,7 @@ impl Compiled {
                 &biases[0].specialize(plan.hull.source().into(), ResourceStage::Hull),
                 "hull_main",
                 &[true, false, false],
-                plan.hull.constant_buffers(),
+                (plan.hull.constant_buffers(), spills[0]),
                 (plan.hull.sampled_resources(), plan.hull.storage_buffers()),
                 16,
             ),
@@ -641,7 +641,7 @@ impl Compiled {
                 &biases[1].specialize(plan.domain.source().into(), ResourceStage::Domain),
                 "domain_main",
                 &[true, true, true, false],
-                plan.domain.constant_buffers(),
+                (plan.domain.constant_buffers(), spills[1]),
                 (
                     plan.domain.sampled_resources(),
                     plan.domain.storage_buffers(),
@@ -670,7 +670,7 @@ impl Stage {
         source: &str,
         entry: &str,
         storage: &[bool],
-        constants: &[ComputeConstantBuffer],
+        (constants, spilled): (&[ComputeConstantBuffer], u32),
         (resources, buffers): (SampledResources<'_>, &[StorageUse]),
         config_bytes: u64,
     ) -> Self {
@@ -683,9 +683,11 @@ impl Stage {
             .collect();
         let config = entries.len() as u32;
         entries.push(compute::buffer_layout(config, Uniform, config_bytes));
-        entries.extend(constants.iter().map(|cb| {
-            compute::buffer_layout(config + 1 + cb.slot, Uniform, u64::from(cb.registers) * 16)
-        }));
+        entries.extend(
+            constants.iter().map(|cb| {
+                stage_buffers::constant_layout(config + 1 + cb.slot, cb.registers, spilled)
+            }),
+        );
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(entry),
             entries: &entries,
@@ -705,7 +707,12 @@ impl Stage {
             bind_group_layouts: &groups[..group_count],
             immediate_size: 0,
         });
-        let pipeline = kernel(device, entry, source, entry, Some(&pipeline));
+        let source = if spilled == 0 {
+            std::borrow::Cow::Borrowed(source)
+        } else {
+            uniforms::storage_source(source, spilled).into()
+        };
+        let pipeline = kernel(device, entry, &source, entry, Some(&pipeline));
         Self {
             sampled,
             storage,

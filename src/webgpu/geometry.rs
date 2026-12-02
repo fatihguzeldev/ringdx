@@ -1,7 +1,7 @@
 use super::{
     Renderer, Result,
     compute::{self, stage_buffers},
-    modern::{IndirectRaster, textures},
+    modern::{IndirectRaster, textures, uniforms},
 };
 use crate::{
     graphics::{
@@ -196,19 +196,19 @@ impl Renderer {
         }
         let reflection = shader.sampled_resources();
         let declarations = shader.storage_buffers();
-        textures::validate_stage_layout(
+        let spilled = stage_buffers::constant_spill(
             &self.limits,
-            reflection,
-            shader.constant_buffers().len() as u32 + 1 + u32::from(!declarations.is_empty()),
-        )?;
-        stage_buffers::validate(
-            &self.limits,
-            declarations,
+            shader.constant_buffers(),
+            GEOMETRY_CONSTANT_BINDING_BASE,
             4 + u32::from(shader.uses_primitive_id()),
+            declarations,
+            reflection,
         )?;
         let program = {
             let bias = textures::SamplerSettings::stage(reflection, geometry.resources);
-            self.geometry.program(&self.device, shader, bias).clone()
+            self.geometry
+                .program(&self.device, shader, bias, spilled)
+                .clone()
         };
         if program.storage.is_some() || program.sampled.is_some() {
             self.flush()?;
@@ -948,6 +948,7 @@ impl State {
         device: &wgpu::Device,
         shader: &Rc<GeometryShader>,
         bias: textures::SamplerSettings,
+        spilled: u32,
     ) -> &Compiled {
         let key = (Rc::as_ptr(shader), bias.clone());
         if !self.programs.contains_key(&key) && self.programs.len() >= 64 {
@@ -970,10 +971,10 @@ impl State {
                 entries.push(compute::buffer_layout(19, Storage { read_only: true }, 16));
             }
             entries.extend(shader.constant_buffers().iter().map(|constant| {
-                compute::buffer_layout(
+                stage_buffers::constant_layout(
                     constant.slot + GEOMETRY_CONSTANT_BINDING_BASE,
-                    Uniform,
-                    u64::from(constant.registers) * 16,
+                    constant.registers,
+                    spilled,
                 )
             }));
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -995,10 +996,15 @@ impl State {
                 bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
+            let source = if spilled == 0 {
+                shader.source().into()
+            } else {
+                uniforms::storage_source(shader.source(), spilled).into()
+            };
             let pipeline = kernel(
                 device,
                 "Direct3D geometry shader",
-                &bias.specialize(shader.source().into(), ResourceStage::Geometry),
+                &bias.specialize(source, ResourceStage::Geometry),
                 "geometry_main",
                 Some(&pipeline_layout),
             );

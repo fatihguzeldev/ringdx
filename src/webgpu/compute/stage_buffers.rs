@@ -2,8 +2,10 @@ use super::{BoundBuffer, Renderer, Result, buffer_layout, storage_range};
 use crate::{
     graphics::{RenderError, modern::StorageView},
     shaders::dxbc::{
-        BUFFER_SRV_SLOTS, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING, StorageUse,
+        BUFFER_SRV_SLOTS, ComputeConstantBuffer, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING,
+        SampledResources, StorageUse,
     },
+    webgpu::modern::{textures, uniforms},
 };
 use std::num::NonZeroU64;
 use wgpu::{BufferBindingType, util::DeviceExt};
@@ -11,11 +13,7 @@ use wgpu::{BufferBindingType, util::DeviceExt};
 pub(in crate::webgpu) const GROUP: u32 = EXTENDED_STAGE_SRV_GROUP;
 const BOUNDS_BYTES: u64 = BUFFER_SRV_SLOTS as u64 * 16;
 
-pub(in crate::webgpu) fn validate(
-    limits: &wgpu::Limits,
-    declarations: &[StorageUse],
-    other_storage: u32,
-) -> Result<()> {
+fn validate(limits: &wgpu::Limits, declarations: &[StorageUse], other_storage: u32) -> Result<()> {
     if other_storage + declarations.len() as u32 > limits.max_storage_buffers_per_shader_stage
         || !declarations.is_empty()
             && (limits.max_bind_groups <= GROUP
@@ -25,6 +23,48 @@ pub(in crate::webgpu) fn validate(
         return Err(RenderError::Unsupported);
     }
     Ok(())
+}
+
+pub(in crate::webgpu) fn constant_spill(
+    limits: &wgpu::Limits,
+    declarations: &[ComputeConstantBuffer],
+    first_binding: u32,
+    fixed_storage: u32,
+    srvs: &[StorageUse],
+    sampled: SampledResources<'_>,
+) -> Result<u32> {
+    validate(limits, srvs, fixed_storage)?;
+    let uniforms = 1 + u32::from(!srvs.is_empty());
+    let spilled = uniforms::spill(
+        limits,
+        declarations.iter().map(|constant| {
+            (
+                first_binding + constant.slot,
+                u64::from(constant.registers) * 16,
+            )
+        }),
+        uniforms + u32::from(sampled.uses_texture_load),
+        fixed_storage + srvs.len() as u32,
+    )?;
+    textures::validate_stage_layout(
+        limits,
+        sampled,
+        uniforms + declarations.len() as u32 - spilled.count_ones(),
+    )?;
+    Ok(spilled)
+}
+
+pub(in crate::webgpu) fn constant_layout(
+    binding: u32,
+    registers: u32,
+    spilled: u32,
+) -> wgpu::BindGroupLayoutEntry {
+    let kind = if spilled & (1 << binding) == 0 {
+        BufferBindingType::Uniform
+    } else {
+        BufferBindingType::Storage { read_only: true }
+    };
+    buffer_layout(binding, kind, u64::from(registers) * 16)
 }
 
 pub(in crate::webgpu) fn layout(

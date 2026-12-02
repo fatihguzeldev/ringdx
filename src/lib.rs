@@ -1,6 +1,7 @@
 //! DirectX graphics behavior on shared image storage.
 pub mod direct3d;
 pub mod directdraw;
+pub mod dxgi;
 pub mod graphics;
 pub mod shaders;
 #[cfg(target_arch = "wasm32")]

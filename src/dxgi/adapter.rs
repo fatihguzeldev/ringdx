@@ -1,0 +1,196 @@
+use super::{Error, Result};
+use crate::graphics::{DeviceLoss, Renderer};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdapterDesc {
+    pub luid: u64,
+    legacy_id: Option<[u8; 16]>,
+}
+
+impl AdapterDesc {
+    pub fn new(luid: u64) -> Self {
+        Self {
+            luid,
+            legacy_id: None,
+        }
+    }
+
+    pub fn with_legacy_id(mut self, guid: [u8; 16]) -> Self {
+        self.legacy_id = Some(guid);
+        self
+    }
+
+    pub fn legacy_id(&self) -> Option<[u8; 16]> {
+        self.legacy_id
+    }
+}
+
+#[derive(Clone)]
+pub struct Factory(Rc<Vec<AdapterDesc>>);
+
+impl Factory {
+    pub fn new(adapters: Vec<AdapterDesc>) -> Result<Self> {
+        for (i, adapter) in adapters.iter().enumerate() {
+            if adapters[..i].iter().any(|earlier| {
+                earlier.luid == adapter.luid
+                    || adapter.legacy_id.is_some() && earlier.legacy_id == adapter.legacy_id
+            }) {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        Ok(Self(Rc::new(adapters)))
+    }
+
+    pub fn enum_adapter(&self, index: u32) -> Result<Adapter> {
+        let index = index as usize;
+        if self.0.get(index).is_none() {
+            return Err(Error::NOT_FOUND);
+        }
+        Ok(Adapter {
+            factory: self.clone(),
+            index,
+        })
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+pub struct Adapter {
+    factory: Factory,
+    index: usize,
+}
+
+impl Adapter {
+    pub fn desc(&self) -> &AdapterDesc {
+        &self.factory.0[self.index]
+    }
+
+    pub fn parent(&self) -> &Factory {
+        &self.factory
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        self.index == other.index && self.factory.same_object(&other.factory)
+    }
+}
+
+struct DeviceState {
+    adapter: Adapter,
+    backend: Option<DeviceLoss>,
+    removed: Cell<bool>,
+}
+
+#[derive(Clone)]
+pub struct Device(Rc<DeviceState>);
+
+impl Device {
+    pub fn new(adapter: Adapter, renderer: &impl Renderer) -> Self {
+        Self(Rc::new(DeviceState {
+            adapter,
+            backend: renderer.device_loss(),
+            removed: Cell::new(false),
+        }))
+    }
+
+    pub fn adapter(&self) -> &Adapter {
+        &self.0.adapter
+    }
+
+    pub fn same_device(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn check_live(&self) -> Result<()> {
+        if self.0.removed.get() || self.0.backend.as_ref().is_some_and(DeviceLoss::is_lost) {
+            Err(Error::DEVICE_REMOVED)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn check_renderer(&self, renderer: &impl Renderer) -> Result<()> {
+        self.check_live()?;
+        match (&self.0.backend, renderer.device_loss()) {
+            (Some(owner), Some(other)) if owner.same_device(&other) => Ok(()),
+            (None, None) => Ok(()),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        dxgi::{AdapterDesc, Device, Error, Factory},
+        graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer},
+    };
+
+    #[derive(Default)]
+    struct Cpu(Option<DeviceLoss>);
+    impl Renderer for Cpu {
+        fn device_loss(&self) -> Option<DeviceLoss> {
+            self.0.clone()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+            panic!("unexpected draw")
+        }
+        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+            panic!("unexpected clear")
+        }
+    }
+
+    #[test]
+    fn adapters_keep_factory_and_device_identity() {
+        let guid = [0x17; 16];
+        let desc = AdapterDesc::new(14).with_legacy_id(guid);
+        let factory = Factory::new(vec![desc, AdapterDesc::new(20)]).unwrap();
+        let first = factory.enum_adapter(0).unwrap();
+        assert!(first.parent().same_object(&factory));
+        assert!(first.same_object(&factory.enum_adapter(0).unwrap()));
+        assert!(!first.same_object(&factory.enum_adapter(1).unwrap()));
+        assert_eq!(first.desc().luid, 14);
+        assert_eq!(first.desc().legacy_id(), Some(guid));
+        assert!(matches!(factory.enum_adapter(2), Err(Error::NOT_FOUND)));
+
+        let device = Device::new(first.clone(), &Cpu::default());
+        assert!(device.same_device(&device.clone()));
+        assert!(device.adapter().same_object(&first));
+        assert!(!device.same_device(&Device::new(first, &Cpu::default())));
+        let second_factory = Factory::new(vec![desc]).unwrap();
+        assert_eq!(second_factory.enum_adapter(0).unwrap().desc(), &desc);
+        assert!(!second_factory.same_object(&factory));
+    }
+
+    #[test]
+    fn device_has_one_backend_identity_and_observes_its_loss() {
+        let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+        let backend = DeviceLoss::default();
+        let renderer = Cpu(Some(backend.clone()));
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        assert_eq!(device.check_renderer(&renderer), Ok(()));
+        assert_eq!(
+            device.check_renderer(&Cpu(Some(DeviceLoss::default()))),
+            Err(Error::INVALID_CALL)
+        );
+        backend.report();
+        assert_eq!(device.check_live(), Err(Error::DEVICE_REMOVED));
+    }
+
+    #[test]
+    fn factory_rejects_ambiguous_adapter_inventory() {
+        let guid = [8; 16];
+        let desc = AdapterDesc::new(1).with_legacy_id(guid);
+        assert!(matches!(
+            Factory::new(vec![desc, desc]),
+            Err(Error::INVALID_CALL)
+        ));
+        assert!(matches!(
+            Factory::new(vec![desc, AdapterDesc::new(2).with_legacy_id(guid)]),
+            Err(Error::INVALID_CALL)
+        ));
+    }
+}

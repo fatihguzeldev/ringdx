@@ -1,0 +1,40 @@
+use crate::graphics::{ImageError, RenderError};
+
+mod adapter;
+pub use adapter::{Adapter, AdapterDesc, Device, Factory};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error(pub u32);
+
+impl Error {
+    pub const INVALID_CALL: Self = Self(0x887a0001);
+    pub const NOT_FOUND: Self = Self(0x887a0002);
+    pub const UNSUPPORTED: Self = Self(0x887a0004);
+    pub const DEVICE_REMOVED: Self = Self(0x887a0005);
+    pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
+    pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+}
+
+impl From<RenderError> for Error {
+    fn from(error: RenderError) -> Self {
+        match error {
+            RenderError::InvalidCall => Self::INVALID_CALL,
+            RenderError::Unsupported => Self::UNSUPPORTED,
+            RenderError::DeviceLost => Self::DEVICE_REMOVED,
+            RenderError::OutOfMemory => Self::OUT_OF_MEMORY,
+            RenderError::WouldBlock => Self::WAS_STILL_DRAWING,
+        }
+    }
+}
+
+impl From<ImageError> for Error {
+    fn from(error: ImageError) -> Self {
+        match error {
+            ImageError::InvalidLayout => Self::INVALID_CALL,
+            ImageError::OutOfMemory => Self::OUT_OF_MEMORY,
+            ImageError::Busy | ImageError::ReadbackRequired => Self::WAS_STILL_DRAWING,
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

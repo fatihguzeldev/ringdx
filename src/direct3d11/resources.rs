@@ -156,6 +156,29 @@ impl Buffer {
         }
         Ok(())
     }
+    pub(super) fn capture_update_region(
+        &self,
+        device: &Device,
+        offset: u32,
+        bytes: &[u8],
+    ) -> Result<Rc<[u8]>> {
+        device.dxgi_device().check_live()?;
+        let size = u32::try_from(bytes.len()).map_err(|_| Error::INVALID_ARGUMENT)?;
+        if !device.same_object(&self.0)
+            || self.desc().usage != BufferUsage::Default
+            || offset
+                .checked_add(size)
+                .is_none_or(|end| end > self.desc().byte_width)
+            || self.desc().bind.contains(BufferBind::CONSTANT)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        copy_contents(size, Some(bytes))
+    }
+
     pub(super) fn capture_update(&self, device: &Device, bytes: &[u8]) -> Result<Rc<[u8]>> {
         device.dxgi_device().check_live()?;
         if !device.same_object(&self.0) || self.desc().usage != BufferUsage::Default {
@@ -303,6 +326,49 @@ impl ImmediateContext {
     ) -> Result<()> {
         let replacement = buffer.capture_update(&self.0, bytes)?;
         self.apply_update_with_renderer(renderer, buffer, replacement)
+    }
+
+    pub fn update_buffer_region(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        offset: u32,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let snapshot = buffer.capture_update_region(&self.0, offset, bytes)?;
+        self.apply_update_region(renderer, buffer, offset, snapshot)
+    }
+
+    pub(super) fn apply_update_region(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        offset: u32,
+        snapshot: Rc<[u8]>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        if buffer.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        if snapshot.is_empty() {
+            return Ok(());
+        }
+        let source = BufferMemory::new(snapshot);
+        let result = if let Some(predicate) = self.active_predication()? {
+            renderer.copy_modern_buffer_predicated(
+                &source,
+                0,
+                &buffer.1.memory,
+                offset,
+                source.size(),
+                &predicate,
+            )
+        } else {
+            renderer.copy_modern_buffer(&source, 0, &buffer.1.memory, offset, source.size())
+        };
+        result.map_err(|error| self.0.render_error(error))?;
+        self.context_state().buffer_updated(&buffer.1);
+        Ok(())
     }
 
     pub(super) fn apply_update_with_renderer(
@@ -508,7 +574,7 @@ impl ImmediateContext {
         Ok(())
     }
 
-    fn check_buffer_copy(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
+    pub(super) fn check_buffer_copy(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
         self.0.dxgi_device().check_live()?;
         if !self.0.same_object(&src.0)
             || !self.0.same_object(&dst.0)

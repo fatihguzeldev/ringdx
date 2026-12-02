@@ -20,6 +20,9 @@ use crate::{
 };
 use std::{ops::Range, rc::Rc};
 
+mod transfers;
+use transfers::Transfer;
+
 enum Command {
     Execute(Rc<Bindings>, Work),
     Event(EventQuery),
@@ -34,6 +37,7 @@ enum Command {
 }
 
 enum Work {
+    Transfer(Transfer),
     CopyStructureCount(Buffer, u32, BufferUnorderedAccessView),
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
@@ -678,6 +682,7 @@ impl ImmediateContext {
                         previous_state = Some(state);
                     }
                     match work {
+                        Work::Transfer(transfer) => transfer.execute(self, renderer)?,
                         Work::CopyStructureCount(destination, offset, view) => {
                             self.copy_structure_count(renderer, destination, *offset, view)?
                         }

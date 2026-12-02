@@ -1,0 +1,228 @@
+use super::{DeferredContext, Work};
+use crate::{
+    direct3d11::{
+        Buffer, DepthStencilView, Error, ImmediateContext, Result, ShaderResourceView, Texture2D,
+        Texture3D, TextureBox, VolumeData,
+    },
+    graphics::{Rect, Renderer},
+};
+use std::{ops::Range, rc::Rc};
+
+pub(super) enum Transfer {
+    CopyBuffer(Buffer, u32, Buffer, Range<u32>),
+    CopyTexture(Texture2D, Texture2D),
+    CopyTextureRegion {
+        destination: (Texture2D, u32, u32, [u32; 2]),
+        source: (Texture2D, u32, u32, Option<Rect>),
+    },
+    Resolve((Texture2D, u32, u32), (Texture2D, u32, u32)),
+    GenerateMips(ShaderResourceView),
+    ClearDepth(DepthStencilView, Option<f32>, Option<u8>),
+    UpdateBufferRegion(Buffer, u32, Rc<[u8]>),
+    UpdateVolume(Texture3D, u32, Option<TextureBox>, Rc<[u8]>, u32, u32),
+}
+
+impl DeferredContext {
+    pub fn copy_buffer(&mut self, destination: &Buffer, source: &Buffer) -> Result<()> {
+        let size = source.desc().byte_width;
+        if size != destination.desc().byte_width {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.copy_buffer_region(destination, 0, source, 0..size)
+    }
+
+    pub fn copy_buffer_region(
+        &mut self,
+        destination: &Buffer,
+        offset: u32,
+        source: &Buffer,
+        bytes: Range<u32>,
+    ) -> Result<()> {
+        self.context.check_buffer_copy(destination, source)?;
+        let length = bytes
+            .end
+            .checked_sub(bytes.start)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if bytes.end > source.desc().byte_width
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > destination.desc().byte_width)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.record_work(Work::Transfer(Transfer::CopyBuffer(
+            destination.clone(),
+            offset,
+            source.clone(),
+            bytes,
+        )))
+    }
+
+    pub fn copy_texture_2d(&mut self, destination: &Texture2D, source: &Texture2D) -> Result<()> {
+        self.texture_pair(destination, source)?;
+        self.record_work(Work::Transfer(Transfer::CopyTexture(
+            destination.clone(),
+            source.clone(),
+        )))
+    }
+
+    pub fn copy_texture_region_at_layer(
+        &mut self,
+        destination: (&Texture2D, u32, u32, [u32; 2]),
+        source: (&Texture2D, u32, u32, Option<Rect>),
+    ) -> Result<()> {
+        let (to, dest_mip, dest_layer, origin) = destination;
+        let (from, src_mip, src_layer, region) = source;
+        self.texture_pair(to, from)?;
+        self.record_work(Work::Transfer(Transfer::CopyTextureRegion {
+            destination: (to.clone(), dest_mip, dest_layer, origin),
+            source: (from.clone(), src_mip, src_layer, region),
+        }))
+    }
+
+    pub fn resolve_texture_2d(
+        &mut self,
+        destination: (&Texture2D, u32, u32),
+        source: (&Texture2D, u32, u32),
+    ) -> Result<()> {
+        let (to, dest_mip, dest_layer) = destination;
+        let (from, src_mip, src_layer) = source;
+        self.texture_pair(to, from)?;
+        self.record_work(Work::Transfer(Transfer::Resolve(
+            (to.clone(), dest_mip, dest_layer),
+            (from.clone(), src_mip, src_layer),
+        )))
+    }
+
+    pub fn generate_mips(&mut self, view: &ShaderResourceView) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if !self.context.0.same_object(&view.device()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.record_work(Work::Transfer(Transfer::GenerateMips(view.clone())))
+    }
+
+    pub fn clear_depth_stencil_view(
+        &mut self,
+        view: &DepthStencilView,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if !self.context.0.same_object(&view.device())
+            || depth.is_some_and(f32::is_nan)
+            || stencil.is_some() && !view.resource().format().has_stencil()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.record_work(Work::Transfer(Transfer::ClearDepth(
+            view.clone(),
+            depth,
+            stencil,
+        )))
+    }
+
+    pub fn update_buffer_region(
+        &mut self,
+        buffer: &Buffer,
+        offset: u32,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let bytes = buffer.capture_update_region(&self.context.0, offset, bytes)?;
+        self.record_work(Work::Transfer(Transfer::UpdateBufferRegion(
+            buffer.clone(),
+            offset,
+            bytes,
+        )))
+    }
+
+    pub fn update_texture_3d(
+        &mut self,
+        texture: &Texture3D,
+        mip: u32,
+        region: Option<TextureBox>,
+        data: VolumeData<'_>,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if !self.context.0.same_object(&texture.device()) || mip >= texture.desc().mip_levels {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(data.bytes.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        bytes.extend_from_slice(data.bytes);
+        self.record_work(Work::Transfer(Transfer::UpdateVolume(
+            texture.clone(),
+            mip,
+            region,
+            bytes.into(),
+            data.row_pitch,
+            data.slice_pitch,
+        )))
+    }
+
+    fn texture_pair(&self, destination: &Texture2D, source: &Texture2D) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if !self.context.0.same_object(&destination.device())
+            || !self.context.0.same_object(&source.device())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+}
+
+impl Transfer {
+    pub(super) fn execute(
+        &self,
+        context: &ImmediateContext,
+        renderer: &mut impl Renderer,
+    ) -> Result<()> {
+        match self {
+            Self::CopyBuffer(destination, offset, source, bytes) => context
+                .copy_buffer_region_with_renderer(
+                    renderer,
+                    destination,
+                    *offset,
+                    source,
+                    bytes.clone(),
+                ),
+            Self::CopyTexture(destination, source) => {
+                context.copy_texture_2d(renderer, destination, source)
+            }
+            Self::CopyTextureRegion {
+                destination,
+                source,
+            } => context.copy_texture_region_at_layer(
+                renderer,
+                (&destination.0, destination.1, destination.2, destination.3),
+                (&source.0, source.1, source.2, source.3),
+            ),
+            Self::Resolve(destination, source) => context.resolve_texture_2d(
+                renderer,
+                (&destination.0, destination.1, destination.2),
+                (&source.0, source.1, source.2),
+            ),
+            Self::GenerateMips(view) => context.generate_mips(renderer, view),
+            Self::ClearDepth(view, depth, stencil) => {
+                context.clear_depth_stencil_view(renderer, view, *depth, *stencil)
+            }
+            Self::UpdateBufferRegion(buffer, offset, bytes) => {
+                context.apply_update_region(renderer, buffer, *offset, bytes.clone())
+            }
+            Self::UpdateVolume(texture, mip, region, bytes, row_pitch, slice_pitch) => context
+                .update_texture_3d(
+                    renderer,
+                    texture,
+                    *mip,
+                    *region,
+                    VolumeData {
+                        bytes,
+                        row_pitch: *row_pitch,
+                        slice_pitch: *slice_pitch,
+                    },
+                ),
+        }
+    }
+}

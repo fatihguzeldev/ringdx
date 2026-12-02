@@ -2,6 +2,7 @@ use super::{ShaderError, ShaderStage};
 
 mod container;
 mod geometry;
+mod linkage;
 mod tessellation;
 mod tokens;
 mod wgsl;
@@ -10,6 +11,9 @@ pub(crate) use geometry::StreamOutputSource;
 pub use geometry::{
     GEOMETRY_CONSTANT_BINDING_BASE, GEOMETRY_WORKGROUP_SIZE, GeometryInput, GeometryOutput,
     GeometryShader,
+};
+pub use linkage::{
+    ClassBinding, ClassInstance, ClassLinkage, ClassOffsets, ClassType, read_class_linkage,
 };
 pub use tessellation::{
     DOMAIN_CONSTANT_BINDING_BASE, DOMAIN_WORKGROUP_SIZE, DomainShader, HULL_CONSTANT_BINDING_BASE,

@@ -1,4 +1,6 @@
-use super::{ComponentType, DownlevelProfile, Input, ShaderError, ShaderStage, SystemValue};
+use super::{
+    ClassLinkage, ComponentType, DownlevelProfile, Input, ShaderError, ShaderStage, SystemValue,
+};
 
 const HEADER_BYTES: usize = 32;
 const MAX_PARTS: usize = 256;
@@ -114,6 +116,7 @@ pub(super) struct Parts<'a> {
     input: Option<TaggedChunk<'a>>,
     output: Option<TaggedChunk<'a>>,
     patch: Option<TaggedChunk<'a>>,
+    interfaces: Option<TaggedChunk<'a>>,
 }
 
 impl<'a> Container<'a> {
@@ -193,6 +196,7 @@ impl<'a> Parts<'a> {
                 b"ISGN" | b"ISG1" => &mut parsed.input,
                 b"OSGN" | b"OSG5" | b"OSG1" => &mut parsed.output,
                 b"PCSG" => &mut parsed.patch,
+                b"IFCE" => &mut parsed.interfaces,
                 _ => continue,
             };
             if entry.replace((part, tag)).is_some() {
@@ -200,6 +204,12 @@ impl<'a> Parts<'a> {
             }
         }
         Ok(parsed)
+    }
+
+    pub(super) fn class_linkage(&self) -> Result<Option<ClassLinkage>, ShaderError> {
+        self.interfaces
+            .map(|(part, _)| ClassLinkage::parse(part))
+            .transpose()
     }
 
     pub(super) fn input_signature(&self) -> Result<Vec<Input>, ShaderError> {

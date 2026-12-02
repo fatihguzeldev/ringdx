@@ -168,13 +168,14 @@ impl Probe {
                     )
                 }
                 2 => {
-                    let volume = [212, 213, -weight];
+                    let mut volume = [212; 9];
+                    volume[8] = -weight;
                     let texture = device
                         .create_texture_3d(
                             Texture3DDesc {
                                 width: 1,
                                 height: 1,
-                                depth: 3,
+                                depth: 9,
                                 mip_levels: 1,
                                 format: PixelFormat::Typed(F::R32Sint),
                                 bind: TextureBind::SHADER_RESOURCE,

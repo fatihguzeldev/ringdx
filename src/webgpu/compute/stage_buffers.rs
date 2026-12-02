@@ -34,7 +34,6 @@ pub(in crate::webgpu) fn constant_spill(
     sampled: SampledResources<'_>,
 ) -> Result<u32> {
     let atlas = textures::needs_atlas(sampled.textures, limits);
-    let fixed_storage = fixed_storage + u32::from(atlas);
     validate(limits, srvs, fixed_storage)?;
     let uniforms = 1 + u32::from(!srvs.is_empty());
     let spilled = uniforms::spill(

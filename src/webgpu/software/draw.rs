@@ -752,7 +752,7 @@ impl Renderer {
                 pixel_uniforms + extra_uniforms,
             )?;
             // Captured vertices, the primitive page, color and depth are always present.
-            let storage = 4 + atomics + extra_storage + u32::from(sampled_atlas);
+            let storage = 4 + atomics + extra_storage;
             let max_storage = self.limits.max_storage_buffers_per_shader_stage;
             if storage + spill.bindings.count_ones() <= max_storage {
                 Ok(ConstantStorage {

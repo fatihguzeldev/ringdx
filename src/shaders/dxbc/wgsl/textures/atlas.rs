@@ -1,5 +1,6 @@
 use crate::shaders::dxbc::{
-    SAMPLED_ATLAS_PIXELS_BINDING, SAMPLED_ATLAS_ROWS_BINDING, TextureDimension, TextureUse,
+    SAMPLED_ATLAS_PIXELS_BINDING, SAMPLED_ATLAS_ROWS_BINDING, SAMPLED_ATLAS_ROWS_WIDTH,
+    TextureDimension, TextureUse,
 };
 use std::fmt::Write;
 
@@ -43,7 +44,12 @@ pub(super) fn emit_header(result: &mut String, group: u32) {
     variants(result, |out, virtualized| {
         if virtualized {
             writeln!(out, "@group({group}) @binding({SAMPLED_ATLAS_PIXELS_BINDING}) var dx_atlas_pixels: texture_2d_array<u32>;").unwrap();
-            writeln!(out, "@group({group}) @binding({SAMPLED_ATLAS_ROWS_BINDING}) var<storage, read> dx_atlas_rows: array<vec4<u32>>;").unwrap();
+            writeln!(out, "@group({group}) @binding({SAMPLED_ATLAS_ROWS_BINDING}) var dx_atlas_rows: texture_2d<u32>;").unwrap();
+            writeln!(
+                out,
+                "const dx_atlas_row_width = {SAMPLED_ATLAS_ROWS_WIDTH}u;"
+            )
+            .unwrap();
             out.push_str(include_str!("sampled_atlas.wgsl"));
         }
     });

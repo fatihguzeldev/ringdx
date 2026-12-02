@@ -517,6 +517,7 @@ pub const SAMPLED_RESOURCE_GROUP: u32 = 2;
 pub const TEXTURE_LOAD_DEFAULTS_BINDING: u32 = 288;
 pub const SAMPLED_ATLAS_PIXELS_BINDING: u32 = 573;
 pub const SAMPLED_ATLAS_ROWS_BINDING: u32 = 574;
+pub(crate) const SAMPLED_ATLAS_ROWS_WIDTH: u32 = 1024;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wgsl::enable_sampled_atlas_source;

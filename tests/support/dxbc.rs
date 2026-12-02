@@ -4720,7 +4720,7 @@ pub fn wide_sampled_atlas_shader() -> Vec<u8> {
             let (y, layer, mip) = match slot {
                 3 => (2, 0, 0),
                 slot if slot % 4 == 1 => (0, 1, 0),
-                slot if slot % 4 == 2 => (0, 2, 0),
+                slot if slot % 4 == 2 => (0, 8, 0),
                 _ => (0, 0, 1),
             };
             code.extend([

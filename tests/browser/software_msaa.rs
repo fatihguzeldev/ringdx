@@ -409,6 +409,7 @@ impl Probe {
         for (samples, depth_format, expected) in [
             (1, PixelFormat::Z24S8, [0, 255, 0, 255]),
             (4, PixelFormat::Z16, [191, 64, 0, 255]),
+            (4, PixelFormat::Z24S8, [191, 64, 0, 255]),
             (8, PixelFormat::Z32Float, [223, 32, 0, 255]),
             (8, PixelFormat::Z32FloatS8, [223, 32, 0, 255]),
         ] {
@@ -444,6 +445,27 @@ impl Probe {
             let depth_view = device.create_depth_stencil_view(&depth, 0).map_err(fail)?;
             ctx.set_render_targets(Some(&target), Some(&depth_view))
                 .map_err(fail)?;
+            let packed_d24 = samples == 4 && depth_format == PixelFormat::Z24S8;
+            if packed_d24 {
+                ctx.set_depth_stencil_state(Some(&replace), 7)
+                    .map_err(fail)?;
+                ctx.set_blend_state(None, None, u32::MAX).map_err(fail)?;
+                ctx.clear_depth_stencil_view(
+                    renderer,
+                    &depth_view,
+                    Some(f32::from_bits(0.5f32.to_bits() + 1)),
+                    Some(3),
+                )
+                .map_err(fail)?;
+                ctx.begin_occlusion_predicate(&predicate).map_err(fail)?;
+                ctx.draw(renderer, 3, 0).map_err(fail)?;
+                ctx.end_occlusion_predicate(renderer, &predicate)
+                    .map_err(fail)?;
+                renderer.wait().await.map_err(js)?;
+                if ctx.get_occlusion_predicate_data(&predicate).map_err(fail)? != Some(false) {
+                    return Err(js("4x D24 failed to compare at its quantized precision"));
+                }
+            }
             ctx.clear_depth_stencil_view(
                 renderer,
                 &depth_view,
@@ -468,7 +490,7 @@ impl Probe {
             ctx.begin_occlusion_query(&query).map_err(fail)?;
             ctx.draw(renderer, 3, 0).map_err(fail)?;
             ctx.end_occlusion_query(renderer, &query).map_err(fail)?;
-            if depth_format == PixelFormat::Z32FloatS8 {
+            if packed_d24 || depth_format == PixelFormat::Z32FloatS8 {
                 let copied = device
                     .create_multisampled_texture_2d(depth_desc, samples)
                     .map_err(fail)?;

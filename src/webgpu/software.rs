@@ -131,7 +131,7 @@ impl State {
 impl Renderer {
     pub(super) fn uses_packed_samples(&self, image: &Image) -> bool {
         match (image.sample_count(), image.format()) {
-            (SAMPLES, _) => true,
+            (SAMPLES, _) | (4, PixelFormat::Z24S8) => true,
             (4, PixelFormat::Typed(format)) => {
                 super::typed::Layout::color_attachment(format, self.device.features())
                     .is_some_and(|(_, flags)| packed_four(format, flags))

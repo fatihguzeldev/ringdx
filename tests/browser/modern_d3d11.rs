@@ -92,8 +92,10 @@ async fn verify_dxbc_draw(
             .map_err(js)?
             != 1
         || device.check_format_support(93).map_err(js)? != rgba_roles
-        || device.check_format_support(45).map_err(js)? != FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL
+        || device.check_format_support(45).map_err(js)?
+            != FORMAT_TEXTURE2D | FORMAT_DEPTH_STENCIL | FORMAT_MULTISAMPLE_RENDERTARGET
         || device.check_multisample_quality_levels(45, 1).map_err(js)? != 1
+        || device.check_multisample_quality_levels(45, 4).map_err(js)? != 1
         || device.check_format_support(55).map_err(js)? != depth_roles
         || device.check_multisample_quality_levels(55, 1).map_err(js)? != 1
         || device.check_format_support(49).map_err(js)?

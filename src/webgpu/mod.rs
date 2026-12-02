@@ -812,6 +812,7 @@ impl Render for Renderer {
             return TextureSupport {
                 texture_2d: true,
                 depth_stencil: true,
+                sample_count_four: true,
                 sample_count_eight: true,
                 ..Default::default()
             };

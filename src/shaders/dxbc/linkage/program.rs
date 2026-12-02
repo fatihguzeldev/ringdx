@@ -287,6 +287,14 @@ impl<'a> Program<'a> {
                 FUNCTION_BODY..=INTERFACE => {
                     return Err(packet.invalid("invalid DXBC linkage flags"));
                 }
+                LABEL
+                    if matches!(args, &[0x0010_a000, _])
+                        && packet.flags() == 0
+                        && token >> 31 == 0 =>
+                {
+                    body = None;
+                    program.main.push(packet);
+                }
                 LABEL => {
                     let &[0x0011_1000, id] = args else {
                         return Err(packet.invalid("invalid DXBC interface body label"));

@@ -2441,6 +2441,25 @@ fn resolves_dx11_class_tables_and_interface_object_offsets() {
 }
 
 #[test]
+fn preserves_ordinary_calls_in_class_specialization() {
+    use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
+    let original = fixtures::class_linked_ordinary_subroutine_shader();
+    let linkage = read_class_linkage(&original).unwrap().unwrap();
+    let specialized =
+        specialize_class_linkage(&original, &linkage.default_bindings().unwrap()).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let linked = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(linked.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn reads_actual_fxc_class_resource_offsets() {
     use ringdx::shaders::dxbc::{
         ClassBinding, ClassOffsets, read_class_linkage, specialize_class_linkage,

@@ -111,6 +111,12 @@ impl Probe {
                 Some(&linkage),
             )
             .map_err(js)?;
+        let mixed = device
+            .create_pixel_shader_with_linkage(
+                &modern_shader_bytes::class_linked_ordinary_subroutine_shader(),
+                Some(&linkage),
+            )
+            .map_err(js)?;
         let system = |pixel: &ringdx::direct3d11::PixelShader,
                       instances: &[ringdx::direct3d11::ClassInstance]| {
             context
@@ -138,6 +144,8 @@ impl Probe {
             (&pixel, [1, 0], [0, 1], 1, [64, 0, 0, 255]),
             (&early, [0, 0], [1, 0], 0, [128, 255, 0, 255]),
             (&early, [0, 0], [1, 0], 1, [64, 255, 0, 255]),
+            (&mixed, [0, 1], [1, 0], 0, [64, 255, 64, 255]),
+            (&mixed, [0, 1], [1, 0], 1, [191, 0, 0, 255]),
         ] {
             let instances = std::array::from_fn::<_, 2, _>(|slot| {
                 if types[slot] == 1 {

@@ -1,4 +1,4 @@
-use super::super::super::{Renderer, Result, compute, image};
+use super::super::super::{D3D11_MIN_ATOMIC_RESOURCE_BYTES, Renderer, Result, compute, image};
 use crate::{
     graphics::{RenderError, modern::StorageTexture},
     shaders::dxbc::{
@@ -13,7 +13,6 @@ pub(in crate::webgpu::compute) use transfer::TransferCache;
 
 // Each shader slot gets a shape/pitch vector followed by its word offset and page row count.
 type Metadata = [[u32; 4]; 16];
-const DIRECT_COPY_BYTES: u64 = 128 << 20;
 
 #[derive(Default)]
 pub(super) struct Plan {
@@ -33,11 +32,12 @@ impl Plan {
             .height
             .checked_mul(layers)
             .ok_or(RenderError::Unsupported)?;
-        let pitch = if u64::from(rows) <= limit.min(DIRECT_COPY_BYTES) / u64::from(aligned) {
-            aligned
-        } else {
-            tight
-        };
+        let pitch =
+            if u64::from(rows) <= limit.min(D3D11_MIN_ATOMIC_RESOURCE_BYTES) / u64::from(aligned) {
+                aligned
+            } else {
+                tight
+            };
         let bytes = u64::from(rows) * u64::from(pitch);
         self.pitches[slot] = pitch;
         if let Some((group, used)) = self

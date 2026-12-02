@@ -111,6 +111,9 @@ pub struct Statistics {
     pub cached_indexed_bytes: u64,
 }
 
+const D3D11_MIN_ATOMIC_RESOURCE_BYTES: u64 = 128 << 20;
+const D3D11_MIN_ATOMIC_WINDOW_BYTES: u64 = 8 * D3D11_MIN_ATOMIC_RESOURCE_BYTES;
+
 pub struct Renderer {
     limits: wgpu::Limits,
     atomic_storage_binding_size: u64,
@@ -228,7 +231,7 @@ impl Renderer {
         let atomic_storage = adapter_limits
             .max_storage_buffer_binding_size
             .min(adapter_limits.max_buffer_size)
-            .min(8 * (128 << 20));
+            .min(D3D11_MIN_ATOMIC_WINDOW_BYTES);
         let requested = wgpu::Limits {
             max_storage_buffer_binding_size: limits
                 .max_storage_buffer_binding_size
@@ -986,6 +989,12 @@ impl Render for Renderer {
 
     fn supports_occlusion_predicates(&self) -> bool {
         true
+    }
+
+    fn supports_counted_occlusion(&self) -> bool {
+        self.atomic_storage_binding_size >= D3D11_MIN_ATOMIC_WINDOW_BYTES
+            && self.limits.max_storage_buffers_per_shader_stage >= 8
+            && self.limits.max_uniform_buffers_per_shader_stage >= 12
     }
 
     fn draw_modern_with_occlusion(

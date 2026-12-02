@@ -178,11 +178,12 @@ impl Renderer {
                 views,
                 Vec::new(),
                 &mut bounds,
+                false,
             )?;
             let mut encoder = self.device.create_command_encoder(&Default::default());
             arena.gather(&mut encoder);
             self.queue.submit([encoder.finish()]);
-            let mut bound = arena.binding();
+            let mut bound = arena.binding().ok_or(RenderError::Unsupported)?;
             bound.binding = EXTENDED_STAGE_SRV_ARENA;
             let bounds = self
                 .device

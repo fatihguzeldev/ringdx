@@ -1650,15 +1650,17 @@ pub(super) fn pack_compute_constants(
     constants: &[super::ComputeConstantBuffer],
     mask: u32,
     packed_srvs: bool,
+    paged: bool,
 ) -> String {
     let mut helpers = String::new();
     if !packed_srvs {
-        let binding = super::CAPTURE_SRV_ARENA_BINDING;
-        writeln!(
-            helpers,
-            "@group(0) @binding({binding}) var<storage, read> cs_srv_arena: array<u32>;"
-        )
-        .unwrap();
+        compute::emit_read_only_arena(
+            &mut helpers,
+            0,
+            super::CAPTURE_SRV_ARENA_BINDING,
+            "cs_srv_arena",
+            paged,
+        );
     }
     let mut first_word = 0;
     for constant in constants
@@ -1687,10 +1689,23 @@ pub(super) fn pack_compute_constants(
             source.replace_range(start + end..start + end + 1, ")");
             source.replace_range(index..start, &to);
         }
-        writeln!(helpers, "fn dx_packed_{name}(index: u32) -> {BITS} {{
+        let words = ["at", "at + 1u", "at + 2u", "at + 3u"]
+            .map(|index| {
+                if paged {
+                    format!("dx_arena_read(cs_srv_arena, {index})")
+                } else {
+                    format!("cs_srv_arena[{index}]")
+                }
+            })
+            .join(", ");
+        writeln!(
+            helpers,
+            "fn dx_packed_{name}(index: u32) -> {BITS} {{
     let at = {first_word}u + index * 4u;
-    return {BITS}(cs_srv_arena[at], cs_srv_arena[at + 1u], cs_srv_arena[at + 2u], cs_srv_arena[at + 3u]);
-}}" ).unwrap();
+    return {BITS}({words});
+}}"
+        )
+        .unwrap();
         first_word += registers * 4;
     }
     source.push_str(&helpers);

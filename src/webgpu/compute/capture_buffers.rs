@@ -1,14 +1,36 @@
 use super::{BOUNDS_COUNT, BoundBuffer, Renderer, Result, storage_copy_range, storage_range};
 use crate::{
     graphics::{RenderError, modern::StorageView},
-    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ResourceStage, StorageUse},
+    shaders::dxbc::{
+        BUFFER_SRV_PAGE_EDGE as PAGE_EDGE, CAPTURE_SRV_ARENA_BINDING, ResourceStage, StorageUse,
+    },
 };
 use std::collections::HashMap;
 
 pub(super) struct Arena {
-    buffer: wgpu::Buffer,
+    backing: Backing,
     size: u64,
     copies: Vec<Copy>,
+}
+
+enum Backing {
+    Buffer(wgpu::Buffer),
+    Texture(wgpu::Texture, wgpu::TextureView),
+}
+
+const PAGE_WORDS: u64 = PAGE_EDGE as u64 * PAGE_EDGE as u64;
+
+pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
 }
 
 struct Copy {
@@ -19,24 +41,83 @@ struct Copy {
 }
 
 impl Arena {
-    pub(super) fn binding(&self) -> BoundBuffer {
-        BoundBuffer {
+    pub(super) fn binding(&self) -> Option<BoundBuffer> {
+        let Backing::Buffer(buffer) = &self.backing else {
+            return None;
+        };
+        Some(BoundBuffer {
             binding: CAPTURE_SRV_ARENA_BINDING,
-            buffer: self.buffer.clone(),
+            buffer: buffer.clone(),
             offset: 0,
             size: self.size,
+        })
+    }
+
+    pub(super) fn texture(&self) -> Option<&wgpu::TextureView> {
+        match &self.backing {
+            Backing::Buffer(_) => None,
+            Backing::Texture(_, view) => Some(view),
         }
     }
 
     pub(super) fn gather(&self, encoder: &mut wgpu::CommandEncoder) {
         for copy in &self.copies {
-            encoder.copy_buffer_to_buffer(
-                &copy.source,
-                copy.offset,
-                &self.buffer,
-                copy.destination,
-                copy.size,
+            match &self.backing {
+                Backing::Buffer(buffer) => encoder.copy_buffer_to_buffer(
+                    &copy.source,
+                    copy.offset,
+                    buffer,
+                    copy.destination,
+                    copy.size,
+                ),
+                Backing::Texture(texture, _) => copy.pack_texture(encoder, texture),
+            }
+        }
+    }
+}
+
+impl Copy {
+    fn pack_texture(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
+        let mut first = self.destination / 4;
+        let mut offset = self.offset;
+        let mut left = self.size / 4;
+        while left != 0 {
+            let x = (first % u64::from(PAGE_EDGE)) as u32;
+            let y = ((first % PAGE_WORDS) / u64::from(PAGE_EDGE)) as u32;
+            let layer = (first / PAGE_WORDS) as u32;
+            let (width, rows) = if x == 0 && left >= u64::from(PAGE_EDGE) {
+                (
+                    PAGE_EDGE,
+                    (left / u64::from(PAGE_EDGE)).min(u64::from(PAGE_EDGE - y)) as u32,
+                )
+            } else {
+                (left.min(u64::from(PAGE_EDGE - x)) as u32, 1)
+            };
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.source,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: (rows > 1).then_some(PAGE_EDGE * 4),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
             );
+            let words = u64::from(width) * u64::from(rows);
+            offset += words * 4;
+            first += words;
+            left -= words;
         }
     }
 }
@@ -49,6 +130,7 @@ impl Renderer {
         views: &[Option<StorageView>],
         constants: Vec<(wgpu::Buffer, u64)>,
         bounds: &mut [[u32; 4]; BOUNDS_COUNT],
+        allow_paging: bool,
     ) -> Result<Arena> {
         let mut copies = Vec::with_capacity(constants.len());
         let mut packed = HashMap::new();
@@ -80,7 +162,7 @@ impl Renderer {
                 continue;
             }
             let next = bytes + size;
-            if next > limit || u32::try_from(next / 4).is_err() {
+            if next > (u64::from(u32::MAX) + 1) * 4 {
                 return Err(RenderError::Unsupported);
             }
             range[0] = (bytes / 4) as u32;
@@ -95,8 +177,40 @@ impl Renderer {
             bytes = next;
         }
         let bytes = bytes.max(4);
-        if bytes > limit || CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
+        if CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
+        }
+        if bytes > limit {
+            let layers = (bytes / 4).div_ceil(PAGE_WORDS) as u32;
+            if !allow_paging
+                || self.limits.max_texture_dimension_2d < PAGE_EDGE
+                || layers > self.limits.max_texture_array_layers
+            {
+                return Err(RenderError::Unsupported);
+            }
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Direct3D paged buffer SRVs"),
+                size: wgpu::Extent3d {
+                    width: PAGE_EDGE,
+                    height: PAGE_EDGE,
+                    depth_or_array_layers: layers,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            return Ok(Arena {
+                backing: Backing::Texture(texture, view),
+                size: bytes,
+                copies,
+            });
         }
         let lane = match stage {
             ResourceStage::Compute => 0,
@@ -115,7 +229,7 @@ impl Renderer {
             }));
         }
         Ok(Arena {
-            buffer: scratch.as_ref().unwrap().clone(),
+            backing: Backing::Buffer(scratch.as_ref().unwrap().clone()),
             size: bytes,
             copies,
         })

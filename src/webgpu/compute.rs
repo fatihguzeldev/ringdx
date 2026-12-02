@@ -36,6 +36,7 @@ type PipelineKey = (
     typed::Layout,
     sampled::SamplerSettings,
     sampled::atlas::Mode,
+    bool,
 );
 
 #[derive(Default)]
@@ -206,16 +207,6 @@ impl Renderer {
         let typed = typed::Inputs::new(self, dispatch)?;
         typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
-        let atlas = sampled::atlas::stage_mode(
-            shader.textures(),
-            shader.sample_pairs(),
-            TextureBindings {
-                textures: dispatch.textures,
-                samplers: dispatch.samplers,
-            },
-            &self.limits,
-            self.features,
-        );
         let storage = shader.storage_buffers().len() as u32;
         let atomics = typed.atomic_buffer_count();
         let constants = shader
@@ -340,8 +331,9 @@ impl Renderer {
                 dispatch.shader_resources,
                 arena_constants,
                 &mut bounds,
+                true,
             )?;
-            buffers.push(arena.binding());
+            buffers.extend(arena.binding());
             Some(arena)
         } else {
             None
@@ -358,6 +350,34 @@ impl Renderer {
         for image in typed.images() {
             self.realize(image, false)?;
         }
+        let arena_texture = buffer_srvs
+            .as_ref()
+            .and_then(capture_buffers::Arena::texture);
+        let paged = arena_texture.is_some();
+        let constrained;
+        let left = if paged {
+            constrained = wgpu::Limits {
+                max_sampled_textures_per_shader_stage: self
+                    .limits
+                    .max_sampled_textures_per_shader_stage
+                    .saturating_sub(1),
+                ..self.limits.clone()
+            };
+            &constrained
+        } else {
+            &self.limits
+        };
+        let bindings = TextureBindings {
+            textures: dispatch.textures,
+            samplers: dispatch.samplers,
+        };
+        let atlas = sampled::atlas::stage_mode(
+            shader.textures(),
+            shader.sample_pairs(),
+            bindings,
+            left,
+            self.features,
+        );
         let sampler_biases = sampled::SamplerSettings::compute_atlas(
             shader,
             TextureBindings {
@@ -366,7 +386,13 @@ impl Renderer {
             },
             atlas.enabled(),
         );
-        let key = (Rc::as_ptr(shader), typed.layout(), sampler_biases, atlas);
+        let key = (
+            Rc::as_ptr(shader),
+            typed.layout(),
+            sampler_biases,
+            atlas,
+            paged,
+        );
         let compiled = self.compute.pipeline(
             &self.device,
             shader,
@@ -376,6 +402,7 @@ impl Renderer {
             packed_constants,
         )?;
         let group = if let Some(last) = &compiled.last
+            && !paged
             && last.buffers == buffers
             && last.bounds == bounds
         {
@@ -392,6 +419,12 @@ impl Renderer {
                     }),
                 })
                 .collect();
+            if let Some(view) = arena_texture {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: CAPTURE_SRV_ARENA_BINDING,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+            }
             let addresses;
             if !shader.storage_buffers().is_empty() {
                 addresses = self
@@ -411,7 +444,7 @@ impl Renderer {
                 layout: &compiled.layout,
                 entries: &entries,
             });
-            compiled.last = Some(Bindings {
+            compiled.last = (!paged).then(|| Bindings {
                 buffers,
                 bounds,
                 group: group.clone(),
@@ -557,6 +590,7 @@ impl Renderer {
             typed::Layout::default(),
             biases,
             atlas,
+            false,
         )) {
             compiled.last = None;
         }
@@ -806,7 +840,7 @@ impl State {
         packed_srvs: bool,
         packed_constants: u32,
     ) -> Result<&mut Compiled> {
-        let (_, storage_layout, biases, atlas) = key;
+        let (_, storage_layout, biases, atlas, paged) = key;
         if !self.pipelines.contains_key(key) {
             if self.pipelines.len() >= 64 {
                 self.pipelines
@@ -843,11 +877,15 @@ impl State {
                 ));
             }
             if packed_srvs || packed_constants != 0 {
-                entries.push(buffer_layout(
-                    CAPTURE_SRV_ARENA_BINDING,
-                    wgpu::BufferBindingType::Storage { read_only: true },
-                    4,
-                ));
+                entries.push(if *paged {
+                    capture_buffers::texture_layout(CAPTURE_SRV_ARENA_BINDING)
+                } else {
+                    buffer_layout(
+                        CAPTURE_SRV_ARENA_BINDING,
+                        wgpu::BufferBindingType::Storage { read_only: true },
+                        4,
+                    )
+                });
             }
             if !shader.storage_buffers().is_empty() {
                 entries.push(buffer_layout(
@@ -897,6 +935,7 @@ impl State {
                     .source_with_storage(
                         packed_srvs,
                         packed_constants,
+                        *paged,
                         typed.as_ref().map(|_| &formats),
                         &storage_layout.atomic_groups,
                     )

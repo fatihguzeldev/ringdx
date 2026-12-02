@@ -153,7 +153,7 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
             emit_access(
                 result,
                 &buffer.binding().to_string(),
-                "dx_stage_srvs",
+                ("dx_stage_srvs", false),
                 &format!("cs_bounds[{}]", buffer.slot),
                 buffer.kind,
                 false,
@@ -229,24 +229,54 @@ pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
     result: &mut String,
     stage: Stage,
     buffers: impl Iterator<Item = StorageUse>,
+    paged: bool,
 ) {
-    use crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING;
-
-    writeln!(
+    emit_read_only_arena(
         result,
-        "@group(0) @binding({CAPTURE_SRV_ARENA_BINDING}) var<storage, read> cs_srv_arena: array<u32>;"
-    )
-    .unwrap();
+        0,
+        super::super::CAPTURE_SRV_ARENA_BINDING,
+        "cs_srv_arena",
+        paged,
+    );
     for buffer in buffers {
         emit_access(
             result,
             &shader_storage_label(stage, Storage::External(buffer)),
-            "cs_srv_arena",
+            ("cs_srv_arena", paged),
             &format!("cs_bounds[{}]", buffer.slot),
             buffer.kind,
             false,
             false,
         );
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn emit_read_only_arena(
+    result: &mut String,
+    group: u32,
+    binding: u32,
+    name: &str,
+    paged: bool,
+) {
+    if paged {
+        let edge = super::super::BUFFER_SRV_PAGE_EDGE;
+        let words = edge * edge;
+        writeln!(
+            result,
+            "@group({group}) @binding({binding}) var {name}: texture_2d_array<u32>;
+fn dx_arena_read(planes: texture_2d_array<u32>, word: u32) -> u32 {{
+    let origin = vec2<i32>(i32(word % {edge}u), i32((word / {edge}u) % {edge}u));
+    return textureLoad(planes, origin, i32(word / {words}u), 0).x;
+}}"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            result,
+            "@group({group}) @binding({binding}) var<storage, read> {name}: array<u32>;"
+        )
+        .unwrap();
     }
 }
 
@@ -268,7 +298,7 @@ pub(super) fn emit_pixel_buffer_arena(result: &mut String, shader: &Shader, grou
         emit_access(
             result,
             &label,
-            "cs_arena",
+            ("cs_arena", false),
             &format!("cs_bounds[{index}]"),
             storage.kind,
             storage.access == StorageAccess::ReadWrite,
@@ -309,7 +339,7 @@ fn emit_buffer_at(
     emit_access(
         result,
         binding,
-        &format!("cs_buffer{binding}"),
+        (&format!("cs_buffer{binding}"), false),
         &format!("{bounds}[{index}]"),
         storage.kind,
         storage.access == StorageAccess::ReadWrite,
@@ -320,7 +350,7 @@ fn emit_buffer_at(
 fn emit_access(
     result: &mut String,
     binding: &str,
-    buffer: &str,
+    (buffer, paged): (&str, bool),
     bounds: &str,
     kind: StorageKind,
     writable: bool,
@@ -347,11 +377,12 @@ fn emit_access(
         )
         .unwrap(),
         StorageKind::Typed { .. } => {
+            let base = if paged { "" } else { "bounds.x * 4u + " };
             writeln!(
                 result,
                 "    let stride = bounds.w & 31u;
     if stride == 0u || address >= bounds.y / stride {{ return vec2<u32>(0u); }}
-    return vec2<u32>(bounds.x * 4u + ((bounds.w >> 5u) & 3u) + address * stride, bounds.z);
+    return vec2<u32>({base}((bounds.w >> 5u) & 3u) + address * stride, bounds.z);
 }}"
             )
             .unwrap();
@@ -380,7 +411,9 @@ fn emit_access(
         _ => format!("{BITS}(0u)"),
     };
     let item = format!("{buffer}[span.x + lane]");
-    let read = if atomic {
+    let read = if paged {
+        format!("dx_arena_read({buffer}, span.x + lane)")
+    } else if atomic {
         format!("atomicLoad(&{item})")
     } else {
         item.clone()
@@ -388,7 +421,9 @@ fn emit_access(
     let load = match kind {
         StorageKind::Typed { component, .. } => {
             let item = format!("{buffer}[byte_index >> 2u]");
-            let word = if atomic {
+            let word = if paged {
+                format!("dx_arena_read({buffer}, {bounds}.x + (byte_index >> 2u))")
+            } else if atomic {
                 format!("atomicLoad(&{item})")
             } else {
                 item
@@ -657,7 +692,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
             emit_access(
                 &mut result,
                 &binding,
-                "cs_shared",
+                ("cs_shared", false),
                 &bounds,
                 shared.kind,
                 true,

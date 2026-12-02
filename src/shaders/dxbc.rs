@@ -137,6 +137,8 @@ const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
 pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
 pub(crate) const EXTENDED_STAGE_SRV_ARENA: u32 = 152;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const BUFFER_SRV_PAGE_EDGE: u32 = 4096;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 
 #[cfg(target_arch = "wasm32")]
@@ -413,6 +415,7 @@ impl ComputeShader {
         &self,
         packed_srvs: bool,
         packed_constants: u32,
+        paged: bool,
         formats: Option<&[Option<StorageTextureFormat>; 8]>,
         atomic_groups: &AtomicTexturePages,
     ) -> String {
@@ -424,7 +427,7 @@ impl ComputeShader {
         let mut source = if packed_srvs {
             let srv = &self.buffer_srvs;
             let mut source = self.source[..srv.source.start].to_owned();
-            wgsl::emit_compute_buffer_arena(&mut source, srv.stage, self.buffer_srvs());
+            wgsl::emit_compute_buffer_arena(&mut source, srv.stage, self.buffer_srvs(), paged);
             source.push_str(&self.source[srv.source.end..end]);
             source
         } else {
@@ -446,6 +449,7 @@ impl ComputeShader {
                 &self.constants,
                 packed_constants,
                 packed_srvs,
+                paged,
             );
         }
         source

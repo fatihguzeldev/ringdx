@@ -125,10 +125,16 @@ impl ContextState {
                 None => dxbc::Pipeline::link_without_pixel(vertex),
             }
             .map_err(shader_error)?;
-            (
-                modern::Pipeline::from_dxbc(&program, inputs, topology),
-                None,
-            )
+            let raster = modern::Pipeline::from_dxbc(&program, inputs, topology);
+            #[cfg(target_arch = "wasm32")]
+            let raster = modern::Pipeline {
+                software: Some(modern::SoftwareStages {
+                    vertex: vertex.clone(),
+                    pixel: pixel.cloned(),
+                }),
+                ..raster
+            };
+            (raster, None)
         };
         let program = Program {
             raster: Rc::new(raster),

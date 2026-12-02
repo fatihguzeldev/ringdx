@@ -446,6 +446,15 @@ impl Shader {
         &self.input
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn software_inputs(&self) -> impl Iterator<Item = (&Input, u8, [u8; 4])> {
+        self.input.iter().filter_map(|input| {
+            let slot = input.location as usize;
+            let mask = input.mask & self.program.input_read[slot];
+            (mask != 0).then_some((input, mask, self.program.interpolation[slot]))
+        })
+    }
+
     pub fn software_fragment_source(&self) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {
             return Err(ShaderError::invalid(

@@ -526,6 +526,23 @@ impl Renderer {
         };
         let bounds = first.bounds();
         let samples = first.sample_count();
+        if samples == super::software::SAMPLES {
+            if indirect.is_some() || remap.is_some() {
+                return Err(RenderError::Unsupported);
+            }
+            for attachment in draw.attachments() {
+                if attachment.leased() {
+                    return Err(RenderError::WouldBlock);
+                }
+                if attachment.bounds() != bounds || attachment.sample_count() != samples {
+                    return Err(RenderError::InvalidCall);
+                }
+            }
+            if empty_scissor || draw.viewport.width == 0.0 || draw.viewport.height == 0.0 {
+                return Ok(());
+            }
+            return self.render_software(draw, scissor.unwrap(), scopes);
+        }
         if !matches!(samples, 1 | 4)
             || draw
                 .targets

@@ -200,7 +200,14 @@ impl Renderer {
         // Raster must consume the previous page before this page can reuse its buffers.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.assemble_geometry(&mut encoder, draw, geometry, &page, &scratch.vertex_input)?;
+        self.assemble_geometry(
+            &mut encoder,
+            draw,
+            &plan.inputs,
+            [corners, plan.input_register_count()],
+            &page,
+            &scratch.vertex_input,
+        )?;
         let view = |buffer: BufferMemory| {
             Some(StorageView {
                 size: buffer.size(),
@@ -304,7 +311,7 @@ impl Renderer {
         )
     }
 
-    fn geometry_buffer(&self, count: u32, stride: u32) -> Result<wgpu::Buffer> {
+    pub(super) fn geometry_buffer(&self, count: u32, stride: u32) -> Result<wgpu::Buffer> {
         let size = (u64::from(count) * u64::from(stride)).max(16);
         if size
             > self
@@ -326,15 +333,40 @@ impl Renderer {
         }))
     }
 
+    pub(super) fn assemble_raster_vertices(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &Draw<'_>,
+        input_registers: u32,
+        count: u32,
+        first: u32,
+        dest: &wgpu::Buffer,
+    ) -> Result<()> {
+        let per_instance = (draw.range.end - draw.range.start) / 3;
+        self.assemble_geometry(
+            encoder,
+            draw,
+            &draw.pipeline.inputs,
+            [3, input_registers],
+            &Page {
+                count,
+                first_primitive: first % per_instance,
+                first_instance: first / per_instance,
+                primitives_per_instance: per_instance,
+            },
+            dest,
+        )
+    }
+
     fn assemble_geometry(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
-        geometry: GeometryDraw<'_>,
+        inputs: &[crate::graphics::modern::VertexInput],
+        [corners, input_registers]: [u32; 2],
         page: &Page,
         dest: &wgpu::Buffer,
     ) -> Result<()> {
-        let corners = geometry.pipeline.shader.input_primitive().vertices();
         let records = page.count * corners;
         let empty = self
             .geometry
@@ -362,9 +394,7 @@ impl Renderer {
         } else {
             (empty.clone(), 0, 0, 0)
         };
-        let sources: Vec<_> = geometry
-            .pipeline
-            .inputs
+        let sources: Vec<_> = inputs
             .iter()
             .map(|input| {
                 let stream = draw.streams[input.slot as usize]
@@ -412,7 +442,7 @@ impl Renderer {
             params[1] = [
                 page.primitives_per_instance,
                 corners,
-                geometry.pipeline.input_register_count() + 1,
+                input_registers + 1,
                 records,
             ];
             params[3] = [offset, width, page.first_instance, index_len];
@@ -425,9 +455,10 @@ impl Renderer {
                     u32::from(input.per_instance),
                     stream.data.size(),
                 ];
-                let attrs = input.attributes.iter().filter(|attribute| {
-                    attribute.location < geometry.pipeline.input_register_count()
-                });
+                let attrs = input
+                    .attributes
+                    .iter()
+                    .filter(|attribute| attribute.location < input_registers);
                 params[4] = [attrs.clone().count() as u32, groups[0] * THREADS, 0, 0];
                 for (i, attribute) in attrs.enumerate() {
                     let format = match attribute.format {

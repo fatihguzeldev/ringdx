@@ -105,3 +105,30 @@ fn software_color_merge_source_validates_with_core_wgsl() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn integrated_software_draw_accepts_core_wgsl() {
+    let source = concat!(
+        include_str!("../src/webgpu/software_raster.wgsl"),
+        include_str!("../src/webgpu/software_output.wgsl"),
+        include_str!("../src/webgpu/software_color.wgsl"),
+        "
+struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32 }
+const SOFTWARE_SAMPLE_FREQUENCY = false;
+fn software_fragment(row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>) -> DxSoftwareFragment {
+    var result:DxSoftwareFragment;
+    result.survives=true;
+    result.depth=raster_interpolate(tri, sample, w).position.z;
+    return result;
+}
+",
+        include_str!("../src/webgpu/software/draw.wgsl"),
+    );
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

@@ -195,10 +195,19 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if sample_count != 4
-            || roles & super::queries::FORMAT_MULTISAMPLE_RENDERTARGET == 0
+        let available = match sample_count {
+            4 => roles & super::queries::FORMAT_MULTISAMPLE_RENDERTARGET != 0,
+            8 => {
+                self.feature_level()
+                    .is_none_or(|level| level > FeatureLevel::Level9_3)
+                    && self.2.formats.supports_eight(desc.format)
+            }
+            _ => false,
+        };
+        if !available
             || wants_shader
-                && (roles & super::queries::FORMAT_MULTISAMPLE_LOAD == 0
+                && (sample_count == 8
+                    || roles & super::queries::FORMAT_MULTISAMPLE_LOAD == 0
                     || self
                         .feature_level()
                         .is_some_and(|level| level <= FeatureLevel::Level9_3))

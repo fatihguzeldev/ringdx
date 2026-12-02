@@ -1,0 +1,288 @@
+use super::{Renderer, Result};
+use crate::graphics::{Image, PixelFormat, RenderError, WeakImage};
+use std::collections::HashMap;
+use wgpu::util::DeviceExt;
+
+mod draw;
+
+pub(super) const SAMPLES: u32 = 8;
+const RASTER: &str = include_str!("software_raster.wgsl");
+const OUTPUT: &str = include_str!("software_output.wgsl");
+const COLOR: &str = include_str!("software_color.wgsl");
+
+#[derive(Default)]
+pub(super) struct State {
+    surfaces: HashMap<u64, Surface>,
+    clear: Option<wgpu::ComputePipeline>,
+    resolve: Option<wgpu::ComputePipeline>,
+    draw: draw::State,
+}
+
+struct Surface {
+    owner: WeakImage,
+    words: wgpu::Buffer,
+}
+
+pub(super) fn format_supported(format: PixelFormat) -> bool {
+    color_format(format) || matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
+}
+
+fn color_format(format: PixelFormat) -> bool {
+    matches!(
+        format,
+        PixelFormat::Abgr8888
+            | PixelFormat::Argb8888
+            | PixelFormat::Abgr8888Srgb
+            | PixelFormat::Argb8888Srgb
+    )
+}
+
+fn kernel(device: &wgpu::Device, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: None,
+        module: &shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn uniform(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Direct3D software raster constants"),
+        contents: bytemuck::cast_slice(words),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
+fn encode(
+    encoder: &mut wgpu::CommandEncoder,
+    device: &wgpu::Device,
+    pipeline: &wgpu::ComputePipeline,
+    buffers: &[&wgpu::Buffer],
+    groups: [u32; 2],
+) {
+    let resources: Vec<_> = buffers
+        .iter()
+        .enumerate()
+        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding: binding as u32,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect();
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Direct3D software raster resources"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &resources,
+    });
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[]);
+    pass.dispatch_workgroups(groups[0], groups[1], 1);
+}
+
+impl State {
+    pub(super) fn prune(&mut self) {
+        self.surfaces
+            .retain(|_, surface| surface.owner.upgrade().is_some());
+    }
+}
+
+impl Renderer {
+    fn software_surface(&mut self, image: &Image) -> Result<wgpu::Buffer> {
+        if image.sample_count() != SAMPLES || !format_supported(image.format()) {
+            return Err(RenderError::Unsupported);
+        }
+        if image.leased() {
+            return Err(RenderError::WouldBlock);
+        }
+        if let Some(surface) = self.software.surfaces.get(&image.id()) {
+            return Ok(surface.words.clone());
+        }
+        self.software.prune();
+        let size = u64::from(image.width()) * u64::from(image.height()) * u64::from(SAMPLES) * 4;
+        if size
+            > self
+                .limits
+                .max_buffer_size
+                .min(self.limits.max_storage_buffer_binding_size)
+        {
+            return Err(RenderError::OutOfMemory);
+        }
+        self.software
+            .surfaces
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        let words = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D packed 8x samples"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.software.surfaces.insert(
+            image.id(),
+            Surface {
+                owner: image.downgrade(),
+                words: words.clone(),
+            },
+        );
+        Ok(words)
+    }
+
+    pub(super) fn clear_software_color(&mut self, image: &Image, color: [f32; 4]) -> Result<()> {
+        let pixels = color.map(|value| f64::from(value.clamp(0., 1.)));
+        let convert = |(lane, mut value): (usize, f64)| {
+            if image.format().is_srgb() && lane != 3 {
+                value = if value <= 0.0031308 {
+                    value * 12.92
+                } else {
+                    1.055 * value.powf(1. / 2.4) - 0.055
+                };
+            }
+            ((value * 255.).round_ties_even() as u32) << (8 * lane)
+        };
+        self.clear_software_words(
+            image,
+            pixels
+                .into_iter()
+                .enumerate()
+                .map(convert)
+                .fold(0, |a, b| a | b),
+            u32::MAX,
+        )
+    }
+
+    pub(super) fn clear_software_depth(
+        &mut self,
+        image: &Image,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+    ) -> Result<()> {
+        let limit = if image.format() == PixelFormat::Z16 {
+            65535
+        } else {
+            16777215
+        };
+        let value = depth.map_or(0, |value| {
+            (f64::from(value) * f64::from(limit)).round_ties_even() as u32
+        }) | (u32::from(stencil.unwrap_or(0)) << 24);
+        let mask = if depth.is_some() { limit } else { 0 }
+            | if stencil.is_some() { 0xff000000 } else { 0 };
+        self.clear_software_words(image, value, mask)
+    }
+
+    fn clear_software_words(&mut self, image: &Image, value: u32, mask: u32) -> Result<()> {
+        self.flush()?;
+        let samples = self.software_surface(image)?;
+        let groups = (samples.size() / 4).div_ceil(64) as u32;
+        let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
+        let params = uniform(&self.device, &[value, mask, 0, x * 64]);
+        let pipeline = self.software.clear.get_or_insert_with(|| {
+            kernel(
+                &self.device,
+                "Direct3D software sample clear",
+                include_str!("software/surface.wgsl"),
+                "clear_samples",
+            )
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encode(
+            &mut encoder,
+            &self.device,
+            pipeline,
+            &[&samples, &params],
+            [x, groups.div_ceil(x)],
+        );
+        self.queue.submit([encoder.finish()]);
+        image.mark_gpu_write();
+        Ok(())
+    }
+
+    pub(super) fn copy_software_surface(&mut self, source: &Image, dest: &Image) -> Result<()> {
+        if source.sample_count() != SAMPLES
+            || dest.sample_count() != SAMPLES
+            || source.format() != dest.format()
+            || source.bounds() != dest.bounds()
+            || source.id() == dest.id()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let from = self.software_surface(source)?;
+        let to = self.software_surface(dest)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&from, 0, &to, 0, to.size());
+        self.queue.submit([encoder.finish()]);
+        dest.mark_gpu_write();
+        Ok(())
+    }
+
+    pub(super) fn resolve_software_surface(&mut self, source: &Image, dest: &Image) -> Result<()> {
+        if source.sample_count() != SAMPLES
+            || dest.sample_count() != 1
+            || source.format() != dest.format()
+            || source.bounds() != dest.bounds()
+            || !color_format(source.format())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let from = self.software_surface(source)?;
+        let to = self.realize(dest, true)?;
+        let pitch = (dest.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D software color resolve"),
+            size: u64::from(pitch) * u64::from(dest.height()),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let params = uniform(
+            &self.device,
+            &[
+                source.width(),
+                source.height(),
+                pitch / 4,
+                u32::from(source.format().is_srgb()),
+            ],
+        );
+        let pipeline = self.software.resolve.get_or_insert_with(|| {
+            let shader = [RASTER, OUTPUT, COLOR, include_str!("software/resolve.wgsl")].join("\n");
+            kernel(
+                &self.device,
+                "Direct3D software color resolve",
+                &shader,
+                "resolve_samples",
+            )
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encode(
+            &mut encoder,
+            &self.device,
+            pipeline,
+            &[&from, &staging, &params],
+            [source.width().div_ceil(8), source.height().div_ceil(8)],
+        );
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            to.gpu.texture.as_image_copy(),
+            to.gpu.texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        self.mark(dest);
+        Ok(())
+    }
+}

@@ -1,0 +1,471 @@
+use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_format, encode, kernel, uniform};
+use crate::{
+    graphics::{
+        Cull, PixelFormat, Rect, RenderError, StencilState,
+        modern::{
+            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, Pipeline, SoftwareStages,
+            StorageView,
+        },
+        programmable::{Assembly, Blend, FillMode},
+    },
+    shaders::{
+        ShaderStage,
+        dxbc::{ComputeShader, SystemValue},
+    },
+    webgpu::{Renderer, Result},
+};
+use std::{
+    collections::HashMap,
+    fmt::Write,
+    rc::{Rc, Weak},
+};
+
+const PAGE_TRIANGLES: u32 = 128;
+const PRIMITIVE_BYTES: u32 = 320;
+
+#[derive(Default)]
+pub(super) struct State {
+    programs: HashMap<*const Pipeline, (Weak<Pipeline>, Rc<Program>)>,
+    empty: Option<wgpu::Buffer>,
+    reduction: Option<wgpu::ComputePipeline>,
+}
+
+struct Program {
+    capture: Rc<ComputeShader>,
+    input_registers: u32,
+    output_registers: u32,
+    position: u32,
+    setup: wgpu::ComputePipeline,
+    draw: wgpu::ComputePipeline,
+}
+
+impl Program {
+    fn new(device: &wgpu::Device, stages: &SoftwareStages) -> Result<Self> {
+        let vertex = &stages.vertex;
+        let capture = vertex
+            .vertex_capture()
+            .map_err(|_| RenderError::Unsupported)?;
+        let position = vertex
+            .outputs()
+            .iter()
+            .find(|input| input.system_value == SystemValue::Position)
+            .ok_or(RenderError::InvalidCall)?
+            .location;
+        let mut fragment = if let Some(pixel) = &stages.pixel {
+            pixel
+                .software_fragment_source()
+                .map_err(|_| RenderError::Unsupported)?
+        } else {
+            "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32 }
+            fn dx_software_fragment(values:array<vec4<u32>,32>, depth:f32)->DxSoftwareFragment {
+                var result: DxSoftwareFragment; result.survives=true; result.depth=depth; return result;
+            }".to_owned()
+        };
+        fragment.push_str("
+fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>) -> DxSoftwareFragment {
+    let center = raster_interpolate(triangle, pixel, reciprocal);
+    let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
+    let at_sample = raster_interpolate(triangle, sample, reciprocal);
+    var values:array<vec4<u32>,32>;
+");
+        let mut sample_frequency = false;
+        if let Some(pixel) = &stages.pixel {
+            for (input, read, interpolation) in pixel.software_inputs() {
+                let slot = input.location;
+                if input.system_value == SystemValue::Position {
+                    writeln!(
+                        fragment,
+                        "values[{slot}] = bitcast<vec4<u32>>(at_sample.position);"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let output = vertex
+                    .outputs()
+                    .iter()
+                    .find(|output| {
+                        input.semantic.eq_ignore_ascii_case(&output.semantic)
+                            && input.semantic_index == output.semantic_index
+                    })
+                    .ok_or(RenderError::InvalidCall)?;
+                for (lane, mode) in interpolation.into_iter().enumerate() {
+                    if read & (1 << lane) == 0 {
+                        continue;
+                    }
+                    let register = output.location;
+                    if mode == 1 {
+                        writeln!(fragment, "values[{slot}][{lane}] = software_vertex(row, 0u, {register}u)[{lane}];").unwrap();
+                        continue;
+                    }
+                    let weights = match mode {
+                        2 => "center.perspective",
+                        3 => "at_centroid.perspective",
+                        4 => "center.linear",
+                        5 => "at_centroid.linear",
+                        6 => "at_sample.perspective",
+                        7 => "at_sample.linear",
+                        _ => return Err(RenderError::Unsupported),
+                    };
+                    sample_frequency |= mode >= 6;
+                    writeln!(fragment, "values[{slot}][{lane}] = bitcast<u32>(dot({weights}, vec3<f32>(bitcast<f32>(software_vertex(row, 0u, {register}u)[{lane}]), bitcast<f32>(software_vertex(row, 1u, {register}u)[{lane}]), bitcast<f32>(software_vertex(row, 2u, {register}u)[{lane}]))));").unwrap();
+                }
+            }
+        }
+        fragment.push_str("return dx_software_fragment(values, at_sample.position.z);\n}\n");
+        writeln!(
+            fragment,
+            "const SOFTWARE_SAMPLE_FREQUENCY = {sample_frequency};"
+        )
+        .unwrap();
+        let source = [RASTER, OUTPUT, COLOR, &fragment, include_str!("draw.wgsl")].join("\n");
+        let label = "Direct3D software raster";
+        Ok(Self {
+            capture: Rc::new(capture.program),
+            input_registers: capture.input_registers,
+            output_registers: capture.output_registers,
+            position,
+            setup: kernel(device, label, &source, "software_setup"),
+            draw: kernel(device, label, &source, "software_draw"),
+        })
+    }
+}
+
+impl Renderer {
+    pub(in crate::webgpu) fn render_software(
+        &mut self,
+        draw: &Draw<'_>,
+        scissor: Rect,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        if draw.geometry.is_some()
+            || draw.pipeline.topology != Assembly::Triangles
+            || draw.raster.fill != FillMode::Solid
+            || draw.raster.depth_bias != 0
+            || draw.depth_bias_slope != 0.0
+            || draw.alpha_to_coverage
+            || draw.targets[1..].iter().any(Option::is_some)
+            || draw.targets[0].is_some_and(|image| !color_format(image.format()))
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let triangle_count = (draw.range.end - draw.range.start) / 3;
+        let total = triangle_count
+            .checked_mul(draw.instances.end - draw.instances.start)
+            .ok_or(RenderError::Unsupported)?;
+        if total == 0 {
+            return Ok(());
+        }
+        if scopes.iter().any(|scope| scope.size() != 4) {
+            return Err(RenderError::InvalidCall);
+        }
+        let stages = draw
+            .pipeline
+            .software
+            .as_ref()
+            .ok_or(RenderError::Unsupported)?;
+        let key = Rc::as_ptr(draw.pipeline);
+        let state = &mut self.software.draw;
+        let program = if let Some((_, program)) = state.programs.get(&key) {
+            program.clone()
+        } else {
+            state
+                .programs
+                .retain(|_, (owner, _)| owner.strong_count() > 0);
+            let program = Rc::new(Program::new(&self.device, stages)?);
+            state
+                .programs
+                .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
+            program
+        };
+        self.flush()?;
+        let empty = self
+            .software
+            .draw
+            .empty
+            .get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D unused software attachment"),
+                    size: 8,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone();
+        let color = match draw.targets[0] {
+            Some(image) => self.software_surface(image)?,
+            None => empty.clone(),
+        };
+        let depth = match draw.depth {
+            Some(image) => self.software_surface(image)?,
+            None => empty,
+        };
+        let count = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D software passed samples"),
+            size: 8,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let length = total.min(PAGE_TRIANGLES);
+        let input_bytes = (program.input_registers + 1) * 16;
+        let output_bytes = program.output_registers * 16;
+        let input = self.geometry_buffer(length * 3, input_bytes)?;
+        let output = self.geometry_buffer(length * 3, output_bytes)?;
+        let primitives = self.geometry_buffer(length, PRIMITIVE_BYTES)?;
+        let capture_input = self.adopt_buffer_memory(input.clone(), input.size() as u32)?;
+        let capture_output = self.adopt_buffer_memory(output.clone(), output.size() as u32)?;
+        let constants: Vec<_> = draw.constants[0]
+            .iter()
+            .map(|constant| {
+                constant.as_ref().map(|data| match data {
+                    BufferData::Host(bytes) => BufferMemory::new(bytes.clone()),
+                    BufferData::Device(memory) => memory.clone(),
+                })
+            })
+            .collect();
+        let pixel_constants: Vec<_> = draw
+            .pipeline
+            .constant_buffers()
+            .iter()
+            .filter(|buffer| buffer.stage == ShaderStage::Pixel)
+            .map(|buffer| {
+                let memory = draw.constants[1]
+                    .get(buffer.slot as usize)
+                    .and_then(Option::as_ref)
+                    .map(|data| match data {
+                        BufferData::Host(bytes) => BufferMemory::new(bytes.clone()),
+                        BufferData::Device(memory) => memory.clone(),
+                    });
+                let size = u64::from(buffer.registers) * 16;
+                Ok((
+                    buffer.binding(),
+                    size,
+                    self.compute_uniform(memory.as_ref(), size)?,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        let width = draw.attachments().next().unwrap().width();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for first in (0..total).step_by(length as usize) {
+            let triangles = (total - first).min(length);
+            self.assemble_raster_vertices(
+                &mut encoder,
+                draw,
+                program.input_registers,
+                triangles,
+                first,
+                &input,
+            )?;
+            let view = |buffer: &BufferMemory, bytes| {
+                Some(StorageView {
+                    buffer: buffer.clone(),
+                    offset: 0,
+                    size: triangles * 3 * bytes,
+                })
+            };
+            self.prepare_compute(&Dispatch {
+                shader: &program.capture,
+                groups: DispatchGroups::Direct([(triangles * 3).div_ceil(64), 1, 1]),
+                constants: &constants,
+                shader_resources: &[view(&capture_input, input_bytes)],
+                unordered_access: &[view(&capture_output, output_bytes)],
+            })?
+            .encode(&mut encoder);
+            let words = params(
+                draw,
+                scissor,
+                width,
+                triangles,
+                &program,
+                !scopes.is_empty(),
+            );
+            let config = uniform(&self.device, &words);
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            bind(
+                &self.device,
+                &mut pass,
+                &program.setup,
+                &[(0, &output), (1, &primitives), (4, &config)],
+                &[],
+            );
+            pass.dispatch_workgroups(triangles.div_ceil(64), 1, 1);
+            drop(pass);
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            bind(
+                &self.device,
+                &mut pass,
+                &program.draw,
+                &[
+                    (0, &output),
+                    (1, &primitives),
+                    (2, &color),
+                    (3, &depth),
+                    (4, &config),
+                    (5, &count),
+                ],
+                &pixel_constants,
+            );
+            pass.dispatch_workgroups(
+                (scissor.right - scissor.left).div_ceil(8),
+                (scissor.bottom - scissor.top).div_ceil(8),
+                1,
+            );
+        }
+        for scope in scopes {
+            let result = self.realize_buffer_memory(scope)?;
+            let pipeline = self.software.draw.reduction.get_or_insert_with(|| kernel(
+                &self.device, "Direct3D software predicate",
+                "@group(0) @binding(0) var<storage,read> samples:vec2<u32>;
+                 @group(0) @binding(1) var<storage,read_write> answer:atomic<u32>;
+                 @compute @workgroup_size(1) fn reduce(){atomicOr(&answer,u32(any(samples!=vec2<u32>(0u))));}",
+                "reduce"
+            ));
+            encode(
+                &mut encoder,
+                &self.device,
+                pipeline,
+                &[&count, &result],
+                [1, 1],
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        for scope in scopes {
+            self.mark_buffer_memory_written(scope);
+        }
+        self.release_compute_bindings(&program.capture);
+        for image in draw.attachments() {
+            image.mark_gpu_write();
+        }
+        self.stats.batches += 1;
+        self.stats.draws += 1;
+        Ok(())
+    }
+}
+
+fn bind(
+    device: &wgpu::Device,
+    pass: &mut wgpu::ComputePass<'_>,
+    pipeline: &wgpu::ComputePipeline,
+    buffers: &[(u32, &wgpu::Buffer)],
+    constants: &[(u32, u64, wgpu::Buffer)],
+) {
+    let mut entries: Vec<_> = buffers
+        .iter()
+        .map(|&(binding, buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect();
+    entries.extend(
+        constants
+            .iter()
+            .map(|&(binding, size, ref buffer)| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(size),
+                }),
+            }),
+    );
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Direct3D software raster draw"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[]);
+}
+
+fn params(
+    draw: &Draw<'_>,
+    scissor: Rect,
+    width: u32,
+    triangles: u32,
+    program: &Program,
+    count: bool,
+) -> Vec<u32> {
+    let viewport = draw.viewport;
+    let color = draw.color_outputs[0];
+    let depth_format = match draw.depth.map(|image| image.format()) {
+        Some(PixelFormat::Z16) => 1,
+        Some(PixelFormat::Z24S8) => 2,
+        _ => 0,
+    };
+    let stencil = |state: Option<StencilState>| {
+        state.map_or([0; 8], |state| {
+            [
+                1,
+                state.test as u32,
+                draw.stencil_reference,
+                u32::from(state.read_mask),
+                u32::from(state.write_mask),
+                state.fail as u32,
+                state.depth_fail as u32,
+                state.pass as u32,
+            ]
+        })
+    };
+    let blend = |equation: Option<Blend>| {
+        equation.map_or([0; 4], |value| {
+            [
+                value.source as u32,
+                value.destination as u32,
+                value.op as u32,
+                0,
+            ]
+        })
+    };
+    let mut words = Vec::with_capacity(56);
+    words.extend(
+        [
+            viewport.x,
+            viewport.y,
+            viewport.width,
+            viewport.height,
+            viewport.near,
+            viewport.far,
+            0.,
+            0.,
+        ]
+        .map(f32::to_bits),
+    );
+    words.extend([scissor.left, scissor.top, scissor.right, scissor.bottom]);
+    words.extend([
+        triangles,
+        program.output_registers,
+        program.position,
+        SAMPLES,
+    ]);
+    words.extend([
+        width,
+        match draw.raster.cull {
+            Cull::None => 0,
+            Cull::Clockwise => 1,
+            Cull::CounterClockwise => 2,
+        },
+        draw.raster.sample_mask,
+        u32::from(count),
+    ]);
+    words.extend([
+        depth_format,
+        draw.raster.depth_test as u32,
+        u32::from(draw.raster.depth_write),
+        u32::from(draw.pipeline.writes_depth()),
+    ]);
+    words.extend(stencil(draw.raster.stencil));
+    words.extend(stencil(draw.raster.ccw_stencil.or(draw.raster.stencil)));
+    words.extend([
+        u32::from(draw.targets[0].is_some()),
+        if draw.targets[0].is_some_and(|target| target.format().is_srgb()) {
+            4
+        } else {
+            2
+        },
+        u32::from(color.write_mask & draw.pipeline.pixel_target_write_masks()[0]),
+        u32::from(color.blend.is_some()),
+    ]);
+    words.extend(blend(color.blend.map(|values| values[0])));
+    words.extend(blend(color.blend.map(|values| values[1])));
+    words.extend(draw.blend_constant.map(f32::to_bits));
+    words
+}

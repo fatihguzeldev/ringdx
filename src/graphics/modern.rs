@@ -207,6 +207,13 @@ impl ConstantBuffer {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+pub(crate) struct SoftwareStages {
+    pub vertex: Rc<crate::shaders::dxbc::Shader>,
+    pub pixel: Option<Rc<crate::shaders::dxbc::Shader>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pipeline {
     pub(crate) source: Rc<str>,
@@ -224,6 +231,8 @@ pub struct Pipeline {
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) software: Option<SoftwareStages>,
 }
 
 impl Pipeline {
@@ -238,6 +247,8 @@ impl Pipeline {
             topology,
             varying_count: program.varying_count(),
             draw_ids: [program.uses_vertex_id(), program.uses_instance_id()],
+            #[cfg(target_arch = "wasm32")]
+            software: None,
             textures: program.textures().to_vec(),
             samplers: program.samplers().to_vec(),
             sample_pairs: program.sample_pairs().to_vec(),
@@ -343,6 +354,7 @@ pub struct TextureSupport {
     pub blendable: bool,
     pub depth_stencil: bool,
     pub sample_count_four: bool,
+    pub sample_count_eight: bool,
     pub multisample_resolve: bool,
     pub multisample_load: bool,
     pub cpu_lockable: bool,

@@ -42,6 +42,7 @@ mod browser {
     include!("modern_texture_shapes.rs");
     include!("modern_outputs.rs");
     include!("software_raster.rs");
+    include!("software_msaa.rs");
     include!("tessellation.rs");
     include!("modern_occlusion.rs");
     include!("modern_null_input.rs");

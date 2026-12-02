@@ -1,0 +1,201 @@
+struct SoftwarePrimitive {
+    polygon: array<RasterVertex, 9>,
+    bounds: vec4<i32>,
+    lengths: vec4<u32>,
+}
+
+struct SoftwareParams {
+    viewport: vec4<f32>,
+    depth_range: vec4<f32>,
+    scissor: vec4<u32>,
+    geometry: vec4<u32>,
+    draw_state: vec4<u32>,
+    depth_state: vec4<u32>,
+    front_stencil: vec4<u32>,
+    front_ops: vec4<u32>,
+    back_stencil: vec4<u32>,
+    back_ops: vec4<u32>,
+    color_state: vec4<u32>,
+    rgb: vec4<u32>,
+    alpha: vec4<u32>,
+    constant_color: vec4<f32>,
+}
+
+@group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> primitives: array<SoftwarePrimitive>;
+@group(0) @binding(2) var<storage, read_write> target_color: array<u32>;
+@group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
+@group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
+@group(0) @binding(5) var<storage, read_write> sample_count: array<atomic<u32>, 2>;
+var<workgroup> tile_count: atomic<u32>;
+
+fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
+    return captured[(primitive * 3u + corner) * draw_params.geometry.y + slot];
+}
+
+@compute @workgroup_size(64)
+fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
+    let row = id.x + id.y * grid.x * 64u;
+    if row >= draw_params.geometry.x { return; }
+    let position_slot = draw_params.geometry.z;
+    let clipped = raster_clip(array<vec4<f32>, 3>(
+        bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
+        bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)),
+        bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
+    ), true);
+    var result: SoftwarePrimitive;
+    result.lengths.x = clipped.len;
+    var minimum = vec2<i32>(2147483647);
+    var maximum = vec2<i32>(-2147483647);
+    for (var i = 0u; i < clipped.len; i++) {
+        let vertex = raster_project(clipped.vertices[i], draw_params.viewport, draw_params.depth_range.xy);
+        result.polygon[i] = vertex;
+        minimum = min(minimum, vertex.xy);
+        maximum = max(maximum, vertex.xy);
+    }
+    result.bounds = vec4<i32>(minimum, maximum);
+    primitives[row] = result;
+}
+
+fn software_stencil(clockwise: bool) -> RasterStencil {
+    let state = select(draw_params.back_stencil, draw_params.front_stencil, clockwise);
+    let ops = select(draw_params.back_ops, draw_params.front_ops, clockwise);
+    return RasterStencil(state.x != 0u, state.y, state.z, state.w, ops.x, ops.y, ops.z, ops.w);
+}
+
+fn software_unpack_color(bits: u32) -> vec4<u32> {
+    return (vec4<u32>(bits) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
+}
+
+fn software_pack_color(color: vec4<u32>) -> u32 {
+    return color.r | (color.g << 8u) | (color.b << 16u) | (color.a << 24u);
+}
+
+fn software_pixel(at: vec2<u32>) -> u32 {
+    let pixel = at + draw_params.scissor.xy;
+    if any(pixel >= draw_params.scissor.zw) { return 0u; }
+    let center = vec2<i32>(pixel) * 256 + 128;
+    let samples = draw_params.geometry.w;
+    let full_mask = (1u << samples) - 1u;
+    let base = (pixel.x + pixel.y * draw_params.draw_state.x) * samples;
+    let has_color = draw_params.color_state.x != 0u;
+    let depth_format = draw_params.depth_state.x;
+    let has_depth = depth_format != RASTER_DEPTH_NONE;
+    var colors: array<vec4<u32>, 8>;
+    var depths: array<RasterDepthStencilSample, 8>;
+    for (var i = 0u; i < samples; i++) {
+        if has_color { colors[i] = software_unpack_color(target_color[base + i]); }
+        if has_depth {
+            let raw = target_depth[base + i];
+            depths[i] = RasterDepthStencilSample(raw & 0xffffffu, raw >> 24u);
+        }
+    }
+    var passed = 0u;
+    for (var row = 0u; row < draw_params.geometry.x; row++) {
+        let primitive = primitives[row];
+        if primitive.lengths.x < 3u
+            || any(center + 128 < primitive.bounds.xy)
+            || any(center - 128 > primitive.bounds.zw) {
+            continue;
+        }
+        let position = draw_params.geometry.z;
+        let original_w = vec3<f32>(
+            bitcast<f32>(software_vertex(row, 0u, position).w),
+            bitcast<f32>(software_vertex(row, 1u, position).w),
+            bitcast<f32>(software_vertex(row, 2u, position).w)
+        );
+        var whole_coverage = 0u;
+        var triangle_for_sample: array<u32, 8>;
+        var representative: RasterTriangle;
+        for (var i = 2u; i < primitive.lengths.x; i++) {
+            let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+            let cull = draw_params.draw_state.y;
+            if (cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise) { continue; }
+            let covered = raster_coverage(triangle, vec2<i32>(pixel), samples);
+            if covered == 0u { continue; }
+            if whole_coverage == 0u { representative = triangle; }
+            whole_coverage |= covered;
+            var bits = covered;
+            while bits != 0u {
+                let index = firstTrailingBit(bits);
+                bits &= bits - 1u;
+                triangle_for_sample[index] = i;
+            }
+        }
+        var covered = whole_coverage & draw_params.draw_state.z;
+        if covered == 0u { continue; }
+        let centroid = select(
+            raster_sample(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
+            center, covered == full_mask
+        );
+        let stencil = software_stencil(representative.clockwise);
+        let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
+        var incoming_depth: array<f32, 8>;
+        var shader_colors: array<vec4<u32>, 8>;
+        let sample_frequency = SOFTWARE_SAMPLE_FREQUENCY;
+        var pixel_result: DxSoftwareFragment;
+        if !sample_frequency {
+            pixel_result = software_fragment(row, representative, original_w, center, centroid, center);
+            if !pixel_result.survives { continue; }
+            shader_colors[0] = pixel_result.colors[0];
+        }
+        var remaining = covered;
+        while remaining != 0u {
+            let index = firstTrailingBit(remaining);
+            let bit = 1u << index;
+            remaining &= remaining - 1u;
+            let i = triangle_for_sample[index];
+            let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+            let location = raster_sample(vec2<i32>(pixel), samples, index);
+            if sample_frequency {
+                let result = software_fragment(row, triangle, original_w, center, centroid, location);
+                if !result.survives {
+                    covered &= ~bit;
+                    continue;
+                }
+                shader_colors[index] = result.colors[0];
+                incoming_depth[index] = result.depth;
+            } else {
+                incoming_depth[index] = pixel_result.depth;
+            }
+            if draw_params.depth_state.w == 0u {
+                incoming_depth[index] = raster_depth_at(triangle, location);
+            }
+        }
+        let visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
+        passed += countOneBits(visible);
+        if has_color {
+            let state = RasterColorState(
+                RasterColorFormat(draw_params.color_state.y, vec4<u32>(8u)),
+                draw_params.color_state.z, draw_params.color_state.w != 0u,
+                RasterBlend(draw_params.rgb.x, draw_params.rgb.y, draw_params.rgb.z),
+                RasterBlend(draw_params.alpha.x, draw_params.alpha.y, draw_params.alpha.z),
+                draw_params.constant_color
+            );
+            raster_merge_fragment_color(visible, shader_colors, sample_frequency, state, &colors);
+        }
+    }
+    for (var i = 0u; i < samples; i++) {
+        if has_color { target_color[base + i] = software_pack_color(colors[i]); }
+        if has_depth { target_depth[base + i] = depths[i].depth | (depths[i].stencil << 24u); }
+    }
+    return passed;
+}
+
+@compute @workgroup_size(8, 8)
+fn software_draw(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane_index: u32) {
+    let passed = software_pixel(id.xy);
+    if draw_params.draw_state.w != 0u {
+        if lane_index == 0u { atomicStore(&tile_count, 0u); }
+        workgroupBarrier();
+        if passed != 0u { atomicAdd(&tile_count, passed); }
+        workgroupBarrier();
+        if lane_index == 0u {
+            let sum = atomicLoad(&tile_count);
+            let old = atomicAdd(&sample_count[0], sum);
+            if old > 0xffffffffu - sum {
+                atomicAdd(&sample_count[1], 1u);
+            }
+        }
+    }
+}

@@ -21,6 +21,7 @@ mod image;
 mod indexed;
 mod packed;
 mod pipeline;
+mod software;
 mod static_vertices;
 mod stream;
 mod typed;
@@ -128,6 +129,7 @@ pub struct Renderer {
     batch: Option<Batch>,
     program: programmable::State,
     modern: modern::State,
+    software: software::State,
     compute: compute::State,
     geometry: geometry::State,
     modern_buffers: modern_buffers::Buffers,
@@ -272,6 +274,7 @@ impl Renderer {
             batch: None,
             program: Default::default(),
             modern: Default::default(),
+            software: Default::default(),
             compute: Default::default(),
             geometry: Default::default(),
             modern_buffers: Default::default(),
@@ -351,6 +354,7 @@ impl Renderer {
             || self.modern.pending_use(id)
     }
     fn prune_images(&mut self) -> Result<()> {
+        self.software.prune();
         self.indexed.prune(&self.queue);
         let expired = |r: &Resident| r.owner.upgrade().is_none();
         if self
@@ -783,7 +787,16 @@ impl Render for Renderer {
         use wgpu::TextureFormatFeatureFlags as Flags;
         let multisample =
             |format: wgpu::TextureFormat| format.guaranteed_format_features(features).flags;
-        // WebGPU may compare depth24plus-stencil8 values at float32 precision.
+        // Native WebGPU may compare D24 at float32 precision. The software
+        // multisample attachment has explicit 24-bit depth and 8-bit stencil.
+        if format == PixelFormat::Z24S8 {
+            return TextureSupport {
+                texture_2d: true,
+                depth_stencil: true,
+                sample_count_eight: true,
+                ..Default::default()
+            };
+        }
         let depth_format = match format {
             PixelFormat::Z16 => Some(wgpu::TextureFormat::Depth16Unorm),
             PixelFormat::Z32Float => Some(wgpu::TextureFormat::Depth32Float),
@@ -798,6 +811,7 @@ impl Render for Renderer {
                 texture_2d: true,
                 depth_stencil: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
+                sample_count_eight: format == wgpu::TextureFormat::Depth16Unorm,
                 ..Default::default()
             };
         }
@@ -824,6 +838,7 @@ impl Render for Renderer {
             blendable: true,
             depth_stencil: false,
             sample_count_four: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+            sample_count_eight: software::format_supported(format),
             multisample_resolve: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             multisample_load: color.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
             cpu_lockable: true,
@@ -1173,6 +1188,9 @@ impl Render for Renderer {
         if z.is_none() && stencil.is_none() {
             return Ok(());
         }
+        if depth.sample_count() == software::SAMPLES {
+            return self.clear_software_depth(depth, z, stencil);
+        }
         self.flush()?;
         let overwrite = z.is_some() && (stencil.is_some() || !depth.format().has_stencil());
         let resource = self.realize(depth, overwrite)?;
@@ -1234,6 +1252,13 @@ impl Render for Renderer {
         }
         if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
             return Ok(());
+        }
+        if clear.target.sample_count() == software::SAMPLES {
+            if clear.depth.is_some() || !clear.rects.is_empty() {
+                return Err(RenderError::Unsupported);
+            }
+            return self
+                .clear_software_color(clear.target, clear.color.ok_or(RenderError::InvalidCall)?);
         }
         if typed.is_some() {
             if clear.depth.is_some() || !clear.rects.is_empty() {

@@ -240,14 +240,14 @@ const TEXTURE_FORMATS: [(u32, PixelFormat); 67] = [
 #[derive(Clone, Copy)]
 pub(super) struct FormatSupport {
     modern_draw: bool,
-    textures: [u32; TEXTURE_FORMATS.len()],
+    textures: [(u32, bool); TEXTURE_FORMATS.len()],
 }
 
 impl Default for FormatSupport {
     fn default() -> Self {
         Self {
             modern_draw: false,
-            textures: [0; TEXTURE_FORMATS.len()],
+            textures: [(0, false); TEXTURE_FORMATS.len()],
         }
     }
 }
@@ -256,8 +256,10 @@ impl FormatSupport {
     pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
         Self {
             modern_draw: renderer.supports_modern_draw(),
-            textures: TEXTURE_FORMATS
-                .map(|(_, format)| texture_roles(renderer.modern_texture_support(format))),
+            textures: TEXTURE_FORMATS.map(|(_, format)| {
+                let support = renderer.modern_texture_support(format);
+                (texture_roles(support), support.sample_count_eight)
+            }),
         }
     }
 
@@ -265,7 +267,14 @@ impl FormatSupport {
         TEXTURE_FORMATS
             .iter()
             .position(|&(_, known)| known == format)
-            .map_or(0, |i| self.textures[i])
+            .map_or(0, |i| self.textures[i].0)
+    }
+
+    pub(super) fn supports_eight(&self, format: PixelFormat) -> bool {
+        TEXTURE_FORMATS
+            .iter()
+            .zip(self.textures)
+            .any(|(&(_, known), (_, available))| known == format && available)
     }
 
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
@@ -274,7 +283,7 @@ impl FormatSupport {
             .enumerate()
             .find(|(_, (id, _))| *id == format)
             .map_or(0, |(index, (_, format))| {
-                let mut roles = self.textures[index];
+                let mut roles = self.textures[index].0;
                 if level.is_some_and(|level| level <= FeatureLevel::Level9_3) {
                     roles &= !(FORMAT_TEXTURE1D | FORMAT_MULTISAMPLE_LOAD);
                 }
@@ -353,6 +362,14 @@ impl Device {
         let available = match sample_count {
             1 => support & (FORMAT_RENDER_TARGET | FORMAT_DEPTH_STENCIL) != 0,
             4 => support & FORMAT_MULTISAMPLE_RENDERTARGET != 0,
+            8 => {
+                self.feature_level()
+                    .is_none_or(|level| level > FeatureLevel::Level9_3)
+                    && TEXTURE_FORMATS
+                        .iter()
+                        .zip(self.2.formats.textures)
+                        .any(|(&(dxgi, _), (_, available))| dxgi == format && available)
+            }
             _ => false,
         };
         Ok(u32::from(available))

@@ -576,6 +576,15 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn supports_counted_occlusion(&self) -> bool {
+        false
+    }
+    fn finish_counted_occlusion(
+        &mut self,
+        _scope: &super::modern::BufferMemory,
+    ) -> Result<GpuOcclusionCount, RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn finish_occlusion(
         &mut self,
         _scope: &super::modern::BufferMemory,
@@ -703,6 +712,19 @@ impl GpuTimestamp {
     pub fn finish(&self, value: Result<u64, RenderError>) {
         let _ = self.0.set(value);
     }
+    pub fn read(&self) -> Option<Result<u64, RenderError>> {
+        self.0.get().copied()
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct GpuOcclusionCount(std::sync::Arc<std::sync::OnceLock<Result<u64, RenderError>>>);
+
+impl GpuOcclusionCount {
+    pub fn finish(&self, value: Result<u64, RenderError>) {
+        let _ = self.0.set(value);
+    }
+
     pub fn read(&self) -> Option<Result<u64, RenderError>> {
         self.0.get().copied()
     }

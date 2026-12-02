@@ -466,7 +466,9 @@ impl ImmediateContext {
         let Some(prepared) = self.context_state().prepared(false)? else {
             return Ok(());
         };
-        let draw = prepared.packet(None, 0..0, 0, 0..0);
+        let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let mut draw = prepared.packet(None, 0..0, 0, 0..0);
+        draw.occlusion_counts = &active_counts;
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
             .draw_modern_auto(&draw, &cursor, offset_stride_capacity, &scopes)
@@ -515,7 +517,9 @@ impl ImmediateContext {
         } else {
             None
         };
-        let draw = prepared.packet(indices, 0..0, 0, 0..0);
+        let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let mut draw = prepared.packet(indices, 0..0, 0, 0..0);
+        draw.occlusion_counts = &active_counts;
         let scopes = self.context_state().occlusion.borrow().clone();
         renderer
             .draw_modern_indirect(&draw, &arguments.1.memory, offset, &scopes)
@@ -553,7 +557,9 @@ impl ImmediateContext {
         } else {
             (None, range)
         };
-        let draw = prepared.packet(indices, range, base_vertex.unwrap_or(0), instances);
+        let active_counts = self.context_state().counted_occlusion.borrow().clone();
+        let mut draw = prepared.packet(indices, range, base_vertex.unwrap_or(0), instances);
+        draw.occlusion_counts = &active_counts;
         let scopes = {
             let active = self.context_state().occlusion.borrow();
             (!active.is_empty()).then(|| active.clone())
@@ -580,6 +586,7 @@ impl PreparedDraw {
             }),
             depth: self.depth.as_ref().map(|depth| depth.image()),
             pipeline: &self.pipeline,
+            occlusion_counts: &[],
             geometry: self.geometry.as_ref().map(|pass| modern::GeometryDraw {
                 pipeline: &pass.plan,
                 vertex_constants: &pass.vertex_constants,

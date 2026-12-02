@@ -1,12 +1,14 @@
 use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use crate::graphics::TypedFormat as Typed;
 use crate::graphics::{
-    BlitCompletion, CompressedFormat as Bc, GpuPredicate, GpuTimestamp, PixelFormat, Renderer,
-    modern::TextureSupport,
+    BlitCompletion, CompressedFormat as Bc, GpuOcclusionCount, GpuPredicate, GpuTimestamp,
+    PixelFormat, Renderer, modern::TextureSupport,
 };
 use std::{cell::RefCell, rc::Rc};
 
+mod counted;
 mod occlusion;
+pub use counted::OcclusionQuery;
 mod order;
 mod timing;
 pub use occlusion::OcclusionPredicate;
@@ -18,6 +20,7 @@ pub(super) struct QueryOrder {
     timestamp: order::Order<GpuTimestamp>,
     disjoint: order::Order<timing::DisjointMarkers>,
     occlusion: order::Order<GpuPredicate>,
+    counted_occlusion: order::Order<GpuOcclusionCount>,
 }
 
 impl order::Marker for BlitCompletion {
@@ -33,6 +36,12 @@ impl order::Marker for GpuTimestamp {
 }
 
 impl order::Marker for GpuPredicate {
+    fn ready(&self) -> bool {
+        self.read().is_some()
+    }
+}
+
+impl order::Marker for GpuOcclusionCount {
     fn ready(&self) -> bool {
         self.read().is_some()
     }

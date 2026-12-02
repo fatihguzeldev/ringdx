@@ -338,3 +338,184 @@ fn timestamp_queries_follow_markers_and_flag_clock_discontinuities() {
     assert_eq!(context.get_timestamp_data(&point), Ok(Some(350)));
     assert_eq!(context.get_timestamp_data(&later), Ok(Some(400)));
 }
+
+#[test]
+fn counted_queries_keep_u64_results_in_issue_order_and_replay_fresh_scopes() {
+    use crate::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, InputElement, Texture2DDesc, TextureBind,
+            TextureUsage, test_dxbc as fixtures,
+        },
+        graphics::{
+            modern::{self, Viewport},
+            programmable::Assembly,
+        },
+    };
+
+    #[derive(Default)]
+    struct Counter {
+        pending: Vec<(u64, u64, GpuOcclusionCount)>,
+        fail: bool,
+    }
+
+    impl Renderer for Counter {
+        fn supports_counted_occlusion(&self) -> bool {
+            true
+        }
+
+        fn finish_counted_occlusion(
+            &mut self,
+            scope: &modern::BufferMemory,
+        ) -> std::result::Result<GpuOcclusionCount, RenderError> {
+            let bytes = scope.cpu_contents().unwrap();
+            let count = u64::from_le_bytes(bytes.as_ref().try_into().unwrap());
+            let marker = GpuOcclusionCount::default();
+            self.pending.push((scope.id(), count, marker.clone()));
+            Ok(marker)
+        }
+
+        fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> std::result::Result<(), RenderError> {
+            if self.fail {
+                return Err(RenderError::Unsupported);
+            }
+            for scope in draw.occlusion_counts {
+                let bytes = scope.cpu_contents().unwrap();
+                let old = u64::from_le_bytes(bytes.as_ref().try_into().unwrap());
+                scope.replace_cpu_contents(Rc::from((old + 0x1_0000_0001).to_le_bytes()));
+            }
+            Ok(())
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    assert!(matches!(
+        device(&Cpu::default()).create_occlusion_query(),
+        Err(Error::UNSUPPORTED)
+    ));
+    let mut renderer = Counter::default();
+    let dev = device(&renderer);
+    let ctx = dev.immediate_context();
+    let first = dev.create_occlusion_query().unwrap();
+    let second = dev.create_occlusion_query().unwrap();
+    assert_eq!(
+        ctx.get_occlusion_query_data(&first),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(
+        ctx.end_occlusion_query(&mut renderer, &first),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(
+        ctx.begin_occlusion_query(&device(&renderer).create_occlusion_query().unwrap()),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let texture = dev
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let view = dev.create_render_target_view(&texture).unwrap();
+    let vertex = dev
+        .create_vertex_shader(&fixtures::vertex_shader())
+        .unwrap();
+    let element = |semantic, offset| InputElement {
+        semantic,
+        semantic_index: 0,
+        format: modern::VertexFormat::Float4,
+        slot: 0,
+        offset,
+        per_instance: false,
+    };
+    let layout = dev
+        .create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &vertex)
+        .unwrap();
+    let geometry = dev
+        .create_buffer(
+            BufferDesc {
+                byte_width: 96,
+                bind: BufferBind::VERTEX,
+                usage: BufferUsage::Immutable,
+            },
+            Some(&[0; 96]),
+        )
+        .unwrap();
+    let viewport = Viewport {
+        x: 0.,
+        y: 0.,
+        width: 4.,
+        height: 4.,
+        near: 0.,
+        far: 1.,
+    };
+
+    let mut deferred = dev.create_deferred_context().unwrap();
+    deferred.set_vertex_shader(Some(&vertex)).unwrap();
+    deferred.set_input_layout(Some(&layout)).unwrap();
+    deferred
+        .set_vertex_buffer(0, Some(&geometry), 32, 0)
+        .unwrap();
+    deferred.set_render_target(Some(&view)).unwrap();
+    deferred.set_viewport(Some(viewport)).unwrap();
+    deferred.set_topology(Some(Assembly::Triangles)).unwrap();
+    deferred.begin_occlusion_query(&first).unwrap();
+    assert_eq!(
+        deferred.begin_occlusion_query(&first),
+        Err(Error::INVALID_CALL)
+    );
+    deferred.draw(3, 0).unwrap();
+    deferred.begin_occlusion_query(&second).unwrap();
+    deferred.draw(3, 0).unwrap();
+    deferred.end_occlusion_query(&first).unwrap();
+    let commands = deferred.finish_command_list().unwrap();
+
+    ctx.begin_occlusion_query(&first).unwrap();
+    assert_eq!(
+        ctx.execute_command_list(&mut renderer, &commands),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(ctx.get_occlusion_query_data(&first), Ok(None));
+    ctx.end_occlusion_query(&mut renderer, &first).unwrap();
+    renderer.pending[0].2.finish(Ok(0));
+    assert_eq!(ctx.get_occlusion_query_data(&first), Ok(Some(0)));
+
+    renderer.fail = true;
+    assert_eq!(
+        ctx.execute_command_list(&mut renderer, &commands),
+        Err(Error::UNSUPPORTED)
+    );
+    assert_eq!(
+        ctx.get_occlusion_query_data(&first),
+        Err(Error::INVALID_CALL)
+    );
+    renderer.fail = false;
+
+    for start in [1, 3] {
+        ctx.execute_command_list(&mut renderer, &commands).unwrap();
+        let earlier = &renderer.pending[start];
+        let later = &renderer.pending[start + 1];
+        assert_ne!(earlier.0, later.0);
+        assert_eq!(earlier.1, 0x2_0000_0002);
+        assert_eq!(later.1, 0x1_0000_0001);
+        later.2.finish(Ok(later.1));
+        assert_eq!(ctx.get_occlusion_query_data(&second), Ok(None));
+        earlier.2.finish(Ok(earlier.1));
+        assert_eq!(ctx.get_occlusion_query_data(&first), Ok(Some(earlier.1)));
+        assert_eq!(ctx.get_occlusion_query_data(&second), Ok(Some(later.1)));
+    }
+    assert_ne!(renderer.pending[1].0, renderer.pending[3].0);
+}

@@ -32,7 +32,8 @@ pub use context::{
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use geometry::GeometryShader;
 pub use queries::{
-    EventQuery, OcclusionPredicate, TimestampDisjointData, TimestampDisjointQuery, TimestampQuery,
+    EventQuery, OcclusionPredicate, OcclusionQuery, TimestampDisjointData, TimestampDisjointQuery,
+    TimestampQuery,
 };
 pub use resources::{
     Buffer, BufferBind, BufferDesc, BufferLayout, BufferMapping, BufferUsage, CpuAccess, MapMode,

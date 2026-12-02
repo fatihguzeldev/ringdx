@@ -397,6 +397,7 @@ pub struct Draw<'a> {
     pub depth: Option<&'a Image>,
     pub pipeline: &'a Rc<Pipeline>,
     pub geometry: Option<GeometryDraw<'a>>,
+    pub occlusion_counts: &'a [BufferMemory],
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<VertexStream>],
     pub constants: [&'a [Option<BufferData>]; 2],

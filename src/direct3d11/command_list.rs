@@ -1,9 +1,9 @@
 use super::{
     BlendState, Buffer, BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader,
     DepthStencilState, DepthStencilView, Device, Error, EventQuery, FeatureLevel, GeometryShader,
-    ImmediateContext, InputLayout, OcclusionPredicate, PixelShader, RasterizerState,
-    RenderTargetView, Result, SamplerState, ShaderResourceView, Texture2D, TextureData,
-    TimestampQuery, VertexShader,
+    ImmediateContext, InputLayout, OcclusionPredicate, OcclusionQuery, PixelShader,
+    RasterizerState, RenderTargetView, Result, SamplerState, ShaderResourceView, Texture2D,
+    TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
     resources::BufferStorage,
     stream_output,
@@ -28,6 +28,8 @@ enum Command {
     Timestamp(TimestampQuery),
     BeginOcclusion(OcclusionPredicate),
     EndOcclusion(OcclusionPredicate),
+    BeginCountedOcclusion(OcclusionQuery),
+    EndCountedOcclusion(OcclusionQuery),
     StreamOutputs(stream_output::Targets),
 }
 
@@ -52,13 +54,16 @@ pub struct DeferredContext {
     snapshot: Option<Rc<Bindings>>,
     commands: Vec<Command>,
     open_predicates: Vec<OcclusionPredicate>,
+    open_counted: Vec<OcclusionQuery>,
     predicate_starts: Vec<usize>,
+    counted_starts: Vec<usize>,
 }
 
 struct Recording {
     device: Device,
     commands: Vec<Command>,
     predicate_starts: Vec<usize>,
+    counted_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -75,7 +80,9 @@ impl Device {
             snapshot: None,
             commands: Vec::new(),
             open_predicates: Vec::new(),
+            open_counted: Vec::new(),
             predicate_starts: Vec::new(),
+            counted_starts: Vec::new(),
         })
     }
 }
@@ -177,6 +184,36 @@ impl DeferredContext {
             .ok_or(Error::INVALID_CALL)?;
         self.record(Command::EndOcclusion(predicate.clone()))?;
         self.open_predicates.swap_remove(slot);
+        Ok(())
+    }
+
+    pub fn begin_occlusion_query(&mut self, query: &OcclusionQuery) -> Result<()> {
+        self.context.check_occlusion_query(query)?;
+        if self.open_counted.iter().any(|open| open.same_object(query)) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.open_counted
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.counted_starts
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let start = self.commands.len();
+        self.record(Command::BeginCountedOcclusion(query.clone()))?;
+        self.counted_starts.push(start);
+        self.open_counted.push(query.clone());
+        Ok(())
+    }
+
+    pub fn end_occlusion_query(&mut self, query: &OcclusionQuery) -> Result<()> {
+        self.context.check_occlusion_query(query)?;
+        let slot = self
+            .open_counted
+            .iter()
+            .position(|open| open.same_object(query))
+            .ok_or(Error::INVALID_CALL)?;
+        self.record(Command::EndCountedOcclusion(query.clone()))?;
+        self.open_counted.remove(slot);
         Ok(())
     }
 
@@ -339,17 +376,23 @@ impl DeferredContext {
     pub fn finish_command_list_with_state(&mut self, restore_state: bool) -> Result<CommandList> {
         self.context.0.dxgi_device().check_live()?;
         self.commands
-            .try_reserve(self.open_predicates.len())
+            .try_reserve(self.open_predicates.len() + self.open_counted.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         if !restore_state {
             self.clear_state()?;
         }
         self.commands
             .extend(self.open_predicates.drain(..).map(Command::EndOcclusion));
+        self.commands.extend(
+            self.open_counted
+                .drain(..)
+                .map(Command::EndCountedOcclusion),
+        );
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             commands: std::mem::take(&mut self.commands),
             predicate_starts: std::mem::take(&mut self.predicate_starts),
+            counted_starts: std::mem::take(&mut self.counted_starts),
         })))
     }
 
@@ -399,6 +442,15 @@ deferred_bindings! {
 }
 
 impl Recording {
+    fn counted_queries(&self) -> impl Iterator<Item = &OcclusionQuery> {
+        self.counted_starts.iter().map(|&start| {
+            let Command::BeginCountedOcclusion(query) = &self.commands[start] else {
+                unreachable!()
+            };
+            query
+        })
+    }
+
     fn predicates(&self) -> impl Iterator<Item = &OcclusionPredicate> {
         self.predicate_starts.iter().map(|&start| {
             let Command::BeginOcclusion(predicate) = &self.commands[start] else {
@@ -439,7 +491,9 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         let recording = &commands.0;
-        if recording.predicates().any(OcclusionPredicate::is_active) {
+        if recording.predicates().any(OcclusionPredicate::is_active)
+            || recording.counted_queries().any(OcclusionQuery::is_active)
+        {
             return Err(Error::INVALID_CALL);
         }
         let mut previous = std::mem::take(&mut *self.context_state().bindings.borrow_mut());
@@ -447,6 +501,9 @@ impl ImmediateContext {
         if result.is_err() {
             for predicate in recording.predicates() {
                 self.abandon_occlusion_predicate(predicate);
+            }
+            for query in recording.counted_queries() {
+                self.abandon_occlusion_query(query);
             }
         }
         *self.context_state().bindings.borrow_mut() = if restore_state {
@@ -472,6 +529,8 @@ impl ImmediateContext {
                 Command::EndOcclusion(predicate) => {
                     self.end_occlusion_predicate(renderer, predicate)?
                 }
+                Command::BeginCountedOcclusion(query) => self.begin_occlusion_query(query)?,
+                Command::EndCountedOcclusion(query) => self.end_occlusion_query(renderer, query)?,
                 Command::Execute(state, work) => {
                     if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
                         *self.context_state().bindings.borrow_mut() = state.as_ref().clone();

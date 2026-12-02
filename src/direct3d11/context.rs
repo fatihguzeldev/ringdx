@@ -38,6 +38,7 @@ pub(super) struct ContextState {
     null_index_data: RefCell<Option<crate::graphics::modern::BufferMemory>>,
     pub(super) query_order: RefCell<super::queries::QueryOrder>,
     pub(super) occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
+    pub(super) counted_occlusion: RefCell<Rc<Vec<crate::graphics::modern::BufferMemory>>>,
 }
 
 impl ContextState {
@@ -52,6 +53,7 @@ impl ContextState {
             null_index_data: RefCell::default(),
             query_order: RefCell::default(),
             occlusion: RefCell::default(),
+            counted_occlusion: RefCell::default(),
         }
     }
 

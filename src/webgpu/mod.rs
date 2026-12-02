@@ -877,6 +877,13 @@ impl Render for Renderer {
         self.render_auto(draw, cursor, offset_stride_capacity, scopes)
     }
 
+    fn finish_counted_occlusion(
+        &mut self,
+        scope: &crate::graphics::modern::BufferMemory,
+    ) -> Result<crate::graphics::GpuOcclusionCount> {
+        self.read_counted_occlusion(scope)
+    }
+
     fn finish_occlusion(
         &mut self,
         scope: &crate::graphics::modern::BufferMemory,

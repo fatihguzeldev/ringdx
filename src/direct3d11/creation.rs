@@ -92,6 +92,7 @@ pub(super) struct Profile {
     pub(super) queue_completion: bool,
     pub(super) timestamp_frequency: Option<u64>,
     pub(super) occlusion_predicates: bool,
+    pub(super) counted_occlusion: bool,
 }
 
 impl Profile {
@@ -101,6 +102,7 @@ impl Profile {
             queue_completion: renderer.supports_queue_completion(),
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
             occlusion_predicates: renderer.supports_occlusion_predicates(),
+            counted_occlusion: renderer.supports_counted_occlusion(),
             ..Self::default()
         }
     }

@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::graphics::{GpuPredicate, RenderError, modern::BufferMemory};
+use crate::graphics::{GpuOcclusionCount, GpuPredicate, RenderError, modern::BufferMemory};
 
 const RUNS: u32 = 4096;
 const QUERY_SIZE: u64 = 8;
@@ -176,7 +176,35 @@ impl Renderer {
         &mut self,
         scope: &BufferMemory,
     ) -> Result<GpuPredicate> {
-        if u64::from(scope.size()) != PREDICATE_SIZE {
+        let marker = GpuPredicate::default();
+        let ready = marker.clone();
+        self.map_occlusion(scope, 4, move |result| {
+            ready.finish(
+                result.map(|bytes| u32::from_le_bytes(bytes[..4].try_into().unwrap()) != 0),
+            );
+        })?;
+        Ok(marker)
+    }
+
+    pub(in crate::webgpu) fn read_counted_occlusion(
+        &mut self,
+        scope: &BufferMemory,
+    ) -> Result<GpuOcclusionCount> {
+        let marker = GpuOcclusionCount::default();
+        let ready = marker.clone();
+        self.map_occlusion(scope, 8, move |result| {
+            ready.finish(result.map(u64::from_le_bytes));
+        })?;
+        Ok(marker)
+    }
+
+    fn map_occlusion(
+        &mut self,
+        scope: &BufferMemory,
+        size: u64,
+        complete: impl FnOnce(Result<[u8; 8]>) + 'static,
+    ) -> Result<()> {
+        if u64::from(scope.size()) != size {
             return Err(RenderError::InvalidCall);
         }
         self.live()?;
@@ -185,13 +213,11 @@ impl Renderer {
         let staging = buffer(
             &self.device,
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            PREDICATE_SIZE,
+            size,
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, PREDICATE_SIZE);
+        encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
         self.queue.submit([encoder.finish()]);
-        let marker = GpuPredicate::default();
-        let completion = marker.clone();
         let data = staging.clone();
         staging
             .slice(..)
@@ -201,14 +227,16 @@ impl Renderer {
                         .slice(..)
                         .get_mapped_range()
                         .map_err(|_| RenderError::DeviceLost)?;
-                    Ok(u32::from_le_bytes(bytes[..4].try_into().unwrap()) != 0)
+                    let mut value = [0; 8];
+                    value[..size as usize].copy_from_slice(&bytes);
+                    Ok(value)
                 });
                 if value.is_ok() {
                     data.unmap();
                 }
-                completion.finish(value);
+                complete(value);
             });
-        Ok(marker)
+        Ok(())
     }
 }
 

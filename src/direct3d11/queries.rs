@@ -376,7 +376,8 @@ impl FormatSupport {
         use crate::graphics::modern::TextureAspect;
 
         use super::{DepthTextureFormat as Depth, texture::ColorFamily};
-        let typeless_cpu_lock = ColorFamily::from_dxgi(format)
+        let color_family = ColorFamily::from_dxgi(format);
+        let typeless_cpu_lock = color_family
             .map(ColorFamily::storage_format)
             .filter(|&storage| {
                 level.is_none_or(|level| level >= FeatureLevel::Level10_0)
@@ -390,7 +391,9 @@ impl FormatSupport {
             .map_or(0, |storage| {
                 self.texture_roles(storage) & FORMAT_CPU_LOCKABLE
             });
-        if let Some(family) = Depth::from_shader_or_resource_dxgi(format) {
+        if let Some(family) = Depth::from_shader_or_resource_dxgi(format)
+            && color_family.is_none()
+        {
             let physical = family.pixel_format();
             let roles = self.texture_roles(physical);
             let cpu_lockable = if level.is_none_or(|level| level >= FeatureLevel::Level10_0) {
@@ -425,7 +428,7 @@ impl FormatSupport {
                 .views()
                 .all(|view| self.texture_roles(view) & FORMAT_TEXTURE2D != 0)
         };
-        if let Some(family) = ColorFamily::from_dxgi(format) {
+        if let Some(family) = color_family {
             let storage = family.storage_format();
             let roles = self.texture_roles(storage);
             if roles & FORMAT_TEXTURE2D == 0
@@ -458,6 +461,9 @@ impl FormatSupport {
                 }
                 if level.is_some_and(|level| level <= FeatureLevel::Level9_3) {
                     roles &= !(FORMAT_TEXTURE1D | FORMAT_MULTISAMPLE_LOAD);
+                    if format.attachment_depth() {
+                        roles &= !(FORMAT_TEXTURECUBE | FORMAT_MIP);
+                    }
                     if matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm) {
                         roles &= !(FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE);
                     }

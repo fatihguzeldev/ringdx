@@ -462,6 +462,15 @@ impl Device {
         if desc.width > max_extent || desc.height > max_extent {
             return Err(Error::UNSUPPORTED);
         }
+        let depth_shape = if cube {
+            super::queries::FORMAT_TEXTURECUBE
+        } else {
+            0
+        } | if desc.mip_levels > 1 {
+            super::queries::FORMAT_MIP
+        } else {
+            0
+        };
         match desc.format {
             format
                 if format.rgba8_target()
@@ -513,9 +522,13 @@ impl Device {
                 if format.attachment_depth()
                     && self.supports_depth_format(format)
                     && (typeless_depth.is_some()
-                        || !cube
-                            && desc.bind == TextureBind::DEPTH_STENCIL
-                            && desc.mip_levels == 1)
+                        || desc.bind == TextureBind::DEPTH_STENCIL
+                            && (depth_shape == 0
+                                || self.2.formats.texture_roles(format) & depth_shape
+                                    == depth_shape
+                                    && self
+                                        .feature_level()
+                                        .is_none_or(|level| level >= FeatureLevel::Level10_0)))
                     && desc.usage == TextureUsage::Default
                     && initial.is_none() => {}
             _ => return Err(Error::UNSUPPORTED),

@@ -361,6 +361,8 @@ async fn verify_dxbc_draw(
     let depth_roles = FORMAT_CPU_LOCKABLE
         | FORMAT_TEXTURE1D
         | FORMAT_TEXTURE2D
+        | FORMAT_TEXTURECUBE
+        | FORMAT_MIP
         | FORMAT_DEPTH_STENCIL
         | FORMAT_CAST_WITHIN_BIT_LAYOUT
         | FORMAT_MULTISAMPLE_RENDERTARGET;

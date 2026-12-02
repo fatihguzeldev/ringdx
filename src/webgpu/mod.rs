@@ -897,6 +897,8 @@ impl Render for Renderer {
             return TextureSupport {
                 texture_1d: true,
                 texture_2d: true,
+                texture_cube: self.limits.max_texture_array_layers >= 6,
+                mip: true,
                 cpu_lockable: true,
                 depth_stencil: true,
                 sample_count_four: true,
@@ -916,6 +918,8 @@ impl Render for Renderer {
             return TextureSupport {
                 texture_1d: true,
                 texture_2d: true,
+                texture_cube: self.limits.max_texture_array_layers >= 6,
+                mip: true,
                 cpu_lockable: true,
                 depth_stencil: true,
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),

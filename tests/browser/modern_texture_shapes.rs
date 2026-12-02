@@ -796,10 +796,20 @@ async fn verify_depth_staging(
 ) -> Result<(), JsValue> {
     use ringdx::direct3d11::{
         CpuAccess, MapMode, Texture1DDesc, Texture2DDesc, TextureBind, TextureUsage,
-        queries::{FORMAT_CPU_LOCKABLE, FORMAT_DEPTH_STENCIL},
+        queries::{
+            FORMAT_CPU_LOCKABLE, FORMAT_DEPTH_STENCIL, FORMAT_MIP, FORMAT_TEXTURE3D,
+            FORMAT_TEXTURECUBE,
+        },
     };
 
     let context = device.immediate_context();
+    for format in [39, 53] {
+        let roles = FORMAT_TEXTURE3D | FORMAT_TEXTURECUBE | FORMAT_MIP;
+        assert_eq!(
+            device.check_format_support(format).map_err(js)? & roles,
+            roles
+        );
+    }
     for (format, pixel_format, pixel, alternate) in [
         (55, PixelFormat::Z16, &[0, 0x40][..], &[0, 0x80][..]),
         (
@@ -901,6 +911,64 @@ async fn verify_depth_staging(
                     context.copy_texture_2d(renderer, &dst, &src).map_err(js)?;
                 }
             }
+        }
+        let roles_for_faces = FORMAT_TEXTURECUBE | FORMAT_MIP;
+        assert_eq!(roles & roles_for_faces, roles_for_faces, "{format}");
+        let cube = device
+            .create_texture_cube(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    mip_levels: 2,
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let cube_stage = device
+            .create_texture_2d_array(
+                Texture2DDesc {
+                    width: 4,
+                    height: 4,
+                    mip_levels: 2,
+                    ..staged
+                },
+                6,
+                None,
+            )
+            .map_err(js)?;
+        let mip_face = device
+            .create_depth_stencil_view_at_layer(&cube, 1, 4, Default::default())
+            .map_err(js)?;
+        context
+            .clear_depth_stencil_view(
+                renderer,
+                &mip_face,
+                Some(0.25),
+                pixel_format.has_stencil().then_some(0x7b),
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &cube_stage, &cube)
+            .map_err(js)?;
+        for (mip, face, expected) in [(0, 4, None), (1, 3, None), (1, 4, Some(pixel))] {
+            let mapping = context
+                .map_texture_2d(renderer, &cube_stage, mip, face, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let row_pitch = mapping.row_pitch() as usize;
+            let width = (4 >> mip) as usize;
+            for row in mapping.bytes().unwrap().chunks_exact(row_pitch) {
+                let pixels = row[..width * pixel.len()].chunks_exact(pixel.len());
+                assert!(
+                    pixels.into_iter().all(|bytes| match expected {
+                        Some(pixel) => bytes == pixel,
+                        None => bytes.iter().all(|&byte| byte == 0),
+                    }),
+                    "DXGI {format} mip {mip} face {face}: {row:?}"
+                );
+            }
+            mapping.unmap().map_err(js)?;
         }
     }
     Ok(())

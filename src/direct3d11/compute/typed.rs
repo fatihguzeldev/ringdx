@@ -8,9 +8,9 @@ use crate::{
 };
 use std::{ops::Range, rc::Rc};
 
-pub(super) struct TypedView {
+pub(in crate::direct3d11) struct TypedView {
     allocation: Rc<Allocation>,
-    pub(super) images: Vec<Image>,
+    pub(in crate::direct3d11) images: Vec<Image>,
     pub(super) dimension: TextureDimension,
     mip: u32,
     first_layer: u32,
@@ -25,7 +25,7 @@ impl TypedView {
         )
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(in crate::direct3d11) fn overlaps(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.allocation, &other.allocation)
             && self.mip == other.mip
             && (self.dimension == TextureDimension::D3
@@ -35,7 +35,7 @@ impl TypedView {
 }
 
 #[derive(Clone)]
-pub struct TextureUnorderedAccessView(Device, Rc<TypedView>);
+pub struct TextureUnorderedAccessView(pub(super) Device, pub(super) Rc<TypedView>);
 
 impl TextureUnorderedAccessView {
     pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
@@ -195,6 +195,9 @@ impl ImmediateContext {
         }
         let mut state = self.context_state().bindings.borrow_mut();
         if let Some(view) = view {
+            if state.om.unbind_texture(&view.1) {
+                state.discard_prepared();
+            }
             for previous in &mut state.compute.texture_outputs {
                 if previous
                     .as_ref()

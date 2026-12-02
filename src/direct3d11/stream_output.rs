@@ -141,6 +141,7 @@ pub(super) fn bind_targets(bindings: &mut Bindings, targets: &Targets) {
     for (resource, _) in targets.iter().flatten() {
         bindings.unbind_input_buffer(resource);
         bindings.compute.unbind_buffer(resource);
+        bindings.om.unbind_buffer(resource);
     }
     bindings.stream_outputs =
         std::array::from_fn(|slot| targets[slot].as_ref().map(|(resource, _)| resource.clone()));

@@ -4,7 +4,7 @@ use super::{
     FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout, OcclusionPredicate,
     OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result, SamplerState,
     ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
-    context::{Bindings, ContextState, draw_range},
+    context::{Bindings, ContextState, OutputTargets, OutputUavRange, draw_range},
     queries::Predication,
     resources::BufferStorage,
     stream_output,
@@ -409,6 +409,24 @@ impl DeferredContext {
             offset,
             indexed,
         })
+    }
+
+    pub fn set_output_merger(
+        &mut self,
+        targets: Option<OutputTargets<'_>>,
+        uavs: Option<OutputUavRange<'_>>,
+    ) -> Result<()> {
+        self.context.bind_output_merger(targets, uavs, |counters| {
+            self.commands
+                .try_reserve(counters.iter().flatten().count())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for (counter, value) in counters.into_iter().flatten() {
+                self.commands.push(Command::UavCounter(counter, value));
+            }
+            Ok(())
+        })?;
+        self.snapshot = None;
+        Ok(())
     }
 
     pub fn set_compute_unordered_access_view_with_initial_count(

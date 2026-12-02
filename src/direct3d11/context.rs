@@ -19,6 +19,9 @@ use std::{
 
 mod draw;
 pub(super) use draw::range as draw_range;
+mod om_uav;
+pub(super) use om_uav::{OutputTargets, OutputUavRange};
+pub use om_uav::{OutputUav, OutputUavSlot};
 mod output;
 pub use output::{
     BlendDesc, BlendState, BlendTargetsDesc, DepthStencilDesc, DepthStencilState, RasterizerDesc,
@@ -116,6 +119,7 @@ pub(super) struct Bindings {
     // Only external child handles retain the device. The context keeps their storage alive.
     targets: [Option<Rc<AttachmentState>>; COLOR_TARGET_SLOTS],
     depth: Option<Rc<AttachmentState>>,
+    pub(super) om: om_uav::OutputUavs,
     resources: sampling::ResourceBindings,
     pub(super) compute: super::compute::ComputeBindings,
     pub(super) geometry: super::geometry::GeometryBindings,
@@ -138,6 +142,7 @@ pub(super) struct Bindings {
 impl Bindings {
     pub(super) fn texture_output_overlaps(&self, view: &super::texture::ViewState) -> bool {
         self.compute.writes_texture(view)
+            || self.om.writes_texture(view)
             || self
                 .targets
                 .iter()
@@ -176,6 +181,28 @@ impl Bindings {
             .iter()
             .flatten()
             .any(|target| Rc::ptr_eq(target, resource))
+    }
+
+    pub(super) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {
+        self.compute.writes_buffer(resource)
+            || self.om.writes_buffer(resource)
+            || self.streams_to(resource)
+    }
+
+    pub(super) fn unbind_stream_output(&mut self, resource: &Rc<BufferStorage>) {
+        let mut changed = false;
+        for stream in &mut self.stream_outputs {
+            if stream
+                .as_ref()
+                .is_some_and(|buffer| Rc::ptr_eq(buffer, resource))
+            {
+                *stream = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.discard_prepared();
+        }
     }
 
     pub(super) fn unbind_input_buffer(&mut self, resource: &Rc<BufferStorage>) {
@@ -238,10 +265,21 @@ impl ImmediateContext {
         target: Option<&RenderTargetView>,
         depth: Option<&DepthStencilView>,
     ) -> Result<()> {
-        self.set_render_target_slots(&[target], depth)
+        match target {
+            Some(target) => self.set_render_target_slots(&[Some(target)], depth),
+            None => self.set_render_target_slots(&[], depth),
+        }
     }
 
     pub fn set_render_target_slots(
+        &self,
+        targets: &[Option<&RenderTargetView>],
+        depth: Option<&DepthStencilView>,
+    ) -> Result<()> {
+        self.set_output_merger(Some((targets, depth)), None)
+    }
+
+    fn validate_render_target_slots(
         &self,
         targets: &[Option<&RenderTargetView>],
         depth: Option<&DepthStencilView>,
@@ -297,27 +335,6 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.context_state().update(|bindings| {
-            let mut changed = false;
-            for (slot, existing) in bindings.targets.iter_mut().enumerate() {
-                let requested = targets.get(slot).copied().flatten();
-                if let Some(view) = requested {
-                    changed |= bindings.resources.unbind_overlapping(view.1.image());
-                    bindings.compute.unbind_texture(view.1.image());
-                    bindings.compute.unbind_texture_output(view.1.image());
-                }
-                changed |= replace(existing, requested.map(|v| v.1.clone()), Rc::ptr_eq);
-            }
-            if let Some(view) = depth {
-                bindings.compute.unbind_texture(view.1.image());
-            }
-            let depth_changed = replace(
-                &mut bindings.depth,
-                depth.map(|view| view.1.clone()),
-                Rc::ptr_eq,
-            );
-            changed || depth_changed
-        });
         Ok(())
     }
 
@@ -379,10 +396,7 @@ impl ImmediateContext {
             offset,
         });
         state.update(|bindings| {
-            let binding = binding.filter(|item| {
-                !bindings.compute.writes_buffer(&item.resource)
-                    && !bindings.streams_to(&item.resource)
-            });
+            let binding = binding.filter(|item| !bindings.writes_buffer(&item.resource));
             replace(&mut bindings.vertex[slot as usize], binding, |a, b| {
                 a.stride == b.stride && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })
@@ -428,10 +442,7 @@ impl ImmediateContext {
             offset,
         });
         self.context_state().update(|bindings| {
-            let binding = binding.filter(|item| {
-                !bindings.compute.writes_buffer(&item.resource)
-                    && !bindings.streams_to(&item.resource)
-            });
+            let binding = binding.filter(|item| !bindings.writes_buffer(&item.resource));
             replace(&mut bindings.index, binding, |a, b| {
                 a.format == b.format && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })

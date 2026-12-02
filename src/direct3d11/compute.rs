@@ -14,6 +14,7 @@ use std::{ops::Range, rc::Rc};
 
 mod typed;
 pub use typed::TextureUnorderedAccessView;
+pub(super) use typed::TypedView;
 
 const RESOURCES: usize = 128;
 const OUTPUTS: usize = 8;
@@ -37,7 +38,7 @@ impl ComputeShader {
     }
 }
 
-struct View {
+pub(super) struct View {
     storage: Rc<BufferStorage>,
     elements: Range<u32>,
     layout: BufferLayout,
@@ -95,6 +96,84 @@ impl BufferUnorderedAccessView {
 
     pub fn elements(&self) -> Range<u32> {
         self.1.elements.clone()
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum UavBinding {
+    Buffer(Rc<View>),
+    Texture(Rc<typed::TypedView>),
+}
+
+impl UavBinding {
+    pub(super) fn from_view(view: super::OutputUav<'_>, device: &Device) -> Result<Self> {
+        match view {
+            super::OutputUav::Buffer(view) if device.same_object(&view.0) => {
+                Ok(Self::Buffer(view.1.clone()))
+            }
+            super::OutputUav::Texture(view) if device.same_object(&view.0) => {
+                Ok(Self::Texture(view.1.clone()))
+            }
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+
+    pub(super) fn buffer(&self, device: &Device) -> Option<BufferUnorderedAccessView> {
+        let Self::Buffer(view) = self else {
+            return None;
+        };
+        Some(BufferUnorderedAccessView(device.clone(), view.clone()))
+    }
+
+    pub(super) fn texture(&self, device: &Device) -> Option<TextureUnorderedAccessView> {
+        let Self::Texture(view) = self else {
+            return None;
+        };
+        Some(TextureUnorderedAccessView(device.clone(), view.clone()))
+    }
+
+    pub(super) fn buffer_storage(&self) -> Option<&Rc<BufferStorage>> {
+        let Self::Buffer(view) = self else {
+            return None;
+        };
+        Some(&view.storage)
+    }
+
+    pub(super) fn counter(&self) -> Option<BufferMemory> {
+        let Self::Buffer(view) = self else {
+            return None;
+        };
+        view.counter.as_ref().map(|(_, memory)| memory.clone())
+    }
+
+    pub(super) fn same_view(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Buffer(a), Self::Buffer(b)) => Rc::ptr_eq(a, b),
+            (Self::Texture(a), Self::Texture(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Buffer(a), Self::Buffer(b)) => Rc::ptr_eq(&a.storage, &b.storage),
+            (Self::Texture(a), Self::Texture(b)) => a.overlaps(b),
+            _ => false,
+        }
+    }
+
+    pub(super) fn covers_image(&self, image: &Image) -> bool {
+        let Self::Texture(view) = self else {
+            return false;
+        };
+        view.images.iter().any(|plane| plane.id() == image.id())
+    }
+
+    pub(super) fn covers_srv(&self, resource: &ViewState) -> bool {
+        let Self::Texture(view) = self else {
+            return false;
+        };
+        view.overlaps_resource(resource)
     }
 }
 
@@ -183,6 +262,14 @@ impl ComputeBindings {
                 .as_ref()
                 .is_some_and(|view| view.images.iter().any(|plane| plane.id() == image.id()))
             {
+                *output = None;
+            }
+        }
+    }
+
+    pub(super) fn unbind_conflicting_texture(&mut self, target: &typed::TypedView) {
+        for output in &mut self.texture_outputs {
+            if output.as_ref().is_some_and(|view| target.overlaps(view)) {
                 *output = None;
             }
         }
@@ -353,8 +440,8 @@ impl ImmediateContext {
         }
         let mut state = self.context_state().bindings.borrow_mut();
         let view = view.filter(|view| !state.streams_to(&view.1.storage));
+        let view = view.filter(|view| !state.writes_buffer(&view.1.storage));
         let compute = &mut state.compute;
-        let view = view.filter(|view| !compute.writes_buffer(&view.1.storage));
         compute.set_resource(
             slot,
             view.map(|view| ShaderResource::Buffer(view.1.clone())),
@@ -460,9 +547,12 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut state = self.context_state().bindings.borrow_mut();
-        let view = view.filter(|view| !state.streams_to(&view.1.storage));
         if let Some(view) = view {
             state.unbind_input_buffer(&view.1.storage);
+            state.unbind_stream_output(&view.1.storage);
+            if state.om.unbind_buffer(&view.1.storage) {
+                state.discard_prepared();
+            }
         }
         let compute = &mut state.compute;
         if let Some(view) = view {

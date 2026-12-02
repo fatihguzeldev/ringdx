@@ -1,0 +1,240 @@
+use super::{DepthStencilView, Error, ImmediateContext, RenderTargetView, Result, replace};
+use crate::{
+    direct3d11::{
+        BufferUnorderedAccessView, TextureUnorderedAccessView,
+        compute::{TypedView, UavBinding},
+        resources::BufferStorage,
+        texture::ViewState,
+    },
+    graphics::modern::BufferMemory,
+};
+use std::rc::Rc;
+
+pub(super) const UAV_SLOTS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub enum OutputUav<'a> {
+    Buffer(&'a BufferUnorderedAccessView),
+    Texture(&'a TextureUnorderedAccessView),
+}
+
+#[derive(Clone, Copy)]
+pub struct OutputUavSlot<'a> {
+    pub view: Option<OutputUav<'a>>,
+    pub initial_count: u32,
+}
+
+pub(in crate::direct3d11) type OutputTargets<'a> = (
+    &'a [Option<&'a RenderTargetView>],
+    Option<&'a DepthStencilView>,
+);
+pub(in crate::direct3d11) type OutputUavRange<'a> = (u32, &'a [OutputUavSlot<'a>]);
+type Counters = [Option<(BufferMemory, u32)>; UAV_SLOTS];
+
+#[derive(Clone, Default)]
+pub(in crate::direct3d11) struct OutputUavs([Option<UavBinding>; UAV_SLOTS]);
+
+impl OutputUavs {
+    pub(in crate::direct3d11) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) -> bool {
+        let mut changed = false;
+        for slot in &mut self.0 {
+            if slot
+                .as_ref()
+                .and_then(UavBinding::buffer_storage)
+                .is_some_and(|buffer| Rc::ptr_eq(buffer, resource))
+            {
+                *slot = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(in crate::direct3d11) fn unbind_texture(&mut self, view: &TypedView) -> bool {
+        let mut changed = false;
+        for slot in &mut self.0 {
+            if matches!(slot, Some(UavBinding::Texture(bound)) if view.overlaps(bound)) {
+                *slot = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(in crate::direct3d11) fn writes_buffer(&self, resource: &Rc<BufferStorage>) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .filter_map(UavBinding::buffer_storage)
+            .any(|bound| Rc::ptr_eq(bound, resource))
+    }
+
+    pub(in crate::direct3d11) fn writes_texture(&self, resource: &ViewState) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .any(|bound| bound.covers_srv(resource))
+    }
+}
+
+impl ImmediateContext {
+    pub fn set_output_merger(
+        &self,
+        targets: Option<OutputTargets<'_>>,
+        uavs: Option<OutputUavRange<'_>>,
+    ) -> Result<()> {
+        self.bind_output_merger(targets, uavs, |counters| {
+            for (counter, value) in counters.into_iter().flatten() {
+                counter.replace_cpu_contents(Rc::from(value.to_le_bytes()));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn output_buffer_unordered_access_view(
+        &self,
+        slot: u32,
+    ) -> Option<BufferUnorderedAccessView> {
+        let state = self.context_state().bindings.borrow();
+        state.om.0.get(slot as usize)?.as_ref()?.buffer(&self.0)
+    }
+
+    pub fn output_texture_unordered_access_view(
+        &self,
+        slot: u32,
+    ) -> Option<TextureUnorderedAccessView> {
+        let state = self.context_state().bindings.borrow();
+        state.om.0.get(slot as usize)?.as_ref()?.texture(&self.0)
+    }
+
+    pub(in crate::direct3d11) fn bind_output_merger(
+        &self,
+        targets: Option<OutputTargets<'_>>,
+        uavs: Option<OutputUavRange<'_>>,
+        reset_counters: impl FnOnce(Counters) -> Result<()>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if let Some((targets, depth)) = targets {
+            self.validate_render_target_slots(targets, depth)?;
+        }
+        let mut outputs: [Option<UavBinding>; UAV_SLOTS] = Default::default();
+        let mut counters: Counters = Default::default();
+        if let Some((start, views)) = uavs {
+            if !views.is_empty() {
+                self.0.check_compute()?;
+            }
+            let start = start as usize;
+            let end = start
+                .checked_add(views.len())
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            if end > UAV_SLOTS || targets.is_some_and(|(targets, _)| start < targets.len()) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            for (index, slot) in views.iter().enumerate() {
+                let Some(view) = slot.view else {
+                    continue;
+                };
+                let view = UavBinding::from_view(view, &self.0)?;
+                let index = start + index;
+                if outputs[..index]
+                    .iter()
+                    .flatten()
+                    .any(|other| view.overlaps(other))
+                    || targets.is_some_and(|(targets, depth)| {
+                        targets
+                            .iter()
+                            .flatten()
+                            .map(|target| target.1.image())
+                            .chain(depth.map(|depth| depth.1.image()))
+                            .any(|image| view.covers_image(image))
+                    })
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                if slot.initial_count != u32::MAX {
+                    counters[index] = view.counter().map(|memory| (memory, slot.initial_count));
+                }
+                outputs[index] = Some(view);
+            }
+        }
+        reset_counters(counters)?;
+        let mut bound = self.context_state().bindings.borrow_mut();
+        let mut changed = false;
+        if let Some((targets, depth)) = targets {
+            if uavs.is_none() {
+                for (index, output) in bound.om.0.iter_mut().enumerate() {
+                    if index < targets.len()
+                        || output.as_ref().is_some_and(|output| {
+                            targets
+                                .iter()
+                                .flatten()
+                                .any(|target| output.covers_image(target.1.image()))
+                        })
+                    {
+                        changed |= output.take().is_some();
+                    }
+                }
+            }
+            for target in targets.iter().flatten() {
+                let image = target.1.image();
+                changed |= bound.resources.unbind_overlapping(image);
+                bound.compute.unbind_texture(image);
+                bound.compute.unbind_texture_output(image);
+            }
+            if let Some(depth) = depth {
+                bound.compute.unbind_texture(depth.1.image());
+            }
+            for (index, slot) in bound.targets.iter_mut().enumerate() {
+                let target = targets
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(|target| target.1.clone());
+                changed |= replace(slot, target, Rc::ptr_eq);
+            }
+            changed |= replace(
+                &mut bound.depth,
+                depth.map(|depth| depth.1.clone()),
+                Rc::ptr_eq,
+            );
+        }
+        if let Some((start, _)) = uavs {
+            if targets.is_none() {
+                for (index, target) in bound.targets.iter_mut().enumerate() {
+                    if index >= start as usize
+                        || target.as_ref().is_some_and(|target| {
+                            outputs
+                                .iter()
+                                .flatten()
+                                .any(|view| view.covers_image(target.image()))
+                        })
+                    {
+                        changed |= target.take().is_some();
+                    }
+                }
+            }
+            for output in outputs.iter().flatten() {
+                if let Some(resource) = output.buffer_storage() {
+                    bound.unbind_input_buffer(resource);
+                    bound.unbind_stream_output(resource);
+                    bound.compute.unbind_buffer(resource);
+                } else if let UavBinding::Texture(view) = output {
+                    changed |= bound
+                        .resources
+                        .unbind_if(|resource| output.covers_srv(resource));
+                    bound
+                        .compute
+                        .unbind_texture_if(|resource| output.covers_srv(resource));
+                    bound.compute.unbind_conflicting_texture(view);
+                }
+            }
+            for (slot, desired) in bound.om.0.iter_mut().zip(outputs) {
+                changed |= replace(slot, desired, UavBinding::same_view);
+            }
+        }
+        if changed {
+            bound.discard_prepared();
+        }
+        Ok(())
+    }
+}

@@ -314,19 +314,81 @@ impl Default for DeviceLimits {
         }
     }
 }
+#[cfg(test)]
+#[test]
+fn renderer_loss_retires_an_operation_even_when_its_work_never_completes() {
+    use std::future::{Future, pending};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::task::{Context, Poll, Wake, Waker};
+
+    #[derive(Default)]
+    struct Guest(AtomicUsize);
+    impl Wake for Guest {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let loss = DeviceLoss::default();
+    let guest = Arc::new(Guest::default());
+    let waker = Waker::from(guest.clone());
+    let mut context = Context::from_waker(&waker);
+    let mut operation = std::pin::pin!(loss.while_live(pending::<()>()));
+    assert!(operation.as_mut().poll(&mut context).is_pending());
+
+    loss.report();
+    loss.report();
+    assert_eq!(guest.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        operation.as_mut().poll(&mut context),
+        Poll::Ready(Err(RenderError::DeviceLost))
+    );
+}
+
 /// Shared with logical devices so loss is observable before the next queue operation.
 #[derive(Clone, Default)]
-pub struct DeviceLoss(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct DeviceLoss(BlitCompletion);
 impl DeviceLoss {
     pub(crate) fn same_device(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
+        self.0.same_event(&other.0)
     }
 
     pub fn report(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+        self.0.complete();
     }
+
     pub fn is_lost(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.0.is_complete()
+    }
+
+    pub(crate) async fn while_live<T>(
+        &self,
+        operation: impl std::future::Future<Output = T>,
+    ) -> Result<T, RenderError> {
+        use std::{
+            future::{Future, poll_fn},
+            pin::pin,
+            task::Poll,
+        };
+        let mut operation = pin!(operation);
+        let mut loss = pin!(self.0.wait());
+        poll_fn(|cx| {
+            if self.is_lost() {
+                return Poll::Ready(Err(RenderError::DeviceLost));
+            }
+            match operation.as_mut().poll(cx) {
+                Poll::Ready(_) if self.is_lost() => Poll::Ready(Err(RenderError::DeviceLost)),
+                Poll::Ready(value) => Poll::Ready(Ok(value)),
+                Poll::Pending => loss
+                    .as_mut()
+                    .poll(cx)
+                    .map(|()| Err(RenderError::DeviceLost)),
+            }
+        })
+        .await
     }
 }
 

@@ -1231,6 +1231,18 @@ pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn volume_mip_load_shader(layer: u32, mip: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_2858, 0x0010_7000, 4, 0x5555, // dcl_resource_texture3d t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
+        0x0a00_002d, 0x0010_20f2, 0, 0x0000_4002, 0, 0, layer, mip, 0x0010_7e46, 4,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn multisample_texture_load_shader(samples: u32, sample: u32) -> Vec<u8> {
     multisample_texture_load_at(samples, sample, [0, 0])
 }
@@ -1527,7 +1539,11 @@ fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32], dimensions
     }
     code.extend([
         0x0200_0068,
-        if buffers.is_empty() && dimensions == 0 { 1 } else { 2 },
+        if buffers.is_empty() && dimensions == 0 {
+            1
+        } else {
+            2
+        },
         0x0500_0036,
         0x0010_00f2,
         0,
@@ -3512,7 +3528,18 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
         (0xbb, 0x0010_0042, 3, 0xffff_ffe0), // imin
     ] {
         instructions.extend([
-            0x0c00_0000 | opcode, dest, register, 0x0011_e000, 3, 0x4002, 0, 0, 1, 0, 0x4001, operand,
+            0x0c00_0000 | opcode,
+            dest,
+            register,
+            0x0011_e000,
+            3,
+            0x4002,
+            0,
+            0,
+            1,
+            0,
+            0x4001,
+            operand,
         ]);
     }
     #[rustfmt::skip]

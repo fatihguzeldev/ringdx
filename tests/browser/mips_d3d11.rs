@@ -195,6 +195,161 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        Ok(())
+        verify_volume_mip_generation(renderer, &device).await
     }
+}
+
+async fn verify_volume_mip_generation(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, CpuAccess, InputElement, MapMode, Texture2DDesc,
+            Texture3DDesc, TextureBind, TextureUsage, VolumeData,
+        },
+        graphics::{
+            Cull,
+            modern::{VertexFormat, Viewport},
+            programmable::Assembly,
+        },
+        shaders::ShaderStage,
+    };
+    let context = device.immediate_context();
+    let planes: Vec<_> = [0, 32, 200, 96, 160]
+        .into_iter()
+        .flat_map(|red| [red, 0, 0, 255].repeat(16))
+        .collect();
+    let volume = device
+        .create_texture_3d(
+            Texture3DDesc {
+                width: 4,
+                height: 4,
+                depth: 5,
+                mip_levels: 3,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            Some(&[
+                VolumeData {
+                    bytes: &planes,
+                    row_pitch: 16,
+                    slice_pitch: 64,
+                },
+                VolumeData {
+                    bytes: &[0; 32],
+                    row_pitch: 8,
+                    slice_pitch: 16,
+                },
+                VolumeData {
+                    bytes: &[0; 4],
+                    row_pitch: 4,
+                    slice_pitch: 4,
+                },
+            ]),
+        )
+        .map_err(js)?;
+    let volume_view = device
+        .create_volume_shader_resource_view(&volume, 0, 3)
+        .map_err(js)?;
+    let mut deferred = device.create_deferred_context().map_err(js)?;
+    deferred.generate_mips(&volume_view).map_err(js)?;
+    let list = deferred.finish_command_list().map_err(js)?;
+    context
+        .execute_command_list_with_state(renderer, &list, true)
+        .map_err(js)?;
+
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let target = device.create_texture_2d(desc, None).map_err(js)?;
+    let view = device.create_render_target_view(&target).map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    let vertex = device
+        .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+        .map_err(js)?;
+    let element = |semantic, offset| InputElement {
+        semantic,
+        semantic_index: 0,
+        slot: 0,
+        offset,
+        format: VertexFormat::Float4,
+        per_instance: false,
+    };
+    let layout = device
+        .create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &vertex)
+        .map_err(js)?;
+    let vertices = [
+        [-1f32, 1., 0.5, 1., 0., 0., 0., 1.],
+        [3., 1., 0.5, 1., 0., 0., 0., 1.],
+        [-1., -3., 0.5, 1., 0., 0., 0., 1.],
+    ];
+    let positions = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: size_of_val(&vertices) as u32,
+                usage: BufferUsage::Immutable,
+                bind: BufferBind::VERTEX,
+            },
+            Some(bytemuck::bytes_of(&vertices)),
+        )
+        .map_err(js)?;
+    context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+    context.set_input_layout(Some(&layout)).map_err(js)?;
+    context
+        .set_vertex_buffer(0, Some(&positions), 32, 0)
+        .map_err(js)?;
+    context
+        .set_topology(Some(Assembly::Triangles))
+        .map_err(js)?;
+    context.set_cull_mode(Cull::None).map_err(js)?;
+    context
+        .set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+    context.set_render_target(Some(&view)).map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 4, Some(&volume_view))
+        .map_err(js)?;
+    for (mip, layer, expected) in [(0, 2, 200), (1, 0, 24), (1, 1, 112), (2, 0, 68)] {
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::volume_mip_load_shader(layer, mip))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &target)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let actual = &map.bytes().unwrap()[..4];
+        if actual != [expected, 0, 0, 255] {
+            return Err(js(format!("Volume mip {mip} slice {layer}: {actual:?}")));
+        }
+        map.unmap().map_err(js)?;
+    }
+    Ok(())
 }

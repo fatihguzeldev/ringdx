@@ -50,7 +50,7 @@ impl Process {
         let adapter = self.adapter(host, args[0])?;
         let levels = feature_levels(host, args[4], args[5] as u32)?;
         let desc = match (args[7], outputs.swap) {
-            (0, 0) => None,
+            (_, 0) => None,
             (0, _) => return Err(Error::INVALID_ARGUMENT),
             (address, _) => Some(swap_chain_desc(host, address)?),
         };

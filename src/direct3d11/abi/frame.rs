@@ -200,17 +200,17 @@ impl Process {
         let signature = Signature::new(count, ReturnKind::HResult);
         let words = frame.args(host, signature, None)?;
         let result = match export {
-            Export::D3D11CreateDevice => {
-                self.d3d11_create_device(host, renderer, words[..10].try_into().unwrap())
-            }
-            Export::D3D11CreateDeviceAndSwapChain => {
-                self.d3d11_create_device_and_swap_chain(host, renderer, words)
-                    .await
-            }
-            Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => {
-                self.create_dxgi_factory(host, words[0], words[1])
-            }
+            Export::D3D11CreateDevice => self
+                .d3d11_create_device(host, renderer, words[..10].try_into().unwrap())
+                .map(|()| u64::from(words[7] == 0 && words[9] == 0)),
+            Export::D3D11CreateDeviceAndSwapChain => self
+                .d3d11_create_device_and_swap_chain(host, renderer, words)
+                .await
+                .map(|()| u64::from(words[8] == 0 && words[9] == 0 && words[11] == 0)),
+            Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => self
+                .create_dxgi_factory(host, words[0], words[1])
+                .map(|()| 0),
         };
-        signature.complete(frame, result.map(|()| 0))
+        signature.complete(frame, result)
     }
 }

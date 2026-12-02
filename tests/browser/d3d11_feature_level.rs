@@ -35,19 +35,29 @@ impl Probe {
             let mut process = Process::new(factory.clone());
             host.memory[8..16].copy_from_slice(bytemuck::bytes_of(&levels));
             let args: [u32; 10] = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, 24, 40, 48];
-            let frame = match width {
+            let frame_args = |host: &mut FeatureLevelGuest, words: &[u32]| match width {
                 PointerWidth::Bits32 => {
-                    host.memory[132..172].copy_from_slice(bytemuck::bytes_of(&args));
+                    host.memory[132..132 + words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
                     Frame::X86 { stack_pointer: 128 }
                 }
                 PointerWidth::Bits64 => {
-                    for (index, value) in args[4..].iter().enumerate() {
+                    for (index, value) in words[4..].iter().enumerate() {
                         let start = 168 + index * 8;
                         host.memory[start..start + 8].copy_from_slice(&u64::from(*value).to_le_bytes());
                     }
                     Frame::X64 { stack_pointer: 128, integer: [0, DRIVER_HARDWARE.into(), 0, 0], xmm_low_word: [0; 4] }
                 }
             };
+            let dry = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, 0, 88, 0];
+            let dry_swap = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, u32::MAX, 0, 0, 88, 0];
+            for (export, words) in [(Export::D3D11CreateDevice, dry.as_slice()), (Export::D3D11CreateDeviceAndSwapChain, dry_swap.as_slice())] {
+                let frame = frame_args(&mut host, words);
+                let completion = process.invoke_export(&mut host, renderer, export, frame).await.map_err(js)?;
+                if completion.value != ReturnValue::HResult(1) || host.memory[88..92] != 0xb000u32.to_le_bytes() || !host.interfaces.is_empty() {
+                    return Err(js(format!("FL11_0 query-only guest {export:?} returned {completion:?}")));
+                }
+            }
+            let frame = frame_args(&mut host, &args);
             let completion = process.invoke_export(&mut host, renderer, Export::D3D11CreateDevice, frame).await.map_err(js)?;
             if completion.value != ReturnValue::HResult(0) || completion.x86_stack_argument_bytes != if width == PointerWidth::Bits32 { 40 } else { 0 } {
                 return Err(js(format!("FL11_0 guest creation returned {completion:?}")));
@@ -107,7 +117,8 @@ impl Probe {
         ctx.set_render_target(None).map_err(js)?;
         ctx.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
         let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
-        if map.bytes().unwrap()[..4] != [11, 22, 33, 255] {
+        // The DXBC fixture loads t4.zyxw.
+        if map.bytes().unwrap()[..4] != [33, 22, 11, 255] {
             return Err(js(format!("FL11_0 boundary-sized texture returned {:?}", map.bytes())));
         }
         map.unmap().map_err(js)

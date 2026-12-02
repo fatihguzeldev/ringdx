@@ -244,6 +244,7 @@ async function run() {
     GPUQueue.prototype.submit = submit;
   }
   await candidate.verify_d3d11_occlusion();
+  await candidate.verify_d3d11_null_input();
   const wide = document.createElement("canvas");
   wide.width = wide.height = 4;
   let wideFrames = 0;

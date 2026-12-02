@@ -42,6 +42,7 @@ mod browser {
     include!("modern_texture_shapes.rs");
     include!("modern_outputs.rs");
     include!("modern_occlusion.rs");
+    include!("modern_null_input.rs");
     include!("modern_streams.rs");
     include!("modern_compute.rs");
     include!("geometry_d3d11.rs");

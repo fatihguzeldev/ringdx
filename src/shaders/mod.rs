@@ -1,5 +1,7 @@
 pub(crate) const MAX_EXECUTED_INSTRUCTIONS: u32 = 65_536;
 
+pub mod dxbc;
+
 mod layout;
 pub use layout::{AttributeFormat, VertexField, VertexLayout};
 

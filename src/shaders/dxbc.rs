@@ -1,0 +1,157 @@
+use super::{ShaderError, ShaderStage};
+
+mod container;
+mod tokens;
+mod wgsl;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ComponentType {
+    Float,
+    Uint,
+    Sint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SystemValue {
+    Arbitrary,
+    Position,
+    Target,
+    VertexId,
+    InstanceId,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct Input {
+    pub semantic: String,
+    pub semantic_index: u32,
+    pub location: u32,
+    pub component_type: ComponentType,
+    pub mask: u8,
+    pub system_value: SystemValue,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ConstantBuffer {
+    pub stage: ShaderStage,
+    pub slot: u32,
+    pub registers: u32,
+}
+
+#[derive(Debug)]
+pub struct Shader {
+    stage: ShaderStage,
+    input: Vec<Input>,
+    output: Vec<Input>,
+    program: tokens::Program,
+}
+
+impl Shader {
+    pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {
+        let container::Container {
+            program,
+            input,
+            output,
+        } = container::Container::parse(bytes)?;
+        let program_offset = program.offset;
+        let program = tokens::Program::parse(program, stage, &input, &output)?;
+        for param in &input {
+            let allowed = match (stage, param.system_value) {
+                (_, SystemValue::Arbitrary) => true,
+                (ShaderStage::Vertex, SystemValue::VertexId | SystemValue::InstanceId) => {
+                    param.mask.count_ones() == 1 && param.component_type == ComponentType::Uint
+                }
+                (ShaderStage::Pixel, SystemValue::Position) => {
+                    param.component_type == ComponentType::Float
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(ShaderError::unsupported(
+                    program_offset,
+                    "DXBC system input",
+                ));
+            }
+        }
+        if stage == ShaderStage::Vertex {
+            for (index, param) in input.iter().enumerate() {
+                if input[..index].iter().any(|other| {
+                    other.location == param.location
+                        || param.system_value != SystemValue::Arbitrary
+                            && other.system_value == param.system_value
+                }) {
+                    return Err(ShaderError::unsupported(
+                        program_offset,
+                        "packed or repeated DXBC vertex input",
+                    ));
+                }
+            }
+        }
+        for param in &output {
+            let allowed = match (stage, param.system_value) {
+                (ShaderStage::Vertex, SystemValue::Arbitrary) => true,
+                (ShaderStage::Vertex, SystemValue::Position) => {
+                    param.mask == 15
+                        && param.component_type == ComponentType::Float
+                        && param.semantic_index == 0
+                }
+                (ShaderStage::Pixel, SystemValue::Target) => {
+                    param.component_type == ComponentType::Float
+                        && param.location == 0
+                        && param.semantic_index == 0
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(ShaderError::unsupported(
+                    program_offset,
+                    "DXBC system output",
+                ));
+            }
+        }
+        Ok(Self {
+            stage,
+            input,
+            output,
+            program,
+        })
+    }
+
+    pub fn version(&self) -> (u8, u8) {
+        self.program.version
+    }
+
+    pub fn inputs(&self) -> &[Input] {
+        &self.input
+    }
+}
+
+#[derive(Debug)]
+pub struct Pipeline {
+    source: String,
+    constants: Vec<ConstantBuffer>,
+}
+
+impl Pipeline {
+    pub fn link(vertex: &Shader, pixel: &Shader) -> Result<Self, ShaderError> {
+        if vertex.stage != ShaderStage::Vertex || pixel.stage != ShaderStage::Pixel {
+            return Err(ShaderError::invalid(0, "incorrect DXBC pipeline stages"));
+        }
+        let source = wgsl::link(vertex, pixel)?;
+        let constants = vertex
+            .program
+            .constants
+            .iter()
+            .chain(&pixel.program.constants)
+            .copied()
+            .collect();
+        Ok(Self { source, constants })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn constant_buffers(&self) -> &[ConstantBuffer] {
+        &self.constants
+    }
+}

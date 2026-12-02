@@ -1,0 +1,388 @@
+use super::{
+    ComponentType, Input, Shader, ShaderError, ShaderStage, SystemValue,
+    tokens::{Modifier, Op, Register, Source},
+};
+use std::fmt::Write;
+
+const LANES: &[u8; 4] = b"xyzw";
+const FLOAT: &str = "vec4<f32>";
+const BITS: &str = "vec4<u32>";
+
+fn lane(i: u8) -> char {
+    LANES[usize::from(i)] as char
+}
+
+fn lanes(mask: u8) -> impl Iterator<Item = u8> {
+    (0..4).filter(move |&i| mask & (1 << i) != 0)
+}
+
+fn ty(element: &Input, mask: u8) -> String {
+    let base = match element.component_type {
+        ComponentType::Float => "f32",
+        ComponentType::Uint => "u32",
+        ComponentType::Sint => "i32",
+    };
+    let count = mask.count_ones();
+    if count == 1 {
+        base.into()
+    } else {
+        format!("vec{count}<{base}>")
+    }
+}
+
+fn scoped_constant(stage: ShaderStage, slot: u32) -> String {
+    let stage = if stage == ShaderStage::Vertex {
+        "vs"
+    } else {
+        "ps"
+    };
+    format!("cb_{stage}_{slot}")
+}
+
+fn register(reg: Register, stage: ShaderStage) -> String {
+    match reg {
+        Register::Temp(n) => format!("r{n}"),
+        Register::Input(n) => format!("v{n}"),
+        Register::Output(n) => format!("o{n}"),
+        Register::ConstantBuffer { slot, register } => {
+            format!("{}[{register}]", scoped_constant(stage, slot))
+        }
+        Register::Immediate([x, y, z, w]) => {
+            format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
+        }
+    }
+}
+
+fn source_bits(src: Source, stage: ShaderStage) -> String {
+    let value = register(src.register, stage);
+    let value = if src.swizzle == [0, 1, 2, 3] {
+        value
+    } else {
+        let swizzle: String = src.swizzle.into_iter().map(lane).collect();
+        format!("{value}.{swizzle}")
+    };
+    match src.modifier {
+        Modifier::Identity => value,
+        Modifier::Negate => format!("({value} ^ vec4<u32>(0x80000000u))"),
+        Modifier::Absolute => format!("({value} & vec4<u32>(0x7fffffffu))"),
+        Modifier::AbsoluteNegate => format!("({value} | vec4<u32>(0x80000000u))"),
+    }
+}
+
+fn evaluate(op: Op, source: &[Source], stage: ShaderStage) -> String {
+    let [a, b, c] = std::array::from_fn(|i| {
+        source
+            .get(i)
+            .map(|&src| source_bits(src, stage))
+            .unwrap_or_default()
+    });
+    match op {
+        Op::Mov => return a,
+        Op::And => return format!("{a} & {b}"),
+        Op::IAdd => return format!("{a} + {b}"),
+        Op::Not => return format!("~{a}"),
+        Op::Or => return format!("{a} | {b}"),
+        Op::Xor => return format!("{a} ^ {b}"),
+        Op::IToF => return format!("bitcast<{BITS}>({FLOAT}(bitcast<vec4<i32>>({a})))"),
+        Op::UToF => return format!("bitcast<{BITS}>({FLOAT}({a}))"),
+        _ => {}
+    }
+    let fp = |value: String| format!("bitcast<{FLOAT}>({value})");
+    let (a, b, c) = (fp(a), fp(b), fp(c));
+    let value = match op {
+        Op::Add => format!("{a} + {b}"),
+        Op::Div => format!("{a} / {b}"),
+        Op::Dot(count) => {
+            let suffix = &[".xy", ".xyz", ""][usize::from(count - 2)];
+            format!("{FLOAT}(dot({a}{suffix}, {b}{suffix}))")
+        }
+        Op::Exp2 => format!("exp2({a})"),
+        Op::Fract => format!("fract({a})"),
+        Op::Log2 => format!("log2({a})"),
+        Op::Mad => format!("fma({a}, {b}, {c})"),
+        Op::Min => format!("min({a}, {b})"),
+        Op::Max => format!("max({a}, {b})"),
+        Op::Mul => format!("{a} * {b}"),
+        Op::Floor => format!("floor({a})"),
+        Op::Ceil => format!("ceil({a})"),
+        Op::Trunc => format!("trunc({a})"),
+        Op::InverseSqrt => format!("inverseSqrt({a})"),
+        Op::Sqrt => format!("sqrt({a})"),
+        Op::Reciprocal => format!("{FLOAT}(1.0) / {a}"),
+        _ => unreachable!(),
+    };
+    format!("bitcast<{BITS}>({value})")
+}
+
+fn emit_program(result: &mut String, shader: &Shader) {
+    for temp in 0..shader.program.temporaries {
+        writeln!(result, "var r{temp}: {BITS};").unwrap();
+    }
+    for (i, instruction) in shader.program.instructions.iter().enumerate() {
+        let expr = evaluate(
+            instruction.operation,
+            &instruction.sources[..instruction.source_count],
+            shader.stage,
+        );
+        let expr = if instruction.saturate {
+            format!("saturate({expr})")
+        } else {
+            expr
+        };
+        let dest = register(instruction.destination, shader.stage);
+        if instruction.mask == 15 {
+            writeln!(result, "{dest} = {expr};").unwrap();
+        } else {
+            writeln!(result, "let value{i} = {expr};").unwrap();
+            for component in lanes(instruction.mask).map(lane) {
+                writeln!(result, "{dest}.{component} = value{i}.{component};").unwrap();
+            }
+        }
+    }
+}
+
+fn emit_unpack(result: &mut String, param: &Input, value: &str, mask: u8, source_mask: u8) {
+    let is_vector = source_mask.count_ones() > 1;
+    let reg = param.location;
+    for (ordinal, i) in lanes(source_mask).enumerate() {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let field = if is_vector {
+            format!("{value}.{}", lane(ordinal as u8))
+        } else {
+            value.into()
+        };
+        writeln!(result, "v{reg}.{} = bitcast<u32>({field});", lane(i)).unwrap();
+    }
+}
+
+fn emit_registers(result: &mut String, shader: &Shader) {
+    for (index, _) in shader
+        .program
+        .input_masks
+        .iter()
+        .enumerate()
+        .filter(|(_, mask)| **mask != 0)
+    {
+        writeln!(result, "var v{index}: {BITS};").unwrap();
+    }
+    for (index, _) in shader
+        .program
+        .written_outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, mask)| **mask != 0)
+    {
+        writeln!(result, "var o{index}: {BITS};").unwrap();
+    }
+}
+
+fn vertex_binding(input: &Input) -> String {
+    match input.system_value {
+        SystemValue::Arbitrary => format!("@location({})", input.location),
+        SystemValue::VertexId => "@builtin(vertex_index)".into(),
+        SystemValue::InstanceId => "@builtin(instance_index)".into(),
+        _ => unreachable!(),
+    }
+}
+
+fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings: &[Varying<'_>]) {
+    write!(result, "@vertex fn vertex_main(").unwrap();
+    for (index, input) in shader.input.iter().enumerate() {
+        write!(
+            result,
+            "{} a{index}: {},",
+            vertex_binding(input),
+            ty(input, input.mask)
+        )
+        .unwrap();
+    }
+    writeln!(result, ") -> LinkedVaryings {{").unwrap();
+    emit_registers(result, shader);
+    for (index, input) in shader.input.iter().enumerate() {
+        let read = shader.program.input_read[input.location as usize] & input.mask;
+        emit_unpack(result, input, &format!("a{index}"), read, input.mask);
+    }
+    emit_program(result, shader);
+    writeln!(result, "var out: LinkedVaryings;").unwrap();
+    writeln!(
+        result,
+        "out.position = bitcast<{FLOAT}>(o{});",
+        position.location
+    )
+    .unwrap();
+    for (index, varying) in varyings.iter().enumerate() {
+        let pack: String = lanes(varying.mask).map(lane).collect();
+        writeln!(
+            result,
+            "out.a{index} = bitcast<{}>(o{}.{pack});",
+            ty(varying.input, varying.mask),
+            varying.input.location
+        )
+        .unwrap();
+    }
+    writeln!(result, "return out;\n}}").unwrap();
+}
+
+fn emit_pixel(result: &mut String, shader: &Shader, target: &Input, varyings: &[Varying<'_>]) {
+    writeln!(
+        result,
+        "@fragment fn pixel_main(input: LinkedVaryings) -> @location(0) {FLOAT} {{"
+    )
+    .unwrap();
+    emit_registers(result, shader);
+    for param in shader
+        .input
+        .iter()
+        .filter(|param| param.system_value == SystemValue::Position)
+    {
+        let read = shader.program.input_read[param.location as usize] & param.mask;
+        emit_unpack(result, param, "input.position", read, 15);
+    }
+    for (index, varying) in varyings.iter().enumerate() {
+        emit_unpack(
+            result,
+            varying.input,
+            &format!("input.a{index}"),
+            varying.mask,
+            varying.mask,
+        );
+    }
+    emit_program(result, shader);
+    writeln!(result, "return bitcast<{FLOAT}>(o{});\n}}", target.location).unwrap();
+}
+
+struct Varying<'a> {
+    input: &'a Input,
+    mask: u8,
+    interpolation: &'static str,
+}
+
+fn link_varyings<'a>(vertex: &Shader, pixel: &'a Shader) -> Result<Vec<Varying<'a>>, ShaderError> {
+    let mut varyings = Vec::new();
+    for input in &pixel.input {
+        let index = input.location as usize;
+        let mask = pixel.program.input_read[index] & input.mask;
+        if mask == 0 || input.system_value != SystemValue::Arbitrary {
+            continue;
+        }
+        let output = vertex.output.iter().find(|output| {
+            output.system_value == SystemValue::Arbitrary
+                && input.semantic.eq_ignore_ascii_case(&output.semantic)
+                && input.semantic_index == output.semantic_index
+        });
+        if output.is_none_or(|output| {
+            output.location != input.location
+                || output.component_type != input.component_type
+                || mask & !output.mask != 0
+                || mask & !vertex.program.written_outputs[output.location as usize] != 0
+        }) {
+            return Err(ShaderError::invalid(
+                0,
+                "DXBC stage link mismatched semantic, register, type or mask",
+            ));
+        }
+        let mut modes = lanes(mask).map(|i| pixel.program.interpolation[index][usize::from(i)]);
+        let mode = modes.next().unwrap();
+        if modes.any(|value| value != mode)
+            || mode != 1 && input.component_type != ComponentType::Float
+        {
+            return Err(ShaderError::unsupported(0, "DXBC varying interpolation"));
+        }
+        let interpolation = match mode {
+            1 => " @interpolate(flat)",
+            2 => "",
+            3 => " @interpolate(perspective, centroid)",
+            4 => " @interpolate(linear)",
+            5 => " @interpolate(linear, centroid)",
+            6 => " @interpolate(perspective, sample)",
+            7 => " @interpolate(linear, sample)",
+            _ => {
+                return Err(ShaderError::unsupported(
+                    0,
+                    "DXBC varying interpolation mode",
+                ));
+            }
+        };
+        varyings.push(Varying {
+            input,
+            mask,
+            interpolation,
+        });
+    }
+    Ok(varyings)
+}
+
+pub(super) fn link(vertex: &Shader, pixel: &Shader) -> Result<String, ShaderError> {
+    let mut positions = vertex
+        .output
+        .iter()
+        .filter(|output| output.system_value == SystemValue::Position);
+    let position = positions
+        .next()
+        .ok_or_else(|| ShaderError::invalid(0, "DXBC vertex shader must write SV_Position"))?;
+    if positions.next().is_some()
+        || vertex.program.written_outputs[position.location as usize] != 15
+    {
+        return Err(ShaderError::invalid(
+            0,
+            "DXBC vertex shader has invalid SV_Position",
+        ));
+    }
+    let [target] = pixel.output.as_slice() else {
+        return Err(ShaderError::unsupported(
+            0,
+            "DXBC draw requires a single color target",
+        ));
+    };
+    if pixel.program.written_outputs[target.location as usize] != 15 {
+        return Err(ShaderError::unsupported(
+            0,
+            "DXBC color target must write all channels",
+        ));
+    }
+    let varyings = link_varyings(vertex, pixel)?;
+    let mut result = String::new();
+    for shader in [vertex, pixel] {
+        for cb in &shader.program.constants {
+            let binding = cb.slot
+                + if cb.stage == ShaderStage::Vertex {
+                    0
+                } else {
+                    14
+                };
+            let name = scoped_constant(cb.stage, cb.slot);
+            writeln!(
+                result,
+                "@group(0) @binding({binding}) var<uniform> {name}: array<{BITS}, {}>;",
+                cb.registers
+            )
+            .unwrap();
+        }
+    }
+    if [vertex, pixel]
+        .iter()
+        .any(|shader| shader.program.instructions.iter().any(|i| i.saturate))
+    {
+        result.push_str("fn saturate(bits: vec4<u32>) -> vec4<u32> {
+            let value = bitcast<vec4<f32>>(bits);
+            let nan = (bits & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+            return bitcast<vec4<u32>>(select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), nan));
+        }\n");
+    }
+    result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");
+    for (i, varying) in varyings.iter().enumerate() {
+        writeln!(
+            result,
+            "@location({i}){} a{i}: {},",
+            varying.interpolation,
+            ty(varying.input, varying.mask)
+        )
+        .unwrap();
+    }
+    result.push_str("}\n");
+    emit_vertex(&mut result, vertex, position, &varyings);
+    emit_pixel(&mut result, pixel, target, &varyings);
+    Ok(result)
+}

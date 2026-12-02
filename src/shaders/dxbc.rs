@@ -76,6 +76,7 @@ pub enum DownlevelProfile {
 pub enum SystemValue {
     Arbitrary,
     Position,
+    ViewportArrayIndex,
     Target,
     Depth,
     DepthGreaterEqual,
@@ -671,7 +672,12 @@ impl Shader {
                 (ShaderStage::Pixel, SystemValue::Position) => {
                     param.component_type == ComponentType::Float
                 }
-                (ShaderStage::Pixel, SystemValue::FrontFace | SystemValue::SampleIndex) => {
+                (
+                    ShaderStage::Pixel,
+                    SystemValue::FrontFace
+                    | SystemValue::SampleIndex
+                    | SystemValue::ViewportArrayIndex,
+                ) => {
                     param.mask.count_ones() == 1
                         && param.semantic_index == 0
                         && param.component_type == ComponentType::Uint

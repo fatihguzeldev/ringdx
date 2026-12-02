@@ -309,6 +309,7 @@ impl Renderer {
             && !draw.pipeline.writes_coverage()
             && draw.targets[0].is_none();
         first_attachment.is_none()
+            || draw.pipeline.selects_viewport()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines
@@ -653,10 +654,19 @@ impl Renderer {
             .filter(|args| args.bounds_geometry)
             .map(|args| &args.buffer);
         let first_attachment = draw.attachments().next();
+        let selects_viewport = draw.pipeline.selects_viewport();
         let bounds = first_attachment.map(Image::bounds).or_else(|| {
             (!draw.pipeline.pixel_uavs.is_empty()
                 || !draw.pipeline.pixel_storage_textures.is_empty())
             .then(|| {
+                if selects_viewport {
+                    return Rect {
+                        left: 0,
+                        top: 0,
+                        right: 16_384,
+                        bottom: 16_384,
+                    };
+                }
                 // D3D11 §16.11 clips targetless rasterization to a 2D texture's
                 // maximum extent, even when the viewport extends beyond it.
                 let bound = |edge: f32| edge.clamp(0., 16_384.) as u32;
@@ -674,6 +684,9 @@ impl Renderer {
         let right = v.x + v.width;
         let bottom = v.y + v.height;
         let scissor = bounds.map(|bounds| {
+            if selects_viewport {
+                return super::software::regions_bounds(draw, bounds);
+            }
             let rect = draw.scissor.unwrap_or(bounds);
             Rect {
                 left: rect.left.max(bounds.left).max(v.x.floor() as u32),
@@ -684,13 +697,13 @@ impl Renderer {
         });
         let empty_scissor =
             scissor.is_some_and(|rect| rect.left >= rect.right || rect.top >= rect.bottom);
+        let empty_viewport = !selects_viewport && (v.width == 0.0 || v.height == 0.0);
         if let Some(geometry) = draw.geometry
             && geometry.pipeline.stream_output().is_some_and(|layout| {
                 layout.rasterized_stream.is_none()
                     || bounds.is_none()
                     || empty_scissor
-                    || draw.viewport.width == 0.0
-                    || draw.viewport.height == 0.0
+                    || empty_viewport
             })
         {
             let capture = Draw {
@@ -734,7 +747,7 @@ impl Renderer {
                     return Err(RenderError::InvalidCall);
                 }
             }
-            if empty_scissor || draw.viewport.width == 0.0 || draw.viewport.height == 0.0 {
+            if empty_scissor || empty_viewport {
                 return Ok(());
             }
             if let Some(pass) = draw.tessellation {

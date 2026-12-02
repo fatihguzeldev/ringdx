@@ -2279,6 +2279,11 @@ impl Program {
                     let (system, semantic_index) = match code {
                         96 | 97 | 99 | 100 | 102 | 103 => match operands.take()? {
                             1 => (SystemValue::Position, None),
+                            5 if stage == Stage::Pixel
+                                || stage == Stage::Geometry && code >= 102 =>
+                            {
+                                (SystemValue::ViewportArrayIndex, None)
+                            }
                             6 => (SystemValue::VertexId, None),
                             8 => (SystemValue::InstanceId, None),
                             9 if stage == Stage::Pixel => (SystemValue::FrontFace, None),

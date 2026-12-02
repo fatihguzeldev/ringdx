@@ -151,7 +151,7 @@ pub(super) fn validate(
 ) -> Result<Validated> {
     let view = draw.viewport;
     let extent = limits.max_texture_dimension_2d as f32;
-    if ![view.x, view.y, view.width, view.height, view.near, view.far]
+    let invalid_viewport = ![view.x, view.y, view.width, view.height, view.near, view.far]
         .into_iter()
         .all(f32::is_finite)
         || view.x < 0.
@@ -161,7 +161,8 @@ pub(super) fn validate(
         || view.x + view.width > extent
         || view.y + view.height > extent
         || !(0. ..=1.).contains(&view.near)
-        || !(view.near..=1.).contains(&view.far)
+        || !(view.near..=1.).contains(&view.far);
+    if (!draw.pipeline.selects_viewport() && invalid_viewport)
         || draw.range.start > draw.range.end
         || draw.instances.start > draw.instances.end
     {

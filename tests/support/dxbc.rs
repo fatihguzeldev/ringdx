@@ -53,6 +53,42 @@ pub fn geometry_point_to_triangle_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn geometry_viewport_index_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0100_085d, // point input
+        0x0100_285c, // triangle strip output
+        0x0200_005e, 3,
+        0x0500_0061, 0x0020_10f2, 1, 0, 1, // SV_Position for point 0
+        0x0400_005f, 0x0020_10f2, 1, 1, // COLOR for point 0
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0400_0067, 0x0010_2012, 2, 5, // viewport index o2.x
+    ];
+    for [x, y] in [[-1.0f32, 1.0], [3.0, 1.0], [-1.0, -3.0]] {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, 0, 1,
+            0x0500_0036, 0x0010_2082, 1, 0x4001, 0x3f80_0000,
+            0x0600_001c, 0x0010_2012, 2, 0x0020_1ff6, 0, 1, // ftou o2.x, v[0][1].wwww
+            0x0800_0036, 0x0010_20f2, 0, 0x4002, x.to_bits(), y.to_bits(), 0x3f00_0000, 0x3f80_0000,
+            0x0100_0013,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        0x0002_0050,
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &[
+            ("SV_Position", 1, 0),
+            ("COLOR", 0, 1),
+            ("SV_ViewportArrayIndex", 5, 2),
+        ],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![
@@ -768,12 +804,27 @@ pub fn addressed_sample_pixel_shader(u: f32, level: f32, offset: i8, gradient: b
 
 #[allow(dead_code)]
 pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: u32) -> Vec<u8> {
+    system_value_pixel_shader_at(semantic, system, 0, expected)
+}
+
+#[allow(dead_code)]
+pub fn system_value_pixel_shader_at(
+    semantic: &'static str,
+    system: u32,
+    register: u32,
+    expected: u32,
+) -> Vec<u8> {
+    let declaration = if matches!(system, 4 | 5) {
+        0x0400_0864
+    } else {
+        0x0400_0863
+    };
     #[rustfmt::skip]
     let instructions = [
-        0x0400_0863, 0x0010_1012, 0, system,
+        declaration, 0x0010_1012, register, system,
         0x0300_0065, 0x0010_20f2, 0,
         0x0200_0068, 1,
-        0x0700_0020, 0x0010_0012, 0, 0x0010_100a, 0, 0x0000_4001, expected,
+        0x0700_0020, 0x0010_0012, 0, 0x0010_100a, register, 0x0000_4001, expected,
         0x0f00_0037, 0x0010_20f2, 0, 0x0010_000a, 0,
         0x0000_4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
         0x0000_4002, 0x3f80_0000, 0, 0, 0x3f80_0000,
@@ -781,7 +832,7 @@ pub fn system_value_pixel_shader(semantic: &'static str, system: u32, expected: 
     ];
     shader(
         0x50,
-        &[(semantic, system, 0)],
+        &[(semantic, system, register)],
         &[("SV_Target", 64, 0)],
         &instructions,
     )
@@ -1708,7 +1759,7 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let entry = 8 + index * 24;
         let name_offset = data.len() as u32;
         let (semantic_index, component, mask) = match (*system_value, *register) {
-            (6 | 8..=10 | 66, _) => (0, 1, 1),
+            (5 | 6 | 8..=10 | 66, _) => (0, 1, 1),
             (14 | 65 | 67 | 68, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),

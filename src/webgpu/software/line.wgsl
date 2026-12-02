@@ -6,7 +6,7 @@ fn software_line_mode() -> u32 {
     return draw_params.raster_state.z & 3u;
 }
 
-fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool) -> SoftwarePrimitive {
+fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool, region: SoftwareRegion) -> SoftwarePrimitive {
     var result: SoftwarePrimitive;
     if !all(abs(a) <= vec4<f32>(3.402823466e+38))
         || !all(abs(b) <= vec4<f32>(3.402823466e+38)) {
@@ -26,8 +26,8 @@ fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool) -> SoftwarePrimitiv
         }
     }
     if start.position.w <= 0.0 || end.position.w <= 0.0 { return result; }
-    let first = raster_project(start, draw_params.viewport, draw_params.depth_range.xy);
-    let last = raster_project(end, draw_params.viewport, draw_params.depth_range.xy);
+    let first = raster_project(start, region.viewport, region.depth.xy);
+    let last = raster_project(end, region.viewport, region.depth.xy);
     return raster_projected_line(first, last);
 }
 
@@ -79,6 +79,7 @@ fn wireframe_edges(polygon: SoftwarePrimitive) -> array<SoftwarePrimitive, 3> {
                 if line.lengths.x != 0u {
                     edges[edge] = line;
                     edges[edge].lengths.y = u32(clockwise);
+                    edges[edge].lengths.z = polygon.lengths.z;
                 }
                 break;
             }

@@ -10,6 +10,8 @@ mod depth_view;
 mod draw;
 mod native;
 mod native_depth;
+mod region;
+pub(super) use region::regions_bounds;
 mod sample_planes;
 
 const SAMPLES: u32 = 8;

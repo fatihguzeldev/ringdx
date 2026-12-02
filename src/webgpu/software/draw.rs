@@ -1,3 +1,4 @@
+use super::region;
 use super::{
     COLOR, ColorLayout, Kind, OUTPUT, PackedSurface, RASTER, depth_kind, depth_words, encode,
     kernel, uniform,
@@ -110,6 +111,25 @@ impl Program {
             .find(|input| input.system_value == SystemValue::Position)
             .ok_or(RenderError::InvalidCall)?
             .location;
+        let viewport_output = outputs
+            .iter()
+            .find(|input| input.system_value == SystemValue::ViewportArrayIndex);
+        let viewport_source = if let Some(output) = viewport_output {
+            let binding = region::BINDING;
+            let register = output.location;
+            let component = output.mask.trailing_zeros();
+            format!(
+                "const SOFTWARE_ROUTES_VIEWPORTS = true;
+@group(0) @binding({binding}) var<uniform> draw_regions: array<SoftwareRegion, 16>;
+fn software_region_index(row: u32) -> u32 {{
+    let index = software_vertex(row, 0u, {register}u)[{component}u];
+    return select(index, 0u, index >= 16u);
+}}
+fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; }}"
+            )
+        } else {
+            include_str!("viewport_default.wgsl").to_owned()
+        };
         let mut fragment = if let Some(pixel) = &stages.pixel {
             pixel
                 .software_fragment_source_with_arena(key.buffer_arena, key.packed_constants)
@@ -184,6 +204,21 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
                     writeln!(fragment, "values[{slot}][{lane}] = {value};").unwrap();
                     continue;
                 }
+                if input.system_value == SystemValue::ViewportArrayIndex {
+                    let component = read.trailing_zeros();
+                    let index = viewport_output.map_or_else(
+                        || "0u".to_owned(),
+                        |output| {
+                            format!(
+                                "software_vertex(row, 0u, {}u)[{}u]",
+                                output.location,
+                                output.mask.trailing_zeros()
+                            )
+                        },
+                    );
+                    writeln!(fragment, "values[{slot}][{component}] = {index};").unwrap();
+                    continue;
+                }
                 let output = outputs
                     .iter()
                     .find(|output| {
@@ -250,6 +285,7 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
             &fragment,
             include_str!("line.wgsl"),
             include_str!("draw.wgsl"),
+            &viewport_source,
         ]
         .join("\n");
         let label = "Direct3D software raster";
@@ -593,6 +629,7 @@ impl Renderer {
             .as_ref()
             .map_or(0, typed::Inputs::atomic_count);
         let pixel_uniforms = 1
+            + u32::from(draw.pipeline.selects_viewport())
             + atomics
             + u32::from(
                 stages
@@ -709,6 +746,10 @@ impl Renderer {
             })
             .clone();
         let colors = self.software_color_bindings(draw, color_layouts, scissor)?;
+        let regions = draw
+            .pipeline
+            .selects_viewport()
+            .then(|| uniform(&self.device, region::words(draw, scissor).as_flattened()));
         let native_depth = match draw.depth {
             Some(image) if !self.uses_packed_samples(image) => {
                 Some(self.software_native_depth(image)?)
@@ -1017,6 +1058,7 @@ impl Renderer {
                     (6, vertex_count),
                 ],
                 &[],
+                regions.as_ref(),
             );
             pass.dispatch_workgroups(primitives_on_page.div_ceil(64), 1, 1);
             drop(pass);
@@ -1044,6 +1086,7 @@ impl Renderer {
                         (6, vertex_count),
                     ],
                     &pixel_constants,
+                    regions.as_ref(),
                 );
                 if let Some(resources) = &fragment_resources {
                     pass.set_bind_group(1, &resources.group, &[]);
@@ -1146,6 +1189,7 @@ fn bind(
     pipeline: &wgpu::ComputePipeline,
     buffers: &[(u32, &wgpu::Buffer)],
     constants: &[(u32, u64, wgpu::Buffer)],
+    regions: Option<&wgpu::Buffer>,
 ) {
     let mut entries: Vec<_> = buffers
         .iter()
@@ -1154,6 +1198,12 @@ fn bind(
             resource: buffer.as_entire_binding(),
         })
         .collect();
+    if let Some(regions) = regions {
+        entries.push(wgpu::BindGroupEntry {
+            binding: region::BINDING,
+            resource: regions.as_entire_binding(),
+        });
+    }
     entries.extend(
         constants
             .iter()

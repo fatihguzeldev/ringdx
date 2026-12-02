@@ -32,8 +32,9 @@
 }
 
 fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, samples: u32) -> u32 {
-    let start = vec2<i32>(i32(draw_params.scissor.x), i32(draw_params.row_bounds.z));
-    let end = vec2<i32>(i32(draw_params.scissor.z), i32(draw_params.row_bounds.w));
+    let clip = software_region(primitive.lengths.z).clip;
+    let start = vec2<i32>(clip.xy);
+    let end = vec2<i32>(clip.zw);
     if any(pixel < start) || any(pixel >= end) {
         return 0u;
     }

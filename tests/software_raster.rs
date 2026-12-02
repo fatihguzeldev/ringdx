@@ -129,6 +129,7 @@ fn software_fragment(item:u32, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:v
 ",
         include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
+        include_str!("../src/webgpu/software/viewport_default.wgsl"),
     );
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(

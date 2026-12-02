@@ -398,6 +398,24 @@ fn expands_geometry_stream_records_with_restart_and_register_masks() {
 }
 
 #[test]
+fn geometry_declares_the_pixel_viewport_index_system_value() {
+    use ringdx::shaders::dxbc::{GeometryShader, SystemValue};
+
+    let geometry = GeometryShader::parse(&fixtures::geometry_viewport_index_shader()).unwrap();
+    assert!(geometry.stream_outputs(0).iter().any(|output| {
+        output.system_value == SystemValue::ViewportArrayIndex
+            && output.location == 2
+            && output.mask == 1
+    }));
+    let pixel = Shader::parse(
+        &fixtures::system_value_pixel_shader_at("SV_ViewportArrayIndex", 5, 2, 16),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
+    Pipeline::link_captured_outputs(geometry.stream_outputs(0), Some(&pixel)).unwrap();
+}
+
+#[test]
 fn geometry_stream_signatures_can_alias_physical_output_registers() {
     use ringdx::shaders::dxbc::{GeometryOutput, GeometryShader};
 

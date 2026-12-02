@@ -7,10 +7,10 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
-                MapMode, Texture2DDesc, TextureBind, TextureUsage,
+                MapMode, RasterizerDesc, Texture2DDesc, TextureBind, TextureUsage,
             },
             graphics::{
-                Cull,
+                Cull, SignedRect,
                 modern::{VertexFormat, Viewport},
                 programmable::{Assembly, IndexWidth},
             },
@@ -323,6 +323,129 @@ impl Probe {
             ));
         }
         map.unmap().map_err(js)?;
+        let routed = device
+            .create_geometry_shader(&modern_shader_bytes::geometry_viewport_index_shader())
+            .map_err(|err| js(format!("viewport selection shader: {err:?}")))?;
+        let raster = device
+            .create_rasterizer_state(RasterizerDesc {
+                cull: Cull::None,
+                scissor_enable: true,
+                ..Default::default()
+            })
+            .map_err(js)?;
+        let points: [[f32; 7]; 4] = [
+            [0., 0., 0.5, 0., 1., 0., 1.], // Overlapping right viewport writes first.
+            [0., 0., 0.5, 1., 0., 0., 0.],
+            [0., 0., 0.5, 1., 1., 1., 2.], // A valid index with no bound viewport.
+            [0., 0., 0.5, 1., 0., 1., 16.], // Falls back to viewport zero.
+        ];
+        let buffer = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&points) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&points)),
+            )
+            .map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&buffer), 28, 0)
+            .map_err(js)?;
+        context
+            .set_geometry_shader(Some(&routed))
+            .map_err(|err| js(format!("viewport selection bind: {err:?}")))?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.set_rasterizer_state(Some(&raster)).map_err(js)?;
+        let left = Viewport {
+            x: 0.,
+            y: 0.,
+            width: 6.,
+            height: 8.,
+            near: 0.,
+            far: 1.,
+        };
+        let right = Viewport { x: 2., ..left };
+        context
+            .set_viewports(&[left, right])
+            .map_err(|err| js(format!("viewport selection state: {err:?}")))?;
+        context
+            .set_scissor_rects(&[SignedRect::new(1, 0, 6, 8), SignedRect::new(3, 0, 8, 8)])
+            .map_err(|err| js(format!("viewport selection scissor: {err:?}")))?;
+        let check =
+            async |renderer: &mut Renderer, range: std::ops::Range<u32>, expected: [[u8; 4]; 8]| {
+                context
+                    .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+                    .map_err(js)?;
+                context
+                    .draw(renderer, range.end - range.start, range.start)
+                    .map_err(|err| js(format!("viewport selection draw {range:?}: {err:?}")))?;
+                context
+                    .copy_texture_2d(renderer, &readback, &output)
+                    .map_err(js)?;
+                let map = context
+                    .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                for (index, pixel) in map.bytes().unwrap().chunks_exact(4).enumerate() {
+                    if pixel != expected[index % 8] {
+                        return Err(js(format!(
+                            "Geometry viewport routing pixel {index}: {pixel:?}"
+                        )));
+                    }
+                }
+                map.unmap().map_err(js)
+            };
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        let blue = [0, 0, 255, 255];
+        check(
+            renderer,
+            0..3,
+            [blue, red, red, red, red, red, green, green],
+        )
+        .await?;
+        context
+            .set_viewports(&[Viewport { width: 0., ..left }, right])
+            .map_err(js)?;
+        check(
+            renderer,
+            0..3,
+            [blue, blue, blue, green, green, green, green, green],
+        )
+        .await?;
+        context
+            .set_viewports(&[
+                left,
+                Viewport {
+                    x: 2.875,
+                    width: 4.875,
+                    ..right
+                },
+            ])
+            .map_err(js)?;
+        check(
+            renderer,
+            0..1,
+            [blue, blue, blue, green, green, green, green, blue],
+        )
+        .await?;
+        context.set_viewports(&[left, right]).map_err(js)?;
+        let index_pixel = device
+            .create_pixel_shader(&modern_shader_bytes::system_value_pixel_shader_at(
+                "SV_ViewportArrayIndex",
+                5,
+                2,
+                16,
+            ))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&index_pixel)).map_err(js)?;
+        check(
+            renderer,
+            3..4,
+            [blue, green, green, green, green, green, blue, blue],
+        )
+        .await?;
         Ok(())
     }
 }

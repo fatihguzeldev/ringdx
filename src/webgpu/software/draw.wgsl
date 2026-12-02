@@ -4,6 +4,12 @@ struct SoftwarePrimitive {
     lengths: vec4<u32>,
 }
 
+struct SoftwareRegion {
+    viewport: vec4<f32>,
+    depth: vec4<f32>,
+    clip: vec4<u32>,
+}
+
 struct SoftwareColorTarget {
     packing: vec4<u32>,
     widths: vec4<u32>,
@@ -39,9 +45,9 @@ struct SoftwareParams {
 var<workgroup> tile_count: atomic<u32>;
 const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
 
-fn software_depth_range(depth: f32) -> f32 {
-    let value = select(depth, draw_params.depth_range.x, raster_float_nan(depth));
-    return clamp(value, draw_params.depth_range.x, draw_params.depth_range.y);
+fn software_depth_range(depth: f32, range: vec2<f32>) -> f32 {
+    let value = select(depth, range.x, raster_float_nan(depth));
+    return clamp(value, range.x, range.y);
 }
 
 fn primitive_count() -> u32 {
@@ -57,7 +63,7 @@ fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
     return captured[vertex * draw_params.geometry.y + slot];
 }
 
-fn software_point(position: vec4<f32>, depth_clip: bool) -> SoftwarePrimitive {
+fn software_point(position: vec4<f32>, depth_clip: bool, region: SoftwareRegion) -> SoftwarePrimitive {
     var result: SoftwarePrimitive;
     if !all(abs(position) <= vec4<f32>(3.402823466e+38))
         || position.w <= 0.0
@@ -67,7 +73,7 @@ fn software_point(position: vec4<f32>, depth_clip: bool) -> SoftwarePrimitive {
     }
     let center = raster_project(
         RasterClipVertex(position, vec3<f32>(1.0, 0.0, 0.0)),
-        draw_params.viewport, draw_params.depth_range.xy
+        region.viewport, region.depth.xy
     );
     let offsets = array<vec2<i32>, 4>(
         vec2<i32>(-128, -128), vec2<i32>(128, -128),
@@ -86,19 +92,32 @@ fn software_point(position: vec4<f32>, depth_clip: bool) -> SoftwarePrimitive {
 fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let row = id.x + id.y * grid.x * 64u;
     if row >= primitive_count() { return; }
+    let region_index = software_region_index(row);
+    let region = software_region(region_index);
+    if SOFTWARE_ROUTES_VIEWPORTS && any(region.clip.xy >= region.clip.zw) {
+        let edges = select(1u, 3u, software_wireframe());
+        for (var edge = 0u; edge < edges; edge++) {
+            primitives[row * edges + edge].lengths.x = 0u;
+        }
+        return;
+    }
     let position_slot = draw_params.geometry.z;
     let depth_clip = draw_params.raster_state.x != 0u;
     if SOFTWARE_CORNERS == 1u {
-        primitives[row] = software_point(
-            bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip
+        var point = software_point(
+            bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)), depth_clip, region
         );
+        point.lengths.z = region_index;
+        primitives[row] = point;
         return;
     }
     if SOFTWARE_CORNERS == 2u {
-        primitives[row] = raster_line(
+        var line = raster_line(
             bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
-            bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip
+            bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)), depth_clip, region
         );
+        line.lengths.z = region_index;
+        primitives[row] = line;
         return;
     }
     let clipped = raster_clip(array<vec4<f32>, 3>(
@@ -108,10 +127,11 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     ), depth_clip);
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
+    result.lengths.z = region_index;
     var minimum = vec2<i32>(2147483647);
     var maximum = vec2<i32>(-2147483647);
     for (var i = 0u; i < clipped.len; i++) {
-        let vertex = raster_project(clipped.vertices[i], draw_params.viewport, draw_params.depth_range.xy);
+        let vertex = raster_project(clipped.vertices[i], region.viewport, region.depth.xy);
         result.polygon[i] = vertex;
         minimum = min(minimum, vertex.xy);
         maximum = max(maximum, vertex.xy);
@@ -254,6 +274,10 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             || any(center - 128 > primitive.bounds.zw) {
             continue;
         }
+        let region = software_region(primitive.lengths.z);
+        if SOFTWARE_ROUTES_VIEWPORTS && (any(pixel < region.clip.xy) || any(pixel >= region.clip.zw)) {
+            continue;
+        }
         let position = draw_params.geometry.z;
         let original_w = vec3<f32>(
             bitcast<f32>(software_vertex(row, 0u, position).w),
@@ -324,7 +348,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                     triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
                 }
                 let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
-                incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location));
+                incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location), region.depth.xy);
             }
             visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
             passed += countOneBits(visible);
@@ -378,7 +402,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             if (draw_params.depth_state.w & 1u) == 0u {
                 incoming_depth[index] = raster_depth_at(triangle, location);
             }
-            incoming_depth[index] = software_depth_range(incoming_depth[index]);
+            incoming_depth[index] = software_depth_range(incoming_depth[index], region.depth.xy);
         }
         if force_early {
             visible &= covered;

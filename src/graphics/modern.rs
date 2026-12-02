@@ -451,6 +451,13 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn selects_viewport(&self) -> bool {
+        self.software.as_ref().is_some_and(|stages| {
+            matches!(&stages.vertex, SoftwareVertex::Captured { outputs, .. } if outputs.iter().any(|output| output.system_value == crate::shaders::dxbc::SystemValue::ViewportArrayIndex))
+        })
+    }
+
     pub(crate) fn from_dxbc(
         program: &crate::shaders::dxbc::Pipeline,
         inputs: Vec<VertexInput>,

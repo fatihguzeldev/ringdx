@@ -295,6 +295,7 @@ fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>
             }
             0 => SystemValue::Arbitrary,
             1 => SystemValue::Position,
+            5 => SystemValue::ViewportArrayIndex,
             6 => SystemValue::VertexId,
             8 => SystemValue::InstanceId,
             7 => SystemValue::PrimitiveId,

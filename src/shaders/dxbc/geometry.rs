@@ -120,12 +120,19 @@ impl GeometryShader {
                     | SystemValue::PrimitiveId
                     | SystemValue::GeometryInstanceId
             )
-        }) || streams.iter().flatten().any(|param| {
-            !matches!(
-                param.system_value,
-                SystemValue::Arbitrary | SystemValue::Position
-            )
-        }) {
+        }) || streams
+            .iter()
+            .flatten()
+            .any(|param| match param.system_value {
+                SystemValue::Arbitrary | SystemValue::Position => false,
+                SystemValue::ViewportArrayIndex => {
+                    param.mask.count_ones() != 1
+                        || param.component_type != super::ComponentType::Uint
+                        || param.semantic_index != 0
+                }
+                _ => true,
+            })
+        {
             return Err(ShaderError::unsupported(
                 program.offset,
                 "DXBC geometry system semantic",

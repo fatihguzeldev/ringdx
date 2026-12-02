@@ -232,5 +232,95 @@ async fn verify_modern_texture_shapes(
         }
         map.unmap().map_err(js)?;
     }
+    verify_integer_render_targets(renderer, device, target).await
+}
+
+async fn verify_integer_render_targets(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    desc: ringdx::direct3d11::Texture2DDesc,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage, queries::*},
+        graphics::TypedFormat,
+    };
+    let context = device.immediate_context();
+    let clear = [-33_554_432., 3.5, f32::NAN, f32::INFINITY];
+    for (signed, format, clear_bits, values) in [
+        (
+            false,
+            TypedFormat::Rgba32Uint,
+            [0, 4, 0, u32::MAX],
+            [u32::MAX, 0x1020_3040, u32::MAX / 2, 7],
+        ),
+        (
+            true,
+            TypedFormat::Rgba32Sint,
+            [(-33_554_429i32) as u32, 4, 0, i32::MAX as u32],
+            [
+                i32::MIN as u32,
+                (-256i32) as u32,
+                0x1020_3040,
+                i32::MAX as u32,
+            ],
+        ),
+    ] {
+        let roles = device.check_format_support(format as u32).map_err(js)?;
+        if roles & (FORMAT_RENDER_TARGET | FORMAT_SHADER_LOAD | FORMAT_BLENDABLE)
+            != FORMAT_RENDER_TARGET | FORMAT_SHADER_LOAD
+        {
+            return Err(js(
+                "integer color attachment advertised inaccurate format roles",
+            ));
+        }
+        let target = Texture2DDesc {
+            format: PixelFormat::Typed(format),
+            ..desc
+        };
+        let texture = device.create_texture_2d(target, None).map_err(js)?;
+        let view = device.create_render_target_view(&texture).map_err(js)?;
+        let readback = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..target
+                },
+                None,
+            )
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::integer_target_pixel_shader(
+                signed, values,
+            ))
+            .map_err(js)?;
+        context.set_render_target(Some(&view)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &view, clear)
+            .map_err(js)?;
+        for (draw, expected) in [(false, clear_bits), (true, values)] {
+            if draw {
+                context.draw(renderer, 3, 0).map_err(js)?;
+            }
+            context
+                .copy_texture_2d(renderer, &readback, &texture)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let bytes = map.bytes().unwrap();
+            let actual = std::array::from_fn::<_, 4, _>(|lane| {
+                u32::from_le_bytes(bytes[lane * 4..lane * 4 + 4].try_into().unwrap())
+            });
+            if actual != expected {
+                return Err(js(format!(
+                    "integer RTV {format:?} drawing={draw} produced {actual:x?}, expected {expected:x?}"
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+    }
     Ok(())
 }

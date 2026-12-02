@@ -294,6 +294,30 @@ fn geometry_relative_vertex_access_is_bounded_to_its_primitive() {
 }
 
 #[test]
+fn links_signed_and_unsigned_render_target_outputs_without_float_conversion() {
+    use ringdx::shaders::dxbc::ComponentType;
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    for (signed, ty, name) in [
+        (false, ComponentType::Uint, "u32"),
+        (true, ComponentType::Sint, "i32"),
+    ] {
+        let code = fixtures::integer_target_pixel_shader(signed, [u32::MAX, 0x1234_5678, 0, 1]);
+        let pixel = Shader::parse(&code, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.pixel_target_components()[0], Some(ty));
+        let source = pipeline.source();
+        assert!(source.contains(&format!("@location(0) color0: vec4<{name}>")));
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
 fn links_sparse_partial_color_targets_and_fragment_depth() {
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let code = fixtures::mrt_depth_pixel_shader();

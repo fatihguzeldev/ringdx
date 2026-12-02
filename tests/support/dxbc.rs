@@ -366,6 +366,29 @@ pub fn pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn integer_target_pixel_shader(signed: bool, value: [u32; 4]) -> Vec<u8> {
+    let [x, y, z, w] = value;
+    let instructions = [
+        0x0300_0065,
+        0x0010_20f2,
+        0,
+        0x0800_0036,
+        0x0010_20f2,
+        0,
+        0x0000_4002,
+        x,
+        y,
+        z,
+        w,
+        0x0100_003e,
+    ];
+    let mut bytes = shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions);
+    let output = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    bytes[output + 28] = if signed { 2 } else { 1 };
+    bytes
+}
+
+#[allow(dead_code)]
 pub fn sample_pixel_shader(dimension: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

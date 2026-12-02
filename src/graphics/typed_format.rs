@@ -139,6 +139,40 @@ pub(crate) fn normalized_16(bytes: [u8; 2], signed: bool) -> f32 {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn integer_rtv_clear(value: f32, signed: bool) -> f64 {
+    let rounded = value.round_ties_even();
+    if !signed {
+        return f64::from(rounded as u32);
+    }
+    let mut integer = rounded as i32;
+    if value < -(1 << 24) as f32 && value > i32::MIN as f32 {
+        // D3D11 fills integer bits below a negative clear value's significand with ones.
+        let exponent = ((value.to_bits() >> 23) & 0xff) - (127 + 23);
+        integer |= (1i32 << exponent) - 1;
+    }
+    f64::from(integer)
+}
+
+#[cfg(test)]
+#[test]
+fn integer_rtv_clears_preserve_ties_limits_and_low_bits() {
+    for (source, signed, expected) in [
+        (1.5, false, 2.0),
+        (2.5, false, 2.0),
+        (-3.5, true, -4.0),
+        (-4.5, true, -4.0),
+        (f32::NAN, true, 0.0),
+        (-100.0, false, 0.0),
+        (f32::INFINITY, false, f64::from(u32::MAX)),
+        (f32::NEG_INFINITY, true, f64::from(i32::MIN)),
+        (33_554_432.0, false, 33_554_432.0),
+        (-33_554_432.0, true, -33_554_429.0),
+    ] {
+        assert_eq!(integer_rtv_clear(source, signed), expected);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn normalized_16_expansion_keeps_single_step_and_signed_endpoints() {

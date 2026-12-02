@@ -2,11 +2,11 @@ use super::{
     AddressMode, Image, Rect,
     programmable::{Assembly, Blend, IndexWidth, Raster},
 };
-use crate::shaders::ShaderStage;
 pub use crate::shaders::dxbc::{
     SAMPLED_RESOURCE_GROUP, SamplePair, SamplerUse, TEXTURE_LOAD_DEFAULTS_BINDING,
     TextureComponent, TextureDimension, TextureUse,
 };
+use crate::shaders::{ShaderStage, dxbc::ComponentType};
 use std::{ops::Range, rc::Rc};
 
 mod buffers;
@@ -195,6 +195,7 @@ pub struct Pipeline {
     pub(crate) uses_texture_load: bool,
     pub(crate) pixel_target_mask: u8,
     pub(crate) pixel_target_write_masks: [u8; 8],
+    pub(crate) pixel_target_components: [Option<ComponentType>; 8],
     pub(crate) writes_depth: bool,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
@@ -219,6 +220,7 @@ impl Pipeline {
             uses_texture_load: program.uses_texture_load(),
             pixel_target_mask: program.pixel_target_mask(),
             pixel_target_write_masks: program.pixel_target_write_masks(),
+            pixel_target_components: program.pixel_target_components(),
             writes_depth: program.writes_depth(),
             constants: program
                 .constant_buffers()
@@ -266,6 +268,10 @@ impl Pipeline {
 
     pub fn pixel_target_write_masks(&self) -> [u8; 8] {
         self.pixel_target_write_masks
+    }
+
+    pub fn pixel_target_components(&self) -> [Option<ComponentType>; 8] {
+        self.pixel_target_components
     }
 
     pub fn writes_depth(&self) -> bool {

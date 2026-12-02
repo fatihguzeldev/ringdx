@@ -579,17 +579,23 @@ fn emit_vertex(result: &mut String, shader: &Shader, position: &Input, varyings:
 
 fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
     let targets = shader
-        .program
-        .declared_outputs
-        .iter()
+        .target_components()
+        .into_iter()
         .enumerate()
-        .filter(|&(_, &mask)| mask != 0);
+        .filter_map(|(slot, component)| {
+            let ty = match component? {
+                ComponentType::Float => FLOAT,
+                ComponentType::Uint => "vec4<u32>",
+                ComponentType::Sint => "vec4<i32>",
+            };
+            Some((slot, ty))
+        });
     let depth = shader.program.declared_depth;
     let outputs = depth || targets.clone().next().is_some();
     if outputs {
         result.push_str("struct PixelOutputs {\n");
-        for (slot, _) in targets.clone() {
-            writeln!(result, "@location({slot}) color{slot}: {FLOAT},").unwrap();
+        for (slot, ty) in targets.clone() {
+            writeln!(result, "@location({slot}) color{slot}: {ty},").unwrap();
         }
         if depth {
             result.push_str("@builtin(frag_depth) depth: f32,\n");
@@ -623,8 +629,8 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
     emit_program(result, shader);
     if outputs {
         result.push_str("var out: PixelOutputs;\n");
-        for (slot, _) in targets {
-            writeln!(result, "out.color{slot} = bitcast<{FLOAT}>(o{slot});").unwrap();
+        for (slot, ty) in targets {
+            writeln!(result, "out.color{slot} = bitcast<{ty}>(o{slot});").unwrap();
         }
         if depth {
             result.push_str("out.depth = bitcast<f32>(o_depth.x);\n");

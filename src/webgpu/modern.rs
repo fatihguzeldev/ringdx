@@ -241,6 +241,7 @@ impl Renderer {
         let features = self.device.features();
         let mut colors = [None; COLOR_TARGET_SLOTS];
         let mut attachment_bytes = 0u32;
+        let target_components = draw.pipeline.pixel_target_components();
         for (slot, target) in draw.targets.iter().enumerate() {
             let Some(target) = target else {
                 continue;
@@ -259,6 +260,20 @@ impl Renderer {
             } else {
                 return Err(RenderError::Unsupported);
             };
+            if let Some(component) = target_components[slot] {
+                use crate::shaders::dxbc::ComponentType;
+                let sample = format.sample_type(None, Some(features));
+                if !matches!(
+                    (component, sample),
+                    (
+                        ComponentType::Float,
+                        Some(wgpu::TextureSampleType::Float { .. })
+                    ) | (ComponentType::Uint, Some(wgpu::TextureSampleType::Uint))
+                        | (ComponentType::Sint, Some(wgpu::TextureSampleType::Sint))
+                ) {
+                    return Err(RenderError::InvalidCall);
+                }
+            }
             let flags = format.guaranteed_format_features(features).flags;
             if draw.raster.blend.is_some()
                 && !flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)

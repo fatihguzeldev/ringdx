@@ -384,7 +384,7 @@ impl Shader {
                         && param.semantic_index == 0
                 }
                 (ShaderStage::Pixel, SystemValue::Target) => {
-                    param.component_type == ComponentType::Float
+                    (downlevel.is_none() || param.component_type == ComponentType::Float)
                         && param.location < 8
                         && param.semantic_index == param.location
                 }
@@ -427,6 +427,18 @@ impl Shader {
         &self.output
     }
 
+    fn target_components(&self) -> [Option<ComponentType>; 8] {
+        let mut slots = [None; 8];
+        for output in &self.output {
+            if output.system_value == SystemValue::Target
+                && self.program.declared_outputs[output.location as usize] != 0
+            {
+                slots[output.location as usize] = Some(output.component_type);
+            }
+        }
+        slots
+    }
+
     fn reads_system_value(&self, value: SystemValue) -> bool {
         self.input.iter().any(|input| {
             input.system_value == value
@@ -447,6 +459,7 @@ pub struct Pipeline {
     instance_id: bool,
     uses_texture_load: bool,
     pixel_target_write_masks: [u8; 8],
+    pixel_target_components: [Option<ComponentType>; 8],
     writes_depth: bool,
 }
 
@@ -583,6 +596,7 @@ impl Pipeline {
             instance_id,
             uses_texture_load,
             pixel_target_write_masks,
+            pixel_target_components: pixel.target_components(),
             writes_depth: pixel.program.declared_depth,
         })
     }
@@ -634,6 +648,10 @@ impl Pipeline {
 
     pub fn pixel_target_write_masks(&self) -> [u8; 8] {
         self.pixel_target_write_masks
+    }
+
+    pub fn pixel_target_components(&self) -> [Option<ComponentType>; 8] {
+        self.pixel_target_components
     }
 
     pub fn writes_depth(&self) -> bool {

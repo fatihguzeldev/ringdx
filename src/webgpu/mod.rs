@@ -1171,9 +1171,14 @@ impl Render for Renderer {
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<()> {
-        if clear
-            .color
-            .is_some_and(|c| !c.into_iter().all(f32::is_finite))
+        let typed = match clear.target.format() {
+            PixelFormat::Typed(format) => Some(format),
+            _ => None,
+        };
+        if !typed.is_some_and(crate::graphics::TypedFormat::is_integer)
+            && clear
+                .color
+                .is_some_and(|c| !c.into_iter().all(f32::is_finite))
             || clear.z.is_some_and(|z| !(0.0..=1.0).contains(&z))
             || clear.z.is_some() && clear.depth.is_none()
             || clear.stencil.is_some()
@@ -1192,19 +1197,28 @@ impl Render for Renderer {
         if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
             return Ok(());
         }
-        if matches!(clear.target.format(), PixelFormat::Typed(_)) {
+        if typed.is_some() {
             if clear.depth.is_some() || !clear.rects.is_empty() {
                 return Err(RenderError::Unsupported);
             }
-            let [r, g, b, a] = clear.color.ok_or(RenderError::InvalidCall)?;
+            let values = clear.color.ok_or(RenderError::InvalidCall)?;
             self.flush()?;
             let resource = self.realize(clear.target, true)?;
-            let color = wgpu::Color {
-                r: r.into(),
-                g: g.into(),
-                b: b.into(),
-                a: a.into(),
-            };
+            let sample = resource
+                .gpu
+                .texture
+                .format()
+                .sample_type(None, Some(self.device.features()));
+            let [r, g, b, a] = values.map(|value| match sample {
+                Some(wgpu::TextureSampleType::Uint) => {
+                    crate::graphics::typed_format::integer_rtv_clear(value, false)
+                }
+                Some(wgpu::TextureSampleType::Sint) => {
+                    crate::graphics::typed_format::integer_rtv_clear(value, true)
+                }
+                _ => f64::from(value),
+            });
+            let color = wgpu::Color { r, g, b, a };
             let mut encoder = self.device.create_command_encoder(&Default::default());
             drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(resource.color_attachment(Some(color)))],

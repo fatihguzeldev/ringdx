@@ -40,6 +40,17 @@ impl Process {
         renderer: &mut impl Renderer,
         args: [u64; 12],
     ) -> Result<()> {
+        self.d3d11_create_device_and_swap_chain_status(host, renderer, args)
+            .await
+            .map(drop)
+    }
+
+    pub(super) async fn d3d11_create_device_and_swap_chain_status(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        args: [u64; 12],
+    ) -> Result<u64> {
         let outputs = Outputs {
             swap: args[8],
             device: args[9],
@@ -62,10 +73,13 @@ impl Process {
             desc.map(|desc| desc.native),
         )
         .await?;
-        if let Some((swap, desc)) = swap.as_mut().zip(desc) {
-            swap.dxgi_mut().set_creation_details(desc.details);
-        }
-        self.publish_created(host, outputs, created, swap)
+        let status = if let Some((swap, desc)) = swap.as_mut().zip(desc) {
+            desc.initialize(host, swap.dxgi_mut())?
+        } else {
+            u64::from(outputs.device == 0 && outputs.context == 0)
+        };
+        self.publish_created(host, outputs, created, swap)?;
+        Ok(status)
     }
 
     fn adapter(&self, host: &impl Host, address: u64) -> Result<Option<dxgi::Adapter>> {
@@ -228,7 +242,28 @@ pub(super) fn format(format: u32) -> Result<PixelFormat> {
 #[derive(Clone, Copy)]
 pub(super) struct GuestSwapChainDesc {
     pub(super) native: SwapChainDesc,
-    pub(super) details: SwapChainDetails,
+    details: SwapChainDetails,
+    windowed: bool,
+}
+
+impl GuestSwapChainDesc {
+    pub(super) fn initialize(
+        self,
+        host: &mut impl Host,
+        chain: &mut dxgi::SwapChain,
+    ) -> Result<u64> {
+        const OCCLUDED: u64 = 0x087a0001;
+        chain.set_creation_details(self.details);
+        if self.windowed {
+            return Ok(0);
+        }
+        match super::fullscreen::enter_fullscreen(host, chain, None) {
+            Ok(0) => Ok(0),
+            Ok(_) => Ok(OCCLUDED),
+            Err(error) if error == dxgi::Error::NOT_CURRENTLY_AVAILABLE.into() => Ok(OCCLUDED),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 pub(super) fn swap_chain_layout(host: &impl Host) -> (usize, usize) {
@@ -248,7 +283,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
     let word = |offset| memory::at_u32(&bytes, offset);
     let window = memory::at_pointer(host, &bytes, window_offset);
     let tail = window_offset + pointer_bytes;
-    if word(28) != 1 || word(32) != 0 || word(tail) == 0 || word(tail + 8) != 0 {
+    if word(28) != 1 || word(32) != 0 || word(tail + 8) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     if word(36) & 0x20 == 0 {
@@ -271,6 +306,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
                 extent: host.window_extent(window)?,
             },
         },
+        windowed: word(tail) != 0,
         details: SwapChainDetails {
             refresh: [word(8), word(12)],
             scanline_ordering: word(20),

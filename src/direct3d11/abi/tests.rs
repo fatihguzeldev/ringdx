@@ -4910,5 +4910,52 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         );
         assert_eq!(state.claim.get(), None);
         assert_eq!(state.released.get(), 1);
+        desc[window_end..window_end + 4].fill(0);
+        let in_desc = host.store(80, &desc[..size]);
+        host.exclusive = None;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                factory,
+                10,
+                &[device, in_desc, out_chain]
+            )),
+            Ok(0x087a0001)
+        );
+        let new_chain = memory::pointer(&host, out_chain).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, new_chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 160 + window_end), 1);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, new_chain, 2, &[])),
+            Ok(0)
+        );
+        host.exclusive = Some(state.clone());
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                factory,
+                10,
+                &[device, in_desc, out_chain]
+            )),
+            Ok(0)
+        );
+        let new_chain = memory::pointer(&host, out_chain).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, new_chain, 12, &[out_desc])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 160 + window_end), 0);
+        assert_eq!(state.claim.get(), Some(desc_monitor.handle));
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, new_chain, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(state.claim.get(), None);
+        assert_eq!(state.released.get(), 2);
     }
 }

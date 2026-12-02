@@ -187,7 +187,7 @@ async fn verify_dxgi_fullscreen_without_host(
     extent: [u32; 2],
 ) -> Result<(), JsValue> {
     use ringdx::{
-        direct3d11::abi::{Interface, Process, SwapChainMethod},
+        direct3d11::abi::{Export, Frame, Interface, Process, ReturnValue, SwapChainMethod},
         direct3d11::creation::{DRIVER_HARDWARE, SDK_VERSION},
         dxgi::{self, AdapterDesc, Factory},
         graphics::PointerWidth,
@@ -214,29 +214,53 @@ async fn verify_dxgi_fullscreen_without_host(
         let handle = descriptor + window_offset;
         let tail = handle + pointer_size;
         host.memory[handle..tail].copy_from_slice(&window.to_le_bytes()[..pointer_size]);
-        host.memory[tail..tail + 4].copy_from_slice(&1u32.to_le_bytes());
+        // Request exclusive fullscreen at creation.
         host.memory[tail + 4..tail + 8].copy_from_slice(&1u32.to_le_bytes());
-        process
-            .d3d11_create_device_and_swap_chain(
+        let words = [
+            0,
+            DRIVER_HARDWARE,
+            0,
+            0,
+            0,
+            0,
+            SDK_VERSION,
+            descriptor as u32,
+            16,
+            0,
+            0,
+            0,
+        ];
+        let frame = match width {
+            PointerWidth::Bits32 => {
+                host.memory[52..100].copy_from_slice(bytemuck::bytes_of(&words));
+                Frame::X86 { stack_pointer: 48 }
+            }
+            PointerWidth::Bits64 => {
+                for (index, value) in words[4..].iter().enumerate() {
+                    let start = 40 + index * 8;
+                    host.memory[start..start + 8].copy_from_slice(&u64::from(*value).to_le_bytes());
+                }
+                Frame::X64 {
+                    stack_pointer: 0,
+                    integer: [0, DRIVER_HARDWARE.into(), 0, 0],
+                    xmm_low_word: [0; 4],
+                }
+            }
+        };
+        let creation = process
+            .invoke_export(
                 &mut host,
                 renderer,
-                [
-                    0,
-                    DRIVER_HARDWARE.into(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SDK_VERSION.into(),
-                    descriptor as u64,
-                    16,
-                    0,
-                    0,
-                    0,
-                ],
+                Export::D3D11CreateDeviceAndSwapChain,
+                frame,
             )
             .await
             .map_err(js)?;
+        if creation.value != ReturnValue::HResult(0x087a0001) {
+            return Err(js(format!(
+                "exclusive DXGI creation did not fall back to windowed: {creation:?}"
+            )));
+        }
         let swap = host.pointer(16).map_err(js)?;
         process
             .invoke(

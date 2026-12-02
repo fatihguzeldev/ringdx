@@ -27,14 +27,14 @@ impl Process {
         };
         let desc = creation::swap_chain_desc(host, args[1])?;
         let mut chain = CreatedSwapChain::create(factory, renderer, device, desc.native).await?;
-        chain.dxgi_mut().set_creation_details(desc.details);
+        let status = desc.initialize(host, chain.dxgi_mut())?;
         self.output(
             host,
             args[2],
             Object::SwapChain(Rc::new(RefCell::new(chain))),
             Interface::DxgiSwapChain,
         )?;
-        Ok(0)
+        Ok(status)
     }
 }
 

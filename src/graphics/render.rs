@@ -318,6 +318,10 @@ impl Default for DeviceLimits {
 #[derive(Clone, Default)]
 pub struct DeviceLoss(std::sync::Arc<std::sync::atomic::AtomicBool>);
 impl DeviceLoss {
+    pub(crate) fn same_device(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn report(&self) {
         self.0.store(true, std::sync::atomic::Ordering::Release);
     }

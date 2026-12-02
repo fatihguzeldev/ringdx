@@ -3,15 +3,15 @@ impl Probe {
     pub async fn verify_modern_outputs(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device,
-                InputElement, MapMode, RasterizerDesc, Texture2D, Texture2DDesc, TextureBind,
-                TextureUsage,
+                BlendTargetsDesc, BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
+                Device, InputElement, MapMode, RasterizerDesc, Texture2D, Texture2DDesc,
+                TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Compare, Cull,
+                BlendFactor, Compare, Cull,
                 modern::{COLOR_TARGET_SLOTS, VertexFormat, Viewport},
-                programmable::Assembly,
+                programmable::{Assembly, Blend, BlendOp},
             },
         };
 
@@ -257,6 +257,34 @@ impl Probe {
             .map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
         read(renderer, &textures[0], [255, 0, 0, 255]).await?;
+        let mut independent = BlendTargetsDesc {
+            independent: true,
+            ..Default::default()
+        };
+        independent.targets[0].write_mask = 1;
+        independent.targets[1].blend = Some(
+            [Blend {
+                source: BlendFactor::Zero,
+                destination: BlendFactor::One,
+                op: BlendOp::Add,
+            }; 2],
+        );
+        let independent = device.create_blend_state_targets(independent).map_err(js)?;
+        context
+            .set_render_target_slots(&[Some(&views[0]), Some(&views[1])], None)
+            .map_err(js)?;
+        context
+            .set_blend_state(Some(&independent), None, u32::MAX)
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&multi)).map_err(js)?;
+        for view in &views[..2] {
+            context
+                .clear_render_target_view(renderer, view, [0., 1., 0.25, 1.])
+                .map_err(js)?;
+        }
+        context.draw(renderer, 3, 0).map_err(js)?;
+        read(renderer, &textures[0], [32, 255, 64, 255]).await?;
+        read(renderer, &textures[1], [0, 255, 64, 255]).await?;
         Ok(())
     }
 }

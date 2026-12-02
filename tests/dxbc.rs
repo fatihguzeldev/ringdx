@@ -1255,8 +1255,9 @@ fn branches_sample_direct_inputs_with_derivatives_taken_outside_control_flow() {
     let source = pipeline.source();
     let gradient = source.find("dpdx(").unwrap();
     let branch = source.find("if v1.xxxx.x != 0u").unwrap();
-    let sample = source.find("textureSampleGrad(").unwrap();
-    assert!(gradient < branch && branch < sample);
+    let sample = source[branch..].find("dx_sample_").unwrap();
+    assert!(gradient < branch && sample > 0);
+    assert!(source[..branch].contains("textureSampleGrad("));
     assert!(!source.contains("textureSample("));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(

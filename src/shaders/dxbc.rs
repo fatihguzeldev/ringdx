@@ -327,6 +327,23 @@ impl ComputeShader {
     }
 }
 
+// Keep texel-filtering code out of validation and compilation for ordinary samplers.
+pub(super) const MIRROR_ONCE_SOURCE_OPEN: &str = "/* Direct3D MirrorOnce source";
+pub(super) const MIRROR_ONCE_SOURCE_CLOSE: &str = "Direct3D MirrorOnce source */";
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn enable_mirror_once_source(
+    source: std::borrow::Cow<'_, str>,
+) -> std::borrow::Cow<'_, str> {
+    if !source.contains(MIRROR_ONCE_SOURCE_OPEN) {
+        return source;
+    }
+    source
+        .replace(MIRROR_ONCE_SOURCE_OPEN, "")
+        .replace(MIRROR_ONCE_SOURCE_CLOSE, "")
+        .into()
+}
+
 pub const SAMPLED_RESOURCE_GROUP: u32 = 2;
 pub const TEXTURE_LOAD_DEFAULTS_BINDING: u32 = 288;
 

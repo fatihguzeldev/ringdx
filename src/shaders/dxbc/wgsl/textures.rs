@@ -1,7 +1,8 @@
 use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
-    ComponentType, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage,
-    TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse, texture_load_vectors,
+    ComponentType, MIRROR_ONCE_SOURCE_CLOSE, MIRROR_ONCE_SOURCE_OPEN, SAMPLED_RESOURCE_GROUP,
+    SamplerUse, Shader, Stage, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
+    texture_load_vectors,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -96,7 +97,90 @@ fn offset_argument(dimension: TextureDimension, offset: Option<[i8; 3]>) -> Stri
     })
 }
 
-fn emit_implicit_sample(result: &mut String, shader: &Shader, inst: &Instruction, i: usize) {
+fn sample_name(texture: u32, sampler: u32, offset: Option<[i8; 3]>) -> String {
+    let [x, y, z] = offset
+        .unwrap_or([0; 3])
+        .map(|value| u32::from((value + 8) as u8));
+    format!("dx_sample_{texture}_{sampler}_{}", x | (y << 4) | (z << 8))
+}
+
+fn mirror_name(dimension: TextureDimension) -> Option<&'static str> {
+    match dimension {
+        D1 => Some("1d"),
+        D1Array => Some("1da"),
+        D2 => Some("2d"),
+        D2Array => Some("2da"),
+        D3 => Some("3d"),
+        _ => None,
+    }
+}
+
+fn emit_mirror_dimension(result: &mut String, tex: TextureUse, name: &str) {
+    let (coords, dimensions, weight, taps, anisotropy) = match tex.dimension {
+        D1 => (
+            ".xy",
+            "vec2<SIZE>(textureDimensions(tex, lod)), 1",
+            "factor.x",
+            2,
+            "1u",
+        ),
+        D1Array => (
+            ".xy, layer",
+            "vec2<SIZE>(textureDimensions(tex, lod)), 1",
+            "factor.x",
+            2,
+            "1u",
+        ),
+        D2 => (
+            ".xy",
+            "vec2<SIZE>(textureDimensions(tex, lod)), 1",
+            "factor.x * factor.y",
+            4,
+            "state.y >> 12u",
+        ),
+        D2Array => (
+            ".xy, layer",
+            "vec2<SIZE>(textureDimensions(tex, lod)), 1",
+            "factor.x * factor.y",
+            4,
+            "state.y >> 12u",
+        ),
+        D3 => (
+            "",
+            "textureDimensions(tex, lod)",
+            "factor.x * factor.y * factor.z",
+            8,
+            "1u",
+        ),
+        _ => unreachable!(),
+    };
+    result.push_str(
+        &include_str!("mirror_once_texture.wgsl")
+            .replace("NAME", name)
+            .replace("TYPE", &format!("{}<f32>", binding_type(tex)))
+            .replace("COORDS", coords)
+            .replace(
+                "DIMENSIONS_I32",
+                &format!("vec3<i32>({dimensions})").replace("SIZE", "i32"),
+            )
+            .replace(
+                "DIMENSIONS_F32",
+                &format!("vec3<f32>({dimensions})").replace("SIZE", "f32"),
+            )
+            .replace("WEIGHT", weight)
+            .replace("TAPS", &format!("{taps}u"))
+            .replace("ANISOTROPY", anisotropy),
+    );
+}
+
+fn emit_sample(
+    result: &mut String,
+    shader: &Shader,
+    inst: &Instruction,
+    quad: bool,
+    helpers: &mut HashSet<String>,
+    dimensions: &mut HashSet<TextureDimension>,
+) {
     let texture = sampled_texture(&inst.sources, shader);
     let binding = texture.binding();
     let Register::Sampler(slot) = inst.sources[2].register else {
@@ -107,50 +191,144 @@ fn emit_implicit_sample(result: &mut String, shader: &Shader, inst: &Instruction
         slot,
     }
     .binding();
+    let name = sample_name(binding, sampler, inst.texture_offset);
+    let kind = if quad {
+        "quad"
+    } else {
+        match inst.operation {
+            Op::Sample => "implicit",
+            Op::SampleBias => "bias",
+            Op::SampleLevel => "level",
+            Op::SampleWithHoistedGradient | Op::SampleGradient => "grad",
+            _ => unreachable!(),
+        }
+    };
+    let function = format!("{name}_{kind}");
+    if !helpers.insert(function.clone()) {
+        return;
+    }
     let dims = if matches!(texture.dimension, D3 | Cube | CubeArray) {
         3
     } else {
         2
     };
-    let (layer, index) = if matches!(texture.dimension, D1Array | D2Array | CubeArray) {
-        (", layer: i32", ", layer")
+    let (layer, index, slice) = if matches!(texture.dimension, D1Array | D2Array | CubeArray) {
+        (", layer: i32", ", layer", "layer")
     } else {
-        ("", "")
+        ("", "", "0")
     };
     let offset = offset_argument(texture.dimension, inst.texture_offset);
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
-    let bias = format!("dx_sampler_bias{sampler}");
-    let (operand, plain, special) = if matches!(inst.operation, Op::SampleBias) {
-        (
-            ", bias: f32",
-            format!("textureSampleBias({args}, bias{offset})"),
-            // The two D3D bias terms add independently. WGSL textureSampleBias would clamp
-            // their sum a second time, so scale the explicit gradients instead.
-            format!("textureSampleGrad({args}, dpdx(uv) * scale, dpdy(uv) * scale{offset})"),
-        )
+    let sample_bias = format!("dx_sampler_bias{sampler}");
+    let settings = format!("dx_sampler_settings{sampler}");
+    let mirror = mirror_name(texture.dimension);
+    if let Some(mirror) = mirror
+        && dimensions.insert(texture.dimension)
+    {
+        writeln!(result, "{MIRROR_ONCE_SOURCE_OPEN}").unwrap();
+        if dimensions.len() == 1 {
+            result.push_str(include_str!("mirror_once.wgsl"));
+        }
+        emit_mirror_dimension(result, texture, mirror);
+        writeln!(result, "{MIRROR_ONCE_SOURCE_CLOSE}").unwrap();
+    }
+    let extra = if quad {
+        ", dx: vecDIM<f32>, dy: vecDIM<f32>, bias: f32"
     } else {
-        (
-            "",
-            format!("textureSample({args}{offset})"),
-            format!("textureSampleBias({args}, {bias}{offset})"),
-        )
+        match inst.operation {
+            Op::Sample => "",
+            Op::SampleBias => ", bias: f32",
+            Op::SampleLevel => ", lod: f32",
+            _ => ", dx: vecDIM<f32>, dy: vecDIM<f32>",
+        }
     };
     writeln!(
         result,
-        "fn dx_sample_{binding}_{i}(uv: vec{dims}<f32>{layer}{operand}) -> vec4<f32> {{
-        if {bias} == 0.0 {{ return {plain}; }}"
+        "fn {function}(uv: vec{dims}<f32>{layer}{extra}) -> vec4<f32> {{",
+        extra = extra.replace("DIM", &dims.to_string())
     )
     .unwrap();
-    if matches!(inst.operation, Op::SampleBias) {
+    if let Some(mirror) = mirror {
+        let extend = |value| {
+            if dims == 3 {
+                value
+            } else {
+                format!("vec3<f32>({value}, 0.0)")
+            }
+        };
+        let uv = extend("uv".to_owned());
+        let [x, y, z] = spatial_offset(texture.dimension, inst.texture_offset.unwrap_or([0; 3]));
+        let coords = format!("dx_tex{binding}, {uv}, {slice}");
+        let options = format!("vec3<i32>({x}, {y}, {z}), {settings}");
+        let sample = if matches!(inst.operation, Op::SampleLevel) {
+            format!("dx_mirror_level_{mirror}({coords}, lod + {sample_bias}, {options})")
+        } else {
+            let implicit = !quad && matches!(inst.operation, Op::Sample | Op::SampleBias);
+            let dx = extend(if implicit { "dpdx(uv)" } else { "dx" }.to_owned());
+            let dy = extend(if implicit { "dpdy(uv)" } else { "dy" }.to_owned());
+            let bias = if quad {
+                format!("{sample_bias} + bias")
+            } else if matches!(inst.operation, Op::SampleBias) {
+                format!("{sample_bias} + clamp(bias, -16.0, 15.99)")
+            } else {
+                sample_bias.clone()
+            };
+            format!("dx_mirror_grad_{mirror}({coords}, {dx}, {dy}, {bias}, {options})")
+        };
         writeln!(
             result,
-            "let scale = exp2({bias} + clamp(bias, -16.0, 15.99));"
+            "{MIRROR_ONCE_SOURCE_OPEN}
+if {settings}.y != 0u {{ return {sample}; }}
+{MIRROR_ONCE_SOURCE_CLOSE}"
         )
         .unwrap();
     }
-    writeln!(result, "return {special}; }}").unwrap();
+    if quad {
+        writeln!(
+            result,
+            "let scale = exp2({sample_bias} + bias);
+        return textureSampleGrad({args}, dx * scale, dy * scale{offset});"
+        )
+        .unwrap();
+    } else {
+        match inst.operation {
+            Op::Sample => {
+                writeln!(
+                    result,
+                    "if {sample_bias} == 0.0 {{ return textureSample({args}{offset}); }}
+            return textureSampleBias({args}, {sample_bias}{offset});"
+                )
+                .unwrap();
+            }
+            Op::SampleBias => {
+                // WGSL clamps a supplied bias, but Direct3D adds both independently.
+                writeln!(
+                    result,
+                    "if {sample_bias} == 0.0 {{ return textureSampleBias({args}, bias{offset}); }}
+            let scale = exp2({sample_bias} + clamp(bias, -16.0, 15.99));
+            return textureSampleGrad({args}, dpdx(uv) * scale, dpdy(uv) * scale{offset});"
+                )
+                .unwrap();
+            }
+            Op::SampleLevel => {
+                writeln!(
+                    result,
+                    "return textureSampleLevel({args}, lod + {sample_bias}{offset});"
+                )
+                .unwrap();
+            }
+            _ => {
+                writeln!(
+                    result,
+                    "let scale = exp2({sample_bias});
+            return textureSampleGrad({args}, dx * scale, dy * scale{offset});"
+                )
+                .unwrap();
+            }
+        }
+    }
+    writeln!(result, "}}").unwrap();
 }
-
 pub(super) fn evaluate(
     inst: &Instruction,
     shader: &Shader,
@@ -199,8 +377,7 @@ pub(super) fn evaluate(
     }
     .binding();
     let layer = layer(&bits, texture);
-    let offset = offset_argument(texture.dimension, inst.texture_offset);
-    let sampler_bias = format!("dx_sampler_bias{sampler}");
+    let name = sample_name(binding, sampler, inst.texture_offset);
     let uv = coordinates(&bits, texture.dimension, "0.5");
     let access = match op {
         Op::Sample | Op::SampleBias | Op::SampleWithHoistedGradient if registers.lane.is_some() => {
@@ -214,36 +391,28 @@ pub(super) fn evaluate(
             let (dx, dy) = (gradient(1), gradient(2));
             let bias = if matches!(op, Op::SampleBias) {
                 let detail = source_bits(source[3], registers);
-                format!("{sampler_bias} + clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99)")
+                format!("clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99)")
             } else {
-                sampler_bias
+                "0.0".to_owned()
             };
-            format!(
-                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx} * exp2({bias}), {dy} * exp2({bias}){offset})"
-            )
+            format!("{name}_quad({uv}{layer}, {dx}, {dy}, {bias})")
         }
-        Op::Sample => format!("dx_sample_{binding}_{i}({uv}{layer})"),
+        Op::Sample => format!("{name}_implicit({uv}{layer})"),
         Op::SampleBias => {
             let detail = source_bits(source[3], registers);
-            format!("dx_sample_{binding}_{i}({uv}{layer}, bitcast<{FLOAT}>({detail}).x)")
+            format!("{name}_bias({uv}{layer}, bitcast<{FLOAT}>({detail}).x)")
         }
         Op::SampleLevel => {
             let detail = source_bits(source[3], registers);
-            format!(
-                "textureSampleLevel(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, bitcast<{FLOAT}>({detail}).x + {sampler_bias}{offset})"
-            )
+            format!("{name}_level({uv}{layer}, bitcast<{FLOAT}>({detail}).x)")
         }
         Op::SampleGradient => {
             let [dx, dy] = [source[3], source[4]].map(|gradient| {
                 coordinates(&source_bits(gradient, registers), texture.dimension, "0.0")
             });
-            format!(
-                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx} * exp2({sampler_bias}), {dy} * exp2({sampler_bias}){offset})"
-            )
+            format!("{name}_grad({uv}{layer}, {dx}, {dy})")
         }
-        Op::SampleWithHoistedGradient => format!(
-            "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, uv{i}{layer}, dx{i} * exp2({sampler_bias}), dy{i} * exp2({sampler_bias}){offset})"
-        ),
+        Op::SampleWithHoistedGradient => format!("{name}_grad(uv{i}{layer}, dx{i}, dy{i})"),
         _ => unreachable!(),
     };
     format!("bitcast<{BITS}>({access}.{swizzle})")
@@ -270,6 +439,9 @@ pub(super) fn emit_group(
 ) {
     let mut textures = HashSet::new();
     let mut samplers = HashSet::new();
+    let mut sample_helpers = HashSet::new();
+    let mut mirror_dimensions = HashSet::new();
+    let software_quads = group != SAMPLED_RESOURCE_GROUP;
     for shader in shaders {
         for texture in &shader.program.textures {
             let binding = texture.binding();
@@ -291,21 +463,36 @@ pub(super) fn emit_group(
             }
             writeln!(
                 result,
-                "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;\nconst dx_sampler_bias{binding} = 0.0f;"
+                "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;\nconst dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
             )
             .unwrap();
         }
-        // Only the native fragment needs implicit derivatives. Software quads share this
-        // module emitter and lower the same instructions using their captured gradients.
-        for (i, inst) in shader
-            .program
-            .instructions
-            .iter()
-            .enumerate()
-            .filter_map(|(i, step)| step.write().map(|inst| (i, inst)))
-        {
-            if matches!(inst.operation, Op::Sample | Op::SampleBias) {
-                emit_implicit_sample(result, shader, inst, i);
+        for inst in shader.program.instructions.iter().filter_map(Step::write) {
+            let implicit = matches!(
+                inst.operation,
+                Op::Sample | Op::SampleBias | Op::SampleWithHoistedGradient
+            );
+            if !software_quads && implicit
+                || matches!(inst.operation, Op::SampleLevel | Op::SampleGradient)
+            {
+                emit_sample(
+                    result,
+                    shader,
+                    inst,
+                    false,
+                    &mut sample_helpers,
+                    &mut mirror_dimensions,
+                );
+            }
+            if software_quads && implicit {
+                emit_sample(
+                    result,
+                    shader,
+                    inst,
+                    true,
+                    &mut sample_helpers,
+                    &mut mirror_dimensions,
+                );
             }
         }
     }

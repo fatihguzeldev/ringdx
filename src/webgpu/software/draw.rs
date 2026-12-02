@@ -479,6 +479,7 @@ impl Renderer {
         scissor: Rect,
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
+        guest_bounds: Option<&wgpu::Buffer>,
     ) -> Result<()> {
         let (corners, strip) = match draw.pipeline.topology {
             Assembly::Points => (1, false),
@@ -528,7 +529,7 @@ impl Renderer {
             return Ok(());
         }
         let indexed = captured.is_none() && draw.indices.is_some();
-        let assemble = captured.is_none() && (indexed || strip);
+        let assemble = captured.is_none() && (indexed || strip || guest_bounds.is_some());
         let units = if indexed {
             vertex_count
         } else if strip {
@@ -687,7 +688,7 @@ impl Renderer {
             page_length
         };
         let assembly = assemble
-            .then(|| PrimitiveAssembly::raster(self, draw, length * corners, corners))
+            .then(|| PrimitiveAssembly::raster(self, draw, guest_bounds, length * corners, corners))
             .transpose()?;
         let output_bytes = program.output_registers * 16;
         let edges = if draw.raster.fill == FillMode::Wireframe && corners == 3 {

@@ -23,13 +23,14 @@ impl PrimitiveAssembly {
     pub(in crate::webgpu) fn raster(
         renderer: &mut Renderer,
         draw: &Draw<'_>,
+        bounds: Option<&wgpu::Buffer>,
         max_vertices: u32,
         corners: u32,
     ) -> Result<Self> {
         Self::new(
             renderer,
             draw,
-            None,
+            bounds,
             max_vertices,
             InputTopology::Regular(draw.pipeline.topology),
             corners,

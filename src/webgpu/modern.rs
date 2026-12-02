@@ -738,11 +738,13 @@ impl Renderer {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
                 return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
             }
-            if indirect.is_some_and(|args| args.captured.is_none()) {
-                return Err(RenderError::Unsupported);
-            }
             let captured = indirect.and_then(|args| Some((args.captured.as_ref()?, &args.buffer)));
-            return self.render_software(draw, scissor.unwrap(), scopes, captured);
+            let guest_bounds = if captured.is_none() {
+                geometry_bounds
+            } else {
+                None
+            };
+            return self.render_software(draw, scissor.unwrap(), scopes, captured, guest_bounds);
         }
         if !matches!(samples, 1 | 4)
             || draw

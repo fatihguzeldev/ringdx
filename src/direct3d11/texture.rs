@@ -92,11 +92,21 @@ pub(super) struct Allocation {
     pub(super) typeless_color: Option<ColorFamily>,
     pub(super) sample_pattern: SamplePattern,
     pub(super) guest_generate_mips: Option<bool>,
+    pub(super) shared: Option<Rc<super::sharing::SharedTexture>>,
     dimension: TextureDimension,
     layers: u32,
 }
 
 impl Allocation {
+    pub(super) fn same_backing(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || self
+                .shared
+                .as_ref()
+                .zip(other.shared.as_ref())
+                .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+    }
+
     fn layers_at(&self, mip: u32) -> u32 {
         if self.dimension == TextureDimension::D3 {
             (self.layers >> mip).max(1)
@@ -202,6 +212,26 @@ impl Texture2D {
 }
 
 impl Device {
+    pub(super) fn adopt_shared_texture(
+        &self,
+        shared: Rc<super::sharing::SharedTexture>,
+    ) -> Texture2D {
+        Texture2D {
+            device: self.clone(),
+            storage: TextureStorage::Owned(Rc::new(Allocation {
+                desc: shared.desc,
+                levels: vec![shared.image.clone()],
+                typeless_depth: shared.depth,
+                typeless_color: shared.family,
+                sample_pattern: shared.sample_pattern,
+                guest_generate_mips: Some(false),
+                dimension: TextureDimension::D2,
+                layers: 1,
+                shared: Some(shared),
+            })),
+        }
+    }
+
     pub fn create_texture_2d(
         &self,
         desc: Texture2DDesc,
@@ -460,6 +490,7 @@ impl Device {
             typeless_color: None,
             sample_pattern: pattern,
             guest_generate_mips: None,
+            shared: None,
             dimension,
             layers,
         };

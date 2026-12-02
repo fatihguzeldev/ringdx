@@ -17,6 +17,7 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 const GENERATE_MIPS: u32 = 1;
+const SHARED: u32 = 2;
 
 impl Process {
     pub(super) fn create_texture(
@@ -46,6 +47,7 @@ impl Process {
             return Err(Error::UNSUPPORTED);
         }
         let generate_mips = descriptor.generate_mips()?;
+        let shared = matches!(&descriptor, Descriptor::Two(two) if two.misc & SHARED != 0);
         let family = descriptor.color_family();
         let initial = descriptor.initial_data(host, args[1])?;
         let mut texture = match descriptor {
@@ -65,16 +67,19 @@ impl Process {
                 ..
             }) => {
                 if typeless_depth {
-                    if misc & !4 != 0 {
+                    if misc & !(4 | SHARED) != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
-                    let texture = device.create_typeless_depth_texture_2d_with_pattern(
+                    let mut texture = device.create_typeless_depth_texture_2d_with_pattern(
                         desc,
                         samples,
                         layers,
                         misc == 4,
                         pattern,
                     )?;
+                    if shared {
+                        self.shared_textures.export(&mut texture)?;
+                    }
                     return self.publish_texture(host, args[2], Object::Texture2D(texture));
                 }
                 let rows = initial.as_ref().map(rows);
@@ -122,6 +127,12 @@ impl Process {
         let allocation = Rc::get_mut(allocation).unwrap();
         allocation.guest_generate_mips = Some(generate_mips);
         allocation.typeless_color = family;
+        if shared {
+            let Object::Texture2D(texture) = &mut texture else {
+                unreachable!()
+            };
+            self.shared_textures.export(texture)?;
+        }
         self.publish_texture(host, args[2], texture)
     }
 
@@ -374,6 +385,7 @@ impl Process {
                     TextureDimension::Cube | TextureDimension::CubeArray
                 )) * 4;
                 let misc = cube
+                    | (u32::from(texture.shared_token().is_some()) * SHARED)
                     | (u32::from(matches!(&texture.storage,
                         TextureStorage::Owned(allocation) if allocation.guest_generate_mips == Some(true)
                     )) * GENERATE_MIPS);
@@ -706,7 +718,8 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
 fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(40) & !(4 | GENERATE_MIPS) != 0 {
+    if word(40) & !(4 | GENERATE_MIPS | SHARED) != 0 || word(40) & SHARED != 0 && word(40) != SHARED
+    {
         return Err(Error::UNSUPPORTED);
     }
     let samples = word(20);

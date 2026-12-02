@@ -129,6 +129,10 @@ impl Device {
         self.check_backend(renderer.device_loss().as_ref())
     }
 
+    pub(crate) fn backend(&self) -> Option<&DeviceLoss> {
+        self.0.has_backend.then_some(&self.0.loss)
+    }
+
     pub(crate) fn check_backend(&self, backend: Option<&DeviceLoss>) -> Result<()> {
         self.check_live()?;
         match (self.0.has_backend, backend) {

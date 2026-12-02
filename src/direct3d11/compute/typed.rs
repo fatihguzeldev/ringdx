@@ -39,7 +39,7 @@ impl TypedView {
     }
 
     pub(in crate::direct3d11) fn overlaps(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.allocation, &other.allocation)
+        self.allocation.same_backing(&other.allocation)
             && self.mip == other.mip
             && (self.dimension == TextureDimension::D3
                 || self.first_layer < other.first_layer + other.images.len() as u32

@@ -42,7 +42,7 @@ impl ViewState {
         mip: u32,
         layers: Range<u32>,
     ) -> bool {
-        Rc::ptr_eq(&self.resource, allocation)
+        self.resource.same_backing(allocation)
             && self.mips.contains(&mip)
             && (self.dimension == TextureDimension::D3
                 || self.layers.start < layers.end && layers.start < self.layers.end)

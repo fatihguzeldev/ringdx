@@ -169,6 +169,109 @@ fn factory() -> dxgi::Factory {
 }
 
 #[test]
+fn guest_dxgi_shared_handle_reopens_between_processes_until_last_release() {
+    let registry = SharedTextures::default();
+    let factory = factory();
+    let mut backend = Backend;
+    let mut producer = Process::with_shared_textures(factory.clone(), registry.clone());
+    let mut consumer = Process::with_shared_textures(factory.clone(), registry);
+    let mut source = Guest::new(PointerWidth::Bits32);
+    let mut dest = Guest::new(PointerWidth::Bits64);
+    let source_out = source.base + 128;
+    let dest_out = dest.base + 128;
+    for (process, host, address) in [
+        (&mut producer, &mut source, source_out),
+        (&mut consumer, &mut dest, dest_out),
+    ] {
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        process
+            .output(host, address, Object::Device(device), Interface::Device)
+            .unwrap();
+    }
+    let source_device = memory::pointer(&source, source_out).unwrap();
+    let dest_device = memory::pointer(&dest, dest_out).unwrap();
+    let desc = [4u32, 4, 1, 1, 28, 1, 0, 0, 0x28, 0, 2].map(u32::to_le_bytes);
+    let desc_address = source.store(0, desc.as_flattened());
+    ready(producer.invoke(
+        &mut source,
+        &mut backend,
+        source_device,
+        5,
+        &[desc_address, 0, source_out],
+    ))
+    .unwrap();
+    let original = memory::pointer(&source, source_out).unwrap();
+    let iid = source.store(64, &Interface::DxgiResource.iid());
+    ready(producer.invoke(&mut source, &mut backend, original, 0, &[iid, source_out])).unwrap();
+    let dxgi = memory::pointer(&source, source_out).unwrap();
+    ready(producer.invoke(&mut source, &mut backend, dxgi, 9, &[source_out])).unwrap();
+    assert_eq!(memory::pointer(&source, source_out).unwrap(), 0xb0);
+    ready(producer.invoke(&mut source, &mut backend, dxgi, 10, &[0xa000_0000])).unwrap();
+    assert_eq!(
+        ready(producer.invoke(&mut source, &mut backend, original, 9, &[])),
+        Ok(0xa000_0000)
+    );
+    ready(producer.invoke(&mut source, &mut backend, dxgi, 8, &[source_out])).unwrap();
+    let handle = memory::pointer(&source, source_out).unwrap();
+    assert_ne!(handle, 0);
+
+    let iid = dest.store(0, &Interface::Texture2D.iid());
+    let slot = DeviceMethod::OpenSharedResource as u32;
+    ready(consumer.invoke(
+        &mut dest,
+        &mut backend,
+        dest_device,
+        slot,
+        &[handle, iid, dest_out],
+    ))
+    .unwrap();
+    let first = memory::pointer(&dest, dest_out).unwrap();
+    let source_id = match producer
+        .get(&source, original, Interface::Resource)
+        .unwrap()
+    {
+        Object::Texture2D(texture) => texture.image().id(),
+        _ => unreachable!(),
+    };
+    ready(producer.invoke(&mut source, &mut backend, original, 2, &[])).unwrap();
+    ready(producer.invoke(&mut source, &mut backend, dxgi, 2, &[])).unwrap();
+    ready(consumer.invoke(
+        &mut dest,
+        &mut backend,
+        dest_device,
+        slot,
+        &[handle, iid, dest_out],
+    ))
+    .unwrap();
+    let second = memory::pointer(&dest, dest_out).unwrap();
+    assert_ne!(first, second);
+    for address in [first, second] {
+        let Object::Texture2D(texture) = consumer.get(&dest, address, Interface::Resource).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(texture.image().id(), source_id);
+        ready(consumer.invoke(&mut dest, &mut backend, address, 10, &[dest_out])).unwrap();
+        let offset = (dest_out - dest.base) as usize;
+        assert_eq!(&dest.memory[offset..offset + 44], desc.as_flattened());
+        assert_eq!(
+            ready(consumer.invoke(&mut dest, &mut backend, address, 2, &[])),
+            Ok(0)
+        );
+    }
+    assert_eq!(
+        ready(consumer.invoke(
+            &mut dest,
+            &mut backend,
+            dest_device,
+            slot,
+            &[handle, iid, dest_out]
+        )),
+        Err(Error::INVALID_ARGUMENT)
+    );
+}
+
+#[test]
 fn guest_opens_legacy_shared_textures_with_distinct_interfaces_and_one_backing() {
     use crate::{direct3d::programmed as d3d9, graphics::PixelFormat};
 

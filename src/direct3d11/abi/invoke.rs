@@ -25,6 +25,12 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match object {
+            _ if reference.interface == Interface::DxgiResource => {
+                self.dxgi_resource_call(host, reference, object, slot, args)
+            }
+            _ if reference.interface.derives(Interface::Resource) && matches!(slot, 8 | 9) => {
+                self.resource_priority(reference, slot, args)
+            }
             Object::Device(device) if reference.interface == Interface::Device => {
                 self.device_call(host, device, DeviceMethod::from_slot(slot).unwrap(), args)
             }

@@ -1,6 +1,6 @@
 use super::{
     Buffer, ClassInstance, ClassLinkage, CommandList, DeferredContext, Device, Error,
-    ImmediateContext, Result, Texture2D, TextureStorage, WeakNative, weak_native,
+    ImmediateContext, Result, SharedTextures, Texture2D, TextureStorage, WeakNative, weak_native,
 };
 use crate::{
     dxgi,
@@ -123,6 +123,7 @@ struct IdentityRecord {
     id: u64,
     owner: Option<WeakNative>,
     data: HashMap<[u8; 16], private_data::Data>,
+    eviction_priority: u32,
 }
 
 impl IdentityRecord {
@@ -177,6 +178,9 @@ impl Object {
             Some(primary)
         } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice.derives(requested) {
             Some(Interface::DxgiDevice)
+        } else if primary.derives(Interface::Resource) && Interface::DxgiResource.derives(requested)
+        {
+            Some(Interface::DxgiResource)
         } else {
             None
         }
@@ -246,6 +250,7 @@ struct Entry {
 
 pub struct Process {
     factory: dxgi::Factory,
+    shared_textures: SharedTextures,
     entries: HashMap<u64, Entry>,
     identities: HashMap<Identity, IdentityRecord>,
     retired: usize,
@@ -254,8 +259,13 @@ pub struct Process {
 
 impl Process {
     pub fn new(factory: dxgi::Factory) -> Self {
+        Self::with_shared_textures(factory, SharedTextures::default())
+    }
+
+    pub fn with_shared_textures(factory: dxgi::Factory, shared_textures: SharedTextures) -> Self {
         Self {
             factory,
+            shared_textures,
             entries: HashMap::new(),
             identities: HashMap::new(),
             retired: 0,
@@ -298,6 +308,7 @@ impl Process {
                     id,
                     owner,
                     data: HashMap::new(),
+                    eviction_priority: 0x7800_0000,
                 },
             );
             id

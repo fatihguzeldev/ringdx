@@ -5,6 +5,7 @@ use std::rc::Rc;
 pub(crate) struct SharedTextureLease {
     backing: Rc<SharedBacking>,
     image: Image,
+    token: SharedToken,
 }
 
 impl SharedTextureLease {
@@ -15,7 +16,11 @@ impl SharedTextureLease {
     ) -> Result<Self> {
         let backing = resources.lookup(token, adapter)?;
         let image = backing.interop_image()?;
-        Ok(Self { backing, image })
+        Ok(Self {
+            backing,
+            image,
+            token,
+        })
     }
 
     pub(crate) fn backend(&self) -> Option<&DeviceLoss> {
@@ -24,5 +29,9 @@ impl SharedTextureLease {
 
     pub(crate) fn image(&self) -> &Image {
         &self.image
+    }
+
+    pub(crate) fn token(&self) -> SharedToken {
+        self.token
     }
 }

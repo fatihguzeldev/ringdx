@@ -31,6 +31,7 @@ pub mod queries;
 mod resources;
 mod sampler;
 mod shader;
+mod sharing;
 mod state_cache;
 mod stream_output;
 mod tessellation;
@@ -59,6 +60,7 @@ pub use resources::{
 };
 pub use sampler::{SamplerDesc, SamplerOptions, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
+pub use sharing::SharedTextures;
 pub use stream_output::{STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputTarget};
 pub use tessellation::{DomainShader, HullShader};
 pub use texture::{
@@ -447,7 +449,7 @@ impl AttachmentState {
         mip: u32,
         layers: &Range<u32>,
     ) -> bool {
-        matches!(&self.resource, TextureStorage::Owned(owner) if Rc::ptr_eq(owner, allocation))
+        matches!(&self.resource, TextureStorage::Owned(owner) if owner.same_backing(allocation))
             && self.mip == mip
             && self.layers.start < layers.end
             && layers.start < self.layers.end

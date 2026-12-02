@@ -589,28 +589,23 @@ fn attachment(
     }
 }
 fn renderable(format: PixelFormat) -> bool {
-    format.is_srgb()
+    format.rgba8_target()
         || matches!(
             format,
-            PixelFormat::Rgb555
-                | PixelFormat::Rgb565
-                | PixelFormat::Bgr24
-                | PixelFormat::Xrgb8888
-                | PixelFormat::Argb8888
-                | PixelFormat::Abgr8888
+            PixelFormat::Rgb555 | PixelFormat::Rgb565 | PixelFormat::Bgr24
         )
 }
 fn color_mask(target: &Image) -> wgpu::ColorWrites {
-    if matches!(
-        target.format(),
+    use wgpu::ColorWrites as W;
+    match target.format() {
         PixelFormat::Argb8888
-            | PixelFormat::Abgr8888
-            | PixelFormat::Argb8888Srgb
-            | PixelFormat::Abgr8888Srgb
-    ) {
-        wgpu::ColorWrites::ALL
-    } else {
-        wgpu::ColorWrites::COLOR
+        | PixelFormat::Abgr8888
+        | PixelFormat::Argb8888Srgb
+        | PixelFormat::Abgr8888Srgb => W::ALL,
+        PixelFormat::R8Unorm => W::RED,
+        PixelFormat::Rg8Unorm => W::RED | W::GREEN,
+        PixelFormat::A8Unorm => W::ALPHA,
+        _ => W::COLOR,
     }
 }
 fn full(img: &Image) -> Rect {
@@ -1031,14 +1026,11 @@ impl Render for Renderer {
                     *channel = (channel.clamp(0., 1.) * levels).round_ties_even() / levels;
                 }
             }
-            if !matches!(
-                clear.target.format(),
-                PixelFormat::Argb8888
-                    | PixelFormat::Abgr8888
-                    | PixelFormat::Argb8888Srgb
-                    | PixelFormat::Abgr8888Srgb
-            ) {
-                c[3] = 1.0
+            let mask = color_mask(clear.target).bits();
+            for (channel, value) in c.iter_mut().enumerate() {
+                if mask & (1 << channel) == 0 {
+                    *value = f32::from(channel == 3);
+                }
             }
             c
         });

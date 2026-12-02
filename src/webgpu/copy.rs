@@ -22,15 +22,10 @@ impl Renderer {
             && y == 0;
         if source.format() != dest.format()
             || !full_depth
-                && !source.format().is_srgb()
+                && !source.format().rgba8_target()
                 && !matches!(
                     source.format(),
-                    PixelFormat::Rgb555
-                        | PixelFormat::Rgb565
-                        | PixelFormat::Bgr24
-                        | PixelFormat::Xrgb8888
-                        | PixelFormat::Argb8888
-                        | PixelFormat::Abgr8888
+                    PixelFormat::Rgb555 | PixelFormat::Rgb565 | PixelFormat::Bgr24
                 )
         {
             return Err(RenderError::Unsupported);
@@ -235,13 +230,7 @@ impl Renderer {
         }
         params[12..15].copy_from_slice(&[
             u32::from(linear),
-            u32::from(matches!(
-                dst.format(),
-                PixelFormat::Argb8888
-                    | PixelFormat::Abgr8888
-                    | PixelFormat::Argb8888Srgb
-                    | PixelFormat::Abgr8888Srgb
-            )),
+            u32::from(super::color_mask(dst).contains(wgpu::ColorWrites::ALPHA)),
             u32::from(image::green_bits(dst.format())),
         ]);
         self.render_rects(src, dst, clips, &params, true)

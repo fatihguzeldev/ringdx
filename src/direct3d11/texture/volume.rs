@@ -92,7 +92,8 @@ impl Device {
         }
         if extent > limit
             || desc.bind != TextureBind::SHADER_RESOURCE
-            || !matches!(desc.format, PixelFormat::Argb8888 | PixelFormat::Abgr8888)
+            || !desc.format.rgba8_target()
+            || matches!(desc.format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm)
         {
             return Err(Error::UNSUPPORTED);
         }

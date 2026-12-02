@@ -24,6 +24,9 @@ pub enum PixelFormat {
     Xrgb8888Srgb,
     Argb8888Srgb,
     Abgr8888Srgb,
+    R8Unorm,
+    Rg8Unorm,
+    A8Unorm,
     V8U8,
     L6V5U5,
     Z16Lockable,
@@ -37,9 +40,10 @@ pub enum PixelFormat {
 impl PixelFormat {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Index8 | Self::Stencil8Lockable => 1,
+            Self::Index8 | Self::Stencil8Lockable | Self::R8Unorm | Self::A8Unorm => 1,
             Self::Rgb555
             | Self::Rgb565
+            | Self::Rg8Unorm
             | Self::V8U8
             | Self::L6V5U5
             | Self::Z16
@@ -77,6 +81,9 @@ impl PixelFormat {
             }
             Self::Argb8888 | Self::Argb8888Srgb => pixel.try_into().ok()?,
             Self::Abgr8888 | Self::Abgr8888Srgb => [pixel[2], pixel[1], pixel[0], pixel[3]],
+            Self::R8Unorm => [0, 0, pixel[0], 255],
+            Self::Rg8Unorm => [0, pixel[1], pixel[0], 255],
+            Self::A8Unorm => [0, 0, 0, pixel[0]],
             _ => return None,
         })
     }
@@ -86,6 +93,19 @@ impl PixelFormat {
             self,
             Self::Xrgb8888Srgb | Self::Argb8888Srgb | Self::Abgr8888Srgb
         )
+    }
+
+    pub(crate) const fn rgba8_target(self) -> bool {
+        self.is_srgb()
+            || matches!(
+                self,
+                Self::Argb8888
+                    | Self::Abgr8888
+                    | Self::Xrgb8888
+                    | Self::R8Unorm
+                    | Self::Rg8Unorm
+                    | Self::A8Unorm
+            )
     }
 
     pub const fn is_bump(self) -> bool {
@@ -372,6 +392,7 @@ impl Image {
                     | PixelFormat::Abgr8888
                     | PixelFormat::Argb8888Srgb
                     | PixelFormat::Abgr8888Srgb
+                    | PixelFormat::A8Unorm
                     | PixelFormat::Z16
                     | PixelFormat::Z24S8
             )

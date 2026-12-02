@@ -202,14 +202,12 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         }
         match desc.format {
-            PixelFormat::Argb8888
-            | PixelFormat::Abgr8888
-            | PixelFormat::Xrgb8888
-            | PixelFormat::Argb8888Srgb
-            | PixelFormat::Abgr8888Srgb
-            | PixelFormat::Xrgb8888Srgb
-                if (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
-                    .contains(desc.bind) => {}
+            format
+                if format.rgba8_target()
+                    && (dimension != TextureDimension::Cube
+                        || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
+                    && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
+                        .contains(desc.bind) => {}
             PixelFormat::Z16 | PixelFormat::Z24S8
                 if dimension == TextureDimension::D2
                     && desc.bind == TextureBind::DEPTH_STENCIL

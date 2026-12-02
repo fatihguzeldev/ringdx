@@ -109,6 +109,24 @@ impl Renderer {
                 {
                     q.copy_from_slice(&p[..3])
                 }
+            } else if matches!(
+                image.format(),
+                PixelFormat::R8Unorm | PixelFormat::Rg8Unorm | PixelFormat::A8Unorm
+            ) {
+                let channels: &[usize] = match image.format() {
+                    PixelFormat::R8Unorm => &[2],
+                    PixelFormat::Rg8Unorm => &[2, 1],
+                    _ => &[3],
+                };
+                for (pixel, native) in src
+                    .chunks_exact(4)
+                    .take(image.width() as usize)
+                    .zip(dst.chunks_exact_mut(channels.len()))
+                {
+                    for (&channel, native) in channels.iter().zip(native) {
+                        *native = pixel[channel];
+                    }
+                }
             } else {
                 dst[..row as usize].copy_from_slice(&src[..row as usize]);
             }

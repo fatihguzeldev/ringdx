@@ -4,7 +4,7 @@ use super::{
     textures, uniforms,
 };
 use crate::graphics::{
-    Cull, PixelFormat, RenderError,
+    Cull, RenderError,
     modern::{Draw, Pipeline, VertexFormat},
     programmable::{Assembly, IndexWidth, Raster},
 };
@@ -27,12 +27,7 @@ impl Key {
         depth: Option<wgpu::TextureFormat>,
     ) -> Self {
         let mut raster = draw.raster.clone();
-        if matches!(
-            draw.target.format(),
-            PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb
-        ) {
-            raster.write_mask[0] &= 7;
-        }
+        raster.write_mask[0] &= super::super::color_mask(draw.target).bits() as u8;
         let color = super::super::image::COLOR;
         Self {
             program: Rc::as_ptr(draw.pipeline),

@@ -239,7 +239,7 @@ const MAX_HULL_PHASES: usize = 64;
 
 impl HullShader {
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
-        use super::tokens::PhaseSignatures;
+        use super::tokens::{PhaseSignatures, instruction_length};
 
         let Container {
             program,
@@ -303,10 +303,8 @@ impl HullShader {
             let start = position;
             let at = program.offset + start * 4;
             let token = words[start];
-            let length = (token >> 24 & 127) as usize;
-            if length == 0 || words.get(start..start + length).is_none() {
-                return Err(ShaderError::invalid(at, "DXBC hull instruction length"));
-            }
+            let length = instruction_length(&words, start)
+                .ok_or_else(|| ShaderError::invalid(at, "DXBC hull instruction length"))?;
             position += length;
             match token & 2047 {
                 code @ 114..=116 => {
@@ -434,6 +432,18 @@ impl HullShader {
                     output: Vec::new(),
                 },
             });
+        }
+        let mut immediate_tables = compiled
+            .iter()
+            .map(|phase| &phase.shader.program.immediate_constants)
+            .filter(|table| !table.is_empty());
+        if let Some(table) = immediate_tables.next()
+            && immediate_tables.any(|other| other != table)
+        {
+            return Err(ShaderError::invalid(
+                program.offset,
+                "inconsistent DXBC hull immediate constant buffer",
+            ));
         }
         let expected = layout.domain.factor_counts();
         let mut seen = [0u32; 2];

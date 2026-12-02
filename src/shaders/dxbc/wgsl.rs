@@ -57,15 +57,19 @@ fn ty(element: &Input, mask: u8) -> String {
     }
 }
 
-fn scoped_constant(stage: Stage, slot: u32) -> String {
-    let stage = match stage {
+fn stage_prefix(stage: Stage) -> &'static str {
+    match stage {
         Stage::Vertex => "vs",
         Stage::Pixel => "ps",
         Stage::Compute => "cs",
         Stage::Geometry => "gs",
         Stage::Domain => "ds",
         Stage::Hull(_) => "hs",
-    };
+    }
+}
+
+fn scoped_constant(stage: Stage, slot: u32) -> String {
+    let stage = stage_prefix(stage);
     format!("cb_{stage}_{slot}")
 }
 
@@ -246,6 +250,14 @@ fn register(reg: Register, registers: Registers) -> String {
         Register::RelativeConstantBuffer { slot, index } => {
             let name = scoped_constant(stage, slot);
             format!("dx_read_{name}({})", relative_index(index, registers))
+        }
+        Register::ImmediateConstantBuffer(index) => {
+            let label = stage_prefix(stage);
+            let index = match index {
+                RegisterIndex::Immediate(index) => format!("{index}u"),
+                RegisterIndex::Relative(index) => relative_index(index, registers),
+            };
+            format!("dx_read_icb_{label}({index})")
         }
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
@@ -1401,7 +1413,33 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
     }
 }
 
+fn emit_immediate_constants(result: &mut String, stage: Stage, values: &[[u32; 4]]) {
+    if values.is_empty() {
+        return;
+    }
+    let label = stage_prefix(stage);
+    let count = values.len();
+    writeln!(result, "const icb_{label} = array<{BITS}, {count}>(").unwrap();
+    for [x, y, z, w] in values {
+        writeln!(
+            result,
+            "{BITS}(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u),"
+        )
+        .unwrap();
+    }
+    writeln!(
+        result,
+        ");
+fn dx_read_icb_{label}(index: u32) -> {BITS} {{
+    if index >= {count}u {{ return {BITS}(0u); }}
+    return icb_{label}[index];
+}}"
+    )
+    .unwrap();
+}
+
 fn emit_constants(result: &mut String, shader: &Shader) {
+    emit_immediate_constants(result, shader.stage, &shader.program.immediate_constants);
     let start = match shader.stage {
         Stage::Pixel => 14,
         Stage::Geometry => super::GEOMETRY_CONSTANT_BINDING_BASE,

@@ -11,6 +11,23 @@ use std::collections::{BTreeMap, HashSet};
 const MAX_SIGNATURE_REGISTERS: usize = 32;
 const MAX_TEMPS: usize = 4096;
 const MAX_CONSTANT_SLOTS: usize = 14;
+pub(super) const MAX_IMMEDIATE_CONSTANTS: usize = 4096;
+pub(super) const IMMEDIATE_CONSTANT_DECLARATION: u32 = 0x0000_1835;
+const CUSTOM_DATA: u32 = 53;
+
+pub(super) fn instruction_length(words: &[u32], offset: usize) -> Option<usize> {
+    let token = *words.get(offset)?;
+    let length = if token & 2047 == CUSTOM_DATA {
+        let size = *words.get(offset + 1)? as usize;
+        if size < 2 {
+            return None;
+        }
+        size
+    } else {
+        ((token >> 24) & 127) as usize
+    };
+    (length != 0 && length <= words.len() - offset).then_some(length)
+}
 const MAX_INSTRUCTIONS: usize = 65_536;
 mod flow;
 use flow::Flow;
@@ -55,6 +72,7 @@ pub(super) enum Register {
         slot: u32,
         index: RelativeIndex,
     },
+    ImmediateConstantBuffer(RegisterIndex),
     Resource(u32),
     Sampler(u32),
     Uav(u32),
@@ -694,6 +712,7 @@ pub(super) struct Program {
     pub temp_arrays: Vec<TempArray>,
     pub constants: Vec<ComputeConstantBuffer>,
     pub dynamic_constants: [bool; MAX_CONSTANT_SLOTS],
+    pub immediate_constants: Vec<[u32; 4]>,
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
@@ -945,7 +964,15 @@ impl Cursor<'_> {
             && matches!(indices & 7, 0 | 2 | 3)
             && matches!(indices >> 3, 0 | 2 | 3);
         let patch_index = !relative && patch_input && dimensions == 1 && matches!(indices, 2 | 3);
-        if indices != 0 && !dynamic_index && !array_index && !patch_index && !relative_output {
+        let immediate_constant_index =
+            !relative && file == 9 && dimensions == 1 && matches!(indices, 2 | 3);
+        if indices != 0
+            && !dynamic_index
+            && !array_index
+            && !patch_index
+            && !relative_output
+            && !immediate_constant_index
+        {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -1011,6 +1038,7 @@ impl Cursor<'_> {
             },
             (4, 0) if components == 1 => Register::Immediate([self.take()?; 4]),
             (4, 0) => Register::Immediate([self.take()?, self.take()?, self.take()?, self.take()?]),
+            (9, 1) => Register::ImmediateConstantBuffer(self.index(indices)?),
             (6, 1) => Register::Sampler(self.take()?),
             (7, 1) => Register::Resource(self.take()?),
             (3 | 8, 2) => {
@@ -1389,6 +1417,17 @@ impl Program {
             Register::IndexableTemp { bank, index } => {
                 self.indexed_temp_mask(bank, index, defined, at)?
             }
+            Register::ImmediateConstantBuffer(index) if !self.immediate_constants.is_empty() => {
+                if let RegisterIndex::Relative(index) = index
+                    && !self.relative_available(index, defined)
+                {
+                    return Err(ShaderError::invalid(
+                        at,
+                        "unwritten DXBC relative immediate constant index",
+                    ));
+                }
+                15
+            }
             Register::Immediate(_) => 15,
             Register::ConstantBuffer { slot, register }
                 if self
@@ -1601,13 +1640,12 @@ impl Program {
                 ));
             }
             let token = words[position];
-            let length = ((token >> 24) & 127) as usize;
-            if length == 0 || position + length > words.len() {
-                return Err(ShaderError::invalid(at, "invalid DXBC instruction length"));
-            }
+            let length = instruction_length(words, position)
+                .ok_or_else(|| ShaderError::invalid(at, "invalid DXBC instruction length"))?;
+            let header = if token & 2047 == CUSTOM_DATA { 2 } else { 1 };
             let mut operands = Cursor {
-                words: &words[position + 1..position + length],
-                offset: at + 4,
+                words: &words[position + header..position + length],
+                offset: at + header * 4,
                 position: 0,
                 stage,
             };
@@ -1626,6 +1664,25 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
+                CUSTOM_DATA if token == IMMEDIATE_CONSTANT_DECLARATION => {
+                    let count = operands.words.len() / 4;
+                    if !declarations
+                        || !program.immediate_constants.is_empty()
+                        || !operands.words.len().is_multiple_of(4)
+                        || !(1..=MAX_IMMEDIATE_CONSTANTS).contains(&count)
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC immediate constant buffer",
+                        ));
+                    }
+                    program.immediate_constants = operands
+                        .words
+                        .chunks_exact(4)
+                        .map(|value| value.try_into().unwrap())
+                        .collect();
+                    operands.position = operands.words.len();
+                }
                 88..=106 | 143 | 147 | 149 | 153..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
